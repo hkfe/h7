@@ -26,6 +26,7 @@ pub struct Mapper {
     pending: HashMap<String, (Id, Prompt)>,
     usage: Option<Value>,
     initial_context: u64,
+    limits: crate::limits::Follow,
     unknown_methods: HashSet<String>,
 }
 
@@ -70,7 +71,12 @@ impl Mapper {
                 return Vec::new();
             }
             "item/started" => return self.started(&params["item"]).into_iter().collect(),
-            "item/completed" => return self.completed(&params["item"]).into_iter().collect(),
+            "item/completed" => {
+                if params["item"]["type"] == "agentMessage" {
+                    self.limits.answered();
+                }
+                return self.completed(&params["item"]).into_iter().collect();
+            }
             "thread/tokenUsage/updated" => {
                 self.usage = Some(params["tokenUsage"].clone());
                 return Vec::new();
@@ -79,15 +85,24 @@ impl Mapper {
                 self.thinking.clear();
                 self.changes.clear();
                 let turn = &params["turn"];
-                self.turn_ended(
+                let limits = self.limits.turn_ended(turn);
+                let ended = self.turn_ended(
                     turn["status"] == "failed",
                     turn["durationMs"].as_u64().unwrap_or(0),
-                )
+                );
+                // The limit first: it says why the turn ended.
+                return limits.into_iter().chain([ended]).collect();
             }
             "thread/compacted" => compacted(),
-            "error" => Event::Notice {
-                text: string(&params["error"]["message"]),
-            },
+            "error" => {
+                let error = &params["error"];
+                let notice = Event::error(string(&error["message"]));
+                let limits = self.limits.error(error, params["willRetry"] == true);
+                return [notice].into_iter().chain(limits).collect();
+            }
+            "account/rateLimits/updated" => {
+                return self.limits.updated(params).into_iter().collect();
+            }
             "serverRequest/resolved" => {
                 let Ok(id) = serde_json::from_value::<Id>(params["requestId"].clone()) else {
                     return Vec::new();
@@ -269,9 +284,7 @@ impl Mapper {
                 };
             }
             _ => {
-                return Event::Notice {
-                    text: format!("codex: unsupported request {method}"),
-                };
+                return Event::warn(format!("codex: unsupported request {method}"));
             }
         };
         self.pending
@@ -296,9 +309,7 @@ impl Mapper {
 }
 
 fn declined(what: &str, why: &str) -> Event {
-    Event::Notice {
-        text: format!("codex: declined {what} because {why}."),
-    }
+    Event::warn(format!("codex: declined {what} because {why}."))
 }
 
 fn request_key(id: &Id) -> String {

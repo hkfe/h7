@@ -41,7 +41,7 @@ fn the_git_sample_passes() {
 #[test]
 fn the_clipboard_sample_passes() {
     let tests = harness::run(&sample("clipboard"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 7);
+    assert_eq!(tests.len(), 9);
     all_pass(&tests);
 }
 
@@ -194,7 +194,7 @@ fn manager_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/manager");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 117);
+    assert_eq!(tests.len(), 124);
     all_pass(&tests);
 }
 
@@ -220,7 +220,7 @@ fn backend_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/backend");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 12);
+    assert_eq!(tests.len(), 26);
     all_pass(&tests);
 }
 
@@ -479,8 +479,10 @@ end)
 
 #[test]
 fn windows_draw_bars_rows_and_keys_as_text() {
+    // The decoration reads row.Tool, which H7 fills in only with
+    // sessions read.
     let dir = plugin(
-        "ui = \"^2.0\"\ninput = \"^2.0\"",
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }",
         r#"
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
@@ -1768,12 +1770,6 @@ local rows = {}
 for _, s in Sessions.All:Get() do
     table.insert(rows, UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end }))
 end
-UI:Decorate({
-    Id = "d",
-    Rows = "custom",
-    Render = function() return UI.Text({ Text = "*" }) end,
-    OnActivate = function(row) Log:Info("activate " .. row.Id) end,
-})
 Input:Map({ Action = "drop", Keys = "<leader>d", Desc = "drop", Run = function(inv)
     Log:Info("row " .. tostring(inv.Row and inv.Row.Id))
     for _, row in rows do row:Remove() end
@@ -1787,8 +1783,8 @@ it("after Restart", function()
     h:Start()
     win:FocusRow("mine")
     h:Restart()
-    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
-    expect(h.Logs):toEqual({})
+    win:Press("ctrl+space d")
+    expect(h.Logs[#h.Logs]):toBe("info: row nil")
 end)
 it("after its handle removes it", function()
     local h = H7Test.new()
@@ -1798,7 +1794,6 @@ it("after its handle removes it", function()
     win:FocusRow("mine")
     win:Press("ctrl+space d")
     win:Press("ctrl+space d")
-    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,

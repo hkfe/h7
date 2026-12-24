@@ -86,10 +86,7 @@ Tools:Register({ Name = "nap", Handler = function(input, cx)
 end })
 "#;
 
-// plugin.toml refuses [tools] while H7 does not serve the Tools service
-// (#913), so these plugins never load. Run it again once H7 serves Tools.
 #[test]
-#[ignore = "H7 0.5 refuses [tools] in plugin.toml (#913)"]
 fn a_plugins_tools_are_listed_loaded_by_their_trigger_and_called_in_its_vm() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

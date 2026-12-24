@@ -1256,7 +1256,7 @@ export type SessionNotice = { Level: Level, Text: string }
 --- @since 2.0
 export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 
---- One thread. Fields that never change are plain; the rest are live.
+--- One thread. Plain fields never change, but for Backend; the rest are live.
 --- A plugin can hold a Session from Window.Session, Invocation.Session or
 --- PendingApproval.Session without Sessions; reading anything but Id still
 --- needs sessions.read.
@@ -1269,7 +1269,8 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Cwd: string
-	--- The backend id: "claude", "codex"...
+	--- The backend id: "claude", "codex"... It changes when the thread
+	--- changes agent in place: read it again after a wait.
 	--- @scope read
 	--- @since 2.0
 	Backend: string
@@ -1364,6 +1365,19 @@ declare extern type Session with
 	--- @scope drive
 	--- @since 2.0
 	function SetEffort(self, effort: string): ()
+	--- Change the thread's coding agent, in place: the thread keeps its id,
+	--- history, title, folder and cost, and backend (an id from Backends.All)
+	--- gets the conversation, trimmed if it is long, with the user's next
+	--- message. Its model and effort are those of a new thread. H7 says in the
+	--- thread what was handed over. Only "claude" and "codex" can take over a
+	--- thread. The Future is true once done, which can take a few seconds (the
+	--- old agent finishes writing its chat). It fails with h7/unavailable,
+	--- saying why, and nothing changed: while a turn runs, an approval is open,
+	--- a message is queued or a subagent works, and for a backend that is off,
+	--- the thread's own, or cannot start in the folder.
+	--- @scope swap
+	--- @since 2.1
+	function Swap(self, backend: string): Future<boolean>
 end
 
 declare extern type Sessions with
@@ -2763,14 +2777,9 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
--- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
--- server gives the agent plugin tools, h7:GetService("Tools") throws
--- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
--- [tools.<name>] tables or tools in [services]. This contract is what a
--- later version serves.
---
--- Tools: tools the agent can call, served by H7 over MCP to every thread (and
--- to other backends that take MCP servers). plugin.toml declares each:
+-- Tools: tools the agent can call, served by H7 over MCP to every Claude Code
+-- thread whose folder does not turn the plugin off (Codex and ACP threads do
+-- not get them yet). H7 0.5.0 refused them. plugin.toml declares each:
 --
 --   [tools.status]
 --   description = "The git status of the thread's folder"
@@ -3119,6 +3128,13 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
+	--- How much of its plan a backend has used, without a thread on it. Codex
+	--- is asked now, which can take a few seconds; for another backend, and
+	--- one that is off, it is what one of its threads last reported. nil if
+	--- nothing is known. It fails with h7/unavailable, saying why, when the
+	--- backend gives no answer (signed out, an older CLI, too slow).
+	--- @since 2.1
+	function Usage(self, id: string): Future<UsageLimits?>
 	--- Raw backend hook events (Claude's PreToolUse...). Observe only.
 	--- @scope hooks
 	--- @signal
@@ -3151,21 +3167,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
-	--- Best-effort: 0 by 0 until the client reports its size (none does
-	--- yet).
+	--- As the client reports it: 0 by 0 until it does.
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus. Best-effort: true
-	--- while the window is open until the client reports focus (none does
-	--- yet).
+	--- False when the terminal reported it lost focus. True while the
+	--- window is open until the client reports focus, and always in a
+	--- terminal that does not report focus.
 	--- @since 2.0
 	Focused: ReadValue<boolean>
-	--- Milliseconds since the last key or click, updated about once a second.
-	--- Best-effort: 0 until the client reports input (none does yet), so a
-	--- window counts as watched.
+	--- Milliseconds since the last key or click. The client reports input
+	--- at most every few seconds, so while the user types this may lag by
+	--- that much. 0 until the client reports input, so a window counts as
+	--- watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3215,9 +3231,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click. Best-effort: until clients
-	--- report input (none does yet), the window that connected last; nil
-	--- with no window open.
+	--- The window that last had a key or click, a focused one before one
+	--- whose terminal lost the focus; with no input reported yet, the
+	--- window that connected last. nil with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal
@@ -3239,6 +3255,8 @@ end
 -- for every service the manifest declares (and refuses the rest, as H7 does),
 -- a fake clock, and windows that render surfaces to text.
 -- Nothing touches the network, the disk (outside a temp home) or a real CLI.
+-- A mock answers at once, but as in H7 a key's or command's Run (which H7
+-- calls, not as a task) cannot Await a service's answer: h7/not_async.
 
 --- @since 2.0
 export type Expectation = {
@@ -3288,6 +3306,8 @@ export type FakeSession = Session & {
 	Set: (self: FakeSession, field: string, value: any) -> (),
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
+	--- The backends plugins changed it to with Swap, in order.
+	Swaps: { string },
 	--- The chips on the thread (Prompt:Attach), oldest first. Send takes the
 	--- ones not Sticky, as a message does in H7.
 	Chips: { Block },
@@ -3317,9 +3337,10 @@ export type FakeSubagent = Subagent & {
 --- (else h7/unavailable). Its Session reads nil to plugin code without
 --- sessions read. Once closed, Open and Focused are false, Session reads
 --- nil to plugin code, and its methods do nothing. Windows.Focused is the
---- window last given a Press or Command, else the one made last. IdleMs is
---- 0, as in H7 while no client reports input. A window made once the
---- plugin runs fires Windows.Opened.
+--- window last given a Press or Command, a focused one before one set
+--- unfocused; with none given input, the one made last. IdleMs is 0 until
+--- set, and a Press or Command sets it to 0, as the window's input reports
+--- do in H7. A window made once the plugin runs fires Windows.Opened.
 --- @since 2.0
 export type FakeWindow = Window & {
 	--- Set it as the terminal would on losing or getting the focus
@@ -3382,10 +3403,12 @@ export type FakeClock = {
 --- the text becomes what a read gives; over 1 MiB it fails with
 --- h7/bad_argument, and with no window it gives false. Clipboard:Read
 --- gives the text only in the Run of a key or command the test pressed
---- (FakeWindow:Press or Command) in that window, called before the Run
---- first yields; anywhere else it gives nil, as in H7. Without the read
---- scope it raises h7/scope_denied. A value that is not a Window raises
---- h7/bad_argument.
+--- (FakeWindow:Press or Command) in that window, before the Run returns;
+--- anywhere else (an IdleSpec.Run, a task, a Then) it gives nil at once,
+--- as in H7. As in H7 the window answers Copy and that Read later, so a
+--- Run takes the answer with Then: a Run is called, not run as a task,
+--- and its Await raises h7/not_async. Without the read scope Read raises
+--- h7/scope_denied. A value that is not a Window raises h7/bad_argument.
 --- @since 2.0
 export type ClipboardMock = {
 	--- What a read gives (nil: the clipboard is empty).
@@ -3554,6 +3577,9 @@ export type BackendsMock = {
 	--- is there from the start, with the models, modes and efforts H7's
 	--- catalog gives it.
 	Set: (self: BackendsMock, info: BackendInfo) -> (),
+	--- What Backends:Usage gives for a backend: nil (as from the start) if
+	--- nothing is known, a text to fail with h7/unavailable saying it.
+	SetUsage: (self: BackendsMock, id: string, usage: (UsageLimits | string)?) -> (),
 }
 
 --- The manage half of the Plugins mock.
@@ -3692,6 +3718,14 @@ declare extern type H7TestHarness with
 	--- folder's .h7/config.toml would (Settings:For).
 	--- @since 2.0
 	function SetSetting(self, key: string, value: any, folder: string?): ()
+	--- A secret setting's value, as the user would enter it (nil unsets
+	--- it). Secrets:Get then gives a Secret, never the value, and Net sends
+	--- the value (wrapped by Format) only to the hosts the setting lists,
+	--- as H7 does: an unset secret or one with no hosts fails the request
+	--- with h7/bad_argument, another host with h7/perm_denied. Calls keeps
+	--- the Secret, which prints as Secret(<key>).
+	--- @since 2.0
+	function SetSecret(self, key: string, value: string?): ()
 	--- @since 2.0
 	function Session(self, spec: FakeSessionSpec): FakeSession
 	--- @since 2.0

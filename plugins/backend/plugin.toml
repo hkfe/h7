@@ -1,7 +1,7 @@
 schema = 3
 name = "backend"
-version = "0.5.1"
-description = "/backend [id]: carry on in this folder with another coding agent"
+version = "0.7.0"
+description = "/backend [id]: carry on in this thread with another coding agent"
 authors = ["h7"]
 license = "MIT"
 repository = "https://github.com/hkfe/h7"
@@ -14,12 +14,21 @@ min = "0.5.0"
 [services]
 input = "^2.0"
 ui = "^2.0"
-backends = { version = "^2.0", why = "lists the coding agents, which are on and why the others are off" }
-sessions = { version = "^2.0", scopes = ["read"], why = "reads the thread's agent, title and folder, and whether a turn is running" }
-windows = { version = "^2.0", scopes = ["drive"], why = "opens the new thread on the other agent in your window" }
+backends = { version = "^2.1", why = "lists the coding agents, which are on and why the others are off" }
+sessions = { version = "^2.1", scopes = ["swap"], why = "changes the thread's agent when you ask, and reads its agent, title, folder and state" }
+windows = { version = "^2.0", scopes = ["drive"], why = "opens a new thread on the other agent in your window with --new" }
+storage = "^2.0"
+tasks = "^2.0"
 
 [load]
-on = ["command:backend"]
+on = ["command:backend", "event:Sessions.TurnEnded"]
 
 [commands.backend]
-description = "Carry on in this folder with another coding agent: /backend [id]"
+description = "Carry on in this thread with another coding agent: /backend [id] [--new]"
+
+# When the offers made at a usage limit stop to count (Unix ms), so that
+# neither a restart nor another thread brings the same one back.
+[storage.stores.offers]
+scope = "global"
+version = 1
+schema = "any"

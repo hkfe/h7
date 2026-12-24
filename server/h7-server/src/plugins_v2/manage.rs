@@ -14,8 +14,8 @@
 //!   in the official tier may hold (`apis/plugins/service.toml`); for
 //!   any other plugin they throw `h7/scope_denied`. The manage host is
 //!   made on the first call, so a server whose plugins never manage never
-//!   reads the registry index. With no prompt card wired yet, an install
-//!   or an update that needs a yes is declined.
+//!   reads the registry index. An install, or an update that needs a yes,
+//!   asks in core's prompt ([`super::asker`]).
 //! - **Reload.** [`Inner::refresh`] makes one plugin match its folder and
 //!   `config.toml [plugins] disabled` again, one call at a time per name:
 //!   its VM, commands, triggers and tools go, then it is read again and
@@ -40,7 +40,6 @@ use h7_api::rt::lazy::Happening;
 use h7_api::rt::{Budgets, Entry, Report, VmHandle};
 use h7_api::{Grant, ServiceRegistry};
 use mlua::{AnyUserData, Lua, MultiValue, ObjectLike, Table, Value};
-use serde_json::json;
 
 use super::wired::{method, prop, table};
 use super::{Inner, Plugin, Ran, consent, read_folder, stamps};
@@ -52,7 +51,7 @@ use crate::pkg::keys::Keys;
 use crate::services::api::{self, ToolsHost as _};
 use crate::services::plugins::exports::PluginInfo;
 use crate::services::plugins::{
-    self as plugins, EntryCost, HealthCheck, NoAsker, PluginCost, PluginState, PluginsManage,
+    self as plugins, EntryCost, HealthCheck, PluginCost, PluginState, PluginsManage,
 };
 use crate::services::tools::{self, Call, Declared, PendingCall, ToolsService};
 use crate::services::{tasks, value};
@@ -134,7 +133,7 @@ impl Extra {
                 decl: ToolDecl {
                     name: tool.clone(),
                     description: decl.description.clone(),
-                    input_schema: json!({"type": "object"}),
+                    input_schema: decl.input.clone(),
                 },
                 read_only: decl.read_only,
                 timeout_ms: Some(decl.timeout_ms),
@@ -167,7 +166,7 @@ impl Extra {
                 &self.home,
                 Arc::new(engine),
                 runtime,
-                Arc::new(NoAsker),
+                Arc::new(super::asker::HubAsker(self.me.clone())),
                 plugins::thread_spawn(),
             )))
         });
@@ -503,10 +502,8 @@ impl plugins::Runtime for Manager {
 }
 
 /// The runtime side of a tool call ([`tools::Runtime`]), for the hub's
-/// `ThreadTools`. Only tests make one until the hub serves MCP over its
-/// local socket and launches pass `--mcp-config` (M7.3).
-#[cfg_attr(not(test), allow(dead_code))]
-pub(super) struct VmTools(pub Weak<Inner>);
+/// `ThreadTools`: what an MCP connection of a thread calls (`crate::mcp`).
+pub(crate) struct VmTools(pub(super) Weak<Inner>);
 
 impl tools::Runtime for VmTools {
     fn load(&self, plugin: &str, trigger: &str) -> Result<(), String> {
@@ -549,7 +546,6 @@ type Calls = Rc<RefCell<Vec<(PendingCall, Sender<CallOutput>)>>>;
 
 struct CallsKey(Calls);
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn calls(lua: &Lua) -> Calls {
     if let Some(found) = lua.app_data_ref::<CallsKey>() {
         return Rc::clone(&found.0);
@@ -623,7 +619,7 @@ impl Inner {
             let lock =
                 lock.get_or_insert_with(|| crate::seed::read_lock(&self.home).unwrap_or_default());
             let shipped = crate::seed::default_intact(&self.home, &name);
-            let manifest = super::parse_manifest(&dir).ok();
+            let manifest = h7_manifest::parse_dir(&dir).ok();
             out.push(PluginInfo {
                 tier: super::tier_of(lock, &name, shipped).as_str().to_string(),
                 version: (manifest.as_ref())

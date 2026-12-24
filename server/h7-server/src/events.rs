@@ -473,7 +473,7 @@ fn convert_whole(event: &Core, cwd: &Path) -> Option<Event> {
             },
             reason,
         },
-        Core::Notice { text } => notice(&text, Level::Info),
+        Core::Notice { text, level } => notice(&text, level_of(level)),
         Core::TurnEnded {
             usage,
             context_tokens,
@@ -555,6 +555,41 @@ pub fn todos(list: &[h7_core::Todo]) -> Vec<Todo> {
         .collect()
 }
 
+/// [`agent`] the other way round: from a transcript H7 kept.
+pub fn core_agent(a: &Agent) -> h7_core::Agent {
+    h7_core::Agent {
+        id: a.id.clone(),
+        n: a.n,
+        name: a.name.clone(),
+        kind: a.kind.clone(),
+        state: match a.state {
+            AgentState::Running => h7_core::AgentState::Running,
+            AgentState::Waiting => h7_core::AgentState::Waiting,
+            AgentState::Done => h7_core::AgentState::Done,
+            AgentState::Failed => h7_core::AgentState::Failed,
+        },
+        action: a.action.clone(),
+        started_at: a.started_at,
+        ended_at: a.ended_at,
+        tools: a.tools,
+        tokens: a.tokens,
+        todos: core_todos(&a.todos),
+        result: a.result.clone(),
+        todo: a.todo.clone(),
+    }
+}
+
+/// [`todos`] the other way round.
+pub fn core_todos(list: &[Todo]) -> Vec<h7_core::Todo> {
+    list.iter()
+        .map(|t| h7_core::Todo {
+            content: t.content.clone(),
+            status: t.status.clone(),
+            active_form: t.active_form.clone(),
+        })
+        .collect()
+}
+
 /// Extra events that follow a core event: a notice for a turn that ended
 /// early.
 pub fn after(event: &Core) -> Option<Event> {
@@ -568,6 +603,15 @@ fn notice(text: &str, level: Level) -> Event {
     Event::Notice {
         text: text.into(),
         level,
+    }
+}
+
+/// A core notice's level, as the protocol has it.
+fn level_of(level: h7_core::Level) -> Level {
+    match level {
+        h7_core::Level::Info => Level::Info,
+        h7_core::Level::Warn => Level::Warn,
+        h7_core::Level::Error => Level::Error,
     }
 }
 
@@ -692,6 +736,21 @@ mod tests {
         Event::ToolOutput {
             id: id.into(),
             text: text.into(),
+        }
+    }
+
+    // A core notice keeps its level on the wire: the windows show a
+    // warning or an error as one.
+    #[test]
+    fn a_notice_keeps_its_level() {
+        let cwd = std::path::Path::new("/");
+        for (core, level) in [
+            (Core::notice("n".into()), Level::Info),
+            (Core::warn("n".into()), Level::Warn),
+            (Core::error("n".into()), Level::Error),
+        ] {
+            let text = "n".to_string();
+            assert_eq!(convert(&core, cwd), Some(Event::Notice { text, level }));
         }
     }
 

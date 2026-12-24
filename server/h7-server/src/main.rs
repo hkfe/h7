@@ -36,6 +36,7 @@ mod debug_cmd;
 mod debug_stats;
 mod events;
 mod git;
+mod handoff;
 mod health;
 mod home_upgrade;
 mod hub;
@@ -499,6 +500,10 @@ impl Failing {
 /// question "yes, always" does. Only from a shell: `/plugin` in the app
 /// refuses it, so a plugin cannot grant itself (or another) a permission.
 fn plugin_command(args: &[String]) -> ExitCode {
+    // `h7 plugin install` and `update`: from the signed index.
+    if matches!(args.first().map(String::as_str), Some("install" | "update")) {
+        return pkg::commands::command(args);
+    }
     let usage = format!(
         "usage: h7-server plugin allow <name> <permission> | tools [--offline <dir>]\n       {}",
         plugin_cmd::USAGE.replace("usage: ", "")

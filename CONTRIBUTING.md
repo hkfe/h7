@@ -205,8 +205,9 @@ cargo build --locked -p h7-server -p fake-claude -p h7-qa -j 2
 target\debug\h7-qa run protocol\conformance qa\scenarios\smoke
 ```
 
-CI's `qa` job runs both folders on Windows, Linux and macOS whenever
-the server, h7-qa or a scenario changes. `--json` prints one line per scenario, with the failing step, what it
+CI's `qa` job runs both folders on Windows and Linux whenever the server,
+h7-qa or a scenario changes, and on macOS too when the change can differ
+there (see [CI](#ci)). `--json` prints one line per scenario, with the failing step, what it
 expected and the last messages the client got; `--keep` keeps a failed
 scenario's temp folder. The format is in `devtools/h7-qa/README.md`.
 
@@ -242,7 +243,7 @@ or use `~/.h7`.
 `clients/tui/snap/scenes/*.scene.ts` are screens of the real TUI (home,
 a chat, the `/` menu, ...) in a made-up world on a fixed clock, drawn as
 cell grids (`.snap`) and compared with `clients/tui/snap/baselines/`. The
-`snap` CI job draws them on three systems (the ubuntu leg is the
+`snap` CI job draws them on Linux, Windows and (see [CI](#ci)) macOS (the ubuntu leg is the
 reference and the only one that can fail `ci`) and, on a pull request, the pictures of what
 changed, which a comment on the pull request shows. When a change to how
 the TUI looks is meant, build as for the end-to-end test above, then:
@@ -326,6 +327,23 @@ depend on them (`.github/scripts/affected.py`); a change to
 `h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
 tests them all. The TUI always runs all its tests: they are fast.
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+
+On a pull request, `rust`, `qa` and `snap` run on macOS only when the
+change can behave differently there: a build, toolchain, packaging or
+updater input (`Cargo.toml`, `Cargo.lock`, `build.rs`, `scripts/build*`,
+`rust-toolchain.toml`, `.cargo/`, `.config/nextest.toml`, `packaging/`,
+`HomebrewFormula/`, `install.py`, `tools/h7up/`, `ci.yml`, `changes.py`),
+a diff that branches on the platform (`cfg(unix)`, `cfg!(windows)`,
+`target_os`, `std::os::`, `libc::`, `process.platform`, `sys.platform`
+and the like, in its changed or context lines), a source file named for
+processes, pipes, sockets, signals, locks or file watching, a pull
+request into `master` or from a `release/` branch, or the `ci:full` or
+`ci:macos` label. The plan's summary says whether macOS runs (`macos`)
+and the `changes` job's log says why. The `python` job runs on Windows
+only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
+`tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
+tests read changes. Pushes run every system, so staging still checks
+macOS and Windows after every merge.
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;

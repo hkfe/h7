@@ -9,10 +9,9 @@
 //! `reset-defaults` needs no Python: the default plugins ship in this
 //! binary, so it runs [`seed::reset`] here.
 //!
-//! The Rust engine that replaces the handler for the 0.5.0 registry is in
-//! [`engine`]: install, update and remove from the signed index. The
-//! Plugins service's manage writes (plan M6.3) call it; until then
-//! nothing else does, and `/plugin` still runs the handler.
+//! `install` and `update` do not run the handler: they run the Rust
+//! engine ([`engine`]) from the signed index, as `/plugins` does, through
+//! [`commands`] (the same code as `h7 plugin install` and `update`).
 
 use std::env;
 use std::ffi::OsString;
@@ -22,6 +21,7 @@ use std::sync::Mutex;
 
 use crate::seed;
 
+pub mod commands;
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod engine;
 #[cfg_attr(not(test), allow(dead_code))]
@@ -113,6 +113,23 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
                 "error: unknown /plugin command: {command} (they are {})",
                 ALLOWED.join(", ")
             ));
+        }
+        Some("install" | "update") => {
+            return match commands::parse(words) {
+                Some(Ok(request)) => {
+                    let mut stale = Vec::new();
+                    prune_install_rules(home, &mut stale);
+                    let mut out = commands::run_in_app(home, &request);
+                    prune_install_rules(home, &mut stale);
+                    if !stale.is_empty() {
+                        out.lines.extend(stale);
+                        out.failed = true;
+                    }
+                    out
+                }
+                Some(Err(problem)) => Output::failed(format!("error: {problem}")),
+                None => Output::failed(format!("error: {}", commands::USAGE)),
+            };
         }
         _ => {}
     }

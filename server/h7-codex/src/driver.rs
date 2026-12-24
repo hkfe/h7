@@ -20,7 +20,7 @@ use crate::Mapper;
 use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
 use crate::models;
 
-const GRACE: Duration = Duration::from_secs(1);
+pub(crate) const GRACE: Duration = Duration::from_secs(1);
 const REVIEWER: &str = "user";
 
 /// How long a message may wait for Codex to read it before the session is
@@ -103,9 +103,9 @@ impl CodexDriver {
         );
         let (events, receiver) = mpsc::channel();
         if let Some(asked) = launch.mode.as_deref().filter(|asked| *asked != mode) {
-            let _ = events.send(Event::Notice {
-                text: format!("codex: Codex has no {asked} mode; starting in {mode}"),
-            });
+            let _ = events.send(Event::warn(format!(
+                "codex: Codex has no {asked} mode; starting in {mode}"
+            )));
         }
         let (replies, pending) = mpsc::channel();
         let mut session = Session {
@@ -165,9 +165,7 @@ impl CodexDriver {
                 // The reason goes with Ended.
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => Some(error.to_string()),
                 Err(error) => {
-                    lock(&session).emit(Event::Notice {
-                        text: format!("codex: {error}"),
-                    });
+                    lock(&session).emit(Event::error(format!("codex: {error}")));
                     None
                 }
             };
@@ -332,6 +330,13 @@ fn unknown_mode(mode: &str) -> io::Error {
     )
 }
 
+pub(crate) fn initialize_params() -> Value {
+    json!({
+        "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true}
+    })
+}
+
 fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
     let peer = &watch.peer;
     let request = |method: &str, params| {
@@ -342,13 +347,7 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
             .ok_or_else(|| io::Error::other(format!("{method}: connection closed")))?
             .map_err(|error| io::Error::other(format!("{method}: {}", error.message)))
     };
-    request(
-        "initialize",
-        json!({
-            "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true}
-        }),
-    )?;
+    request("initialize", initialize_params())?;
     peer.notify("initialized", json!({}))?;
     let (approval, sandbox, expected) = policy(mode).ok_or_else(|| unknown_mode(mode))?;
     let mut params = json!({
@@ -522,7 +521,7 @@ impl Session {
             }
             Incoming::Request { id, method, params } => {
                 let event = self.mapper.request(&id, &method, &params);
-                if let Event::Notice { text } = &event {
+                if let Event::Notice { text, .. } = &event {
                     let reply = match method.as_str() {
                         COMMAND_APPROVAL | FILE_APPROVAL => {
                             peer.respond(&id, json!({"decision":"decline"}))
@@ -572,9 +571,7 @@ impl Session {
     fn interrupt(&mut self, peer: &Peer) -> io::Result<()> {
         if self.thread_id.is_none() {
             for _ in std::mem::take(&mut self.queued) {
-                self.emit(Event::Notice {
-                    text: "Interrupted before it was sent.".into(),
-                });
+                self.emit(Event::notice("Interrupted before it was sent.".into()));
                 self.emit(self.mapper.turn_ended(false, 0));
             }
         } else if let Some(turn) = &self.turn_id {
@@ -602,9 +599,7 @@ impl Session {
     }
 
     fn failed(&self, method: &str, message: &str) {
-        self.emit(Event::Notice {
-            text: format!("codex: {method}: {message}"),
-        });
+        self.emit(Event::error(format!("codex: {method}: {message}")));
         // A rejected turn/start never gets a turn/completed notification.
         if method == "turn/start" {
             self.emit(self.mapper.turn_ended(true, 0));
@@ -743,7 +738,7 @@ impl Drop for CodexDriver {
     }
 }
 
-fn reap(mut child: Child, tree: Tree, grace: Duration) -> bool {
+pub(crate) fn reap(mut child: Child, tree: Tree, grace: Duration) -> bool {
     let start = Instant::now();
     let mut killed = false;
     while let Ok(None) = child.try_wait() {

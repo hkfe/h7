@@ -35,6 +35,7 @@
 //! [`crate::services`] are not wired yet: `h7:GetService` refuses them
 //! with `h7/unavailable`.
 
+pub mod asker;
 pub mod consent;
 mod data;
 mod dev;
@@ -42,6 +43,7 @@ mod hosts;
 mod language;
 mod linked;
 mod manage;
+pub(crate) use manage::VmTools;
 mod ports;
 mod power;
 mod reach;
@@ -263,6 +265,28 @@ impl Runtime {
         while !ready.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Whether a plugin serves the agent tools in `cwd`: one enabled there
+    /// (not in its `.h7/config.toml [plugins] disabled`) declares any.
+    pub fn has_tools_for(&self, cwd: &Path) -> bool {
+        let enabled = crate::mcp::folder_enabled(cwd);
+        !self.inner.extra.tools.list(&enabled).is_empty()
+    }
+
+    /// The tools of `thread`, whose folder is `cwd`, as its MCP
+    /// connection serves them (design spec 10.1).
+    pub(crate) fn thread_tools(
+        &self,
+        thread: &str,
+        cwd: &Path,
+    ) -> crate::services::tools::ThreadTools<VmTools> {
+        crate::services::tools::ThreadTools::new(
+            Arc::clone(&self.inner.extra.tools),
+            manage::VmTools(Arc::downgrade(&self.inner)),
+            thread,
+            Box::new(crate::mcp::folder_enabled(cwd)),
+        )
     }
 
     /// The notices kept for the next window that loads, once.
@@ -1682,19 +1706,6 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 
 /// The schema 3 plugin in `dir`, its manifest read and its grant made
 /// from the consent `record`; or why not, each problem logged already.
-/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
-/// off (`h7_manifest` refuses `[tools]`) until the agent is served plugin
-/// tools over MCP (M7.3), but the Tools host (M7.4) is built: unit tests
-/// read manifests as if Tools were served so that host stays tested. The
-/// fence itself is tested in `h7-manifest` and through the binary.
-fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
-    if cfg!(test) {
-        h7_manifest::parse_dir_serving_tools(dir)
-    } else {
-        h7_manifest::parse_dir(dir)
-    }
-}
-
 fn read_folder(
     home: &Path,
     record: &consent::Record,
@@ -1705,7 +1716,7 @@ fn read_folder(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifest = match parse_manifest(&dir) {
+    let manifest = match h7_manifest::parse_dir(&dir) {
         Ok(m) => m,
         Err(problems) => {
             for problem in &problems {
