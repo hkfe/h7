@@ -125,6 +125,9 @@ async function run(args: Extract<Args, { kind: "run" }>, playground?: PlayOption
     app.input(fromTerminal(event))
   })
   renderer.keyInput.on("paste", (event: PasteEvent) => app.pasted(new TextDecoder().decode(event.bytes)))
+  // Where the terminal reports focus (DECSET 1004); one that does not leaves the window focused to the server.
+  renderer.on("focus", () => app.focusChanged(true))
+  renderer.on("blur", () => app.focusChanged(false))
   let notedChat = ""
   app.onChange(() => {
     if (app.quit) void leave(0)
