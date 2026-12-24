@@ -150,6 +150,9 @@ async fn every_member_apis_ui_declares_is_there_on_a_real_host() {
     assert!(missing.is_empty(), "UI on a real host lacks {missing:?}");
 }
 
+/// An event on a node, and what the tree it draws then shows.
+type Step = (Value, &'static str, Value, fn(&Value) -> bool);
+
 #[tokio::test]
 async fn a_split_with_tabs_and_a_form_takes_its_events() {
     let server = server();
@@ -196,7 +199,7 @@ async fn a_split_with_tabs_and_a_form_takes_its_events() {
     let mut rev = mounted["rev"].as_u64().unwrap();
 
     // Each event sets the plugin's Value, and the split draws it.
-    let steps: [(Value, &str, Value, fn(&Value) -> bool); 4] = [
+    let steps: [Step; 4] = [
         (json!([]), "select", json!("b"), |t| {
             t["p"]["selected"] == "b"
         }),
