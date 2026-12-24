@@ -288,6 +288,10 @@ pub fn spawn(home: &Path, claude_dir: &Path, env: &[(String, String)]) -> Child 
         // Memory is never low unless a test says so: a busy host would add
         // a status line to what a test reads.
         .env("H7_TEST_MEMORY", "normal")
+        // The tests of the v1 runtime run v1 test scripts, which 0.5.0
+        // does not load (spec 20.1): a test build loads them when told.
+        // A test of that gate passes `refuse`.
+        .env("H7_TEST_V1_PLUGINS", "load")
         // In CI, every tap record goes to <temp>/traces, which a failed
         // test keeps (keep_evidence).
         .envs(

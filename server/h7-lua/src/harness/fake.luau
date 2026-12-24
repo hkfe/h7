@@ -1681,8 +1681,60 @@ local function newInstance(h)
 	end
 
 	function build.Log()
+		-- The real host's rules (server/h7-server/src/services/log.rs):
+		-- a line's message is a string and its fields a JSON object, or
+		-- the call raises h7/bad_argument, as in H7.
+		local function isJson(v, depth): boolean
+			local t = type(v)
+			if t == "string" or t == "number" or t == "boolean" then
+				return true
+			end
+			if t ~= "table" or depth > 64 then
+				return false
+			end
+			if tostring(v) == "null" then
+				return true
+			end
+			local strings, ints = false, false
+			for k, item in v do
+				if type(k) == "string" then
+					strings = true
+				elseif type(k) == "number" and k >= 1 and k % 1 == 0 then
+					ints = true
+				else
+					return false
+				end
+				if not isJson(item, depth + 1) then
+					return false
+				end
+			end
+			return not (strings and ints)
+		end
 		local function line(level)
 			return function(_self, message, fields)
+				if type(message) ~= "string" and type(message) ~= "number" then
+					error("h7/bad_argument: message is a string, not a " .. typeof(message), 2)
+				end
+				if fields ~= nil then
+					if type(fields) ~= "table" then
+						error("h7/bad_argument: not a JSON object: fields is a " .. typeof(fields), 2)
+					end
+					for k, v in fields do
+						if type(k) ~= "string" then
+							error("h7/bad_argument: not a JSON object: key " .. tostring(k) .. " is not a string", 2)
+						end
+						if not isJson(v, 1) then
+							error(
+								"h7/bad_argument: not a JSON object: field "
+									.. k
+									.. " is a "
+									.. typeof(v)
+									.. " (log tostring(value) instead)",
+								2
+							)
+						end
+					end
+				end
 				local text = level .. ": " .. tostring(message)
 				if fields then
 					local keys = {}
@@ -1697,17 +1749,96 @@ local function newInstance(h)
 				table.insert(h.Logs, text)
 			end
 		end
-		local function problem(code, vars)
-			local decl = (manifest.errors or {})[code]
-			if not decl then
-				error("h7/error_undeclared: no error " .. tostring(code) .. " in plugin.toml [errors]", 3)
+		-- A problem's text: one line (whitespace collapsed), at most 300
+		-- characters.
+		local function oneLine(text: string): string
+			local words = {}
+			for word in string.gmatch(text, "%S+") do
+				table.insert(words, word)
 			end
-			local message = string.gsub(decl.message or code, "{(%w+)}", function(name)
-				local v = vars and vars[name]
-				return if v == nil then "{" .. name .. "}" else tostring(v)
-			end)
-			local err = h7error(PLUGIN .. "/" .. code, message, vars)
-			table.insert(h.Problems, err.code .. ": " .. message)
+			local joined = table.concat(words, " ")
+			if utf8.len(joined) and utf8.len(joined) > 300 then
+				joined = string.sub(joined, 1, utf8.offset(joined, 301) - 1)
+			end
+			return joined
+		end
+		-- template with each {name} filled from vars when that is a string,
+		-- number or boolean; anything else stays as written.
+		local function fill(template: string, vars): string
+			return (
+				string.gsub(template, "{([^}]*)}", function(name)
+					local v = vars[name]
+					if type(v) == "string" or type(v) == "number" or type(v) == "boolean" then
+						return tostring(v)
+					end
+					return "{" .. name .. "}"
+				end)
+			)
+		end
+		-- vars as the real host reads them: strings, numbers and booleans
+		-- kept, anything else as its tostring text, a plain table left out.
+		local function varsMap(vars)
+			if vars == nil then
+				return {}
+			end
+			if type(vars) ~= "table" then
+				error("h7/bad_argument: vars is a table, not a " .. typeof(vars), 4)
+			end
+			local out = {}
+			for k, v in vars do
+				if type(k) ~= "string" then
+					error("h7/bad_argument: vars is a table of names to values", 4)
+				end
+				local t = type(v)
+				if t == "string" or t == "number" or t == "boolean" then
+					out[k] = v
+				elseif t == "table" and not (getmetatable(v) and getmetatable(v).__tostring) then
+					continue
+				else
+					local ok, text = pcall(tostring, v)
+					if ok then
+						out[k] = text
+					end
+				end
+			end
+			return out
+		end
+		local function problem(code, vars)
+			if type(code) ~= "string" then
+				error("h7/bad_argument: code is a string, not a " .. typeof(code), 3)
+			end
+			local own = code
+			local slash = string.find(code, "/", 1, true)
+			if slash then
+				if string.sub(code, 1, slash - 1) ~= PLUGIN then
+					error(
+						"h7/bad_argument: code "
+							.. string.format("%q", code)
+							.. ' belongs to another plugin; use one of your own, such as "not_found"',
+						3
+					)
+				end
+				own = string.sub(code, slash + 1)
+			end
+			if own == "" or string.find(own, "[^a-z0-9_]") then
+				error("h7/bad_argument: code " .. string.format("%q", code) .. " must be lowercase letters, digits and _", 3)
+			end
+			local map = varsMap(vars)
+			local full = PLUGIN .. "/" .. own
+			local decl = (manifest.errors or {})[own]
+			local message
+			if type(map.message) == "string" then
+				-- The plugin's own words for this time win over the manifest's.
+				message = oneLine(map.message)
+			elseif decl and decl.message and decl.message ~= "" then
+				message = oneLine(fill(decl.message, map))
+			else
+				message = full
+			end
+			-- An undeclared code still shows in H7 (as a warning), so it is
+			-- recorded here too, not refused.
+			local err = h7error(full, message, vars)
+			table.insert(h.Problems, full .. ": " .. message)
 			return err
 		end
 		return setmetatable({
@@ -1717,8 +1848,11 @@ local function newInstance(h)
 			Problem = function(_self, code, vars)
 				return problem(code, vars)
 			end,
+			-- As in H7, the raised error is a string that starts with the
+			-- code: "<plugin>/<code>: <message>".
 			Fail = function(_self, code, vars)
-				error(problem(code, vars))
+				local err = problem(code, vars)
+				error(err.code .. ": " .. err.message, 2)
 			end,
 		}, {
 			__index = function(_, key)
