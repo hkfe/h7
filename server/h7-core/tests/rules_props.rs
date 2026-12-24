@@ -36,6 +36,7 @@ const PICK_5: &[&str] = &[
     "D:",
     "\\\\?\\C:\\",
     "\\\\srv\\sh\\",
+    "/C:/",
     "~/",
 ];
 const PICK_6: &[&str] = &["/", "\\", "/", "\\\\"];
@@ -371,6 +372,18 @@ proptest! {
                 prop_assert!(same, "{rule:?} allows {other}");
             }
         }
+    }
+}
+
+// A case the property test found: on Windows the patch "/C:/a.rs" got the
+// rule `Files { dir: "C:" }`, which is not valid and does not allow it.
+#[test]
+fn a_url_style_drive_patch_gets_no_rule() {
+    for path in ["/C:/a.rs", "/C:/src/a.rs"] {
+        let input =
+            json!({"changes": [{"path": path, "kind": {"type": "update", "move_path": null}}]});
+        assert_eq!(Rule::for_request("Patch", &input), None, "{path}");
+        assert!(!floor_permits("Patch", &input), "{path}");
     }
 }
 
