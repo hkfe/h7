@@ -26,6 +26,10 @@ For `tests/plugins_v2_services.rs`, the M4 services through the server:
 - `themer`: eager, with `theme:define` and `sessions:bypass` consented.
   It registers and uses a palette and sets the motion spec (Theme), and
   `/bypass` sets the thread's mode to `bypassPermissions` (Sessions).
+- `lazytheme`: lazy (`[load] on = ["command:lazytheme"]`), with
+  `theme:define` consented. As it loads it tries `Theme:Register`, `Use`
+  and `SetMotion`, and its winbar segment shows what each threw
+  (`h7/lazy_lasting`).
 - `opener`: lazy (`[load] on = ["folder:**/opener*", "file:opener.marker"]`).
   A thread opened in a folder that matches loads it; server.log says
   which trigger did.
@@ -64,6 +68,9 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
   a window said it showed each (`session.seen`).
 - `motion`: eager. A schema 3 plugin named motion, so v1's
   `h7.require("motion")` gets h7-server's bridge.
+- `keeper`: eager. Its stores `notes` (global) and `marks` (thread)
+  migrate from version 0, so they take in the `h7.store` keys and the
+  per-chat meta a 0.4 home kept for it; a status segment shows them.
 
 For `tests/plugins_v2_sessions.rs`, Sessions driven through the server:
 

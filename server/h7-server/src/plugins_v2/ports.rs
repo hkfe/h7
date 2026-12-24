@@ -19,7 +19,7 @@ use crate::plugins::Shown;
 use crate::services::Targets;
 use crate::services::chat::{ChatPort, ChatRecord};
 use crate::services::history::{ChatSummary, ClaudeHistory, Entry, HistoryPort, UsageRow};
-use crate::services::sessions::{SessionPort, SessionsService, Snapshot};
+use crate::services::sessions::{Seed, SessionPort, SessionsService, Snapshot};
 use crate::services::windows::{ClientInfo, WindowPort, WindowSnap};
 
 fn hub(me: &Weak<Inner>) -> Option<Arc<Hub>> {
@@ -103,12 +103,23 @@ impl SessionPort for HubSessions {
         };
         (hub.infos().into_iter())
             .map(|info| {
-                let backend = (hub.session(&info.session_id))
-                    .map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let session = hub.session(&info.session_id);
+                let backend =
+                    (session.as_ref()).map_or_else(|| "claude".to_string(), |s| s.backend_id());
+                let seed = session.map_or_else(Seed::default, |s| {
+                    let status = s.status();
+                    Seed {
+                        model: status.model,
+                        context: (status.context_tokens, status.context_window),
+                        cost: (status.cost_usd > 0.0).then_some(status.cost_usd),
+                        todos: crate::events::todos(&s.todos()),
+                    }
+                });
                 Snapshot {
                     info,
                     backend,
                     queued: Vec::new(),
+                    seed,
                 }
             })
             .map(|mut snap| {

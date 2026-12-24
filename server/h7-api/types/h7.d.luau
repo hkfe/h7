@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1720,7 +1740,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1765,9 +1787,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1776,9 +1803,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -1874,13 +1904,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>

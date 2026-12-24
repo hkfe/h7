@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1720,7 +1740,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1765,9 +1787,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1776,9 +1803,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -1874,13 +1904,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>
@@ -3049,6 +3084,8 @@ export type FakeSessionSpec = {
 	Mode: string?,
 	State: SessionState?,
 	Backend: string?,
+	--- A thread a plugin started (Agents:Start).
+	Background: BackgroundInfo?,
 	--- The stored transcript Chat:Transcript returns.
 	Transcript: { Entry }?,
 }
@@ -3060,12 +3097,18 @@ export type FakeSession = Session & {
 	--- What plugins sent with Send/Steer, in order.
 	Sent: { string },
 	--- Add a subagent (Agents mock); returns it, with settable values.
-	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState? }) -> FakeSubagent,
+	AddAgent: (self: FakeSession, spec: { Id: string, Name: string, State: SubagentState?, Todo: string? }) -> FakeSubagent,
+	--- Close the thread, as the user would: it leaves Sessions.All (with its
+	--- subagents), Sessions:Get no longer finds it, and Sessions.Closed fires.
+	Close: (self: FakeSession) -> (),
 }
 
 --- @since 2.0
 export type FakeSubagent = Subagent & {
 	Set: (self: FakeSubagent, field: string, value: any) -> (),
+	--- Take it off its thread's list (as a cleared chat drops its
+	--- subagents): Agents:For and Agents:Get no longer have it.
+	Remove: (self: FakeSubagent) -> (),
 }
 
 --- A window that renders to plain text (no colours), a cell per character.
@@ -3081,13 +3124,17 @@ export type FakeWindow = Window & {
 	--- Everything, as the TUI would lay it out.
 	Screen: (self: FakeWindow) -> string,
 	--- Press a key, through the keymap ("enter", "ctrl+b", "<leader>g").
+	--- While a float, screen or split is open, its Keys come first; then
+	--- "up", "down" and "enter" move and activate its first Table or List
+	--- with a Selected value, and "esc" closes it.
 	Press: (self: FakeWindow, key: string) -> (),
 	--- Run a slash command as if typed.
 	Command: (self: FakeWindow, line: string) -> (),
 	--- Enter transcript mode with this row focused: a ChatRow.Id, so
 	--- "batch:<first tool call id>" for a folded batch's own row.
 	FocusRow: (self: FakeWindow, rowId: string) -> (),
-	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>".
+	--- What OpenSession/OpenAgent/Compose did, in order: "agent <session> <id>",
+	--- with " back <action>" when OpenAgent got opts.Back.
 	Actions: { string },
 	Toasts: { string },
 	Resize: (self: FakeWindow, columns: number, rows: number) -> (),
@@ -3108,6 +3155,25 @@ export type FakeClock = {
 	Now: (self: FakeClock) -> number,
 	--- Move time on, running due timers and tasks in order.
 	Advance: (self: FakeClock, ms: number) -> (),
+}
+
+--- The clipboard of every FakeWindow. Clipboard:Copy adds to Copied, and
+--- the text becomes what a read gives; over 1 MiB it fails with
+--- h7/bad_argument, and with no window it gives false. Clipboard:Read
+--- gives the text only in the Run of a key or command the test pressed
+--- (FakeWindow:Press or Command) in that window, called before the Run
+--- first yields; anywhere else it gives nil, as in H7. Without the read
+--- scope it raises h7/scope_denied. A value that is not a Window raises
+--- h7/bad_argument.
+--- @since 2.0
+export type ClipboardMock = {
+	--- What a read gives (nil: the clipboard is empty).
+	Set: (self: ClipboardMock, text: string?) -> (),
+	--- True: the window cannot copy or read, as one without OSC 52 or a
+	--- system clipboard: Copy gives false and Read nil. False undoes it.
+	Refuse: (self: ClipboardMock, on: boolean) -> (),
+	--- The texts copied, in order (not those refused).
+	Copied: { string },
 }
 
 --- @since 2.0
@@ -3192,6 +3258,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
@@ -3242,7 +3312,22 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Model: ModelMock
 	--- @since 2.0
+	Clipboard: ClipboardMock
+	--- @since 2.0
 	Exec: ExecMock
+	--- The files Fs sees: an in-memory tree, with H7's rules (apis/fs):
+	--- the read and write paths plugin.toml lists, $workspace as the live
+	--- threads' Cwd, $data at `<Home>/plugin-data/<name>/files` and $home
+	--- as the folder that holds Home (h7:About; /home/tester by default).
+	--- H7's home but $data, the agents' folders in $home and, for Write,
+	--- the protected names (.git, .claude, .mcp.json...) are refused as in
+	--- H7: Write gives (false, { code = "h7/fs_denied" }), Read nil, Exists
+	--- false. SetFile puts a file in the tree (nil text removes it; its
+	--- folders exist while it does); File gives a file's text as SetFile
+	--- or the plugin's Fs:Write left it, or nil. Either path may start
+	--- with $data or $home.
+	--- @since 2.0
+	Fs: { SetFile: (self: any, path: string, text: string?) -> (), File: (self: any, path: string) -> string? }
 	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
@@ -3297,10 +3382,12 @@ declare extern type H7TestHarness with
 	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
-	--- Refuse a declared scope, as a user who declined it: what needs it
-	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService. A bare service
-	--- key ("net") refuses the whole service, as a user who declined it.
+	--- Refuse one of a service's parameters ("fs.write", "net.hosts"), as
+	--- a user who declined it. As in H7, a declined parameter leaves its
+	--- whole service out: GetService fails with h7/service_undeclared.
+	--- A bare service key ("net") refuses the whole service, as a user who
+	--- declined it. Call it before Start (or Restart). A named scope
+	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
@@ -3315,6 +3402,12 @@ declare extern type H7TestHarness with
 	--- would get (h7/tool_output).
 	--- @since 2.0
 	function CallTool(self, name: string, input: any, session: Session?): ToolOutput
+	--- Bind keys to an action id ("agents.threads"), as config.toml [keys]
+	--- or the plugin that declares it would: Input:KeysFor gives them. An
+	--- empty list unbinds it. An action with no Bind has the keys this
+	--- plugin's own Input:Map gave it.
+	--- @since 2.0
+	function Bind(self, action: string, keys: { string }): ()
 	--- Stand in for a dependency: Plugins:Get(plugin) returns api, passed
 	--- as Export's would be (its functions return Futures to the caller).
 	--- A dependency with no Provide acts as one that is not installed.

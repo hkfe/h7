@@ -133,6 +133,7 @@ pub fn snap(id: &str, rev: u64) -> Snapshot {
             ..SessionInfo::default()
         },
         backend: "claude".into(),
+        seed: Seed::default(),
         queued: Vec::new(),
     }
 }
@@ -418,6 +419,42 @@ fn a_turn_fires_its_signals_and_feeds_the_values() {
     );
     assert_eq!(k.eval::<f64>("return s.Limits:Get().Session"), 0.5);
     assert!(!k.eval::<bool>("return s.Limits:Get().Limited"));
+}
+
+// The status line's `◎ goal` / `✓ goal met` (P-STATUS-05) reads this.
+#[test]
+fn the_goal_follows_its_events() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("s = Sessions:Get('s1')");
+    assert!(k.eval::<bool>("return s.Goal:Get() == nil"));
+    let goal = |state: &str, reason: Option<&str>| Event::Goal {
+        condition: "tests pass".into(),
+        state: state.into(),
+        reason: reason.map(Into::into),
+    };
+    k.svc.event("s1", &goal("set", None));
+    assert_eq!(k.eval::<String>("return s.Goal:Get().State"), "set");
+    assert_eq!(
+        k.eval::<String>("return s.Goal:Get().Condition"),
+        "tests pass"
+    );
+    k.clock.advance(500);
+    k.svc.event("s1", &goal("unmet", Some("2 tests fail")));
+    assert_eq!(
+        k.eval::<String>("local g = s.Goal:Get() return g.State .. ' ' .. g.Reason"),
+        "unmet 2 tests fail"
+    );
+    k.clock.advance(500);
+    k.svc.event("s1", &goal("met", None));
+    assert_eq!(
+        k.eval::<String>(
+            "local g = s.Goal:Get() return g.State .. ' ' .. tostring(g.Reason) .. ' ' .. g.AtMs"
+        ),
+        "met nil 2000"
+    );
 }
 
 #[test]

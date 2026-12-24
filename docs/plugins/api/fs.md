@@ -24,7 +24,9 @@ that is the user's home or holds it (C:\\Users, a drive root, /) adds
 nothing to $workspace for a plugin whose tier may not use $home (spec
 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 Startup folder, which the list below does not cover. Git and Workspace
-use this same $workspace.
+use this same $workspace. For such a plugin an absolute path it declares
+that is the user's home or holds it covers nothing either, and $home is
+refused at install (and left out of its grant).
 
 $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -85,6 +87,8 @@ Since 2.0. Needs `read`.
 function Exists(self, path: string): boolean
 ```
 
+Whether a file or folder is there. False outside read and on the paths the header refuses.
+
 Since 2.0. Needs `read`.
 
 ### `Fs:List`
@@ -92,6 +96,8 @@ Since 2.0. Needs `read`.
 ```luau
 function List(self, dir: string): {DirEntry}?
 ```
+
+A folder's entries, sorted by name, or nil: no such folder, outside read, or on the paths the header refuses. A link is listed as itself, not followed (Dir false). Size is 0 for a folder.
 
 Since 2.0. Needs `read`.
 
@@ -111,7 +117,7 @@ Since 2.0. Needs `write`.
 function Join(self, dir: string, path: string): string
 ```
 
-Pure path helpers; no permission is checked.
+path joined onto dir; an absolute path replaces dir. A pure path helper: no file is touched and no permission is checked.
 
 Since 2.0.
 
@@ -120,6 +126,8 @@ Since 2.0.
 ```luau
 function Parent(self, path: string): string?
 ```
+
+The folder that holds path, or nil for a root or a bare name. A pure path helper: no file is touched and no permission is checked.
 
 Since 2.0.
 

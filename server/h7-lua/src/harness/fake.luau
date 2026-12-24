@@ -177,6 +177,11 @@ local function newScheduler()
 				s.current = owner
 				local ok, err = coroutine.resume(item.co, table.unpack(item.args, 1, item.args.n))
 				s.current = outer
+				-- A key's or command's Run reads the clipboard only until
+				-- it first yields (Clipboard.d.luau).
+				if s.invoked and s.invoked.co == item.co then
+					s.invoked = nil
+				end
 				if not ok then
 					table.insert(s.errors, if type(err) == "table" then tostring(err.code) .. ": " .. tostring(err.message) else tostring(err))
 				end
@@ -748,6 +753,128 @@ local function below(path: string, root: string): boolean
 	return string.sub(kp, 1, #kr + 1) == kr .. "/"
 end
 
+------------------------------------------------------------------------
+-- Fs: an in-memory file tree, h.Fs (apis/fs/Fs.d.luau)
+
+local FS_MAX_READ = 1024 * 1024
+-- The agents' folders in the user's home: never read or written.
+local FS_AGENT_HOMES = { [".claude"] = true, [".claude.json"] = true, [".codex"] = true, [".gemini"] = true }
+-- Where no plugin writes, below the folder a declared path starts from.
+local FS_PROTECTED = {
+	{ ".claude" },
+	{ ".claude.json" },
+	{ ".codex" },
+	{ ".gemini" },
+	{ ".mcp.json" },
+	{ ".git" },
+	{ ".gitconfig" },
+	{ ".config", "git" },
+	{ ".h7" },
+}
+
+--- The H7 home, the user's home (the folder that holds it) and the
+--- plugin's $data, as h7:About() gives Home.
+local function fsHomes(h)
+	local home = h._about.Home or "/home/tester/.h7"
+	local user = string.match(home, "^(.*)[/\\]") or home
+	return home, user, home .. "/plugin-data/" .. PLUGIN .. "/files"
+end
+
+--- The token path starts with ("data", "home", ...) and the rest after it.
+local function fsToken(path: string): (string?, string)
+	local token, rest = string.match(path, "^%$(%a+)[/\\]?(.*)$")
+	return token, rest or ""
+end
+
+--- path with / only and no . or .., if it is absolute.
+local function fsNorm(path: string): string?
+	local p = string.gsub(path, "\\", "/")
+	local root = string.match(p, "^%a:/") or string.match(p, "^/")
+	if not root then
+		return nil
+	end
+	local parts = {}
+	for part in string.gmatch(string.sub(p, #root + 1), "[^/]+") do
+		if part == ".." then
+			table.remove(parts)
+		elseif part ~= "." then
+			table.insert(parts, part)
+		end
+	end
+	return root .. table.concat(parts, "/")
+end
+
+--- A path a method or h.Fs is given, $data or $home expanded, as fsNorm
+--- gives it; nil and an H7Error when it is relative or names $workspace.
+local function fsPath(h, path): (string?, any)
+	if type(path) ~= "string" then
+		return nil, h7error("h7/bad_argument", "a path is a string")
+	end
+	local _, user, data = fsHomes(h)
+	local token, rest = fsToken(path)
+	local full = path
+	if token == "data" then
+		full = data .. "/" .. rest
+	elseif token == "home" then
+		full = user .. "/" .. rest
+	elseif token == "workspace" then
+		return nil, h7error("h7/bad_argument", path .. ": $workspace is every thread's folder; give the folder itself")
+	elseif token ~= nil then
+		return nil, h7error("h7/bad_argument", path .. ": a path may start with $data or $home")
+	end
+	local p = fsNorm(full)
+	if not p then
+		return nil, h7error("h7/bad_argument", path .. " is relative: give a whole path, or start it with $data or $home")
+	end
+	return p, nil
+end
+
+--- The parts of path below base, as keys.
+local function fsNamesBelow(path: string, base: string): { string }
+	local kp, kb = keyOf(path), keyOf(base)
+	local rest = if kp == kb then "" else string.sub(kp, #kb + 2)
+	if kb == "" or string.sub(kb, -1) == "/" then
+		rest = string.sub(kp, #kb + 1)
+	end
+	local names = {}
+	for part in string.gmatch(rest, "[^/]+") do
+		table.insert(names, part)
+	end
+	return names
+end
+
+--- The first FS_PROTECTED name in names, joined by /.
+local function fsProtected(names: { string }): string?
+	for _, seq in FS_PROTECTED do
+		for i = 1, #names - #seq + 1 do
+			local all = true
+			for j, name in seq do
+				if names[i + j - 1] ~= name then
+					all = false
+					break
+				end
+			end
+			if all then
+				return table.concat(seq, "/")
+			end
+		end
+	end
+	return nil
+end
+
+--- Whether a file in h.Fs is below key: key is a folder.
+local function fsIsDir(h, key: string): boolean
+	if key == "/" or string.match(key, "^%a:/$") then
+		return true
+	end
+	for k in h.Fs._files do
+		if string.sub(k, 1, #key + 1) == key .. "/" then
+			return true
+		end
+	end
+	return false
+end
+
 --- path is in a worktree root of the repository with trees, as
 --- Git:AddWorktree checks it: $workspace; <MainRoot>.worktrees/; the
 --- plugin's $data (<Home>/plugin-data/<name>/files, Home as h7:About
@@ -967,7 +1094,7 @@ local function newInstance(h)
 
 	function build.Sessions()
 		return withSignals("Sessions", {
-			All = derived(sched, function()
+			All = watched(h, inst, function()
 				return table.clone(h._sessions)
 			end),
 			Get = function(_self, id)
@@ -1748,6 +1875,9 @@ local function newInstance(h)
 
 	-- The manage half of Plugins: the plugins h.Plugins:Set lists, the
 	-- registry h.Plugins:SetRegistry gives, and Jobs h.Plugins:Step moves on.
+	-- Plugins:Get gives what h:Provide stood in with, as Export's would
+	-- reach the caller: functions return Futures, live values stay live
+	-- (the runtime mirrors them), data is copied.
 	function build.Plugins()
 		local mock = h.Plugins
 		local function call(line: string)
@@ -1764,7 +1894,30 @@ local function newInstance(h)
 			table.insert(mock._jobs, j)
 			return j
 		end
-		return setmetatable({
+		return withSignals("Plugins", {
+			Get = function(_self, name)
+				local deps = manifest.dependencies
+				if type(deps) ~= "table" or deps[name] == nil then
+					error("h7/dependency_undeclared: " .. tostring(name) .. " is not in plugin.toml [dependencies]", 2)
+				end
+				local api = h._provided[name]
+				if api == nil then
+					return nil
+				end
+				local out = {}
+				for key, v in api do
+					if type(v) == "function" then
+						out[key] = function(...)
+							return future(copy(v(...)))
+						end
+					elseif isValue(v) then
+						out[key] = v
+					else
+						out[key] = copy(v)
+					end
+				end
+				return out
+			end,
 			All = watched(h, inst, function()
 				return copy(h._plugins)
 			end),
@@ -1833,6 +1986,16 @@ local function newInstance(h)
 			Health = function(_self, name)
 				call("Health " .. tostring(name))
 				local checks = h._health[name] or {}
+				if mock._healthHeld then
+					-- Answered on HoldHealth(false), with the checks as they are now.
+					local f = newFuture(sched)
+					local answer = if checks.code ~= nil then nil else copy(checks)
+					local err = if checks.code ~= nil then h7error(checks.code, checks.message or checks.code) else nil
+					table.insert(mock._healthWaiting, function()
+						f:_settle(answer, err)
+					end)
+					return f
+				end
 				if checks.code ~= nil then
 					return failed(sched, checks.code, checks.message or checks.code)
 				end
@@ -1966,10 +2129,6 @@ local function newInstance(h)
 				end
 				return failed(sched, "h7/grant_unknown", tostring(rule) .. " is not an install grant of " .. tostring(name))
 			end,
-		}, {
-			__index = function(_, key)
-				return missing("Plugins", key)
-			end,
 		})
 	end
 
@@ -2062,6 +2221,172 @@ local function newInstance(h)
 		})
 	end
 
+	-- Fs over h.Fs's files, with the host's rules: the declared read and
+	-- write folders, the H7 home (but $data), the agents' folders and,
+	-- for a write, the protected names. Nothing throws: a refusal is nil,
+	-- false or (false, err), as in H7.
+	function build.Fs()
+		local function roots(field: string)
+			local _, user, data = fsHomes(h)
+			local out = {}
+			for _, entry in listed("fs", field) do
+				local token, rest = fsToken(entry)
+				local function add(base)
+					table.insert(out, { base = base, root = if rest ~= "" then base .. "/" .. rest else base })
+				end
+				if token == "workspace" then
+					for _, s in h._sessions do
+						local st = s.State:Get()
+						if st ~= "ended" and st ~= "dormant" and type(s.Cwd) == "string" then
+							add(s.Cwd)
+						end
+					end
+				elseif token == "data" then
+					add(data)
+				elseif token == "home" then
+					add(user)
+				elseif token == nil and fsNorm(entry) then
+					table.insert(out, { base = string.match(entry, "^%a:[/\\]") or "/", root = entry })
+				end
+			end
+			return out
+		end
+		local function check(path, field: string): (string?, any)
+			local p, err = fsPath(h, path)
+			if not p then
+				return nil, err
+			end
+			local home, user, data = fsHomes(h)
+			local function denied(why: string)
+				return nil, h7error("h7/fs_denied", PLUGIN .. " may not " .. field .. " " .. path .. ": " .. why)
+			end
+			local admitting = {}
+			for _, r in roots(field) do
+				if under(p, r.root) then
+					table.insert(admitting, r)
+				end
+			end
+			if #admitting == 0 then
+				return denied("add its folder to [services] fs " .. field .. " in plugin.toml")
+			end
+			local own = under(p, data)
+			if under(p, home) and not own then
+				return denied("in the H7 home, a plugin reaches only its own folder ($data)")
+			end
+			local first = fsNamesBelow(p, user)[1]
+			if below(p, user) and first and FS_AGENT_HOMES[first] then
+				return denied(first .. " holds an agent's login")
+			end
+			if field == "write" and not own then
+				local name
+				for i, r in admitting do
+					local found = fsProtected(fsNamesBelow(p, r.base))
+					if not found then
+						name = nil
+						break
+					elseif i == 1 then
+						name = found
+					end
+				end
+				if name then
+					return denied(name .. " holds agent or git settings, which no plugin writes")
+				end
+			end
+			return p, nil
+		end
+		return setmetatable({
+			Read = function(_self, path)
+				local p = check(path, "read")
+				local f = p and h.Fs._files[keyOf(p)]
+				if not f or #f.text > FS_MAX_READ or utf8.len(f.text) == nil then
+					return nil
+				end
+				return f.text
+			end,
+			Exists = function(_self, path)
+				local p = check(path, "read")
+				return p ~= nil and (h.Fs._files[keyOf(p)] ~= nil or fsIsDir(h, keyOf(p)))
+			end,
+			List = function(_self, dir)
+				local p = check(dir, "read")
+				if not p or not fsIsDir(h, keyOf(p)) then
+					return nil
+				end
+				local key = keyOf(p)
+				local prefix = if string.sub(key, -1) == "/" then key else key .. "/"
+				local seen, out = {}, {}
+				for k, f in h.Fs._files do
+					if string.sub(k, 1, #prefix) == prefix then
+						local rest = string.sub(f.path, #prefix + 1)
+						local name = string.match(rest, "^[^/]+")
+						local isDir = #name < #rest
+						if not seen[name] then
+							seen[name] = true
+							table.insert(out, { Name = name, Dir = isDir, Size = if isDir then 0 else #f.text })
+						end
+					end
+				end
+				table.sort(out, function(a, b)
+					return a.Name < b.Name
+				end)
+				return out
+			end,
+			Write = function(_self, path, text)
+				if type(text) ~= "string" then
+					error("h7/bad_argument: Fs:Write takes the file's text as a string", 2)
+				end
+				local p, err = check(path, "write")
+				if not p then
+					return false, err
+				end
+				local key = keyOf(p)
+				if fsIsDir(h, key) then
+					return false, h7error("h7/fs_failed", "cannot write " .. path .. ": it is a folder")
+				end
+				local at = 0
+				while true do
+					at = string.find(key, "/", at + 1, true)
+					if not at then
+						break
+					end
+					if h.Fs._files[string.sub(key, 1, at - 1)] then
+						return false, h7error("h7/fs_failed", "cannot write " .. path .. ": a folder in it is a file")
+					end
+				end
+				h.Fs._files[key] = { path = p, text = text }
+				return true, nil
+			end,
+			Join = function(_self, dir: string, path: string)
+				if string.match(path, "^[/\\]") or string.match(path, "^%a:[/\\]") or dir == "" then
+					return path
+				end
+				if string.match(dir, "[/\\]$") then
+					return dir .. path
+				end
+				return dir .. "/" .. path
+			end,
+			Parent = function(_self, path: string)
+				local p = string.gsub(path, "[/\\]+$", "")
+				if p == "" or string.match(p, "^%a:$") then
+					return nil
+				end
+				local cut = string.match(p, "^.*()[/\\]")
+				if not cut then
+					return nil
+				end
+				local head = string.gsub(string.sub(p, 1, cut), "[/\\]+$", "")
+				if head == "" or string.match(head, "^%a:$") then
+					return string.sub(p, 1, #head + 1)
+				end
+				return head
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Fs", key)
+			end,
+		})
+	end
+
 	function build.Agents()
 		local function list(session)
 			return h._agents[session.Id] or {}
@@ -2104,6 +2429,69 @@ local function newInstance(h)
 		})
 	end
 
+	-- Claude's model ids as its driver labels them (h7-claude
+	-- model_label): "claude-opus-5-5[1m]" -> "opus 5.5",
+	-- "claude-3-5-haiku-20241022" -> "haiku 3.5". Other backends keep the id.
+	local function modelLabel(backend: string, model: string): string
+		if backend ~= "claude" then
+			return model
+		end
+		local name = string.lower((string.gsub(model, "^%s*(.-)%s*$", "%1")))
+		name = (string.gsub(name, "%[.*%]$", ""))
+		name = (string.gsub(name, "^claude%-", ""))
+		name = (string.gsub(name, "%-%d%d%d%d%d%d%d%d$", ""))
+		-- Digits in dash-separated parts, none empty: "5-5", "4".
+		local function version(v: string?): boolean
+			return v ~= nil and string.match(v, "^%d[%d%-]*$") ~= nil and string.sub(v, -1) ~= "-" and not string.find(v, "%-%-")
+		end
+		local f, v = string.match(name, "^(%a+)%-(.+)$")
+		if not (f and version(v)) then
+			v, f = string.match(name, "^(.+)%-(%a+)$")
+		end
+		if f and version(v) then
+			return f .. " " .. (string.gsub(v, "%-", "."))
+		end
+		return name
+	end
+
+	function build.Backends()
+		local function info(id: string)
+			return {
+				Id = id,
+				Name = id,
+				Enabled = true,
+				Experimental = false,
+				Caps = {
+					Steer = false,
+					Fork = true,
+					Resume = true,
+					Effort = true,
+					Plan = true,
+					Mcp = true,
+					Subagents = true,
+					UsageLimits = id == "claude",
+				},
+				Modes = {},
+				Models = {},
+				Efforts = {},
+			}
+		end
+		return withSignals("Backends", {
+			All = derived(sched, function()
+				return { info("claude") }
+			end),
+			Get = function(_self, id)
+				return info(id)
+			end,
+			Of = function(_self, session)
+				return info(session.Backend)
+			end,
+			ModelLabel = function(_self, backend, model)
+				return modelLabel(tostring(backend), tostring(model))
+			end,
+		})
+	end
+
 	function build.Windows()
 		return withSignals("Windows", {
 			All = derived(sched, function()
@@ -2132,6 +2520,84 @@ local function newInstance(h)
 		})
 	end
 
+	-- The window a Clipboard argument names (a FakeWindow or its Id), nil
+	-- for nil; anything else is h7/bad_argument, as in H7.
+	local function clipboardWindow(win, method: string)
+		if win == nil then
+			return nil
+		end
+		local id = if type(win) == "table" then rawget(win, "Id") else win
+		if type(id) == "number" and id >= 0 and id % 1 == 0 then
+			for _, w in h._windows do
+				if w.Id == id then
+					return w
+				end
+			end
+			return { Id = id, _gone = true }
+		end
+		error("h7/bad_argument: Clipboard:" .. method .. " takes a Window, not " .. typeof(win), 3)
+	end
+
+	-- The clipboard: h.Clipboard holds its text and what was copied.
+	function build.Clipboard()
+		return setmetatable({
+			Copy = function(_self, text, win)
+				if type(text) == "number" then
+					text = tostring(text)
+				elseif type(text) ~= "string" then
+					error("h7/bad_argument: Clipboard:Copy takes a string, not " .. typeof(text), 2)
+				end
+				local target = clipboardWindow(win, "Copy") or h._windows[1]
+				if #text > 1024 * 1024 then
+					return failed(
+						sched,
+						"h7/bad_argument",
+						PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024
+					)
+				end
+				if target == nil or target._gone or h.Clipboard._refuse then
+					return future(false)
+				end
+				table.insert(h.Clipboard.Copied, text)
+				h.Clipboard._text = text
+				return future(true)
+			end,
+			-- Reads only in the Run of a key or command the test pressed in
+			-- that window, before the Run first yields: sched.invoked.
+			Read = function(_self, win)
+				if not table.find(listed("clipboard", "scopes"), "read") then
+					local key = "clipboard"
+					for k in manifest.services or {} do
+						if string.lower(k) == "clipboard" then
+							key = k
+						end
+					end
+					error(
+						"h7/scope_denied: "
+							.. PLUGIN
+							.. " needs the read scope of Clipboard: add it to [services] "
+							.. key
+							.. " in plugin.toml",
+						2
+					)
+				end
+				local target = clipboardWindow(win, "Read")
+				if target == nil then
+					error("h7/bad_argument: Clipboard:Read takes a Window, not nil", 2)
+				end
+				local now = sched.invoked
+				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id or h.Clipboard._refuse then
+					return future(nil)
+				end
+				return future(h.Clipboard._text)
+			end,
+		}, {
+			__index = function(_, key)
+				return missing("Clipboard", key)
+			end,
+		})
+	end
+
 	function build.Input()
 		return setmetatable({
 			Leader = state(sched, "ctrl+space"),
@@ -2154,6 +2620,10 @@ local function newInstance(h)
 			end,
 			KeysFor = function(_self, action)
 				return derived(sched, function()
+					local bound = h._bound[action]
+					if bound then
+						return table.clone(bound)
+					end
 					for _, spec in inst.keys do
 						if spec.Action == action or PLUGIN .. "." .. spec.Action == action then
 							return if type(spec.Keys) == "table" then table.clone(spec.Keys) else { spec.Keys }
@@ -2300,6 +2770,10 @@ local function newInstance(h)
 			if not declared[string.lower(key)] then
 				error("h7/service_undeclared: " .. key .. " is not in plugin.toml [services]", 2)
 			end
+			local declined = h:_declined(key)
+			if declined then
+				error("h7/service_undeclared: " .. key .. " is left out: the user declined " .. declined, 2)
+			end
 			return inst.get(key)
 		end,
 		Self = {
@@ -2348,6 +2822,7 @@ local SESSION_LIVE = {
 	Windows = 0,
 	Limits = false,
 	Queued = {},
+	Goal = false,
 }
 
 local AGENT_LIVE = {
@@ -2381,6 +2856,7 @@ function H7TestHarness:Session(spec)
 		Id = spec.Id or ("s" .. n),
 		Cwd = spec.Cwd,
 		Backend = spec.Backend or "claude",
+		Background = spec.Background,
 		Sent = {},
 		_entries = copy(spec.Transcript or {}),
 		_rows = {},
@@ -2427,6 +2903,7 @@ function H7TestHarness:Session(spec)
 			Name = agentSpec.Name,
 			Kind = agentSpec.Kind or "general-purpose",
 			StartedAtMs = sched.now,
+			Todo = agentSpec.Todo,
 		}
 		local alive = {}
 		for field, default in AGENT_LIVE do
@@ -2438,12 +2915,36 @@ function H7TestHarness:Session(spec)
 			a[field] = alive[field]
 		end
 		settable(a, alive, "a subagent")
+		function a.Remove(_self)
+			local at = table.find(agents, a)
+			if at then
+				table.remove(agents, at)
+				refresh(harness)
+				if harness._instance then
+					sched.settle()
+				end
+			end
+		end
 		table.insert(agents, a)
 		refresh(harness)
 		if harness._instance then
 			sched.settle()
 		end
 		return a
+	end
+	function s.Close(_self)
+		local at = table.find(harness._sessions, s)
+		if not at then
+			return
+		end
+		table.remove(harness._sessions, at)
+		harness._agents[s.Id] = nil
+		refresh(harness)
+		local inst = harness._instance
+		if inst then
+			inst.signals.Sessions.Closed:_fire(s)
+			sched.settle()
+		end
 	end
 	table.insert(self._sessions, s)
 	return s
@@ -2517,14 +3018,6 @@ function H7TestHarness:Window(spec)
 		end
 		return false
 	end
-	function w._isOpen(_self, surface): boolean
-		for _, front in w._fronts do
-			if front.spec == surface then
-				return true
-			end
-		end
-		return false
-	end
 
 	-- The front surface's tree: Render runs once per open, as in H7, so a
 	-- Value it makes (a selection) lasts while the surface is open.
@@ -2593,13 +3086,22 @@ function H7TestHarness:Window(spec)
 		end
 		return true
 	end
+	function w._isOpen(_self, surface): boolean
+		for _, front in w._fronts do
+			if front.spec == surface then
+				return true
+			end
+		end
+		return false
+	end
 
 	function w.OpenSession(_self, session)
 		w.Session:Set(session)
 		table.insert(w.Actions, "session " .. session.Id)
 	end
-	function w.OpenAgent(_self, session, agentId, _opts)
-		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId)
+	function w.OpenAgent(_self, session, agentId, opts)
+		local back = if opts and opts.Back then " back " .. opts.Back else ""
+		table.insert(w.Actions, "agent " .. session.Id .. " " .. agentId .. back)
 	end
 	function w.Compose(_self, text)
 		table.insert(w.Actions, "compose " .. text)
@@ -2878,6 +3380,15 @@ function H7TestHarness:Window(spec)
 		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
 	end
 
+	-- A key's or command's Run, marked as invoked in this window while it
+	-- runs: Clipboard:Read reads only then.
+	local function invoked(run)
+		return function(...)
+			sched.invoked = { window = w, co = coroutine.running() }
+			return run(...)
+		end
+	end
+
 	function w.Press(_self, key)
 		local inst = h._instance
 		local front = w._fronts[#w._fronts]
@@ -2905,7 +3416,7 @@ function H7TestHarness:Window(spec)
 			for _, bound in if type(spec.Keys) == "table" then spec.Keys else { spec.Keys } do
 				local expanded = string.gsub(bound, "<leader>", leader .. " ")
 				if bound == key or expanded == key then
-					sched.spawn(spec.Run, invocation(""))
+					sched.spawn(invoked(spec.Run), invocation(""))
 					sched.settle()
 					return
 				end
@@ -2921,7 +3432,7 @@ function H7TestHarness:Window(spec)
 		if not spec then
 			error("unknown command /" .. tostring(name), 2)
 		end
-		sched.spawn(spec.Run, invocation(args))
+		sched.spawn(invoked(spec.Run), invocation(args))
 		sched.settle()
 	end
 
@@ -3060,6 +3571,17 @@ function H7TestHarness:SetAbout(fields)
 	end
 end
 
+function H7TestHarness:Bind(action: string, keys: { string })
+	assert(type(action) == "string" and type(keys) == "table", "Bind needs an action id and its keys")
+	self._bound[action] = table.clone(keys)
+	self._sched.settle()
+end
+
+function H7TestHarness:Provide(plugin: string, api)
+	assert(type(plugin) == "string" and type(api) == "table", "Provide needs a plugin name and its exports")
+	self._provided[plugin] = api
+end
+
 function H7TestHarness:Store(name: string)
 	return copy(self:_store(name).data)
 end
@@ -3068,6 +3590,61 @@ end
 function H7TestHarness:SetStore(name: string, version: number, contents)
 	storeDecl(name)
 	self._stores[name] = { version = version, data = copy(contents or {}) }
+end
+
+--- What `item` of Grant or Deny names: "service", "param" or "scope", with
+--- its service's key. Raises for one plugin.toml does not declare.
+local function grantItem(item: string, level: number): (string, string)
+	local key, sub = string.match(tostring(item), "^([%w_]+)%.([%w_]+)$")
+	key = string.lower(key or tostring(item))
+	local decl
+	for k, d in manifest.services or {} do
+		if string.lower(k) == key then
+			decl = d
+		end
+	end
+	if decl ~= nil and sub == nil and not string.find(tostring(item), ".", 1, true) then
+		return "service", key
+	end
+	if decl ~= nil and sub ~= nil and type(decl) == "table" then
+		if sub ~= "version" and sub ~= "why" and sub ~= "scopes" and decl[sub] ~= nil then
+			return "param", key
+		end
+		if table.find(decl.scopes or {}, sub) then
+			return "scope", key
+		end
+	end
+	error("H7Test: " .. tostring(item) .. " is not declared in plugin.toml [services]", level + 1)
+end
+
+--- The item the user declined that leaves service name out, if any.
+function H7TestHarness:_declined(name: string): string?
+	local key = string.lower(name)
+	for item in self._denied or {} do
+		if item == key or string.sub(item, 1, #key + 1) == key .. "." then
+			return item
+		end
+	end
+	return nil
+end
+
+function H7TestHarness:Grant(item: string)
+	local kind, key = grantItem(item, 2)
+	self._denied = self._denied or {}
+	for denied in self._denied do
+		if denied == string.lower(item) or (kind == "service" and string.sub(denied, 1, #key + 1) == key .. ".") then
+			self._denied[denied] = nil
+		end
+	end
+end
+
+function H7TestHarness:Deny(item: string)
+	local kind, key = grantItem(item, 2)
+	if kind == "scope" then
+		error("H7Test:Deny(" .. item .. "): the harness's mocks do not check named scopes yet; deny the service (" .. key .. ") instead", 2)
+	end
+	self._denied = self._denied or {}
+	self._denied[string.lower(item)] = true
 end
 
 function H7TestHarness:Start()
@@ -3173,6 +3750,8 @@ local function newHarness()
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
+		_provided = {},
+		_bound = {},
 		_instance = nil,
 		Logs = {},
 		Problems = {},
@@ -3184,6 +3763,18 @@ local function newHarness()
 		end,
 		Advance = function(_self, ms)
 			sched.advance(ms)
+		end,
+	}
+	h.Clipboard = {
+		Copied = {},
+		-- What Clipboard:Read gives in an invoked Run (nil: nothing).
+		Set = function(self, text)
+			assert(text == nil or type(text) == "string", "Set needs a string or nil")
+			self._text = text
+		end,
+		-- True: the window cannot copy or read (Copy gives false, Read nil).
+		Refuse = function(self, on)
+			self._refuse = on and true or nil
 		end,
 	}
 	h.Model = {
@@ -3198,6 +3789,25 @@ local function newHarness()
 		_stubs = {},
 		Stub = function(self, program, args, result)
 			table.insert(self._stubs, { program = program, args = args, result = result })
+		end,
+	}
+	h.Fs = {
+		-- By keyOf: { path, text }.
+		_files = {},
+		SetFile = function(self, path, text)
+			local p, err = fsPath(h, path)
+			if not p then
+				error("H7Test: Fs:SetFile: " .. err.message, 2)
+			end
+			self._files[keyOf(p)] = if text == nil then nil else { path = p, text = tostring(text) }
+		end,
+		File = function(self, path)
+			local p, err = fsPath(h, path)
+			if not p then
+				error("H7Test: Fs:File: " .. err.message, 2)
+			end
+			local f = self._files[keyOf(p)]
+			return f and f.text
 		end,
 	}
 	h.Net = {
@@ -3307,6 +3917,19 @@ local function newHarness()
 				self._waiting = {}
 				for _, answer in waiting do
 					answer()
+				end
+				sched.settle()
+			end
+		end,
+		_healthHeld = false,
+		_healthWaiting = {},
+		HoldHealth = function(self, on)
+			self._healthHeld = on == true
+			if not self._healthHeld then
+				local waiting = self._healthWaiting
+				self._healthWaiting = {}
+				for i = #waiting, 1, -1 do
+					waiting[i]()
 				end
 				sched.settle()
 			end

@@ -264,6 +264,23 @@ pub fn trust(home: &Path, dir: &Path) -> io::Result<()> {
     write_trusted(home, &value)
 }
 
+/// Drops what `trusted.json` kept for folder *code*: 0.4's `allowed`, the
+/// permissions given to a folder's `.h7/scripts` plugins, which 0.5.0 no
+/// longer loads (spec 20.1). The folders trusted for their own Claude
+/// settings stay, and so does any other key. True when something was
+/// dropped. A file that cannot be read is an error and is left as it is.
+pub fn drop_folder_code_trust(home: &Path) -> io::Result<bool> {
+    if !home.join("trusted.json").exists() {
+        return Ok(false);
+    }
+    let mut value = trusted_to_change(home)?;
+    let dropped = (value.as_object_mut()).is_some_and(|map| map.remove("allowed").is_some());
+    if dropped {
+        write_trusted(home, &value)?;
+    }
+    Ok(dropped)
+}
+
 /// Whether the user let plugin `plugin`, loaded from dev folder `dir`
 /// (`h7 plugin dev`), have `permission`: `"dev_allowed": {"<dir>":
 /// {"<plugin>": [...]}}` in `trusted.json`. Kept by folder, never by name
@@ -708,18 +725,26 @@ fn copy_aside_as(home: &Path, path: &Path, text: &str, prefix: &str) -> io::Resu
     Ok(backup)
 }
 
-/// Held while `chats.json` is read, changed and written, so two threads
-/// that change it never lose each other's change.
-static EXTRAS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held while a home's `chats.json` is read, changed and written, so two
+/// threads that change it never lose each other's change. One lock for
+/// each file, by its path as [`unwritten`] keeps it: a write in one home
+/// never waits for another home's. Each is made once and lives as long as
+/// the process (a server has one home; tests a few hundred).
+fn extras_lock(home: &Path) -> &'static Mutex<()> {
+    static EXTRAS: Mutex<BTreeMap<PathBuf, &'static Mutex<()>>> = Mutex::new(BTreeMap::new());
+    let mut locks = EXTRAS.lock().unwrap_or_else(PoisonError::into_inner);
+    let made = || &*Box::leak(Box::new(Mutex::new(())));
+    locks.entry(extras_path(home)).or_insert_with(made)
+}
 
-fn extras_held() -> std::sync::MutexGuard<'static, ()> {
-    EXTRAS
+fn extras_held(home: &Path) -> std::sync::MutexGuard<'static, ()> {
+    extras_lock(home)
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// `lock` ([`EXTRAS`]), waiting at most `wait`: `None` if another still
-/// holds it then.
+/// `lock` ([`extras_lock`]), waiting at most `wait`: `None` if another
+/// still holds it then.
 fn held_within(lock: &Mutex<()>, wait: Duration) -> Option<std::sync::MutexGuard<'_, ()>> {
     let deadline = Instant::now() + wait;
     loop {
@@ -734,9 +759,9 @@ fn held_within(lock: &Mutex<()>, wait: Duration) -> Option<std::sync::MutexGuard
     }
 }
 
-/// How long writing chats.json kept in memory waits for another writer.
-/// Tests write chats.json side by side under the one lock, each write
-/// synced: on a slow disk one can take more than a tenth of a second.
+/// How long writing chats.json kept in memory waits for another writer
+/// of the same file. Each write is synced: on a slow disk one can take
+/// more than a tenth of a second.
 const EXTRAS_WAIT: Duration = if cfg!(test) {
     Duration::from_millis(1000)
 } else {
@@ -750,7 +775,7 @@ pub fn update_extras(
     id: &str,
     change: impl FnOnce(&mut ChatExtras),
 ) -> io::Result<()> {
-    let _held = extras_held();
+    let _held = extras_held(home);
     let mut extras = read_extras(home)?;
     change(extras.entry(id.to_string()).or_default());
     save_extras(home, &extras)
@@ -760,7 +785,7 @@ pub fn update_extras(
 /// new id: its name (and who named it) and pin follow it. What `to`
 /// already has wins.
 pub fn move_extras(home: &Path, from: &str, to: &str) -> io::Result<()> {
-    let _held = extras_held();
+    let _held = extras_held(home);
     let mut extras = read_extras(home)?;
     let Some(old) = extras.remove(from) else {
         return Ok(());
@@ -894,7 +919,7 @@ pub fn update_plugin_meta(
             format!("a meta value nests at most {PLUGIN_META_DEPTH} tables deep"),
         ));
     }
-    let _held = extras_held();
+    let _held = extras_held(home);
     let mut extras = read_extras(home)?;
     let entry = extras.entry(chat.to_string()).or_default();
     let all = (entry.other.entry(PLUGINS.to_string())).or_insert_with(|| Value::Object(Map::new()));
@@ -955,7 +980,7 @@ pub fn update_plugin_meta(
 /// Gives chat `to` (a fork of `from`) the meta keys plugins marked to be
 /// inherited; what `to` has already wins.
 pub fn copy_inheritable(home: &Path, from: &str, to: &str) -> io::Result<()> {
-    let _held = extras_held();
+    let _held = extras_held(home);
     let mut extras = read_extras(home)?;
     let Some(all) = (extras.get(from))
         .and_then(|e| e.other.get(PLUGINS))
@@ -1069,7 +1094,7 @@ pub fn keep_unwritten_extras() {
 /// Writes the chats.json kept in memory for lack of room, if there is
 /// one. An error while it still cannot be written: it stays in memory.
 pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
-    write_unwritten_held(home, &EXTRAS)
+    write_unwritten_held(home, extras_lock(home))
 }
 
 /// [`write_unwritten_extras`] at the server's stop. A write of chats.json
@@ -1077,10 +1102,10 @@ pub fn write_unwritten_extras(home: &Path) -> io::Result<()> {
 /// for lack of room, so it is waited for (a bounded time) first: an
 /// error if it is still at work then.
 pub fn write_unwritten_extras_last(home: &Path) -> io::Result<()> {
-    write_settled(home, &EXTRAS)
+    write_settled(home, extras_lock(home))
 }
 
-/// [`write_unwritten_extras_last`], with `lock` held as [`EXTRAS`].
+/// [`write_unwritten_extras_last`], with `lock` held as [`extras_lock`].
 fn write_settled(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
     let settled = held_within(lock, EXTRAS_WAIT).is_some();
     if !settled {
@@ -1097,7 +1122,7 @@ fn busy() -> io::Error {
     )
 }
 
-/// [`write_unwritten_extras`], with `lock` held as [`EXTRAS`]. A try
+/// [`write_unwritten_extras`], with `lock` held as [`extras_lock`]. A try
 /// that leaves the change waiting says so, so the disk is not reported
 /// to have room meanwhile.
 fn write_unwritten_held(home: &Path, lock: &Mutex<()>) -> io::Result<()> {
@@ -1223,7 +1248,7 @@ fn kept_extras(path: &Path) -> Option<(AllExtras, bool)> {
 /// replaces, and whether that was checked: not while the file cannot be
 /// read. One the file changed under (by hand) is dropped: that change
 /// wins, and the server tells the windows (see [`take_dropped_extras`]).
-/// Called without [`EXTRAS`] held too (a list), so a retry or a newer
+/// Called without [`extras_lock`] held too (a list), so a retry or a newer
 /// change may come while the disk is read.
 fn kept(path: &Path, read: fn(&Path) -> io::Result<Option<Vec<u8>>>) -> Option<(Unwritten, bool)> {
     for _ in 0..3 {
@@ -1307,6 +1332,41 @@ mod tests {
     fn meta_of(home: &Path, chat: &str, plugin: &str) -> Map<String, Value> {
         let extras = read_extras(home).unwrap().remove(chat).unwrap_or_default();
         plugin_meta(&extras, plugin)
+    }
+
+    // The lock on chats.json is one for each home: tests (or anything
+    // else) writing chats.json in other homes never hold up this one's
+    // writers, while two writers of one home still take turns.
+    #[test]
+    fn a_write_of_chats_json_waits_only_for_its_own_home() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (a.path(), b.path());
+        assert!(std::ptr::eq(extras_lock(a), extras_lock(a)));
+        assert!(!std::ptr::eq(extras_lock(a), extras_lock(b)));
+        let full = || Err(io::Error::from(io::ErrorKind::StorageFull));
+        let mut extras = AllExtras::new();
+        extras.entry("c1".into()).or_default().name = Some("kept".into());
+        settle(extras_path(a), &extras, full(), true).unwrap();
+        settle(extras_path(b), &extras, full(), true).unwrap();
+        // Another thread is in the middle of a write of a's chats.json.
+        let held = extras_held(a);
+        // b's kept change is written at once, and b's writers go ahead.
+        write_unwritten_extras(b).unwrap();
+        assert!(fs::read_to_string(extras_path(b)).unwrap().contains("kept"));
+        let (done, finished) = std::sync::mpsc::channel();
+        let b_home = b.to_path_buf();
+        std::thread::spawn(move || {
+            let renamed = update_extras(&b_home, "c1", |e| e.name = Some("renamed".into()));
+            done.send(renamed.is_ok()).unwrap();
+        });
+        let renamed = finished.recv_timeout(Duration::from_secs(30));
+        assert_eq!(renamed, Ok(true), "a write in b waited for a's lock");
+        // a's own writer still waits its turn, and says so.
+        let error = write_unwritten_extras(a).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        drop(held);
+        write_unwritten_extras(a).unwrap();
+        assert!(fs::read_to_string(extras_path(a)).unwrap().contains("kept"));
     }
 
     #[test]
@@ -1437,7 +1497,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let path = extras_path(home);
-        // EXTRAS's stand-in: the other tests' writers are not held up.
+        // The home's lock's stand-in, which the test holds itself.
         static LOCK: Mutex<()> = Mutex::new(());
         fs::write(&path, r#"{"c1": {"name": "old"}}"#).unwrap();
         let mut extras = read_extras(home).unwrap();
@@ -1490,7 +1550,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         let path = extras_path(home);
-        // EXTRAS's stand-in: the other tests' writers are not held up.
+        // The home's lock's stand-in, which the test holds itself.
         static LOCK: Mutex<()> = Mutex::new(());
         let (release, wait) = std::sync::mpsc::channel::<()>();
         let (taken, is_taken) = std::sync::mpsc::channel::<()>();
@@ -1530,7 +1590,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let home = home.path().to_path_buf();
         let path = extras_path(&home);
-        // EXTRAS's stand-in: the other tests' writers are not held up.
+        // The home's lock's stand-in, which the test holds itself.
         static LOCK: Mutex<()> = Mutex::new(());
         let (taken, is_taken) = std::sync::mpsc::channel::<()>();
         // A write at work on another thread, which then finds the disk
@@ -1951,6 +2011,39 @@ mod tests {
         trust(home.path(), &b).unwrap();
         assert!(trusted(home.path(), &a));
         assert!(trusted(home.path(), &b));
+    }
+
+    #[test]
+    fn folder_code_trust_is_dropped_and_folder_trust_stays() {
+        let home = tempfile::tempdir().unwrap();
+        let a = home.path().join("a");
+        fs::create_dir_all(&a).unwrap();
+        // No file: nothing to drop, and none is made.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+        assert!(!home.path().join("trusted.json").exists());
+
+        // A 0.4 trusted.json: v1 folder plugins' permissions under
+        // `allowed`, and a key of a newer H7.
+        let key = folder_key(&a);
+        let old = json!({
+            "version": 1,
+            "folders": [key],
+            "allowed": {key.clone(): {"hello": ["http"]}},
+            "newer": true,
+        });
+        let file = home.path().join("trusted.json");
+        fs::write(&file, old.to_string()).unwrap();
+        assert!(drop_folder_code_trust(home.path()).unwrap());
+        let now: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(now, json!({"version": 1, "folders": [key], "newer": true}));
+        assert!(trusted(home.path(), &a));
+        // Once is enough.
+        assert!(!drop_folder_code_trust(home.path()).unwrap());
+
+        // One that cannot be read is left as it is.
+        fs::write(&file, "{\"allowed\": [").unwrap();
+        assert!(drop_folder_code_trust(home.path()).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{\"allowed\": [");
     }
 
     #[test]

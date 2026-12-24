@@ -123,6 +123,7 @@ pub struct JsonObject(pub serde_json::Map<String, serde_json::Value>);
 impl mlua::FromLua for JsonObject {
     fn from_lua(value: mlua::Value, lua: &mlua::Lua) -> mlua::Result<Self> {
         use mlua::LuaSerdeExt;
+        h7_api::glue::check_json_size(&value)?;
         lua.from_value(value)
             .map(JsonObject)
             .map_err(|err| bad_argument(format!("not a JSON object: {err}")))
