@@ -132,7 +132,7 @@ const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "pi
 
 impl Lock {
     /// A version-1 lock, as version 2.
-    fn upgrade(&mut self) {
+    pub(crate) fn upgrade(&mut self) {
         if self.version >= LOCK_VERSION {
             return;
         }

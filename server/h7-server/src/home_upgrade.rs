@@ -25,8 +25,14 @@
 //! plugins and no recorded default is not one (a plugin author's test
 //! home, say): those still load while H7 runs v1 plugins.
 //!
+//! `h7-server seed` upgrades first too: an update (h7up) runs the new
+//! version's seed before its first start, and `h7 plugin` runs it before
+//! each command. Seeding a 0.4 home that was not upgraded would put this
+//! H7's defaults over 0.4's unedited ones, and could leave nothing to
+//! tell it from a 0.5 home.
+//!
 //! Once looked at, the home gets the marker [`MARKER`] and is never looked
-//! at again; a fresh home gets it on its first start. Going back to 0.4
+//! at again; a fresh home gets it on its first start (or seed). Going back to 0.4
 //! restores `scripts.v1/` and removes the marker.
 //!
 //! The notices wait in [`NOTICES`] until a window on a thread has them:
@@ -115,6 +121,9 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
     if is_04(home, &lock) {
         let held = h7_core::plugins_lock::exclusive(home, WAIT);
         let moved = match held {
+            // `h7-server seed` upgrades too: one that ran while this
+            // waited for the lock has upgraded the home already.
+            Ok(_held) if upgraded_meanwhile(home) => Ok(()),
             Ok(_held) => move_plugins(home, &mut done),
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 done.wait = true;
@@ -156,6 +165,14 @@ pub fn upgrade(home: &Path) -> io::Result<Upgraded> {
         done.notices = unheard(home);
     }
     Ok(done)
+}
+
+/// Whether another process (a server start, `h7-server seed`) upgraded
+/// the home since this one looked: it is marked, or its lockfile no
+/// longer records 0.4's defaults. One that cannot be read now is left
+/// to the upgrade, which puts everything back when it cannot read it.
+fn upgraded_meanwhile(home: &Path) -> bool {
+    home.join(MARKER).exists() || lock_in(&home.join(OLD)).is_ok_and(|lock| !is_04(home, &lock))
 }
 
 /// Puts back an upgrade a stopped server left part way ([`JOURNAL`]), so
@@ -252,15 +269,19 @@ fn is_04(home: &Path, lock: &Lock) -> bool {
     })
 }
 
-/// The lockfile in `dir`; empty when there is none, an error when it
-/// cannot be read or does not parse.
+/// The lockfile in `dir`, as version 2; empty when there is none, an
+/// error when it cannot be read or does not parse.
 fn lock_in(dir: &Path) -> io::Result<Lock> {
     let text = match fs::read_to_string(dir.join("lock.json")) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Lock::default()),
         Err(e) => return Err(e),
     };
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(io::Error::other)
+    let mut lock: Lock =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(io::Error::other)?;
+    // A version-1 entry of the user's that is kept gets what version 2 has.
+    lock.upgrade();
+    Ok(lock)
 }
 
 /// Fails at `step` when a test asks it to.
@@ -594,6 +615,40 @@ mod tests {
         seed::seed_at_start(home.path()).unwrap();
         assert!(!scripts.join("status").exists());
         assert!(scripts.join("git/plugin.toml").is_file());
+    }
+
+    #[test]
+    fn a_version_1_lock_keeps_the_users_v2_plugins_as_version_2_entries() {
+        let home = home_04();
+        let path = home.path().join(OLD).join("lock.json");
+        let mut lock: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        lock["version"] = json!(1);
+        fs::write(&path, lock.to_string()).unwrap();
+        upgrade(home.path()).unwrap();
+        let fresh: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(fresh["version"], json!(LOCK_VERSION));
+        let fancy = &fresh["plugins"]["fancy"];
+        assert_eq!(fancy["explicit"], json!(true), "{fresh}");
+        assert_eq!(fancy["installed_at"], json!(seed::UNKNOWN_TIME), "{fresh}");
+        // 0.4's own lockfile is kept as it was.
+        let kept = fs::read_to_string(home.path().join(V1_DIR).join("lock.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&kept).unwrap(), lock);
+    }
+
+    #[test]
+    fn an_upgrade_done_by_another_process_meanwhile_is_seen() {
+        let home = home_04();
+        assert!(!upgraded_meanwhile(home.path()));
+        upgrade(home.path()).unwrap();
+        assert!(upgraded_meanwhile(home.path()));
+        // Even before the other process marked the home: its fresh
+        // lockfile records no 0.4 default.
+        fs::remove_file(home.path().join(MARKER)).unwrap();
+        assert!(upgraded_meanwhile(home.path()));
+        // A lockfile that cannot be read is left to the upgrade.
+        let other = home_04();
+        fs::write(other.path().join(OLD).join("lock.json"), "{").unwrap();
+        assert!(!upgraded_meanwhile(other.path()));
     }
 
     #[test]
