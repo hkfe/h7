@@ -461,19 +461,6 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
     );
 }
 
-fn errors(pieces: &[h7_lua::Ui]) -> Vec<String> {
-    pieces
-        .iter()
-        .filter_map(|u| match &u.piece {
-            UiPiece::Notice {
-                text,
-                level: h7_protocol::Level::Error,
-            } => Some(text.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The working words the bundled scripts keep for clients.
 fn words_piece(scripts: &Scripts) -> (Vec<String>, Option<u64>, Option<Style>) {
     scripts
