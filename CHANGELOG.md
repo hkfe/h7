@@ -431,6 +431,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **`/dispatch` works on a real server.** `/dispatch <message>`,
+  `/dispatch status` and `/dispatch clean` waited on Git and the model
+  inside the command's `Run`, which H7 refuses with `h7/not_async`; the
+  test mock let it pass. dispatch 0.5.3 runs that work in a task.
+- **The idle action cannot read the clipboard.** `Clipboard:Read` gave
+  an `IdleSpec.Run` the clipboard, though nobody pressed a key. Only a
+  key or command the user invokes reads it now, as the contract says.
+- **`h7 plugin test` mocks Secrets and the clipboard as H7 does.**
+  `H7TestHarness:SetSecret` sets a secret setting, `Secrets:Get` then
+  gives a Secret, and the Net mock sends it only as H7 would (its hosts,
+  set, the plugin's own). The clipboard answers later, as a window does,
+  and a key's or command's `Run` cannot `Await` a service's answer, so
+  a spec no longer passes on code H7 refuses with `h7/not_async`.
 - R1b: /clear opens the new chat in the thread's folder (#693)
 - R8: launch hygiene for claude (#694)
 - R1a: a draft per thread; a failed send returns to its thread (#696)
