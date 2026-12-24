@@ -344,10 +344,12 @@ mod tests {
         let m = manifest(
             &dir.path().join("q"),
             "secrets = \"^2.0\"\n\
-             [settings.token]\ntype = \"string\"\nsecret = true\nhosts = [\"api.example.com\"]\n",
+             net = { version = \"^2.0\", hosts = [\"api.example.com\"] }\n\
+             [settings.token]\ntype = \"string\"\nsecret = true\noptional = true\n\
+             hosts = [\"api.example.com\"]\n",
         );
-        assert_eq!(items(&m), ["secrets"]);
-        let (g, left_out) = grant(&m, |_| false).unwrap();
+        assert_eq!(items(&m), ["net", "net(hosts=api.example.com)", "secrets"]);
+        let (g, left_out) = grant(&m, |i| i.starts_with("net")).unwrap();
         assert!(!g.declares("Secrets"));
         assert_eq!(left_out, ["secrets"]);
     }
