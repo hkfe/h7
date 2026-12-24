@@ -653,8 +653,9 @@ class RepoTest(unittest.TestCase):
             "notifications", "saver", "status", "themes", "thinking", "usage",
             "working", "worktrees",
         }
-        # Listed until plan M8.9 deletes its folder (decision D3).
-        leaving = {"sparkle"}
+        # None leaving: sparkle's folder went once motion carried its
+        # presets (plan M8.9, decision D3).
+        leaving: set[str] = set()
         data = tomllib.loads((ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8"))
         entries = {name: entry for name, entry in data["plugins"].items() if "removed" not in entry}
         self.assertEqual(set(entries) - leaving, kept)
