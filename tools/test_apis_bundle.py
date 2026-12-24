@@ -180,12 +180,17 @@ class LayoutTest(unittest.TestCase):
         self.assertIn("MaybeList: (self: SettingsView, key: string) -> ReadValue<{ string }?>,",
                       [line.strip() for line in block("settings/Settings.d.luau", "export type SettingsView = {")])
 
-    def test_folded_batches_can_be_decorated(self):
+    def test_decorations_take_the_rows_a_real_host_draws(self):
+        # No batch rows in 2.0: a folded batch is the client's own line, so
+        # a decoration takes its tool rows. Custom rows draw themselves.
         text = (APIS / "ui" / "UI.d.luau").read_text(encoding="utf-8")
-        self.assertIn('"tool" | "batch" |', text)
+        self.assertNotIn('"batch"', text)
+        self.assertIn('export type DecoratedRowKind = "user" | "assistant" | "thinking" | "tool" | "notice"', text)
+        self.assertIn("Rows: DecoratedRowKind | { DecoratedRowKind },", text)
         members = tags("ui/UI.d.luau", "declare extern type ChatRow with")
-        self.assertIn("--- @scope sessions.read", members["Batch"])
-        self.assertIn('Rows = "batch"', (APIS / "ui" / "examples" / "batch-label.luau").read_text(encoding="utf-8"))
+        self.assertNotIn("Batch", members)
+        self.assertIn("--- @scope sessions.read", members["Result"])
+        self.assertIn('Rows = "tool"', (APIS / "ui" / "examples" / "tool-label.luau").read_text(encoding="utf-8"))
 
     def test_json_has_no_nil_and_null_is_opaque(self):
         core = (APIS / "_shared" / "Core.d.luau").read_text(encoding="utf-8")
@@ -517,10 +522,9 @@ class LayoutTest(unittest.TestCase):
                     self.assertNotIn(word, read_only)
                     self.assertIn(word, meta["scopes"][strong]["plain"])
 
-    def test_batch_rows_have_their_own_id(self):
-        # An open batch shows its row and its calls' rows at once.
-        doc = " ".join(tags("ui/UI.d.luau", "declare extern type ChatRow with")["Id"])
-        self.assertIn('A batch row has its own id, "batch:" and its first tool call\'s id', doc)
+    def test_a_folded_batch_has_its_own_focus_id(self):
+        # An open batch shows its line and its calls' rows at once, so the
+        # test harness focuses the line by an id of its own.
         self.assertIn('"batch:<first tool call id>"', (APIS / "_test" / "H7Test.d.luau").read_text(encoding="utf-8"))
 
     def test_optional_settings_of_every_type(self):
