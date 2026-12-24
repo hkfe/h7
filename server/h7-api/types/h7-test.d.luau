@@ -3483,6 +3483,13 @@ export type GitMock = {
 }
 
 --- @since 2.0
+export type ChatMock = {
+	--- Each Chat:Fork: the thread forked, the new one, its name, AtEntry
+	--- and how many entries it got.
+	Forks: { { From: string, To: string, Name: string, AtEntry: string?, Entries: number } },
+}
+
+--- @since 2.0
 export type AgentsMock = {
 	--- Each Agents:Start spec, in order. A started thread is a FakeSession.
 	Started: { StartSpec },
@@ -3493,6 +3500,9 @@ export type AgentsMock = {
 }
 
 --- @since 2.0
+--- One slot per plugin, as in H7: a new Connect retires the older
+--- connection (its Set, Clear and Remove then do nothing). Set checks the
+--- Activity as H7 does. The 4 s gap between updates is left out.
 export type PresenceMock = {
 	--- What the provider shows now: nil once cleared or disconnected.
 	Activity: Activity?,
@@ -3500,7 +3510,8 @@ export type PresenceMock = {
 	Sent: { Activity | "clear" },
 	--- Each Connect's options, in order.
 	Connects: { { Provider: string, AppId: string? } },
-	--- Set every connection's Status, as the provider would.
+	--- Set every connection's Status, as the provider would. It starts
+	--- "off", as H7's does before anything is shown.
 	SetStatus: (self: PresenceMock, state: "connecting" | "connected" | "unavailable" | "off", detail: string?) -> (),
 }
 
@@ -3626,6 +3637,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Git: GitMock
 	--- @since 2.0
+	Chat: ChatMock
+	--- @since 2.0
 	History: HistoryMock
 	--- @since 2.0
 	Backends: BackendsMock
@@ -3686,6 +3699,11 @@ declare extern type H7TestHarness with
 	--- thread's chat id, a folder path, "").
 	--- @since 2.0
 	function Store(self, name: string): { [string]: any }
+	--- Seed a store as an older version wrote it (its contents as Store
+	--- gives them), to test migrations: the plugin's first read runs its
+	--- Storage:Migrate steps from that version.
+	--- @since 2.0
+	function SetStore(self, name: string, version: number, contents: { [string]: any }?): ()
 	--- Grant a scope the manifest declares ("fs.write", "net.hosts"), as
 	--- the user's consent would. A bare service key ("net") means the
 	--- service itself and every scope of it the manifest declares. Every
@@ -3707,6 +3725,9 @@ declare extern type H7TestHarness with
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
 	--- does before it shows a prompt. nil: no narrower, or it passed. An
 	--- error or an overrun in the narrower gives { Verdict = "ask" }, as in H7.
+	--- The verdict is what the gate takes: a deny's Reason trimmed and cut
+	--- to 500 characters ("no reason given" when empty), and an Offer only
+	--- of the scopes req.Offer holds.
 	--- @since 2.0
 	function Approve(self, req: ApprovalRequest): Verdict?
 	--- Whether this plugin has a narrower set now (Approvals:Narrow, not yet
@@ -3731,6 +3752,10 @@ declare extern type H7TestHarness with
 	--- A dependency with no Provide acts as one that is not installed.
 	--- @since 2.0
 	function Provide(self, plugin: string, api: {}): ()
+	--- What this plugin gave Plugins:Export, as a consumer gets it: its
+	--- functions return Futures, its live values stay live.
+	--- @since 2.0
+	function Exported(self): any
 	--- What h7:About() returns: these fields over the test defaults
 	--- (Version "0.5.0-test", Os "linux", Home "/home/tester/.h7"...).
 	--- @since 2.0
