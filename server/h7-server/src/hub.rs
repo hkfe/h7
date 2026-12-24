@@ -4071,12 +4071,14 @@ impl Hub {
             }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
-                // for scripts that listen for its `claude.*` kind.
+                // for scripts that listen for its `claude.*` kind, and
+                // v2 plugins that connected `Backends.Hook`.
                 Update::Event(h7_core::Event::Hook {
                     event,
                     input,
                     tool_use_id,
                 }) => {
+                    self.plugins_v2.core().hooked(session_id, &event, &input);
                     if let Some(session) = session {
                         self.plugins
                             .hook(session_id, session, &event, input, tool_use_id);
