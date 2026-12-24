@@ -26,6 +26,17 @@ pub enum Entry {
     },
     /// The conversation was compacted here.
     Compacted,
+    /// A background task ended: Claude Code's `<task-notification>`. The
+    /// file can hold one task's more than once (as it was queued, and as
+    /// Claude read it).
+    TaskEnded {
+        task_id: String,
+        /// The tool call that started it, if the note says.
+        tool_use_id: Option<String>,
+        /// `completed`, `failed` or another word of the CLI's.
+        status: String,
+        summary: String,
+    },
 }
 
 /// Loads a chat's entries. Lines it does not know are skipped. Only the
@@ -309,8 +320,12 @@ fn line_entries(value: &Value) -> Vec<Entry> {
     }
     match value["type"].as_str().unwrap_or_default() {
         "user" => {
+            let mut entries = message_text(value).map_or_else(Vec::new, |t| tasks_ended(&t));
             if let Some(text) = user_text(value) {
-                return vec![Entry::User(text)];
+                entries.push(Entry::User(text));
+            }
+            if !entries.is_empty() {
+                return entries;
             }
             blocks(value)
                 .filter(|b| b["type"] == "tool_result")
@@ -333,8 +348,51 @@ fn line_entries(value: &Value) -> Vec<Entry> {
             })
             .collect(),
         "system" if value["subtype"] == "compact_boundary" => vec![Entry::Compacted],
+        // Queued while Claude worked: this line has the time it ended.
+        "queue-operation" => tasks_ended(value["content"].as_str().unwrap_or_default()),
+        // Read by Claude in the middle of a turn.
+        "attachment" if value["attachment"]["type"] == "queued_command" => {
+            tasks_ended(value["attachment"]["prompt"].as_str().unwrap_or_default())
+        }
         _ => Vec::new(),
     }
+}
+
+/// The text of a `user` line that is no tool result.
+fn message_text(value: &Value) -> Option<String> {
+    match &value["message"]["content"] {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(items) if items.iter().all(|i| i["type"] != "tool_result") => {
+            Some(content_text(&value["message"]["content"]))
+        }
+        _ => None,
+    }
+}
+
+/// The `<task-notification>`s `text` starts with. One further on is only
+/// quoted, by the user or in an answer.
+fn tasks_ended(text: &str) -> Vec<Entry> {
+    const OPEN: &str = "<task-notification>";
+    const CLOSE: &str = "</task-notification>";
+    let mut entries = Vec::new();
+    let mut rest = text.trim_start();
+    while let Some(inner) = rest.strip_prefix(OPEN)
+        && let Some(end) = inner.find(CLOSE)
+    {
+        let note = &inner[..end];
+        rest = inner[end + CLOSE.len()..].trim_start();
+        // A note with no status is on a task that goes on.
+        let Some(status) = tag(note, "status") else {
+            continue;
+        };
+        entries.push(Entry::TaskEnded {
+            task_id: tag(note, "task-id").unwrap_or_default(),
+            tool_use_id: tag(note, "tool-use-id").filter(|id| !id.is_empty()),
+            status,
+            summary: tag(note, "summary").unwrap_or_default(),
+        });
+    }
+    entries
 }
 
 /// What the user typed in a `user` line, if it is a real user message:

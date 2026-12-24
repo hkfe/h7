@@ -873,3 +873,63 @@ fn rfc3339_parses_fractions_and_zulu() {
         assert_eq!(rfc3339_ms(bad), None, "{bad}");
     }
 }
+
+// A background subagent's end is only in Claude Code's note of it, which
+// was skipped: reopened, the chat said the subagent had failed.
+#[test]
+fn a_background_tasks_end_is_read_from_each_line_that_tells_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let note = |task: &str, status: &str| {
+        format!(
+            "<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>toolu_{task}</tool-use-id>\n\
+             <status>{status}</status>\n<summary>Agent \"{task}\" ended</summary>\n\
+             <result>said <status>odd</status></result>\n</task-notification>"
+        )
+    };
+    let ended = |task: &str, status: &str| Entry::TaskEnded {
+        task_id: task.into(),
+        tool_use_id: Some(format!("toolu_{task}")),
+        status: status.into(),
+        summary: format!("Agent \"{task}\" ended"),
+    };
+    let user = |content: serde_json::Value| json!({"type":"user","message":{"role":"user","content":content}});
+    let lines = [
+        json!({"type":"queue-operation","operation":"enqueue","content":note("a", "completed"),
+               "timestamp":"2026-12-03T10:00:00Z"}),
+        user(json!(note("a", "completed"))),
+        json!({"type":"attachment","attachment":{"type":"queued_command","prompt":note("b", "failed")}}),
+        user(
+            json!([{"type":"text","text":format!("{}\n{}\nand go on", note("c", "completed"), note("d", "killed"))}]),
+        ),
+        // Not the end of a task: a message queued, a note quoted, one of progress.
+        json!({"type":"queue-operation","operation":"enqueue","content":"typed"}),
+        json!({"type":"queue-operation","operation":"dequeue"}),
+        user(json!(format!("what is {}", note("e", "completed")))),
+        user(json!(
+            "<task-notification>\n<task-id>f</task-id>\n</task-notification>"
+        )),
+        user(json!([{"type":"tool_result","tool_use_id":"t","content":note("g", "completed")}])),
+    ];
+    fs::write(&path, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let entries = load_timed_transcript(&path).unwrap();
+    assert_eq!(entries[0].0, Some(1_796_292_000_000));
+    let entries: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
+    assert_eq!(
+        entries,
+        [
+            ended("a", "completed"),
+            ended("a", "completed"),
+            ended("b", "failed"),
+            ended("c", "completed"),
+            ended("d", "killed"),
+            Entry::User("and go on".into()),
+            Entry::User(format!("what is {}", note("e", "completed"))),
+            Entry::ToolResult {
+                id: "t".into(),
+                output: note("g", "completed"),
+                is_error: false,
+            },
+        ]
+    );
+}

@@ -209,6 +209,88 @@ async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
     assert!(line.contains("45k context"), "{line}");
 }
 
+// Reopened, a chat said its background subagents had failed, just now: it
+// did not read Claude Code's notes of how they ended.
+#[tokio::test]
+async fn a_reopened_chats_background_agents_ended_as_the_chat_says() {
+    let server = Server::start();
+    let dir = server.temp.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let mut lines = vec![
+        json!({"type":"user","message":{"role":"user","content":"look into it"},"cwd":dir,
+               "sessionId":"chat-1","timestamp":"2026-12-03T10:00:00Z"}),
+    ];
+    for name in ["good", "bad", "open"] {
+        let call = format!("toolu_{name}");
+        lines.push(
+            json!({"type":"assistant","sessionId":"chat-1","timestamp":"2026-12-03T10:00:01Z",
+            "message":{"role":"assistant","content":[{"type":"tool_use","id":call,"name":"Agent",
+                "input":{"description":name,"subagent_type":"Explore","prompt":"go"}}]}}),
+        );
+        lines.push(json!({"type":"user","sessionId":"chat-1","timestamp":"2026-12-03T10:00:02Z",
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":call,
+                "content":[{"type":"text","text":format!("Async agent launched successfully.\nagentId: {name}1")}]}]}}));
+    }
+    for (name, status, at) in [
+        ("good", "completed", "2026-12-03T10:01:00Z"),
+        ("bad", "failed", "2026-12-03T10:02:00Z"),
+    ] {
+        let note = format!(
+            "<task-notification>\n<task-id>{name}1</task-id>\n<tool-use-id>toolu_{name}</tool-use-id>\n\
+             <status>{status}</status>\n<summary>Agent \"{name}\" {status}</summary>\n</task-notification>"
+        );
+        lines.push(
+            json!({"type":"queue-operation","operation":"enqueue","content":note,"timestamp":at}),
+        );
+        lines.push(
+            json!({"type":"user","sessionId":"chat-1","timestamp":"2026-12-03T10:03:00Z",
+            "message":{"role":"user","content":note}}),
+        );
+    }
+    lines.push(
+        json!({"type":"assistant","sessionId":"chat-1","timestamp":"2026-12-03T10:04:00Z",
+        "message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+    );
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(project.join("chat-1.jsonl"), text.join("\n")).unwrap();
+
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let transcript = opened["transcript"].as_array().unwrap();
+    // 2026-12-03T10:00:00Z
+    let start = 1_796_292_000_000_u64;
+    let agents: Vec<_> = (transcript.iter().filter(|e| e["kind"] == "agent"))
+        .map(|e| &e["agent"])
+        .map(|a| {
+            (
+                a["name"].as_str().unwrap(),
+                a["state"].as_str().unwrap(),
+                a["ended_at"].as_u64().unwrap() - start,
+            )
+        })
+        .collect();
+    assert_eq!(
+        agents,
+        [
+            ("good", "done", 60_000),
+            ("bad", "failed", 120_000),
+            // Nothing says how it ended: stopped, at the chat's last time.
+            ("open", "failed", 240_000),
+        ]
+    );
+    // The notes themselves are no messages.
+    let said: Vec<&Value> = (transcript.iter())
+        .filter(|e| e["kind"] == "user")
+        .map(|e| &e["text"])
+        .collect();
+    assert_eq!(said, ["look into it"]);
+}
+
 /// A window that draws the plugin API v2's segments and floats.
 fn window() -> Value {
     json!({"kind":"qa","name":"h7-qa","version":"0.5.0",
