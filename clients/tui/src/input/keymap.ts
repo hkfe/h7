@@ -9,12 +9,12 @@ import type { KeyBinding } from "../protocol"
 /** How long after a leader or a chord prefix which-key shows the next keys. */
 export const WHICH_KEY_MS = 400
 
-/** Keys H7 uses in every mode, which no binding takes (keymap.rs `CORE_KEYS`; test/keymap_parity.test.ts keeps them equal). */
+/** Keys H7 uses in every mode, which no binding takes (h7-manifest keys.rs `CORE_KEYS`; test/keymap_parity.test.ts keeps them equal). */
 export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
- * character (keymap.rs `INPUT_KEYS`): a binding for one would take it
+ * character (h7-manifest keys.rs `INPUT_KEYS`): a binding for one would take it
  * from them, so it never fires.
  */
 export const INPUT_KEYS = new Set([
