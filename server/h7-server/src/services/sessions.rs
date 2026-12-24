@@ -542,9 +542,7 @@ impl SessionsService {
 
     fn apply(&self, st: &mut State, id: &str, event: &Event) -> Option<TurnResult> {
         let now = self.clock.now_ms();
-        let Some(live) = st.live.get_mut(id) else {
-            return None;
-        };
+        let live = st.live.get_mut(id)?;
         let mut fired = Vec::new();
         let mut ended = None;
         // The CLI starts some turns itself (a background agent's

@@ -223,11 +223,9 @@ fn field(
     read: fn(&Lua, &Subagent) -> mlua::Result<Value>,
 ) -> mlua::Result<Value> {
     let (snapshot, source) = (a.clone(), source.clone());
-    let get = lua.create_function(move |lua, ()| {
-        match source.as_ref().and_then(|now| now()) {
-            Some(now) => read(lua, &now),
-            None => read(lua, &snapshot),
-        }
+    let get = lua.create_function(move |lua, ()| match source.as_ref().and_then(|now| now()) {
+        Some(now) => read(lua, &now),
+        None => read(lua, &snapshot),
     })?;
     value::read_value(lua, get)
 }
@@ -259,12 +257,15 @@ fn subagent(lua: &Lua, a: &Subagent, source: Option<Source>) -> mlua::Result<Val
     t.raw_set(
         "EndedAtMs",
         field(lua, a, &source, |_, a| {
-            Ok(a.ended_at_ms.map_or(Value::Nil, |ms| Value::Number(ms as f64)))
+            Ok(a.ended_at_ms
+                .map_or(Value::Nil, |ms| Value::Number(ms as f64)))
         })?,
     )?;
     t.raw_set(
         "Tools",
-        field(lua, a, &source, |_, a| Ok(Value::Number(f64::from(a.tools))))?,
+        field(lua, a, &source, |_, a| {
+            Ok(Value::Number(f64::from(a.tools)))
+        })?,
     )?;
     t.raw_set(
         "Tokens",

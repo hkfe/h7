@@ -32,8 +32,8 @@ use h7_lua::PluginId;
 use h7_lua::error::H7Error;
 use tokio::sync::watch;
 
-pub use super::sessions::TurnResult;
 use super::git::inside;
+pub use super::sessions::TurnResult;
 use super::{Caller, SCOPE_DENIED, TOO_MANY, UNAVAILABLE, bad_argument, error, need_scope};
 use crate::git::{Layout, layout};
 
@@ -195,8 +195,7 @@ pub fn may_start_in(cwd: &Path, folders: &[PathBuf]) -> bool {
     }
     let reached = (folders.iter())
         .any(|f| Layout::find(f).is_some_and(|l| layout::key(&l.main_root) == main));
-    reached
-        && (inside(&key, &main) || inside(&key, &format!("{main}.worktrees")))
+    reached && (inside(&key, &main) || inside(&key, &format!("{main}.worktrees")))
 }
 
 /// Whether the "NotifySession is ignored" line was logged.

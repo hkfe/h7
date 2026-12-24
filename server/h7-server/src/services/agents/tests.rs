@@ -551,10 +551,13 @@ fn cwd_must_be_in_workspace_or_a_worktree_of_one_of_its_repositories() {
     assert!(!may_start_in(&made(&beside, "sub"), &folders));
     assert!(!may_start_in(&main, &folders));
     assert!(!may_start_in(&other, &folders));
-    assert!(!may_start_in(&thread.join("..").join("..").join("other"), &folders));
+    assert!(!may_start_in(
+        &thread.join("..").join("..").join("other"),
+        &folders
+    ));
     assert!(!may_start_in(std::path::Path::new("relative"), &folders));
     // With no thread in the repository, its worktrees are not reachable.
-    assert!(!may_start_in(&beside, &[other.clone()]));
+    assert!(!may_start_in(&beside, std::slice::from_ref(&other)));
     assert!(!may_start_in(&beside, &[]));
 }
 

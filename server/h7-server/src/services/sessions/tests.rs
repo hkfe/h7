@@ -897,7 +897,12 @@ fn turn_ended_passes_every_turn_result_field() {
     let usage = json!({"input_tokens": 12, "output_tokens": 5,
                        "cache_read_input_tokens": 300, "cache_creation_input_tokens": 40});
     for usage in [usage, json!({})] {
-        k.svc.event("s1", &Event::Text { text: "done".into() });
+        k.svc.event(
+            "s1",
+            &Event::Text {
+                text: "done".into(),
+            },
+        );
         let end = Event::TurnEnded {
             usage,
             context_tokens: 0,

@@ -144,9 +144,9 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace
     git(&repo, &["init", "-q", "-b", "main"]);
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "one"]);
-    let tree = temp.path().join("r.worktrees").join("fix-1");
-    let tree_text = tree.to_string_lossy().into_owned();
-    git(&repo, &["worktree", "add", "-q", "-b", "fix-1", &tree_text]);
+    let fix = temp.path().join("r.worktrees").join("fix-1");
+    let fix_text = fix.to_string_lossy().into_owned();
+    git(&repo, &["worktree", "add", "-q", "-b", "fix-1", &fix_text]);
     let server = server(
         &["agentic"],
         "[plugins.agentic]\nversion = \"0.5.0\"\n\
@@ -171,31 +171,40 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace
         .request(json!({"type":"session.send","session_id":session,"text":"audit it"}))
         .await
         .unwrap();
-    let asked = client.events_until("approval_needed").await;
-    let approval = &asked.last().unwrap()["event"];
+    // Its subagent asks for an approval; SubagentStarted fired.
+    let (mut approval, mut started) = (None, false);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while approval.is_none() || !started {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await)
+            .unwrap_or_else(|| panic!("no approval or SubagentStarted in time"));
+        let kind = message["type"].as_str().unwrap_or_default();
+        if kind == "event" && message["event"]["kind"] == "approval_needed" {
+            approval = Some(message["event"].clone());
+        } else if (kind == "view.mount" || kind == "view.patch") && message["view"] == view {
+            let mut all = Vec::new();
+            texts(&tree(&message), &mut all);
+            started |= (all.iter()).any(|t| t.contains("subagent audit the auth module in true"));
+        }
+    }
+    let approval = approval.unwrap();
     let run = json!({"type":"command.run","cwd":dir,"name":"subs","args":"",
                      "session_id":session});
-    assert_eq!(client.request(run.clone()).await.unwrap(), json!({"handled": true}));
+    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     let said = toast(&mut client, |t| t.starts_with("subs ")).await;
     // It runs, or waits for the approval it asks for.
     let state = said
         .strip_prefix("subs 1 audit the auth module ")
-        .and_then(|rest| rest.split_once(" get true watch true held "));
-    assert!(
-        matches!(state, Some(("running" | "waiting", _))),
-        "{said}"
-    );
+        .and_then(|rest| rest.strip_suffix(" get true watch true"));
+    assert!(matches!(state, Some("running" | "waiting")), "{said}");
     // Approved, it ends: the subagent the signal gave and the one Get
-    // gave first follow it, though neither was asked for again.
+    // gave are live, so the segment bound to their State follows it.
     client
         .request(json!({"type":"session.approve","session_id":session,
                         "request_id":approval["request_id"],"decision":"allow"}))
         .await
         .unwrap();
-    client.events_until("turn_ended").await;
-    assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
-    let said = toast(&mut client, |t| t.starts_with("subs ")).await;
-    assert!(said.ends_with(" held done got done"), "{said}");
+    drawn(&mut client, &view, "live done/done").await;
 
     // Start: refused outside $workspace, even in a folder that exists.
     let start = |cwd: &Path| {
@@ -210,15 +219,22 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace
         .request(json!({"type":"session.open","cwd":repo}))
         .await
         .unwrap();
-    let reply = client.request(start(&tree)).await.unwrap();
+    let reply = client.request(start(&fix)).await.unwrap();
     assert_eq!(reply, json!({"handled": true}));
     let shown = drawn(&mut client, &view, "started ok agentic ").await;
-    let id = (shown.split(" | ").find_map(|part| part.strip_prefix("started ok agentic ")))
-        .unwrap_or_else(|| panic!("{shown}"))
-        .to_string();
-    // BackgroundEnded tells each turn with the whole TurnResult, then,
-    // once the thread closes, its end and its drop.
-    let shown = drawn(&mut client, &view, "[turn_ended true true 2 18079 23561 pong]").await;
+    let id = (shown
+        .split(" | ")
+        .find_map(|part| part.strip_prefix("started ok agentic ")))
+    .unwrap_or_else(|| panic!("{shown}"))
+    .to_string();
+    // BackgroundEnded tells each turn with the whole TurnResult (it can
+    // come in the same draw), then, once the thread closes, its end and
+    // its drop.
+    let turn = "[turn_ended true true 2 18079 23561 pong]";
+    let shown = match shown.contains(turn) {
+        true => shown,
+        false => drawn(&mut client, &view, turn).await,
+    };
     assert!(!shown.contains("[ended"), "{shown}");
     client
         .request(json!({"type":"session.close","session_id":id}))
@@ -226,12 +242,17 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace
         .unwrap();
     let shown = drawn(&mut client, &view, "[dropped closed]").await;
     let ends = shown.split(" | ends ").nth(1).unwrap_or_default();
-    let (turns, rest) = ends.split_once("pong][ended").unwrap_or_else(|| panic!("{shown}"));
+    let (turns, rest) = ends
+        .split_once("pong][ended")
+        .unwrap_or_else(|| panic!("{shown}"));
     assert_eq!(turns, "[turn_ended true true 2 18079 23561 ", "{shown}");
     assert!(rest.ends_with("][dropped closed]"), "{shown}");
 
     // In an open thread's folder.
-    assert_eq!(client.request(start(&dir)).await.unwrap(), json!({"handled": true}));
+    assert_eq!(
+        client.request(start(&dir)).await.unwrap(),
+        json!({"handled": true})
+    );
     // Drawn until it names the new thread (a patch of before can come first).
     let mut shown = drawn(&mut client, &view, "started ok agentic ").await;
     while shown.contains(&id) {

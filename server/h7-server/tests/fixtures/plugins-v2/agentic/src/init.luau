@@ -6,12 +6,14 @@ local Agents = h7:GetService("Agents")
 local seen = h7.Root:Value("none")
 local started = h7.Root:Value("none")
 local ends = h7.Root:Value("")
--- The subagent SubagentStarted gave, and the one Get gave first: their
--- live fields are read again later.
+-- The subagent SubagentStarted gave, and the one Get gave first: the
+-- segment binds to their live State.
 local held, got = nil, nil
+local holding = h7.Root:Value(0)
 
 Agents.SubagentStarted:Connect(function(session, agent)
 	held = agent
+	holding:Set(holding:Get() + 1)
 	seen:Set(agent.Name .. " in " .. tostring(session.Id ~= nil))
 end)
 
@@ -40,7 +42,9 @@ UI:Segment({
 	Render = function(scope, _win)
 		return UI.Text({
 			Text = scope:Computed(function(use)
-				return "subagent " .. use(seen) .. " | started " .. use(started) .. " | ends " .. use(ends)
+				use(holding)
+				local live = (if held then use(held.State) else "none") .. "/" .. (if got then use(got.State) else "none")
+				return "subagent " .. use(seen) .. " | live " .. live .. " | started " .. use(started) .. " | ends " .. use(ends)
 			end),
 		})
 	end,
@@ -54,14 +58,14 @@ Input:Command({
 		local first = list[1]
 		if first then
 			local now = Agents:Get(inv.Session, first.Id)
-			got = got or now
+			if not got then
+				got = now
+				holding:Set(holding:Get() + 1)
+			end
 			local watched = Agents:Watch(inv.Session, first.Id):Get()
 			text ..= " " .. first.Name .. " " .. first.State:Get()
 			text ..= " get " .. tostring(now ~= nil and now.Id == first.Id)
 			text ..= " watch " .. tostring(watched ~= nil and watched.N == 1)
-			-- Held since: their live fields follow the subagent.
-			text ..= " held " .. (if held then held.State:Get() else "none")
-			text ..= " got " .. got.State:Get()
 		end
 		UI:Toast(inv.Window, text)
 	end,
