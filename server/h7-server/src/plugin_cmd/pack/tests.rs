@@ -699,12 +699,11 @@ fn a_first_publish_adds_the_registry_entry_and_the_code_owner() {
         .iter()
         .position(|l| *l == "/plugins/hello/ @someone")
         .unwrap();
-    // After the maintainers' /plugins/ line: the last matching line wins.
-    let maintainers = lines
-        .iter()
-        .position(|l| l.starts_with("/plugins/ "))
-        .unwrap();
-    assert!(at > maintainers, "{owners}");
+    // After a /plugins/ line, if CODEOWNERS has one: the last matching
+    // line wins. (The repo's own CODEOWNERS no longer owns plugins/.)
+    if let Some(all) = lines.iter().position(|l| l.starts_with("/plugins/ ")) {
+        assert!(at > all, "{owners}");
+    }
 
     // Staged with the plugin's files, in the same commit.
     let calls = fake.lines();
