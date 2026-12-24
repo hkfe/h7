@@ -92,6 +92,7 @@ export interface Results {
   "view.resync": Record<string, never>
   "view.size": Record<string, never>
   "clipboard.reply": Record<string, never>
+  "window.state": Record<string, never>
 }
 
 /** The codes this build knows; a newer server's other code is `internal`. */
