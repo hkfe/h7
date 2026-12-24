@@ -802,7 +802,10 @@ fn make_ui(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Table
                 None => None,
             };
             let every_ms = every_ms.filter(|ms| *ms > 0.0).map(|ms| ms as u64);
-            upgrade(&me_words)?.set_words(&words_owner, words, every_ms, anim);
+            let runtime = upgrade(&me_words)?;
+            // Spec 7.3: lasting, so not while a lazy plugin loads.
+            runtime.lasting(&words_owner, "UI:SetWorkingWords", None)?;
+            runtime.set_words(&words_owner, words, every_ms, anim);
             Ok(())
         },
     )?;
@@ -1008,9 +1011,12 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
         if !after_ms.is_finite() || after_ms < 0.0 {
             return Err(bad_argument("IdleSpec.AfterMs is 0 or more"));
         }
+        let runtime = upgrade(&idle_rt)?;
+        // Spec 7.3: lasting, so not while a lazy plugin loads.
+        runtime.lasting(&idle_owner, "Input:Idle", None)?;
         // One idle action a plugin: a second call replaces the first.
         registered(lua, KEYS)?.raw_set(IDLE, run)?;
-        upgrade(&idle_rt)?.set_idle(&idle_owner, Some(after_ms as u64));
+        runtime.set_idle(&idle_owner, Some(after_ms as u64));
         let (owner, rt) = (idle_owner.clone(), idle_rt.clone());
         handle(lua, move |lua| {
             if let Some(rt) = rt.upgrade() {
