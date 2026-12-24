@@ -264,6 +264,9 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
             ..
         } => form_reply(hub, conn, ui_id, rev, op, values),
         ClientMessage::UiLoad { cwd, .. } => {
+            // A window that starts with the server gets the keys and words
+            // the eager v2 plugins set as they load (on the blocking pool).
+            hub.plugins_v2.wait_loaded(LOAD_WAIT);
             hub.loaded(conn.id, PathBuf::from(h7_core::folder_key(Path::new(&cwd))));
             let pieces = with_v2_load(hub, hub.plugins.load(PathBuf::from(cwd)))
                 .into_iter()
@@ -1412,8 +1415,11 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
     pieces
 }
 
-/// The v2 keys changed after windows loaded theirs (`Input:Idle` was set
-/// as an eager plugin loaded, or it went): each window that loaded gets
+/// How long `ui.load` waits for the eager v2 plugins to load.
+const LOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The v2 keys changed after windows loaded theirs (a plugin loaded later
+/// set `Input:Idle`, or one that had went): each window that loaded gets
 /// its keys piece again, its folder's v1 keys with v2's as `ui.load`
 /// puts them.
 pub(crate) fn send_keys_again(hub: &Hub) {

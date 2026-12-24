@@ -288,6 +288,22 @@ impl Runtime {
         Some(self.inner.answer(&plugin, &vm, ran))
     }
 
+    /// Waits, at most `up_to`, for the eager plugins to have loaded: what
+    /// they set as they load (`Input:Idle`, the working words) is then in
+    /// a window's `ui.load`. Whether they had.
+    pub fn wait_loaded(&self, up_to: Duration) -> bool {
+        let until = Instant::now() + up_to;
+        loop {
+            if self.inner.loaded() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The keys v2 plugins bind, after the key map's rules: their
     /// manifests' `[keys]`, or what `config.toml [keys]` binds instead,
     /// less those a window's v1 keys `v1` win.
@@ -1153,8 +1169,14 @@ impl Inner {
         Ok(shown)
     }
 
+    /// Whether the eager plugins loaded (or none will).
+    fn loaded(&self) -> bool {
+        self.core.ready.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
-    /// A window that loaded its keys before is sent them again.
+    /// Once the eager plugins loaded (`ui.load` waits for them), a window
+    /// that loaded its keys is sent them again.
     fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
         let changed = {
             let mut state = self.state();
@@ -1164,7 +1186,10 @@ impl Inner {
             };
             before != after_ms
         };
-        if changed && let Some(hub) = self.hub.upgrade() {
+        if changed
+            && self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
             crate::requests::send_keys_again(&hub);
         }
     }
@@ -1191,7 +1216,10 @@ impl Inner {
             style,
         };
         self.state().words = Some((plugin.to_string(), piece.clone()));
-        if let Some(hub) = self.hub.upgrade() {
+        // While the eager plugins load, `ui.load` waits and gives them.
+        if self.loaded()
+            && let Some(hub) = self.hub.upgrade()
+        {
             ports::to_all(&hub, piece);
         }
     }
@@ -1228,7 +1256,7 @@ impl Inner {
         self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
-            if idled {
+            if idled && self.loaded() {
                 crate::requests::send_keys_again(&hub);
             }
         }

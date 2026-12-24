@@ -1047,15 +1047,9 @@ async fn the_bundled_plugins_give_the_ember_theme_and_their_keys() {
         keys.sort_unstable();
         keys
     };
-    let mut keys = names(&pieces[2]["piece"]["bindings"]);
-    // saver's idle key is its Input:Idle, set as the eager plugin loads: a
-    // window that loaded before then is sent its keys again.
-    while !keys.iter().any(|k| k == "idle") {
-        let message = next_ui(&mut client).await;
-        if message["piece"]["kind"] == "keys" {
-            keys = names(&message["piece"]["bindings"]);
-        }
-    }
+    // saver's idle key is its Input:Idle, set as the eager plugin loads:
+    // ui.load waits for that.
+    let keys = names(&pieces[2]["piece"]["bindings"]);
     // agents (ctrl+b, ctrl+t) is a plugin API v2 one now: the server binds
     // the keys its manifest declares, after the v1 ones.
     assert_eq!(keys, ["ctrl+b", "ctrl+t", "idle"]);
