@@ -75,3 +75,11 @@ For `tests/plugins_v2_power.rs`, the services M3.1d wires:
 - `keeper`: eager. Its stores `notes` (global) and `marks` (thread)
   migrate from version 0, so they take in the `h7.store` keys and the
   per-chat meta a 0.4 home kept for it; a status segment shows them.
+
+For `tests/backends_hook.rs`, Backends through the server:
+
+- `hooker`: eager, with `backends:hooks` consented. It connects
+  `Backends.Hook` and draws the last hook's name, tool and whether a
+  thread came with it, and whether `Backends.All` lists codex enabled.
+- `deaf`: eager, declares Backends without `hooks`: reading
+  `Backends.Hook` is refused with `h7/scope_denied`.
