@@ -658,8 +658,8 @@ class RepoTest(unittest.TestCase):
         data = tomllib.loads((ROOT / "plugins" / "registry.toml").read_text(encoding="utf-8"))
         entries = {name: entry for name, entry in data["plugins"].items() if "removed" not in entry}
         self.assertEqual(set(entries) - leaving, kept)
-        # A default once plan M8.6 ports it: its v1 folder fails the gates.
-        unported = {"worktrees"}
+        # None left: every kept plugin is on the plugin API v2.
+        unported: set[str] = set()
         defaults = {name for name, entry in entries.items() if entry.get("default")}
         self.assertEqual(defaults, kept - {"discord"} - unported)
         for name in leaving & set(entries):

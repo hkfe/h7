@@ -95,3 +95,4 @@ default = true
 
 [plugins.worktrees]
 tier = "official"
+default = true
