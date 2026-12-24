@@ -2,8 +2,9 @@
 
 ## 0.5.1
 
-- Tests: the `/dispatch status` test expects columns padded to their
-  widest cell, as H7 lays tables out.
+- Passes `h7 plugin check` with luau-lsp, StyLua and selene installed:
+  formatted as H7's `stylua.toml` says, the dispatches store typed at
+  the call, and no optional string joined unchecked.
 
 ## 0.5.0
 

@@ -293,9 +293,9 @@ fn is_04(home: &Path, lock: &Lock) -> bool {
 /// What failed to move tells the user what to do.
 fn cannot_move(e: &io::Error) -> String {
     let todo = match e.kind() {
-        io::ErrorKind::PermissionDenied if cfg!(unix) => format!(
-            "give your user write permission on {OLD}/ and the folders in it"
-        ),
+        io::ErrorKind::PermissionDenied if cfg!(unix) => {
+            format!("give your user write permission on {OLD}/ and the folders in it")
+        }
         io::ErrorKind::CrossesDevices => format!(
             "{OLD}/ and the H7 home are on different drives: move the plugins in {OLD}/ \
              to {V1_DIR}/ in the H7 home yourself"
@@ -339,7 +339,8 @@ fn guess_lock(home: &Path) -> Lock {
 
 /// A symlink, or a junction on Windows.
 fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) || fs::read_link(path).is_ok()
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        || fs::read_link(path).is_ok()
 }
 
 /// Copies the folder `from` to `to` (which must not exist).
@@ -1001,9 +1002,17 @@ mod tests {
             done.notices[0].contains("lock.json could not be read (or there was none)"),
             "{done:?}"
         );
-        assert!(done.notices[1].contains("your plugins hello, mine"), "{done:?}");
+        assert!(
+            done.notices[1].contains("your plugins hello, mine"),
+            "{done:?}"
+        );
         let v1 = home.join(V1_DIR);
-        for rel in ["status/init.luau", "git/init.luau", "search/init.luau", "mine/init.luau"] {
+        for rel in [
+            "status/init.luau",
+            "git/init.luau",
+            "search/init.luau",
+            "mine/init.luau",
+        ] {
             assert!(v1.join(rel).is_file(), "{rel}");
         }
         let scripts = home.join(OLD);
@@ -1022,7 +1031,10 @@ mod tests {
         fs::write(&lock, "{not json").unwrap();
         let done = upgrade(home.path()).unwrap();
         assert_upgraded_by_name(home.path(), &done);
-        assert!(done.log.iter().any(|l| l.contains("cannot be read")), "{done:?}");
+        assert!(
+            done.log.iter().any(|l| l.contains("cannot be read")),
+            "{done:?}"
+        );
         // The bad lockfile moved with the rest, untouched.
         assert_eq!(
             fs::read_to_string(home.path().join(V1_DIR).join("lock.json")).unwrap(),
@@ -1084,7 +1096,12 @@ mod tests {
         assert!(scripts.join("fancy/src/init.luau").is_file());
         let _ = fs::remove_file(target.join(".lock"));
         assert_eq!(seed::hash_dir(&target).unwrap(), before);
-        assert!(seed::read_lock(home.path()).unwrap().plugins.contains_key("fancy"));
+        assert!(
+            seed::read_lock(home.path())
+                .unwrap()
+                .plugins
+                .contains_key("fancy")
+        );
         assert!(home.path().join(MARKER).is_file());
     }
 

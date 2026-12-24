@@ -39,7 +39,7 @@ describe("the agent's instructions", function()
 				"gh pr create --repo hkfe/h7",
 				"--base preview-iteration02",
 				"--label dispatch",
-				'--title "[Dispatch #12] Fix: Crash on resume"',
+				"--title \"[Dispatch #12] Fix: Crash on resume\"",
 				"<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\nFixes #12",
 				"## Debug",
 				"<!-- h7-dispatch-run -->",
@@ -103,10 +103,12 @@ end)
 
 describe("titles and bodies", function()
 	it("say Dispatch, and the branch is the issue number", function()
-		local title, summary, kind = Prompt.parse('TITLE: "Resume crashes"\nKIND: Feature\nSUMMARY: It crashes.')
+		local title, summary, kind = Prompt.parse("TITLE: \"Resume crashes\"\nKIND: Feature\nSUMMARY: It crashes.")
 		expect(Prompt.issue_title(title :: string)):toBe("[Dispatch] Resume crashes")
 		expect(Prompt.pr_title(12, kind, title :: string)):toBe("[Dispatch #12] Feature: Resume crashes")
-		expect(Prompt.pr_title(7, "chore", '[Dispatch] Fix: Bump "deps" $(x)')):toBe("[Dispatch #7] Chore: Bump deps (x)")
+		expect(Prompt.pr_title(7, "chore", "[Dispatch] Fix: Bump \"deps\" $(x)")):toBe(
+			"[Dispatch #7] Chore: Bump deps (x)"
+		)
 		expect(Prompt.pr_title(8, "nonsense", "x")):toBe("[Dispatch #8] Fix: x")
 		expect(select(3, Prompt.parse("TITLE: x\nKIND: what"))):toBe("fix")
 		expect(Prompt.issue_title("[dispatch #3] Already")):toBe("[Dispatch] Already")
@@ -116,7 +118,8 @@ describe("titles and bodies", function()
 
 	it("open with the marker and the banner", function()
 		local text = Prompt.body("it broke", "A summary.", "- H7: 0.2.0")
-		local start = "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\n## Report\n\nit broke"
+		local start =
+			"<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\n## Report\n\nit broke"
 		expect(string.sub(text, 1, #start)):toBe(start)
 		local banner = "<!-- h7-dispatch v2 -->\nAutomated Internal Dispatch, filed from H7 by /dispatch\n\n"
 		expect(Prompt.branded("<!-- h7-dispatch v1 -->\n\nHand written")):toBe(banner .. "Hand written")
@@ -126,7 +129,7 @@ describe("titles and bodies", function()
 	it("cut a long line between characters, never inside one", function()
 		local text = string.rep("日本語", 40)
 		local line = Prompt.one_line(text, 70)
-		expect(utf8.len(line)):toBeTruthy()
+		expect((utf8.len(line))):toBeTruthy()
 		expect(#line <= 70 + #"…"):toBe(true)
 		expect(Prompt.one_line("  two\n lines  ", 70)):toBe("two lines ")
 	end)
@@ -158,7 +161,8 @@ describe("the Debug section", function()
 			tests = { { text = cmd, failed = true } },
 			errors = { "Bash: exit 101" },
 		})
-		local body = "<!-- h7-dispatch v2 -->\n\n## Debug\n\n<!-- h7-dispatch-run -->\nold\n<!-- /h7-dispatch-run -->\n\n### Tests\n"
+		local body =
+			"<!-- h7-dispatch v2 -->\n\n## Debug\n\n<!-- h7-dispatch-run -->\nold\n<!-- /h7-dispatch-run -->\n\n### Tests\n"
 		local text = Prompt.with_run(body, run)
 		for _, part in
 			{
@@ -204,7 +208,7 @@ describe("recent events", function()
 
 	-- parity: P-DISPATCH-05
 	it("leave out what the chat said unless asked", function()
-		local lines = {}
+		local lines: { string } = {}
 		for _, e in events do
 			local line = Prompt.event(e, false)
 			if line then
