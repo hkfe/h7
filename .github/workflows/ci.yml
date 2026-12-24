@@ -159,16 +159,26 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
-      # The tests start fake-claude, which is not built for other packages,
-      # and h7-qa's start h7-server.
-      - run: cargo build --locked -p fake-claude -p h7-server
+      # One test build for every tier. When h7-server is tested it has the
+      # chaos hooks (h7_core::testkit) for every test, so the chaos tests
+      # (tests/chaos_*, crash, testkit) run in the integration tier and no
+      # second build of h7-core, h7-lua, h7-server and their tests is
+      # needed. The hooks do nothing unless a test sets their variables.
       - name: Packages
         shell: bash
         run: |
           read -ra pkgs <<< "$PACKAGES"
           if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+          if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
+            args="$args --features h7-server/testkit"
+          fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
+      # The tests start fake-claude, and h7-qa's start h7-server. A test
+      # build of the workspace makes both (their crates have tests/); a
+      # build of some packages may not.
+      - if: env.PACKAGES != 'all'
+        run: cargo build --locked -p fake-claude -p h7-server
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
       # is reported as flaky (the report job).
@@ -183,11 +193,20 @@ jobs:
         run: |
           read -ra args <<< "$NEXTEST_PACKAGES"
           cargo nextest run --locked --profile ci-integration --no-tests=pass "${args[@]}"
-      # The chaos hooks (h7_core::testkit), in a build that has them.
-      - name: Testkit tests
-        if: ${{ !cancelled() && (contains(env.NEXTEST_PACKAGES, 'h7-server') || env.NEXTEST_PACKAGES == '--workspace') }}
+      # Only in a run that saves the cache: the builds e2e, qa, snap and
+      # index make from it. Their package sets turn on other features of
+      # shared dependencies than the test build does (no dev-dependencies),
+      # so those dependencies are compiled here once and cached rather
+      # than in each of those jobs. (luau's and plugins.yml's builds need
+      # no others.)
+      - name: Dependencies of the other jobs, for the cache
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
         shell: bash
-        run: cargo nextest run --locked --profile ci-testkit -p h7-core -p h7-server --features h7-server/testkit
+        run: |
+          cargo build --locked -p h7-server -p fake-claude
+          cargo build --locked -p h7-server -p fake-claude -p h7-qa
+          cargo build --locked -p h7-server -p fake-claude -p h7-snap
+          cargo build --locked -p h7-manifest
       - name: Flaky tests and timing
         if: ${{ !cancelled() }}
         shell: bash
@@ -196,7 +215,7 @@ jobs:
         run: |
           mkdir -p junit
           if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
-          for tier in unit integration testkit; do
+          for tier in unit integration; do
             xml="target/nextest/ci-$tier/junit.xml"
             [ -f "$xml" ] || continue
             cp "$xml" "junit/rust-$tier.xml"
@@ -769,13 +788,17 @@ jobs:
       # `h7 plugin tools` installs them (pinned and checked): a new plugin
       # passes every stage with the server's type bundles, and each tool
       # fixture fails its own stage. Without H7_TEST_TOOLS these tests skip.
+      # target/debug/h7-server here and below is the one the test build
+      # makes (`--no-run`: already built by the step above). A plain
+      # `cargo build` would compile h7-server again: the tests' dev
+      # dependencies turn on other features (h7-backend's `fake`).
       - name: Plugin check with the real tools
         env:
           H7_HOME: ${{ runner.temp }}/h7-tools-home
           H7_TEST_TOOLS: ${{ runner.temp }}/h7-tools-home/tools
         run: |
           set -euo pipefail
-          cargo build --locked -p h7-server
+          cargo test --locked -p h7-server --test registry --no-run
           target/debug/h7-server plugin tools
           cargo test --locked -p h7-server --test plugin_cmd
       # Every plugin in plugins/ passes `h7 plugin check` with those tools
@@ -806,7 +829,7 @@ jobs:
             echo "No plugin has specs."
             exit 0
           fi
-          cargo build --locked -p h7-server
+          cargo test --locked -p h7-server --test registry --no-run
           for dir in "${plugins[@]}"; do
             echo "::group::$dir"
             target/debug/h7-server plugin-test "$dir"
@@ -923,7 +946,9 @@ jobs:
       - name: Tests with coverage
         run: |
           set -euo pipefail
-          cargo llvm-cov nextest --locked --workspace --profile ci-coverage --ignore-run-fail --no-report
+          # With the chaos hooks, as the rust job tests.
+          cargo llvm-cov nextest --locked --workspace --features h7-server/testkit --profile ci-coverage \
+            --ignore-run-fail --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html
           cargo llvm-cov report --summary-only | tee coverage.txt
