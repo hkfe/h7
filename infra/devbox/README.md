@@ -28,7 +28,7 @@ owner's PC. The design is in
 4. The command runs as the unprivileged user `builder`, which cannot read
    any secret. Output streams back. If the connection drops, the job keeps
    running and `devbox` reattaches.
-5. After 1 minute with no queued or running job, the box deallocates
+5. After 5 minutes with no queued or running job, the box deallocates
    itself. Stuck jobs are killed after 60 minutes.
 
 There is no inbound rule: the box's public IP is for outbound traffic only.
