@@ -1995,6 +1995,71 @@ end)
     all_pass(&run(dir.path()));
 }
 
+/// approvals and git, ported to v2 (plan M8.2), pass their own specs here
+/// too, so a harness change that breaks them fails in this crate.
+#[test]
+fn the_approvals_and_git_ports_pass() {
+    for name in ["approvals", "git"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name);
+        assert!(harness::is_v2(&dir), "{name}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{name}");
+        all_pass(&tests);
+    }
+}
+
+#[test]
+fn a_narrower_that_raises_yields_or_overruns_asks() {
+    let dir = plugin(
+        "approvals = { version = \"^2.0\", scopes = [\"narrow\"] }",
+        r#"
+local Approvals = h7:GetService("Approvals")
+Approvals:Narrow(function(req)
+    local how = req.Tool.Input.how
+    if how == "raise" then
+        error("broken")
+    elseif how == "yield" then
+        coroutine.yield()
+    elseif how == "loop" then
+        while true do end
+    elseif how == "bad" then
+        return { Verdict = "allow" }
+    elseif how == "deny" then
+        return { Verdict = "deny", Reason = "no" }
+    end
+    return nil
+end)
+"#,
+        r#"
+local function ask(how)
+    local h = H7Test.new()
+    h:Start()
+    return h:Approve({ Tool = { Name = "Bash", Input = { how = how, command = "ls" } } })
+end
+it("asks", function()
+    expect(ask("raise")):toEqual({ Verdict = "ask" })
+    expect(ask("yield")):toEqual({ Verdict = "ask" })
+    expect(ask("loop")):toEqual({ Verdict = "ask" })
+    expect(ask("bad")):toEqual({ Verdict = "ask" })
+end)
+it("passes and denies", function()
+    expect(ask("pass")):toBeNil()
+    expect(ask("deny")):toEqual({ Verdict = "deny", Reason = "no" })
+end)
+it("has its narrower set", function()
+    local h = H7Test.new()
+    h:Start()
+    expect(h:Narrowing()):toBe(true)
+end)
+"#,
+    );
+    let tests = run(dir.path());
+    assert_eq!(tests.len(), 3);
+    all_pass(&tests);
+}
+
 #[test]
 fn git_and_agents_reach_only_the_workspace_and_its_worktree_roots() {
     // A chat in a linked worktree: its main repository is outside

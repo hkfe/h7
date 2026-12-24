@@ -188,8 +188,8 @@ area = "approvals"
 given = "`deny = [\"Bash(rm -rf *)\"]`"
 when = "Claude asks for `rm -rf build` (also inside `a && rm -rf b`)"
 then = "denied, with \"matches Bash(rm -rf *)\""
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-02"
@@ -197,8 +197,8 @@ area = "approvals"
 given = "`ask = [\"Bash(git push*)\"]` and a kept allow rule for Bash"
 when = "Claude asks for `git push`"
 then = "the card shows (the allow is narrowed to Ask)"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-03"
@@ -206,8 +206,8 @@ area = "approvals"
 given = "`offer_scopes = [\"session\"]`"
 when = "any approval"
 then = "\"don't ask again\" offers the session scope only"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-04"
@@ -215,8 +215,8 @@ area = "approvals"
 given = "no lists configured"
 when = "any approval"
 then = "no narrower registered; approvals never wait for the plugin"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-APPROVALS-05"
@@ -224,8 +224,8 @@ area = "approvals"
 given = "the narrower errors or overruns"
 when = "an approval"
 then = "it counts as Ask; nothing is auto-allowed while the plugin is off for faults"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-01"
@@ -233,8 +233,8 @@ area = "git"
 given = "a thread in a repo on branch `main`"
 when = "a window shows it"
 then = "the top-right segment says `main`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-02"
@@ -242,8 +242,8 @@ area = "git"
 given = "a worktree (`.git` file with gitdir) / a detached HEAD"
 when = "open"
 then = "the worktree's branch / `@<short sha>`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-03"
@@ -251,8 +251,8 @@ area = "git"
 given = "outside a repository"
 when = "open"
 then = "no segment"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-04"
@@ -260,8 +260,8 @@ area = "git"
 given = "Claude switches branch during a turn"
 when = "the turn ends"
 then = "the segment updates"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-05"
@@ -270,8 +270,8 @@ new = true
 given = "3 changed files, 2 ahead, 1 behind"
 when = "status changes"
 then = "`main ●3 ↑2 ↓1`; settings off → `main ●`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-06"
@@ -280,8 +280,8 @@ new = true
 given = "two windows on two repos"
 when = "both open"
 then = "each shows its own repository's branch"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-GIT-07"
@@ -291,8 +291,8 @@ note = "if B5 kept"
 given = "`follow_pr = true`, a PR with a newly failing check"
 when = "the next poll while idle"
 then = "a context chip with the failing log tail and a notification; nothing sent unless `auto_send`"
-status = "open"
-prs = []
+status = "done"
+prs = [828]
 
 [[rows]]
 id = "P-DISCORD-01"
