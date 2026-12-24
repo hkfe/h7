@@ -17,9 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the problem `h7/needs_migrate`. H7 starts as usual. Run
   **`h7 plugin migrate <folder>`**, finish its `-- TODO(migrate)` lines,
   then `h7 plugin check` and `h7 plugin test`. The guide is
-  [Migrating from v1](docs/plugins/guide/migrating.md). Two of H7's own
-  Official plugins are still v1 code and still load: `manager` (`/plugins`)
-  and `sparkle` (see Known limits).
+  [Migrating from v1](docs/plugins/guide/migrating.md). No v1 code
+  loads at all, H7's own included: every Official plugin is v2.
 - **A plugin is a schema 3 folder**: `plugin.toml` with `[services]`
   (each service it uses, with scopes), `[load]`, `[keys.<action>]` and
   `[settings]`, and `src/init.luau` in `--!strict` Luau. Each plugin runs
@@ -74,14 +73,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
-- **The Plugins service is a preview.** `Install`, `Update`, `Remove`,
-  `Enable`, `Reload`, `Costs`, `Health` and `Log` work. `All`, `Registry`,
-  `Detail`, `SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and
-  `Revoke` fail with `h7/unavailable`, and `Update` returns one job.
-  `/plugins` Profile has no profiler data yet.
-- **`manager` and `sparkle` are still v1 code.** `/plugins` is the 0.4
-  manager, which H7 still loads; its v2 port waits for the rest of the
-  Plugins service. `sparkle` (not a default) is not ported.
+- **The Plugins service is a preview.** `All`, `Install`, `Update`,
+  `Remove`, `Enable`, `Reload`, `Costs`, `Health` and `Log` work.
+  `Registry`, `Detail`, `SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` fail with `h7/unavailable`, and `Update` returns
+  one job.
+- **`/plugins` does not do everything 0.4's did yet.** Browse and Updates
+  are not served: they point to `h7 plugin search` and
+  `h7 plugin install` (and `u` and `U` still update). The detail page
+  shows health, costs and the log, but not the README, permissions,
+  settings or keys. An install or update that needs new permissions is
+  declined for now, not prompted: run `h7 plugin install` or
+  `h7 plugin update` instead. Profile shows load time, memory, errors
+  and per-entry costs, but not yet each plugin's calls, p95, total time
+  or recomputes.
 - **Window sizes, focus and idle times are best-effort.** No client
   reports them yet: `Window.Size` is 0 by 0, `Window.Focused` is true while
   the window is open, `Window.IdleMs` is 0, and `Windows.Focused` is the
@@ -134,8 +139,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Official plugins are ported to API v2:** agents, status,
   approvals, git (with the pull request follower), notifications, chats,
   models, themes, motion, backend, dispatch, worktrees, fork, groups,
-  usage, autotitle, thinking, working, saver, and discord (not a
-  default). `manager` and `sparkle` are not (see Known limits).
+  usage, autotitle, thinking, working, saver, manager (`/plugins`), and
+  discord (not a default). sparkle is folded into motion.
 - **Signed plugin publishing.** After a merge to `staging`, CI signs new
   registry builds and the plugin index and serves them at
   h7.adam.lol/plugins/. Official builds wait for the offline
