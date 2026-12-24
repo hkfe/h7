@@ -14,12 +14,7 @@ use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
 use h7_lua::{Scripts, SessionInfo, Setup, UiPiece};
 use h7_protocol::AnimKind;
 
-const NAMES: &[&str] = &[
-    "motion.luau",
-    "themes.luau",
-    "chats.luau",
-    "models.luau",
-];
+const NAMES: &[&str] = &["motion.luau", "themes.luau", "chats.luau", "models.luau"];
 
 fn bundled() -> Vec<(&'static str, &'static str)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
@@ -288,14 +283,9 @@ fn without_motion_the_plugins_that_need_it_say_so_and_the_rest_load() {
             _ => None,
         })
         .collect();
-    let why = "needs the motion plugin, which is turned off (plugins.disabled in config.toml)";
-    // Schema-2 plugins are checked first, then the others as they load.
-    let mut notices = notices;
-    notices.sort();
-    assert_eq!(
-        notices,
-        Vec::<String>::new()
-    );
+    // The v1 scripts left (themes, chats, models) need no motion: none
+    // says so.
+    assert_eq!(notices, Vec::<String>::new());
     // The theme still loads.
     assert!(
         scripts
