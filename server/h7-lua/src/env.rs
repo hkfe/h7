@@ -18,6 +18,9 @@ pub fn sandbox(lua: &Lua) -> Result<Table> {
     for name in REMOVED {
         globals.raw_set(name, Value::Nil)?;
     }
+    // `string.find`, `string.split` and `table.sort` that a budget can
+    // stop, or that end in linear time.
+    crate::stdlib::harden(lua)?;
     lua.sandbox(true)?;
     // The main thread now has a writable proxy whose `__index` is the
     // real, read-only globals table.
