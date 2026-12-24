@@ -232,6 +232,139 @@ class StepsTest(Base):
         self.assertIn("devbox: timed out", (self.paths.job_dir(a.id) / "log").read_text())
 
 
+class ScriptedGit(FakeRunner):
+    """Fails the git steps that match `fail` (a predicate on argv), once per
+    entry in `failures`, writing `output` to the job log like git would."""
+
+    def __init__(self, fail, failures=1, output=""):
+        super().__init__()
+        self.fail = fail
+        self.failures = failures
+        self.output = output
+
+    async def run(self, argv, **kw):
+        if argv[0] == "git" and self.failures and self.fail(argv):
+            self.failures -= 1
+            self.calls.append(dict(argv=list(argv), **kw))
+            with open(kw["log"], "ab") as f:
+                f.write(self.output.encode())
+            return 128
+        return await super().run(argv, **kw)
+
+
+def mirror_fetch(argv):
+    return "fetch" in argv and argv[-1] == "origin"
+
+
+class HealTest(Base):
+    def broken_mirror(self):
+        empty = self.paths.mirror / "objects" / "1b" / "ab"
+        empty.parent.mkdir(parents=True)
+        empty.write_bytes(b"")
+        ref = self.paths.mirror / "refs" / "pull" / "895" / "merge"
+        ref.parent.mkdir(parents=True)
+        ref.write_bytes(b"")
+        good = self.paths.mirror / "HEAD"
+        good.write_text("ref: refs/heads/main\n")
+        return empty, ref
+
+    async def run_job(self, s, name="a"):
+        a = s.submit(req(name))
+        await self.runner.started(name)
+        self.runner.finish(name)
+        await asyncio.wait_for(a.done.wait(), 5)
+        return a, (self.paths.job_dir(a.id) / "log").read_text()
+
+    async def test_a_failed_fetch_removes_empty_files_and_retries(self):
+        self.runner = ScriptedGit(mirror_fetch, output="error: object file ./objects/1b/ab is empty\n")
+        empty, ref = self.broken_mirror()
+        s = self.scheduler()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            a, log = await self.run_job(s)
+        self.assertEqual(a.exit_code, 0)
+        self.assertFalse(empty.exists())
+        self.assertFalse(ref.exists())
+        self.assertTrue((self.paths.mirror / "HEAD").exists())
+        fetches = [g for g in self.runner.git_calls() if mirror_fetch(g)]
+        self.assertEqual(len(fetches), 2)
+        self.assertFalse(any("--mirror" in g for g in self.runner.git_calls()))
+        self.assertIn(f"devbox: heal: removed {empty}", log)
+        self.assertIn("retrying the mirror fetch", log)
+        self.assertIn("heal: retrying the mirror fetch", err.getvalue())
+
+    async def test_a_second_failure_clones_the_mirror_again(self):
+        self.runner = ScriptedGit(mirror_fetch, failures=2)
+        self.broken_mirror()
+        s = self.scheduler()
+        with contextlib.redirect_stderr(io.StringIO()):
+            a, log = await self.run_job(s)
+        self.assertEqual(a.exit_code, 0)
+        clones = [g for g in self.runner.git_calls() if "--mirror" in g]
+        self.assertEqual(len(clones), 1)
+        self.assertEqual(clones[0][-1], str(self.paths.mirror))
+        aside = self.paths.root / "mirror.git.broken"
+        self.assertTrue((aside / "HEAD").exists())
+        self.assertIn("cloning it again", log)
+
+    async def test_a_failed_clone_puts_the_old_mirror_back(self):
+        self.runner = ScriptedGit(lambda g: mirror_fetch(g) or "--mirror" in g, failures=3)
+        self.broken_mirror()
+        s = self.scheduler()
+        with contextlib.redirect_stderr(io.StringIO()):
+            a = s.submit(req("a"))
+            await asyncio.wait_for(a.done.wait(), 5)
+        self.assertEqual(a.exit_code, 125)
+        self.assertTrue((self.paths.mirror / "HEAD").exists())
+        self.assertFalse((self.paths.root / "mirror.git.broken").exists())
+        self.assertEqual(self.runner.commands(), [])
+
+    async def test_a_missing_mirror_is_not_healed(self):
+        self.runner = ScriptedGit(lambda g: "--mirror" in g)
+        s = self.scheduler()
+        a = s.submit(req("a"))
+        await asyncio.wait_for(a.done.wait(), 5)
+        self.assertEqual(a.exit_code, 125)
+        self.assertEqual(len(self.runner.git_calls()), 1)
+
+    async def test_a_broken_slot_checkout_is_cloned_again(self):
+        src = self.paths.slot_src(0)
+        (src / ".git").mkdir(parents=True)
+        (src / "stale").write_text("x")
+        target = self.paths.slot_target(0)
+        target.mkdir(parents=True)
+        (target / "keep").write_text("build")
+        self.paths.mirror.mkdir()
+        self.runner = ScriptedGit(
+            lambda g: g[:3] == ["git", "-C", str(src)] and "checkout" in g,
+            output="fatal: bad object refs/heads/main\n",
+        )
+        s = self.scheduler(slots=1)
+        with contextlib.redirect_stderr(io.StringIO()):
+            a, log = await self.run_job(s)
+        self.assertEqual(a.exit_code, 0)
+        self.assertFalse((src / "stale").exists())
+        self.assertEqual((target / "keep").read_text(), "build")
+        git = self.runner.git_calls()
+        self.assertTrue(any(g[:2] == ["git", "clone"] and g[-1] == str(src) for g in git), git)
+        self.assertEqual(sum("checkout" in g for g in git), 2)
+        self.assertIn("slot 0 checkout looks broken", log)
+
+    async def test_a_bad_base_does_not_reclone_the_slot(self):
+        src = self.paths.slot_src(0)
+        (src / ".git").mkdir(parents=True)
+        self.paths.mirror.mkdir()
+        self.runner = ScriptedGit(
+            lambda g: "checkout" in g, output="error: pathspec 'nope' did not match any file(s) known to git\n"
+        )
+        s = self.scheduler(slots=1)
+        a = s.submit(req("a"))
+        await asyncio.wait_for(a.done.wait(), 5)
+        self.assertEqual(a.exit_code, 125)
+        self.assertTrue((src / ".git").exists())
+        self.assertNotIn("heal", (self.paths.job_dir(a.id) / "log").read_text())
+
+
 class RecoveryAndCleanupTest(Base):
     async def test_jobs_left_running_by_a_restart_are_closed(self):
         old = self.paths.job_dir("old-1")

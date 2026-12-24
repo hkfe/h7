@@ -74,6 +74,38 @@ def write_json(path, data):
     os.replace(tmp, path)
 
 
+def _log_size(path):
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _read_from(path, offset, limit=64 * 1024):
+    """What a step added to the job log (the last `limit` bytes of it)."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(offset, _log_size(path) - limit))
+            return f.read().decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def _is_sync_step(argv):
+    """The slot's clone or fetch from the mirror, which fails only when a
+    git dir is broken (the mirror was just fetched fine)."""
+    argv = argv or []
+    return argv[:2] == ["git", "clone"] or (argv[:2] == ["git", "-C"] and argv[3:4] == ["fetch"])
+
+
+def _replace_dir(src, dst):
+    """Moves src to dst, removing whatever dst held first."""
+    if dst.exists():
+        shutil.rmtree(dst, ignore_errors=True)
+    if src.exists():
+        os.replace(src, dst)
+
+
 class Scheduler:
     def __init__(
         self, config, paths, runner, *, mem_reader, disk_reader, clock=None, base_env=None, uid=_OWN_UID
@@ -314,31 +346,88 @@ class Scheduler:
         cwd = str(self.paths.root)
 
         async def run(steps):
+            """Runs steps until one fails. Returns the code and, on a
+            failure, the failed step and what it printed."""
             for argv in steps:
+                start = _log_size(job.log)
                 code = await self.runner.run(
                     argv, cwd=cwd, env=env, log=job.log, timeout=max(deadline - loop.time(), 0)
                 )
                 if code == EXIT_TIMEOUT:
-                    return code
+                    return code, argv, ""
                 if code != 0:
+                    output = _read_from(job.log, start)
                     job.append_log(f"devbox: setup failed ({code}): {' '.join(argv)}\n")
-                    return EXIT_DEVBOX
-            return 0
+                    return EXIT_DEVBOX, argv, output
+            return 0, None, ""
 
         async with self._mirror_lock:
-            code = await run(jobs_mod.mirror_steps(self.paths))
+            code = await self._update_mirror(job, run)
         if code:
             return code
-        self.paths.slot_src(job.slot).parent.mkdir(parents=True, exist_ok=True)
-        steps = jobs_mod.slot_steps(
-            self.paths,
-            job.slot,
-            job.dir,
-            job.request.base,
-            bundle=(job.dir / "bundle").exists(),
-            patch=(job.dir / "patch").exists(),
-        )
-        return await run(steps)
+        return await self._prepare_slot(job, run)
+
+    def _heal_note(self, job, text):
+        self._log_quietly(job, f"devbox: heal: {text}\n")
+        print(f"devbox-scheduler: job {job.id}: heal: {text}", file=sys.stderr, flush=True)
+
+    async def _update_mirror(self, job, run):
+        """Fetches the mirror. A crash mid-write (a VM stopped during a disk
+        resize) can leave empty objects or refs or stale locks that fail
+        every fetch after it, so on a failure: remove those and retry once;
+        if it still fails, move the mirror aside and clone it again. Should
+        that clone fail too (the network, say), the old mirror comes back.
+        The caller holds the mirror lock."""
+        mirror = self.paths.mirror
+        existed = mirror.exists()
+        code, _argv, _out = await run(jobs_mod.mirror_steps(self.paths))
+        if code != EXIT_DEVBOX or not existed:
+            return code
+        removed = await asyncio.to_thread(jobs_mod.heal_git_dir, mirror, self.clock())
+        for path in removed:
+            self._heal_note(job, f"removed {path}")
+        self._heal_note(job, f"retrying the mirror fetch after removing {len(removed)} broken file(s)")
+        code, _argv, _out = await run(jobs_mod.mirror_steps(self.paths))
+        if code != EXIT_DEVBOX:
+            return code
+        aside = mirror.with_name(mirror.name + ".broken")
+        self._heal_note(job, f"the fetch still fails; moving {mirror} to {aside} and cloning it again")
+        await asyncio.to_thread(_replace_dir, mirror, aside)
+        code, _argv, _out = await run(jobs_mod.mirror_create_steps(self.paths))
+        if code == 0:
+            self._heal_note(job, f"cloned {mirror} again")
+        else:
+            self._heal_note(job, f"the clone failed too; putting the old mirror back from {aside}")
+            await asyncio.to_thread(_replace_dir, aside, mirror)
+        return code
+
+    async def _prepare_slot(self, job, run):
+        """Brings the slot checkout to the job's base. When a step fails
+        because the checkout's git dir is broken, the checkout (never its
+        target/) is removed and cloned again from the mirror, which is
+        cheap, then the steps run once more."""
+        src = self.paths.slot_src(job.slot)
+        src.parent.mkdir(parents=True, exist_ok=True)
+
+        def steps():
+            return jobs_mod.slot_steps(
+                self.paths,
+                job.slot,
+                job.dir,
+                job.request.base,
+                bundle=(job.dir / "bundle").exists(),
+                patch=(job.dir / "patch").exists(),
+            )
+
+        code, argv, output = await run(steps())
+        if code != EXIT_DEVBOX:
+            return code
+        if not (_is_sync_step(argv) or jobs_mod.looks_corrupt(output)):
+            return code  # a bad base, bundle or patch; a new checkout would not help
+        self._heal_note(job, f"slot {job.slot} checkout looks broken; removing {src} and cloning it again")
+        await asyncio.to_thread(shutil.rmtree, src, ignore_errors=True)
+        code, _argv, _out = await run(steps())
+        return code
 
     def _finish(self, job, code):
         """Frees the job's slot whatever happens on disk. With the disk full,

@@ -248,6 +248,14 @@ up on its own; all of it lives in `scheduler/devbox_scheduler/cleanup.py`.
   socket (tmux, ssh-agent) stay, and other users' entries are left alone.
 - **Job dirs.** Finished jobs lose their bundle and patch at once; job dirs
   older than 7 days, or beyond the newest 200, are pruned.
+- **Broken git.** When a mirror fetch fails, the scheduler removes empty
+  files under its `objects/` and `refs/` and `*.lock` files older than 5
+  minutes (what a crash mid-write leaves), retries, and if it still fails
+  moves the mirror to `mirror.git.broken` and clones it again (putting the
+  old one back if that clone fails too); a slot checkout that fails on git
+  corruption is removed and cloned again from the mirror, never its
+  `target/`. Each step is a `devbox: heal:` line in the job log and the
+  journal.
 
 Each cleanup that removed something prints one line to the scheduler's
 journal (`journalctl -u devbox-scheduler`) with what went, the space freed
