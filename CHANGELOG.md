@@ -53,6 +53,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`/plugin` alone shows a short help, as one notice.** In a window it
+  printed `h7 plugin`'s whole usage as about 55 notices, one per row,
+  commands a window cannot run included. It now lists the commands a
+  window runs and points to `h7 plugin --help`; any multi-line answer of
+  `/plugin` stays one notice.
 - **A plugin's small model calls no longer fail on models that think.**
   `Model:Complete`'s `MaxTokens` was the model's hard output cap, so a
   small one (autotitle asked for 24) failed with "exceeded the 24 output
