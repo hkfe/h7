@@ -2295,7 +2295,10 @@ declare h7: {
   --- Read the server's build, system and home directory.
   --- @since 1.0
   about: () -> About,
-  --- Ask a model outside the chat. Requires the model permission.
+  --- Ask a model outside the chat. Requires the model permission. From an
+  --- event or command of a thread, the answer is an error unless the thread is
+  --- on Claude Code and Claude has its conversation: after a change of agent to
+  --- Claude, not until the user's next message was answered.
   --- @since 1.0
   complete: ((spec: Completion, callback: (answer: Answer, ctx: Context) -> ()) -> ()) & ((spec: Completion) -> Future<Answer>),
   --- Manage Discord Rich Presence with the presence permission.

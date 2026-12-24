@@ -15,7 +15,7 @@ H7's own look and its everyday tools are seventeen plugins. They ship inside `h7
 | `agents` | `ctrl+b` the threads list, `ctrl+t` the plan, and live subagent cards in the chat |
 | `approvals` | deny and ask lists for tool approvals, on top of H7's own rules |
 | `autotitle` | names each chat from what it is about |
-| `backend` | `/backend`: carry on in this folder with another coding agent |
+| `backend` | `/backend`: change this thread to another coding agent, or start a new thread on one (`--new`) |
 | `chats` | `/clear`, `/resume`, `/rename`, `/pin`, `/unpin` |
 | `fork` | `/fork [name]`: branch this thread into a new chat |
 | `git` | the folder's git branch at the top right |
@@ -47,7 +47,7 @@ h7 plugin consent <name>          allow what an install left out
 h7 plugin reset-defaults [name]   bring the default plugins back
 ```
 
-Installing a plugin installs what it needs first. H7 will not replace or remove a plugin whose files you changed, or one it did not install, without `--force`.
+Installing a plugin installs what it needs first. Every plugin comes from the signed library index: H7 checks the index's signature, then each build's hash and signature, and installs nothing that fails, or anything at all while the index cannot be read. H7 will not replace a plugin whose files you changed, or one it did not install; `h7 plugin remove --force` removes it.
 
 ## Services and scopes
 
@@ -58,7 +58,7 @@ A plugin reaches H7 only through services: UI, Sessions, Storage, Exec, Net and 
 
 H7 asks once, before you install a plugin. The install prompt says in plain words what the plugin may do: the basic services (drawing UI, adding commands and keys, keeping its own data) share one line, each other service gets its own line with its scopes and the plugin's reason, and the powerful ones (Exec, Agents, Approvals, History, Model and Tools) are marked. Nothing asks again while you use it. An update asks only when the new version adds a service, a scope or a parameter, and shows what changed.
 
-From the shell, `h7 plugin install` and `h7 plugin update` ask in the terminal before they write anything, and `--yes` allows without asking. A plugin installed where nothing can ask (from a script, or with `/plugin install` inside H7) runs without the services that need your yes, and the install says which; `h7 plugin consent <name>` shows its prompt and allows them.
+From the shell, `h7 plugin install` and `h7 plugin update` ask in the terminal before they write anything, and `--yes` allows without asking. Where nothing can ask (from a script, or with `/plugin install` inside H7), an install that needs your yes is refused unless you add `--yes`. `h7 plugin consent <name>` shows the prompt of a plugin you loaded yourself and allows what it asks.
 
 Each plugin also shows its tier: Official (H7's own), Verified (a maintainer reviewed it), Community (it passed the library's automated checks), or Unverified (a folder you load yourself with `h7 plugin dev`). [Publishing](../plugins/guide/publishing.md#tiers) has the details.
 

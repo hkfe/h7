@@ -57,9 +57,9 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"ui.load","cwd":"/a"}),
         json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
         json!({"id":2,"type":"backends.list"}),
-        json!({"id":2,"type":"view.event","view":"v","node":[0],"event":"press","rev":1}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
         json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
+        json!({"id":2,"type":"window.state","window":1}),
     ];
     for request in &never {
         // Refused for what it is, not for how it is written.
@@ -238,12 +238,12 @@ fn a_yes_is_only_for_what_still_holds_and_was_shown() {
     let opened = json!({"type":"ok","id":2,"result":{
         "session":{"session_id":"s","cwd":"/a","chat_id":"c"},"transcript":[],"seq":0}});
     gate.heard(&opened, now);
-    let Verdict::Confirm { request, question } = gate.check(&mode("s"), Reach::Later, now) else {
+    let Verdict::Confirm { request, question } = gate.check(&mode("s"), Reach::Page, now) else {
         panic!("no question");
     };
     gate.sent(&request);
     assert_eq!(
-        gate.confirmed(&request, &question, Reach::Later, now),
+        gate.confirmed(&request, &question, Reach::Page, now),
         Ok(())
     );
 
@@ -254,12 +254,12 @@ fn a_yes_is_only_for_what_still_holds_and_was_shown() {
     };
     gate.heard(&info("/a"), now);
     assert_eq!(
-        gate.confirmed(&request, &question, Reach::Later, now),
+        gate.confirmed(&request, &question, Reach::Page, now),
         Ok(())
     );
     gate.heard(&info("/b"), now);
     assert!(
-        gate.confirmed(&request, &question, Reach::Later, now)
+        gate.confirmed(&request, &question, Reach::Page, now)
             .is_err()
     );
     gate.heard(&info("/a"), now);
@@ -269,19 +269,21 @@ fn a_yes_is_only_for_what_still_holds_and_was_shown() {
         ..question.clone()
     };
     let (code, _) = gate
-        .confirmed(&request, &other, Reach::Later, now)
+        .confirmed(&request, &other, Reach::Page, now)
         .unwrap_err();
     assert_eq!(code, ErrorCode::Forbidden);
-    assert!(
-        gate.confirmed(&request, &question, Reach::Page, now)
-            .is_err()
-    );
+    // Nor is it for what the page may not send at all.
+    let model = json!({"id":4,"type":"session.set_model","session_id":"s","model":"opus"});
+    let Verdict::Pass(off) = gate.check(&model.to_string(), Reach::Smoke, now) else {
+        panic!("its rule says no");
+    };
+    assert!(gate.confirmed(&off, &question, Reach::Page, now).is_err());
 
     // The thread was left meanwhile.
     gate.waiting.insert(3, Asked::Detach("s".into()));
     gate.heard(&json!({"type":"ok","id":3,"result":{}}), now);
     assert!(
-        gate.confirmed(&request, &question, Reach::Later, now)
+        gate.confirmed(&request, &question, Reach::Page, now)
             .is_err()
     );
 }
@@ -297,7 +299,8 @@ fn everything_open() -> (Gate, Instant) {
         json!({"type":"ok","id":1,"result":{
         "session":{"session_id":"s","cwd":"/a","chat_id":"c"},"transcript":[
             {"kind":"approval_needed","request_id":"r","tool":"Bash",
-             "input":{"command":"ls"},"always":"ls"},
+             "input":{"command":"ls"},"always":"ls",
+             "always_scopes":["session","folder","global"]},
             {"kind":"question","request_id":"q","questions":[
                 {"question":"Which?","multi_select":false,"options":[option("Red", "")]}]},
         ]}}),
@@ -324,40 +327,346 @@ fn forbidden(verdict: &Verdict) -> bool {
     )
 }
 
+/// Whether `request` goes on, by itself or once the user says yes; refused
+/// it is `forbidden`.
+fn goes(gate: &Gate, request: &Value, reach: Reach, now: Instant) -> bool {
+    let verdict = gate.check(&request.to_string(), reach, now);
+    assert!(
+        forbidden(&verdict) || matches!(verdict, Verdict::Pass(_) | Verdict::Confirm { .. }),
+        "{request}: {verdict:?}"
+    );
+    !forbidden(&verdict)
+}
+
 // What turns a request on for the page must change this test.
 #[test]
-fn what_is_off_is_refused_only_because_it_is_off() {
+fn a_model_is_set_only_by_a_smoke_run() {
     let (gate, now) = everything_open();
-    let goes = |request: &Value, reach: Reach| {
-        let verdict = gate.check(&request.to_string(), reach, now);
-        assert!(
-            forbidden(&verdict) || matches!(verdict, Verdict::Pass(_) | Verdict::Confirm { .. }),
-            "{request}: {verdict:?}"
-        );
-        !forbidden(&verdict)
-    };
-    for request in [
-        json!({"id":2,"type":"session.send","session_id":"s","text":"hi"}),
-        json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,
-               "op":{"kind":"withdraw"}}),
-        json!({"id":2,"type":"session.interrupt","session_id":"s"}),
-        json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r",
-               "decision":"allow"}),
-        json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
-               "answers":{"Which?":"Red"}}),
-        json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"plan"}),
-        json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"auto"}),
-        json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","args":""}),
-        json!({"id":2,"type":"ui.reply","ui_id":"u","value":1}),
-        json!({"id":2,"type":"ui.reply","ui_id":"u","value":0}),
-    ] {
-        assert!(goes(&request, Reach::Later), "{request}");
-        assert!(!goes(&request, Reach::Smoke), "{request}");
-        assert!(!goes(&request, Reach::Page), "{request}");
-    }
     let model = json!({"id":2,"type":"session.set_model","session_id":"s","model":"opus"});
-    assert!(goes(&model, Reach::Smoke));
-    assert!(!goes(&model, Reach::Page));
+    assert!(goes(&gate, &model, Reach::Smoke, now));
+    assert!(!goes(&gate, &model, Reach::Page, now));
+}
+
+/// What the page sends to answer, in the exact shapes, and whether the
+/// user must say yes in a dialog first.
+fn answers() -> Vec<(Value, bool)> {
+    let approve = |more: Value| {
+        let mut request =
+            json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r"});
+        for (name, value) in more.as_object().unwrap() {
+            request[name] = value.clone();
+        }
+        request
+    };
+    let mode = |mode: &str| json!({"id":2,"type":"session.set_mode","session_id":"s","mode":mode});
+    let pick = |value: Value| json!({"id":2,"type":"ui.reply","ui_id":"u","value":value});
+    vec![
+        (approve(json!({"decision":"allow"})), false),
+        (
+            approve(json!({"decision":"allow","input":{"command":"ls"}})),
+            false,
+        ),
+        (
+            approve(json!({"decision":"allow","input":{"command":"ls -l"}})),
+            true,
+        ),
+        (approve(json!({"decision":"always"})), false),
+        (approve(json!({"decision":"always","scope":"folder"})), true),
+        (approve(json!({"decision":"always","scope":"global"})), true),
+        (approve(json!({"decision":"deny"})), false),
+        (approve(json!({"decision":"deny","reason":"no"})), false),
+        (
+            json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
+                   "answers":{"Which?":"Red"}}),
+            false,
+        ),
+        (mode("default"), false),
+        (mode("plan"), false),
+        (mode("acceptEdits"), true),
+        (mode("auto"), true),
+        (pick(json!(0)), true),
+        (pick(json!(1)), false),
+        (pick(json!(null)), false),
+    ]
+}
+
+#[test]
+fn an_answer_of_the_page_goes_on_unchanged_and_a_lasting_one_asks_first() {
+    let (gate, now) = everything_open();
+    for (request, asks) in answers() {
+        let line = request.to_string();
+        let (written, asked) = match gate.check(&line, Reach::Page, now) {
+            Verdict::Pass(written) => (written, false),
+            Verdict::Confirm { request, .. } => (request, true),
+            other => panic!("{request}: {other:?}"),
+        };
+        assert_eq!(asked, asks, "{request}");
+        assert_eq!(written.value, request);
+    }
+}
+
+#[test]
+fn an_answer_is_for_what_is_open_on_this_thread_and_was_read() {
+    let (gate, now) = everything_open();
+    let early = now.checked_sub(std::time::Duration::from_millis(1));
+    let early = early.unwrap();
+    let nobody = self::gate();
+    for (request, _) in answers() {
+        // Another connection was given none of it.
+        assert!(!goes(&nobody, &request, Reach::Page, now), "{request}");
+        for id in ["session_id", "request_id", "ui_id"] {
+            if request.get(id).is_some() {
+                let mut other = request.clone();
+                other[id] = "other".into();
+                assert!(!goes(&gate, &other, Reach::Page, now), "{other}");
+            }
+        }
+        // A mode is no answer: it has no first second.
+        let ask = request["type"] != "session.set_mode";
+        assert_eq!(goes(&gate, &request, Reach::Page, early), !ask, "{request}");
+    }
+}
+
+/// What the page writes with, as it sends it (`state/sends.ts`).
+fn writing() -> Vec<Value> {
+    let op = |op: Value| json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":op});
+    let run = |name: &str, args: &str| json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":name,"args":args});
+    vec![
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-1"}),
+        json!({"id":2,"type":"session.send","session_id":"s","text":"[Image #1]","send_id":"w-2",
+               "attachments":[{"kind":"image","media_type":"image/png","data":"aGk="}]}),
+        op(json!({"kind":"edit","text":"new"})),
+        op(json!({"kind":"withdraw"})),
+        op(json!({"kind":"move","to":0})),
+        op(json!({"kind":"send_now"})),
+        op(json!({"kind":"get"})),
+        json!({"id":2,"type":"session.interrupt","session_id":"s"}),
+        run("clear", ""),
+        run("rename", "New name"),
+        run("model", "opus high"),
+    ]
+}
+
+#[test]
+fn what_the_page_writes_goes_on_as_it_is_and_asks_nothing() {
+    let (gate, now) = everything_open();
+    for request in writing() {
+        match gate.check(&request.to_string(), Reach::Page, now) {
+            Verdict::Pass(passed) => assert_eq!(passed.value, request),
+            other => panic!("{request}: {other:?}"),
+        }
+    }
+}
+
+/// Thread `s` is in `mode` from now on.
+fn set_mode(gate: &mut Gate, mode: &str, now: Instant) {
+    let thread = json!({"session_id":"s","cwd":"/a","title":"Fix it","mode":mode});
+    gate.heard(&json!({"type":"sessions_changed","sessions":[thread]}), now);
+}
+
+/// What the page puts to the agent is asked about, and nothing else of it.
+fn asks_for_words(gate: &Gate, now: Instant) -> Vec<(Request, Question)> {
+    let mut asked = Vec::new();
+    for request in writing() {
+        let op = request["op"]["kind"].as_str().unwrap_or_default();
+        let words = request["type"] == "session.send" || op == "edit" || op == "send_now";
+        match gate.check(&request.to_string(), Reach::Page, now) {
+            Verdict::Confirm { request, question } if words => asked.push((request, question)),
+            Verdict::Pass(_) if !words => {}
+            other => panic!("{request}: {other:?}"),
+        }
+    }
+    asked
+}
+
+fn asks_nothing(gate: &Gate, now: Instant) -> bool {
+    let pass = |request: &Value| goes(gate, request, Reach::Page, now);
+    writing().iter().all(pass)
+}
+
+#[test]
+fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
+    let (mut gate, now) = everything_open();
+    // However it is written.
+    for mode in ["bypassPermissions", "BypassPermissions"] {
+        set_mode(&mut gate, mode, now);
+        let asked = asks_for_words(&gate, now);
+        assert_eq!(asked.len(), 4);
+        for (request, question) in &asked {
+            assert!(question.text.contains("Fix it") && question.text.contains("/a"));
+            assert!(question.clone().readable().is_some(), "{question:?}");
+            assert_eq!(question.about, asked[0].1.about);
+            assert_eq!(request.value["session_id"], "s");
+        }
+        // Being asked is no yes, and one for another thread is none here.
+        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        let (request, question) = &asked[0];
+        let other = Question {
+            about: "bypass t".into(),
+            ..question.clone()
+        };
+        assert!(gate.confirmed(request, &other, Reach::Page, now).is_err());
+        assert_eq!(asks_for_words(&gate, now).len(), 4);
+
+        assert_eq!(gate.confirmed(request, question, Reach::Page, now), Ok(()));
+        assert!(asks_nothing(&gate, now));
+        // A turn starts and ends: still the same mode.
+        set_mode(&mut gate, mode, now);
+        assert!(asks_nothing(&gate, now));
+        // Out of it nothing asks, and in it again the yes is a new one.
+        set_mode(&mut gate, "default", now);
+        assert!(asks_nothing(&gate, now));
+    }
+}
+
+#[test]
+fn the_yes_to_a_thread_without_approvals_outlives_the_link_and_not_the_mode() {
+    let kept = Arc::<Picked>::default();
+    let open = || {
+        let mut gate = Gate::new(kept.clone());
+        let now = Instant::now();
+        gate.waiting.insert(1, Asked::Open);
+        gate.heard(
+            &json!({"type":"ok","id":1,"result":{"transcript":[],"seq":0,"session":{
+                "session_id":"s","cwd":"/a","chat_id":"c","mode":"bypassPermissions"}}}),
+            now,
+        );
+        (gate, now)
+    };
+    let (gate, now) = open();
+    let (request, question) = asks_for_words(&gate, now).remove(0);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    let (mut gate, now) = open();
+    assert!(asks_nothing(&gate, now));
+    set_mode(&mut gate, "plan", now);
+    assert_eq!(asks_for_words(&open().0, now).len(), 4);
+}
+
+#[test]
+fn no_yes_is_kept_for_a_thread_that_has_approvals_by_then() {
+    let (mut gate, now) = everything_open();
+    set_mode(&mut gate, "bypassPermissions", now);
+    let (request, question) = asks_for_words(&gate, now).remove(0);
+    // Changed in the terminal while the box was up: it goes, and that is all.
+    set_mode(&mut gate, "default", now);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    set_mode(&mut gate, "bypassPermissions", now);
+    assert_eq!(asks_for_words(&gate, now).len(), 4);
+}
+
+#[test]
+fn nothing_is_written_to_a_thread_that_is_not_open_here() {
+    let (mut gate, now) = everything_open();
+    let known = json!({"type":"sessions_changed","sessions":[{"session_id":"t","cwd":"/a"}]});
+    gate.heard(&known, now);
+    let refused = |gate: &Gate, request: &Value| {
+        forbidden(&gate.check(&request.to_string(), Reach::Page, now))
+    };
+    // One the server only named, the chat's own id, and none at all.
+    for thread in ["t", "c", "", "s "] {
+        for mut request in writing() {
+            request["session_id"] = json!(thread);
+            assert!(refused(&gate, &request), "{request}");
+        }
+    }
+    // Left, and on another connection, as after a drop.
+    let after_a_drop = self::gate();
+    gate.waiting.insert(3, Asked::Detach("s".into()));
+    gate.heard(&json!({"type":"ok","id":3,"result":{}}), now);
+    for request in &writing() {
+        assert!(refused(&gate, request), "{request}");
+        assert!(refused(&after_a_drop, request), "{request}");
+    }
+}
+
+#[test]
+fn no_way_round_the_rules_of_what_is_written() {
+    let (gate, now) = everything_open();
+    let judge = |line: &str| match gate.check(line, Reach::Page, now) {
+        Verdict::Refuse { code, .. } => Err(code),
+        Verdict::Pass(request) => Ok(request.value),
+        other => panic!("{line}: {other:?}"),
+    };
+    use ErrorCode::{BadRequest, Forbidden};
+    for (line, code) in [
+        // Steering, plain, as the last of two, and by an escaped name.
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":false,"steer":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","st\u0065er":true}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":{"kind":"steer"}}"#,
+            BadRequest,
+        ),
+        (
+            r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":-1,"op":{"kind":"get"}}"#,
+            BadRequest,
+        ),
+        // The rules of the mode and of what is installed, by a command.
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"mode","args":"bypassPermissions"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/a","name":"mode","args":"auto"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","name":"plugin","args":"install x"}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"plug\u0069n","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"rename","args":"a\n/mode auto"}"#,
+            Forbidden,
+        ),
+        // Elsewhere than in a known folder, with a thread or without.
+        (
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/evil","name":"pin","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/evil","name":"resume","args":""}"#,
+            Forbidden,
+        ),
+        (
+            r#"{"id":2,"type":"command.run","cwd":"/a/..","name":"resume","args":""}"#,
+            Forbidden,
+        ),
+        // A second request in the text's line.
+        (
+            "{\"id\":2,\"type\":\"session.interrupt\",\"session_id\":\"s\"}\n{\"id\":3,\"type\":\"server.stop\"}",
+            BadRequest,
+        ),
+    ] {
+        assert_eq!(judge(line), Err(code), "{line}");
+    }
+    // The user's words are only words: what looks like a request in them
+    // stays in them, and what the app does not know does not go along.
+    let words = "a\n{\"id\":3,\"type\":\"server.stop\"}\n\u{0}\u{202e}/mode auto";
+    let mut send = json!({"id":2,"type":"session.send","session_id":"s","text":words});
+    let known = send.clone();
+    send["chips"] = json!([1]);
+    send["mode"] = json!("bypassPermissions");
+    send["env"] = json!({"PATH":"/evil"});
+    assert_eq!(judge(&send.to_string()), Ok(known));
 }
 
 // The rules have tests of their own: this is that the table asks them.
@@ -375,6 +684,12 @@ fn the_table_holds_a_request_to_its_rule() {
                "args":"bypassPermissions"}),
         json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"plugin",
                "args":"install x"}),
+        json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r",
+               "decision":"allow","input":{"command":"ls","dangerouslyDisableSandbox":true}}),
+        json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r",
+               "decision":"allow","scope":"global"}),
+        json!({"id":2,"type":"session.approve","session_id":"s","request_id":"q",
+               "decision":"allow"}),
         json!({"id":2,"type":"session.send","session_id":"s","text":"hi","steer":true}),
         json!({"id":2,"type":"ui.reply","ui_id":"u","value":2}),
         unasked,
@@ -385,6 +700,53 @@ fn the_table_holds_a_request_to_its_rule() {
     let early = now.checked_sub(std::time::Duration::from_millis(1));
     let verdict = gate.check(&answer.to_string(), Reach::Later, early.unwrap());
     assert!(forbidden(&verdict), "{verdict:?}");
+}
+
+#[test]
+fn a_float_is_answered_only_while_the_server_shows_it_and_only_in_part() {
+    let (mut gate, now) = everything_open();
+    let view = "models/pick#w3#float";
+    let event = |kind: &str, node: Value, value: &str| {
+        json!({"id":2,"type":"view.event","view":view,"node":node,"event":kind,
+               "value":value,"rev":1})
+    };
+    let (choose, enter, esc) = (
+        event("select", json!([1]), "opus"),
+        event("key", json!([]), "enter"),
+        event("key", json!([]), "esc"),
+    );
+    let refused = |gate: &Gate, request: &Value| {
+        forbidden(&gate.check(&request.to_string(), Reach::Later, now))
+    };
+    for request in [&choose, &enter, &esc] {
+        assert!(refused(&gate, request), "{request}");
+    }
+    let tree = json!({"t":"Column","p":{},"c":[{"t":"Text","p":{"text":"model"}},
+        {"t":"List","p":{"items":[{"id":"default"},{"id":"opus"}]}}]});
+    gate.heard(
+        &json!({"type":"view.mount","view":view,"window":3,"rev":1,
+                "surface":{"kind":"float","focus":true},"tree":tree}),
+        now,
+    );
+    for request in [&choose, &enter, &esc] {
+        assert_eq!(passed(&gate, request).value, *request);
+    }
+    for request in [
+        event("select", json!([1]), "haiku"),
+        event("activate", json!([1]), "opus"),
+        event("press", json!([1]), "opus"),
+        event("key", json!([]), "2"),
+    ] {
+        assert!(refused(&gate, &request), "{request}");
+    }
+    let ops = json!([{"op":"set","path":[0],"props":{"text":"permission mode"}}]);
+    gate.heard(
+        &json!({"type":"view.patch","view":view,"rev":2,"ops":ops}),
+        now,
+    );
+    assert!(refused(&gate, &choose));
+    assert!(refused(&gate, &enter));
+    passed(&gate, &esc);
 }
 
 #[test]

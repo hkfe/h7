@@ -59,6 +59,21 @@ pub(super) fn mode(mode: &str, thread: &str, folder: &str) -> Ruling {
     }))
 }
 
+/// Whether `id` names a permission mode that no list of models or efforts
+/// may have (`default` they have too). The models plugin finds a choice by
+/// its id in any case.
+pub(super) fn is_mode(id: &str) -> bool {
+    [
+        "acceptEdits",
+        "auto",
+        "bypassPermissions",
+        "dontAsk",
+        "plan",
+    ]
+    .iter()
+    .any(|mode| id.eq_ignore_ascii_case(mode))
+}
+
 /// `command.run`, by the command's exact name. Those here are of H7's own
 /// plugins, each read for what it does and what its arguments reach. Left
 /// out on purpose:
@@ -115,6 +130,28 @@ fn model_command(args: &str) -> Ruling {
         return no("/model takes a model and an effort");
     }
     Ok(None)
+}
+
+/// The mode that asks for nothing.
+const BYPASS: &str = "bypassPermissions";
+
+pub(super) fn is_bypass(mode: &str) -> bool {
+    mode.eq_ignore_ascii_case(BYPASS)
+}
+
+/// Asked before the first message to a thread in bypass mode. `thread` says
+/// which it is, and the yes is for `session` alone.
+pub(super) fn bypass(thread: &str, session: &str) -> Question {
+    Question {
+        title: "Write to a thread without approvals?".into(),
+        text: format!(
+            "{thread}\n\nIt is in bypass mode: the agent changes files and runs \
+             commands without asking you, there and elsewhere on this machine. \
+             You are asked this once, until the mode is changed or H7 is closed."
+        ),
+        yes: "Send".into(),
+        about: format!("bypass {session}"),
+    }
 }
 
 fn no(why: impl Into<String>) -> Ruling {

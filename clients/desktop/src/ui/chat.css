@@ -10,10 +10,6 @@
   overflow-anchor: none;
 }
 
-.transcript:focus-visible {
-  outline-color: var(--color-t4);
-}
-
 .column {
   max-width: calc(768px + 2 * 24px);
   margin: 0 auto;
@@ -257,7 +253,8 @@
 .chevron {
   flex: none;
   margin-left: 8px;
-  color: var(--color-t3);
+  /* A sign: it needs 3:1. */
+  color: var(--color-t2);
 }
 
 .chevron[data-open="true"] {
@@ -639,20 +636,4 @@
   color: var(--color-t0);
   font-size: var(--text-base);
   line-height: 22px;
-}
-
-.card-options {
-  margin-top: 6px;
-  padding-left: 18px;
-  line-height: 22px;
-}
-
-.card-option {
-  color: var(--color-t1);
-}
-
-.card-note {
-  flex: none;
-  padding: 10px 18px 12px;
-  font-size: var(--text-xs);
 }

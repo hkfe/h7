@@ -17,13 +17,17 @@ import { createEffect, createMemo, createSignal, For, type JSX, on, onCleanup, o
 
 import type { App } from "../state/app"
 import { pendingCalls } from "../state/calls"
+import { eachFrame } from "../state/pace"
 import type { Page, Place } from "../state/page"
 import type { Block } from "../view/transcript"
 import { clock } from "../view/words"
-import { copied } from "./copy"
+import { SendingRows } from "./attachments"
+import { copied, copySelection, selectedText, textOf, textUnseen } from "./copy"
 import { apart, Heights, type Range } from "./heights"
+import { withCommand } from "./keys"
+import { showReach } from "./reach"
 import { BlockView } from "./rows"
-import { NEAR, scrollMeans } from "./scroll"
+import { NEAR, scrollMeans, stepOf } from "./scroll"
 import { read, tick } from "./watch"
 
 export interface TranscriptProps {
@@ -40,6 +44,8 @@ export interface TranscriptProps {
 const MORE = 1
 /** The most blocks left drawn between a selection and the screen: with thousands, every step is slow. */
 const SELECTION_FAR = 200
+/** One for all: a thread and its subagent's page draw in the same frame. */
+const frames = eachFrame()
 /** Each time it draws it learns heights, which may ask for more blocks. */
 const TRIES = 8
 
@@ -68,6 +74,7 @@ export function TranscriptView(props: TranscriptProps) {
   let column!: HTMLDivElement
   let above!: HTMLDivElement
   let below!: HTMLDivElement
+  let rows!: HTMLDivElement
   const elements = new Map<string, HTMLElement>()
 
   let gone = false
@@ -79,8 +86,15 @@ export function TranscriptView(props: TranscriptProps) {
   let width = 0
   /** The room on each side of the column. */
   let beside = 0
-  /** The first and last block of the user's selection: they and all between stay drawn, or it would be lost. */
+  /**
+   * The first and last block of the user's selection: they and all between
+   * stay drawn, or it would be lost. `all`: ctrl+a. That is the whole chat,
+   * drawn or not: what is drawn shows as selected, and a copy is made from
+   * the data.
+   */
   let selected: { from: string; to: string; all?: boolean } | undefined
+  /** The block a click left the caret in: it stays drawn too, as shift+click selects from there. It stops no following. */
+  let caret: string | undefined
   /** The selection stopped the following, and the user has not scrolled since. */
   let held = false
   /** Where the block of `page.place` was, should it be gone from the chat. */
@@ -130,10 +144,12 @@ export function TranscriptView(props: TranscriptProps) {
     return heights.range(heights.top(index) + page.place.offset, screen, screen * MORE, index)
   }
 
-  /** Those of the user's selection. */
+  /** Those of the user's selection, or the caret's; none for all of the chat, which need not be drawn. */
   function chosen(): Range | undefined {
-    const from = selected && heights.at(selected.from)
-    const to = selected && heights.at(selected.to)
+    if (selected?.all) return undefined
+    const { from: a, to: b } = selected ?? { from: caret, to: caret }
+    const from = a === undefined ? undefined : heights.at(a)
+    const to = b === undefined ? undefined : heights.at(b)
     return from === undefined || to === undefined ? undefined : { first: from, end: to + 1 }
   }
 
@@ -143,10 +159,12 @@ export function TranscriptView(props: TranscriptProps) {
     return b ? { first: Math.min(a.first, b.first), end: Math.max(a.end, b.end) } : a
   }
 
-  /** Lets go of a selection the reader left far behind, but not of all of it (ctrl+a). */
+  /** Lets go of a selection the reader left far behind. */
   function letGo() {
     const range = chosen()
-    if (!range || selected!.all || apart(range, near()) <= SELECTION_FAR) return
+    if (!range || apart(range, near()) <= SELECTION_FAR) return
+    caret = undefined
+    if (!selected) return
     selected = undefined
     held = false
     getSelection()?.removeAllRanges()
@@ -204,6 +222,8 @@ export function TranscriptView(props: TranscriptProps) {
     }
     if (following) scroller.scrollTop = scroller.scrollHeight
     else room = restore(room)
+    // The rows that came are selected too.
+    if (selected?.all && range() !== marked) markAll()
     last = scroller.scrollTop
     screen = scroller.clientHeight
     // All of it fits, or the end came up to the reader.
@@ -278,16 +298,19 @@ export function TranscriptView(props: TranscriptProps) {
     const selection = getSelection()
     const now = selection && !selection.isCollapsed && selection.rangeCount > 0 ? selection.getRangeAt(0) : undefined
     const touched = now?.intersectsNode(column) ? drawn().filter((key) => now.intersectsNode(elements.get(key)!)) : []
+    if (selected?.all && touched.length > 0 && isWhole(now!)) return
     if (touched.length > 0) {
       const [from, to] = [touched[0]!, touched.at(-1)!]
-      const all = selected?.all && from === heights.key(0) && heights.at(to)! >= (heights.at(selected.to) ?? 0)
-      selected = { from, to, all }
+      caret = undefined
+      selected = { from, to }
       if (following) {
         stay()
         held = true
       }
       return
     }
+    const at = selection?.isCollapsed ? selection.anchorNode : null
+    caret = at && column.contains(at) ? drawn().find((key) => elements.get(key)!.contains(at)) : undefined
     if (!selected) return
     selected = undefined
     if (held || atEnd()) setPlace({ at: "end" })
@@ -295,40 +318,72 @@ export function TranscriptView(props: TranscriptProps) {
     soon()
   }
 
-  /** Everything, drawn first: a selection holds only what is in the page. */
+  /** The rows `markAll` selected last. */
+  let marked: Range | undefined
+  /** Selects what is drawn, so that all of the chat looks selected and the webview copies. */
+  function markAll() {
+    const selection = getSelection()
+    if (!selection) return
+    selection.selectAllChildren(column)
+    marked = range()
+  }
+
+  /** Whether nothing drawn stands before or after the selection. One that the user made smaller is no longer all. */
+  function isWhole(now: globalThis.Range): boolean {
+    const rest = document.createRange()
+    rest.selectNodeContents(column)
+    if (rest.compareBoundaryPoints(globalThis.Range.START_TO_START, now) < 0) {
+      rest.setEnd(now.startContainer, now.startOffset)
+      if (rest.toString().trim() !== "") return false
+    }
+    rest.selectNodeContents(column)
+    if (rest.compareBoundaryPoints(globalThis.Range.END_TO_END, now) <= 0) return true
+    rest.setStart(now.endContainer, now.endOffset)
+    return rest.toString().trim() === ""
+  }
+
   function selectAll() {
     if (heights.count === 0) return
+    // A selection before this one may have stopped the following already.
+    held ||= following
     stay()
     selected = { from: heights.key(0), to: heights.key(heights.count - 1), all: true }
+    marked = undefined
     settle()
-    getSelection()?.selectAllChildren(column)
+  }
+
+  /** What the rows say beside the transcript. */
+  const around = () => ({ agents: app.session.agents, asked: pendingCalls(app.session.cards, transcript, props.agent) })
+
+  /** All of the chat as it would copy, were all of it drawn; with what stands over and under the blocks. */
+  function wholeText(): string {
+    return Array.from(column.children, (part) => (part === rows ? textOf(transcript.blocks(), page, around()) : copied(part)))
+      .filter((text) => text !== "")
+      .join("\n\n")
+  }
+
+  function copy(event: ClipboardEvent & { currentTarget: Element }) {
+    if (!selected?.all || !event.clipboardData) return copySelection(event)
+    event.clipboardData.setData("text/plain", wholeText())
+    event.preventDefault()
+  }
+
+  /** `by` pixels down. The scroll is taken in at once: words that came before its event would put the end back. */
+  function scrollBy(by: number) {
+    scroller.scrollTop += by
+    scrolled()
   }
 
   function key(event: KeyboardEvent) {
-    const command = event.ctrlKey || event.metaKey
     if (event.altKey || event.shiftKey) return
-    if (command && event.key.toLowerCase() === "a") selectAll()
+    if (withCommand(event, "a")) selectAll()
     else if (event.key === "End" || (event.metaKey && event.key === "ArrowDown")) toEnd()
     else if (event.key === "Home" || (event.metaKey && event.key === "ArrowUp")) toStart()
     else return
     event.preventDefault()
   }
 
-  function copy(event: ClipboardEvent) {
-    const selection = getSelection()
-    if (!selection || selection.isCollapsed || !event.clipboardData) return
-    const from = selection.getRangeAt(0)
-    const piece = document.createElement("div")
-    piece.append(from.cloneContents())
-    // Prose alone copies as the browser does it, with its formatting.
-    if (!piece.querySelector("[data-copy]")) return
-    const around = from.commonAncestorContainer
-    const parent = around instanceof Element ? around : around.parentElement
-    // Parts of one row: the row itself is not among them.
-    if (parent?.closest('[data-copy="line"]')) piece.dataset.copy = "line"
-    event.clipboardData.setData("text/plain", copied(piece))
-    event.preventDefault()
-  }
+  app.session.pace = frames
 
   // Before any row is made, so these hear a change before the rows do.
   /** A row opens or closes: it stays under the pointer, and what is below it moves. */
@@ -375,6 +430,19 @@ export function TranscriptView(props: TranscriptProps) {
       settle()
     })
   })
+  onCleanup(
+    showReach({
+      scroll(how) {
+        if (how === "start") toStart()
+        else if (how === "end") toEnd()
+        else scrollBy(stepOf(how, scroller.clientHeight))
+      },
+      focus: () => scroller.focus({ preventScroll: true }),
+      selectAll,
+      selected: () => (selected?.all ? wholeText() : selectedText(column)),
+      unseen: () => selected?.all === true && textUnseen(transcript.blocks(), page, around()),
+    }),
+  )
   onCleanup(() => {
     gone = true
     main?.style.removeProperty("--beside")
@@ -397,7 +465,7 @@ export function TranscriptView(props: TranscriptProps) {
       <div class="column" ref={column}>
         {props.top}
         <div ref={above} aria-hidden="true" />
-        <div class="blocks" role="feed" aria-label="Messages">
+        <div class="blocks" ref={rows} role="feed" aria-label="Messages">
           <For each={drawn()}>
             {(key) => {
               // The last one known: while it goes it may be read once more.
@@ -424,6 +492,13 @@ export function TranscriptView(props: TranscriptProps) {
         </div>
         <div ref={below} aria-hidden="true" />
         <Show when={worked()}>{(ms) => <p class="worked">{`Worked for ${clock(ms())}`}</p>}</Show>
+        {/* Watched as the blocks are: a message that comes or goes here moves the end. */}
+        <Show when={props.agent === undefined}>
+          <div class="on-the-way" ref={(element) => sizes.observe(element)}>
+            {/* Once Solid's effects are over (see above). */}
+            <SendingRows app={app} sent={() => queueMicrotask(() => !gone && toEnd())} />
+          </div>
+        </Show>
       </div>
       <Show when={away()}>
         <div class="below" data-copy="none">

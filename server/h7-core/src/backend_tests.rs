@@ -15,7 +15,7 @@ use crate::session::Session;
 
 /// The drivers H7 links, as h7-server's factory builds them: Claude Code,
 /// the Codex CLI, the Gemini CLI, OpenCode and any ACP agent.
-struct Drivers;
+pub(crate) struct Drivers;
 
 impl BackendFactory for Drivers {
     fn default_backend(&self, program: PathBuf) -> Arc<dyn Backend> {
@@ -1016,7 +1016,7 @@ fn an_interrupt_pauses_the_queue_and_the_turns_end_sends_nothing() {
     session.interrupt().unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("Stopped")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Stopped")),
     );
     let handle = fake.handles()[0].clone();
     handle.emit(turn_ended_with(true));
@@ -1069,7 +1069,7 @@ fn a_failed_turn_pauses_the_queue() {
     handle.emit(turn_ended_with(true));
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("After the failed turn")),
     );
     assert_eq!(sends(&handle), ["go"]);
     assert_eq!(queued_texts(&session), ["next"]);
@@ -1091,7 +1091,7 @@ fn a_message_sent_now_during_a_failed_turn_still_goes() {
     handle.emit(turn_ended_with(true));
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("After the failed turn")),
     );
     // Taken once the session is done with the turn's end.
     let _ = session.snapshot();
@@ -1119,7 +1119,7 @@ fn a_message_moved_ahead_of_one_sent_now_ends_its_going_next() {
     handle.emit(turn_ended_with(true));
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("After the failed turn")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("After the failed turn")),
     );
     let _ = session.snapshot();
     assert_eq!(sends(&handle), ["go"]);
@@ -1260,7 +1260,7 @@ fn a_steered_slash_command_goes_first_in_the_queue() {
     session.steer_with("/compact", &[]).unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("a command never goes")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("a command never goes")),
     );
     assert_eq!(sends(&handle), ["go"]);
     assert_eq!(queued_texts(&session), ["/compact"]);
@@ -1278,7 +1278,7 @@ fn without_steering_a_steered_message_goes_first_in_the_queue() {
     session.steer_with("now", &[]).unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("first")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("first")),
     );
     let handle = fake.handles()[0].clone();
     assert_eq!(sends(&handle), ["go"]);
@@ -1334,7 +1334,7 @@ fn each_launch_says_whether_it_is_steered() {
     new.steer_with("also the docs", &[]).unwrap();
     until(
         &old_events,
-        |e| matches!(e, Event::Notice { text } if text.contains("this CLI cannot")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("this CLI cannot")),
     );
     assert_eq!(sends(&old_cli), ["go"]);
     assert_eq!(queued_texts(&old), ["also the docs"]);
@@ -1494,7 +1494,7 @@ fn a_steer_outside_an_approval_waits_for_the_turns_end() {
     session.steer_with("now", &[]).unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("only while it waits on an approval")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("only while it waits on an approval")),
     );
     assert_eq!(sends(&handle), ["go"]);
     assert_eq!(queued_texts(&session), ["now", "later"]);
@@ -2161,7 +2161,7 @@ fn a_request_the_hooks_hold_defers_the_stop() {
     // Shown once the hooks' deadline passes, long after the timeout: the
     // stop waited for it. Until then there is no card, so nothing to answer.
     until(&events, |e| {
-        if let Event::Notice { text } = e {
+        if let Event::Notice { text, .. } = e {
             assert!(!text.contains("open approval"), "{text}");
         }
         matches!(e, Event::ApprovalNeeded { .. })
@@ -2252,9 +2252,9 @@ fn a_backend_that_cannot_resume_is_not_stopped() {
     session.interrupt().unwrap();
     let notice = until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("cannot resume")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("cannot resume")),
     );
-    let Event::Notice { text } = notice else {
+    let Event::Notice { text, .. } = notice else {
         unreachable!()
     };
     assert!(text.contains("cannot resume"), "{text}");
@@ -2326,7 +2326,7 @@ fn requests_the_hooks_decide_alone_do_not_put_the_stop_off() {
 
 /// The notice that says an interrupt is held for an open ask.
 fn held(event: &Event) -> bool {
-    matches!(event, Event::Notice { text } if text.contains("interrupt waits"))
+    matches!(event, Event::Notice { text, .. } if text.contains("interrupt waits"))
 }
 
 fn ask(handle: &h7_backend::fake::Handle, id: &str, call: Option<&str>) {
@@ -2650,7 +2650,7 @@ fn a_launch_stopped_before_the_chat_started_says_the_chat_is_new() {
     until(&events, |e| matches!(e, Event::Ended { .. }));
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("new one")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("new one")),
     );
     stopped(&fake.handles()[0]);
     session.send("again").unwrap();
@@ -2858,7 +2858,7 @@ fn a_retry_after_a_failed_interrupt_waits_for_the_hooks_and_goes() {
     session.interrupt().unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text.contains("waits for the hooks")),
+        |e| matches!(e, Event::Notice { text, .. } if text.contains("waits for the hooks")),
     );
     assert_eq!(interrupts(&handle), 0);
     go.send(()).unwrap();
@@ -2901,7 +2901,7 @@ fn hit_the_limit(fake: &FakeBackend, events: &Receiver<Event>, resets_at_ms: u64
     });
     until(
         events,
-        |e| matches!(e, Event::Notice { text } if text.starts_with("limit reached")),
+        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("limit reached")),
     );
     // The notice comes with the limit, while the turn still runs.
     until(events, |e| matches!(e, Event::TurnEnded { .. }));
@@ -2940,7 +2940,7 @@ fn a_turn_the_limit_cut_continues_once_it_resets() {
     hit_the_limit(&fake, &events, now_ms() - 60_000);
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text == "limit reset · continuing"),
+        |e| matches!(e, Event::Notice { text, .. } if text == "limit reset · continuing"),
     );
     until(
         &events,
@@ -2965,7 +2965,7 @@ fn esc_cancels_the_wait_without_interrupting_claude() {
     session.interrupt().unwrap();
     until(
         &events,
-        |e| matches!(e, Event::Notice { text } if text == "auto-resume cancelled"),
+        |e| matches!(e, Event::Notice { text, .. } if text == "auto-resume cancelled"),
     );
     assert!(!fake.handles()[0].calls().contains(&Call::Interrupt));
 }
@@ -3003,7 +3003,7 @@ fn closing_the_session_ends_the_wait() {
     assert!(
         events
             .try_iter()
-            .all(|e| !matches!(e, Event::Notice { text } if text == "auto-resume cancelled"))
+            .all(|e| !matches!(e, Event::Notice { text, .. } if text == "auto-resume cancelled"))
     );
 }
 

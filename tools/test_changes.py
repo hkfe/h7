@@ -15,7 +15,15 @@ spec.loader.exec_module(changes)
 
 def runs(files, event="pull_request", labels=(), ref="", defaults=(), read_by_rust=()):
     result = changes.plan(event, files, labels, ref, defaults, read_by_rust)
-    return {key for key in changes.KEYS if result[key]}
+    return {key for key in changes.KEYS if key not in changes.LEGS and result[key]}
+
+
+def legs(files, event="pull_request", labels=(), base="", head="", patch="", unpatched=(), root=None):
+    """The legs the plan runs (macos, python_windows), with the platform
+    reasons worked out as the `plan` command does."""
+    platform = changes.platform_reasons(root or ROOT, files, patch, unpatched)
+    result = changes.plan(event, files, labels, "", (), (), base, head, platform)
+    return {key for key in changes.LEGS if result[key]}
 
 
 class PlanTest(unittest.TestCase):
@@ -76,8 +84,11 @@ class PlanTest(unittest.TestCase):
         # Cargo.toml; cargo's settings apply to every folder below the root.
         for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
             self.assertIn("desktop", runs([path]), path)
-        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/celebrate/init.luau"):
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its installers name the licence of every crate in them.
+        for path in ("Cargo.lock", "server/h7-core/Cargo.toml"):
+            self.assertIn("desktop", runs([path], defaults=["status"]), path)
         # Its tests wait for the status plugin's segment.
         self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
@@ -392,7 +403,7 @@ class PlanTest(unittest.TestCase):
 
     def test_full_events_run_everything(self):
         # `plugins` gates the changed plugins: a full run lists none.
-        every = set(changes.KEYS) - {"coverage", "plugins"}
+        every = set(changes.KEYS) - {"coverage", "plugins"} - set(changes.LEGS)
         for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
             self.assertEqual(runs([], event=event), every, event)
         self.assertEqual(runs(["README.md"], labels=["ci:full"]), every - {"upload"})
@@ -441,6 +452,91 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(lines["tui"], "true")
         self.assertEqual(lines["rust"], "false")
         self.assertEqual(lines["full"], "false")
+
+
+class LegsTest(unittest.TestCase):
+    def test_server_code_without_platform_code_skips_macos(self):
+        self.assertEqual(legs(["server/h7-core/src/rules.rs"], patch="@@ -1 +1 @@\n-a\n+b\n"), set())
+        self.assertEqual(legs(["clients/tui/src/view/app.tsx"]), set())
+
+    def test_a_diff_that_branches_on_the_platform_runs_macos(self):
+        for line in [
+            "+#[cfg(unix)]",
+            " #[cfg(not(windows))]",
+            "-    if cfg!(target_os = \"macos\") {",
+            "+#[cfg_attr(windows, ignore)]",
+            "+use std::os::unix::fs::PermissionsExt;",
+            "+let r = unsafe { libc::kill(pid, 0) };",
+            "+if (process.platform === \"win32\") {",
+            "+if sys.platform == \"win32\":",
+        ]:
+            self.assertIn("macos", legs(["server/h7-core/src/home.rs"], patch=f"@@ -1 +1 @@\n{line}\n"), line)
+
+    def test_a_file_without_a_diff_is_read_whole(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "big.rs").write_text("fn a() {}\n#[cfg(windows)]\nfn b() {}\n", encoding="utf-8")
+            (Path(d) / "plain.rs").write_text("fn a() {}\n", encoding="utf-8")
+            self.assertEqual(changes.has_platform_code(d, ["big.rs", "plain.rs", "gone.rs"]), ["big.rs"])
+            self.assertIn("macos", legs(["server/big.rs"], unpatched=["big.rs"], root=d))
+            self.assertEqual(legs(["server/plain.rs"], unpatched=["plain.rs"], root=d), set())
+
+    def test_platform_file_names_run_macos(self):
+        for path in [
+            "server/h7-core/src/plugins_lock.rs",
+            "devtools/h7-qa/src/spawn.rs",
+            "server/h7-server/src/ipc/pipe.rs",
+            "server/h7-claude/src/process.rs",
+        ]:
+            self.assertIn("macos", legs([path]), path)
+        # The plugin API's Windows service is not the operating system.
+        self.assertEqual(legs(["server/h7-server/src/services/windows.rs"]), set())
+
+    def test_build_and_toolchain_inputs_run_macos(self):
+        for path in ["Cargo.lock", "server/h7-server/Cargo.toml", "rust-toolchain.toml", "server/h7-server/build.rs",
+                     ".github/workflows/ci.yml", ".github/scripts/changes.py", ".config/nextest.toml"]:
+            self.assertIn("macos", legs([path]), path)
+
+    def test_master_release_branches_and_labels_run_macos(self):
+        path = ["server/h7-core/src/rules.rs"]
+        self.assertIn("macos", legs(path, base="master"))
+        self.assertIn("macos", legs(path, base="staging", head="release/v0.5.1"))
+        self.assertIn("macos", legs(path, labels=["ci:macos"]))
+        self.assertIn("macos", legs(path, labels=["ci:full"]))
+        self.assertEqual(legs(path, base="staging", head="fix/release-notes"), set())
+
+    def test_macos_needs_a_job_with_a_macos_leg(self):
+        # Packaging plans no job: nothing to run on macOS.
+        self.assertEqual(legs(["packaging/systemd/h7-server.service"]), set())
+        self.assertEqual(legs(["README.md"], base="master"), set())
+
+    def test_every_leg_runs_on_full_events(self):
+        for event in ["push", "merge_group", "workflow_dispatch", "schedule"]:
+            self.assertEqual(legs([], event=event), {"macos", "python_windows"}, event)
+
+    def test_python_windows_runs_for_python_code_only(self):
+        self.assertIn("python", runs(["apis/ui/UI.d.luau"]))
+        self.assertEqual(legs(["apis/ui/UI.d.luau"]), set())
+        self.assertEqual(legs(["docs/plugins/api/testing.md", "qa/parity/ledger.toml"]), set())
+        for path in ["tools/h7pkg/cli.py", "tools/test_apis_bundle.py", "install.py", "scripts/dev.cmd",
+                     "devtools/dev/shim.ps1", ".github/workflows/ci.yml"]:
+            self.assertIn("python_windows", legs([path]), path)
+
+    def test_the_matrices_follow_the_legs(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("macos: ${{ steps.plan.outputs.macos }}", ci)
+        self.assertIn("python_windows: ${{ steps.plan.outputs.python_windows }}", ci)
+        for job in ["rust", "qa", "snap"]:
+            start = ci.index(f"\n  {job}:\n")
+            body = ci[start:ci.index("\n    steps:", start)]
+            self.assertIn("needs.changes.outputs.macos == 'true'", body, job)
+            self.assertIn("macos-latest", body, job)
+            self.assertNotIn("os: [", body, job)
+        start = ci.index("\n  python:\n")
+        body = ci[start:ci.index("\n    steps:", start)]
+        self.assertIn("needs.changes.outputs.python_windows == 'true'", body)
+        self.assertNotIn("os: [", body)
 
 
 def needs(plan_outputs, **results):

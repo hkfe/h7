@@ -1,6 +1,6 @@
 // Under the transcript: the card of what Claude waits on, first of
-// `session.cards`, or a quiet line (what the turn does, that this window
-// only reads for now); over both, that the link is down. Then the mode and
+// `session.cards`, or a quiet line (what the turn does). Then the composer
+// (./composer.tsx), and as its foot, that the link is down, or the mode and
 // the plugins' segments, as in the TUI: the status plugin says the model,
 // the context and the cost, and the window says them itself without it.
 // The `status` bar is there on every screen: the smoke run waits for it
@@ -11,11 +11,14 @@ import { createMemo, Show } from "solid-js"
 import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
-import { clock, modeName, shortModel, tokens } from "../view/words"
+import { clock, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
+import { Composer, SendButton, StopButton } from "./composer"
 import { Key } from "./marks"
+import { ModeButton } from "./mode"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
+import { TrustCard } from "./trust"
 import { nowEvery, read, tick } from "./watch"
 
 /** What a line says: its mark, its words and what the user may do. */
@@ -54,7 +57,9 @@ function Working(props: { app: App; started: number }) {
       <span class="mark" data-mark="working" />
       <span class="say-text">{doing()}</span>
       <span class="say-hint">{hint()}</span>
-      <span class="say-end">read-only for now</span>
+      <span class="say-end">
+        <StopButton app={props.app} />
+      </span>
     </>
   )
 }
@@ -96,30 +101,37 @@ export function Foot(props: { app: App; start: Start }) {
   const agents = read(session.watch, () => session.agents)
   const agent = () => agents().find((a) => a.id === viewing())
   const cards = read(session.watch, () => session.cards)
+  /** Whether to trust a folder comes before the cards, as in the TUI, and is asked on the home screen too. */
+  const pick = read(app.asks.watch, () => app.asks.picks[0]?.uiId)
+  const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
   const started = read(session.watch, () => session.turn.started)
   const views = tick(app.viewsWatch)
   const bare = () => (views(), app.views.segments("status").length === 0)
   const inChat = () => info() !== undefined && viewing() === undefined
+  /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
+  const offline = createMemo((): Say | undefined => {
+    const down = viewing() === undefined ? link() : undefined
+    return down && { ...down, hint: down.hint ?? "Send once it is back" }
+  })
   /** What the line says, but for the turn's work. */
   const say = createMemo((): Say | undefined => {
     const down = link()
-    if (down) return down
+    if (down) return viewing() === undefined ? undefined : down
     const target = opening()
     if (target) return { mark: "working", text: `Opening ${target.title || "the chat"}` }
     if (info() && viewing() !== undefined) return agentSays(agent())
-    if (inChat() && cards().length === 0 && started() === undefined) return { mark: "idle", text: "This window only reads for now", hint: "write in the terminal window" }
   })
   /** When the turn began, if its work is what the line says. */
-  const working = () => (say() === undefined && inChat() && cards().length === 0 ? started() : undefined)
+  const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
   return (
-    <footer class="foot">
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
-        {waitSays(cards())}
+        {waitSays(cards(), folder())}
       </p>
-      {/* The home screen says it itself. */}
+      {/* The home screen says it itself, and that a thread starts. */}
       <Show when={problem() && info()}>
         <div class="foot-problem">
           <p role="alert">{problem()}</p>
@@ -129,8 +141,12 @@ export function Foot(props: { app: App; start: Start }) {
         </div>
       </Show>
       {/* It stays while the link is down: what is asked can still be read. */}
-      <Show when={inChat() && cards()[0]} keyed>
-        {(card) => <AskCard app={app} card={card} />}
+      <Show when={viewing() === undefined && pick()} keyed fallback={
+        <Show when={inChat() && cards()[0]} keyed>
+          {(card) => <AskCard app={app} card={card} />}
+        </Show>
+      }>
+        {(id) => <TrustCard app={app} id={id} />}
       </Show>
       {/* One box whatever it says: the thread above would move if it went and came. */}
       <Show when={say() !== undefined || working() !== undefined}>
@@ -146,10 +162,20 @@ export function Foot(props: { app: App; start: Start }) {
           </Show>
         </div>
       </Show>
+      <Show when={viewing() === undefined}>
+        <Composer app={app} />
+      </Show>
       <div class="meta">
+        <Show when={offline()}>
+          {(said) => (
+            <span class="offline" role="status">
+              <Said say={said()} again={() => void start.begin()} />
+            </span>
+          )}
+        </Show>
         <Show when={info()}>
           {(session) => (
-            <Show when={agent()} fallback={<b class="mode">{modeName(session().mode)}</b>}>
+            <Show when={agent()} fallback={<ModeButton app={app} mode={session().mode} />}>
               {(a) => (
                 <>
                   <b class="mode" data-inside>
@@ -166,6 +192,9 @@ export function Foot(props: { app: App; start: Start }) {
         <Segments app={app} bar="status" />
         <Show when={info() && bare()}>
           <Own app={app} />
+        </Show>
+        <Show when={viewing() === undefined}>
+          <SendButton app={app} />
         </Show>
       </div>
     </footer>

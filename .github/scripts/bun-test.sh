@@ -8,8 +8,12 @@
 # test that passes on the retry is flaky, written to OUT_DIR/flaky-NAME.json
 # for the report job (.github/scripts/junit_report.py) and warned about here.
 #
+# Test files run in parallel, one worker process per core (bun test
+# --parallel, which also gives each file a fresh global object).
+#
 # Env: JOB names the job in the report; NO_SKIPS=1 fails on any skipped
-# test and on a run that passed none (the e2e and desktop jobs).
+# test and on a run that passed none (the e2e and desktop jobs);
+# BUN_TEST_SERIAL=1 runs the files one after another in one process.
 set -uo pipefail
 
 out="$1"
@@ -21,9 +25,11 @@ report="$here/junit_report.py"
 # python3 is the Microsoft Store stub on some Windows machines.
 if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
 bun=node_modules/.bin/bun
+parallel=(--parallel)
+if [ "${BUN_TEST_SERIAL:-}" = 1 ]; then parallel=(); fi
 
 first="$out/$name.xml"
-"$bun" test "$@" --reporter=junit --reporter-outfile="$first"
+"$bun" test "${parallel[@]}" "$@" --reporter=junit --reporter-outfile="$first"
 code=$?
 final="$first"
 
@@ -41,7 +47,7 @@ if [ "$code" -ne 0 ]; then
     fi
     echo "::group::Retrying ${files[*]}"
     retry="$out/$name-retry.xml"
-    "$bun" test "${files[@]}" --reporter=junit --reporter-outfile="$retry"
+    "$bun" test "${parallel[@]}" "${files[@]}" --reporter=junit --reporter-outfile="$retry"
     code=$?
     echo "::endgroup::"
     if [ -s "$retry" ]; then

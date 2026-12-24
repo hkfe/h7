@@ -1,18 +1,20 @@
-// The sidebar: `Open a chat`, the threads in the groups of
+// The sidebar: `New thread` and `Open a chat`, the threads in the groups of
 // `app.threads.groups()` with the recent chats last, and the server's version. Under the shown thread,
 // its subagents; a click on one shows its page. The buttons of what does
-// not work yet are left out, `New thread` too: a thread nobody can write in
-// is of no use.
+// not work yet are left out.
 //
 // The list is one stop for Tab. In it the arrows, Home and End move and
-// Enter opens; ctrl+b goes to it from anywhere and back, as the TUI's list.
+// Enter opens; ctrl+b (./window.tsx) goes to it from anywhere and back, as
+// the TUI's list.
 
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
 import { type Line, linesOf, type Mark, moved, nextTick, since, startOf } from "../state/threads"
 import { oneLine } from "../view/unseen"
+import { listStep, NEW_THREAD } from "./keys"
 import { Key, Logo } from "./marks"
+import { PANEL } from "./panel"
 import { read } from "./watch"
 
 /** What each mark says to a screen reader. */
@@ -28,10 +30,14 @@ const MARKS: Record<Mark, string> = {
 export interface SidebarProps {
   app: App
   pickChat: () => void
-  /** A row was opened. */
-  chosen: () => void
+  /** A row was opened; `pressed`: with the pointer. */
+  chosen: (pressed: boolean) => void
   /** Given a function that puts the keys on the list: on the current row, or where ctrl+b starts. */
   reach: (focus: (on: "current" | "start") => void) => void
+  /** Opens or closes the list of keys. */
+  showKeys: () => void
+  /** It is open. */
+  keysShown: boolean
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -110,33 +116,24 @@ export function Sidebar(props: SidebarProps) {
   onMount(() => window.addEventListener("focus", loadChats))
   onCleanup(() => window.removeEventListener("focus", loadChats))
 
-  const open = (line: Line) => {
+  const open = (line: Line, pressed: boolean) => {
     setCursor(line.key)
     if (line.kind === "all") return props.pickChat()
     if (line.kind === "finished") return void setUnfolded(line.open ? undefined : info()?.session_id)
     if (line.kind === "thread") void session.open(line.row.target)
     else if (line.kind === "agent") session.view(line.id)
-    props.chosen()
+    props.chosen(pressed)
+    // What is typed next is for the thread, not for its row; a card that waits there has the keys itself.
+    if (line.kind === "thread") app.composer.focus()
   }
 
   const onListKey = (event: KeyboardEvent) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }
-    const step = steps[event.key]
+    const step = listStep(event)
     if (step === undefined) return
     event.preventDefault()
     event.stopPropagation()
     focus(moved(lines(), stop(), step))
   }
-
-  const onKey = (event: KeyboardEvent) => {
-    if (event.key.toLowerCase() !== "b" || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.defaultPrevented) return
-    event.preventDefault()
-    if (inList()) (document.activeElement as HTMLElement).blur()
-    else focus(startOf(lines()))
-  }
-  onMount(() => window.addEventListener("keydown", onKey))
-  onCleanup(() => window.removeEventListener("keydown", onKey))
 
   /** One line, by its key: the element stays while what it says changes. */
   const Row = (row: { key: string }) => {
@@ -179,7 +176,7 @@ export function Sidebar(props: SidebarProps) {
             tabindex={stop() === row.key ? 0 : -1}
             title={hint()}
             onFocus={() => setCursor(row.key)}
-            onClick={() => open(line())}
+            onClick={(e) => open(line(), e.detail > 0)}
           >
             <Show when={!all()}>
               <span class="mark" role="img" aria-label={MARKS[mark()]} />
@@ -203,7 +200,25 @@ export function Sidebar(props: SidebarProps) {
         <Logo width={26} />
       </header>
       <div class="side-actions">
-        <button type="button" class="button-row" ref={first} onClick={() => props.pickChat()}>
+        <button
+          type="button"
+          class="button-row"
+          ref={first}
+          title={`New thread (${NEW_THREAD.name})`}
+          aria-keyshortcuts={NEW_THREAD.aria}
+          onClick={() => {
+            // First: under the sidebar of a narrow window nothing takes the keys.
+            props.chosen(true)
+            app.newThread()
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+            <path d="M7 2v10M2 7h10" />
+          </svg>
+          <span>New thread</span>
+          <Key name="/clear" />
+        </button>
+        <button type="button" class="button-row" onClick={() => props.pickChat()}>
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
             <path d="M2 3.5h10M2 7h10M2 10.5h6" />
           </svg>
@@ -211,7 +226,7 @@ export function Sidebar(props: SidebarProps) {
           <Key name="ctrl+r" />
         </button>
       </div>
-      <nav class="side-list" aria-label="Threads" aria-keyshortcuts="Control+B" ref={list} onKeyDown={onListKey}>
+      <nav class="side-list" aria-label="Threads" aria-keyshortcuts="Control+B Meta+B" ref={list} onKeyDown={onListKey}>
         <For each={lines().map((line) => line.key)}>{(key) => <Row key={key} />}</For>
         <Show when={listed() && lines().length === 0}>
           <p class="quiet">No threads yet</p>
@@ -219,7 +234,10 @@ export function Sidebar(props: SidebarProps) {
       </nav>
       <footer class="side-foot" data-link={status()}>
         <span class="link-dot" role="img" aria-label={status()} />
-        <span>h7-server {version()}</span>
+        <span class="side-version">h7-server {version()}</span>
+        <button type="button" class="key" aria-label="Keys" title="Keys" aria-haspopup="dialog" aria-controls={PANEL} aria-expanded={props.keysShown} onClick={() => props.showKeys()}>
+          ?
+        </button>
       </footer>
     </aside>
   )

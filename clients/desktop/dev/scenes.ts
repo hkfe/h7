@@ -1,9 +1,14 @@
 // The sample threads of `npm run dev:mock`: each state the page draws, with
 // text that would show a fault (HTML in an answer, invisible characters in
-// a command, very long lines). test/mock.test.ts plays them too.
+// a command, very long lines). `SHOWS` are the states that come of writing:
+// a menu open, a message refused. test/mock.test.ts plays them too.
 
-import type { Agent, Event } from "../src/protocol"
-import type { MockServer } from "../test/mock"
+import type { Native } from "../src/connection/native"
+import type { Agent, Event, Question, Queued } from "../src/protocol"
+import type { App } from "../src/state/app"
+import { type Draft, EMPTY, pasted, type Picture, pictured } from "../src/state/attachments"
+import { approvalOptions } from "../src/state/cards"
+import { type Answered, type MockServer, noNative } from "../test/mock"
 
 /** How many items the long thread has. */
 export const LONG = 5000
@@ -11,6 +16,7 @@ export const LONG = 5000
 const HOME = "/Users/sam/code"
 const SHOP = `${HOME}/shop`
 const PARSER = `${HOME}/parser`
+const UNTRUSTED = `${HOME}/somebody-elses-shop`
 const MINUTE = 60_000
 const ago = (minutes: number) => Date.now() - minutes * MINUTE
 
@@ -131,9 +137,9 @@ function agents(mock: MockServer) {
     task(2, "write the users migration", "Add an email column to users, with a migration."),
     task(3, "update the docs", "Bring docs/checkout.md up to date."),
     task(4, "remove the old API", "Remove v1 of the checkout API."),
-    agent(1, { name: "fix the flaky test", action: "Run cargo test checkout", tools: 3, tokens: 8200, todos: [{ content: "find the cause", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing it" }, { content: "run it 100 times", status: "pending" }] }),
+    agent(1, { name: "fix the flaky test", todo: "wait for them", action: "Run cargo test checkout", tools: 3, tokens: 8200, todos: [{ content: "find the cause", status: "completed" }, { content: "fix it", status: "in_progress", active_form: "Fixing it" }, { content: "run it 100 times", status: "pending" }] }),
     agent(2, { name: "write the users migration", state: "waiting", tools: 1, tokens: 3100 }),
-    agent(3, { name: "update the docs", state: "done", ended_at: ago(1), tools: 6, tokens: 12_400, result: "docs/checkout.md matches the code again." }),
+    agent(3, { name: "update the docs", state: "done", ended_at: ago(1), tools: 6, tokens: 12_400, result: "docs/checkout.md matches the code again.", todos: [{ content: "read the code", status: "completed" }, { content: "write the page anew", status: "completed" }] }),
     agent(4, { name: "remove the old API", state: "failed", ended_at: ago(2), tools: 2, tokens: 1900, result: "The mobile app still calls v1." }),
     result("task3", "docs/checkout.md matches the code again."),
     result("task4", "The mobile app still calls v1.", true),
@@ -149,8 +155,218 @@ function agents(mock: MockServer) {
     call("a1-3", "Bash", { command: "cargo test checkout" }),
   )
   mock.playAgent(id, "task2", ...tool("a2-1", "Glob", { pattern: "migrations/*.sql" }, "migrations/0001_users.sql"), call("a2-2", "Bash", { command: "sqlx migrate add users_email" }))
-  mock.playAgent(id, "task3", text("docs/checkout.md matches the code again."))
+  mock.playAgent(id, "task3", ...tool("a3-1", "Read", { file_path: `${SHOP}/docs/checkout.md` }, "     1\t# Checkout"), text("docs/checkout.md matches the code again.\n\nWhat I changed:\n\n- the order of the steps\n- the example, which no longer built"))
   mock.play(id, { kind: "approval_needed", request_id: "ask-agent", tool: "Bash", input: { command: "sqlx migrate add users_email" }, agent_id: "task2", tool_use_id: "a2-2" })
+}
+
+const PROVIDER: Question = { question: "Which provider should take the payments?", header: "Provider", multi_select: false, options: [{ label: "Stripe", description: "Cards and wallets, the most work done for us" }, { label: "Adyen", description: "Cheaper from about 10,000 orders a month" }] }
+const COUNTRIES: Question = { question: "Which countries first?", header: "Countries", multi_select: true, options: [{ label: "Germany", description: "" }, { label: "France", description: "" }] }
+/** Words that would show a fault: HTML, invisible characters, a label with a comma, a very long description. */
+const ODD: Question = {
+  question: "Which <b>checks</b> should run\u200b before a release?",
+  header: "Checks",
+  multi_select: true,
+  options: [
+    { label: "Unit tests, the fast ones", description: "Under a minute" },
+    { label: "End to end", description: "They start the shop with a test database and buy one of everything. ".repeat(4).trim() },
+    { label: "txet \u202eesrever\u202c", description: "" },
+    { label: "None", description: "Only for a hotfix" },
+  ],
+}
+
+const SCOPES = ["session", "folder", "global"] as const
+const NOTES = Array.from({ length: 60 }, (_, i) => `- Change ${i + 1}: a line of the notes.`).join("\n")
+
+const INSERTS = "insert into items values (1, 'a'); ".repeat(1400)
+/** A text as the server cuts one that is too large to send, at its smallest. */
+const cutTo256 = (whole: string) => `${whole.slice(0, 256)}\n[${whole.length - 256} more bytes cut]`
+
+/** Threads that wait for the user, by what they wait for: a thread each, with what they ask. */
+const WAITING: Record<string, { asks: string; says?: string; events: Event[] }> = {
+  scopes: {
+    asks: "Run the tests.",
+    events: [
+      call("sc1", "Bash", { command: "cargo test --workspace", description: "Run every test" }),
+      { kind: "approval_needed", request_id: "ask-scopes", tool: "Bash", input: { command: "cargo test --workspace", description: "Run every test" }, tool_use_id: "sc1", always: "cargo test", always_scopes: [...SCOPES] },
+    ],
+  },
+  several: {
+    asks: "Tidy up: format, lint and test.",
+    says: "The three do not depend on each other.",
+    events: ["cargo fmt", "cargo clippy --all-targets", "cargo test"].flatMap((command, i): Event[] => [
+      call(`se${i}`, "Bash", { command }),
+      { kind: "approval_needed", request_id: `ask-several-${i}`, tool: "Bash", input: { command }, tool_use_id: `se${i}`, always: command.split(" ").slice(0, 2).join(" "), always_scopes: [...SCOPES] },
+    ]),
+  },
+  write: {
+    asks: "Write the release notes.",
+    events: [
+      call("wr1", "Write", { file_path: `${SHOP}/RELEASE.md`, content: `# Release\n\n${NOTES}\n` }),
+      { kind: "approval_needed", request_id: "ask-write", tool: "Write", input: { file_path: `${SHOP}/RELEASE.md`, content: `# Release\n\n${NOTES}\n` }, tool_use_id: "wr1", always: `Write in ${SHOP}`, always_scopes: ["session", "folder"] },
+    ],
+  },
+  fixed: {
+    asks: "Read the tracker.",
+    events: [
+      // No text to edit, and no rule to keep.
+      call("fi1", "mcp__tracker__list", { limit: 20, open: true }),
+      { kind: "approval_needed", request_id: "ask-fixed", tool: "mcp__tracker__list", input: { limit: 20, open: true }, tool_use_id: "fi1" },
+    ],
+  },
+  cut: {
+    asks: "Load the sample data.",
+    events: [
+      call("cu1", "Bash", { command: cutTo256(`sqlite3 shop.db "${INSERTS}`) }),
+      { kind: "approval_needed", request_id: "ask-cut", tool: "Bash", input: { command: cutTo256(`sqlite3 shop.db "${INSERTS}`) }, tool_use_id: "cu1", cut: true, always: "sqlite3", always_scopes: [...SCOPES] },
+    ],
+  },
+  plan: {
+    asks: "Plan how to split the checkout.",
+    events: [
+      call("pl1", "ExitPlanMode", { plan: "## Plan\n\n1. Move the totals into their own file.\n2. Test them alone.\n3. Take the old ones out." }),
+      { kind: "approval_needed", request_id: "ask-plan", tool: "ExitPlanMode", input: { plan: "## Plan\n\n1. Move the totals into their own file.\n2. Test them alone.\n3. Take the old ones out." }, tool_use_id: "pl1" },
+    ],
+  },
+  "question-one": { asks: "Add payments.", events: [{ kind: "question", request_id: "ask-one", questions: [PROVIDER] }] },
+  "question-many": { asks: "Set up the release.", events: [{ kind: "question", request_id: "ask-many", questions: [ODD] }] },
+  "question-cut": { asks: "Pick for me.", events: [{ kind: "question", request_id: "ask-qcut", cut: true, questions: [{ ...PROVIDER, question: cutTo256("A very long question. ".repeat(400)) }] }] },
+}
+
+/** Each thread that waits, on `mock`, and those whose mode is not the usual one. */
+function waiting(mock: MockServer) {
+  Object.entries(WAITING).forEach(([name, { asks, says, events }], i) => {
+    mock.thread({ session_id: name, chat_id: `chat-${name}`, cwd: SHOP, model: "opus", since_ms: ago(8 + i), ...(name === "plan" ? { mode: "plan" } : {}) }, [user(asks), { ...busy(true), mode: name === "plan" ? "plan" : "default" } as Event, ...(says ? [text(says)] : []), ...events])
+  })
+  // Both the chat and its subagent ask, and the subagent has a question too.
+  const mixed = mock.thread({ session_id: "mixed", chat_id: "chat-mixed", cwd: SHOP, model: "opus", since_ms: ago(5) }, [
+    user("Clean the branch up, and have an agent look at the copy."),
+    busy(true),
+    call("task-copy", "Task", { description: "check the copy", prompt: "Read the texts of the checkout.", subagent_type: "general-purpose" }),
+    { kind: "agent", agent: { id: "task-copy", n: 1, name: "check the copy", kind: "general-purpose", state: "waiting", started_at: ago(4), tools: 1, tokens: 2100, todos: [] } },
+    call("mi1", "Bash", { command: "git clean -fd" }),
+  ])
+  mock.playAgent(mixed, "task-copy", call("mi2", "WebFetch", { url: "https://example.com/style", prompt: "How are prices written?" }))
+  mock.play(
+    mixed,
+    { kind: "approval_needed", request_id: "ask-mixed-agent", tool: "WebFetch", input: { url: "https://example.com/style", prompt: "How are prices written?" }, agent_id: "task-copy", tool_use_id: "mi2", always: "WebFetch of example.com", always_scopes: [...SCOPES] },
+    { kind: "approval_needed", request_id: "ask-mixed", tool: "Bash", input: { command: "git clean -fd" }, tool_use_id: "mi1", always: "git clean", always_scopes: [...SCOPES] },
+    { kind: "question", request_id: "ask-mixed-question", questions: [{ question: "How should prices be written?", header: "Prices", multi_select: false, options: [{ label: "12,50 €", description: "" }, { label: "€12.50", description: "" }] }], agent_id: "task-copy" },
+  )
+  mock.fixedInput.add("fixed")
+  mock.thread({ session_id: "bypass", chat_id: "chat-bypass", cwd: SHOP, model: "opus", since_ms: ago(20), mode: "bypassPermissions" }, turn("Go ahead without asking.", text("Done, and nothing was asked.")))
+  mock.thread({ session_id: "edits", chat_id: "chat-edits", cwd: SHOP, model: "opus", since_ms: ago(21), mode: "acceptEdits" }, turn("Rename the module.", text("Renamed, in 4 files.")))
+  // Coming here from another folder, the server asks whether to trust it.
+  mock.thread({ session_id: "untrusted", chat_id: "chat-untrusted", cwd: UNTRUSTED, model: "opus", since_ms: ago(22) }, turn("What is in this folder?", text("A web shop somebody else wrote.")))
+  mock.untrusted.add(UNTRUSTED)
+}
+
+/** What Claude does once an ask is answered: the call runs or not, and with the last answer the turn ends. */
+function goOn(mock: MockServer, answered: Answered) {
+  const { session_id: id, ask } = answered
+  const said = "answers" in answered ? Object.values(answered.answers).join("; ") : undefined
+  const denied = "decision" in answered && answered.decision === "deny"
+  const events: Event[] = []
+  if (ask.kind === "approval_needed" && ask.tool_use_id !== undefined) events.push(result(ask.tool_use_id, denied ? `The user doesn't want to do this. ${answered.reason ?? ""}`.trim() : "ok", denied))
+  events.push(text(said !== undefined ? `You chose: ${said}` : denied ? "I did not run it." : "It ran."))
+  const { agent_id } = ask
+  if (agent_id === undefined) mock.play(id, ...events)
+  else mock.playAgent(id, agent_id, ...events)
+  const left = mock.log(id).flatMap((e) => (e.kind === "approval_needed" || e.kind === "question" ? [e] : []))
+  const agent = mock.log(id).findLast((e) => e.kind === "agent" && e.agent.id === agent_id)
+  // It works on, or is done once nothing more waits for it.
+  if (agent?.kind === "agent" && !left.some((e) => e.agent_id === agent_id)) {
+    mock.play(id, { kind: "agent", agent: { ...agent.agent, state: "done", ended_at: Date.now(), result: "Looked at." } }, result(agent_id!, "Looked at."))
+  }
+  const works = mock.log(id).some((e) => e.kind === "agent" && e.agent.state === "running")
+  if (left.length === 0 && !works && mock.record(id).busy) mock.play(id, ...ended())
+}
+
+/** States of the front card, or of the mode, for `?answer=` in the address (dev/main.tsx). */
+export const ANSWERS = {
+  reason: (_, { asks, session }) => asks.change(session.cards[0]!, { shows: "reason", reason: "Only the build folder, please." }),
+  edit: (_, { asks, session }) => {
+    const card = session.cards[0]!
+    const input = card.kind === "approval" ? (card.input as Record<string, unknown>) : {}
+    const [name, value] = Object.entries(input).find(([, value]) => typeof value === "string") ?? []
+    asks.change(card, { shows: "edit", edits: new Map(name === undefined ? [] : [[name, `${String(value)} --quiet`]]) })
+  },
+  sending: (mock, app) => {
+    mock.silent.add("session.approve").add("session.answer")
+    yes(app)
+  },
+  dialog: (mock, app) => {
+    mock.confirm = () => new Promise(() => {})
+    keep(app)
+  },
+  declined: (mock, app) => {
+    mock.confirm = () => "no"
+    keep(app)
+  },
+  // Pressed before the first second is over.
+  early: (_, app) => yes(app),
+  busy: (mock, app) => {
+    mock.refuse.set("session.approve", { code: "busy", message: "another dialog waits for an answer already" })
+    yes(app)
+  },
+  large: (mock, app) => {
+    mock.refuse.set("session.approve", { code: "forbidden", message: "the edited input changes more than can be shown" })
+    yes(app)
+  },
+  refused: (mock, app) => {
+    mock.refuse.set("session.approve", { code: "bad_request", message: "codex cannot run a call with changed input" })
+    yes(app)
+  },
+  // Its card goes, and the chat says why.
+  gone: (mock, app) => {
+    mock.refuse.set("session.approve", { code: "not_found", message: "no such request" })
+    yes(app)
+  },
+  // The connection drops with the answer on its way, and comes back.
+  link: (mock, app) => {
+    mock.silent.add("session.approve")
+    yes(app)
+    setTimeout(() => mock.drop(), 100)
+  },
+  // The last step of several questions.
+  review: (_, { asks, session }) => {
+    const card = session.cards[0]
+    if (card?.kind !== "question") return
+    asks.step(card, (q) => q.choose())
+    asks.step(card, (q) => q.toggle())
+    asks.step(card, (q) => q.go(1))
+  },
+  other: (_, { asks, session }) => {
+    const card = session.cards[0]
+    if (card?.kind !== "question") return
+    asks.step(card, (q) => {
+      q.moveBy(q.choices())
+      q.choose()
+      q.typing = "PayPal, as they asked for it"
+    })
+  },
+  "mode-dialog": (mock, app) => {
+    mock.confirm = () => new Promise(() => {})
+    app.asks.setMode("auto")
+  },
+  "mode-declined": (mock, app) => {
+    mock.confirm = () => "no"
+    app.asks.setMode("acceptEdits")
+  },
+  // Whether to trust the folder is asked in front of the cards.
+  trust: (mock) => void mock.trust(UNTRUSTED),
+} satisfies Record<string, (mock: MockServer, app: App) => void>
+
+/** Yes to the front card. */
+function yes({ asks, session }: App) {
+  const card = session.cards[0]
+  if (card?.kind === "approval") asks.choose(card, approvalOptions(card)[0]!)
+}
+
+/** "Don't ask again" everywhere, which the core asks about; its first second must be over. */
+function keep({ asks, session }: App) {
+  const card = session.cards[0]
+  const option = card?.kind === "approval" ? approvalOptions(card).find((o) => o.scope === "global") : undefined
+  if (card?.kind === "approval" && option) asks.choose(card, option)
 }
 
 /** `items` items: questions, thoughts, tools of all sizes and answers. */
@@ -172,6 +388,18 @@ export function long(items = LONG): Event[] {
   }
   return events
 }
+
+const queued = (n: number, said: string, more: Partial<Queued> = {}): Queued => ({ id: `q${n}`, rev: 1, text: said, ...more })
+
+/** What waits in the queue: short, with pictures, long, hostile, a command, and more than the page shows at once. */
+const QUEUE: Queued[] = [
+  queued(1, "Then run the whole suite, not only the row tests."),
+  queued(2, "[Image #1] [Image #2] The table looks like this in the browser. Is that the same fault?", { images: 2 }),
+  queued(3, `Here is the log of the last run:\n${TESTS}\n${TESTS}\n${TESTS}`),
+  queued(4, "<b>not bold</b> and a hidden character:\u200b here"),
+  queued(5, "/compact"),
+  queued(6, "And write the change down."),
+]
 
 /** Puts every sample thread and chat on `mock`. */
 export function fill(mock: MockServer) {
@@ -199,15 +427,27 @@ export function fill(mock: MockServer) {
       kind: "question",
       request_id: "ask-3",
       questions: [
-        { question: "Which provider should take the payments?", header: "Provider", multi_select: false, options: [{ label: "Stripe", description: "Cards and wallets, the most work done for us" }, { label: "Adyen", description: "Cheaper from about 10,000 orders a month" }] },
-        { question: "Which countries first?", header: "Countries", multi_select: true, options: [{ label: "Germany", description: "" }, { label: "France", description: "" }] },
+        PROVIDER,
+        COUNTRIES,
       ],
     },
   ])
   agents(mock)
+  waiting(mock)
+  mock.onAnswer = (answered) => goOn(mock, answered)
   mock.thread({ session_id: "long", chat_id: "chat-long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())
   mock.thread({ session_id: "failed", chat_id: "chat-failed", cwd: `${HOME}/site`, model: "sonnet", since_ms: ago(200), interrupted: true }, [user("Update every dependency."), busy(true), text("I will start with the lock file."), call("f1", "Bash", { command: "npm update" }), { kind: "notice", text: "claude stopped: exit code 1", level: "error" }, ...ended(9000, true)])
   mock.thread({ session_id: "empty", cwd: `${HOME}/site` })
+  const working = [user("Find out why the last row goes missing, and fix it."), busy(true), text("I will run the tests first."), call("q-1", "Bash", { command: "cargo test", description: "Run every test" })]
+  mock.thread({ session_id: "queue", chat_id: "chat-queue", cwd: PARSER, model: "opus", since_ms: ago(4), queued: QUEUE }, working)
+  mock.thread({ session_id: "paused", chat_id: "chat-paused", cwd: PARSER, model: "opus", since_ms: ago(30), title: "A stopped turn, its queue waits", queued: QUEUE.slice(0, 2).map((q) => ({ ...q, waits: true })) }, [
+    ...working,
+    result("q-1", "", true),
+    { kind: "notice", text: "Stopped: the queued messages wait. Send one now to go on.", level: "info" },
+    { kind: "notice", text: "interrupted", level: "info" },
+    ...ended(),
+  ])
+  mock.thread({ session_id: "cut-turn", chat_id: "chat-cut-turn", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
     mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
   for (let i = 0; i < 40; i++) {
@@ -220,12 +460,35 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /** `said` in pieces about as long as a model's tokens. */
 export const pieces = (said: string) => said.match(/[\s\S]{1,5}/g) ?? []
 
+/** Answers the turn that `text` started in thread `id`: a streamed answer, an approval after `ask`, a failure after `fail`. For `mock.onTurn`. */
+export async function answerTurn(mock: MockServer, id: string, said: string, pace = 25) {
+  const turn = mock.turn(id)
+  // Stopped, or another turn: this one is over.
+  const over = () => mock.down !== undefined || mock.turn(id) !== turn
+  await sleep(pace * 12)
+  if (over()) return
+  if (/^ask\b/i.test(said)) {
+    const input = { command: "cargo publish --dry-run", description: "See what would be published" }
+    // An answer in the page is another part's: `mock.answer(id, ..)` in the console goes on.
+    return mock.play(id, call(`ask-${turn}`, "Bash", input), { kind: "approval_needed", request_id: `ask-${id}-${turn}`, tool: "Bash", input, tool_use_id: `ask-${turn}` })
+  }
+  if (/^fail\b/i.test(said)) return mock.reply(id, [{ kind: "notice", text: "claude stopped: exit code 1", level: "error" }], true)
+  const answer = `You wrote ${[...said].length} characters${said.includes("[Image #") ? ", with a picture" : ""}. ${"This is the mock, so nothing was done. ".repeat(6)}`
+  for (const piece of pieces(answer)) {
+    mock.play(id, { kind: "text_delta", text: piece })
+    await sleep(pace)
+    if (over()) return
+  }
+  mock.reply(id, [text(answer)])
+}
+
 /** One live turn in thread `id`, `pace` ms between tokens: a thought, a command with output, an edit, a long answer. */
 export async function liveTurn(mock: MockServer, id: string, n: number, pace = 25) {
+  const turn = mock.turn(id)
   const say = async (...events: Event[]) => {
     for (const event of events) {
-      // The server may have been stopped from the console.
-      if (mock.down || !mock.record(id).busy) return
+      // The server may have been stopped from the console, or the turn from the page.
+      if (mock.down || mock.turn(id) !== turn || !mock.record(id).busy) return
       mock.play(id, event)
       await sleep(pace)
     }
@@ -241,16 +504,146 @@ export async function liveTurn(mock: MockServer, id: string, n: number, pace = 2
   await say(...tool(`v${n}-2`, "Edit", EDIT, "The file src/rows.rs has been updated."))
   const answer = `Step ${n} is done.\n\n${ANSWER}`
   await say(...pieces(answer).flatMap((said, i): Event[] => (i % 20 ? [{ kind: "text_delta", text: said }] : [{ kind: "text_delta", text: said }, { kind: "usage", output_tokens: i * 2 }])), text(answer))
-  if (!mock.down && mock.record(id).busy) mock.play(id, ...ended())
+  if (!mock.down && mock.turn(id) === turn && mock.record(id).busy) mock.play(id, ...ended())
 }
 
-/** Keeps the live thread going until the page goes. */
+/** Keeps the live thread going until the page goes, and answers what is written. */
 export function run(mock: MockServer) {
+  mock.onTurn = (id, said) => void answerTurn(mock, id, said)
   void (async () => {
     for (let n = 1; ; n++) {
-      if (mock.down) await sleep(500)
+      // A message written there has the turn.
+      if (mock.down || mock.record("live").busy) await sleep(500)
       else await liveTurn(mock, "live", n)
       await sleep(6000)
     }
   })()
+}
+
+// States that come of writing: `?show=<name>`.
+
+/** The files `@` finds, in every folder. */
+const FILES = ["Cargo.toml", "CHANGES.md", "README.md", "a folder/with spaces.md", "src/lib.rs", "src/rows.rs", "src/table.rs", ...Array.from({ length: 80 }, (_, i) => `tests/data/case_${String(i).padStart(2, "0")}.csv`)]
+
+/** The system as the sample windows have it: a folder to pick, and files. */
+export function systemOf(mock: MockServer): Native {
+  return {
+    ...noNative,
+    pickFolder: async () => mock.pick(`${HOME}/picked`),
+    listFiles: async () => ({ files: FILES, more: false }),
+  }
+}
+
+/** A picture of 2 by 2 points, which the page draws larger. */
+const PICTURE: Picture = { media_type: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==" }
+
+/** `said` with a picture and a folded paste after it. */
+function withChips(said: string): Draft {
+  const picture = pictured(EMPTY, PICTURE)
+  const one: Draft = { text: `${said} ${picture.mark} `, chips: [picture] }
+  const paste = pasted(one, TESTS)!
+  return { text: `${one.text}${paste.mark} `, chips: [picture, paste] }
+}
+
+/** Puts `text` in the box: it takes from the state only what was not typed in it. */
+const say = (app: App, text: string) => app.composer.put({ text, chips: [] })
+
+/** Writes `text` as the user would, menus and all. */
+function write(app: App, text: string) {
+  say(app, text)
+  app.complete.typed(text, text.length, app.composer.place)
+}
+
+export interface Show {
+  /** The thread it is in; none: the home screen. */
+  thread?: string
+  /** What the user does. What waits for an answer that never comes is not waited for. */
+  act: (app: App, mock: MockServer) => void | Promise<void>
+}
+
+/** Each state of writing, by its name in the address. */
+export const SHOWS: Record<string, Show> = {
+  commands: { thread: "live", act: (app) => write(app, "/") },
+  "command-search": { thread: "live", act: (app) => write(app, "/re") },
+  "no-commands": {
+    thread: "live",
+    act(app, mock) {
+      mock.refuse.set("commands.list", { code: "busy", message: "the plugins did not list their commands in time" })
+      write(app, "/")
+    },
+  },
+  files: { thread: "live", act: (app) => write(app, "Look at @src") },
+  "home-files": { act: (app) => write(app, "Look at @") },
+  "chips-draft": { thread: "live", act: (app) => app.composer.put(withChips("The table looks like this:")) },
+  "long-draft": { thread: "live", act: (app) => app.composer.put({ text: Array.from({ length: 30 }, (_, i) => `Line ${i + 1} of a long message.`).join("\n"), chips: [] }) },
+  "queue-edit": { thread: "queue", act: (app) => app.composer.edit(app.sends.queue()[1]!) },
+  "queue-stale": {
+    thread: "queue",
+    async act(app, mock) {
+      await app.composer.edit(app.sends.queue()[0]!)
+      say(app, "Then run the whole suite, twice.")
+      mock.changeQueue("queue", "q1", { kind: "edit", text: "Another window wrote this." })
+      await app.composer.enter()
+    },
+  },
+  sending: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.silent.add("session.send")
+      app.composer.put(withChips("On its way:"))
+      await app.composer.enter()
+      say(app, "And the next one, right behind it.")
+      await app.composer.enter()
+    },
+  },
+  taken: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.holdSends = 1
+      say(app, "The server has it, Claude does not yet.")
+      await app.composer.enter()
+    },
+  },
+  refused: {
+    thread: "tools",
+    async act(app, mock) {
+      mock.refuse.set("session.send", { code: "claude_failed", message: "claude was not found: is it installed?" })
+      app.composer.put(withChips("Nothing of this is lost:"))
+      await app.composer.enter()
+    },
+  },
+  terminal: {
+    thread: "tools",
+    async act(app) {
+      say(app, "/plugin install tracker")
+      await app.composer.enter()
+    },
+  },
+  starting: {
+    async act(app, mock) {
+      mock.silent.add("session.open")
+      say(app, "The first message of a new thread.")
+      void app.composer.enter()
+    },
+  },
+  "folder-gone": {
+    async act(app, mock) {
+      mock.refuse.set("session.open", { code: "bad_request", message: `${PARSER} is not a folder` })
+      say(app, "The first message of a new thread.")
+      await app.composer.enter()
+    },
+  },
+  "no-folder": {
+    act(app) {
+      app.native.pickFolder = () => Promise.reject("too many dialogs were declined: try again in a minute")
+      return app.folders.pick()
+    },
+  },
+  closed: {
+    thread: "tools",
+    async act(app, mock) {
+      say(app, "This thread closes in another window.")
+      mock.closeThread("tools")
+    },
+  },
 }

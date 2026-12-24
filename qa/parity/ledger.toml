@@ -528,8 +528,8 @@ given = "an update that adds a service"
 when = "Updates → u"
 then = "the prompt shows the permission diff before installing"
 status = "done"
-prs = [939]
-note = "the manager shows the notes and new permissions, core's prompt lists what changed and the TUI card draws it; on 0.5.0 the v2 manage host has no Asker yet and Detail is preview, so an update that needs a yes is declined"
+prs = [939, 956]
+note = "the manager shows the notes and new permissions; core asks (plugins_v2/asker.rs): the prompt lists what changed as a pick-list every v2 window draws over the manager, and a yes installs and records the consent"
 
 [[rows]]
 id = "P-THEMES-01"
@@ -775,7 +775,7 @@ prs = [864]
 id = "P-BACKEND-01"
 area = "backend"
 given = "a Claude Code thread titled \"fix the loader\", Codex turned on"
-when = "`/backend codex`"
+when = "`/backend codex --new`"
 then = "a new, empty Codex thread in the same folder, named \"fix the loader · Codex\", is shown; the Claude thread stays listed; toast \"now on Codex; the Claude Code chat stays in the thread list\""
 status = "done"
 prs = [897]
@@ -794,6 +794,6 @@ id = "P-BACKEND-03"
 area = "backend"
 given = "a thread"
 when = "`/backend`"
-then = "a list of the agents, the current one marked, those off saying why; choosing one switches to it"
+then = "a list of the agents, the current one marked, those off saying why; choosing one changes this thread to it if it can take over, else opens a new thread on it"
 status = "done"
 prs = [897]

@@ -6,6 +6,7 @@
 
 import {
   type Accessor,
+  createContext,
   createMemo,
   createRoot,
   createSignal,
@@ -16,10 +17,14 @@ import {
   type Setter,
   Show,
   untrack,
+  useContext,
 } from "solid-js"
 
 import type { Native } from "../connection/native"
+import type { Tells } from "../state/tells"
 import { codeLine, type Inline, Markdown, type MdBlock } from "../view/markdown"
+import { copyAndTell } from "./copy"
+import { CopyButton } from "./marks"
 import { scrollsSideways } from "./sideways"
 
 export interface MarkdownProps {
@@ -29,9 +34,13 @@ export interface MarkdownProps {
   open?: boolean
   /** A click on a link; nothing else may leave the page. */
   openLink: Native["openLink"]
+  /** Says that a code block was copied; without it they have no button. */
+  tells?: Tells
 }
 
 type OpenLink = (url: string) => void
+
+const Told = createContext<Tells>()
 
 /** Lines of code, or pieces of a text, in an element of their own: a new one is not compared with all before it. */
 const GROUP = 64
@@ -46,7 +55,9 @@ export function MarkdownView(props: MarkdownProps) {
   const openLink = (url: string) => void props.openLink(url).catch(() => {})
   return (
     <div class="md">
-      <Blocks blocks={blocks()} openLink={openLink} />
+      <Told.Provider value={props.tells}>
+        <Blocks blocks={blocks()} openLink={openLink} />
+      </Told.Provider>
     </div>
   )
 }
@@ -167,8 +178,9 @@ function Heading(props: { block: Of<"heading">; openLink: OpenLink }) {
 function List(props: { block: Of<"list">; openLink: OpenLink }) {
   const items = () => (
     <Grow each={props.block.items}>
-      {(item) => (
-        <li classList={{ task: item().task !== undefined }} data-done={item().task ? "" : undefined}>
+      {(item, i) => (
+        // Its number, also for a copy of only some of them (./copy.ts).
+        <li data-n={props.block.ordered ? props.block.start + i : undefined} classList={{ task: item().task !== undefined }} data-done={item().task ? "" : undefined}>
           <Show when={item().task !== undefined}>
             <span class="mark" data-copy="mark" role="img" aria-label={item().task ? "done" : "to do"}>
               {item().task ? "✓" : "□"}
@@ -254,8 +266,9 @@ function Code(props: { block: Of<"code"> }) {
     text = now
     return groups
   })
-  return (
-    <pre class="code-block" ref={box} data-lang={lang() || undefined}>
+  const tells = useContext(Told)
+  const block = (
+    <pre class="code-block" ref={box} data-lang={lang() || undefined} data-block="">
       <code>
         <Grow each={all()}>
           {(group, g) => (
@@ -266,6 +279,14 @@ function Code(props: { block: Of<"code"> }) {
         </Grow>
       </code>
     </pre>
+  )
+  return tells ? (
+    <div class="copy-box">
+      <CopyButton name="Copy code" copy={() => copyAndTell(tells, props.block.text)} />
+      {block}
+    </div>
+  ) : (
+    block
   )
 }
 
@@ -335,6 +356,7 @@ function Piece(props: { piece: Inline; openLink: OpenLink }): JSX.Element {
               tabindex="0"
               dir="auto"
               title={url()}
+              data-url={url()}
               onClick={() => props.openLink(url())}
               onKeyDown={(e) => {
                 if (e.key !== "Enter") return

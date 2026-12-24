@@ -1,10 +1,11 @@
 # H7 desktop
 
 The desktop app: a window (Tauri 2, Solid) on the same `h7-server` the
-terminal UI uses. For now it only reads: it lists the threads, opens a
-thread or a stored chat and follows it live, with its tools, diffs and
-subagents. An approval or a question shows as a card, and is answered in
-the terminal window; threads are started and written to there too.
+terminal UI uses. It lists the threads, opens a thread or a stored chat and
+follows it live, with its tools, diffs and subagents. It starts new threads
+and writes to them ([below](#writing)). Approvals and questions are answered
+on their cards, the server's question whether to trust a folder too, and the
+thread's mode is set at the foot.
 
 ## The split
 
@@ -20,7 +21,12 @@ In the page:
 - `src/connection/` is the link to the server.
 - `src/state/` is the window's state, without Solid: the threads and chats
   (`threads.ts`), the thread shown (`session.ts`), its page with what the
-  user did to it (`page.ts`). `watch.ts` says how a change reaches the page.
+  user did to it (`page.ts`), the user's answers on their way to the server
+  (`asks.ts`). What is written is in `composer.ts` (drafts, history, the
+  queue's keys), `sends.ts` (messages on their way, the queue, stop),
+  `attachments.ts` (pictures and long pastes), `complete.ts` (the `/` and `@`
+  menus) and `folders.ts` (where a new thread starts). `watch.ts` says how a
+  change reaches the page.
 - `src/view/` turns what the server sends into plain data: a transcript's
   items and blocks, what a tool's row says, Markdown, a plugin's view tree.
 - `src/ui/` draws that. `style.css` lists the class names; `tokens.css` has
@@ -37,18 +43,121 @@ the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
 new chat there.
 
+Started without a terminal (Finder, the start menu, a launcher), the app
+knows little of the user's PATH, and nothing of what a shell sets. When it
+then has to start the server, it asks the login shell, for 3 seconds at most,
+and gives the server its PATH and its other variables, as a terminal would:
+`ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
+(`src-tauri/src/search_path.rs`). They go to that server only, never to the
+page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
+from the system's settings, and the app has the variables set there already;
+those of a PowerShell profile are not read. From a terminal the app keeps what
+it has. Either way the folders where `claude` is usually found come last.
+If `claude` is still not found, and `config.toml` names none, a line over the
+thread says so. A second app started is a second window on the same server.
+
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
+| `ctrl+n` | the next thread that waits for you |
 | `ctrl+b` | to the list of threads and back; then the arrows and Enter |
-| `alt+1` to `alt+4` | on the home screen, a recent chat |
-| `esc`, `[`, `]` | in a subagent: back, the one before, the one after |
+| `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
+| `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
+| `ctrl+t` | the thread's tasks, with the subagents that do them |
+| `pgup`, `pgdn`; `ctrl+up`, `ctrl+down` | scroll the chat by a page, by three lines |
+| `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
+| `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
+| `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `ctrl+a` | the code or the output the keys are in; again, the whole chat |
+| `ctrl+c` | copy what is selected |
+| `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
+| `ctrl+plus`, `ctrl+minus`, `ctrl+0` | everything larger, smaller, the usual size |
+| `?`, `F1`, `ctrl+/` | the list of keys |
+| `1` to `9`, the arrows, Enter | on a card: its answers |
+| `y`, `n` or `esc`, `e` | on an approval: yes, no, edit it first |
+| Space, left and right, `esc` | on a question: tick, the other questions, dismiss them |
+
+On macOS `cmd` works too, but not for `n`, `tab` and the scrolling keys;
+there `cmd+up` and `cmd+down` are the start and the end of the chat, and the
+system keeps `ctrl+up` and `ctrl+down` for itself. Where the 6 types the
+minus (a French keyboard), `ctrl+6` makes the text smaller and opens no
+thread. While a
+text box has the keys, the plain ones and those that move its caret are its
+own.
+`src/ui/keys.ts` has them all; a test holds the list and the keys together.
+
+A copy gives text as it reads, without line numbers and marks; what was
+written out as an escape copies as the character it stands for, and the
+window says so, also of a character in an answer that does not show at all.
+Control characters are never copied. "Copy answer" gives the answer's own
+Markdown. The size is kept for the next start (`src/state/zoom.ts`).
+
+A card takes no answer in its first second, nor in the one after a key that
+was not for it. It stays until the server says that it was answered, and
+says why when an answer did not count; one answered in another window goes.
+A no may say what to do instead; one that says nothing stops the turn, unless
+a subagent asked. The app never offers bypass mode: a thread that is in it
+shows so, and can be taken out of it. The server asks whether to trust a
+folder when a window comes to it from another; about the first folder of a
+window it asks only in the terminal window, and until then the folder stays
+untrusted.
+
+## Writing
+
+**A new thread** starts with its first message, written on the home screen, in
+the folder named there. A click on the name offers the known folders and the
+system's folder picker. `New thread` and `/clear` go to the home screen; the
+TUI makes the thread at once. If the user's own `config.toml` starts threads in
+bypass mode, the page says so and sends the first message only on a second
+`enter`; the core does not hold it back.
+
+| Key in the text box | What it does |
+| --- | --- |
+| `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
+| `up`, `down` | in the empty box: the queued messages, then those sent before |
+| `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
+| `/`, `@` | the commands, and the files of the folder |
+
+On a queued message `enter` edits, `s` sends it now, `del` takes it out and
+`shift+up` and `shift+down` move it; its buttons do the same. There is no key
+that sends into a running turn (the TUI's `ctrl+enter`), as the core refuses
+`steer`.
+
+**Pictures** are pasted, dropped anywhere in the window, or chosen with the
+button in the box: PNG, JPEG, GIF or WebP, at most 10, of 3.75 MB and 8000
+pixels a side each, and 12 MB for the whole message. None is made smaller. A
+paste of more than 10 lines or 1000 characters is folded into a mark, and sent
+whole.
+
+**`/`** has Claude's commands and those of H7 that work here: `/clear`,
+`/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group` and `/model`
+(alone it opens the list). Another one of H7's says that it runs in the terminal
+window, and is never sent to Claude as words.
+
+**Nothing written is lost.** Each thread has its own draft, and so has the home
+screen. A message goes with an id, so that one whose answer was lost with the
+connection comes back into the box and can be sent again without reaching
+Claude twice. When its thread is gone or its box holds other words, `up` in an
+empty box brings it back. What is not
+sent stays on disk (`src-tauri/src/drafts.rs`), a moment after it is typed, and
+is there again for the next window: in `desktop/drafts` in H7's home, with its
+pictures, readable by the user's account only, until it is sent or cleared.
+Two windows open at once each have their own. Of messages that did not go and
+are in no box, the 20 newest stay. An edit of a queued message is not kept.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
+
+The model's button in the top bar opens the models plugin's own list, first
+the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It
+is the one plugin float the window draws; any other is closed as it comes,
+and the window says to open it in the terminal. The button runs `/model`,
+and so does `/model` alone in the text box.
 
 ## What the page may ask
 
@@ -68,25 +177,41 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
+| `session.queue`, `session.interrupt` | this connection opened the thread |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage` or `/model`, with what it takes after it on one line; never `/plugin` or `/mode` |
+| `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
+| `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
+| `view.event` | `esc`, to a plugin's float this window has; in the models plugin's list of models or efforts also `select` of an id it lists, and `enter`. The list of `/mode`, drawn in the same float, can only be closed |
 
-Written and tested, but off: `session.send`, `session.queue`,
-`session.interrupt`, `session.approve`, `session.answer`,
-`session.set_mode`, `command.run`, and `ui.reply` to a question whether to
-trust a folder. `session.set_model` is on for `--smoke` only. Everything
-else is refused.
+`session.set_model` is on for `--smoke` only. Everything else is refused.
 
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
-system dialog, which the page cannot draw or press. The request waits
+system dialog, which the page cannot draw or press. So does the first message
+to a thread in bypass mode, or a change to one queued there: nothing else
+would ask before Claude acts on it. That yes is for the one thread, until its
+mode is changed or the app is closed. The request waits
 meanwhile and others go on. A no is `forbidden`, with a message that starts
 "declined". Neither the box nor an approval takes a yes in its first second.
 One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
 
-The page's other two ways out are the commands `pick_folder`, the system's
-folder picker, and `open_link`, which opens only http, https and mailto
-addresses.
+The page's other ways out are six commands:
+
+- `pick_folder`: the system's folder picker.
+- `open_link`: opens only http, https and mailto addresses.
+- `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
+  name each: at most 200, 64 MiB in all, and no other file.
+- `list_files`: the names of the files below a folder, for `@`; never what
+  is in them. The folder must be one a new thread may use, and not a whole
+  drive. Links are not followed, folders such as `.git` and `node_modules`
+  are left out, and it ends at 5000 files, 12 folders deep, or after three
+  seconds. One list is made at a time.
 
 To turn a request on, in the change whose page code sends it:
 
@@ -117,8 +242,8 @@ what Tauri needs
     libssl-dev xvfb xauth
   ```
 
-Tried so far: macOS on Apple silicon, and Linux on Ubuntu 22.04. On Windows
-nothing here has been run yet.
+Tried so far: the app on macOS (Apple silicon), and on Ubuntu 22.04 an early
+state of it. On Windows nothing here has been tried by hand yet.
 
 Then, from the repo root:
 
@@ -177,14 +302,20 @@ npm run dev:mock
 ```
 
 It opens the page alone in your browser, on a mock server inside the page,
-with sample threads: a turn that streams, tools and diffs, an approval, a
-question, subagents and 5,000 items. It needs no Rust, no `h7-server` and
-no temporary home. The address picks what shows: `?thread=tools`,
-`?thread=agents&agent=task1`, `?link=reconnecting`, and `still` keeps it
-from moving (see `dev/main.tsx`; the threads are in `dev/scenes.ts`). The
-mock lets through only what the Rust core does: when the core's rules
-change, change `FORWARDED` and `forbidden` in `test/mock.ts` too.
-Neither `dev/` nor the mock (`test/mock.ts`) is in the app.
+with sample threads: a turn that streams, tools and diffs, approvals and
+questions of every kind, subagents, queues and 5,000 items; the models
+plugin's list works too. What you write is
+answered; `ask` gets an approval and `fail` a failure. It needs no Rust, no
+`h7-server` and no temporary home. The address picks what shows:
+`?thread=tools`, `?thread=agents&agent=task1`,
+`?thread=scopes&answer=edit` for a card's states, `?show=refused` or another
+state of writing, `?thread=agents&show=tasks` or another of what lies over a
+thread (`keys`, `model`, `effort`, `lacks`, `tell`), `?link=reconnecting`, and `still` keeps it from moving (see
+`dev/main.tsx`; the threads and states are in `dev/scenes.ts`). The browser's
+own question stands in for the system dialog. The mock lets through only what
+the Rust core does: when the core's rules change, change `FORWARDED` and
+`forbidden` in `test/mock.ts` too, and for answers and the mode
+`test/mock_gate.ts`. Neither `dev/` nor the mock is in the app.
 Vite runs one dev server for this folder at a time: stop `npm run dev` first.
 
 ## Test
@@ -199,13 +330,27 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+`test/page.test.ts` plays the window itself, its cards, keys and clicks, on
+a small page of its own (`test/page.ts`): no browser is needed, and nothing
+in it has a size. How the window looks, and what scrolls, is for `dev:mock`.
+
 `build:page` comes before cargo because Tauri embeds `dist/` when it
 compiles. The tests against a real server run only when `H7_SERVER` is set;
 each makes a temporary home of its own. The licence test
 (`test/notices.test.ts`) needs cargo, and the internet the first time: cargo
-fetches the crates of all three systems. Without cargo it is skipped. The
-Rust core is a Cargo workspace of its own, so `cargo test --workspace` at
-the root does not run its tests.
+fetches the crates of all three systems. Without cargo it is skipped.
+`test/webkit.test.ts` runs the page in the system's WebKit, on macOS only. The
+Rust core is a Cargo workspace of its own, so `cargo test --workspace` at the
+root does not run its tests.
+
+`test/webview.test.ts` opens the page on the mock in the system's WebKit,
+and tries keys, presses, scrolling and copies there. It runs on macOS only;
+elsewhere the file has no tests, and the smoke run below tries less.
+
+`node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
+(macOS only) times the window in the system's WebKit
+with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
+in `test/speed.test.ts`, which compares one size with four times the size.
 
 ## Build
 
@@ -333,15 +478,22 @@ installers are made or how the app starts its server, or that has the label
 ## Smoke
 
 ```
+node_modules/.bin/bun scripts/smoke_chat.ts
 src-tauri/target/debug/h7-desktop --smoke
 ```
 
-The real app starts, connects, opens a thread of its own, waits for the
-status plugin's segment to be drawn and loads the bundled fonts. It prints one line and exits 0, or 1
-with what was missing. Use it only with the temporary home above. On Linux
-without a screen, put `xvfb-run -a` in front. On Windows use the debug
-build: the release build has no console, and prints only when its output
-goes to a file or a pipe.
+The first makes a folder in the temporary home, with a stored chat that names
+it. The real app then starts, connects, opens a thread of its own, waits for
+the status plugin's segment to be drawn and loads the bundled fonts. It opens and
+closes the tasks and the list of keys, looks that the keys go back to the
+chat, copies a line, makes the text larger and back, and opens the list of
+models. Last it
+writes one message in the text box, for a new thread in that folder, and waits
+for the whole reply. It prints one line and exits 0, or 1 with what was
+missing; without the stored chat it sends nothing and exits 1. Use it only
+with the temporary home above. On Linux without a screen, put `xvfb-run -a`
+in front. On Windows use the debug build: the release build has no console,
+and prints only when its output goes to a file or a pipe.
 
 `cargo build` and `cargo test` put a dev build in the same place, which has
 no page of its own: run `npm run build -- --debug` again before this.

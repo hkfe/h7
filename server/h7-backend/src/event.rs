@@ -126,9 +126,12 @@ pub enum Event {
     EffortChanged {
         effort: String,
     },
-    /// Something worth telling the user that is not part of the chat.
+    /// Something worth telling the user that is not part of the chat,
+    /// with how much it matters (see [`Event::notice`], [`Event::warn`],
+    /// [`Event::error`]).
     Notice {
         text: String,
+        level: Level,
     },
     /// A turn finished.
     TurnEnded {
@@ -161,6 +164,46 @@ pub enum Event {
         parent: String,
         event: Box<Event>,
     },
+}
+
+/// How much a [`Event::Notice`] matters: the windows show a warning or
+/// an error so (`info`, `warn`, `error` on the wire, as the protocol's).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// News: the default.
+    #[default]
+    Info,
+    /// Something went other than asked, and H7 went on.
+    Warn,
+    /// Something failed.
+    Error,
+}
+
+impl Event {
+    /// An [`Event::Notice`] at [`Level::Info`].
+    pub fn notice(text: String) -> Event {
+        Event::Notice {
+            text,
+            level: Level::Info,
+        }
+    }
+
+    /// An [`Event::Notice`] at [`Level::Warn`].
+    pub fn warn(text: String) -> Event {
+        Event::Notice {
+            text,
+            level: Level::Warn,
+        }
+    }
+
+    /// An [`Event::Notice`] at [`Level::Error`].
+    pub fn error(text: String) -> Event {
+        Event::Notice {
+            text,
+            level: Level::Error,
+        }
+    }
 }
 
 /// The plan usage limits a backend reported. A window it has not reported

@@ -10,12 +10,13 @@
 
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, Event, Level, SessionInfo } from "../protocol"
+import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
+import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
-import { label, type Threads } from "./threads"
+import { label, sameFolder, type Threads } from "./threads"
 import { Watch } from "./watch"
 
 /**
@@ -41,6 +42,9 @@ export interface Notice {
   level: Level
 }
 
+/** Events that come many times a second, or a frame with many subagents. */
+const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
+
 /** The most notices kept while no thread shows. */
 const MOST_NOTICES = 20
 
@@ -50,18 +54,24 @@ export class Session {
    * a word that streams in changes is not here: it is in the item.
    */
   readonly watch = new Watch()
+  /** When what draws hears of what comes often; the drawing sets it. */
+  pace: Pace = atOnce
   /** The thread shown, its newest record; none on the home screen. */
   info: SessionInfo | undefined
   /** Its chat; there whenever `info` is. Another object each time the thread is opened. */
   page: Page | undefined
   /** What is being opened, until its reply: the page shown stays until then. */
   opening: Target | undefined
+  /** The folder a new thread is being started in, until its reply. */
+  starting: string | undefined
   /** Why the last open failed, or why the thread shown went; until the next open. */
   problem: string | undefined
   /** Approvals and questions Claude waits for, oldest first; subagents' too. */
   cards: readonly Card[] = []
   /** The thread's subagents, by their number. */
   agents: readonly Agent[] = []
+  /** Claude's todo list of the main chat, the latest. */
+  todos: readonly Todo[] = []
   /** The subagent whose page is shown in place of the chat. */
   viewing: string | undefined
   turn: Turn = { tokens: 0 }
@@ -71,6 +81,14 @@ export class Session {
   context: { used: number; window: number } = { used: 0, window: 0 }
   /** The chat's cost so far, in US dollars. */
   cost = 0
+
+  /**
+   * A thread shows, from its whole transcript; `before`: the same chat's
+   * thread shown until now, as after a drop. Set by the app.
+   */
+  onShown: ((session: SessionInfo, transcript: readonly Event[], before: SessionInfo | undefined) => void) | undefined
+  /** No thread shows any more. Set by the app. */
+  onLeft: (() => void) | undefined
 
   /** How often a thread, or the home screen, was asked for: only the last shows. */
   private asks = 0
@@ -109,6 +127,16 @@ export class Session {
   }
 
   /**
+   * The connection is not on the thread shown, or leaves it: one opens, or
+   * the one shown opens again, as after a drop. The server takes no message
+   * for it now. False on the home screen once nothing opens.
+   */
+  get unsettled(): boolean {
+    const { info } = this
+    return this.away || this.opening !== undefined || this.starting !== undefined || (info !== undefined && (this.behind || this.on !== info.session_id))
+  }
+
+  /**
    * Shows `target`. Only the last one asked for shows; asking again for the
    * one being opened, or the one shown, sends nothing. It never rejects: a
    * failure is in `problem`, the thread shown stays, and the connection
@@ -127,10 +155,54 @@ export class Session {
     return this.start(target)
   }
 
+  /**
+   * Starts a new thread in `cwd`, a folder the server named or the user
+   * picked, and shows it. False if none came, with the reason in `problem`,
+   * or if something else was asked for meanwhile. The server ends a thread
+   * nobody wrote in once the window leaves it.
+   */
+  async startNew(cwd: string): Promise<boolean> {
+    const n = ++this.asks
+    const drop = this.drops
+    this.opening = undefined
+    this.problem = undefined
+    this.starting = cwd
+    this.watch.changed()
+    // After a reconnect the core knows a stored chat's folder only once the chats are listed again.
+    const { chats, chatsListed, sessions } = this.threads
+    const from = (one: { cwd: string }) => sameFolder(one.cwd, cwd)
+    // As the thread writes it: the core tells `C:\\Work` from `c:\\work`.
+    if (!chatsListed && chats?.some(from) && !sessions.some((one) => one.cwd === cwd)) {
+      await this.threads.loadChats()
+      if (n !== this.asks) return false
+    }
+    let shown = false
+    this.inFlight++
+    try {
+      await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
+        this.on = reply.session.session_id
+        if (n !== this.asks) return void (this.behind = true)
+        this.show(reply.session, reply.transcript)
+        shown = true
+      })
+    } catch (error) {
+      if (n === this.asks) {
+        this.starting = undefined
+        this.problem = `Could not start a thread: ${(error as Error).message}`
+        this.watch.changed()
+      }
+    } finally {
+      this.inFlight--
+    }
+    if (drop === this.drops) await this.settle()
+    return shown && n === this.asks
+  }
+
   /** Leaves the thread (`session.detach`) and shows the home screen; an open on its way does not show. */
   home() {
     this.asks++
     this.opening = undefined
+    this.starting = undefined
     this.leave(undefined)
     // With an open on its way, its reply says which thread to leave.
     void this.settle()
@@ -148,6 +220,21 @@ export class Session {
   /** The user read `problem`. */
   dismiss() {
     this.problem = undefined
+    this.watch.changed()
+  }
+
+  /**
+   * Whether the connection is on the thread shown. Not between a drop and
+   * its next open, nor while the way back to it from another is under way:
+   * the Rust core then knows none of its asks.
+   */
+  get followed(): boolean {
+    return this.info !== undefined && !this.behind && this.on === this.info.session_id
+  }
+
+  /** The server says nothing waits for an answer to `requestId`: its card goes, as when it was answered. */
+  drop(requestId: string) {
+    this.cards = this.cards.filter((card) => card.requestId !== requestId)
     this.watch.changed()
   }
 
@@ -172,12 +259,17 @@ export class Session {
   event(message: EventMessage) {
     // While `behind`, the whole thread is on its way again, this event with it.
     if (message.session_id !== this.info?.session_id || this.behind) return
-    if (this.follow(message.event, true)) this.watch.changed()
+    if (!this.follow(message.event, true)) return
+    if (OFTEN.has(message.event.kind)) this.pace(this.late)
+    else this.watch.changed()
   }
+
+  private readonly late = () => this.watch.changed()
 
   /**
    * A piece of the `ui` channel: a notice for this thread shows in its chat;
-   * the rest has no place here yet. One for every window waits for a thread
+   * ./asks.ts takes the questions whether to trust a folder, and the rest
+   * has no place in the window yet. One for every window waits for a thread
    * to show in: the server says what it could not reopen only once, to the
    * first window, right after hello.
    */
@@ -237,6 +329,7 @@ export class Session {
     this.problem = old.problem
     this.cards = old.cards
     this.agents = old.agents
+    this.todos = old.todos
     this.viewing = old.viewing
     this.turn = old.turn
     this.context = old.context
@@ -266,6 +359,7 @@ export class Session {
   private start(target: Target): Promise<void> {
     const n = ++this.asks
     this.opening = target
+    this.starting = undefined
     // Without a connection `rejoin` asks for it.
     this.pending = this.away ? Promise.resolve() : this.attach(n, target)
     this.watch.changed()
@@ -375,6 +469,7 @@ export class Session {
     this.turn = { tokens: 0 }
     this.empty()
     this.agentPages.clear()
+    this.onLeft?.()
     this.watch.changed()
   }
 
@@ -382,6 +477,7 @@ export class Session {
   private empty() {
     this.cards = []
     this.agents = []
+    this.todos = []
     this.context = { used: 0, window: 0 }
     this.cost = 0
     this.agentTranscripts.clear()
@@ -390,12 +486,14 @@ export class Session {
   /** Shows an opened thread from its whole transcript. */
   private show(session: SessionInfo, transcript: Event[]) {
     // The same chat again: what the user did to its pages stays.
-    const again = this.info !== undefined && same(targetOf(this.info), targetOf(session))
+    const before = this.info !== undefined && same(targetOf(this.info), targetOf(session)) ? this.info : undefined
+    const again = before !== undefined
     const old = again ? this.page : undefined
     const cards = again ? this.cards : []
     this.info = session
     this.threads.folder = session.cwd
     this.opening = undefined
+    this.starting = undefined
     this.closed = false
     this.behind = false
     this.empty()
@@ -425,6 +523,7 @@ export class Session {
     // How long a turn took is said only of one that ended in sight.
     this.turn = { tokens: this.turn.tokens, ...(this.turn.started !== undefined ? { started: this.turn.started } : {}) }
     if (!this.agents.some((agent) => agent.id === this.viewing)) this.viewing = undefined
+    this.onShown?.(session, transcript, before)
     this.watch.changed()
     if (this.viewing !== undefined && !this.agentTranscripts.isComplete(this.viewing)) this.fetchAgent(this.viewing)
   }
@@ -440,7 +539,7 @@ export class Session {
     const info = this.info
     switch (event.kind) {
       case "approval_needed":
-        this.addCard({ kind: "approval", ...asked(event, live ? this.now() : undefined), tool: event.tool, input: event.input, view: event.view })
+        this.addCard({ kind: "approval", ...asked(event, live ? this.now() : undefined), tool: event.tool, input: event.input, view: event.view, always: event.always, scopes: event.always_scopes })
         return true
       case "question":
         this.addCard({ kind: "question", ...asked(event, live ? this.now() : undefined), questions: event.questions })
@@ -455,6 +554,9 @@ export class Session {
         return true
       case "agent":
         this.keepAgent(event.agent)
+        return true
+      case "todos":
+        this.todos = event.todos
         return true
       case "agent_event":
         // Its page hears of it by itself.
@@ -473,7 +575,7 @@ export class Session {
       // The reply's record is the newest: a replay's older ones say nothing.
       case "status":
         if (!live || !info) return false
-        this.info = { ...info, model: event.model, mode: event.mode, busy: event.busy }
+        this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
         this.setBusy(event.busy)
         return true
       case "session_updated":
@@ -500,7 +602,8 @@ export class Session {
   }
 
   private keepAgent(agent: Agent) {
-    this.agents = [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
+    const at = this.agents.findIndex((a) => a.id === agent.id)
+    this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
   }
 
   private setBusy(busy: boolean) {
@@ -511,7 +614,10 @@ export class Session {
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(): Transcript {
-    return new Transcript(() => this.link.caps.includes("output.delta"))
+    return new Transcript(
+      () => this.link.caps.includes("output.delta"),
+      (run) => this.pace(run),
+    )
   }
 
   /** Fetches subagent `id`'s whole transcript. */

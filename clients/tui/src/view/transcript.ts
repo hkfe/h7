@@ -186,10 +186,13 @@ export class Transcript {
    * `cwd`: the folder paths are shown relative to. `delta`: the server
    * sends tool output as what it adds, which may end mid-line
    * (`output.delta`); else each event is whole lines, as before.
+   * `working`: the subagent a tool call started still runs or waits (a
+   * background one's call is answered at once, while it works on).
    */
   constructor(
     public cwd = "",
     private delta: () => boolean = () => true,
+    private working: (id: string) => boolean = () => false,
   ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
@@ -507,7 +510,7 @@ export class Transcript {
     if (!b.closed || b.last - b.first + 1 < FOLD_AT) return false
     for (let i = b.first; i <= b.last; i++) {
       const item = this.items[i]!
-      if (item.kind === "tool" && running(item.tool)) return false
+      if (item.kind === "tool" && (running(item.tool) || this.working(item.tool.id))) return false
     }
     return true
   }
@@ -650,11 +653,16 @@ export class Transcript {
       }
     }
     const isRecord = (b: Block | undefined) => b?.kind === "item" && this.items[b.index]!.kind === "record"
+    const level = (b: Block | undefined) => {
+      const it = b?.kind === "item" ? this.items[b.index] : undefined
+      return it?.kind === "notice" ? it.level : undefined
+    }
     let previous: Block | undefined
     for (const block of this.blocks()) {
       const owner = block.kind === "item" ? block.index : block.first
-      // Records of answers sit together.
-      const together = isRecord(block) && isRecord(previous)
+      // Records of answers sit together, and so do notices of one level
+      // in a row (a command's help comes one notice a line).
+      const together = (isRecord(block) && isRecord(previous)) || (level(block) !== undefined && level(block) === level(previous))
       previous = block
       if (lines.length > 0 && !together) {
         lines.push([])
@@ -711,18 +719,19 @@ export class Transcript {
     if (lastTool.name === "Bash" || lastTool.name === "PowerShell") {
       // The last command's result, without its time: the batch has its own.
       const result = outcome(lastTool, this.cwd, columns).right
-      if (result.length > 0) right.push(...result, span(" · ", T4))
+      right.push(...result)
     }
+    const tail: Line = []
     const start = tools[0]!.started
     const end = lastTool.finished
-    if (start !== undefined && end !== undefined) right.push(span(dur(end - start), T3))
-    else if (right.length > 0) right.pop()
-    right.push(span("  "), span(open ? "−" : "▸", T3))
+    if (start !== undefined && end !== undefined) tail.push(...(right.length > 0 ? [span(" · ", T4)] : []), span(dur(end - start), T3))
+    tail.push(span("  "), span(open ? "−" : "▸", T3))
     return toolLine(
       [span("●", T2)],
       [span(`${tools.length} tools`, { fg: "t0b", bold: true })],
       [span("· ", T4), span(words.join(" · "), T2)],
       right,
+      tail,
       columns,
       true,
     )
@@ -794,7 +803,8 @@ export function itemLines(
           [span("◆", { fg: "accent_dim" })],
           [span(`agent ${item.n}`, { fg: "agent", bold: true }), span(" · ", T4), span(item.name, T2)],
           [span(`  ${item.verb} `, T2), span(item.what, T3)],
-          [span(item.answer, item.question ? { fg: "accent" } : T3), span(" · by you", T3), span("  ")],
+          [span(item.answer, item.question ? { fg: "accent" } : T3)],
+          [span(" · by you", T3), span("  ")],
           columns,
           true,
         ),

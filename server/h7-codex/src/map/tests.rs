@@ -340,9 +340,7 @@ fn compaction_and_a_failed_turn_without_usage() {
     let error = json!({"threadId":"t","turnId":"b","error":{"message":"busy"},"willRetry":false});
     assert_eq!(
         mapper.notification("error", &error),
-        [Event::Notice {
-            text: "busy".into()
-        }]
+        [Event::error("busy".into())]
     );
     let failed = json!({"threadId":"t","turn":{"id":"b","items":[],"status":"failed"}});
     assert_eq!(

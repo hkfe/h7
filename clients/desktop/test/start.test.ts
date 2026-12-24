@@ -9,9 +9,9 @@ import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
-const native: Native = { openLink: async () => {} }
+const native: Native = noNative
 let start: Start | undefined
 
 afterEach(() => {
@@ -62,7 +62,7 @@ test("two tries at once are one", async () => {
 
 test("trying again keeps the thread in sight until the server is back, then opens it again", async () => {
   const mock = new MockServer()
-  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }])
+  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "todos", todos: [{ content: "Read", status: "pending" }] }])
   const s = on(mock)
   await s.begin()
   await s.app!.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
@@ -82,10 +82,15 @@ test("trying again keeps the thread in sight until the server is back, then open
 
   mock.start()
   const pages = new Set<unknown>()
-  s.watch.on(() => pages.add(s.app!.session.page))
+  const plans = new Set<number>()
+  s.watch.on(() => {
+    pages.add(s.app!.session.page)
+    plans.add(s.app!.session.todos.length)
+  })
   await s.begin()
-  // It never left the screen.
+  // It never left the screen, nor did its tasks.
   expect([...pages]).toEqual([page])
+  expect([...plans]).toEqual([1])
   expect(s.app).not.toBe(first)
   expect(s.app!.session.info?.chat_id).toBe("c1")
   const again = s.app!.session.page!
@@ -148,4 +153,18 @@ test("why a try failed is forgotten once the link is back by itself, so a later 
   mock.drop()
   await waitFor(() => app.status === "gone", "the loss")
   expect([s.failed, app.reason]).toEqual([undefined, "another version"])
+})
+
+test("trying again keeps the answer that was begun", async () => {
+  const mock = new MockServer()
+  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "status", model: "opus", mode: "default", busy: true }, { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" } }])
+  const s = on(mock)
+  await s.begin()
+  const first = s.app!
+  await first.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
+  first.asks.change(first.session.cards[0]!, { shows: "reason", reason: "use make" })
+  // The server went on: the ask still waits there.
+  await s.begin()
+  expect(s.app).not.toBe(first)
+  expect(s.app!.asks.of(s.app!.session.cards[0]!)).toMatchObject({ shows: "reason", reason: "use make" })
 })

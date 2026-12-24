@@ -11,11 +11,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use h7_protocol::{Attachment, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES, QueueOp};
+use h7_protocol::{Attachment, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES};
 use serde_json::Value;
 
 use super::text::{FOLDER, quoted};
-use super::{Asked, Picked, Refusal, Ruling};
+use super::{Asked, Picked, Refusal, Ruling, settings};
+use crate::dialogs::Question;
 
 /// The image types the model reads, as in the server.
 const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -31,6 +32,9 @@ const MAX_NAMED: usize = 10_000;
 const MAX_ID: usize = 512;
 const MAX_FOLDER: usize = 32 * 1024;
 
+/// Why a folder is refused.
+pub(crate) const UNKNOWN_FOLDER: &str = "not a folder you picked, or one of a known thread or chat";
+
 pub(super) struct Threads {
     /// The folder of each thread the server holds, by session id.
     sessions: Named,
@@ -40,6 +44,8 @@ pub(super) struct Threads {
     chats: Named,
     /// The folders of both, as [`same_folder`] writes them.
     folders: Named,
+    /// The threads that run without approvals.
+    bypass: Named,
     /// The threads this link opened and has not detached from or lost.
     opened: Named,
     picked: Arc<Picked>,
@@ -94,6 +100,7 @@ impl Threads {
             titles: Named::default(),
             chats: Named::default(),
             folders: Named::default(),
+            bypass: Named::default(),
             opened: Named::default(),
             picked,
             windows: cfg!(windows),
@@ -111,6 +118,7 @@ impl Threads {
                 for id in items(&message["removed"]).filter_map(Value::as_str) {
                     self.sessions.remove(id);
                     self.titles.remove(id);
+                    self.asks_again(id);
                     self.opened.remove(id);
                 }
             }
@@ -157,6 +165,12 @@ impl Threads {
         if let Some(id) = id(&session["session_id"]) {
             self.sessions.add(id, folder);
             self.titles.add(id, text(&session["title"]));
+            match session["mode"].as_str() {
+                Some(mode) if settings::is_bypass(mode) => self.bypass.add(id, ""),
+                // Turned on again, it is asked about again.
+                Some(_) => self.asks_again(id),
+                None => {}
+            }
         }
         let aliases = items(&session["aliases"]);
         for chat in aliases.chain([&session["chat_id"]]).filter_map(id) {
@@ -197,7 +211,7 @@ impl Threads {
     }
 
     /// Whether `folder` is picked or a known thread's or chat's.
-    fn knows_folder(&self, folder: &str) -> bool {
+    pub(super) fn knows_folder(&self, folder: &str) -> bool {
         // As it was picked first: the smoke run's `/` is no whole path on
         // Windows.
         if self.picked.has(folder) {
@@ -242,6 +256,25 @@ impl Threads {
             return Ok(None);
         }
         Err(Refusal::forbidden("this window has not opened that thread"))
+    }
+
+    fn asks_again(&mut self, session: &str) {
+        self.bypass.remove(session);
+        self.picked.bypass().remove(session);
+    }
+
+    /// What the user is asked before the page's words go to `session`: once
+    /// while it is in bypass mode, where nothing else would ask.
+    pub(super) fn unasked(&self, session: &str) -> Option<Question> {
+        let ask = self.bypass.has(session) && !self.picked.bypass().contains(session);
+        ask.then(|| settings::bypass(&self.shown(session), session))
+    }
+
+    /// The user said yes to [`Threads::unasked`].
+    pub(super) fn may_write(&self, session: &str) {
+        if self.bypass.has(session) {
+            self.picked.bypass().insert(session.to_owned());
+        }
     }
 
     /// The folder of thread `session`, empty if not known.
@@ -339,19 +372,6 @@ pub(super) fn send(attachments: &[Attachment], send_id: Option<&str>, steer: boo
     Ok(None)
 }
 
-/// `session.queue`, on a thread that is [`Threads::mine`].
-pub(super) fn queue(op: &QueueOp) -> Ruling {
-    // Each is about a message of the thread's own queue, and none does
-    // more than sending one: a new op is decided on here.
-    match op {
-        QueueOp::Edit { text: _ }
-        | QueueOp::Withdraw
-        | QueueOp::Move { to: _ }
-        | QueueOp::SendNow
-        | QueueOp::Get => Ok(None),
-    }
-}
-
 fn bad(why: String) -> Refusal {
     Refusal {
         code: ErrorCode::BadRequest,
@@ -360,7 +380,7 @@ fn bad(why: String) -> Refusal {
 }
 
 fn unknown_folder() -> Refusal {
-    Refusal::forbidden("not a folder you picked, or one of a known thread or chat")
+    Refusal::forbidden(UNKNOWN_FOLDER)
 }
 
 fn items(list: &Value) -> impl DoubleEndedIterator<Item = &Value> {
@@ -939,6 +959,10 @@ mod tests {
         ] {
             let list = json!({"id":3,"type":"commands.list","session_id":session,"cwd":folder});
             assert_eq!(passes(&gate, &list), ok, "{list}");
+            // Run there too: on the home screen without a thread.
+            let run = json!({"id":3,"type":"command.run","session_id":session,"cwd":folder,
+                             "name":"resume","args":""});
+            assert_eq!(passes(&gate, &run), ok, "{run}");
         }
     }
 
@@ -1126,7 +1150,7 @@ mod tests {
     }
 
     #[test]
-    fn part_one_sends_only_what_reads() {
+    fn the_page_reads_threads_and_writes_to_its_own() {
         let gate = gate();
         let on = |request: &Value| {
             let verdict = gate.check(&request.to_string(), Reach::Page, Instant::now());
@@ -1141,9 +1165,13 @@ mod tests {
         ] {
             assert!(on(&request), "{request}");
         }
-        let [detach, agent, later @ ..] = uses("mine");
-        assert!(on(&detach) && on(&agent));
-        for request in later {
+        for request in uses("mine") {
+            assert!(on(&request), "{request}");
+        }
+        for request in ["other", "chat-mine", "nope", ""]
+            .iter()
+            .flat_map(|s| uses(s))
+        {
             assert!(!on(&request), "{request}");
         }
     }

@@ -7,7 +7,7 @@
     "dev": "tauri dev",
     "dev:page": "vite",
     "dev:mock": "vite --port 5178 --open /dev/",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "typecheck": "tsc --noEmit -p .",
     "build:page": "vite build",
     "build": "tauri build --no-bundle",

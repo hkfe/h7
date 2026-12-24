@@ -1256,7 +1256,7 @@ export type SessionNotice = { Level: Level, Text: string }
 --- @since 2.0
 export type BackgroundInfo = { By: string, Name: string, StartedAtMs: number }
 
---- One thread. Fields that never change are plain; the rest are live.
+--- One thread. Plain fields never change, but for Backend; the rest are live.
 --- A plugin can hold a Session from Window.Session, Invocation.Session or
 --- PendingApproval.Session without Sessions; reading anything but Id still
 --- needs sessions.read.
@@ -1269,7 +1269,8 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Cwd: string
-	--- The backend id: "claude", "codex"...
+	--- The backend id: "claude", "codex"... It changes when the thread
+	--- changes agent in place: read it again after a wait.
 	--- @scope read
 	--- @since 2.0
 	Backend: string
@@ -1364,6 +1365,19 @@ declare extern type Session with
 	--- @scope drive
 	--- @since 2.0
 	function SetEffort(self, effort: string): ()
+	--- Change the thread's coding agent, in place: the thread keeps its id,
+	--- history, title, folder and cost, and backend (an id from Backends.All)
+	--- gets the conversation, trimmed if it is long, with the user's next
+	--- message. Its model and effort are those of a new thread. H7 says in the
+	--- thread what was handed over. Only "claude" and "codex" can take over a
+	--- thread. The Future is true once done, which can take a few seconds (the
+	--- old agent finishes writing its chat). It fails with h7/unavailable,
+	--- saying why, and nothing changed: while a turn runs, an approval is open,
+	--- a message is queued or a subagent works, and for a backend that is off,
+	--- the thread's own, or cannot start in the folder.
+	--- @scope swap
+	--- @since 2.1
+	function Swap(self, backend: string): Future<boolean>
 end
 
 declare extern type Sessions with
@@ -3151,21 +3165,21 @@ declare extern type Window with
 	Id: number
 	--- @since 2.0
 	Client: ClientInfo
-	--- Best-effort: 0 by 0 until the client reports its size (none does
-	--- yet).
+	--- As the client reports it: 0 by 0 until it does.
 	--- @since 2.0
 	Size: ReadValue<Size>
 	--- The thread it shows, or nil on the home screen.
 	--- @since 2.0
 	Session: ReadValue<Session?>
-	--- False when the terminal reported it lost focus. Best-effort: true
-	--- while the window is open until the client reports focus (none does
-	--- yet).
+	--- False when the terminal reported it lost focus. True while the
+	--- window is open until the client reports focus, and always in a
+	--- terminal that does not report focus.
 	--- @since 2.0
 	Focused: ReadValue<boolean>
-	--- Milliseconds since the last key or click, updated about once a second.
-	--- Best-effort: 0 until the client reports input (none does yet), so a
-	--- window counts as watched.
+	--- Milliseconds since the last key or click. The client reports input
+	--- at most every few seconds, so while the user types this may lag by
+	--- that much. 0 until the client reports input, so a window counts as
+	--- watched.
 	--- @since 2.0
 	IdleMs: ReadValue<number>
 	--- False once the window closed: handles to it then do nothing.
@@ -3215,9 +3229,9 @@ declare extern type Windows with
 	--- Every open window.
 	--- @since 2.0
 	All: ReadValue<{ Window }>
-	--- The window that last had a key or click. Best-effort: until clients
-	--- report input (none does yet), the window that connected last; nil
-	--- with no window open.
+	--- The window that last had a key or click, a focused one before one
+	--- whose terminal lost the focus; with no input reported yet, the
+	--- window that connected last. nil with no window open.
 	--- @since 2.0
 	Focused: ReadValue<Window?>
 	--- @signal

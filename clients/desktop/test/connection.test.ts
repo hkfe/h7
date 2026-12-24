@@ -201,8 +201,8 @@ describe("saying hello", () => {
       expect(hello.protocol).toBe(PROTOCOL)
       expect(hello.min_protocol).toBe(MIN_PROTOCOL)
       expect(hello.declaration).toMatchObject({ kind: "desktop", caps: CAPS, view: VIEW })
-      expect(CAPS).toEqual(["errors.v2", "output.delta", "view"])
-      expect(VIEW.surfaces).toEqual(["segment"])
+      expect(CAPS).toEqual(["images", "errors.v2", "output.delta", "commands.claude", "view"])
+      expect(VIEW.surfaces).toEqual(["segment", "float"])
       expect(VIEW.anim).toBe(false)
       expect(VIEW.components).toContain("Text")
       expect(declared()).toEqual({ caps: CAPS, view: VIEW })
@@ -458,10 +458,26 @@ describe("the app's transport", () => {
     expect(called("link_close")).toEqual([{ link: 7 }])
   })
 
-  test("lines go out in the order of the calls, to its link", async () => {
+  test("lines go out in the order of the calls, to its link, each once the one before has arrived", async () => {
+    let arrived = () => {}
+    answers.link_send = () => new Promise<void>((resolve) => (arrived = resolve))
     const { transport } = await open()
-    for (const line of ["a\n", "b\n", "c\n"]) transport.send(line)
-    expect(called("link_send")).toEqual(["a\n", "b\n", "c\n"].map((line) => ({ link: 7, line })))
+    const lines = ["a\n", "b\n", "c\n"]
+    for (const line of lines) transport.send(line)
+    for (const n of [1, 2, 3]) {
+      await Bun.sleep(1)
+      expect(called("link_send")).toEqual(lines.slice(0, n).map((line) => ({ link: 7, line })))
+      arrived()
+    }
+    await Bun.sleep(1)
+    // Nothing is left waiting: the next goes at once. What waits when the link closes does not go.
+    transport.send("d\n")
+    transport.send("e\n")
+    expect(called("link_send")).toHaveLength(4)
+    transport.close()
+    arrived()
+    await Bun.sleep(1)
+    expect(called("link_send")).toHaveLength(4)
   })
 
   test("closed comes once, last, with its error if it failed", async () => {

@@ -375,17 +375,13 @@ impl Pump {
             if active.is_none() {
                 let dropped = std::mem::take(&mut lock(&self.shared).dropped);
                 for _ in 0..dropped {
-                    self.emit(Event::Notice {
-                        text: "Interrupted before it was sent.".into(),
-                    });
+                    self.emit(Event::notice("Interrupted before it was sent.".into()));
                     self.emit(turn_ended(false));
                 }
                 match self.next_prompt() {
                     Ok(next) => active = next,
                     Err(why) => {
-                        self.emit(Event::Notice {
-                            text: format!("The message was not sent: {why}"),
-                        });
+                        self.emit(Event::error(format!("The message was not sent: {why}")));
                         self.emit(turn_ended(true));
                     }
                 }
@@ -480,9 +476,10 @@ impl Pump {
             }
             resume => {
                 if resume.is_some() {
-                    self.emit(Event::Notice {
-                        text: format!("{} cannot resume a chat: this is a new one.", start.name),
-                    });
+                    self.emit(Event::warn(format!(
+                        "{} cannot resume a chat: this is a new one.",
+                        start.name
+                    )));
                 }
                 let result = self
                     .wait(
@@ -695,13 +692,9 @@ impl Pump {
         let ended = self.mapper.end_turn(&reason);
         self.emit_all(ended);
         if failed {
-            self.emit(Event::Notice {
-                text: format!("The turn failed: {reason}"),
-            });
+            self.emit(Event::error(format!("The turn failed: {reason}")));
         } else if reason == "refusal" || reason == "max_tokens" || reason == "max_turn_requests" {
-            self.emit(Event::Notice {
-                text: format!("The turn stopped: {reason}"),
-            });
+            self.emit(Event::warn(format!("The turn stopped: {reason}")));
         }
         self.emit(turn_ended(failed));
     }
