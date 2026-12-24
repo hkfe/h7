@@ -279,15 +279,27 @@ impl Store {
         let (Some(dir), Some(id)) = (&self.dir, &self.id) else {
             return;
         };
-        if std::fs::create_dir_all(dir).is_err() {
-            return;
-        }
-        if let Ok(mut file) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join(format!("{id}.jsonl")))
-        {
-            let _ = writeln!(file, "{line}");
+        let name = format!("{id}.jsonl");
+        // A resumed chat goes on in its file, wherever it is: this folder's
+        // name may be spelled another way there (macOS's /var is
+        // /private/var).
+        let kept = (dir.parent())
+            .and_then(|projects| std::fs::read_dir(projects).ok())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path().join(&name)))
+            .find(|path| path.is_file());
+        let path = match kept {
+            Some(path) => path,
+            None => {
+                if std::fs::create_dir_all(dir).is_err() {
+                    return;
+                }
+                dir.join(&name)
+            }
+        };
+        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+            let _ = file.write_all(format!("{line}\n").as_bytes());
         }
     }
 }
