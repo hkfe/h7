@@ -69,6 +69,8 @@ const TOOLS: &[&str] = &[
     "Task",
     "ExitPlanMode",
     "AskUserQuestion",
+    "Patch",
+    "Permissions",
     "mcp__github__create_issue",
     "mcp__x",
     "",
@@ -234,9 +236,13 @@ fn input() -> impl Strategy<Value = Value> {
         prop::option::of(path()),
         prop::option::of(path()),
         prop::option::of(url()),
+        prop::option::of(prop::collection::vec(
+            (path(), prop::option::of(path())),
+            0..4,
+        )),
         any::<bool>(),
     )
-        .prop_map(|(command, file, notebook, url, odd)| {
+        .prop_map(|(command, file, notebook, url, changes, odd)| {
             let mut v = json!({});
             if let Some(c) = command {
                 v["command"] = json!(c);
@@ -249,6 +255,12 @@ fn input() -> impl Strategy<Value = Value> {
             }
             if let Some(u) = url {
                 v["url"] = json!(u);
+            }
+            if let Some(changes) = changes {
+                // A Codex patch: its files, and where one moves.
+                v["changes"] = (changes.into_iter())
+                    .map(|(path, to)| json!({"path": path, "kind": {"type": "update", "move_path": to}}))
+                    .collect();
             }
             if odd {
                 // Not a string where one is read.

@@ -221,7 +221,10 @@ fn a_plugin_whose_folder_is_gone_is_installed_again() {
 
 #[test]
 fn sources_name_where_they_are_and_stay_inside_their_folder() {
-    assert_eq!(Web(INDEX_URL.into()).describe(), "https://h7.dev/plugins/");
+    assert_eq!(
+        Web(INDEX_URL.into()).describe(),
+        "https://h7.adam.lol/plugins/"
+    );
     let fake = Fake::new();
     let folder = Folder(fake.dir.path().join("index"));
     assert!(
@@ -413,6 +416,36 @@ fn a_build_whose_h7_table_rejects_this_h7_is_refused() {
     let err = fake.engine().install("b", &Job::new("b")).unwrap_err();
     assert!(err.contains("b 1.0.0 needs H7 0.6.0 or newer"), "{err}");
     assert!(!fake.folder("a").exists() && !fake.folder("b").exists());
+}
+
+#[test]
+fn a_community_build_that_declares_home_paths_is_refused() {
+    let mut fake = Fake::new();
+    let ci = pair(2);
+    let toml = |name: &str| {
+        format!(
+            "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n\
+             [h7]\nmin = \"0.1.0\"\n[services]\n\
+             fs = {{ version = \"^2.0\", read = [\"$workspace\"], write = [\"$home/.config/x\"] }}\n"
+        )
+    };
+    let pack = |name: &str| {
+        tarball::pack(&[
+            ("plugin.toml", toml(name).as_bytes()),
+            ("src/init.luau", b"" as &[u8]),
+        ])
+    };
+    fake.add_raw("a", "1.0.0", Tier::Community, &[], &pack("a"), "ci", &ci);
+    let err = fake.engine().install("a", &Job::new("a")).unwrap_err();
+    assert!(
+        err.contains("a 1.0.0: fs(write=$home/.config/x): a community plugin may not use $home"),
+        "{err}"
+    );
+    assert!(!fake.folder("a").exists());
+    // A verified build may.
+    fake.add_raw("b", "1.0.0", Tier::Verified, &[], &pack("b"), "ci", &ci);
+    fake.engine().install("b", &Job::new("b")).unwrap();
+    assert!(fake.folder("b").exists());
 }
 
 #[test]
@@ -1433,7 +1466,7 @@ fn an_asked_install_records_exec_programs_an_update_carries_them_and_remove_forg
 /// What `tools/sign_plugin.py` publishes with test keys
 /// (qa/fixtures/signed-index, remade by `python tools/test_sign_plugin.py
 /// regen`): H7 verifies the index, and each build's hash, signature and
-/// tier, as it does for h7.dev.
+/// tier, as it does for h7.adam.lol.
 #[test]
 fn an_index_signed_by_sign_plugin_py_verifies() {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../qa/fixtures/signed-index");

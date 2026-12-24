@@ -39,6 +39,49 @@ fn the_git_sample_passes() {
 }
 
 #[test]
+fn the_clipboard_sample_passes() {
+    let tests = harness::run(&sample("clipboard"), &Options::default()).unwrap();
+    assert_eq!(tests.len(), 7);
+    all_pass(&tests);
+}
+
+#[test]
+fn clipboard_read_needs_the_read_scope() {
+    // As Grant::require says it in H7; Copy needs no scope.
+    let dir = plugin(
+        "clipboard = \"^2.0\"\ninput = \"^2.0\"\nlog = \"^2.0\"\n\n[commands.paste]\ndescription = \"x\"",
+        r#"
+local Clipboard = h7:GetService("Clipboard")
+local Log = h7:GetService("Log")
+h7:GetService("Input"):Command({
+    Name = "paste",
+    Run = function(inv)
+        local ok, err = pcall(function()
+            return Clipboard:Read(inv.Window)
+        end)
+        Log:Info(tostring(ok) .. " " .. tostring(err))
+        Clipboard:Copy("text", inv.Window):Then(function(copied)
+            Log:Info("copied " .. tostring(copied))
+        end)
+    end,
+})
+"#,
+        r#"
+it("refuses a read without the scope", function()
+    local h = H7Test.new()
+    local w = h:Window()
+    h.Clipboard:Set("text")
+    h:Start()
+    w:Command("/paste")
+    expect(h.Logs[1]):toMatch("^info: false .*h7/scope_denied: probe needs the read scope of Clipboard: add it to %[services%] clipboard in plugin.toml$")
+    expect(h.Logs[2]):toBe("info: copied true")
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
 fn worktrees_may_also_go_in_data_and_the_dir_setting() {
     // Git.d.luau's other roots: the plugin's $data, and the folder its
     // dir setting names (relative to the main repository), never one
@@ -113,12 +156,28 @@ fn the_agents_cards_sample_passes() {
     all_pass(&tests);
 }
 
+/// The defaults ported to v2 (plan M8) pass their own specs here too, so a
+/// harness change that breaks them fails in this crate.
+#[test]
+fn the_ported_defaults_pass() {
+    for name in ["agents", "status"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../plugins")
+            .join(name);
+        assert!(harness::is_v2(&dir), "{name}");
+        let tests = harness::run(&dir, &Options::default()).unwrap();
+        assert!(!tests.is_empty(), "{name}");
+        all_pass(&tests);
+    }
+}
+
 /// The manager's port (M8.5a: the lists and tabs; M8.5b: the detail
-/// page), staged here until h7-server loads schema 3 plugins from `plugins/`.
+/// page; M8.5c: Profile, Logs and dev plugins), staged here until
+/// h7-server loads schema 3 plugins from `plugins/`.
 #[test]
 fn the_manager_port_passes() {
     let tests = harness::run(&sample("manager"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 78);
+    assert_eq!(tests.len(), 109);
     all_pass(&tests);
 }
 
@@ -1324,6 +1383,64 @@ it("refuses a program plugin.toml does not list, stub or not", function()
     h.Exec:Stub("rm", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
     h:Start()
     expect(h.Logs):toEqual({ "info: git 0", "info: rm h7/exec_denied", "info: has true false" })
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+#[test]
+fn exec_checks_the_spec_like_h7() {
+    let dir = plugin(
+        "exec = { version = \"^2.0\", programs = [\"git\", \"gh\", \"jq\"], why = \"reads the branch\" }\nlog = \"^2.0\"",
+        r#"
+local Exec = h7:GetService("Exec")
+local Log = h7:GetService("Log")
+local function try(spec)
+    local ok, f = pcall(Exec.Run, Exec, spec)
+    if not ok then
+        return "throws " .. (string.match(tostring(f), "h7/[%w_]+") or tostring(f))
+    end
+    local r, err = f:Await()
+    return if r then "ok" else err.code
+end
+Log:Info("git " .. try({ Program = "git" }))
+Log:Info("gh " .. try({ Program = "gh" }))
+Log:Info("jq " .. try({ Program = "jq" }))
+for _, name in { "PATH", "Path", "PATHEXT", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES" } do
+    Log:Info(name .. " " .. try({ Program = "git", Env = { [name] = "/x" } }))
+end
+Log:Info("name " .. try({ Program = "git", Env = { ["A=B"] = "x" } }))
+Log:Info("timeout " .. try({ Program = "git", TimeoutMs = 0 }))
+Log:Info("cwd " .. try({ Program = "git", Cwd = 5 }))
+Log:Info("spec " .. try(nil))
+Log:Info("program " .. try({}))
+Log:Info("session " .. try({ Program = "git", Session = "s1" }))
+Log:Info("has " .. tostring(Exec:Has("git")) .. " " .. tostring(Exec:Has("gh")) .. " " .. tostring(Exec:Has("jq")))
+"#,
+        r#"
+it("fails and throws where H7 does", function()
+    local h = H7Test.new()
+    h.Exec:Stub("git", nil, { Code = 0, Stdout = "", Stderr = "", Truncated = false, DurationMs = 1 })
+    h.Exec:Stub("gh", nil, { code = "h7/exec_not_found", message = "gh is not on the PATH" })
+    h:Start()
+    expect(h.Logs):toEqual({
+        "info: git ok",
+        "info: gh h7/exec_not_found",
+        "info: jq h7/exec_not_found",
+        "info: PATH h7/exec_denied",
+        "info: Path h7/exec_denied",
+        "info: PATHEXT h7/exec_denied",
+        "info: LD_PRELOAD h7/exec_denied",
+        "info: DYLD_INSERT_LIBRARIES h7/exec_denied",
+        "info: name h7/bad_argument",
+        "info: timeout h7/bad_argument",
+        "info: cwd h7/bad_argument",
+        "info: spec throws h7/bad_argument",
+        "info: program throws h7/bad_argument",
+        "info: session throws h7/bad_argument",
+        "info: has true false false",
+    })
 end)
 "#,
     );
