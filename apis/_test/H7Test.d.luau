@@ -222,6 +222,10 @@ export type PluginsMock = {
 	--- True: Plugins:Registry waits, each read keeping the registry as it
 	--- was when asked. False answers every read that waits.
 	HoldRegistry: (self: PluginsMock, on: boolean) -> (),
+	--- True: Plugins:Health waits, each read keeping the checks as they
+	--- were when asked. False answers every read that waits, the newest
+	--- first, so the oldest answer lands last.
+	HoldHealth: (self: PluginsMock, on: boolean) -> (),
 	--- Move the newest Job for name on to step; err is its Error for
 	--- "failed". Every Job starts at "fetching". "done" resolves Done true,
 	--- and a removed plugin leaves All; "failed" and "declined" resolve it
@@ -275,6 +279,19 @@ declare extern type H7TestHarness with
 	Clipboard: ClipboardMock
 	--- @since 2.0
 	Exec: ExecMock
+	--- The files Fs sees: an in-memory tree, with H7's rules (apis/fs):
+	--- the read and write paths plugin.toml lists, $workspace as the live
+	--- threads' Cwd, $data at `<Home>/plugin-data/<name>/files` and $home
+	--- as the folder that holds Home (h7:About; /home/tester by default).
+	--- H7's home but $data, the agents' folders in $home and, for Write,
+	--- the protected names (.git, .claude, .mcp.json...) are refused as in
+	--- H7: Write gives (false, { code = "h7/fs_denied" }), Read nil, Exists
+	--- false. SetFile puts a file in the tree (nil text removes it; its
+	--- folders exist while it does); File gives a file's text as SetFile
+	--- or the plugin's Fs:Write left it, or nil. Either path may start
+	--- with $data or $home.
+	--- @since 2.0
+	Fs: { SetFile: (self: any, path: string, text: string?) -> (), File: (self: any, path: string) -> string? }
 	--- @since 2.0
 	Net: NetMock
 	--- @since 2.0
@@ -331,10 +348,12 @@ declare extern type H7TestHarness with
 	--- raises an error naming it.
 	--- @since 2.0
 	function Grant(self, scope: string): ()
-	--- Refuse a declared scope, as a user who declined it: what needs it
-	--- fails as it would in H7 (h7/fs_denied, h7/exec_denied...), and a
-	--- service that needs it alone is refused at GetService. A bare service
-	--- key ("net") refuses the whole service, as a user who declined it.
+	--- Refuse one of a service's parameters ("fs.write", "net.hosts"), as
+	--- a user who declined it. As in H7, a declined parameter leaves its
+	--- whole service out: GetService fails with h7/service_undeclared.
+	--- A bare service key ("net") refuses the whole service, as a user who
+	--- declined it. Call it before Start (or Restart). A named scope
+	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core
