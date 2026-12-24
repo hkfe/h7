@@ -284,7 +284,10 @@ describe("Logs", function()
 	it("follows new lines", function()
 		local h, win = open("logs")
 		local more = table.clone(LOG)
-		table.insert(more, { AtMs = 43440000, Seq = 4, Level = "info", Plugin = "hello", Text = "reloaded" })
+		table.insert(
+			more,
+			{ AtMs = 43440000, Seq = 4, Level = "info", Plugin = "hello", Text = "reloaded" } :: LogEntry
+		)
 		h.Plugins:SetLog(more)
 		expect(win:Front()):toContain("▶ 12:04  info   hello   reloaded")
 	end)
@@ -324,9 +327,12 @@ describe("dev plugins", function()
 		local h, win = open("installed hello")
 		win:Press("enter")
 		expect(win:Front()):toContain("h7 plugins › hello dev  unverified")
-		h.Plugins:SetHealth("hello", {
-			{ Level = "error", Text = "src/init.luau:12: unknown global 'Foo'", Code = "check" },
-		})
+		h.Plugins:SetHealth(
+			"hello",
+			{
+				{ Level = "error", Text = "src/init.luau:12: unknown global 'Foo'", Code = "check" },
+			} :: { HealthCheck }
+		)
 		local after = table.clone(INSTALLED)
 		after[4] = info(
 			"hello",
@@ -348,11 +354,14 @@ describe("dev plugins", function()
 		local h, win = open("installed hello")
 		win:Press("enter")
 		h.Plugins:HoldHealth(true)
-		h.Plugins:SetHealth("hello", { { Level = "error", Text = "src/init.luau:3: old error", Code = "check" } })
+		h.Plugins:SetHealth(
+			"hello",
+			{ { Level = "error", Text = "src/init.luau:3: old error", Code = "check" } } :: { HealthCheck }
+		)
 		local first = table.clone(INSTALLED)
 		first[4] = info("hello", { Version = "0.0.1", Tier = "unverified", Dev = true, LoadMs = 0.5 })
 		h.Plugins:Set(first)
-		h.Plugins:SetHealth("hello", { { Text = "all checks pass" } })
+		h.Plugins:SetHealth("hello", { { Text = "all checks pass" } } :: { HealthCheck })
 		local second = table.clone(INSTALLED)
 		second[4] = info("hello", { Version = "0.0.1", Tier = "unverified", Dev = true, LoadMs = 0.6 })
 		h.Plugins:Set(second)
@@ -366,15 +375,24 @@ describe("dev plugins", function()
 	it("check again when a second save in a row fails", function()
 		local h, win = open("installed hello")
 		win:Press("enter")
-		h.Plugins:SetHealth("hello", { { Level = "error", Text = "src/init.luau:12: first error", Code = "check" } })
+		h.Plugins:SetHealth(
+			"hello",
+			{ { Level = "error", Text = "src/init.luau:12: first error", Code = "check" } } :: { HealthCheck }
+		)
 		local after = table.clone(INSTALLED)
 		after[4] = info("hello", { Version = "0.0.1", Tier = "unverified", Dev = true, State = "failed" })
 		h.Plugins:Set(after)
 		expect(win:Front()):toContain("✗ src/init.luau:12: first error")
 		-- The second failed load leaves the entry as it was but logs a line.
-		h.Plugins:SetHealth("hello", { { Level = "error", Text = "src/init.luau:20: second error", Code = "check" } })
+		h.Plugins:SetHealth(
+			"hello",
+			{ { Level = "error", Text = "src/init.luau:20: second error", Code = "check" } } :: { HealthCheck }
+		)
 		local more = table.clone(LOG)
-		table.insert(more, { AtMs = 43440000, Seq = 4, Level = "error", Plugin = "hello", Text = "load failed" })
+		table.insert(
+			more,
+			{ AtMs = 43440000, Seq = 4, Level = "error", Plugin = "hello", Text = "load failed" } :: LogEntry
+		)
 		h.Plugins:SetLog(more)
 		local front = win:Front()
 		expect(front):toContain("✗ src/init.luau:20: second error")

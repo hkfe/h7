@@ -105,7 +105,7 @@ local GIT_KEYS: { Binding } = {
 	{
 		Action = "git.panel",
 		Keys = { "ctrl+g" },
-		Mode = "chat",
+		Mode = "composer",
 		Desc = "git panel",
 		Source = "default",
 		Conflicts = { "lazygit.open" },
@@ -117,7 +117,7 @@ local function harness(): H7TestHarness
 	h.Plugins:Set(INSTALLED)
 	h.Plugins:SetRegistry(REGISTRY)
 	h.Plugins:SetDetail("git", GIT_DETAIL)
-	h.Plugins:SetHealth("git", { { Text = "git found on PATH (2.47)" } })
+	h.Plugins:SetHealth("git", { { Text = "git found on PATH (2.47)" } } :: { HealthCheck })
 	h.Plugins:SetSettings("git", GIT_SETTINGS)
 	h.Plugins:SetKeys("git", GIT_KEYS)
 	h.Plugins:SetLog({
@@ -191,11 +191,17 @@ describe("the detail page", function()
 
 	it("says why a plugin is off, and marks failed checks", function()
 		local h = harness()
-		h.Plugins:SetDetail("my-weather", { Name = "my-weather", Version = "0.2.1", Captures = {}, Permissions = {} })
-		h.Plugins:SetHealth("my-weather", {
-			{ Level = "warn", Text = "no API key" },
-			{ Level = "error", Text = "the forecast host is down", Code = "net" },
-		})
+		h.Plugins:SetDetail(
+			"my-weather",
+			{ Name = "my-weather", Version = "0.2.1", Captures = {}, Permissions = {} } :: PluginDetail
+		)
+		h.Plugins:SetHealth(
+			"my-weather",
+			{
+				{ Level = "warn", Text = "no API key" },
+				{ Level = "error", Text = "the forecast host is down", Code = "net" },
+			} :: { HealthCheck }
+		)
 		local _, win = page("my-weather", h)
 		local front = win:Front()
 		expect(front):toContain("✗ off: repeated errors")
@@ -207,7 +213,7 @@ describe("the detail page", function()
 	-- parity: P-MANAGER-02
 	it("re-runs the checks on c", function()
 		local h, win = page("git")
-		h.Plugins:SetHealth("git", { { Level = "error", Text = "git not found" } })
+		h.Plugins:SetHealth("git", { { Level = "error", Text = "git not found" } } :: { HealthCheck })
 		win:Press("c")
 		expect(h.Plugins.Calls):toEqual({ "Detail git 0.5.0", "Health git", "Health git" })
 		expect(win:Front()):toContain("✗ git not found")
@@ -292,13 +298,16 @@ describe("detail page keys", function()
 
 	it("updates from the page and shows the job", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", {
-			Name = "agents",
-			Version = "0.5.0",
-			Installed = "0.5.0",
-			Captures = {},
-			Permissions = { BASIC },
-		})
+		h.Plugins:SetDetail(
+			"agents",
+			{
+				Name = "agents",
+				Version = "0.5.0",
+				Installed = "0.5.0",
+				Captures = {},
+				Permissions = { BASIC },
+			} :: PluginDetail
+		)
 		local _, win = page("agents", h)
 		win:Press("u")
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Update agents")
@@ -382,7 +391,7 @@ describe("detail page keys", function()
 		win:Press("s")
 		win:Fill("Widths", "3, x")
 		win:Submit()
-		expect(win:Front()):toContain('Widths: "x" is not a whole number')
+		expect(win:Front()):toContain("Widths: \"x\" is not a whole number")
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Health git")
 		win:Fill("Widths", "3, 40")
 		win:Submit()
@@ -513,7 +522,7 @@ describe("detail page keys", function()
 		win:Press("s")
 		win:Fill("Poll seconds", "1.5")
 		win:Submit()
-		expect(win:Front()):toContain('Poll seconds: "1.5" is not a whole number')
+		expect(win:Front()):toContain("Poll seconds: \"1.5\" is not a whole number")
 		win:Fill("Poll seconds", "0")
 		win:Fill("Mode", "fast")
 		win:Submit()
@@ -523,7 +532,10 @@ describe("detail page keys", function()
 
 	it("says when a plugin has no settings", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", { Name = "agents", Version = "0.5.0", Captures = {}, Permissions = {} })
+		h.Plugins:SetDetail(
+			"agents",
+			{ Name = "agents", Version = "0.5.0", Captures = {}, Permissions = {} } :: PluginDetail
+		)
 		local _, win = page("agents", h)
 		win:Press("s")
 		expect(win:Front()):toContain("agents has no settings")
@@ -647,13 +659,16 @@ end)
 describe("pages from the registry", function()
 	it("shows an uninstalled plugin with i to install", function()
 		local h = harness()
-		h.Plugins:SetDetail("lazygit-pane", {
-			Name = "lazygit-pane",
-			Version = "1.3.0",
-			Readme = "lazygit in a split",
-			Captures = {},
-			Permissions = { BASIC, NET },
-		})
+		h.Plugins:SetDetail(
+			"lazygit-pane",
+			{
+				Name = "lazygit-pane",
+				Version = "1.3.0",
+				Readme = "lazygit in a split",
+				Captures = {},
+				Permissions = { BASIC, NET },
+			} :: PluginDetail
+		)
 		local _, win = page("browse lazygit", h)
 		local front = win:Front()
 		expect(front):toContain("h7 plugins › lazygit-pane 1.3.0  ✓ verified")
@@ -669,13 +684,16 @@ describe("pages from the registry", function()
 
 	it("runs the checks once an install from the page ends", function()
 		local h = harness()
-		h.Plugins:SetDetail("lazygit-pane", {
-			Name = "lazygit-pane",
-			Version = "1.3.0",
-			Captures = {},
-			Permissions = { BASIC },
-		})
-		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } })
+		h.Plugins:SetDetail(
+			"lazygit-pane",
+			{
+				Name = "lazygit-pane",
+				Version = "1.3.0",
+				Captures = {},
+				Permissions = { BASIC },
+			} :: PluginDetail
+		)
+		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } } :: { HealthCheck })
 		local _, win = page("browse lazygit", h)
 		win:Press("i")
 		local list = table.clone(INSTALLED)
@@ -698,13 +716,16 @@ describe("pages from the registry", function()
 
 	it("follows a plugin another client installs", function()
 		local h = harness()
-		h.Plugins:SetDetail("lazygit-pane", {
-			Name = "lazygit-pane",
-			Version = "1.3.0",
-			Captures = {},
-			Permissions = { BASIC },
-		})
-		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } })
+		h.Plugins:SetDetail(
+			"lazygit-pane",
+			{
+				Name = "lazygit-pane",
+				Version = "1.3.0",
+				Captures = {},
+				Permissions = { BASIC },
+			} :: PluginDetail
+		)
+		h.Plugins:SetHealth("lazygit-pane", { { Text = "lazygit found on PATH" } } :: { HealthCheck })
 		local _, win = page("browse lazygit", h)
 		expect(win:Front()):toContain("Not installed.")
 		local list = table.clone(INSTALLED)
@@ -721,12 +742,12 @@ describe("pages from the registry", function()
 		local h = harness()
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} } :: PluginDetail
 		)
-		h.Plugins:SetHealth("agents", { { Text = "old check" } })
+		h.Plugins:SetHealth("agents", { { Text = "old check" } } :: { HealthCheck })
 		local _, win = page("agents", h)
 		win:Press("u")
-		h.Plugins:SetHealth("agents", { { Text = "new check" } })
+		h.Plugins:SetHealth("agents", { { Text = "new check" } } :: { HealthCheck })
 		h.Plugins:Step("agents", "done")
 		expect(h.Plugins.Calls[#h.Plugins.Calls]):toBe("Health agents")
 		local front = win:Front()
@@ -738,20 +759,20 @@ describe("pages from the registry", function()
 		local h = harness()
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} } :: PluginDetail
 		)
 		local _, win = page("agents", h)
 		win:Press("u")
 		-- The job ends before the list moves: 0.5.0 is now the older one.
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.0", Installed = "0.5.1", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.1", Captures = {}, Permissions = {} } :: PluginDetail
 		)
 		h.Plugins:Step("agents", "done")
 		expect(h.Plugins.Calls[#h.Plugins.Calls - 1]):toBe("Detail agents 0.5.0")
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} } :: PluginDetail
 		)
 		local list = table.clone(INSTALLED)
 		list[2] = info("agents", { Version = "0.5.1" })
@@ -766,12 +787,12 @@ describe("pages from the registry", function()
 		local h = harness()
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.0", Installed = "0.5.0", Captures = {}, Permissions = {} } :: PluginDetail
 		)
 		local _, win = page("agents", h)
 		h.Plugins:SetDetail(
 			"agents",
-			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} }
+			{ Name = "agents", Version = "0.5.1", Installed = "0.5.1", Captures = {}, Permissions = {} } :: PluginDetail
 		)
 		local list = table.clone(INSTALLED)
 		list[2] = info("agents", { Version = "0.5.1" })
@@ -788,15 +809,18 @@ describe("pages from the registry", function()
 	-- parity: P-MANAGER-04
 	it("shows an update's notes and its new permissions", function()
 		local h = harness()
-		h.Plugins:SetDetail("agents", {
-			Name = "agents",
-			Version = "0.5.1",
-			Installed = "0.5.0",
-			Captures = {},
-			Permissions = { BASIC, NET },
-			PermissionDiff = { { Change = "added", Permission = NET } },
-			Notes = "## 0.5.1\n\n- fix: cards flicker on resize",
-		})
+		h.Plugins:SetDetail(
+			"agents",
+			{
+				Name = "agents",
+				Version = "0.5.1",
+				Installed = "0.5.0",
+				Captures = {},
+				Permissions = { BASIC, NET },
+				PermissionDiff = { { Change = "added", Permission = NET } },
+				Notes = "## 0.5.1\n\n- fix: cards flicker on resize",
+			} :: PluginDetail
+		)
 		local _, win = page("updates", h)
 		local front = win:Front()
 		expect(front):toContain("h7 plugins › agents 0.5.0 → 0.5.1  ◆ official")

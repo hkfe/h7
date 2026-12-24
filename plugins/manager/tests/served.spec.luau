@@ -34,7 +34,7 @@ local function open(args: string?): (H7TestHarness, FakeWindow)
 	local h = H7Test.new()
 	h.Plugins:Set(INSTALLED)
 	h.Plugins:Unavailable(PREVIEW)
-	h.Plugins:SetHealth("git", { { Text = "git found on PATH (2.47)" } })
+	h.Plugins:SetHealth("git", { { Text = "git found on PATH (2.47)" } } :: { HealthCheck })
 	h.Plugins:SetLog({
 		{ AtMs = 43260000, Seq = 1, Level = "info", Plugin = "git", Text = "watching /work/h7 (main)" },
 	})

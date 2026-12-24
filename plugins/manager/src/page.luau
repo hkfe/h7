@@ -438,7 +438,7 @@ local function saveSettings(page: Page)
 				local n = tonumber(now)
 				if n == nil or (f.Type == "int" and n ~= math.floor(n)) then
 					local what = if f.Type == "int" then "a whole number" else "a number"
-					edit.Error:Set(f.Title .. ': "' .. tostring(now) .. '" is not ' .. what)
+					edit.Error:Set(f.Title .. ": \"" .. tostring(now) .. "\" is not " .. what)
 					return
 				end
 				values[f.Key] = n
@@ -752,7 +752,10 @@ local function leftPane(use: Use, page: Page, live: Live?): Node
 	table.insert(out, heading("README"))
 	local err = use(page.Error)
 	if err == Served.UNAVAILABLE then
-		table.insert(out, UI.Text({ Text = "The README and permissions are " .. err .. ".", Color = "t3" }))
+		table.insert(
+			out,
+			UI.Text({ Text = "The README and permissions are " .. Served.UNAVAILABLE .. ".", Color = "t3" })
+		)
 	elseif err then
 		table.insert(out, UI.Text({ Text = "The details could not be read: " .. err .. ".", Color = "err" }))
 	elseif not d then

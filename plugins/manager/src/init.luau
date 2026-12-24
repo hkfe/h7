@@ -146,7 +146,7 @@ local function viewOf(win: Window): View
 			Filtering = scope:Value(false),
 			Help = scope:Value(false),
 			Selected = selected,
-			Confirm = nil,
+			Confirm = nil :: string?,
 			Sort = scope:Value("load"),
 			Handlers = scope:Value(nil :: string?),
 			HandlerSel = scope:Value(nil :: string?),
@@ -196,7 +196,8 @@ end
 
 local function peek(x: any): any
 	while type(x) == "table" and type(x.Get) == "function" do
-		x = x:Get()
+		local get: any = x.Get
+		x = get(x)
 	end
 	return x
 end
@@ -905,13 +906,16 @@ local keys: SurfaceKeys = {
 	r = key("reload, or read the registry again", reload),
 	i = key("install", install),
 	l = key("log", function(view: View)
-		openFrom(view, { Log = true })
+		local opts: PageOpts = { Log = true }
+		openFrom(view, opts)
 	end),
 	s = key("settings", function(view: View)
-		openFrom(view, { Settings = true })
+		local opts: PageOpts = { Settings = true }
+		openFrom(view, opts)
 	end),
 	c = key("check", function(view: View)
-		openFrom(view, {})
+		local opts: PageOpts = {}
+		openFrom(view, opts)
 	end),
 	o = key("sort Profile", function(view: View)
 		if view.Tab:Get() == "profile" then
