@@ -88,9 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are not served: they point to `h7 plugin search` and
   `h7 plugin install` (and `u` and `U` still update). The detail page
   shows health, costs and the log, but not the README, permissions,
-  settings or keys. An install or update that needs new permissions is
-  declined for now, not prompted: run `h7 plugin install` or
-  `h7 plugin update` instead. Profile shows load time, memory, errors
+  settings or keys. Profile shows load time, memory, errors
   and per-entry costs, but not yet each plugin's calls, p95, total time
   or recomputes.
 - **Window sizes, focus and idle times are best-effort.** No client
@@ -327,6 +325,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plugin. Every default H7 ships is plugin API v2 code now, so H7 0.5
   loads no v1 plugin at all. On 0.5.0 Browse, Updates and parts of the
   detail page say they are not available yet.
+- **H7 asks before a plugin install or update from `/plugins` adds
+  permissions.** The question is H7's own pick-list, in every window and
+  over the manager: it lists what the build asks for (an update: what it
+  adds and removes), and `Install` or `Update` allows it while esc
+  changes nothing. With no window open, such a change is declined.
 - **Plugins moved from `plugin-registry/` to `plugins/`.** What a plugin's
   author does not set (tier, `verified`, `default`, yanked versions) is in
   `plugins/registry.toml`, and `devtools/registry/build_index.py` builds
