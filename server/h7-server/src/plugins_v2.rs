@@ -1134,12 +1134,19 @@ impl Inner {
     }
 
     /// `Input:Idle` of `plugin`: its wait, or (`None`) none.
+    /// A window that loaded its keys before is sent them again.
     fn set_idle(&self, plugin: &str, after_ms: Option<u64>) {
-        let mut state = self.state();
-        match after_ms {
-            Some(ms) => state.idle.insert(plugin.to_string(), ms),
-            None => state.idle.remove(plugin),
+        let changed = {
+            let mut state = self.state();
+            let before = match after_ms {
+                Some(ms) => state.idle.insert(plugin.to_string(), ms),
+                None => state.idle.remove(plugin),
+            };
+            before != after_ms
         };
+        if changed && let Some(hub) = self.hub.upgrade() {
+            crate::requests::send_keys_again(&hub);
+        }
     }
 
     /// `UI:SetWorkingWords` of `plugin`: the words piece every window
@@ -1189,17 +1196,21 @@ impl Inner {
     /// Takes every surface of `plugin` away (it failed to load, or its VM
     /// went).
     fn unmount(&self, plugin: &str) {
-        {
+        let idled = {
             let mut state = self.state();
             state.segments.retain(|(p, _), _| p != plugin);
-            state.idle.remove(plugin);
+            let idled = state.idle.remove(plugin).is_some();
             if state.words.as_ref().is_some_and(|(p, _)| p == plugin) {
                 state.words = None;
             }
-        }
+            idled
+        };
         self.forget_decorations(plugin);
         if let Some(hub) = self.hub.upgrade() {
             hub.surfaces.remove_plugin(plugin);
+            if idled {
+                crate::requests::send_keys_again(&hub);
+            }
         }
     }
 

@@ -12,8 +12,8 @@ use std::time::Duration;
 use h7_backend::fake::FakeBackend;
 use h7_backend::{Catalog, ModelInfo};
 use h7_core::{Approval, Core, Event as CoreEvent, Open, Session, Update};
-use h7_lua::{Scripts, SessionInfo, Setup, Size, UiPiece};
-use h7_protocol::{Anim, AnimKind, Event, Span, Style, Transition, TransitionKind};
+use h7_lua::{Scripts, SessionInfo, Setup, UiPiece};
+use h7_protocol::{Anim, AnimKind, Event, Style};
 
 const NAMES: &[&str] = &[
     "motion.luau",
@@ -150,17 +150,6 @@ impl World {
     }
 }
 
-fn plain(line: &[Span]) -> String {
-    line.iter().map(|s| s.text.as_str()).collect()
-}
-
-fn size() -> Size {
-    Size {
-        columns: 60,
-        rows: 12,
-    }
-}
-
 #[test]
 fn the_theme_is_ember() {
     let scripts = World::new("").scripts();
@@ -184,8 +173,9 @@ fn the_theme_is_ember() {
         .map(|b| (b.key.as_str(), b.after_ms))
         .collect();
     keys.sort();
-    // The agents plugin's ctrl+b and ctrl+t are the plugin API v2's now.
-    assert_eq!(keys, [("idle", Some(300000))]);
+    // The agents plugin's ctrl+b and ctrl+t, and the saver's idle key, are
+    // the plugin API v2's now: the v1 scripts bind none.
+    assert_eq!(keys, []);
 }
 
 /// The motion piece the bundled scripts keep for clients.

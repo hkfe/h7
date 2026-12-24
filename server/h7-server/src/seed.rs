@@ -798,14 +798,13 @@ mod tests {
             motion.hash,
             hash_dir(&plugins_dir(home.path()).join("motion")).unwrap()
         );
-        assert_eq!(lock.plugins["saver"].requires, ["motion"]);
+        // thinking needs motion (`requires`), and the lock says so.
+        assert_eq!(lock.plugins["thinking"].requires, ["motion"]);
         let manifest =
-            fs::read_to_string(plugins_dir(home.path()).join("saver/plugin.toml")).unwrap();
-        // saver is schema 2: it names motion under [dependencies].
-        assert!(
-            manifest.contains("[dependencies]") && manifest.contains("motion = "),
-            "{manifest}"
-        );
+            fs::read_to_string(plugins_dir(home.path()).join("thinking/plugin.toml")).unwrap();
+        assert!(manifest.contains("requires = [\"motion\"]"), "{manifest}");
+        // saver, on the plugin API v2, needs no other plugin.
+        assert!(lock.plugins["saver"].requires.is_empty());
         // Again: nothing to do.
         assert_eq!(seed(home.path()).unwrap(), Report::new());
     }
@@ -1167,14 +1166,19 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "saver"] {
+        for name in ["motion", "thinking"] {
             fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        let report = reset(home.path(), &["saver".into()], false).unwrap();
-        assert_eq!(report, ["restored saver", "restored motion"]);
+        let report = reset(home.path(), &["thinking".into()], false).unwrap();
+        assert_eq!(report, ["restored thinking", "restored motion"]);
         let lock = read_lock(home.path()).unwrap();
-        assert!(!lock.removed.iter().any(|r| r == "motion" || r == "saver"));
+        assert!(
+            !lock
+                .removed
+                .iter()
+                .any(|r| r == "motion" || r == "thinking")
+        );
         assert!(plugins.join("motion/init.luau").is_file());
     }
 
@@ -1183,26 +1187,28 @@ mod tests {
         let home = home();
         seed(home.path()).unwrap();
         let plugins = plugins_dir(home.path());
-        for name in ["motion", "saver"] {
+        for name in ["motion", "thinking"] {
             fs::remove_dir_all(plugins.join(name)).unwrap();
         }
         seed(home.path()).unwrap();
-        // As if this H7 brought saver for the first time.
+        // As if this H7 brought thinking for the first time.
         let mut lock = read_lock(home.path()).unwrap();
-        lock.removed.retain(|r| r != "saver");
+        lock.removed.retain(|r| r != "thinking");
         write_lock(home.path(), &lock).unwrap();
         let report = seed(home.path()).unwrap();
         assert_eq!(
             report,
-            ["not installing saver: it needs motion, which was removed \
-              (/plugin reset-defaults saver brings both)"]
+            [
+                "not installing thinking: it needs motion, which was removed \
+              (/plugin reset-defaults thinking brings both)"
+            ]
         );
-        assert!(!plugins.join("saver").exists());
+        assert!(!plugins.join("thinking").exists());
         assert!(
             !read_lock(home.path())
                 .unwrap()
                 .plugins
-                .contains_key("saver")
+                .contains_key("thinking")
         );
     }
 

@@ -1407,6 +1407,25 @@ fn with_v2_load(hub: &Hub, mut pieces: Vec<Ui>) -> Vec<Ui> {
     pieces
 }
 
+/// The v2 keys changed after windows loaded theirs (`Input:Idle` was set
+/// as an eager plugin loaded, or it went): each window that loaded gets
+/// its keys piece again, its folder's v1 keys with v2's as `ui.load`
+/// puts them.
+pub(crate) fn send_keys_again(hub: &Hub) {
+    for (window, folder) in hub.loaded_windows() {
+        let mut bindings = hub.plugins.keys(&folder);
+        let v2 = hub.plugins_v2.bindings(&bindings);
+        bindings.retain(|b| !v2.iter().any(|v| keymap::overlaps(&v.key, &b.key)));
+        bindings.extend(v2);
+        let message = ServerMessage::Ui {
+            ui_id: next_ui_id(),
+            session_id: None,
+            piece: UiPiece::Keys { bindings },
+        };
+        hub.send_with_cap(window, caps::UI_KEYS, message);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

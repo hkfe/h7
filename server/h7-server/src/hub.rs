@@ -2476,6 +2476,15 @@ impl Hub {
         }
     }
 
+    /// Each window that loaded its theme and keys (`ui.load`), and the
+    /// folder it loaded them for.
+    pub fn loaded_windows(&self) -> Vec<(u64, PathBuf)> {
+        let state = self.state();
+        (state.loaded.iter())
+            .map(|(id, folder)| (*id, folder.clone()))
+            .collect()
+    }
+
     /// Client `conn_id` (once it said hello) and the thread it shows.
     pub fn client(&self, conn_id: u64) -> Option<ClientView> {
         let state = self.state();

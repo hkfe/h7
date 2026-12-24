@@ -104,7 +104,7 @@ fn seed_reset_brings_a_removed_default_back() {
     assert!(seed(&[]).contains("saver was removed; it stays removed"));
     assert!(!home.join("scripts/saver").exists());
     assert_eq!(seed(&["--reset", "saver"]).trim(), "restored saver");
-    assert!(home.join("scripts/saver/init.luau").is_file());
+    assert!(home.join("scripts/saver/src/init.luau").is_file());
 }
 
 /// A Python able to run the install handler, if this machine has one.
