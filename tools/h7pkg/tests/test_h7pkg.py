@@ -1043,10 +1043,9 @@ class ListingTest(Base):
             self.assertEqual(code, 0, lines)
             return {line.split()[0]: line for line in lines}
 
-        # The server sets the gate: only motion still loads as v1 code.
-        lines = listed("motion")
-        self.assertNotIn("needs migrate", lines["motion"])
-        for name in ("themes", "oldie", "two"):
+        # The server sets the gate: no v1 plugin loads, a default neither.
+        lines = listed("on")
+        for name in ("motion", "themes", "oldie", "two"):
             self.assertIn(
                 f"  needs migrate: plugin API v1 code is not loaded (h7 plugin migrate {root / name})",
                 lines[name],
@@ -1057,8 +1056,6 @@ class ListingTest(Base):
             f"(move it to {root / 'loose' / 'init.luau'}, then h7 plugin migrate {root / 'loose'})",
             lines["loose"],
         )
-        # An empty gate lets no v1 plugin through.
-        self.assertIn("needs migrate", listed("")["motion"])
         # No gate (an older server, or its tests): nothing is marked.
         self.assertFalse(any("needs migrate" in line for line in listed(None).values()))
 

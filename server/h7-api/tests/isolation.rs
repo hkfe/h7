@@ -239,6 +239,10 @@ fn a_host_panic_cannot_be_caught_by_the_plugin() {
         "local boom = ... coroutine.resume(coroutine.create(boom))",
         "local boom = ... pcall(coroutine.wrap(boom))",
         "local boom = ... pcall(function() coroutine.wrap(boom)() end)",
+        "local boom = ... xpcall(boom, function() error('handler') end)",
+        "local boom = ... xpcall(error, function() boom() end)",
+        "local boom = ... local _ = select(2, xpcall(boom, function(e) return tostring(e) end))",
+        "local boom = ... pcall(function() pcall(boom) end)",
     ];
     for chunk in chunks {
         let a = pool.spawn("a", quick()).unwrap();
@@ -249,6 +253,39 @@ fn a_host_panic_cannot_be_caught_by_the_plugin() {
         );
         assert_eq!(exec(&a, "x = 1").unwrap_err(), Fault::Dead, "{chunk}");
     }
+}
+
+#[test]
+fn a_coroutine_yields_across_the_guarded_pcall_and_xpcall() {
+    // A task's Await is a yield: under mlua's C `pcall` it could never
+    // run, so a plugin's `pcall(function() x:Await() end)` always failed.
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let total = number(
+        &a,
+        "local function step(catch)
+             local co = coroutine.create(function()
+                 return catch(function() return coroutine.yield(1) + 1 end)
+             end)
+             local _, first = coroutine.resume(co)
+             local ok, caught, value = coroutine.resume(co, 41)
+             assert(first == 1 and ok and caught, tostring(caught) .. ' ' .. tostring(value))
+             return value
+         end
+         local viax = step(function(f) return xpcall(f, function(e) return e end) end)
+         local viap = step(pcall)
+         -- An error after the yield is still caught, with the handler's value.
+         local co = coroutine.create(function()
+             return xpcall(function() coroutine.yield() error('late', 0) end,
+                 function(e) return 'handled ' .. e end)
+         end)
+         coroutine.resume(co)
+         local resumed, ok, out = coroutine.resume(co)
+         assert(resumed and ok == false and out == 'handled late', tostring(out))
+         return viap + viax",
+    )
+    .unwrap();
+    assert_eq!(total, 84.0);
 }
 
 #[test]

@@ -1063,7 +1063,7 @@ fn module_name(name: &str) -> &str {
 /// Why v1 plugin `name`, whose entry is the file at `entry`, does not
 /// load: `h7/needs_migrate` and the command that moves it to v2. A loose
 /// script goes into a folder first, as `h7 plugin migrate` takes one.
-fn needs_migrate_why(name: &str, entry: &Path) -> String {
+pub fn needs_migrate_why(name: &str, entry: &Path) -> String {
     let loose = entry.file_name().is_some_and(|f| f != "init.luau");
     let parent = entry.parent().unwrap_or(entry);
     if loose {
