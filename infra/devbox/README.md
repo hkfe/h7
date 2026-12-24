@@ -27,7 +27,9 @@ owner's PC. The design is in
    job does not start while free memory is under a floor.
 4. The command runs as the unprivileged user `builder`, which cannot read
    any secret. Output streams back. If the connection drops, the job keeps
-   running and `devbox` reattaches.
+   running and `devbox` reattaches. The VM is an Azure Spot VM: if Azure
+   takes it back mid-job, `devbox` starts it again and re-submits the job
+   ("Spot evictions" below).
 5. After 5 minutes with no queued or running job, the box deallocates
    itself. Stuck jobs are killed after 60 minutes.
 
@@ -179,6 +181,31 @@ waits, then the command's output. It exits with the command's exit code,
 124 when the job timed out and 125 for devbox's own errors (bad config, the
 VM did not start, git).
 
+### Spot evictions
+
+The VM is an Azure Spot VM (`spot` in Terraform; the terraform README's
+"Spot VM" has the details and how to switch back). Azure may take it back
+when it needs the capacity, with about 30 seconds' notice:
+
+1. A root service on the box (`nixos/modules/spot.nix`) polls Azure's
+   Scheduled Events every 5 seconds. On a `Preempt` event it writes
+   `/run/devbox-spot/preempt`, a root-owned file.
+2. The scheduler sees it within a second: it takes no new jobs, ends the
+   queued ones and marks the running ones done, all with exit code 75 and
+   `devbox: evicted` as the last line. `devbox status` shows
+   `evicting: ...` and the dashboard shows `evicting`.
+3. `devbox run` sees that (or sees its connection drop while Azure says
+   the VM is deallocating or deallocated), says so, waits for the VM to
+   stop, starts it again and re-submits the job: at most 3 times in a row,
+   then it gives up with exit code 125.
+4. If Azure has no capacity to start the VM, `devbox` says so and tries
+   again after 30, 60, then every 120 seconds, for up to 15 minutes.
+
+A command that itself exits 75 is not taken for an eviction. A job that
+was running when the box stopped for another reason (the uptime cap, a
+crash) is marked the same way, so it is re-submitted too. `devbox ci` and
+`devbox setup` do not re-submit; run them again.
+
 `run` needs a git checkout of hkfe/h7. It runs the command at the root of a
 checkout of your commit plus your uncommitted changes, untracked files
 included (`.gitignore` is respected).
@@ -286,8 +313,9 @@ the slot strip and the slot timeline. The settings are `devbox.scheduler.setting
   (P10, about 18 EUR), the 512 GB Premium data disk (P20, about 68 EUR)
   and the public IP (about 3.40 EUR). Azure list prices for eastus; the
   subscription bills in EUR.
-- 1.99 EUR per running hour for the VM (Standard_F32as_v6).
-- The budget (`budget_amount`, 250 EUR a month) covers about 3 hours a day.
+- About 0.42 EUR per running hour for the VM (Standard_F32as_v6 as a Spot
+  VM, Azure list price for eastus, Linux; 1.99 EUR as a regular VM).
+- The budget (`budget_amount`, 250 EUR a month) covers about 12 hours a day.
 - The box deallocates itself after 5 minutes idle, and a stuck job cannot
   keep it awake past 60 minutes. As a backstop it also deallocates after 12
   hours up, busy or not (`devbox.idleStop.maxUptimeSeconds`). Run

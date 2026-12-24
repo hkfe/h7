@@ -27,6 +27,12 @@ variable "vm_size" {
   default     = "Standard_F32as_v6"
 }
 
+variable "spot" {
+  description = "Run the VM as an Azure Spot VM (about 0.42 instead of 1.99 EUR an hour for Standard_F32as_v6 in East US). Azure may evict it, with about 30 seconds' notice, when it needs the capacity; devbox run then starts it again and re-submits the job. Needs Spot vCPU quota (Total Regional Low-priority vCPUs) in the region. Changing it replaces the VM: a new OS disk and first boot, the data disk stays."
+  type        = bool
+  default     = true
+}
+
 variable "os_disk_size_gb" {
   description = "OS disk size. The OS disk is disposable and rebuilt from the flake."
   type        = number

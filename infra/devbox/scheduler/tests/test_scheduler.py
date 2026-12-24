@@ -372,7 +372,10 @@ class RecoveryAndCleanupTest(Base):
         (old / "status.json").write_text(json.dumps({"id": "old-1", "state": "running"}))
         self.scheduler()
         st = json.loads((old / "status.json").read_text())
-        self.assertEqual((st["state"], st["exit_code"]), ("done", 125))
+        # Its process died with the box or the scheduler: the client
+        # re-submits it, as after a Spot eviction.
+        self.assertEqual((st["state"], st["exit_code"], st["evicted"]), ("done", 75, True))
+        self.assertIn("re-submits", st["error"])
 
     async def test_low_disk_removes_idle_targets_before_a_job_starts(self):
         target = self.paths.slot_target(1)
@@ -700,3 +703,107 @@ class DiskMaintenanceTest(Base):
         await self.runner.started("a")
         self.runner.finish("a")
         await a.done.wait()
+
+
+class EvictionTest(Base):
+    """Spot eviction: root's watcher writes paths.preempt (spot.nix)."""
+
+    def preempt(self, not_before="Tue, 24 Dec 2026 10:00:30 GMT"):
+        self.paths.preempt.parent.mkdir(parents=True, exist_ok=True)
+        self.paths.preempt.write_text(json.dumps({"event_id": "e-1", "not_before": not_before}))
+
+    async def test_no_marker_no_eviction(self):
+        s = self.scheduler()
+        s.check_eviction()
+        self.assertIsNone(s.evicting)
+        self.assertIsNone(s.status()["evicting"])
+
+    async def test_running_and_queued_jobs_end_evicted_and_nothing_new_starts(self):
+        s = self.scheduler(slots=1)
+        a, b = s.submit(req("a")), s.submit(req("b"))
+        await self.runner.started("a")
+        self.preempt()
+        s.check_eviction()
+
+        self.assertEqual(s.status()["evicting"], {"not_before": "Tue, 24 Dec 2026 10:00:30 GMT", "event_id": "e-1"})
+        # The queued job ends at once and its client hears about it.
+        self.assertTrue(b.done.is_set())
+        self.assertEqual(len(s.queue), 0)
+        events = drain(b.events)
+        self.assertIn({"event": "done", "exit_code": 75}, events)
+        for job in (a, b):
+            st = self.status_file(job)
+            self.assertEqual((st["state"], st["exit_code"], st.get("evicted")), ("done", 75, True))
+            self.assertIn("evicting", (self.paths.job_dir(job.id) / "log").read_text())
+
+        # New jobs are refused, with no job dir left behind.
+        before = set(os.listdir(self.paths.jobs))
+        with self.assertRaises(Exception) as caught:
+            s.submit(req("c"))
+        self.assertEqual(type(caught.exception).__name__, "Evicting")
+        self.assertEqual(set(os.listdir(self.paths.jobs)), before)
+
+        # The running job's process ends (or dies with the VM); it stays evicted.
+        self.runner.finish("a", 0)
+        await a.done.wait()
+        self.assertEqual(self.status_file(a)["exit_code"], 75)
+        s.dispatch()
+        self.assertEqual(s.slots.busy(), set())
+
+    async def test_eviction_happens_once_and_a_cancelled_one_takes_jobs_again(self):
+        s = self.scheduler(slots=1)
+        self.preempt()
+        s.check_eviction()
+        first = dict(s.evicting)
+        self.preempt(not_before="later")
+        s.check_eviction()
+        self.assertEqual(s.evicting, first)
+
+        self.paths.preempt.unlink()
+        s.check_eviction()
+        self.assertIsNone(s.evicting)
+        c = s.submit(req("c"))
+        await self.runner.started("c")
+        self.runner.finish("c", 4)
+        await c.done.wait()
+        self.assertEqual(self.status_file(c)["exit_code"], 4)
+        self.assertNotIn("evicted", self.status_file(c))
+
+    async def test_an_unreadable_marker_still_evicts(self):
+        s = self.scheduler()
+        self.paths.preempt.parent.mkdir(parents=True)
+        self.paths.preempt.write_text("not json")
+        s.check_eviction()
+        self.assertEqual(s.evicting, {"not_before": None, "event_id": None})
+
+    async def test_the_tick_loop_checks_for_an_eviction(self):
+        s = self.scheduler()
+        self.preempt()
+        task = asyncio.create_task(s.run_forever(poll=0.01))
+        try:
+            for _ in range(200):
+                if s.evicting:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self.assertIsNotNone(s.evicting)
+
+    async def test_an_evicted_box_counts_idle_once_its_jobs_are_gone(self):
+        s = self.scheduler(slots=1)
+        s.submit(req("a"))
+        s.submit(req("b"))
+        await self.runner.started("a")
+        self.preempt()
+        s.check_eviction()
+        # The running job still holds its slot until its process ends.
+        self.assertFalse(self.paths.idle_since.exists())
+        self.runner.finish("a")
+        await asyncio.sleep(0)
+        for _ in range(100):
+            if self.paths.idle_since.exists():
+                break
+            await asyncio.sleep(0.01)
+        self.assertTrue(self.paths.idle_since.exists())

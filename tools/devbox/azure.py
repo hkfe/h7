@@ -17,6 +17,28 @@ SCOPE = "https://management.azure.com/.default"
 API_VERSION = "2024-07-01"
 TIMEOUT = 30
 
+# What Azure answers when it has no capacity for the VM (a Spot VM most of
+# all) in the region right now. Waiting can fix these; nothing else can.
+NO_CAPACITY = (
+    "AllocationFailed",
+    "ZonalAllocationFailed",
+    "OverconstrainedAllocationRequest",
+    "OverconstrainedZonalAllocationRequest",
+    "SkuNotAvailable",
+)
+
+
+class AzureError(DevboxError):
+    """Azure refused a call. `code` is Azure's error code, when it sent one."""
+
+    def __init__(self, message, code=None):
+        DevboxError.__init__(self, message)
+        self.code = code
+
+
+def no_capacity(code):
+    return bool(code) and any(code.startswith(c) or code.endswith(c) for c in NO_CAPACITY)
+
 
 class Azure:
     def __init__(self, cfg, opener=None, clock=time.time):
@@ -31,7 +53,9 @@ class Azure:
             with self.opener.open(req, timeout=TIMEOUT) as response:
                 return response.read()
         except urllib.error.HTTPError as error:
-            raise DevboxError("Azure refused to %s (HTTP %d): %s" % (what, error.code, _message(error)))
+            code, message = _error(error)
+            raise AzureError("Azure refused to %s (HTTP %d%s): %s"
+                             % (what, error.code, ", " + code if code else "", message), code)
         except urllib.error.URLError as error:
             raise DevboxError("cannot reach Azure to %s: %s" % (what, error.reason))
         except (OSError, http.client.HTTPException) as error:
@@ -88,13 +112,24 @@ class Azure:
     def power_state(self):
         """`running`, `deallocated`, `stopped`, `starting`, `deallocating`,
         or `unknown`."""
+        return self.state()[0]
+
+    def state(self):
+        """The power state and, when the last operation failed (a start
+        with no capacity, say), its error code and message, else None."""
         body = self._json(self._request("GET", "/instanceView"), "read the VM state")
         statuses = body.get("statuses") if isinstance(body, dict) else None
+        power, failure = "unknown", None
         for status in statuses if isinstance(statuses, list) else []:
             code = status.get("code", "") if isinstance(status, dict) else ""
-            if isinstance(code, str) and code.startswith("PowerState/"):
-                return code.split("/", 1)[1]
-        return "unknown"
+            if not isinstance(code, str):
+                continue
+            if code.startswith("PowerState/"):
+                power = code.split("/", 1)[1]
+            elif code.startswith("ProvisioningState/failed"):
+                reason = code.split("/", 2)[2] if code.count("/") >= 2 else "failed"
+                failure = (reason, str(status.get("message") or status.get("displayStatus") or reason))
+        return power, failure
 
     def start(self):
         self._call("POST", "/start", "start the VM")
@@ -103,9 +138,11 @@ class Azure:
         self._call("POST", "/deallocate", "deallocate the VM")
 
 
-def _message(error):
+def _error(error):
+    """Azure's error code (or None) and message from an HTTP error."""
     try:
         body = json.loads(error.read() or b"{}")
-        return body.get("error", {}).get("message") or str(body)
+        detail = body.get("error", {})
+        return detail.get("code") or None, detail.get("message") or str(body)
     except (ValueError, AttributeError, OSError):
-        return error.reason or "no details"
+        return None, error.reason or "no details"

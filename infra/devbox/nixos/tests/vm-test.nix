@@ -15,6 +15,10 @@
 #     identity dir is moved aside, even with decoy names in the way;
 #   - `builder` cannot reach the instance metadata service, while root can;
 #   - `builder` cannot read /run/secrets;
+#   - a Spot eviction notice (a Preempt event from the fake metadata
+#     service) ends a running job with exit code 75 and the eviction line,
+#     new jobs are refused the same way, and once the notice is gone jobs
+#     run again;
 #   - with the idle limit at 60 seconds and deallocate replaced by a stub
 #     that writes a file, the idle timer fires once the box has been idle
 #     for 60 seconds, and not before, even while builder keeps writing the
@@ -48,12 +52,36 @@ let
   fakeImds = pkgs.writeShellScript "devbox-fake-imds" ''
     set -eu
     export PATH=${pkgs.iproute2}/bin:${pkgs.coreutils}/bin
-    ip addr add 169.254.169.254/32 dev lo
-    ip addr add 168.63.129.16/32 dev lo
+    ip addr replace 169.254.169.254/32 dev lo
+    ip addr replace 168.63.129.16/32 dev lo
     mkdir -p /run/fake-imds/metadata/instance/compute
     cp ${testSecrets}/user-data /run/fake-imds/metadata/instance/compute/userData
     exec ${pkgs.python3}/bin/python3 -m http.server --bind 0.0.0.0 --directory /run/fake-imds 80
   '';
+
+  # Scheduled Events as the metadata service sends them: a Spot eviction
+  # notice, then none (Azure cancelled it).
+  preemptEvents = pkgs.writeText "scheduledevents-preempt.json" (
+    builtins.toJSON {
+      DocumentIncarnation = 1;
+      Events = [
+        {
+          EventId = "e-1";
+          EventType = "Preempt";
+          ResourceType = "VirtualMachine";
+          Resources = [ "box" ];
+          EventStatus = "Scheduled";
+          NotBefore = "Tue, 24 Dec 2026 10:00:30 GMT";
+        }
+      ];
+    }
+  );
+  noEvents = pkgs.writeText "scheduledevents-none.json" (
+    builtins.toJSON {
+      DocumentIncarnation = 2;
+      Events = [ ];
+    }
+  );
 
   # Stands in for the Azure deallocate call: records when it ran.
   deallocateStub = pkgs.writeShellScript "devbox-deallocate-stub" ''
@@ -108,6 +136,7 @@ pkgs.testers.runNixOSTest {
           checkInterval = "5s";
           deallocateCommand = "${deallocateStub}";
         };
+        spot.pollSeconds = 1;
       };
 
       # Like the real box, sops-nix decrypts with the host key on the data
@@ -265,6 +294,38 @@ pkgs.testers.runNixOSTest {
         box.fail(as_builder("ls /run/secrets/"))
         box.fail(as_builder("devbox-job run --base main -- cat /run/secrets/tailscale_auth_key"))
         box.fail(as_builder("cat /srv/devbox/ssh/ssh_host_ed25519_key"))
+
+    with subtest("a Spot eviction notice re-queues jobs, and a cancelled one lets them run"):
+        events = "/run/fake-imds/metadata/scheduledevents"
+        box.succeed("systemd-run --unit=fake-imds-spot ${fakeImds}")
+        box.wait_until_succeeds("curl -sf --max-time 5 -H Metadata:true http://169.254.169.254/metadata/instance/compute/userData", timeout=60)
+        box.succeed("systemctl is-active devbox-spot-watch.service")
+        # A job that is running when the notice comes.
+        box.succeed(
+            "systemd-run --unit=evicted-job --uid=builder --gid=builder"
+            " /run/current-system/sw/bin/sh -c"
+            " 'PATH=/run/current-system/sw/bin; devbox-job run --base main -- sleep 20 > /tmp/evicted-job.out 2>&1;"
+            " echo $? > /tmp/evicted-job.code'"
+        )
+        box.wait_until_succeeds(as_builder("devbox-job status") + " | grep -q 'slots: 1/2 busy'", timeout=60)
+        box.succeed(f"cp ${preemptEvents} {events}")
+        box.wait_for_file("/run/devbox-spot/preempt")
+        box.succeed("test \"$(stat -c %U:%a /run/devbox-spot)\" = root:755")
+        box.fail(as_builder("touch /run/devbox-spot/fake"))
+        box.wait_until_succeeds("test -s /tmp/evicted-job.code", timeout=30)
+        assert box.succeed("cat /tmp/evicted-job.code").strip() == "75"
+        assert box.succeed("tail -n 1 /tmp/evicted-job.out").strip() == "devbox: evicted"
+        status = json.loads(box.succeed(as_builder("devbox-job status --json")))
+        assert status["evicting"]["event_id"] == "e-1", status
+        code, out = box.execute(as_builder("devbox-job run --base main -- echo never"))
+        assert code == 75 and out.strip().splitlines()[-1].startswith("devbox: evicted"), (code, out)
+        # Azure cancelled it: the notice goes and jobs run again.
+        box.succeed(f"cp ${noEvents} {events}")
+        box.wait_until_succeeds("test ! -e /run/devbox-spot/preempt", timeout=30)
+        box.wait_until_succeeds(as_builder("devbox-job run --base main -- echo ok"), timeout=30)
+        box.succeed("systemctl stop fake-imds-spot")
+        # The evicted job's sleep still holds its slot until it ends.
+        box.wait_until_succeeds(as_builder("devbox-job status") + " | grep -q 'slots: 0/2 busy'", timeout=60)
 
     with subtest("the idle timer deallocates after the idle limit, not before"):
         # A job longer than the check interval, so a check sees the box

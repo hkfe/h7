@@ -15,7 +15,7 @@ VM boots.
   SMT, 128 GB; Generation 2 and NVMe disks only) with a system-assigned
   identity, a disposable OS disk and a persistent Premium SSD data disk on
   LUN 1 (NixOS mounts it at `/srv/devbox`). The data disk has
-  `prevent_destroy`.
+  `prevent_destroy`. It is a Spot VM by default (`spot`, "Spot VM" below).
 - Two custom roles, both assigned on the VM only:
   - the box's identity may only `deallocate` itself (idle auto-stop);
   - the start/stop service principal (made with `azuread`) may only `start`,
@@ -114,6 +114,80 @@ To rebuild the OS from scratch (the data disk stays):
 If something goes wrong on first boot, read the serial log in the portal
 (boot diagnostics are on) or `/var/log/nixos-infect.log` and
 `journalctl -u devbox-first-switch`.
+
+## Spot VM
+
+The VM is an Azure Spot VM (`spot = true`, the default): about 0.42 EUR an
+hour instead of 1.99 for `Standard_F32as_v6` in East US (Azure retail
+prices, Linux, December 2026). Azure lists this size's eviction rate in
+East US in its lowest band (0 to 5%).
+
+- Azure may take the VM back when it needs the capacity. It gives about 30
+  seconds' notice, then deallocates it (`eviction_policy = "Deallocate"`),
+  as the idle stop does: the disks, the public IP and everything else stay,
+  and the next `devbox run` starts it again.
+- `max_bid_price = -1` means up to the regular price, so the price alone
+  never evicts it; only capacity does.
+- On the box, `nixos/modules/spot.nix` watches Scheduled Events for the
+  notice. The scheduler then takes no new jobs and ends the running and
+  queued ones with exit code 75, and `devbox run` waits for the VM to stop,
+  starts it again and re-submits the job, up to 3 times in a row. A
+  connection that drops while the VM deallocates is handled the same way.
+- When Azure has no capacity for the VM, starting it fails
+  (`OverconstrainedAllocationRequest`, `SkuNotAvailable`,
+  `ZonalAllocationFailed`, `AllocationFailed`). `devbox` says so and tries
+  again with backoff for up to 15 minutes.
+- An eviction during a first boot (Ubuntu and `nixos-infect`) leaves the OS
+  half installed; the box then deallocates itself on its next boot and the
+  fix is "Rebuilding the OS". The odds are small.
+
+### Switching to Spot, or back
+
+Changing `spot` changes the VM's `priority`, which Azure cannot change in
+place, so the apply replaces the VM. What it does:
+
+- Deletes the VM and its OS disk and makes a new VM with a new OS disk,
+  which boots from Ubuntu as on the first apply (15 to 30 minutes, "How the
+  VM boots").
+- The new VM has a new system-assigned identity, so both role assignments
+  (the box's self-deallocate and the client's start/stop, both scoped to
+  the VM) are replaced too.
+- Detaches the data disk and attaches it to the new VM (the attachment is
+  replaced; the disk is not touched and has `prevent_destroy`). Its
+  contents stay: the SSH host key, the post-quantum age key, Tailscale's
+  node state, the mirror, sccache and the slots. The host key also comes
+  back in the user data (the same Terraform key), so `box.yaml` still
+  decrypts, `known_hosts` still matches and the box rejoins Tailscale as
+  the same `h7-devbox` node.
+- Keeps the NIC, the public IP, the NSG, the VNet, the role definitions,
+  the start/stop service principal and its secret (`client.yaml` stays
+  valid), the Tailscale policy and auth key, and the budget.
+
+Steps for the owner:
+
+1. Check the Spot quota first. Spot VMs count against the region's Spot
+   quota, "Total Regional Low-priority vCPUs", not the F-series family
+   quota, and it must be 32 or more in East US: Azure portal > Quotas >
+   Compute, region East US, search "Low-priority"; or
+   `az vm list-usage --location eastus -o table` and read that row. Ask for
+   more there if it is lower. Terraform deletes the old VM before it makes
+   the new one, so an apply that fails on quota leaves no VM until the
+   quota is raised and the deploy runs again.
+2. Check that nothing runs (`devbox status`): the apply deletes the VM.
+3. Merge the PR into `staging`. The push starts `devbox-deploy`. In the
+   plan in the run summary, `azurerm_linux_virtual_machine.box`,
+   `azurerm_virtual_machine_data_disk_attachment.data` and the two
+   `azurerm_role_assignment`s are replaced and nothing else is destroyed.
+   Approve it.
+4. Leave the `h7-devbox` machine in the Tailscale admin console (unlike
+   "Rebuilding the OS"): its node state is on the data disk. Wait for the
+   first boot (`tailscale ping h7-devbox`). If a new `h7-devbox-1` shows up
+   instead, remove the old offline `h7-devbox` and rename the new one to
+   `h7-devbox`.
+5. Check the box: `devbox run -- cargo check -p h7-core`.
+
+To go back to a regular VM, set the `spot` default to `false` in
+`variables.tf` in a PR. That replaces the VM the same way (steps 2 to 5).
 
 ## How Terraform runs: GitHub Actions only
 

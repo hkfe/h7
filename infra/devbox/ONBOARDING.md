@@ -315,12 +315,14 @@ And from `devbox setup`, `devbox run` and the other commands:
 | `ssh to builder@h7-devbox was refused: ... Permission denied` | Your login is not in the tailnet policy. Ask the owner. |
 | `the VM did not answer over Tailscale within 300 seconds` | Check `tailscale status`. A deploy may be running; try again in a few minutes. |
 | `Azure refused to start the VM` or `VM ... did not start` | Azure is out of capacity or a deploy is running. Try again in a few minutes, or use `--fallback-local`. |
+| `Azure has no capacity for the Spot VM right now` | `devbox` keeps trying for up to 15 minutes. If it gives up, try later, push and let CI build, or use `--fallback-local`. |
+| `Azure is evicting the Spot VM ...; re-queueing it` | Nothing to do: Azure took the box back, and `devbox` starts it again and re-runs your command (up to 3 times). |
 | `sops could not decrypt ...; is your age key set up?` | Run `devbox doctor`; it says which part is missing. |
 | `the uncommitted changes are too big to send as a patch` | Commit them (no need to push) and run again. |
 
 ## Cost and shutdown
 
-- About 1.99 EUR per hour while the VM runs. About 88 EUR a month while
+- About 0.42 EUR per hour while the VM runs (a Spot VM). About 88 EUR a month while
   it's off: a 128 GB OS disk, a 512 GB data disk and the public IP.
 - The box deallocates itself after 5 minutes with nothing queued or
   running, and after 12 hours up at most.

@@ -93,6 +93,14 @@ class FakeAzure:
         self.power = power
         self.requests = []
         self.start_error = None
+        # Azure error codes for the next starts, one per call (no capacity).
+        self.start_codes = []
+        # Power states the next instance view reads report, in order.
+        self.powers = []
+        # A failed last operation in the instance view: (code, message).
+        self.failure = None
+        # Called with the number of accepted starts so far, after each one.
+        self.on_start = None
 
     def open(self, req, timeout=None):
         url = urllib.parse.urlsplit(req.full_url)
@@ -101,15 +109,23 @@ class FakeAzure:
         if url.netloc == "login.microsoftonline.com":
             return Response(200, {"access_token": "tok", "expires_in": 3600})
         if url.path == VM_PATH + "/instanceView":
-            return Response(200, {"statuses": [
-                {"code": "ProvisioningState/succeeded"},
-                {"code": "PowerState/" + self.power},
-            ]})
+            if self.powers:
+                self.power = self.powers.pop(0)
+            provisioning = {"code": "ProvisioningState/succeeded"}
+            if self.failure:
+                provisioning = {"code": "ProvisioningState/failed/" + self.failure[0], "message": self.failure[1]}
+            return Response(200, {"statuses": [provisioning, {"code": "PowerState/" + self.power}]})
         if url.path == VM_PATH + "/start":
+            if self.start_codes:
+                code = self.start_codes.pop(0)
+                payload = json.dumps({"error": {"code": code, "message": "no capacity for this size"}}).encode()
+                raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(payload))
             if self.start_error:
                 payload = json.dumps({"error": {"code": "QuotaExceeded", "message": self.start_error}}).encode()
                 raise urllib.error.HTTPError(req.full_url, 409, "Conflict", {}, io.BytesIO(payload))
             self.power = "starting"
+            if self.on_start:
+                self.on_start(len(self.calls("/start")))
             return Response(202, b"")
         if url.path == VM_PATH + "/deallocate":
             self.power = "deallocating"
@@ -368,6 +384,21 @@ class AzureTest(CliCase):
             self.client().start()
         self.assertIn("exceeding approved quota", str(caught.exception))
         self.assertIn("409", str(caught.exception))
+        self.assertEqual(caught.exception.code, "QuotaExceeded")
+        self.assertFalse(azure.no_capacity(caught.exception.code))
+
+    def test_capacity_codes(self):
+        for code in ("OverconstrainedAllocationRequest", "SkuNotAvailable", "ZonalAllocationFailed",
+                     "AllocationFailed", "OverconstrainedZonalAllocationRequest"):
+            self.assertTrue(azure.no_capacity(code), code)
+        for code in (None, "", "QuotaExceeded", "OperationNotAllowed", "AuthorizationFailed"):
+            self.assertFalse(azure.no_capacity(code), code)
+
+    def test_state_reports_a_failed_start(self):
+        self.azure.failure = ("OverconstrainedAllocationRequest", "Allocation failed.")
+        self.assertEqual(self.client().state(), ("deallocated", ("OverconstrainedAllocationRequest", "Allocation failed.")))
+        self.azure.failure = None
+        self.assertEqual(self.client().state(), ("deallocated", None))
 
 
 class UpTest(CliCase):
@@ -392,6 +423,49 @@ class UpTest(CliCase):
         message = self.err.getvalue()
         self.assertIn("Tailscale", message)
         self.assertIn("300", message)
+
+    def test_up_retries_while_azure_has_no_capacity(self):
+        self.azure.start_codes = ["OverconstrainedAllocationRequest", "SkuNotAvailable"]
+        self.ssh.script = {"status": [(b"", 255), (b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertEqual(len(self.azure.calls("/start")), 3)
+        self.assertEqual(self.clock.sleeps[:2], [30, 60])
+        message = self.err.getvalue()
+        self.assertIn("no capacity for the Spot VM right now (OverconstrainedAllocationRequest)", message)
+        self.assertIn("trying again in 30 s", message)
+
+    def test_up_gives_up_on_capacity_after_a_bounded_time(self):
+        self.azure.start_codes = ["ZonalAllocationFailed"] * 100
+        self.assertEqual(self.run_cli("up"), 125)
+        self.assertLessEqual(self.clock.now, 15 * 60)
+        self.assertGreater(len(self.azure.calls("/start")), 3)
+        self.assertIn("still after 15 minutes", self.err.getvalue())
+        self.assertIn("--fallback-local", self.err.getvalue())
+        self.assertEqual(self.ssh.calls, [])
+
+    def test_a_start_that_fails_later_for_capacity_is_retried(self):
+        # Azure accepts the first start, then its instance view says the
+        # allocation failed; the second start works.
+        def on_start(n):
+            if n == 1:
+                self.azure.power = "deallocated"
+                self.azure.failure = ("OverconstrainedAllocationRequest", "Allocation failed.")
+            else:
+                self.azure.failure = None
+
+        self.azure.on_start = on_start
+        self.ssh.script = {"status": [(b"", 255)] * 10 + [(b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertEqual(len(self.azure.calls("/start")), 2)
+        self.assertIn("no capacity for the Spot VM right now (OverconstrainedAllocationRequest)", self.err.getvalue())
+
+    def test_an_old_failure_right_after_the_start_is_not_read(self):
+        # Within START_GRACE of the start, a failure in the instance view
+        # may be from before it; the box answers, so nothing restarts it.
+        self.azure.failure = ("AllocationFailed", "old")
+        self.ssh.script = {"status": [(b"", 255), (b"{}", 0)]}
+        self.assertEqual(self.run_cli("up"), 0)
+        self.assertEqual(len(self.azure.calls("/start")), 1)
 
     def test_up_reports_azure_errors(self):
         self.azure.start_error = "exceeding approved quota"
@@ -611,6 +685,65 @@ class RunTest(RepoCase):
         self.assertEqual(self.ssh.verbs().count("attach"), 1)
         self.assertNotIn("gave up", self.err.getvalue())
 
+    def test_an_evicted_job_is_re_submitted_after_the_box_comes_back(self):
+        self.ssh.script = {
+            "status": [(b"{}", 0), (b"", 255), (b"{}", 0)],
+            "run": [
+                (b"devbox: job j1\ncompiling\ndevbox: Azure is evicting this Spot VM\ndevbox: evicted\n", 75),
+                (b"devbox: job j2\ncompiling\nfinished\n", 0),
+            ],
+        }
+        # Running when the notice comes; then deallocating, deallocated.
+        self.azure.powers = ["running", "deallocating", "deallocated", "deallocated"]
+        code = self.run_cli("run", "--", "cargo", "test", cwd=self.work)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.ssh.verbs().count("run"), 2)
+        self.assertEqual(len(self.azure.calls("/start")), 1)
+        message = self.err.getvalue()
+        self.assertIn("Azure is evicting the Spot VM, which stopped job j1", message)
+        self.assertIn("re-submitting (try 1 of 3)", message)
+        self.assertTrue(self.out.getvalue().endswith(b"finished\n"))
+
+    def test_a_command_that_exits_75_is_not_an_eviction(self):
+        self.ssh.script = {"status": [(b"{}", 0)], "run": [(b"devbox: job j1\ntemporary failure\n", 75)]}
+        self.assertEqual(self.run_cli("run", "--", "./tempfail", cwd=self.work), 75)
+        self.assertEqual(self.ssh.verbs().count("run"), 1)
+        self.assertNotIn("re-submitting", self.err.getvalue())
+
+    def test_an_evicting_box_that_refuses_the_job_is_retried(self):
+        self.ssh.script = {
+            "status": [(b"{}", 0), (b"{}", 0)],
+            "run": [(b"devbox: evicted: Azure is evicting this Spot VM\n", 75), (b"devbox: job j2\nok\n", 0)],
+        }
+        self.azure.powers = ["running", "deallocated", "deallocated"]
+        self.assertEqual(self.run_cli("run", "--", "true", cwd=self.work), 0)
+        self.assertIn("stopped the job;", self.err.getvalue())
+
+    def test_a_connection_lost_while_the_vm_deallocates_is_re_submitted(self):
+        timeout = b"ssh: connect to host devbox port 22: Connection timed out\r\n"
+        self.ssh.script = {
+            "status": [(b"{}", 0), (b"", 255), (b"{}", 0)],
+            "run": [(b"devbox: job j9\nhalf\n", 255, LOST), (b"devbox: job j10\nwhole\n", 0)],
+            "attach": [(b"", 255, timeout)],
+        }
+        # The VM was deallocated under the job (an eviction the box missed).
+        self.azure.powers = ["deallocated"]
+        self.assertEqual(self.run_cli("run", "--", "cargo", "build", cwd=self.work), 0)
+        self.assertNotIn("attach", self.ssh.verbs())
+        self.assertIn("the VM stopped under job j9", self.err.getvalue())
+        self.assertNotIn("gave up reattaching", self.err.getvalue())
+        self.assertEqual(len(self.azure.calls("/start")), 1)
+
+    def test_re_submitting_is_bounded(self):
+        evicted = (b"devbox: job j\ndevbox: evicted\n", 75)
+        self.ssh.script = {"status": [(b"{}", 0)], "run": [evicted]}
+        self.azure.powers = []
+        self.azure.power = "running"
+        code = self.run_cli("run", "--", "cargo", "build", cwd=self.work)
+        self.assertEqual(code, 125)
+        self.assertEqual(self.ssh.verbs().count("run"), 4)
+        self.assertIn("re-submitted 3 times already, giving up", self.err.getvalue())
+
     def test_a_patch_too_big_for_the_command_line_is_a_clear_error_before_waking_the_box(self):
         self.azure.power = "deallocated"
         (self.work / "big.bin").write_bytes(os.urandom(40000))
@@ -623,6 +756,18 @@ class RunTest(RepoCase):
         (self.work / "small.bin").write_bytes(os.urandom(15000))
         remote_argv = remote.job_argv(ship.prepare(self.work), ["cargo", "build"])
         self.assertLessEqual(len(shlex.join(remote_argv)), remote.MAX_REMOTE_COMMAND)
+
+
+class TailTest(unittest.TestCase):
+    def test_last_line_and_eviction(self):
+        tail = remote.Tail(keep=32)
+        tail.feed(b"x" * 100 + b"\nbuilding\n")
+        tail.feed(b"devbox: evicted\r\n")
+        self.assertEqual(tail.last_line(), b"devbox: evicted")
+        self.assertTrue(remote.evicted(75, tail))
+        self.assertFalse(remote.evicted(1, tail))
+        tail.feed(b"more output\n")
+        self.assertFalse(remote.evicted(75, tail))
 
 
 class ProbeTest(RepoCase):

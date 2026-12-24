@@ -82,11 +82,14 @@ def load_config(path=None):
 class Paths:
     """Where things live on the box. `root` is the data disk
     (/srv/devbox); `run` is the runtime dir (/run/devbox); `tmp` is the
-    temp dir that cleanup sweeps (/tmp, on the OS disk)."""
+    temp dir that cleanup sweeps (/tmp, on the OS disk); `preempt` is the
+    file root's Spot watcher (nixos/modules/spot.nix) writes while Azure is
+    evicting the VM. Its dir is root's, so builder cannot fake one."""
 
     root: Path
     run: Path
     tmp: Path = Path("/tmp")
+    preempt: Path = Path("/run/devbox-spot/preempt")
 
     @classmethod
     def from_env(cls, env=None):
@@ -95,6 +98,7 @@ class Paths:
             root=Path(env.get("DEVBOX_ROOT") or "/srv/devbox"),
             run=Path(env.get("DEVBOX_RUN") or "/run/devbox"),
             tmp=Path(env.get("DEVBOX_TMP") or "/tmp"),
+            preempt=Path(env.get("DEVBOX_PREEMPT") or "/run/devbox-spot/preempt"),
         )
 
     @property

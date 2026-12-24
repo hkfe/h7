@@ -18,6 +18,13 @@ from .config import BACKENDS, MIRROR_URL
 
 EXIT_TIMEOUT = 124
 EXIT_DEVBOX = 125
+# The job stopped because the box went away under it: Azure is evicting the
+# Spot VM, or the box stopped or the scheduler restarted while it ran. The
+# client starts the box again and re-submits the job. 75 is EX_TEMPFAIL.
+# `devbox-job` also prints EVICTED_LINE last, so a command that itself exits
+# 75 is not taken for an eviction.
+EXIT_EVICTED = 75
+EVICTED_LINE = "devbox: evicted"
 
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 _BASE = re.compile(r"^[A-Za-z0-9._/][A-Za-z0-9._/-]{0,199}$")

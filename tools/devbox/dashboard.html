@@ -996,8 +996,9 @@ function setRange(sec) {
   refresh();
 }
 function renderTop() {
-  const s = state, power = s ? (s.vm.power || (s.vm.error ? "unknown" : "checking")) : "connecting";
-  const lvl = power === "running" ? "good" : /start|stop|deallocating/.test(power) ? "warning" : power === "unknown" ? "critical" : "";
+  const s = state, evicting = !!(s && s.box && s.box.evicting && s.vm.power === "running");
+  const power = evicting ? "evicting" : s ? (s.vm.power || (s.vm.error ? "unknown" : "checking")) : "connecting";
+  const lvl = power === "running" ? "good" : /start|stop|deallocating|evicting/.test(power) ? "warning" : power === "unknown" ? "critical" : "";
   $("vm-state").innerHTML = '<span class="dot ' + lvl + '"></span><span>' + esc(power) + "</span>";
   $("vm-name").textContent = (s && s.vm.name) || "h7-devbox";
   const up = s && s.uptime != null ? s.uptime + (nowS() - s.uptime_at) : null;

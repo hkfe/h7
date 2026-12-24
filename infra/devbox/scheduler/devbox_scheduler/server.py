@@ -10,7 +10,9 @@ one request line, the scheduler answers with event lines.
            {"event": "queued", "position": n}   (zero or more)
            {"event": "started", "slot": n}      (then the scheduler hangs up)
         or {"event": "error", "message": ...}
-    {"op": "status"} -> one line with slots, queue, memory, disk, idle.
+        or {"event": "evicted", "message": ...}  (Azure is evicting the VM)
+    {"op": "status"} -> one line with slots, queue, memory, disk, idle,
+        and `evicting`.
     {"op": "clean", "slot": n} -> {"event": "clean", "slot": n, "state": ...}
         cleans slot n's target dir: now when it is idle, else once its job
         ends ("clean-pending"). A running job is never stopped.
@@ -21,6 +23,13 @@ or that an admin asked for, is put in the "cleaning" state before any job
 can take it. Its target dir is renamed into /srv/devbox/trash, which is
 instant, and the slot goes back to work; the trash is deleted by one
 low-priority background thread.
+
+Spot eviction: root's watcher (nixos/modules/spot.nix) polls Azure's
+Scheduled Events and, on a Preempt event (about 30 s notice), writes
+Paths.preempt. From then on no job starts or is accepted, queued jobs end
+at once and running ones are marked done, all with EXIT_EVICTED, so their
+clients start the box again and re-submit them. If the event goes away
+(Azure cancelled it), the scheduler takes jobs again.
 
 Job output goes only to /srv/devbox/jobs/<id>/log, and the result to
 status.json beside it; `devbox-job` follows those files, so a dropped
@@ -42,11 +51,19 @@ from pathlib import Path
 from . import jobs as jobs_mod
 from .cleanup import GB, dir_size_bytes, drop_job_inputs, move_target_aside, prune_jobs, remove_tree, run_cleanup
 from .config import Paths, load_config
-from .jobs import EXIT_DEVBOX, EXIT_TIMEOUT, JobRequest, ProcessRunner
+from .jobs import EXIT_DEVBOX, EXIT_EVICTED, EXIT_TIMEOUT, JobRequest, ProcessRunner
 from .memory import free_disk_gb, free_memory_gb
 from .queue import JobQueue
 from .slots import Slots
 
+EVICTED_NOTE = (
+    "devbox: Azure is evicting this Spot VM; the job stops here and `devbox run` "
+    "starts the box again and re-submits it\n"
+)
+RESTARTED_ERROR = (
+    "the box stopped or the scheduler restarted while this job ran "
+    "(a Spot eviction, the uptime cap or a crash); `devbox run` re-submits it"
+)
 TMP_CLEAN_SECS = 30 * 60  # the temp sweep runs at most this often
 ALARM_SECS = 60  # the emergency warning repeats at most this often
 CLEANINGS_KEPT = 50  # finished slot cleanings that status lists
@@ -81,6 +98,7 @@ class Job:
         self.exit_code = None
         self.position = None
         self.started_at = None
+        self.evicted = False
         self.events = asyncio.Queue()
         self.done = asyncio.Event()
         self.task = None
@@ -174,6 +192,8 @@ class Scheduler:
         self._trash = {}  # trash dir -> {"slot", "since", "bytes", "progress"}
         self._clean_tasks = set()
         self._trash_pool = None
+        # What root's Spot watcher wrote while Azure is evicting the VM.
+        self.evicting = None
 
     # Lifecycle
 
@@ -186,7 +206,9 @@ class Scheduler:
             except (OSError, ValueError):
                 continue
             if data.get("state") != "done":
-                data.update(state="done", exit_code=EXIT_DEVBOX, error="the scheduler restarted")
+                # The job's process died with the box or the scheduler, so
+                # running it again is safe; the client does that.
+                data.update(state="done", exit_code=EXIT_EVICTED, evicted=True, error=RESTARTED_ERROR)
                 write_json(status, data)
             drop_job_inputs(status.parent)
         prune_jobs(self.paths, self.clock())
@@ -198,9 +220,73 @@ class Scheduler:
         with an empty queue or every slot busy."""
         while True:
             await asyncio.sleep(poll)
+            self.check_eviction()
             if _due(self._last_maintenance, self.config.maintenance_secs, self.clock()):
                 self.maintain()
             self.dispatch()
+
+    # Spot eviction
+
+    def _read_preempt(self):
+        """What the watcher wrote, or None when there is no eviction."""
+        try:
+            text = self.paths.preempt.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return {}  # there, but unreadable: still an eviction
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def check_eviction(self):
+        """Follows the watcher's file: evicts once when it appears, takes
+        jobs again when it goes away."""
+        info = self._read_preempt()
+        if info is not None and self.evicting is None:
+            self.evict(info)
+        elif info is None and self.evicting is not None:
+            self.evicting = None
+            print("devbox-scheduler: the eviction was cancelled; taking jobs again", file=sys.stderr, flush=True)
+            self.dispatch()
+
+    def evict(self, info):
+        """Azure takes the VM in about 30 s. Queued jobs end now and running
+        ones are marked done (their processes go with the VM), all with
+        EXIT_EVICTED, so every client re-submits at once instead of waiting
+        for a connection that will drop."""
+        self.evicting = {"not_before": info.get("not_before"), "event_id": info.get("event_id")}
+        print(
+            f"devbox-scheduler: Azure is evicting this Spot VM (not before {info.get('not_before')}); "
+            "no new jobs, re-queueing the running and queued ones",
+            file=sys.stderr,
+            flush=True,
+        )
+        queued = list(self.queue)
+        while len(self.queue):
+            self.queue.pop()
+        for job in list(self.jobs.values()):
+            if job.state == "done" or job.evicted:
+                continue
+            job.evicted = True
+            self._log_quietly(job, EVICTED_NOTE)
+            if job.id in queued:
+                job.state = "done"
+                job.exit_code = EXIT_EVICTED
+                job.position = None
+                drop_job_inputs(job.dir)
+                job.events.put_nowait({"event": "done", "exit_code": EXIT_EVICTED})
+                job.done.set()
+            try:
+                self._write_status(job, state="done", exit_code=EXIT_EVICTED)
+            except OSError as e:
+                print(f"devbox-scheduler: marking job {job.id} evicted: {e}", file=sys.stderr)
+        try:
+            self._update_idle()
+        except OSError:
+            pass
 
     # Disk
 
@@ -393,6 +479,8 @@ class Scheduler:
     # Jobs
 
     def submit(self, request):
+        if self.evicting is not None:
+            raise Evicting("Azure is evicting this Spot VM; `devbox run` starts it again and re-submits")
         job_id = jobs_mod.new_job_id(self.clock)
         job_dir = self.paths.job_dir(job_id)
         job_dir.mkdir(parents=True)
@@ -418,7 +506,10 @@ class Scheduler:
         """Starts queued jobs while a slot is free and memory is above the
         floor, then tells waiting jobs their position. When free disk is
         under the floor, idle target dirs are removed first, off the event
-        loop; no job starts until that is done."""
+        loop; no job starts until that is done. Nothing starts while the VM
+        is being evicted."""
+        if self.evicting is not None:
+            return
         while len(self.queue) and self.slots.free_count():
             if self.mem_reader() < self.config.mem_floor_gb:
                 break
@@ -658,7 +749,10 @@ class Scheduler:
     def _finish(self, job, code):
         """Frees the job's slot whatever happens on disk. With the disk full,
         writing the status file fails; before this, that skipped the slot's
-        release, and once every slot had leaked no job could ever start."""
+        release, and once every slot had leaked no job could ever start.
+        An evicted job keeps EXIT_EVICTED: its client already re-submitted."""
+        if job.evicted:
+            code = EXIT_EVICTED
         job.exit_code = code
         job.state = "done"
         try:
@@ -699,18 +793,18 @@ class Scheduler:
 
     # State on disk
 
-    def _write_status(self, job):
-        write_json(
-            job.dir / "status.json",
-            {
-                "id": job.id,
-                "state": job.state,
-                "slot": job.slot,
-                "exit_code": job.exit_code,
-                "argv": job.request.argv,
-                "base": job.request.base,
-            },
-        )
+    def _write_status(self, job, state=None, exit_code=None):
+        data = {
+            "id": job.id,
+            "state": state or job.state,
+            "slot": job.slot,
+            "exit_code": job.exit_code if exit_code is None else exit_code,
+            "argv": job.request.argv,
+            "base": job.request.base,
+        }
+        if job.evicted:
+            data["evicted"] = True
+        write_json(job.dir / "status.json", data)
 
     def _update_idle(self):
         busy = len(self.queue) or self.slots.busy()
@@ -745,6 +839,7 @@ class Scheduler:
                 for t in self._trash.values()
             ],
             "cleanings": list(self.cleanings),
+            "evicting": self.evicting,
         }
 
     def _slot_status(self, n, job):
@@ -761,6 +856,10 @@ class Scheduler:
         if self.target_sizes.get(n) is not None:
             entry["target_bytes"] = self.target_sizes[n]
         return entry
+
+
+class Evicting(Exception):
+    """The VM is being evicted, so the scheduler takes no new job."""
 
 
 async def _send(writer, data):
@@ -789,6 +888,9 @@ async def handle(scheduler, reader, writer):
         elif op == "run":
             try:
                 job = scheduler.submit(JobRequest.from_dict(request))
+            except Evicting as e:
+                await _send(writer, {"event": "evicted", "message": str(e)})
+                return
             except (ValueError, TypeError, OSError) as e:
                 await _send(writer, {"event": "error", "message": str(e)})
                 return
