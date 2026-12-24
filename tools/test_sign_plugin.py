@@ -600,6 +600,28 @@ class GrantsTest(unittest.TestCase):
             with self.assertRaisesRegex(sp.SignError, error):
                 r.publish()
 
+    def test_secrets_lists_its_secret_settings(self):
+        # The install prompt shows Secrets as basic when the list is empty
+        # (pkg/prompt.rs line_of).
+        r = Registry(self)
+        r.stable = apis(r.dir / "stable-secrets", {"secrets": "2.0.0"})
+        toml = manifest("notes", "1.0.0", {"secrets": "^2.0"}) + (
+            '\n[settings.token]\ntype = "string"\nsecret = true\nhosts = ["api.example.com"]\n'
+            '\n[settings.greeting]\ntype = "string"\n'
+        )
+        add_packed(r.packed, "notes", "1.0.0", build=tarball({"plugin.toml": toml}))
+        add_packed(r.packed, "boards", "0.3.0", {"secrets": "^2.0"})
+        out, _ = r.publish()
+        plugins = index_of(out)["plugins"]
+        self.assertEqual(
+            plugins["notes"]["versions"]["1.0.0"]["grants"]["services"],
+            {"secrets": {"params": {"settings": ["token"]}}},
+        )
+        self.assertEqual(
+            plugins["boards"]["versions"]["0.3.0"]["grants"]["services"],
+            {"secrets": {"params": {"settings": []}}},
+        )
+
     def test_packed_grants_must_match_the_build(self):
         r = Registry(self)
         add_packed(r.packed, "notes", "1.0.0")

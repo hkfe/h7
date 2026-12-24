@@ -5,7 +5,10 @@
 The chats stored on this computer
 
 What the backends stored on disk (every chat, not only H7's).
-One read at a time per plugin; reads run off the plugin's VM.
+One read at a time per plugin, in the order asked, shared with
+Chat:Transcript; reads run off the plugin's VM. A plugin may have 64 reads
+waiting: one more raises h7/too_many. A backend whose files cannot be read
+fails the Future with h7/history_failed.
 
 | | |
 |---|---|
@@ -29,6 +32,8 @@ One read at a time per plugin; reads run off the plugin's VM.
 function Usage(self, opts: {SinceMs: number?}?): Future<{UsageRow}>
 ```
 
+Every backend's tokens, sorted by day, backend and model. With `SinceMs` (Unix ms, 0 or more), only replies from then on. Raises h7/bad_argument for another `SinceMs`.
+
 Since 2.0. Needs `usage`.
 
 ### `History:PluginUsage`
@@ -36,6 +41,8 @@ Since 2.0. Needs `usage`.
 ```luau
 function PluginUsage(self, opts: {SinceMs: number?}?): Future<{PluginUsageRow}>
 ```
+
+Model's per-plugin ledger, every plugin's calls. `SinceMs` as for Usage, and raises h7/bad_argument the same way.
 
 Since 2.0. Needs `usage`.
 
@@ -45,7 +52,7 @@ Since 2.0. Needs `usage`.
 function Scan(self, cursor: string?): Future<HistoryBatch>
 ```
 
-One batch of chat summaries after cursor.
+One batch of at most 200 chat summaries after `cursor` (nil: from the start). The order is stable but not by time: backend, then chat id, so finding the newest chats means reading every batch and sorting by UpdatedAtMs. A chat with no user message yet is left out (Read still finds it).
 
 Since 2.0. Needs `read`.
 
@@ -55,7 +62,7 @@ Since 2.0. Needs `read`.
 function Read(self, chatId: string, limit: number?): Future<{Entry}>
 ```
 
-A stored chat's entries.
+A stored chat's entries, a list of Chat's [Entry](chat.md#entry), oldest first: at most `limit` (default 500, at most 5000), the newest kept. Raises h7/bad_argument when `limit` is less than 1. The Future fails with h7/not_found when no backend has the chat.
 
 Since 2.0. Needs `read`.
 
@@ -102,9 +109,12 @@ Since 2.0.
 ```luau
 export type ChatSummary = {
 	ChatId: string,
+	--- The backend that stored it, like "claude".
 	Backend: string,
+	--- The folder the chat ran in; "" when the backend did not record it.
 	Cwd: string,
 	Title: string,
+	--- When its file last changed, in Unix ms.
 	UpdatedAtMs: number,
 }
 ```
@@ -116,7 +126,7 @@ Since 2.0.
 ```luau
 export type HistoryBatch = {
 	Chats: { ChatSummary },
-	--- Pass to the next Scan; nil when done.
+	--- Pass to the next Scan; nil when done. Opaque: do not build one.
 	Cursor: string?,
 }
 ```

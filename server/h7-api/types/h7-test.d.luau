@@ -2514,7 +2514,10 @@ end
 
 -- apis/history/History.d.luau
 -- History: what the backends stored on disk (every chat, not only H7's).
--- One read at a time per plugin; reads run off the plugin's VM.
+-- One read at a time per plugin, in the order asked, shared with
+-- Chat:Transcript; reads run off the plugin's VM. A plugin may have 64 reads
+-- waiting: one more raises h7/too_many. A backend whose files cannot be read
+-- fails the Future with h7/history_failed.
 
 --- Tokens by UTC day and model, each reply counted once.
 --- @since 2.0
@@ -2543,31 +2546,46 @@ export type PluginUsageRow = {
 --- @since 2.0
 export type ChatSummary = {
 	ChatId: string,
+	--- The backend that stored it, like "claude".
 	Backend: string,
+	--- The folder the chat ran in; "" when the backend did not record it.
 	Cwd: string,
 	Title: string,
+	--- When its file last changed, in Unix ms.
 	UpdatedAtMs: number,
 }
 
 --- @since 2.0
 export type HistoryBatch = {
 	Chats: { ChatSummary },
-	--- Pass to the next Scan; nil when done.
+	--- Pass to the next Scan; nil when done. Opaque: do not build one.
 	Cursor: string?,
 }
 
 declare extern type History with
+	--- Every backend's tokens, sorted by day, backend and model. With
+	--- `SinceMs` (Unix ms, 0 or more), only replies from then on.
+	--- Raises h7/bad_argument for another `SinceMs`.
 	--- @scope usage
 	--- @since 2.0
 	function Usage(self, opts: { SinceMs: number? }?): Future<{ UsageRow }>
+	--- Model's per-plugin ledger, every plugin's calls. `SinceMs` as for
+	--- Usage, and raises h7/bad_argument the same way.
 	--- @scope usage
 	--- @since 2.0
 	function PluginUsage(self, opts: { SinceMs: number? }?): Future<{ PluginUsageRow }>
-	--- One batch of chat summaries after cursor.
+	--- One batch of at most 200 chat summaries after `cursor` (nil: from the
+	--- start). The order is stable but not by time: backend, then chat id, so
+	--- finding the newest chats means reading every batch and sorting by
+	--- UpdatedAtMs. A chat with no user message yet is left out (Read still
+	--- finds it).
 	--- @scope read
 	--- @since 2.0
 	function Scan(self, cursor: string?): Future<HistoryBatch>
-	--- A stored chat's entries.
+	--- A stored chat's entries, a list of Chat's [Entry](chat.md#entry),
+	--- oldest first: at most `limit` (default 500, at most 5000), the newest
+	--- kept. Raises h7/bad_argument when `limit` is less than 1. The Future
+	--- fails with h7/not_found when no backend has the chat.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, chatId: string, limit: number?): Future<{ Entry }>
@@ -2586,6 +2604,7 @@ end
 
 --- @since 2.0
 export type CompleteSpec = {
+	--- Not blank, else h7/model_invalid.
 	Prompt: string,
 	System: string?,
 	--- Alias or id; default the backend's small model ("haiku" for Claude).
@@ -2595,11 +2614,16 @@ export type CompleteSpec = {
 	Model: string?,
 	--- An enabled backend's id that serves Model (today only "claude"); any
 	--- other value fails with h7/model_invalid. Default the backend that the
-	--- invoking thread uses if it serves Model, else "claude".
+	--- invoking thread uses if it serves Model, else "claude"; with no
+	--- Backend given, a default backend that is off fails with
+	--- h7/unavailable.
 	Backend: string?,
+	--- The most the answer may use: a whole number from 1 to 64000, default
+	--- 1024; anything else fails with h7/model_invalid. The answer's text is
+	--- also cut to about 4 characters a token.
 	MaxTokens: number?,
-	--- Default 60000; at most 600000, else h7/model_invalid. Writing the
-	--- prompt counts.
+	--- Default 60000; at most 600000, else h7/model_invalid. Above 0; a
+	--- longer one is refused, not cut. Writing the prompt counts.
 	TimeoutMs: number?,
 }
 
@@ -2616,8 +2640,11 @@ export type Answer = {
 export type ModelInfo = { Id: string, Alias: string?, Label: string, Backend: string }
 
 declare extern type Model with
-	--- Errors: h7/model_invalid, h7/model_failed, h7/model_timeout,
-	--- h7/too_many (4 calls already running), h7/limited (plan limit hit).
+	--- Errors: h7/model_invalid (a bad spec, see CompleteSpec; nothing
+	--- runs), h7/model_failed, h7/model_timeout, h7/too_many (4 calls
+	--- already running), h7/limited (the backend's plan limit is hit, until
+	--- it resets; nothing runs), h7/unavailable (no Backend given and the
+	--- default one is off, or the server is stopping).
 	--- @since 2.0
 	function Complete(self, spec: CompleteSpec): Future<Answer>
 	--- Models the backends offer.
@@ -2626,6 +2653,12 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
+-- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
+-- server gives the agent plugin tools, h7:GetService("Tools") throws
+-- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
+-- [tools.<name>] tables or tools in [services]. This contract is what a
+-- later version serves.
+--
 -- Tools: tools the agent can call, served by H7 over MCP to every thread (and
 -- to other backends that take MCP servers). plugin.toml declares each:
 --
@@ -2658,10 +2691,14 @@ end
 --- @since 2.0
 export type JsonSchema = { [string]: any }
 
+--- Who calls. Session holds only the calling thread's Id, not a Session
+--- handle: Sessions:Get(cx.Session.Id) gives the handle, with the
+--- Sessions service's scopes.
 --- @since 2.0
 export type ToolContext = {
-	Session: Session,
-	--- The subagent calling, if any.
+	Session: { read Id: string },
+	--- The subagent calling. Always nil in Tools 2.0: the MCP call does not
+	--- say which subagent makes it.
 	AgentId: string?,
 	CallId: string,
 }
@@ -3188,8 +3225,19 @@ export type ClipboardMock = {
 
 --- @since 2.0
 export type ModelMock = {
-	--- Answer every Complete with fn's text (or an error string after "!").
-	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string) -> (),
+	--- Answer every Complete with fn's result: a string is the answer's
+	--- text (or, after "!", an h7/model_failed message); an Answer gives
+	--- its fields (Model defaults to the spec's, else "haiku"); an H7Error
+	--- makes Complete fail with it (h7/model_timeout, h7/too_many,
+	--- h7/limited...). Before fn runs, a spec H7 refuses fails with
+	--- h7/model_invalid, as in H7 (a blank Prompt, a bad Model, MaxTokens
+	--- or TimeoutMs, a Backend other than "claude"). With no Reply set,
+	--- Complete fails with h7/model_failed.
+	Reply: (self: ModelMock, fn: (spec: CompleteSpec) -> string | Answer | H7Error) -> (),
+	--- What Model:List gives (default none); a ReadValue already read
+	--- changes too.
+	SetModels: (self: ModelMock, models: { ModelInfo }) -> (),
+	--- Every Complete call, refused ones too.
 	Calls: { CompleteSpec },
 }
 
@@ -3226,6 +3274,30 @@ export type NetMock = {
 		method: ("GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD")?
 	) -> (),
 	Calls: { Request },
+}
+
+--- @since 2.0
+export type HistoryMock = {
+	--- What History:Usage returns. A row may add AtMs (Unix ms) to test
+	--- SinceMs: Usage leaves out a row with AtMs before it, and drops AtMs.
+	SetUsage: (self: HistoryMock, rows: { UsageRow }) -> (),
+	--- What History:PluginUsage returns, filtered the same way.
+	SetPluginUsage: (self: HistoryMock, rows: { PluginUsageRow }) -> (),
+	--- What Scan lists, in any order: it sorts them by Backend, then ChatId,
+	--- 200 a batch. Backend defaults to "claude", Cwd and Title to "",
+	--- UpdatedAtMs to 0. Scan and Read need the read scope, Usage and
+	--- PluginUsage need usage (read implies it); see H7Test:Deny.
+	SetChats: (
+		self: HistoryMock,
+		chats: { { ChatId: string, Backend: string?, Cwd: string?, Title: string?, UpdatedAtMs: number? } }
+	) -> (),
+	--- What Read returns for chatId, oldest first; Read keeps the newest
+	--- limit (default 500, at most 5000). nil clears them. Read of a chat
+	--- with no entries and not in SetChats fails with h7/not_found; one
+	--- only in SetChats gives {}.
+	SetEntries: (self: HistoryMock, chatId: string, entries: { Entry }?) -> (),
+	--- The methods called, in order: "Usage", "PluginUsage", "Scan", "Read".
+	Calls: { string },
 }
 
 --- @since 2.0
@@ -3352,6 +3424,8 @@ declare extern type H7TestHarness with
 	--- @since 2.0
 	Chat: ChatMock
 	--- @since 2.0
+	History: HistoryMock
+	--- @since 2.0
 	Plugins: PluginsMock
 	--- @since 2.0
 	Agents: AgentsMock
@@ -3406,7 +3480,10 @@ declare extern type H7TestHarness with
 	--- whole service out: GetService fails with h7/service_undeclared.
 	--- A bare service key ("net") refuses the whole service, as a user who
 	--- declined it. Call it before Start (or Restart). A named scope
-	--- ("sessions.bypass") raises: the mocks do not check scopes yet.
+	--- ("history.read") is declined as in H7: the service stays and what
+	--- needs the scope fails with h7/scope_denied, unless another granted
+	--- scope implies it. Only History's mock checks named scopes yet; a
+	--- scope of another service raises.
 	--- @since 2.0
 	function Deny(self, scope: string): ()
 	--- Ask this plugin's narrower (Approvals:Narrow) about req, as core

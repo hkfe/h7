@@ -6,7 +6,7 @@ use serde_json::{Map, Value as J, json};
 use crate::settings::{Kind, Setting};
 use crate::{Listed, Manifest, StoreType};
 
-fn toml_to_json(v: &toml::Value) -> J {
+pub(crate) fn toml_to_json(v: &toml::Value) -> J {
     match v {
         toml::Value::String(s) => J::String(s.clone()),
         toml::Value::Integer(n) => J::from(*n),
@@ -238,7 +238,7 @@ pub fn to_json(m: &Manifest) -> J {
         .map(|(k, t)| {
             (
                 k.clone(),
-                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms}),
+                json!({"description": t.description, "read_only": t.read_only, "timeout_ms": t.timeout_ms, "input": t.input}),
             )
         })
         .collect();
