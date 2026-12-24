@@ -70,9 +70,6 @@ default = true
 tier = "official"
 default = true
 
-[plugins.sparkle]
-tier = "official"
-
 [plugins.status]
 tier = "official"
 default = true

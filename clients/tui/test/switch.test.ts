@@ -441,7 +441,7 @@ test("a failed switch whose overtaken thread was closed meanwhile opens the show
 // Round 18: an approval's input being edited, under a screen, through a
 // reconnect. The screen went and the edit came back in front at once: a
 // reflex Enter approved the tool.
-heldReply("an approval edit back in front after a reconnect waits out the guard, and no dropped screen is fetched", async () => {
+test("an approval edit back in front after a reconnect waits out the guard, and no dropped screen is fetched", async () => {
   let t = 1_000_000
   const h = held(() => t)
   h.answers["session.agent"] = { agent: undefined, events: [], next: 0 }

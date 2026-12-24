@@ -39,11 +39,18 @@ const NO_MEMORY: &str = "not enough memory";
 
 /// `pcall`, `xpcall`, `coroutine.resume` and `coroutine.wrap`, wrapped: an
 /// out-of-memory they caught is raised again as `OOM`, a value only the
-/// guards hold, and a caught overrun stops the entry, so neither can be
-/// swallowed. `is_oom` (Rust) tells a real out-of-memory from a plugin's
-/// error and marks the VM. The base `pcall` is mlua's, which raises a host
-/// panic again: `resume` hands its error to it so a panic inside a
-/// coroutine is not swallowed either.
+/// guards hold, a host panic they caught is raised again, and a caught
+/// overrun stops the entry, so none can be swallowed. `is_oom` (Rust)
+/// tells a real out-of-memory from a plugin's error and marks the VM.
+///
+/// The base `pcall` and `xpcall` are Luau's own, which a task can yield
+/// across, so `Await` works under them (mlua's panic-safe ones are C
+/// calls, which cannot be yielded across). They catch a host panic too:
+/// `is_oom` raises it again, as mlua does whenever a caught panic reaches
+/// Rust, so every caught error goes through it before the plugin sees it.
+/// Inside an `xpcall` handler a raise would only become "error in error
+/// handling", so `fatal` catches it there and the handler returns it, for
+/// `pass` to raise once the handler is done.
 const GUARDS: &str = r#"
 local pcall, xpcall, create, resume, is_oom, check = ...
 local error, rawequal, pack, unpack = error, rawequal, table.pack, table.unpack
@@ -60,30 +67,39 @@ local function pass(ok, ...)
     end
     return ok, ...
 end
-local function guarded_resume(co, ...)
-    local function rethrow(ok, ...)
-        if not ok then
-            pcall(error, (...))
-        end
-        return ok, ...
+-- What an xpcall handler must hand on instead of `err`: OOM for an
+-- out-of-memory, the host panic (raised again by `pass`), or nil.
+local function fatal(err)
+    local ok, hit = pcall(no_memory, err)
+    if not ok then
+        return hit
     end
-    return pass(rethrow(resume(co, ...)))
+    if hit then
+        return OOM
+    end
+    return nil
+end
+local function guarded_resume(co, ...)
+    return pass(resume(co, ...))
 end
 return function(f, ...)
     return pass(pcall(f, ...))
 end, function(f, handler, ...)
     return pass(xpcall(f, function(err)
-        if no_memory(err) then
-            return OOM
+        local out = fatal(err)
+        if out ~= nil then
+            return out
         end
         -- Luau turns a failing handler into "error in error handling",
-        -- which would hide an out-of-memory: catch it here first.
-        local ok, out = pcall(handler, err)
+        -- which would hide an out-of-memory or a panic: catch it here.
+        local ok
+        ok, out = pcall(handler, err)
         if ok then
             return out
         end
-        if no_memory(out) then
-            return OOM
+        local hit = fatal(out)
+        if hit ~= nil then
+            return hit
         end
         error(out, 0)
     end, ...))
@@ -256,11 +272,11 @@ impl Vm {
         let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
         let gate = Rc::new(Gate::default());
         let oom = Rc::new(Cell::new(false));
-        // With panics not caught, mlua's `pcall` and `xpcall` raise a
-        // host panic again, so it reaches `run` and kills the VM.
-        let options = LuaOptions::new().catch_rust_panics(false);
-        let lua =
-            Lua::new_with(StdLib::ALL_SAFE, options).map_err(|err| format!("{name}: {err}"))?;
+        // Luau's own `pcall` and `xpcall` stay (mlua's panic-safe ones
+        // cannot be yielded across): the guards raise a host panic they
+        // catch again, so it reaches `run` and kills the VM.
+        let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new())
+            .map_err(|err| format!("{name}: {err}"))?;
         reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
         if let Some(seed) = config.seed {
             seed_random(&lua, seed).map_err(|err| format!("{name}: {err}"))?;

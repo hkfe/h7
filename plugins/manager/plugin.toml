@@ -1,8 +1,23 @@
+schema = 3
 name = "manager"
 version = "0.5.0"
-description = "/plugins: every plugin, its state and costs, its log; turn plugins on or off"
-author = "h7"
-requires = []
-min_h7 = "0.5.0"
-permissions = ["manage"]
+description = "/plugins: every plugin and its state; install, update, remove, reload and turn plugins on or off"
+authors = ["h7"]
+license = "MIT"
+repository = "https://github.com/hkfe/h7"
+categories = ["plugins"]
 default = true
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+plugins = { version = "^2.0", scopes = ["manage"], why = "lists, installs, updates, removes, reloads and turns plugins on or off" }
+
+[load]
+on = ["command:plugins"]
+
+[commands.plugins]
+description = "Every plugin: installed, in the registry, and their updates. /plugins [tab] [words]"
