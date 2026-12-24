@@ -1,5 +1,6 @@
 ╭─ worktrees ──────────────────────────────────────────────────────────────────────────────────────╮
-│ main (main)    /work/api  live                                                                   │
-│ feat/x  ●3 ↑2  /work/api.worktrees/feat-x  live                                                  │
-│ @fedcba9    /work/api.worktrees/old  -                                                           │
+│   branch  changes  path  thread                                                                  │
+│ ▶ main (main)           /work/api  live                                                          │
+│   feat/x  ●3 ↑2    /work/api.worktrees/feat-x  live                                              │
+│   @fedcba9           /work/api.worktrees/old  -                                                  │
 ╰──────────────────────────────────────────────────────── ↑↓ move · enter open thread · esc close ─╯

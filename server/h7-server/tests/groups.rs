@@ -48,37 +48,57 @@ fn git_init(dir: &Path) {
     assert!(status.success(), "git init in {}", dir.display());
 }
 
-/// Every string under `value` (a Text's text, a cell's), in order.
-fn strings(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::String(s) => out.push(s.clone()),
-        Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
-        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
-        _ => {}
+/// The texts a node draws, in order.
+fn texts(node: &Value, out: &mut Vec<String>) {
+    if let Some(text) = node["p"]["text"].as_str() {
+        out.push(text.to_string());
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        texts(child, out);
     }
 }
 
-/// The threads list's headings, in order: each a heading row's id and the
-/// strings it draws.
-fn headings(tree: &Value) -> Vec<(String, Vec<String>)> {
-    fn walk(value: &Value, out: &mut Vec<(String, Vec<String>)>) {
-        match value {
-            Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
-            Value::Object(map) => {
-                let id = (map.get("id").or_else(|| map.get("Id"))).and_then(Value::as_str);
-                if let Some(id) = id.filter(|id| id.starts_with("g:")) {
-                    let mut drawn = Vec::new();
-                    strings(value, &mut drawn);
-                    out.push((id.to_string(), drawn));
-                    return;
-                }
-                map.values().for_each(|v| walk(v, out));
-            }
-            _ => {}
-        }
+/// A prop of a wire node, as the wire spells it (`rows`) or as Luau does
+/// (`Rows`).
+fn prop<'a>(node: &'a Value, name: &str) -> &'a Value {
+    let p = &node["p"];
+    let lower = name.to_lowercase();
+    if p[lower.as_str()].is_null() {
+        &p[name]
+    } else {
+        &p[lower.as_str()]
     }
+}
+
+/// The threads list's headings, in order: each heading row's id and the
+/// texts its cells draw (a cell is text, or `{ node = i }`, the Table's
+/// child i).
+fn headings(node: &Value) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
-    walk(tree, &mut out);
+    if node["t"] == "Table" {
+        for row in prop(node, "Rows").as_array().into_iter().flatten() {
+            if row["heading"] != true {
+                continue;
+            }
+            let mut drawn = Vec::new();
+            for cell in row["cells"]
+                .as_object()
+                .into_iter()
+                .flat_map(|m| m.values())
+            {
+                if let Some(text) = cell.as_str() {
+                    drawn.push(text.to_string());
+                } else if let Some(i) = cell["node"].as_u64() {
+                    texts(&node["c"][i as usize], &mut drawn);
+                }
+            }
+            out.push((row["id"].as_str().unwrap_or_default().to_string(), drawn));
+        }
+        return out;
+    }
+    for child in node["c"].as_array().into_iter().flatten() {
+        out.extend(headings(child));
+    }
     out
 }
 
@@ -142,7 +162,10 @@ async fn the_threads_list_heads_each_repository_with_groups_own_groups() {
     let found = threads_headings(&mut client).await;
     let ids: Vec<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(ids.len(), 2, "{found:?}");
-    assert!(ids.contains(&"g:alpha") && ids.contains(&"g:beta"), "{found:?}");
+    assert!(
+        ids.contains(&"g:alpha") && ids.contains(&"g:beta"),
+        "{found:?}"
+    );
     for (id, drawn) in &found {
         let label = id.trim_start_matches("g:");
         assert!(drawn.iter().any(|s| s == label), "{found:?}");

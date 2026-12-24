@@ -123,7 +123,7 @@ describe("/wt list", function()
 		local shown = win:Front()
 		expect(shown):toMatch("worktrees")
 		expect(shown):toMatch("main %(main%)")
-		expect(shown):toMatch("feat/x  ●3 ↑2  /work/api.worktrees/feat%-x  live")
+		expect(shown):toMatch("feat/x  ●3 ↑2%s+/work/api.worktrees/feat%-x  live")
 		expect(shown):toMatch("@fedcba9")
 		expect(shown):toMatchSnapshot("list")
 
