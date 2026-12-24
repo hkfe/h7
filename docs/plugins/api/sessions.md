@@ -9,7 +9,7 @@ events are Signals on the service. Text deltas are never sent to plugins.
 
 | | |
 |---|---|
-| Version | 2.0.0 |
+| Version | 2.1.0 |
 | Set | core |
 | Stability | stable |
 | Sensitivity | sensitive: one line each |
@@ -20,11 +20,12 @@ events are Signals on the service. Text deltas are never sent to plugins.
 |---|---|---|---|
 | `read` | Sees your threads: their folder, model, state and what the agent does, and reads your messages and the agent's replies, including messages queued but not sent yet |  |  |
 | `drive` | Sends messages to your threads, stops them and changes their model or mode | `read` |  |
+| `swap` | Can change a thread's coding agent, which sends its conversation to the other agent's provider | `read` | powerful |
 | `bypass` | Can turn approvals off for a thread (bypassPermissions) | `drive` | powerful |
 
 ## Session
 
-One thread. Fields that never change are plain; the rest are live. A plugin can hold a Session from Window.Session, Invocation.Session or PendingApproval.Session without Sessions; reading anything but Id still needs sessions.read.
+One thread. Plain fields never change, but for Backend; the rest are live. A plugin can hold a Session from Window.Session, Invocation.Session or PendingApproval.Session without Sessions; reading anything but Id still needs sessions.read.
 
 Since 2.0.
 
@@ -54,7 +55,7 @@ Since 2.0. Needs `read`.
 Backend: string
 ```
 
-The backend id: "claude", "codex"...
+The backend id: "claude", "codex"... It changes when the thread changes agent in place: read it again after a wait.
 
 Since 2.0. Needs `read`.
 
@@ -277,6 +278,16 @@ function SetEffort(self, effort: string): ()
 ```
 
 Since 2.0. Needs `drive`.
+
+### `Session:Swap`
+
+```luau
+function Swap(self, backend: string): Future<boolean>
+```
+
+Change the thread's coding agent, in place: the thread keeps its id, history, title, folder and cost, and backend (an id from Backends.All) gets the conversation, trimmed if it is long, with the user's next message. Its model and effort are those of a new thread. H7 says in the thread what was handed over. Only "claude" and "codex" can take over a thread. The Future is true once done, which can take a few seconds (the old agent finishes writing its chat). It fails with h7/unavailable, saying why, and nothing changed: while a turn runs, an approval is open, a message is queued or a subagent works, and for a backend that is off, the thread's own, or cannot start in the folder.
+
+Since 2.1. Needs `swap`.
 
 ## Sessions
 

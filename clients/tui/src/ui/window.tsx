@@ -196,6 +196,7 @@ export function Window(props: {
         const direction = event.scroll?.direction
         if (direction === "up" || direction === "down") app.wheel(direction)
       }}
+      onMouseDown={() => app.touched()}
     >
       <Lines lines={current().top} palette={app.palette} />
       <Lines
@@ -204,7 +205,10 @@ export function Window(props: {
         selectable
         onMouseUp={click}
         // While text is selected the chat stays put, so the selection stays on its text.
-        onMouseDown={() => app.scroll.release()}
+        onMouseDown={() => {
+          app.touched()
+          app.scroll.release()
+        }}
         onMouseDrag={() => app.dragged()}
       />
       <Lines lines={current().overlay} palette={app.palette} />

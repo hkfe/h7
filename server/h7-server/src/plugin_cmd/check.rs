@@ -19,19 +19,25 @@
 //!
 //! The tools and configs are those `h7 plugin tools` installs into
 //! `<home>/tools`: [`CHECK_TOOLS`], each the pinned version for this
-//! platform, unchanged since its install. A tool or config not installed
-//! there skips its stage with a warning for now, and with an error once the
-//! check installs the tools itself ([`Toolbox::missing_is_error`]).
+//! platform, unchanged since its install. `h7 plugin check` installs them
+//! itself on first use ([`Fetching`]: downloaded, and refused unless the
+//! SHA-256 H7 pins matches), so a tool that is still missing could not be
+//! installed, and its stage fails with an error saying why and how to
+//! install it by hand. On a platform with no build of a tool, its stage is
+//! skipped with a warning. `--no-fetch` downloads nothing ([`Installed`]):
+//! a stage whose tool is not installed is skipped with a warning.
 //!
 //! Before the types stage the check writes the plugin's generated types
 //! (its settings, stores and dependencies' exports) into
 //! `<home>/types/plugins/<name>/`, where the types stage and editors read
 //! them ([`Luau::generate`]).
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use h7_manifest::{Level, Problem};
 
@@ -58,9 +64,18 @@ pub(crate) trait Toolbox {
     /// Runs `program` in `cwd`: whether it succeeded, and its output
     /// (stdout, then stderr).
     fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)>;
-    /// Whether a missing tool or config fails the check. True once `find`
+    /// Whether a missing tool or config fails the check: true when `find`
     /// installs what is missing, so only a failed install is left.
     fn missing_is_error(&self) -> bool;
+    /// Why `tool` is missing, when `find` tried to install it and could
+    /// not.
+    fn why_missing(&self, tool: &str) -> Option<String> {
+        let _ = tool;
+        None
+    }
+    /// Called before the Luau stages of a plugin API v2 plugin: a
+    /// toolbox that installs the tools writes H7's configs then.
+    fn prepare(&self) {}
     /// [`Toolbox::run`] with `input` on the program's stdin: whether it
     /// succeeded, its stdout, and its stderr. A toolbox that cannot give
     /// input runs it without, and gives no stdout.
@@ -77,7 +92,8 @@ pub(crate) trait Toolbox {
     }
 }
 
-/// The tools `h7 plugin tools` installs into `<home>/tools`.
+/// The tools `h7 plugin tools` installs into `<home>/tools`, as they are:
+/// nothing is downloaded (`h7 plugin check --no-fetch`).
 pub(crate) struct Installed {
     pub home: PathBuf,
 }
@@ -87,23 +103,13 @@ impl Toolbox for Installed {
     /// installs it (`<home>/tools/<tool>-<version>-<platform>-<hash>/`),
     /// if it is there and unchanged since. Another version's folder (an
     /// older or newer pin, another platform's, one made by hand) is never
-    /// run. Installing what is missing waits for M2.4's
-    /// `toolchain::pinned().ensure`.
+    /// run.
     fn find(&self, tool: &str) -> Option<PathBuf> {
         crate::toolchain::pinned().installed(&self.home, tool)
     }
 
     fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(std::process::Stdio::null());
-        crate::pkg::no_window(&mut command);
-        let done = command.output()?;
-        let mut text = String::from_utf8_lossy(&done.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&done.stderr));
-        Ok((done.status.success(), text))
+        run_tool(program, args, cwd)
     }
 
     fn run_input(
@@ -113,38 +119,159 @@ impl Toolbox for Installed {
         cwd: &Path,
         input: &[u8],
     ) -> io::Result<(bool, Vec<u8>, String)> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::pkg::no_window(&mut command);
-        let mut child = command.spawn()?;
-        // Written from its own thread: a tool that answers before it has
-        // read all of its input must not block on a full pipe.
-        let writer = child.stdin.take().map(|mut stdin| {
-            let input = input.to_vec();
-            std::thread::spawn(move || {
-                let _ = stdin.write_all(&input);
-            })
-        });
-        let done = child.wait_with_output()?;
-        if let Some(writer) = writer {
-            let _ = writer.join();
-        }
-        let text = String::from_utf8_lossy(&done.stderr).into_owned();
-        Ok((done.status.success(), done.stdout, text))
+        run_tool_input(program, args, cwd, input)
     }
 
-    /// False until `find` calls M2.4's `ensure` (#709): until then a home
-    /// without `h7 plugin tools` would fail every check.
+    /// Nothing was installed by the check, so a missing tool is the
+    /// user's choice (`--no-fetch`): a warning.
     fn missing_is_error(&self) -> bool {
         false
     }
+}
+
+/// Installs a tool into a home: [`crate::toolchain::Toolchain::ensure`],
+/// or a test's fake.
+pub(crate) type Install = Box<dyn Fn(&Path, &str) -> Result<PathBuf, String> + Send + Sync>;
+
+/// The pinned tools, installed into `<home>/tools` on first use: what
+/// `h7 plugin check` runs (spec 13.3, decision D6). Each tool is installed
+/// at most once per check, however many stages and folders need it; a
+/// failed install is remembered, with why, for every stage that needs it.
+pub(crate) struct Fetching {
+    home: PathBuf,
+    install: Install,
+    /// Every tool the check runs has a build for this platform.
+    ready: bool,
+    found: Mutex<BTreeMap<String, Result<PathBuf, String>>>,
+    configs: std::sync::Once,
+}
+
+impl Fetching {
+    /// The pinned toolchain for `home`. Says on stderr when a tool is
+    /// downloaded.
+    pub(crate) fn new(home: &Path) -> Fetching {
+        let chain = crate::toolchain::pinned();
+        let ready = chain.check_ready(&crate::toolchain::platform()).is_ok();
+        let install: Install = Box::new(move |home, tool| {
+            if chain.installed(home, tool).is_none()
+                && let Some(spec) = chain.tools.get(tool)
+            {
+                eprintln!(
+                    "h7 plugin check: installing {tool} {} into {} (first use)",
+                    spec.version,
+                    home.join("tools").display()
+                );
+            }
+            chain.ensure(home, tool)
+        });
+        Fetching::with(home, install, ready)
+    }
+
+    /// [`Fetching::new`] with `install` doing the installs.
+    pub(crate) fn with(home: &Path, install: Install, ready: bool) -> Fetching {
+        Fetching {
+            home: home.to_path_buf(),
+            install,
+            ready,
+            found: Mutex::new(BTreeMap::new()),
+            configs: std::sync::Once::new(),
+        }
+    }
+
+    fn found(&self, tool: &str) -> Result<PathBuf, String> {
+        let mut found = self.found.lock().unwrap_or_else(|p| p.into_inner());
+        (found.entry(tool.to_string()))
+            .or_insert_with(|| (self.install)(&self.home, tool))
+            .clone()
+    }
+}
+
+impl Toolbox for Fetching {
+    fn find(&self, tool: &str) -> Option<PathBuf> {
+        self.found(tool).ok()
+    }
+
+    fn run(&self, program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
+        run_tool(program, args, cwd)
+    }
+
+    fn run_input(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        input: &[u8],
+    ) -> io::Result<(bool, Vec<u8>, String)> {
+        run_tool_input(program, args, cwd, input)
+    }
+
+    /// An error, unless this platform has no build of a tool the check
+    /// runs: nothing the user does would install it.
+    fn missing_is_error(&self) -> bool {
+        self.ready
+    }
+
+    fn why_missing(&self, tool: &str) -> Option<String> {
+        self.found(tool).err()
+    }
+
+    /// Writes H7's configs into `<home>/tools`, once. A failure shows as
+    /// the stages that need them saying they are missing.
+    fn prepare(&self) {
+        self.configs.call_once(|| {
+            let _ = crate::toolchain::write_configs(&self.home);
+        });
+    }
+}
+
+/// Runs `program` in `cwd`: whether it succeeded, and its stdout then
+/// stderr.
+fn run_tool(program: &Path, args: &[OsString], cwd: &Path) -> io::Result<(bool, String)> {
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(std::process::Stdio::null());
+    crate::pkg::no_window(&mut command);
+    let done = command.output()?;
+    let mut text = String::from_utf8_lossy(&done.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&done.stderr));
+    Ok((done.status.success(), text))
+}
+
+/// [`run_tool`] with `input` on its stdin: whether it succeeded, its
+/// stdout, and its stderr.
+fn run_tool_input(
+    program: &Path,
+    args: &[OsString],
+    cwd: &Path,
+    input: &[u8],
+) -> io::Result<(bool, Vec<u8>, String)> {
+    use std::io::Write as _;
+    use std::process::Stdio;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::pkg::no_window(&mut command);
+    let mut child = command.spawn()?;
+    // Written from its own thread: a tool that answers before it has
+    // read all of its input must not block on a full pipe.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
+    let done = child.wait_with_output()?;
+    if let Some(writer) = writer {
+        let _ = writer.join();
+    }
+    let text = String::from_utf8_lossy(&done.stderr).into_owned();
+    Ok((done.status.success(), done.stdout, text))
 }
 
 /// What one plugin folder's check found.
@@ -165,6 +292,9 @@ pub(crate) fn check(dir: &Path, home: &Path, tools: &dyn Toolbox, fix: bool) -> 
     let mut problems = Vec::new();
     // Formatting first, so the checks see the result.
     let mut formatted = Vec::new();
+    if manifest.as_ref().is_some_and(|m| m.schema >= 3) {
+        tools.prepare();
+    }
     if let Some(m) = manifest.as_ref().filter(|m| fix && m.schema >= 3) {
         let mut luau = Luau::new(dir, home, tools, &m.name);
         luau.format();
@@ -233,13 +363,18 @@ impl<'a> Luau<'a> {
         debug_assert!(CHECK_TOOLS.contains(&tool), "{tool} is not in CHECK_TOOLS");
         let found = self.tools.find(tool);
         if found.is_none() {
-            self.missing(
-                code,
-                format!(
+            let message = match self.tools.why_missing(tool) {
+                Some(why) => format!(
+                    "{tool} could not be installed into {} ({why}); run `h7 plugin tools` to try again, \
+                     or `h7 plugin tools --offline <dir>` with its release archive on a machine without network",
+                    self.home.join("tools").display()
+                ),
+                None => format!(
                     "skipped: {tool} is not installed in {}; `h7 plugin tools` installs it",
                     self.home.join("tools").display()
                 ),
-            );
+            };
+            self.missing(code, message);
         }
         found
     }

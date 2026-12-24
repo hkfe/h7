@@ -75,6 +75,24 @@ describe("batches", () => {
     expect(t.foldedBatches()).toEqual([])
   })
 
+  // The owner saw nothing of three background agents: their calls are
+  // answered at once ("Async agent launched"), so the batch folded and hid
+  // the live cards while the agents worked on.
+  test("a subagent still at work keeps its batch open after its call is answered", () => {
+    const live = new Set(["a2"])
+    const t = new Transcript("", () => true, (id) => live.has(id))
+    for (const id of ["a1", "a2", "a3"]) {
+      t.apply(call(id, "Task", { description: `job ${id}`, run_in_background: true }))
+      t.apply(result(id, "Async agent launched successfully.\nagentId: x"))
+    }
+    t.apply({ kind: "text", text: "Three agents work in the background." })
+    expect(t.foldedBatches()).toEqual([])
+    expect(rows(t).filter((r) => r.startsWith(" ● Task")).length).toBe(3)
+    live.clear()
+    expect(t.foldedBatches()).toEqual([batchKey(0)])
+    expect(rows(t)[0]).toMatch(/^ ● 3 tools · 3 Task/)
+  })
+
   test("a folded batch opens to its tools, indented under it", () => {
     const t = new Transcript()
     three(t)
