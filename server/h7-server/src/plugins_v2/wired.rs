@@ -140,6 +140,10 @@ pub struct Core {
     /// The eager plugins have loaded (or failed to): the gate stops
     /// waiting for their narrowers.
     pub ready: Arc<AtomicBool>,
+    /// Until when, at most, the gate waits for the eager plugins: the
+    /// same [`super::READY_WAIT`] a window's `ui.load` waits, from the
+    /// runtime's start.
+    pub ready_by: std::time::Instant,
     threads: ThreadList,
 }
 
@@ -388,6 +392,7 @@ pub(super) fn install(registry: &mut ServiceRegistry, me: &Weak<Inner>, home: &P
         secrets_of: Arc::default(),
         watches: Watches::default(),
         ready: Arc::default(),
+        ready_by: std::time::Instant::now() + super::READY_WAIT,
         prompt: PromptService::new(Arc::new(ports::Threads(me.clone()))),
         threads,
     };

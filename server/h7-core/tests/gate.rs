@@ -105,6 +105,8 @@ type Decide = dyn Fn(&GateRequest) -> Option<Verdicts> + Send + Sync;
 struct Hooks {
     decide: Arc<Decide>,
     delay: Duration,
+    /// What they say [`Policy::warming`] is: still loading for that long.
+    warming: Duration,
     asked: Mutex<Vec<(Instant, GateRequest)>>,
 }
 
@@ -113,9 +115,18 @@ impl Hooks {
         delay: Duration,
         decide: impl Fn(&GateRequest) -> Option<Verdicts> + Send + Sync + 'static,
     ) -> Arc<Hooks> {
+        Hooks::warming(delay, Duration::ZERO, decide)
+    }
+
+    fn warming(
+        delay: Duration,
+        warming: Duration,
+        decide: impl Fn(&GateRequest) -> Option<Verdicts> + Send + Sync + 'static,
+    ) -> Arc<Hooks> {
         Arc::new(Hooks {
             decide: Arc::new(decide),
             delay,
+            warming,
             asked: Mutex::new(Vec::new()),
         })
     }
@@ -124,6 +135,9 @@ impl Hooks {
 impl Policy for Hooks {
     fn active(&self, _: &std::path::Path) -> bool {
         true
+    }
+    fn warming(&self) -> Duration {
+        self.warming
     }
     fn decide(&self, req: GateRequest, _: Duration, done: Box<dyn FnOnce(Verdicts) + Send>) {
         self.asked
@@ -201,6 +215,59 @@ fn a_silent_hook_asks_the_user_after_the_deadline() {
     // 300 ms is the aim; a loaded CI machine gets more room.
     assert!(waited < Duration::from_secs(2), "shown after {waited:?}");
     assert!(session.waiting());
+}
+
+// Plugins still loading as the server starts get the time they need: a
+// deny that comes after the deadline, but within it, still denies. It
+// used to ask the user, past the hook that would have refused.
+#[test]
+fn hooks_still_loading_get_their_time_before_the_deadline() {
+    let world = World::new();
+    let (session, dir) = world.session("approval_allow.jsonl");
+    let late = GATE_DEADLINE * 4;
+    let hooks = Hooks::warming(late, late * 4, |_| {
+        Some(one(Narrow::Deny {
+            reason: "no new files".into(),
+        }))
+    });
+    session.set_policy(hooks);
+    let events = session.subscribe();
+    session.send("create a file").unwrap();
+    let seen = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        !seen
+            .iter()
+            .any(|e| matches!(e, Event::ApprovalNeeded { .. })),
+        "{seen:?}"
+    );
+    let reply = &responses(&dir)[0]["response"]["response"];
+    assert_eq!(reply["behavior"], "deny");
+}
+
+// The same for a call "don't ask again" covers while the hooks still load:
+// it is allowed once they pass, not left waiting for the user.
+#[test]
+fn a_covered_call_waits_for_hooks_still_loading() {
+    let world = World::new();
+    let (session, dir) = world.session("approval_parallel.jsonl");
+    // Every look passes, late: with no rule yet, the user is asked first.
+    let hooks = Hooks::warming(GATE_DEADLINE * 4, GATE_DEADLINE * 16, |_| {
+        Some(one(Narrow::Pass))
+    });
+    session.set_policy(hooks);
+    let events = session.subscribe();
+    session.send("run both").unwrap();
+    let mut ids = Vec::new();
+    while ids.len() < 2 {
+        let seen = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+        if let Some(Event::ApprovalNeeded { request_id, .. }) = seen.last() {
+            ids.push(request_id.clone());
+        }
+    }
+    session.approve_always("req-par-0").unwrap();
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(!session.waiting());
+    assert_eq!(responses(&dir).len(), 2);
 }
 
 #[test]
