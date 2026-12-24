@@ -3815,7 +3815,11 @@ function H7TestHarness:Deny(item: string)
 	if kind == "scope" then
 		if not SCOPED[key] then
 			error(
-				"H7Test:Deny(" .. item .. "): only History's mock checks named scopes yet; deny the service (" .. key .. ") instead",
+				"H7Test:Deny("
+					.. item
+					.. "): the harness's mocks do not check named scopes yet, except History's; deny the service ("
+					.. key
+					.. ") instead",
 				2
 			)
 		end
