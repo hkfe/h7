@@ -568,13 +568,19 @@ async fn the_shipped_notifications_plugin_loads_at_start() {
 async fn an_installed_discord_plugin_loads_at_start_with_presence() {
     // Installed from the registry, with what its install prompt records.
     let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/discord");
+    // A record holds for the version it was made for: the shipped one.
+    let manifest: toml::Table =
+        toml::from_str(&fs::read_to_string(registry.join("plugin.toml")).unwrap()).unwrap();
+    let version = manifest["version"].as_str().unwrap().to_string();
     let server = Server::start_prepared(&[], |home| {
         copy_dir(&registry, &home.join("scripts").join("discord"));
         fs::write(
             home.join("consent.toml"),
-            "[plugins.discord]\nversion = \"0.5.0\"\n\
-             items = [\"presence\", \"presence(providers=discord)\", \"sessions\", \"sessions:read\", \
-             \"windows\", \"settings\", \"log\"]\n",
+            format!(
+                "[plugins.discord]\nversion = \"{version}\"\n\
+                 items = [\"presence\", \"presence(providers=discord)\", \"sessions\", \"sessions:read\", \
+                 \"windows\", \"settings\", \"log\"]\n"
+            ),
         )
         .unwrap();
     });
