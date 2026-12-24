@@ -749,7 +749,6 @@ local function claudeBackend()
 			choice("bypassPermissions", "bypassPermissions", "Never ask (only where the CLI allows it)"),
 		},
 		Models = {
-			choice("default", "default", "Your account's default model"),
 			choice("opus", "opus", "The most capable, for complex work"),
 			choice("sonnet", "sonnet", "Fast and capable, for everyday tasks"),
 			choice("haiku", "haiku", "The fastest, for quick answers"),

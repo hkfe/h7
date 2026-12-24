@@ -2,7 +2,9 @@
 -- models: /model and /mode. Without an argument each opens a list: what
 -- each one is, the current one marked; arrows or a number choose, enter
 -- applies. After the model, /model asks how hard it should think (the
--- effort), where the backend has efforts. `/model haiku`,
+-- effort), where the backend has efforts. The first row of each list,
+-- `default`, leaves it to the agent; an agent that lists no models
+-- still takes a name typed after /model. `/model haiku`,
 -- `/model opus high` and `/mode plan` set them at once.
 --
 -- The lists come from the thread's backend (Backends:Of), so a Codex
@@ -166,12 +168,18 @@ Input:Command({
 			end
 			return
 		end
+		local models = Choices.models(info)
+		if #models == 0 then
+			UI:Toast(inv.Window, info.Name .. " lists no models: /model <name> sets one", "warn")
+			return
+		end
 		local current = modelOf(session)
-		open(inv.Window, "model", info.Models, current, function(win: Window, chosen: Choice)
+		open(inv.Window, "model", models, current, function(win: Window, chosen: Choice)
 			if chosen.Id ~= current then
 				session:SetModel(chosen.Id)
 			end
-			if not info.Caps.Effort then
+			-- A backend with no efforts is asked none.
+			if not info.Caps.Effort or #efforts == 1 then
 				return
 			end
 			-- Then how hard it thinks; enter keeps what is set, and the first

@@ -45,7 +45,7 @@ describe("/model", function()
 		local efforts = win:Front()
 		expect(efforts):toMatch("effort")
 		expect(efforts):toMatch("  1%. default What the CLI picks for the model")
-		expect(efforts):toMatch("› 4%. high %(current%)")
+		expect(efforts):toMatch("› 4%. high Thinks it through %(current%)")
 
 		-- Enter keeps the effort that is set: nothing to restart.
 		win:Press("enter")
@@ -61,7 +61,7 @@ describe("/model", function()
 		h:Start()
 
 		win:Command("/model")
-		expect(win:Front()):toMatch("› 1%. default Your account's default model %(current%)")
+		expect(win:Front()):toMatch("› 1%. default The agent's own default %(current%)")
 		win:Press("enter")
 		expect(s.Model:Get()):toBeNil()
 		expect(win:Front()):toMatch("› 1%. default What the CLI picks for the model %(current%)")
@@ -104,13 +104,50 @@ describe("/model", function()
 
 		win:Command("/model")
 		local list = win:Front()
-		expect(list):toMatch("› 1%. gpt%-6%.3 The default %(current%)")
-		expect(list):toMatch("  2%. gpt%-6%.3%-mini Faster")
+		expect(list):toMatch("  1%. default The agent's own default")
+		expect(list):toMatch("› 2%. gpt%-6%.3 The default %(current%)")
+		expect(list):toMatch("  3%. gpt%-6%.3%-mini Faster")
 		expect(list).never:toMatch("opus")
 
-		win:Press("2")
+		win:Press("3")
 		expect(s.Model:Get()):toBe("gpt-6.3-mini")
-		expect(win:Front()):toMatch("  3%. high")
+		expect(win:Front()):toMatch("  3%. high Thinks it through")
+	end)
+
+	-- parity: P-MODELS-04
+	it("says an agent that lists no models takes a typed one", function()
+		local h = H7Test.new()
+		local bare = table.clone(CODEX)
+		bare.Id = "bare"
+		bare.Name = "Bare"
+		bare.Models = {}
+		bare.Efforts = {}
+		h.Backends:Set(bare)
+		local s = h:Session({ Cwd = "/work", Backend = "bare" })
+		local win = h:Window({ Session = s })
+		h:Start()
+
+		win:Command("/model")
+		expect(win:Front()):toBe("")
+		expect(win.Toasts[#win.Toasts]):toBe("Bare lists no models: /model <name> sets one")
+
+		win:Command("/model gpt-x")
+		expect(s.Model:Get()):toBe("gpt-x")
+	end)
+
+	it("asks no effort of a backend that lists none", function()
+		local h = H7Test.new()
+		local plain = table.clone(CODEX)
+		plain.Efforts = {}
+		h.Backends:Set(plain)
+		local s = h:Session({ Cwd = "/work", Backend = "codex" })
+		local win = h:Window({ Session = s })
+		h:Start()
+
+		win:Command("/model")
+		win:Press("2")
+		expect(s.Model:Get()):toBe("gpt-6.3")
+		expect(win:Front()):toBe("")
 	end)
 
 	it("asks for a chat first", function()
