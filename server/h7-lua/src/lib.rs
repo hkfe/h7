@@ -67,6 +67,9 @@ mod settings;
 mod settings_form;
 pub mod stats;
 mod store;
+// One file for both runtimes: h7-api's VMs build theirs from it too.
+#[path = "../../h7-api/src/stdlib.rs"]
+mod stdlib;
 mod task;
 mod testkit;
 mod ui;
@@ -238,6 +241,14 @@ pub struct Setup {
     /// skips each, and a loose script of its name. A schema 3 folder v2
     /// refused is not in it, so a loose script of its name still runs.
     pub v2: Option<V2Folders>,
+    /// Plugin API v1 code that may still load (design spec 20.1: 0.5.0
+    /// loads none). `None`: every v1 plugin loads, as `h7 plugin test`
+    /// and the tests have it. `Some(allowed)`: a user's v1 plugin (a
+    /// folder without a schema 3 manifest, or a loose script) loads only
+    /// if `allowed(name)`; any other is listed as `needs-migrate` with
+    /// `h7/needs_migrate`, and one notice says so. H7's built-in and
+    /// bundled scripts and its bridges always load.
+    pub v1: Option<V1Allowed>,
     /// Gives scripts `h7.rename_chat`, `h7.pin_chat` and `h7.config`.
     pub core: Option<Arc<Core>>,
     /// Gives scripts `h7.sessions()`.
@@ -258,6 +269,12 @@ pub struct Setup {
     pub drive: Option<SessionsAccess>,
     /// Gives scripts `session:fork`: a new thread from a thread's chat.
     pub fork: Option<ForkThread>,
+    /// Gives scripts `session:new_thread`: a new, empty thread on another
+    /// coding agent in a thread's folder.
+    pub new_thread: Option<NewThread>,
+    /// Gives scripts `h7.backends()`: the coding agents a thread may run
+    /// on. Without one, the list is empty.
+    pub backends: Option<ListBackends>,
     /// Told the chat id after a script renames or pins a chat, so every
     /// window shows it.
     pub chat_changed: Option<ChatChanged>,
@@ -305,6 +322,9 @@ pub struct Setup {
 /// Whether the user's plugin of a name is H7's default as shipped
 /// ([`Setup::official`]).
 pub type Official = Rc<dyn Fn(&str) -> bool>;
+
+/// Whether a v1 plugin of a name may still load ([`Setup::v1`]).
+pub type V1Allowed = Rc<dyn Fn(&str) -> bool>;
 
 /// The plugin folders the v2 runtime runs ([`Setup::v2`]).
 pub type V2Folders = Arc<BTreeSet<PathBuf>>;
@@ -360,6 +380,15 @@ pub use h7_core::{ScanBatch, ScanItem, UsageRow};
 /// the new thread's name; the new thread's id, or why there is none.
 pub type ForkThread =
     Arc<dyn Fn(&Session, Option<String>, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// Starts a thread on another coding agent (`session:new_thread`): the
+/// thread whose folder it opens in, the backend and the new thread's name;
+/// the new thread's id, or why there is none.
+pub type NewThread =
+    Arc<dyn Fn(&Session, String, Option<String>) -> Result<String, String> + Send + Sync>;
+
+/// The coding agents a thread may run on (`h7.backends()`).
+pub type ListBackends = Arc<dyn Fn() -> Vec<h7_protocol::BackendEntry> + Send + Sync>;
 
 /// One connection as scripts see it in `h7.clients()`, `ctx.client` and
 /// the `client_joined` and `client_left` events.
@@ -707,6 +736,9 @@ struct Registry {
     exports: Vec<exports::Export>,
     /// Scripts that failed to load; they are not tried again.
     failed: BTreeSet<String>,
+    /// Plugins not loaded because they are plugin API v1 code
+    /// ([`Setup::v1`]): `h7.plugins.list()` says `needs-migrate`.
+    needs_migrate: BTreeSet<String>,
     /// The scripts being loaded, outermost first: a cycle shows here.
     stack: Vec<String>,
     /// The session of the callback that runs (inside `h7.with`, that one's).
@@ -1026,6 +1058,30 @@ enum Source {
 /// `motion.luau` -> `motion`.
 fn module_name(name: &str) -> &str {
     name.strip_suffix(".luau").unwrap_or(name)
+}
+
+/// Why v1 plugin `name`, whose entry is the file at `entry`, does not
+/// load: `h7/needs_migrate` and the command that moves it to v2. A loose
+/// script goes into a folder first, as `h7 plugin migrate` takes one.
+fn needs_migrate_why(name: &str, entry: &Path) -> String {
+    let loose = entry.file_name().is_some_and(|f| f != "init.luau");
+    let parent = entry.parent().unwrap_or(entry);
+    if loose {
+        let dir = parent.join(name);
+        format!(
+            "h7/needs_migrate: {} is plugin API v1 code, which this H7 does not load; \
+             move it to {} and run `h7 plugin migrate {}`",
+            entry.display(),
+            dir.join("init.luau").display(),
+            dir.display()
+        )
+    } else {
+        format!(
+            "h7/needs_migrate: it is plugin API v1 code, which this H7 does not load; \
+             run `h7 plugin migrate {}`",
+            parent.display()
+        )
+    }
 }
 
 /// Loads script `name` (without `.luau`) unless it already is, and returns
@@ -1669,6 +1725,9 @@ pub struct Scripts {
     /// The `h7/legacy_setting` notes already said: each is said once, not
     /// again at every reload (`/plugin info` keeps showing it).
     legacy_said: RefCell<BTreeSet<String>>,
+    /// The v1 plugins whose `h7/needs_migrate` notice was shown: once each,
+    /// not again at every reload.
+    migrate_said: RefCell<BTreeSet<String>>,
     /// Each plugin folder's `plugin.toml` and its change time (none: no
     /// such file): adding, editing or removing one reloads.
     manifest_stamps: Vec<(PathBuf, Option<SystemTime>)>,
@@ -1777,6 +1836,7 @@ impl Scripts {
             plugin_stamps: BTreeMap::new(),
             config_stamp: None,
             legacy_said: RefCell::default(),
+            migrate_said: RefCell::default(),
             manifest_stamps: Vec::new(),
             gate: Rc::default(),
             faults,
@@ -1788,6 +1848,59 @@ impl Scripts {
         };
         scripts.reload();
         scripts
+    }
+
+    /// The user's plugins that are plugin API v1 code and may not load
+    /// ([`Setup::v1`]): each, with its other files, becomes unreadable
+    /// with `h7/needs_migrate`, and its notice is shown once (and logged).
+    /// A schema 3 folder is not one: this runtime refuses it in its own
+    /// way, and the v2 runtime runs it.
+    fn needs_migrate(
+        &mut self,
+        found: &[Found],
+        sources: &mut BTreeMap<String, Source>,
+    ) -> BTreeSet<String> {
+        let Some(allowed) = self.setup.v1.clone() else {
+            return BTreeSet::new();
+        };
+        let mut why: BTreeMap<String, String> = BTreeMap::new();
+        for (name, source) in sources.iter() {
+            let Source::Code(file, _, origin) = source else {
+                continue;
+            };
+            if name.contains('/') || *origin == Origin::Builtin || allowed(name) {
+                continue;
+            }
+            // The file that won the name: the last of its origin.
+            let Some(f) =
+                (found.iter().rev()).find(|f| f.entry && f.file == *file && f.origin == *origin)
+            else {
+                continue;
+            };
+            if f.src {
+                continue;
+            }
+            why.insert(name.clone(), needs_migrate_why(name, &f.path));
+        }
+        for (module, source) in sources.iter_mut() {
+            let plugin = module.split('/').next().unwrap_or_default();
+            if let (Some(why), Source::Code(_, _, origin)) = (why.get(plugin), &*source) {
+                *source = Source::Unreadable(why.clone(), origin.clone());
+            }
+        }
+        for (name, why) in &why {
+            if !self.migrate_said.borrow_mut().insert(name.clone()) {
+                continue;
+            }
+            if let Some(log) = &self.setup.log {
+                log(format!("plugin {name}: not loaded: {why}"));
+            }
+            self.registry.borrow_mut().show(UiPiece::Notice {
+                text: format!("plugin {name}: not loaded: {why}"),
+                level: Level::Warn,
+            });
+        }
+        why.into_keys().collect()
     }
 
     /// The settings of every plugin that may load here (those in `order`,
@@ -2092,6 +2205,10 @@ impl Scripts {
         self.legacy_said
             .borrow_mut()
             .extend(old.legacy_said.borrow().iter().cloned());
+        // And the needs-migrate notices.
+        self.migrate_said
+            .borrow_mut()
+            .extend(old.migrate_said.borrow().iter().cloned());
     }
 
     /// Closes what `old`'s plugins had open (a runtime built again in its
@@ -2150,6 +2267,9 @@ impl Scripts {
                 )),
                 Source::Off => checks.push(
                     Check::at(Level::Error, "turned off after repeated errors").code("h7/faulted"),
+                ),
+                Source::Unreadable(why, _) if r.needs_migrate.contains(name) => checks.push(
+                    Check::at(Level::Error, format!("not loaded: {why}")).code("h7/needs_migrate"),
                 ),
                 Source::Unreadable(why, _) => {
                     checks.push(Check::at(Level::Error, format!("not loaded: {why}")))
@@ -2548,6 +2668,9 @@ impl Scripts {
                 order.push(f.name.clone());
             }
         }
+        // Plugin API v1 code does not load unless allowed (spec 20.1).
+        let migrate = self.needs_migrate(&found, &mut sources);
+        order.retain(|name| !migrate.contains(name));
         // A bridge stands in for a plugin no script here is: it loads
         // only when required (it is not in `order`).
         for (name, code) in &self.setup.bridges {
@@ -2648,6 +2771,7 @@ impl Scripts {
             r.off = off;
             r.settings = book;
             r.failed.extend(refused);
+            r.needs_migrate = migrate;
         }
         // A script that needs another loads it first, from `h7.require`;
         // each loads once, and one that failed is not tried again.

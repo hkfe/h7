@@ -371,3 +371,65 @@ impl V1Data for NoV1 {
         BTreeMap::new()
     }
 }
+
+/// The v1 data a 0.4 home kept, read where v1 left it (spec 20.1): a
+/// plugin's `h7.store` keys in `<home>/plugin-data/<plugin>/store.json`,
+/// and its per-chat meta under `plugins.<plugin>` in `chats.json`. Neither
+/// file is changed: a store takes its v1 data in once, and marks it so.
+pub struct HomeV1 {
+    home: PathBuf,
+}
+
+impl HomeV1 {
+    pub fn new(home: &std::path::Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+        }
+    }
+}
+
+/// v1's `store.json`.
+#[derive(Deserialize)]
+struct V1Store {
+    version: u32,
+    data: Map<String, Json>,
+}
+
+impl V1Data for HomeV1 {
+    fn store(&self, plugin: &str) -> Map<String, Json> {
+        let path = self
+            .home
+            .join("plugin-data")
+            .join(plugin)
+            .join("store.json");
+        let read = fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice::<V1Store>(&bytes).map_err(|e| e.to_string()));
+        match read {
+            Ok(file) if file.version == 0 => file.data,
+            Ok(file) => {
+                crate::log::write(format!(
+                    "{}: store version {} is not v1's; nothing taken in",
+                    path.display(),
+                    file.version
+                ));
+                Map::new()
+            }
+            Err(_) if !path.exists() => Map::new(),
+            Err(e) => {
+                crate::log::write(format!(
+                    "{} cannot be read ({e}); nothing taken in",
+                    path.display()
+                ));
+                Map::new()
+            }
+        }
+    }
+
+    fn chat_meta(&self, plugin: &str) -> BTreeMap<String, Map<String, Json>> {
+        (h7_core::load_extras(&self.home).iter())
+            .map(|(chat, extras)| (chat.clone(), h7_core::plugin_meta(extras, plugin)))
+            .filter(|(_, meta)| !meta.is_empty())
+            .collect()
+    }
+}

@@ -21,11 +21,11 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use h7_core::{Change, Core, Fate, Phase, Sent, Session, Snapshot, Update};
+use h7_core::{Change, Core, Fate, NewThread, Phase, Sent, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{
-    Background, Chat, ErrorCode, Event, SendResult, SendState, ServerMessage, SessionInfo, Slot,
-    caps,
+    BackendEntry, Background, Chat, ErrorCode, Event, SendResult, SendState, ServerMessage,
+    SessionInfo, Slot, caps,
 };
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
@@ -50,6 +50,26 @@ pub const MIN_OVERRIDE: Duration = Duration::from_millis(100);
 
 /// The permission mode that turns every approval off.
 const BYPASS: &str = "bypassPermissions";
+
+/// The backends whose threads name permission modes as Claude Code does:
+/// Claude Code itself, and Codex, whose driver maps those names onto its
+/// approval policy and sandbox.
+const CLAUDE_MODES: [&str; 2] = ["claude", "codex"];
+
+/// The permission modes a thread switched to another backend may keep:
+/// ones both Claude Code and Codex know. Approvals off is never carried.
+const PORTABLE_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+
+/// The permission mode a thread on backend `to` switched from a thread on
+/// backend `from` in `mode` starts in, if any: `mode` itself when both
+/// backends name modes as Claude Code does and it is a portable one.
+/// Otherwise none, and the new thread starts in its backend's default: an
+/// ACP agent names its own modes (opencode's `build`, say), so a Claude
+/// mode would be refused by it, and its mode by Claude Code.
+fn carried_mode<'a>(from: &str, to: &str, mode: &'a str) -> Option<&'a str> {
+    let claude_like = |id: &str| CLAUDE_MODES.contains(&id);
+    (claude_like(from) && claude_like(to) && PORTABLE_MODES.contains(&mode)).then_some(mode)
+}
 
 /// How long changes to sessions gather before every client hears of them
 /// in one `sessions_changed`.
@@ -260,6 +280,18 @@ struct Memory {
     written: Vec<Kept>,
     /// And what it holds of threads closed (see [`kept::Closed`]).
     closed: Vec<kept::Closed>,
+    /// Threads the last server held that this one could not reopen: kept
+    /// as they were.
+    unopened: Vec<Kept>,
+    /// Closed threads of backends whose chats only H7 keeps (see
+    /// [`kept::CLOSED`]), newest last.
+    closed_threads: Vec<Kept>,
+    /// `closed_threads` changed since it was last written.
+    closed_threads_changed: bool,
+    /// Why the last save could not write `closed_threads`, if it could not.
+    closed_threads_failed: Option<String>,
+    /// What the last save read the list from (see [`Hub::tell`]).
+    saved: Option<Saved>,
     /// Threads are written: the last server's are all held again, and
     /// this one does not stop.
     serving: bool,
@@ -548,6 +580,11 @@ impl Hub {
             serving: false,
             stopped: false,
             failed: None,
+            unopened: Vec::new(),
+            closed_threads: held.closed_threads.clone(),
+            closed_threads_changed: false,
+            closed_threads_failed: None,
+            saved: None,
         };
         let hub = Arc::new_cyclic(|hub| {
             let teller = hub.clone();
@@ -998,6 +1035,7 @@ impl Hub {
             // (`accepted`): Claude wrote that chat, and has since removed
             // it (its cleanup of old chats, or the user).
             let gone = (thread.fork.is_none() && !thread.chat_id.is_empty())
+                && thread.backend == h7_core::backends::DEFAULT
                 && stored
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&thread.chat_id));
@@ -1035,7 +1073,22 @@ impl Hub {
                     thread.cwd.display()
                 ));
             }
-            if !fresh && stored.as_ref().is_some_and(|ids| !ids.contains(&chat)) {
+            // Unknown when its backend is not configured: reopening it then
+            // fails and keeps it as it was.
+            let caps = self.core.backend_caps(&thread.backend);
+            if caps.as_ref().is_some_and(|caps| !caps.resume) {
+                log::write(format!(
+                    "chat {chat}: {} cannot resume a chat, not held again",
+                    thread.backend
+                ));
+                continue;
+            }
+            // `stored` lists Claude's own chats: only a Claude thread can be
+            // found gone there, whatever another backend's caps say.
+            if !fresh
+                && thread.backend == h7_core::backends::DEFAULT
+                && stored.as_ref().is_some_and(|ids| !ids.contains(&chat))
+            {
                 if thread.queued.is_empty() {
                     log::write(format!(
                         "chat {chat}: Claude no longer has it, not held again"
@@ -1083,6 +1136,7 @@ impl Hub {
             match self.reopen_one(&thread, naming) {
                 Ok(id) => log::write(format!("session {id}: chat {chat} held again")),
                 Err(e) => {
+                    self.memory().unopened.push(thread.clone());
                     log::write(format!("cannot reopen chat {chat}: {e}"));
                     let title = (thread.title.as_deref())
                         .or(thread.fork.as_ref().and_then(|f| f.name.as_deref()))
@@ -1099,16 +1153,22 @@ impl Hub {
 
     /// Reopens one kept thread as it was.
     fn reopen_one(self: &Arc<Self>, thread: &Kept, naming: Naming) -> std::io::Result<String> {
+        if let Some(error) = &thread.recovery_error {
+            return Err(std::io::Error::other(error.clone()));
+        }
         let cwd = thread.cwd.clone();
         let session = match &thread.fork {
             // A fork not started yet forks again when its first message
             // goes. Dormant too: its folder may not be reachable now.
             Some(fork) => (self.core).dormant_fork(&fork.of, fork.at.clone(), cwd),
-            // One kept with no chat (a new thread whose chat Claude never
+            // One kept with no chat (a new thread whose chat its agent never
             // named, messages sent or queued in it) starts a new one.
-            None if thread.chat_id.is_empty() => self.core.open(h7_core::Open::New(cwd))?,
-            // Dormant: its chat is read, and its `claude` started, once used.
-            None => self.core.dormant(&thread.chat_id, cwd),
+            None if thread.chat_id.is_empty() => match thread.backend.as_str() {
+                h7_core::backends::DEFAULT => self.core.open(h7_core::Open::New(cwd))?,
+                backend => self.core.start_thread(cwd, Some(backend))?.session,
+            },
+            // Dormant: its chat is read, and its driver started, once used.
+            None => (self.core).restore_thread(&thread.backend, &thread.chat_id, cwd)?,
         };
         session.set_env(thread.env.clone());
         session.set_rules(thread.rules.clone());
@@ -1129,7 +1189,7 @@ impl Hub {
             session.set_mode(mode)?;
         }
         if let Some(effort) = &thread.effort {
-            session.set_effort(effort)?;
+            session.restore_effort(effort);
         }
         // A file from before it was kept: when the chat last changed.
         let since_ms = (thread.since_ms).or_else(|| {
@@ -1139,6 +1199,7 @@ impl Hub {
             let at = chat.modified.duration_since(std::time::UNIX_EPOCH).ok()?;
             Some(at.as_millis() as u64)
         });
+        let restored_status = session.status();
         let id = self.add_with(
             session,
             thread.background.clone(),
@@ -1195,6 +1256,42 @@ impl Hub {
             // queued message out, say).
             if thread.chat_id.is_empty() && thread.fork.is_none() {
                 live.first_user = Some(thread.title.clone().unwrap_or_default());
+            }
+            if !live.session.caps().history {
+                // Requests belong to the old process and cannot be answered.
+                let mut transcript: Vec<Arc<Event>> = thread
+                    .transcript
+                    .iter()
+                    .filter(|event| {
+                        !matches!(
+                            event.as_ref(),
+                            Event::ApprovalNeeded { .. }
+                                | Event::Question { .. }
+                                | Event::Status { .. }
+                                | Event::SessionUpdated { .. }
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                // Partial streaming output belongs to the old process. Keep
+                // it as text before the next process starts another block.
+                settle_deltas(
+                    &mut transcript,
+                    &Event::Ended {
+                        reason: "server restarted".into(),
+                    },
+                );
+                // Replaying history must not restore an old busy flag or a
+                // permission mode that was reset during restart.
+                transcript.push(Arc::new(Event::Status {
+                    model: restored_status.model,
+                    mode: restored_status.mode,
+                    effort: restored_status.effort,
+                    busy: false,
+                }));
+                live.first_user = transcript.iter().find_map(|e| first_user(e));
+                live.seq = transcript.len() as u64;
+                live.log = Log::Read(transcript);
             }
         }
         // Listed with what was just set.
@@ -1276,39 +1373,89 @@ impl Hub {
             .collect();
         let configured = self.core.default_effort().is_some();
         let mut queues: Vec<(String, KeptQueue)> = Vec::new();
-        let threads: Vec<Kept> = (self.state().sessions.iter_mut())
-            .filter_map(|(id, live)| {
-                let snapshot = (now.get(id))
-                    .filter(|now| now.version >= live.snapshot.version)
-                    .unwrap_or(&live.snapshot);
-                if live.kept_queue.is(snapshot) {
-                    live.keeping = false;
-                }
-                queues.push((id.clone(), KeptQueue::of(snapshot)));
-                kept_of(id, live, snapshot, configured)
-            })
-            .collect();
+        let (mut threads, saved) = {
+            let mut state = self.state();
+            // What the list was taken from: the news sent next tells only
+            // that much (see [`Hub::tell`]).
+            let saved = Saved {
+                sessions: state.sessions.keys().cloned().collect(),
+                removed: state.removed.len(),
+            };
+            let threads: Vec<Kept> = (state.sessions.iter_mut())
+                .filter_map(|(id, live)| {
+                    let snapshot = (now.get(id))
+                        .filter(|now| now.version >= live.snapshot.version)
+                        .unwrap_or(&live.snapshot);
+                    if live.kept_queue.is(snapshot) {
+                        live.keeping = false;
+                    }
+                    queues.push((id.clone(), KeptQueue::of(snapshot)));
+                    kept_of(id, live, snapshot, configured)
+                })
+                .collect();
+            (threads, saved)
+        };
+        // Threads the last server held that this one could not reopen
+        // (their backend not configured now, say) stay kept as they were.
+        threads.extend(memory.unopened.iter().cloned());
         let closed: Vec<kept::Closed> = (self.closed_steps().iter())
             .map(|c| kept::Closed {
                 chat_id: c.chat.clone(),
                 settle: c.settle.clone(),
             })
             .collect();
-        if threads != memory.written || closed != memory.closed {
+        if threads != memory.written || closed != memory.closed || memory.closed_threads_changed {
             #[cfg(test)]
             tests::before_write();
-            if let Err(e) = kept::write_all(self.core.h7_home(), self.epoch, &threads, &closed) {
-                let why = e.to_string();
-                // Tried again soon: the same error is said once.
-                if memory.failed.as_ref() != Some(&why) {
-                    log::write(format!("cannot keep the threads: {why}"));
+            let home = self.core.h7_home();
+            let written = kept::write_with_closed(
+                home,
+                self.epoch,
+                &threads,
+                &closed,
+                &memory.closed_threads,
+            );
+            let closed_threads = match written {
+                Ok(closed_threads) => closed_threads,
+                Err(e) => {
+                    let why = e.to_string();
+                    // Tried again soon: the same error is said once.
+                    if memory.failed.as_ref() != Some(&why) {
+                        log::write(format!("cannot keep the threads: {why}"));
+                    }
+                    memory.failed = Some(why);
+                    // The file still has each queue kept before, and each
+                    // thread closed since: the news tells no window it is
+                    // gone (a crash would bring it back) until a save that
+                    // drops it gets through.
+                    for live in self.state().sessions.values_mut() {
+                        live.keeping = false;
+                    }
+                    let removed = (memory.saved.as_ref()).map_or(0, |s| s.removed);
+                    memory.saved = Some(Saved {
+                        removed: removed.min(saved.removed),
+                        ..saved
+                    });
+                    return Err(e);
                 }
-                memory.failed = Some(why);
-                // The file still has each queue kept before.
-                for live in self.state().sessions.values_mut() {
-                    live.keeping = false;
+            };
+            // The closed list alone may fail: it is written again with the
+            // next save. Said once, as each save comes here then.
+            // Each error is said once while it lasts: a save cut at its
+            // rename and the reads after it fail differently.
+            memory.closed_threads_changed = closed_threads.is_err();
+            match closed_threads {
+                Ok(closed_threads) => {
+                    memory.closed_threads = closed_threads;
+                    memory.closed_threads_failed = None;
                 }
-                return Err(e);
+                Err(e) => {
+                    let why = e.to_string();
+                    if memory.closed_threads_failed.as_ref() != Some(&why) {
+                        log::write(format!("cannot keep the closed threads: {why}"));
+                    }
+                    memory.closed_threads_failed = Some(why);
+                }
             }
             memory.written = threads;
             memory.closed = closed;
@@ -1318,6 +1465,8 @@ impl Hub {
             h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
         }
         memory.failed = None;
+        // Kept: the news may tell it.
+        memory.saved = Some(saved);
         let mut state = self.state();
         for (id, queue) in queues {
             if let Some(live) = state.sessions.get_mut(&id) {
@@ -1564,8 +1713,8 @@ impl Hub {
             )));
         }
         let _opening = self.opening.lock();
-        let session = self.core.open(h7_core::Open::New(cwd))?;
-        Ok(self.add(session))
+        // On the configured `default_backend`, as a window's new thread.
+        (self.new_thread_on(cwd, None, None, None)).map_err(|(_, why)| std::io::Error::other(why))
     }
 
     /// Opens the stored chat `chat_id`, or finds the session that has it.
@@ -1585,9 +1734,121 @@ impl Hub {
         }
         // Its thread ended in between.
         let env = if held { env.map(pinned) } else { env };
+        // A closed thread of a backend whose chats only H7 keeps reopens on
+        // that backend; any other id is Claude's.
+        if let Some(thread) = self.closed_thread(chat_id) {
+            return self.reopen_closed(thread);
+        }
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
         session.set_env(env);
+        if let Some(warning) = self.core.backend_config_warning() {
+            log::write(warning);
+        }
         Ok(self.add(session))
+    }
+
+    /// The closed thread kept for chat `chat_id` (or a chat that had that
+    /// id), if any.
+    fn closed_thread(&self, chat_id: &str) -> Option<Kept> {
+        let memory = self.memory();
+        (memory.closed_threads.iter().rev())
+            .find(|t| t.chat_id == chat_id || t.aliases.iter().any(|a| a == chat_id))
+            .cloned()
+    }
+
+    /// Reopens closed thread `thread` as a new thread on its backend, with
+    /// its transcript: it leaves the closed list once it is held.
+    fn reopen_closed(self: &Arc<Self>, mut thread: Kept) -> std::io::Result<String> {
+        if thread.transcript.is_empty()
+            && let Some(name) = &thread.transcript_file
+        {
+            // The backend keeps the chat itself: one whose snapshot is gone
+            // (an older server's save removes snapshots it does not know)
+            // still reopens, without H7's copy of what was said.
+            match kept::load_transcript(self.core.h7_home(), name) {
+                Ok(events) => thread.transcript = events,
+                Err(e) => log::write(format!(
+                    "closed {} chat {}: cannot read its transcript {name}: {e}: reopened without it",
+                    thread.backend, thread.chat_id
+                )),
+            }
+        }
+        let extra = (self.core.chat_extras())
+            .get(&thread.chat_id)
+            .cloned()
+            .unwrap_or_default();
+        let naming = Naming {
+            chat_id: Some(thread.chat_id.clone()),
+            name: extra.name,
+            pinned: extra.pinned,
+            claude_title: thread.title.clone(),
+        };
+        // A new id: windows that had the old one were told it ended.
+        thread.id = None;
+        let (backend, chat_id) = (thread.backend.clone(), thread.chat_id.clone());
+        let id = self.reopen_one(&thread, naming)?;
+        {
+            let mut memory = self.memory();
+            memory
+                .closed_threads
+                .retain(|t| !(t.backend == backend && t.chat_id == chat_id));
+            memory.closed_threads_changed = true;
+        }
+        self.news.wake();
+        log::write(format!(
+            "session {id}: closed {backend} chat {chat_id} reopened"
+        ));
+        Ok(id)
+    }
+
+    /// The closed threads kept for the next `chats.list` (see
+    /// [`kept::CLOSED`]), as chats with H7's extras: those of `scope`'s
+    /// folder only for [`Scope::Here`]. None that a thread holds again.
+    pub fn closed_chats(
+        &self,
+        scope: &h7_core::Scope,
+    ) -> Vec<(h7_core::ChatSummary, h7_core::ChatExtras)> {
+        let closed = self.memory().closed_threads.clone();
+        if closed.is_empty() {
+            return Vec::new();
+        }
+        let held: BTreeSet<String> = (self.state().sessions.values())
+            .filter_map(|live| live.naming.chat_id.clone())
+            .collect();
+        let (dir, only_here) = match scope {
+            h7_core::Scope::Here(dir) => (dir, true),
+            h7_core::Scope::All(dir) => (dir, false),
+        };
+        let extras = self.core.chat_extras();
+        let home = self.core.h7_home();
+        (closed.into_iter().rev())
+            .filter(|t| !held.contains(&t.chat_id))
+            .filter_map(|t| {
+                let here = t.cwd == *dir;
+                if only_here && !here {
+                    return None;
+                }
+                let extra = extras.get(&t.chat_id).cloned().unwrap_or_default();
+                let modified =
+                    std::time::UNIX_EPOCH + Duration::from_millis(t.since_ms.unwrap_or_default());
+                let title = (extra.name.clone())
+                    .or(t.title.clone())
+                    .unwrap_or_else(|| t.chat_id.clone());
+                let summary = h7_core::ChatSummary {
+                    path: t
+                        .transcript_file
+                        .as_ref()
+                        .map(|f| home.join(f))
+                        .unwrap_or_default(),
+                    id: t.chat_id,
+                    title: h7_core::one_line(&title),
+                    cwd: Some(t.cwd),
+                    modified,
+                    here,
+                };
+                Some((summary, extra))
+            })
+            .collect()
     }
 
     /// A new thread that forks thread `session_id`'s chat (see
@@ -1608,6 +1869,12 @@ impl Hub {
                 .or_else(|| live.first_user.clone());
             (live.session.clone(), title)
         };
+        if !parent.caps().fork {
+            return Err(ForkError::Failed(format!(
+                "{} threads cannot be forked yet",
+                parent.backend_id()
+            )));
+        }
         let status = parent.status();
         let chat = status.session_id.clone().ok_or(ForkError::NoChat)?;
         // Its launch finds this `claude` as the thread's own would: the one
@@ -1827,10 +2094,20 @@ impl Hub {
         let _opening = self.opening.lock();
         // Its status now, read outside the hub's lock: a message may have
         // just been sent.
-        let Some(now) = self.session(session_id).map(|s| s.snapshot()) else {
+        let Some(session) = self.session(session_id) else {
             return false;
         };
+        let now = session.snapshot();
         self.keep_queue(session_id, &now, 1);
+        let configured = self.core.default_effort().is_some();
+        // A chat only H7 keeps stays listed, and can be reopened, once
+        // closed: its record and transcript move to the closed list in the
+        // same step that drops it from the held threads, so no save can
+        // write the one without the other (and remove its snapshot). The
+        // memory lock comes first, as in `save`.
+        let mut memory =
+            (session.backend_id() != h7_core::backends::DEFAULT).then(|| self.memory());
+        drop(session);
         let mut state = self.state();
         let Some(live) = state.sessions.get_mut(session_id) else {
             return false;
@@ -1871,7 +2148,27 @@ impl Hub {
                 failed: None,
             });
         }
+        if let Some(memory) = memory.as_mut()
+            && let Some(mut thread) = kept_of(session_id, &live, &live.snapshot, configured)
+        {
+            thread.interrupted = false;
+            thread.background = None;
+            thread.plugin_bypass = false;
+            thread.since_ms = Some(now_ms());
+            if thread.transcript_file.is_some() {
+                // Written as a snapshot of its content on the next save.
+                thread.transcript_file = None;
+            }
+            memory
+                .closed_threads
+                .retain(|t| !(t.backend == thread.backend && t.chat_id == thread.chat_id));
+            memory.closed_threads.push(thread);
+            let over = memory.closed_threads.len().saturating_sub(kept::MAX_CLOSED);
+            memory.closed_threads.drain(..over);
+            memory.closed_threads_changed = true;
+        }
         drop(state);
+        drop(memory);
         // Only a window still on it: one that moved on keeps its new views.
         for conn in live.clients.keys() {
             self.surfaces.leave(*conn, session_id);
@@ -1916,14 +2213,123 @@ impl Hub {
                     _ => (ErrorCode::Internal, e.to_string()),
                 });
         }
-        if !target.cwd.is_dir() {
-            let why = format!("{} is not a folder", target.cwd.display());
+        self.new_thread_on(target.cwd, None, None, target.env.map(pinned))
+    }
+
+    /// A new, empty thread in folder `cwd` on `backend`, or on the
+    /// configured `default_backend` if `None`, named `name` if given, with
+    /// `env` (see `h7_core::env`). Its id. A `BadRequest` for a folder that
+    /// is not one, or a backend that is unknown, disabled or misconfigured.
+    fn new_thread_on(
+        self: &Arc<Self>,
+        cwd: PathBuf,
+        backend: Option<&str>,
+        name: Option<String>,
+        env: Option<h7_core::ThreadEnv>,
+    ) -> Result<String, Failure> {
+        let new = self.thread_on(cwd, backend)?;
+        new.session.set_env(env);
+        let id = self.add_named(new.session, name);
+        // A default_backend that cannot start leaves the thread on Claude
+        // Code: the log and the thread say why.
+        if let Some(text) = new.notice {
+            let level = h7_protocol::Level::Warn;
+            self.publish(&id, vec![Event::Notice { text, level }]);
+        }
+        Ok(id)
+    }
+
+    /// A new, empty thread on `backend` in the folder of thread
+    /// `session_id`, named `name` if given: what switching a window to
+    /// another coding agent opens. The thread switched from is left as it
+    /// was. Its permission mode (plan mode included) is copied when the
+    /// new backend understands it (see [`carried_mode`]), never when
+    /// approvals are off; the model and effort are not, as they belong to
+    /// a backend. No transcript is carried over. Its id. A mode that should
+    /// carry but does not fails the switch, and no thread is added.
+    pub fn switch_backend(
+        self: &Arc<Self>,
+        session_id: &str,
+        backend: &str,
+        name: Option<String>,
+    ) -> Result<String, Failure> {
+        let source = (self.session(session_id))
+            .ok_or_else(|| (ErrorCode::NotFound, format!("no session {session_id}")))?;
+        let status = source.status();
+        let session = self.thread_on(status.cwd, Some(backend))?.session;
+        if let Some(mode) = carried_mode(&source.backend_id(), &session.backend_id(), &status.mode)
+        {
+            // Never a thread in its backend's default (which may write)
+            // while the user thinks it is in plan mode, say: a mode that
+            // does not carry fails the switch, before the thread is held.
+            let carried = (h7_core::testkit::fault("hub.carry_mode"))
+                .and_then(|()| session.set_mode(mode))
+                .and_then(|()| match session.status().mode {
+                    now if now == mode => Ok(()),
+                    now => Err(std::io::Error::other(format!("it is in {now}"))),
+                });
+            if let Err(e) = carried {
+                session.close();
+                let why = format!(
+                    "cannot start the {backend} thread in {mode} mode ({e}); still on this thread, in {mode} mode"
+                );
+                return Err((ErrorCode::Internal, why));
+            }
+        }
+        Ok(self.add_named(session, name))
+    }
+
+    /// A new session in folder `cwd` on `backend` (see
+    /// [`h7_core::Core::start_thread`]), its backend warnings logged.
+    fn thread_on(&self, cwd: PathBuf, backend: Option<&str>) -> Result<NewThread, Failure> {
+        if !cwd.is_dir() {
+            let why = format!("{} is not a folder", cwd.display());
             return Err((ErrorCode::BadRequest, why));
         }
-        let session = (self.core.open(h7_core::Open::New(target.cwd)))
-            .map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-        session.set_env(target.env.map(pinned));
-        Ok(self.add(session))
+        let new = (self.core.start_thread(cwd, backend)).map_err(|e| {
+            let code = if e.kind() == std::io::ErrorKind::InvalidInput {
+                ErrorCode::BadRequest
+            } else {
+                ErrorCode::Internal
+            };
+            (code, e.to_string())
+        })?;
+        for warning in &new.log {
+            log::write(warning.clone());
+        }
+        Ok(new)
+    }
+
+    /// Takes in a new session, named `name` (cleaned) if given. Its id.
+    fn add_named(self: &Arc<Self>, session: Session, name: Option<String>) -> String {
+        let name = name.as_deref().and_then(h7_core::clean_name);
+        if name.is_none() {
+            return self.add(session);
+        }
+        let naming = Naming {
+            name,
+            ..Naming::default()
+        };
+        self.add_with(session, None, Some(naming), None, None)
+    }
+
+    /// The backends `config.toml` names, read each time: a change needs no
+    /// restart. While the file cannot be read, those of the last valid one,
+    /// as new threads use. What `backends.list` answers and plugins read.
+    pub fn backends(&self) -> Vec<BackendEntry> {
+        let resolved = self.core.resolved_backends();
+        for warning in self.core.backend_warnings_to_log(&resolved.warnings) {
+            log::write(warning);
+        }
+        (resolved.registry.list().into_iter())
+            .map(|b| BackendEntry {
+                id: b.id,
+                name: b.name,
+                enabled: b.enabled,
+                experimental: b.experimental,
+                why: b.why,
+            })
+            .collect()
     }
 
     /// Puts window `conn` on the thread `target` names, and replies to
@@ -2247,12 +2653,15 @@ impl Hub {
     }
 
     /// Tells every client of the sessions changed or removed since it
-    /// last did.
-    fn tell(&self) {
+    /// last did; with `saved`, only of those [`Hub::save`] saw, the rest
+    /// next time.
+    fn tell(&self, saved: Option<&Saved>) {
         let mut state = self.state();
-        let removed = std::mem::take(&mut state.removed);
-        let mut sessions: Vec<SessionInfo> = (state.sessions.values_mut())
-            .filter_map(|live| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
+        let upto = saved.map_or(state.removed.len(), |s| s.removed.min(state.removed.len()));
+        let removed: Vec<String> = state.removed.drain(..upto).collect();
+        let mut sessions: Vec<SessionInfo> = (state.sessions.iter_mut())
+            .filter(|(id, _)| saved.is_none_or(|s| s.sessions.contains(*id)))
+            .filter_map(|(_, live)| std::mem::take(&mut live.announce).then(|| live.sent.clone()))
             .collect();
         if sessions.is_empty() && removed.is_empty() {
             return;
@@ -2853,7 +3262,15 @@ impl Hub {
     pub fn chat_changed(&self, chat_id: &str) {
         self.plugins_v2.core().chat_changed(chat_id);
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
-        let mut chat = (self.core.chat(chat_id)).map(|(c, e)| crate::requests::chat(c, e));
+        let mut chat = (self.core.chat(chat_id))
+            .or_else(|| {
+                // A closed thread's chat that only H7 keeps.
+                (self
+                    .closed_chats(&h7_core::Scope::All(PathBuf::new()))
+                    .into_iter())
+                .find(|(c, _)| c.id == chat_id)
+            })
+            .map(|(c, e)| crate::requests::chat(c, e));
         let mut state = self.state();
         for (id, live) in state.sessions.iter_mut() {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
@@ -3519,16 +3936,24 @@ impl Hub {
     }
 
     /// Puts one session to sleep if it is still idle with nobody on it,
-    /// and lets its log go. Its phase is held throughout, so no window
+    /// and lets its log go. Never one whose backend cannot resume: it
+    /// would lose its context. Its phase is held throughout, so no window
     /// attaches and no message wakes it in between. True if it slept.
     fn sleep_one(&self, session_id: &str, session: &Session, timeout: Duration) -> bool {
+        // Its next process could not continue the chat: it stays awake.
+        if !session.caps().resume {
+            return false;
+        }
         let transition = session.transition();
         let still = (self.state().sessions.get(session_id))
             .is_some_and(|live| live.clients.is_empty() && live.active.elapsed() >= timeout);
         if !still || !transition.sleep() {
             return false;
         }
-        if let Some(live) = self.state().sessions.get_mut(session_id) {
+        // Its chat is read back when it wakes: the log can go.
+        if session.caps().history
+            && let Some(live) = self.state().sessions.get_mut(session_id)
+        {
             // Still interrupted: the notice that says so is not in the
             // chat, so it stays after it.
             let mut since = Vec::new();
@@ -3630,12 +4055,14 @@ impl Hub {
             }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
-                // for scripts that listen for its `claude.*` kind.
+                // for scripts that listen for its `claude.*` kind, and
+                // v2 plugins that connected `Backends.Hook`.
                 Update::Event(h7_core::Event::Hook {
                     event,
                     input,
                     tool_use_id,
                 }) => {
+                    self.plugins_v2.core().hooked(session_id, &event, &input);
                     if let Some(session) = session {
                         self.plugins
                             .hook(session_id, session, &event, input, tool_use_id);
@@ -3912,7 +4339,10 @@ fn tell(hub: Weak<Hub>, woken: Receiver<()>) {
         // if no write follows. Looked at again soon while it does.
         h7_core::atomic::expire();
         retry |= h7_core::atomic::disk_full();
-        hub.tell();
+        // What the last save saw: a change made since waits for the next
+        // round (it woke this thread again).
+        let saved = hub.memory().saved.take();
+        hub.tell(saved.as_ref());
         hub.tell_disk();
         // v2 plugins' Sessions and Windows read the threads and windows.
         hub.plugins_v2.core().refresh();
@@ -3956,6 +4386,13 @@ const RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+
+/// What one [`Hub::save`] read the list from: the sessions there, and how
+/// many removed sessions were waiting to be told.
+struct Saved {
+    sessions: BTreeSet<String>,
+    removed: usize,
+}
 
 /// True for a thread nobody used: no chat yet, no message (none on its
 /// way either, see [`on_its_way`]), idle (no turn, no question), and not started in the
@@ -4088,8 +4525,27 @@ fn kept_of(id: &str, live: &Live, snapshot: &Snapshot, configured: bool) -> Opti
     let running = matches!(snapshot.phase, Phase::Busy | Phase::Waiting);
     // Approvals come back off only for a thread a plugin started so.
     let mode = Some(status.mode.clone()).filter(|m| m != BYPASS || live.plugin_bypass);
+    let caps = live.session.caps();
+    // A chat no new process can continue is not worth holding again.
+    if !caps.resume {
+        return None;
+    }
+    // A chat H7 cannot read back keeps H7's own transcript of it.
     Some(Kept {
+        backend: live.session.backend_id(),
+        legacy_transcript: Vec::new(),
+        recovery_error: None,
+        extra: Default::default(),
+        transcript: if caps.history {
+            Vec::new()
+        } else {
+            live.log.events().iter().map(Arc::clone).collect()
+        },
         id: Some(id.into()),
+        transcript_file: (!caps.history).then(|| {
+            use sha2::{Digest, Sha256};
+            format!("transcript-{:x}.json", Sha256::digest(id.as_bytes()))
+        }),
         chat_id,
         cwd: status.cwd.clone(),
         model: status.model.clone(),
@@ -4338,7 +4794,7 @@ const MEMORY_EVERY: Duration = Duration::from_secs(30);
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     live.shown = live.snapshot.version;
     let status = live.snapshot.status.clone();
-    let waiting = live.snapshot.waiting();
+    let (waiting, asks) = shown_ask(live.snapshot.waiting(), &live.asks);
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
     let since_ms = match (changed, live.sent.since_ms) {
@@ -4366,7 +4822,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         waiting,
         since_ms,
         action: live.action.clone(),
-        asks: (live.asks.first()).map(|(_, what)| what.clone()),
+        asks,
         // Windows only: a qa or debug client watching is nobody looking.
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
@@ -4552,6 +5008,19 @@ fn seq_for(live: &Live, conn: &Conn) -> u64 {
     }
 }
 
+/// Whether a thread's record says it waits, and what it asks: both from
+/// what the windows were sent. The session's status (`asking`) runs ahead
+/// of its events: a record read between an approval and its event would
+/// say the thread waits without saying for what, and one read between the
+/// answer and its event would still show the ask. So a thread waits only
+/// once its ask was published, and shows an ask only while it waits.
+fn shown_ask(asking: bool, asks: &[(String, String)]) -> (bool, Option<String>) {
+    match asks.first() {
+        Some((_, what)) if asking => (true, Some(what.clone())),
+        _ => (false, None),
+    }
+}
+
 /// Adds an ask to the session's list. Sent again with its id, it replaces
 /// the one before where that one was: the first still describes the card
 /// a window shows on top.
@@ -4632,7 +5101,7 @@ fn is_delta(event: &Event) -> bool {
 /// block (an interrupt) leaves no `text` event to replace them: that text
 /// stays, joined into one, where it began, so a window that attaches later
 /// sees it too.
-fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
+pub(crate) fn settle_deltas(log: &mut Vec<Arc<Event>>, by: &Event) {
     let cut_short = matches!(by, Event::TurnEnded { .. } | Event::Ended { .. });
     let mut partial: Option<(usize, String)> = None;
     if cut_short {
@@ -4756,6 +5225,27 @@ mod tests {
         if let Some(mut hook) = hook {
             hook();
         }
+    }
+
+    #[test]
+    fn a_switch_keeps_only_a_mode_the_new_backend_understands() {
+        // Claude Code and Codex share mode names.
+        assert_eq!(carried_mode("claude", "codex", "plan"), Some("plan"));
+        assert_eq!(
+            carried_mode("codex", "claude", "acceptEdits"),
+            Some("acceptEdits")
+        );
+        assert_eq!(carried_mode("claude", "claude", "default"), Some("default"));
+        // Approvals off, or a mode not known to both, is never carried.
+        assert_eq!(carried_mode("claude", "codex", BYPASS), None);
+        assert_eq!(carried_mode("claude", "codex", "dontAsk"), None);
+        // An ACP agent names its own modes: none crosses to or from one.
+        assert_eq!(carried_mode("claude", "opencode", "plan"), None);
+        assert_eq!(carried_mode("claude", "gemini", "default"), None);
+        assert_eq!(carried_mode("opencode", "claude", "build"), None);
+        assert_eq!(carried_mode("opencode", "claude", "plan"), None);
+        assert_eq!(carried_mode("my-acp", "codex", "plan"), None);
+        assert_eq!(carried_mode("gemini", "opencode", "plan"), None);
     }
 
     fn texts(log: &[Arc<Event>]) -> Vec<Event> {
@@ -4949,6 +5439,22 @@ mod tests {
             &diff[..20]
         );
         assert!(events::size(&*log[0]) <= events::MAX_EVENT);
+    }
+
+    // The status said waiting before the ask's event was published, so the
+    // threads list showed a waiting thread with no ask (and, once answered,
+    // a thread no longer waiting that still showed its ask).
+    #[test]
+    fn a_thread_waits_only_with_an_ask_to_show() {
+        let asks = vec![("a".to_owned(), "run ls".to_owned())];
+        assert_eq!(shown_ask(true, &[]), (false, None), "ask not published yet");
+        assert_eq!(
+            shown_ask(false, &asks),
+            (false, None),
+            "answered, event to come"
+        );
+        assert_eq!(shown_ask(false, &[]), (false, None));
+        assert_eq!(shown_ask(true, &asks), (true, Some("run ls".to_owned())));
     }
 
     #[test]
@@ -5159,6 +5665,7 @@ mod tests {
             epoch: 0,
             threads: Vec::new(),
             closed: Vec::new(),
+            closed_threads: Vec::new(),
         };
         let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
         hub.hold_queues();
@@ -5194,6 +5701,7 @@ mod tests {
             epoch: 0,
             threads: Vec::new(),
             closed: Vec::new(),
+            closed_threads: Vec::new(),
         };
         let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
         hub.memory().serving = true;
@@ -5257,6 +5765,7 @@ mod tests {
             epoch: 0,
             threads: Vec::new(),
             closed: Vec::new(),
+            closed_threads: Vec::new(),
         };
         let hub = Hub::new(core, &held, h7_lua::StoreBook::new(&h7));
         hub.memory().serving = true;
@@ -5358,5 +5867,88 @@ mod tests {
         std::fs::write(&config, "[ui]\ndecorations = [\"pins/pin\", \"agents\"]\n").unwrap();
         hub.read_decoration_order();
         assert_eq!(hub.surfaces.order(), ["pins/pin", "agents"]);
+    }
+
+    /// A thread closed after the list was saved and before the news went
+    /// out is told only once a later save has dropped it: a window never
+    /// hears it is gone while threads.json still holds it.
+    #[test]
+    fn news_tells_only_what_the_last_save_saw() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 1,
+            ..Default::default()
+        };
+        let hub = Hub::new(core, &held, StoreBook::new(&home));
+        hub.reopen(Vec::new(), Vec::new(), false);
+        // The news thread's round for the reopen, out of the way.
+        thread::sleep(COALESCE * 4);
+
+        hub.save().unwrap();
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 0);
+        // Closed between the save and the news.
+        hub.state().removed.push("s1-1".into());
+        hub.tell(Some(&saved));
+        assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
+
+        // The next round's save saw it, so its news tells it.
+        hub.save().unwrap();
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 1);
+        hub.tell(Some(&saved));
+        assert!(hub.state().removed.is_empty());
+    }
+
+    /// A save that could not write still let the news tell every window a
+    /// thread was gone, while threads.json held it: a crash then brought
+    /// it back. Now it is told once a save that drops it gets through.
+    #[test]
+    fn news_never_tells_a_close_the_save_could_not_keep() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 1,
+            ..Default::default()
+        };
+        let hub = Hub::new(core, &held, StoreBook::new(&home));
+        hub.reopen(Vec::new(), Vec::new(), false);
+        // The news thread's round for the reopen, out of the way.
+        thread::sleep(COALESCE * 4);
+
+        // Closed, and threads.json cannot be written: a folder is in its way.
+        hub.state().removed.push("s1-1".into());
+        hub.memory().closed_threads_changed = true;
+        let file = kept::path(&home);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(hub.save().is_err());
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 0);
+        hub.tell(Some(&saved));
+        assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
+
+        // Room again: the next save keeps it, and its news tells it.
+        std::fs::remove_dir_all(&file).unwrap();
+        hub.save().unwrap();
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 1);
+        hub.tell(Some(&saved));
+        assert!(hub.state().removed.is_empty());
     }
 }

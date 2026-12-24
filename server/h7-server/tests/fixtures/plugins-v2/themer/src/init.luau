@@ -11,8 +11,9 @@ local TOKENS = {
 	"create", "run", "fail", "web", "mcp", "agent", "think", "think_txt",
 	"plan", "add_fg", "del_fg", "add_bg", "del_bg", "diff_txt", "sel_bg",
 	"meter_on", "meter_off", "agent_band", "agent_rail", "head_bg",
-	"badge_bg", "badge_fg", "gold", "forge_1", "forge_2", "forge_3",
-	"forge_4", "forge_light",
+	"badge_bg", "badge_fg", "src_h7", "src_claude", "src_user",
+	"src_project", "src_skill", "src_plugin", "src_script", "gold",
+	"forge_1", "forge_2", "forge_3", "forge_4", "forge_light",
 }
 
 local palette = { bg = "#0c0c0c" }

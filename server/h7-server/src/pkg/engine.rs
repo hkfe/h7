@@ -29,7 +29,7 @@ use crate::seed::{self, Entry, Lock};
 use place::{Change, Files, place_all, recover};
 
 /// Where H7 fetches the index from.
-pub const INDEX_URL: &str = "https://h7.dev/plugins/";
+pub const INDEX_URL: &str = "https://h7.adam.lol/plugins/";
 
 /// What a lockfile entry of a registry install says it came from.
 pub const FROM_REGISTRY: &str = "registry";
@@ -872,6 +872,8 @@ pub fn verify(
 /// the index does, and its `[h7]` table allows this H7 (the index's `h7`
 /// range is signed with the index but not with the build, and the loader
 /// reads `[h7]`, so a mismatch would install a plugin that never loads).
+/// Its paths use no token its tier may not use (`$home` in a community
+/// build: spec 9.2), which the runtime would leave out of its grant.
 fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Result<(), String> {
     let what = format!("{} {}", pick.name, pick.version);
     let text = (files.iter())
@@ -890,6 +892,14 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Res
             "{what}: its plugin.toml says {} {}",
             manifest.name, manifest.version
         ));
+    }
+    let tier = match pick.build.tier {
+        keys::Tier::Official => h7_api::registry::Tier::Official,
+        keys::Tier::Verified => h7_api::registry::Tier::Verified,
+        keys::Tier::Community => h7_api::registry::Tier::Community,
+    };
+    if let Some(why) = crate::plugins_v2::consent::refused(&manifest, tier).first() {
+        return Err(format!("{what}: {why}"));
     }
     let deps: BTreeMap<String, VersionReq> = (manifest.dependencies.into_iter())
         .filter(|(_, d)| !d.optional)

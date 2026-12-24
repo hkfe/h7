@@ -1121,6 +1121,21 @@ export type UsageLimits = {
 	Limited: boolean,
 }
 
+--- The thread's goal (Claude Code's `/goal`), from its last goal event.
+--- @since 2.0
+export type SessionGoal = {
+	--- What the agent works toward.
+	Condition: string,
+	--- "set": it works toward it; "unmet": a check at the end of a turn
+	--- found it not met yet, and it goes on; "met": a turn ended with it
+	--- met, and it is off now; "cleared": the user cleared it.
+	State: "set" | "unmet" | "met" | "cleared",
+	--- Why the last check found it unmet, if it said.
+	Reason: string?,
+	--- When it reached State (Unix ms).
+	AtMs: number,
+}
+
 --- A tool call, described the same way for every backend (the canonical
 --- ToolView from h7-backend; no plugin parses Claude's tool names).
 --- @since 2.0
@@ -1285,6 +1300,11 @@ declare extern type Session with
 	--- @scope read
 	--- @since 2.0
 	Limits: ReadValue<UsageLimits?>
+	--- The goal, once one was set; nil before. It stays after it is met or
+	--- cleared, with that State.
+	--- @scope read
+	--- @since 2.0
+	Goal: ReadValue<SessionGoal?>
 	--- Messages waiting to be sent after the turn (the persistent queue).
 	--- @scope read
 	--- @since 2.0
@@ -1447,7 +1467,9 @@ end
 -- live value. `h7 plugin check` fails when the key is not declared or its type
 -- does not match the getter. A setting declared optional = true with no
 -- default has no value until set: read it with a Maybe getter (MaybeBool,
--- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires.
+-- MaybeNumber, MaybeString, MaybeList), which `h7 plugin check` requires. A
+-- Maybe getter reads any setting of its kind. A secret is never read here:
+-- Secrets:Get reads it.
 
 --- The same getters, with a folder's .h7/config.toml applied on top.
 --- @since 2.0
@@ -1495,6 +1517,9 @@ declare extern type Settings with
 	function MaybeList(self, key: string): ReadValue<{ string }?>
 	--- The settings as a folder sees them: a repo's .h7/config.toml may set a
 	--- declared setting that has `folder = true`, never a secret, never hosts.
+	--- The file is the one at the folder's repository root (Workspace's
+	--- Root), so a folder inside a repo sees the repo's file; a folder in
+	--- no repository reads its own .h7/config.toml.
 	--- A Session stands for its thread's folder (no sessions.read needed).
 	--- A string folder must be in $workspace, with the same home and
 	--- network-path rules as Git.d.luau's header: outside it, For returns
@@ -1502,7 +1527,9 @@ declare extern type Settings with
 	--- (so it does not tell whether that folder's file sets anything).
 	--- @since 2.0
 	function For(self, folder: string | Session): SettingsView
-	--- A key changed (in config.toml, /plugins, or a folder's file).
+	--- A key changed (in config.toml, /plugins, or a folder's file). A
+	--- folder's file is watched once For has read it: an edit fires Changed
+	--- and the views follow within about a second.
 	--- @signal
 	--- @since 2.0
 	Changed: Signal<string>
@@ -1646,20 +1673,26 @@ export type RunSpec = {
 	--- is the default Cwd. A handle is enough (Window.Session,
 	--- Folder.Sessions, Invocation.Session): no sessions.read needed.
 	--- Default: the invoking thread; with none (a timer, a background
-	--- callback), H7's own environment, never one guessed from Cwd.
+	--- callback), H7's own environment, never one guessed from Cwd. A
+	--- value that is not the Session of an open thread throws
+	--- h7/bad_argument.
 	Session: Session?,
-	--- Default: Session's folder, else the H7 home.
+	--- Default: Session's folder, else the H7 home. A relative one is from
+	--- there. It never chooses the environment. Not a folder: h7/bad_argument.
 	Cwd: string?,
 	--- Written to stdin.
 	Input: string?,
-	--- Default 30000; at most 600000.
+	--- Default 30000; more than 600000 is taken as 600000, and 0 or less
+	--- is h7/bad_argument. Past it, the program and what it started are
+	--- stopped: h7/exec_timeout.
 	TimeoutMs: number?,
 	--- Extra variables for the child. Program is resolved against the
 	--- thread's environment before Env is applied, so Env cannot change
 	--- which program runs. PATH, PATHEXT and loader variables (LD_*,
 	--- DYLD_*) are refused with h7/exec_denied. Names are compared ignoring
 	--- case on Windows, where variables are case-insensitive, so Path and
-	--- pathext are refused there too. Secrets cannot be passed.
+	--- pathext are refused there too. A name that is empty or holds = gives
+	--- h7/bad_argument. Secrets cannot be passed.
 	Env: { [string]: string }?,
 }
 
@@ -1674,14 +1707,21 @@ export type RunResult = {
 }
 
 declare extern type Exec with
-	--- Fails (no result) with h7/exec_denied, h7/exec_not_found, h7/exec_timeout.
+	--- Throws at once: h7/bad_argument for a spec that is not a table, no
+	--- Program, a wrong Args, Env or Session; h7/exec_denied when the plugin
+	--- declares no programs. The Future fails (no result) with
+	--- h7/exec_denied (an undeclared Program, a refused Env variable),
+	--- h7/exec_not_found, h7/exec_timeout, h7/bad_argument (a wrong Cwd or
+	--- TimeoutMs, a bad Env name, a thread closed meanwhile) and
+	--- h7/too_many (the plugin already has 8 runs going).
 	--- A non-zero exit is a result, not an error.
 	--- @scope programs
 	--- @since 2.0
 	function Run(self, spec: RunSpec): Future<RunResult>
 	--- Whether program is found on the PATH of session's environment, as
 	--- Run would resolve it (for health checks). Default as RunSpec.Session:
-	--- the invoking thread; with none, H7's own environment.
+	--- the invoking thread; with none, H7's own environment. False for an
+	--- undeclared program, and for a session that is not an open thread.
 	--- @since 2.0
 	function Has(self, program: string, session: Session?): boolean
 end
@@ -1707,7 +1747,9 @@ end
 -- nothing to $workspace for a plugin whose tier may not use $home (spec
 -- 9.2; Community): that would reach ~/.ssh, the shell profiles and the
 -- Startup folder, which the list below does not cover. Git and Workspace
--- use this same $workspace.
+-- use this same $workspace. For such a plugin an absolute path it declares
+-- that is the user's home or holds it covers nothing either, and $home is
+-- refused at install (and left out of its grant).
 --
 -- $data is <home>/plugin-data/<name>/files: Storage keeps store.json and
 -- its purge markers one level up, out of Fs's reach, so Fs cannot get
@@ -1752,9 +1794,14 @@ declare extern type Fs with
 	--- @scope read
 	--- @since 2.0
 	function Read(self, path: string): string?
+	--- Whether a file or folder is there. False outside read and on the
+	--- paths the header refuses.
 	--- @scope read
 	--- @since 2.0
 	function Exists(self, path: string): boolean
+	--- A folder's entries, sorted by name, or nil: no such folder, outside
+	--- read, or on the paths the header refuses. A link is listed as
+	--- itself, not followed (Dir false). Size is 0 for a folder.
 	--- @scope read
 	--- @since 2.0
 	function List(self, dir: string): { DirEntry }?
@@ -1763,9 +1810,12 @@ declare extern type Fs with
 	--- @scope write
 	--- @since 2.0
 	function Write(self, path: string, text: string): (boolean, H7Error?)
-	--- Pure path helpers; no permission is checked.
+	--- path joined onto dir; an absolute path replaces dir. A pure path
+	--- helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Join(self, dir: string, path: string): string
+	--- The folder that holds path, or nil for a root or a bare name. A
+	--- pure path helper: no file is touched and no permission is checked.
 	--- @since 2.0
 	function Parent(self, path: string): string?
 end
@@ -1801,7 +1851,8 @@ end
 export type Note = {
 	Title: string,
 	Body: string,
-	--- A later note with the same tag replaces this one.
+	--- A later note with the same tag replaces this one where the OS
+	--- supports it (Linux, FreeBSD); elsewhere notes stack.
 	Tag: string?,
 	Urgency: ("low" | "normal" | "critical")?,
 	--- The thread a click opens, where the OS supports actions.
@@ -1809,7 +1860,11 @@ export type Note = {
 }
 
 declare extern type Notify with
-	--- true once handed to the OS; false and h7/too_many or h7/unavailable.
+	--- true once handed to the OS. false and an error when the note is not
+	--- shown: h7/too_many past 6 notes a minute, h7/unavailable when
+	--- notifications are off or cannot be shown now. Throws h7/bad_argument
+	--- for a missing or blank Title, a missing Body, an Urgency that is not
+	--- low, normal or critical, or a Session that is not one.
 	--- @since 2.0
 	function Send(self, note: Note): (boolean, H7Error?)
 end
@@ -1856,13 +1911,18 @@ end
 
 declare extern type Clipboard with
 	--- Copy in this window (default: the focused one). false if it cannot.
+	--- Fails with h7/bad_argument for text over 1 MiB; a win that is not a
+	--- Window or nil raises h7/bad_argument.
 	--- @since 2.0
 	function Copy(self, text: string, win: Window?): Future<boolean>
-	--- Only during a key or command the user invoked: inside a CommandSpec
-	--- or MapSpec Run, for inv.Window, and before that Run first yields
-	--- (awaits a Future or waits). Anywhere else (IdleSpec.Run,
-	--- CommandSpec.Complete, a timer, a signal, another window, or after
-	--- the first yield) it reads nothing and the Future gives nil.
+	--- Only during a key or command the user invoked: call it inside a
+	--- CommandSpec or MapSpec Run, for inv.Window, before that Run returns.
+	--- A Run cannot Await (h7/not_async) and a Tasks:Spawn runs after it,
+	--- so take the text with Then:
+	--- `Clipboard:Read(inv.Window):Then(function(text) ... end)`.
+	--- Anywhere else (IdleSpec.Run, CommandSpec.Complete, a timer, a
+	--- signal, a task, another window) it reads nothing and the Future
+	--- gives nil. A win that is not a Window raises h7/bad_argument.
 	--- @scope read
 	--- @since 2.0
 	function Read(self, win: Window): Future<string?>
@@ -2271,6 +2331,7 @@ end
 -- apis/log/Log.d.luau
 -- Log: the plugin's log (in /plugins, `l`) and its declared problems.
 -- Log lines never show in the chat; problems do, rate-limited.
+-- A line's fields must be JSON: log a caught error as tostring(err).
 
 declare extern type Log with
 	--- @since 2.0
@@ -2283,7 +2344,9 @@ declare extern type Log with
 	--- `l` opens the log) and record it for /plugins. Returns the error value.
 	--- @since 2.0
 	function Problem(self, code: string, vars: { [string]: any }?): H7Error
-	--- Problem, then raise it.
+	--- Problem, then raise it. Like every H7 error, what it raises reads
+	--- "<plugin>/<code>: <message>" (tostring(err) after a pcall); it is
+	--- not the H7Error table Problem returns, so err.code is nil.
 	--- @since 2.0
 	function Fail(self, code: string, vars: { [string]: any }?): never
 end

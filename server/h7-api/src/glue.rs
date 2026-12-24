@@ -36,12 +36,55 @@ pub fn field<T: FromLua>(table: &Table, record: &str, key: &str) -> mlua::Result
     })
 }
 
+/// How many table entries one conversion of a Lua value to JSON may
+/// walk. The conversion runs in Rust, where the budget cannot stop it:
+/// 3 million entries took a second.
+pub const JSON_ENTRIES: usize = 1 << 18;
+
+/// Refuses a value with more than [`JSON_ENTRIES`] table entries, before
+/// `from_value` converts it. A table reached twice counts twice, as the
+/// conversion walks it twice. A table that holds itself, or one nested
+/// deeper than the conversion's own limit, is not walked further: the
+/// conversion refuses it with its own error.
+pub fn check_json_size(value: &Value) -> mlua::Result<()> {
+    fn walk(
+        value: &Value,
+        left: &mut usize,
+        path: &mut Vec<*const std::ffi::c_void>,
+    ) -> mlua::Result<()> {
+        let Value::Table(table) = value else {
+            return Ok(());
+        };
+        let at = table.to_pointer();
+        if path.len() >= DEPTH || path.contains(&at) {
+            return Ok(());
+        }
+        path.push(at);
+        table.for_each(|_: Value, value: Value| {
+            if *left == 0 {
+                return Err(bad_argument(format!(
+                    "more than {JSON_ENTRIES} entries, too many to convert to JSON"
+                )));
+            }
+            *left -= 1;
+            walk(&value, left, path)
+        })?;
+        path.pop();
+        Ok(())
+    }
+    /// mlua's `recursion_limit`.
+    const DEPTH: usize = 128;
+    let mut left = JSON_ENTRIES;
+    walk(value, &mut left, &mut Vec::new())
+}
+
 /// A Luau `JsonObject`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JsonObject(pub serde_json::Map<String, serde_json::Value>);
 
 impl FromLua for JsonObject {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
+        check_json_size(&value)?;
         lua.from_value(value)
             .map(JsonObject)
             .map_err(|err| bad_argument(format!("not a JSON object: {err}")))
@@ -60,6 +103,7 @@ pub struct Json(pub serde_json::Value);
 
 impl FromLua for Json {
     fn from_lua(value: Value, lua: &Lua) -> mlua::Result<Self> {
+        check_json_size(&value)?;
         lua.from_value(value)
             .map(Json)
             .map_err(|err| bad_argument(format!("not a JSON value: {err}")))

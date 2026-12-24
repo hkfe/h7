@@ -72,11 +72,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REGISTRY = "plugins"
-#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text).
+#: Where the frozen v1 indexes are, and their SHA-256 (of the LF text). They
+#: were frozen as 0.4.1 left them on staging (with the backend plugin).
 FROZEN_DIR = "plugin-registry"
 FROZEN = {
-    "index.json": "23a9d1f3af318066f3946a1bcfae021f061f5c9e67489dd415548db7fa86fb86",
-    "index.v2.json": "2eae4c311f6e4a1b35d480652f78ed9d551351317bc1efd64f92835b9e1f3f3b",
+    "index.json": "3f42f3888e5f88ac4c8badb6af367976e6a1152a83089d861a4244cdd4dd7d41",
+    "index.v2.json": "82e3789818dbb6a24b0eb93c90c11bd5fd1e08c84a3bce76c032da8ba882971e",
 }
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -496,10 +497,11 @@ def embedding_problems(root: Path) -> list[str]:
     if 'include!(concat!(env!("OUT_DIR"), "/defaults.rs"))' not in seed.read_text(encoding="utf-8"):
         problems.append("server/h7-server/src/seed.rs: does not seed the defaults build.rs embeds")
     # builtin.luau is H7's own commands, not a plugin; bridges/ holds v1
-    # modules h7.require gives while the v2 plugin runs (plugins.rs).
+    # modules h7.require gives while the v2 plugin runs (plugins.rs); a
+    # .d.luau is a service's type definitions (apis/), not plugin code.
     for rs in sorted((server / "src").rglob("*.rs")):
         for path in EMBED.findall(rs.read_text(encoding="utf-8")):
-            if path != "builtin.luau" and not path.startswith("bridges/"):
+            if path != "builtin.luau" and not path.startswith("bridges/") and not path.endswith(".d.luau"):
                 rel = rs.relative_to(root).as_posix()
                 problems.append(f"{rel}: embeds {path} by hand; mark the plugin default = true in {REGISTRY}/registry.toml instead")
     return problems

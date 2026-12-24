@@ -498,7 +498,7 @@ fn end_value(lua: &Lua, end: &BackgroundEnd) -> mlua::Result<Value> {
 
 /// A thread for a signal: its Session handle with `sessions.read`, else
 /// `{ Id }`.
-fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result<Value> {
+pub(super) fn thread_value(lua: &Lua, core: &Core, grant: &Grant, id: &str) -> mlua::Result<Value> {
     let handle = session_handle(core, lua, grant, id)?;
     if !handle.is_nil() {
         return Ok(handle);

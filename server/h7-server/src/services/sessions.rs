@@ -8,7 +8,8 @@
 //!   one. A new id fires `Opened`; an id that left the list fires `Closed`.
 //! - The hub's delivery seam hands each backend event to
 //!   [`SessionsService::event`]. It feeds the values the snapshot does
-//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`) and the signals.
+//!   not carry (`Context`, `CostUsd`, `Todos`, `Limits`, `Goal`) and the
+//!   signals.
 //!   Text and thinking deltas never reach plugins.
 //! - Signals are queued per plugin and run by [`SessionsService::pump`]
 //!   after the entry that fired them, never inside it.
@@ -79,6 +80,21 @@ pub struct Snapshot {
     pub backend: String,
     /// Messages waiting for the turn to end (the persistent queue, R2).
     pub queued: Vec<String>,
+    /// What the hub already knows of the thread when Sessions first lists
+    /// it: a chat reopened from history has its context, cost, todos and
+    /// model before any event comes.
+    pub seed: Seed,
+}
+
+/// A thread's state as the hub holds it, before Sessions saw its events.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seed {
+    pub model: Option<String>,
+    /// Tokens used, and the window (0 when unknown).
+    pub context: (u64, u64),
+    /// The chat's total cost so far; none when nothing was spent.
+    pub cost: Option<f64>,
+    pub todos: Vec<Todo>,
 }
 
 /// The hub's registry and drive seam (D3), as Sessions needs it.
@@ -258,6 +274,16 @@ struct Turn {
     interrupted: bool,
 }
 
+/// The chat's goal (Claude Code's `/goal`), from its last `Goal` event.
+struct Goal {
+    condition: String,
+    /// `set`, `unmet`, `met` or `cleared`.
+    state: String,
+    reason: Option<String>,
+    /// When the event came.
+    at_ms: u64,
+}
+
 /// One session and what its events taught.
 struct Live {
     snap: Snapshot,
@@ -268,6 +294,7 @@ struct Live {
     cost: Option<f64>,
     todos: Vec<Todo>,
     limits: Option<Limits>,
+    goal: Option<Goal>,
     calls: BTreeMap<String, Call>,
     turn: Turn,
     /// Messages plugins sent, waiting for their `UserMessage`.
@@ -279,13 +306,14 @@ struct Live {
 impl Live {
     fn new(snap: Snapshot) -> Self {
         Self {
-            snap,
             closed: false,
             ended: false,
-            context: (0, 0),
-            cost: None,
-            todos: Vec::new(),
+            context: snap.seed.context,
+            cost: snap.seed.cost,
+            todos: snap.seed.todos.clone(),
+            snap,
             limits: None,
+            goal: None,
             calls: BTreeMap::new(),
             turn: Turn::default(),
             sent_by: VecDeque::new(),
@@ -402,6 +430,7 @@ enum Field {
     Windows,
     Limits,
     Queued,
+    Goal,
 }
 
 const FIELDS: &[(&str, Field)] = &[
@@ -421,6 +450,7 @@ const FIELDS: &[(&str, Field)] = &[
     ("Windows", Field::Windows),
     ("Limits", Field::Limits),
     ("Queued", Field::Queued),
+    ("Goal", Field::Goal),
 ];
 
 /// What a VM holds: one handle per session, so the same thread is the
@@ -594,6 +624,18 @@ impl SessionsService {
             }
             Event::Notice { text } => fired.push(Fired::Notice(id.into(), text.clone())),
             Event::Limits(limits) => live.limits = Some(limits.clone()),
+            Event::Goal {
+                condition,
+                state,
+                reason,
+            } => {
+                live.goal = Some(Goal {
+                    condition: condition.clone(),
+                    state: state.clone(),
+                    reason: reason.clone(),
+                    at_ms: now,
+                });
+            }
             Event::TurnEnded {
                 context_tokens,
                 context_window,
@@ -870,7 +912,7 @@ impl SessionsService {
             Field::ChatId => text(info.chat_id.as_deref())?,
             Field::Title => text(Some(&info.title))?,
             Field::Name => text(info.name.as_deref())?,
-            Field::Model => text(info.model.as_deref())?,
+            Field::Model => text(info.model.as_deref().or(live.snap.seed.model.as_deref()))?,
             Field::Mode => text(Some(&info.mode))?,
             Field::Effort => text(info.effort.as_deref())?,
             Field::State => text(Some(live.state()))?,
@@ -915,6 +957,17 @@ impl SessionsService {
                 }
                 Value::Table(list)
             }
+            Field::Goal => match &live.goal {
+                None => Value::Nil,
+                Some(g) => {
+                    let t = lua.create_table()?;
+                    t.set("Condition", g.condition.as_str())?;
+                    t.set("State", g.state.as_str())?;
+                    t.set("Reason", g.reason.as_deref())?;
+                    t.set("AtMs", g.at_ms)?;
+                    Value::Table(t)
+                }
+            },
         })
     }
 
