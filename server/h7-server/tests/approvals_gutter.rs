@@ -55,6 +55,13 @@ async fn approvals_marks_the_row_it_turned_into_ask() {
     let mut client = Client::connect(&server.endpoint).await;
     let hello = client.hello_v8(window()).await.unwrap();
     let window = hello["conn"].as_u64().unwrap();
+    // As a window does first: ui.load waits for the eager plugins (the
+    // narrower among them). The gate waits for them only GATE_DEADLINE,
+    // less than a loaded CI runner may take to load them all.
+    client
+        .request(json!({"type":"ui.load","cwd":chat}))
+        .await
+        .unwrap();
     let opened = client
         .request(json!({"type":"session.open","cwd":chat}))
         .await
