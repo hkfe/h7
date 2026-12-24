@@ -240,6 +240,23 @@ Input:Command({ Name = "costs", Run = function()
         pending.checks, pending.err = checks, err
     end)
 end })
+-- The profiler's fields (M3.8), of boss itself once its profile is in.
+Input:Command({ Name = "profiled", Run = function()
+    local me = Plugins:Costs():Get().boss
+    assert(me.Trigger == "start (eager)", tostring(me.Trigger))
+    assert(me.Calls >= 1 and me.TotalMs >= 0 and me.P95Ms ~= nil, tostring(me.Calls))
+    assert(type(me.RecomputesPerSec) == "number" and type(me.LoadMs) == "number")
+    local entry
+    for _, e in me.Entries do
+        if e.Kind == "command" then
+            entry = e
+        end
+    end
+    assert(entry ~= nil and entry.Count >= 1 and entry.TotalMs >= entry.MaxMs, "no command entry")
+    -- A plugin that ran no entry yet has no p95.
+    local other = Plugins:Costs():Get().other
+    assert(other.Calls == 0 and other.P95Ms == nil and other.TotalMs == 0)
+end })
 Input:Command({ Name = "healthy", Run = function()
     assert(type(pending.checks) == "table", tostring(pending.err))
 end })
@@ -257,7 +274,7 @@ Input:Command({ Name = "self", Run = function() Plugins:Enable("boss", false) en
 
 fn boss(home: &Path) {
     let commands: String = [
-        "reload", "reloaded", "off", "on", "costs", "healthy", "all", "self",
+        "reload", "reloaded", "off", "on", "costs", "profiled", "healthy", "all", "self",
     ]
     .iter()
     .map(|c| format!("[commands.{c}]\ndescription = \"{c}\"\n"))
@@ -336,6 +353,14 @@ fn the_manage_scope_reloads_turns_off_and_reads_a_plugin() {
     assert_eq!(runtime.run_command("on", "other", 1), Some(Ran::Done));
     wait_until("loaded again", || vm().is_some());
     assert_eq!(runtime.run_command("costs", "", 1), Some(Ran::Done));
+    // Costs was read: the server's loop asks the VMs for their profiles
+    // (it does not run here, so the test asks).
+    let mut profiles = BTreeMap::new();
+    wait_until("the profiles are in", || {
+        runtime.inner.extra.profile(&runtime.inner, &mut profiles);
+        runtime.inner.pump(&mut pumped);
+        runtime.run_command("profiled", "", 1) == Some(Ran::Done)
+    });
     wait_until("the checks are in", || {
         runtime.inner.pump(&mut pumped);
         runtime.run_command("healthy", "", 1) == Some(Ran::Done)
