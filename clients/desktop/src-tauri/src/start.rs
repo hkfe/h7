@@ -304,7 +304,7 @@ pub async fn connect_or_start(
 }
 
 /// Connects; when nothing listens, starts the installed server, which gets
-/// the user's PATH (`search_path`). With the client comes what a server
+/// the user's PATH and variables (`search_path`). With the client comes what a server
 /// started here will not find; none if it ran already.
 pub async fn connect_or_launch(
     address: &Address,
@@ -324,11 +324,16 @@ async fn launch(
         done => return done.map(|client| (client, None)),
     }
     let path = server()?;
-    let Found { path: on, lacks } = found.await;
+    let Found {
+        vars,
+        path: on,
+        lacks,
+    } = found.await;
     let mut started = false;
     let server = || {
         started = true;
         let mut command = command(&path, &address.home);
+        command.envs(vars);
         if let Some(on) = on {
             command.env("PATH", on);
         }
@@ -444,17 +449,18 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let address = Address::of(&temp.path().join("h7")).unwrap();
         let (script, out) = (temp.path().join("server"), temp.path().join("path"));
-        let body = format!("echo \"$PATH\" > '{}'", out.display());
+        let body = format!("echo \"$PATH $SOME_KEY\" > '{}'", out.display());
         search_path::tests::fake::script(&script, &body);
         let found = async {
             Found {
                 path: Some("/found/bin:/bin".into()),
+                vars: vec![("SOME_KEY".into(), "a key".into())],
                 lacks: Vec::new(),
             }
         };
         let done = launch(&address, || Ok(script), found).await;
         assert!(done.is_err());
-        assert_eq!(fs::read_to_string(&out).unwrap(), "/found/bin:/bin\n");
+        assert_eq!(fs::read_to_string(&out).unwrap(), "/found/bin:/bin a key\n");
     }
 
     #[cfg(unix)]
@@ -480,6 +486,7 @@ mod tests {
             other = tokio::net::UnixListener::bind(&address.endpoint).ok();
             Found {
                 path: None,
+                vars: Vec::new(),
                 lacks: vec!["claude"],
             }
         };

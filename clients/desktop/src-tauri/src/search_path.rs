@@ -1,11 +1,15 @@
-//! The PATH of a server this app starts. Started from Finder, the Windows
-//! start menu or a Linux launcher, the app has a short or an old one, on
-//! which claude, node and git may be missing: threads opened here run with
-//! the server's (see server/h7-core/src/env.rs).
+//! The PATH of a server this app starts, and what else a terminal would
+//! give it. Started from Finder, the Windows start menu or a Linux
+//! launcher, the app has a short or an old PATH, on which claude, node and
+//! git may be missing, and none of the user's API keys, proxies or
+//! `CLAUDE_CONFIG_DIR`: threads opened here run with the server's (see
+//! server/h7-core/src/env.rs).
 //!
-//! macOS and Linux: the user's login shell says its PATH, once for each
-//! start of a server. Windows: the system's own settings do. Nothing but
-//! PATH is taken, it goes to that server only, and never to the page.
+//! macOS and Linux: the user's login shell says them, once for each start
+//! of a server. Windows: the system's own settings give the PATH, and the
+//! app has the other variables set there already. They go to that server
+//! only. There may be secrets among them: they are never written down,
+//! logged, or told the page.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -26,9 +30,42 @@ const LIMIT: Duration = Duration::from_secs(5);
 /// The most folders taken from the shell or the system.
 const MOST_FOLDERS: usize = 256;
 
-/// What a new server gets, and what it will not find.
-#[derive(Debug, Default)]
+/// The most variables taken from the shell.
+const MOST_VARS: usize = 1000;
+
+/// What is the asked shell's own, and what says which H7 this app is of:
+/// the server must be the one the app looks for.
+const NOT_TAKEN: [&str; 13] = [
+    "PATH",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "TERM",
+    "COLUMNS",
+    "LINES",
+    "TTY",
+    "PS1",
+    "PROMPT",
+    "H7_HOME",
+    "H7_SERVER",
+];
+
+/// A variable's name and value.
+pub type Var = (OsString, OsString);
+
+/// What the user's login shell says it has.
+pub struct Shell {
+    pub path: OsString,
+    pub vars: Vec<Var>,
+}
+
+/// What a new server gets, and what it will not find. No `Debug`: a value
+/// may be a secret and must not reach a log.
+#[derive(Default)]
 pub struct Found {
+    /// The variables the shell has and the app has not, or otherwise.
+    pub vars: Vec<Var>,
     /// The server's PATH; none: the app's own, as it is.
     pub path: Option<OsString>,
     /// Programs that are not on it and that H7 needs.
@@ -70,20 +107,47 @@ impl App {
 /// `ask` gives the PATH of the user's login shell. The usual folders are
 /// always added, last: a terminal may lack them too, and there they put
 /// nothing before the folders of an active venv.
-fn look(home: &Path, app: &App, ask: impl FnOnce() -> Option<OsString>) -> Found {
+fn look(home: &Path, app: &App, ask: impl FnOnce() -> Option<Shell>) -> Found {
     let own = app.path.as_deref();
     let asked = if from_terminal(app.term.as_deref()) {
         None
     } else {
         ask()
     };
+    let (asked, vars) = asked.map_or((None, Vec::new()), |shell| {
+        (
+            Some(shell.path),
+            taken(shell.vars, |name| std::env::var_os(name)),
+        )
+    });
     let path = joined(&folders(asked.as_deref()), own, &app.usual);
     let on = path.as_deref().or(own).unwrap_or_default();
     let missing = program_on("claude", on, cfg!(windows)).is_none() && !names_claude(home);
     Found {
+        vars,
         lacks: missing.then_some("claude").into_iter().collect(),
         path,
     }
+}
+
+/// Of the shell's variables those a server started in a terminal would
+/// have and one started here would not. `own` gives the app's.
+fn taken(vars: Vec<Var>, own: impl Fn(&OsStr) -> Option<OsString>) -> Vec<Var> {
+    (vars.into_iter())
+        .filter(|(name, value)| {
+            name.to_str().is_some_and(is_var) && own(name).as_ref() != Some(value)
+        })
+        .take(MOST_VARS)
+        .collect()
+}
+
+/// Whether `name` is a plain variable's (bash exports functions too, as
+/// `BASH_FUNC_x%%`), and none of [`NOT_TAKEN`].
+fn is_var(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !name.starts_with("TERM_")
+        && !NOT_TAKEN.contains(&name)
 }
 
 /// A terminal's shell gave the app its PATH already, perhaps with a venv
@@ -95,14 +159,14 @@ fn from_terminal(term: Option<&OsStr>) -> bool {
 }
 
 #[cfg(unix)]
-fn ask() -> Option<OsString> {
+fn ask() -> Option<Shell> {
     let set = std::env::var_os("SHELL").map(PathBuf::from);
     login_shell(set, user_shell()).and_then(|shell| shell::ask(&shell, SHELL_LIMIT))
 }
 
 /// Windows has no login shell.
 #[cfg(windows)]
-fn ask() -> Option<OsString> {
+fn ask() -> Option<Shell> {
     None
 }
 
@@ -255,16 +319,17 @@ mod shell {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
+    use super::{Shell, Var};
     use crate::start::own_session;
 
     /// The most read of what the shell prints: its start files may print too.
-    const MOST_OUTPUT: usize = 64 * 1024;
+    const MOST_OUTPUT: usize = 1024 * 1024;
     /// How often it is seen whether the shell has ended.
     const STEP: Duration = Duration::from_millis(20);
 
-    /// The PATH that `shell` has as the user's login shell; none if it does
-    /// not say one within `limit`.
-    pub fn ask(shell: &Path, limit: Duration) -> Option<OsString> {
+    /// What `shell` has as the user's login shell; none if it says no PATH
+    /// within `limit`.
+    pub fn ask(shell: &Path, limit: Duration) -> Option<Shell> {
         let deadline = Instant::now() + limit;
         // New each time, so no start file prints it by chance.
         let mark = format!("{:016x}", RandomState::new().build_hasher().finish());
@@ -276,16 +341,37 @@ mod shell {
         // can be ended with it.
         own_session(&mut command);
         let mut child = command.spawn().ok()?;
-        let (path, ended) = read(&mut child, &mark, deadline);
+        let (said, ended) = read(&mut child, &mark, deadline);
+        let path = between(&said, &mark, PATH);
         if !ended {
             // One that answered may finish: zsh writes its history last.
             let until = path.as_ref().map_or_else(Instant::now, |_| deadline);
             end(child, until);
         }
-        path.map(OsString::from_vec)
+        Some(Shell {
+            path: OsString::from_vec(path?),
+            vars: vars(&between(&said, &mark, VARS).unwrap_or_default()),
+        })
     }
 
-    /// Runs `shell` as a login shell that says its PATH between two marks.
+    /// `env -0`: each variable with a zero after it, as a value may have
+    /// more lines.
+    fn vars(said: &[u8]) -> Vec<Var> {
+        (said.split(|byte| *byte == 0))
+            .filter_map(|var| {
+                let at = var.iter().position(|byte| *byte == b'=')?;
+                let text = |bytes: &[u8]| OsString::from_vec(bytes.to_vec());
+                Some((text(&var[..at]), text(&var[at + 1..])))
+            })
+            .collect()
+    }
+
+    /// What stands around the PATH, and around the variables.
+    pub const PATH: (char, char) = ('[', ']');
+    pub const VARS: (char, char) = ('{', '}');
+
+    /// Runs `shell` as a login shell that says its PATH between two marks,
+    /// then all its variables. Apart, as a system's `env` may not know `-0`.
     pub fn command(shell: &Path, mark: &str) -> Command {
         let mut command = Command::new(shell);
         match shell.file_name().and_then(OsStr::to_str) {
@@ -298,7 +384,7 @@ mod shell {
         command
             .args(["-i", "-c"])
             .arg(format!(
-                r#"/bin/sh -c 'printf "h7-%s[%s]%s-h7" {mark} "$PATH" {mark}'"#
+                r#"/bin/sh -c 'printf "h7-%s[%s]%s-h7" {mark} "$PATH" {mark}; printf "h7-%s{{" {mark}; /usr/bin/env -0; printf "}}%s-h7" {mark}'"#
             ))
             .env("TERM", "dumb")
             .stdin(Stdio::null())
@@ -307,20 +393,21 @@ mod shell {
         command
     }
 
-    /// Reads up to the answer; true with it if the shell was seen to end.
+    /// What it said, up to the end of the answer; true with it if the shell
+    /// was seen to end.
     /// Not to the end of the output: what a start file left running may hold
     /// that open for good.
-    fn read(child: &mut Child, mark: &str, deadline: Instant) -> (Option<Vec<u8>>, bool) {
+    fn read(child: &mut Child, mark: &str, deadline: Instant) -> (Vec<u8>, bool) {
         let mut ended = false;
         let Some(mut stdout) = child.stdout.take() else {
-            return (None, ended);
+            return (Vec::new(), ended);
         };
         let mut said = Vec::new();
         let mut piece = [0; 4096];
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() || said.len() >= MOST_OUTPUT {
-                return (None, ended);
+                return (said, ended);
             }
             // Before the read, so that nothing it wrote is missed.
             ended = ended || matches!(child.try_wait(), Ok(Some(_)));
@@ -331,16 +418,16 @@ mod shell {
             };
             if !readable(stdout.as_raw_fd(), wait) {
                 if ended {
-                    return (None, ended);
+                    return (said, ended);
                 }
                 continue;
             }
             match stdout.read(&mut piece) {
-                Ok(0) | Err(_) => return (None, ended),
+                Ok(0) | Err(_) => return (said, ended),
                 Ok(n) => said.extend_from_slice(&piece[..n]),
             }
-            if let Some(path) = between(&said, mark) {
-                return (Some(path), ended);
+            if between(&said, mark, VARS).is_some() {
+                return (said, ended);
             }
         }
     }
@@ -356,9 +443,9 @@ mod shell {
         unsafe { libc::poll(&mut poll, 1, wait) > 0 }
     }
 
-    /// The PATH between the two marks, whatever was printed around them.
-    pub fn between(said: &[u8], mark: &str) -> Option<Vec<u8>> {
-        let (open, close) = (format!("h7-{mark}["), format!("]{mark}-h7"));
+    /// What is between the two marks, whatever was printed around them.
+    pub fn between(said: &[u8], mark: &str, (open, close): (char, char)) -> Option<Vec<u8>> {
+        let (open, close) = (format!("h7-{mark}{open}"), format!("{close}{mark}-h7"));
         let find = |in_: &[u8], what: &str| {
             (in_.windows(what.len())).position(|window| window == what.as_bytes())
         };
@@ -490,7 +577,14 @@ pub(crate) mod tests {
             term: term.map(Into::into),
             usual: vec![usual],
         };
-        let found = look(&dir(temp, "home"), &app, || Some(shell.into()));
+        let found = look(&dir(temp, "home"), &app, || {
+            Some(Shell {
+                path: shell.into(),
+                vars: vec![("H7_TEST_KEY".into(), "k".into())],
+            })
+        });
+        let from_shell = !from_terminal(app.term.as_deref());
+        assert_eq!(found.vars.len(), usize::from(from_shell));
         let path = found.path.unwrap();
         (std::env::split_paths(&path).collect(), found.lacks)
     }
@@ -508,6 +602,39 @@ pub(crate) mod tests {
         }
         let (path, _) = found(temp.path(), Some("xterm-256color"));
         assert_eq!(path, at(&["own", "usual"]));
+    }
+
+    #[test]
+    fn what_a_terminal_s_server_would_have_is_taken_and_nothing_of_the_shell_s_own() {
+        let var = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        let own = |name: &OsStr| {
+            let value = match name.to_str()? {
+                "HOME" => "/home/me",
+                "LANG" => "C",
+                _ => return None,
+            };
+            Some(OsString::from(value))
+        };
+        let new = [
+            var("ANTHROPIC_API_KEY", "k"),
+            var("https_proxy", "p"),
+            var("CLAUDE_CONFIG_DIR", "/c"),
+            var("H7_ENV_ALLOW", "AWS_PROFILE"),
+            var("EMPTY", ""),
+            // Another value than the app's.
+            var("LANG", "en"),
+        ];
+        let mut vars = new.to_vec();
+        vars.push(var("HOME", "/home/me"));
+        for name in NOT_TAKEN {
+            vars.push(var(name, "x"));
+        }
+        for name in ["", "BASH_FUNC_x%%", "1A", "A B", "TERM_PROGRAM", "\u{e9}"] {
+            vars.push(var(name, "x"));
+        }
+        assert_eq!(taken(vars, own), new);
+        let many = (0..MOST_VARS + 5).map(|n| var(&format!("V{n}"), "x"));
+        assert_eq!(taken(many.collect(), own).len(), MOST_VARS);
     }
 
     #[test]
@@ -549,6 +676,7 @@ pub(crate) mod tests {
             let _ = told.recv();
             Found {
                 path: Some("/late".into()),
+                vars: Vec::new(),
                 lacks: vec!["claude"],
             }
         };
@@ -764,8 +892,42 @@ pub(crate) mod tests {
                  echo \"$4\"\n\
                  PATH='/a b:/ü:/usr/bin:/bin'; export PATH\n{RUN}\necho bye"
             );
-            let path = shell::ask(&shell(temp.path(), &body), LONG);
-            assert_eq!(path.unwrap(), "/a b:/ü:/usr/bin:/bin");
+            let said = shell::ask(&shell(temp.path(), &body), LONG);
+            assert_eq!(said.unwrap().path, "/a b:/ü:/usr/bin:/bin");
+        }
+
+        #[test]
+        fn the_shell_says_its_variables_whatever_is_in_them() {
+            let temp = tempfile::tempdir().unwrap();
+            let body = format!(
+                "KEY='a=b [x] {{y}} \"q\"\nand a line'; export KEY\n\
+                 HTTPS_PROXY=http://u:p@proxy:1; export HTTPS_PROXY\nMINE=not-exported\n{RUN}"
+            );
+            let said = shell::ask(&shell(temp.path(), &body), LONG).unwrap();
+            let value = |name: &str| {
+                let of = said.vars.iter().find(|(known, _)| known == name);
+                of.map(|(_, value)| value.to_str().unwrap())
+            };
+            assert_eq!(value("KEY"), Some("a=b [x] {y} \"q\"\nand a line"));
+            assert_eq!(value("HTTPS_PROXY"), Some("http://u:p@proxy:1"));
+            assert_eq!(value("MINE"), None);
+        }
+
+        #[test]
+        fn a_path_is_heard_also_without_the_variables() {
+            let temp = tempfile::tempdir().unwrap();
+            // As if `env` did not know -0, or hung.
+            for instead in ["/usr/bin/false", "sleep 300"] {
+                let run = RUN.replace(
+                    r#""$4""#,
+                    &format!(r#""$(echo "$4" | sed 's|/usr/bin/env -0|{instead}|')""#),
+                );
+                let body = format!("PATH=/usr/bin:/bin; export PATH\n{run}");
+                let limit = Duration::from_secs(1);
+                let said = shell::ask(&shell(temp.path(), &body), limit).unwrap();
+                assert_eq!(said.path, "/usr/bin:/bin", "{instead}");
+                assert!(said.vars.is_empty(), "{instead}");
+            }
         }
 
         #[test]
@@ -787,7 +949,8 @@ pub(crate) mod tests {
                 let file = temp.path().join(name);
                 let body = r#"[ "$1 $2" = "-i -c" ] || exit 1; PATH=/from-tcsh; eval "$3""#;
                 script(&file, body);
-                assert_eq!(shell::ask(&file, LONG).unwrap(), "/from-tcsh", "{name}");
+                let said = shell::ask(&file, LONG).unwrap();
+                assert_eq!(said.path, "/from-tcsh", "{name}");
             }
         }
 
@@ -806,7 +969,7 @@ pub(crate) mod tests {
             }
             let mut command = shell::command(tcsh, "mark");
             let said = command.env("HOME", temp.path()).output().unwrap();
-            let path = shell::between(&said.stdout, "mark").unwrap();
+            let path = shell::between(&said.stdout, "mark", shell::PATH).unwrap();
             let path = String::from_utf8(path).unwrap();
             assert!(path.starts_with("/from-login:/from-cshrc:"), "{path}");
         }
@@ -818,7 +981,7 @@ pub(crate) mod tests {
             let body = format!("sleep 300 &\necho $! > '{}'\nwait", pid.display());
             let begun = Instant::now();
             let limit = Duration::from_secs(1);
-            assert_eq!(shell::ask(&shell(temp.path(), &body), limit), None);
+            assert!(shell::ask(&shell(temp.path(), &body), limit).is_none());
             assert!(begun.elapsed() < LONG);
             assert!(gone(&pid));
         }
@@ -839,7 +1002,7 @@ pub(crate) mod tests {
             let body = format!("sleep 30 &\n{RUN}");
             assert!(shell::ask(&shell(temp.path(), &body), LONG).is_some());
             let silent = shell(temp.path(), "sleep 30 &\nexit 1");
-            assert_eq!(shell::ask(&silent, LONG), None);
+            assert!(shell::ask(&silent, LONG).is_none());
             assert!(begun.elapsed() < LONG);
         }
 
@@ -848,10 +1011,13 @@ pub(crate) mod tests {
             let temp = tempfile::tempdir().unwrap();
             let begun = Instant::now();
             for body in ["exec yes", "exit 1", "echo /usr/bin", "echo 'h7-[/a]-h7'"] {
-                assert_eq!(shell::ask(&shell(temp.path(), body), LONG), None, "{body}");
+                assert!(
+                    shell::ask(&shell(temp.path(), body), LONG).is_none(),
+                    "{body}"
+                );
             }
             assert!(begun.elapsed() < LONG);
-            assert_eq!(shell::ask(&temp.path().join("gone"), LONG), None);
+            assert!(shell::ask(&temp.path().join("gone"), LONG).is_none());
         }
 
         #[test]

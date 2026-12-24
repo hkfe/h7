@@ -44,13 +44,15 @@ opened again gives way to the home screen, which says why; the TUI makes a
 new chat there.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
-knows little of the user's PATH. When it then has to start the server, it
-asks the login shell for PATH, for 3 seconds at most, or on Windows the
-system's settings, and gives that to the server
-(`src-tauri/src/search_path.rs`). From a terminal it keeps the PATH it has.
-Either way the folders where `claude` is usually found come last. No other
-variable is taken: what else `claude` needs from a shell, such as
-`ANTHROPIC_API_KEY`, reaches a server started by `h7` in a terminal only.
+knows little of the user's PATH, and nothing of what a shell sets. When it
+then has to start the server, it asks the login shell, for 3 seconds at most,
+and gives the server its PATH and its other variables, as a terminal would:
+`ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
+(`src-tauri/src/search_path.rs`). They go to that server only, never to the
+page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
+from the system's settings, and the app has the variables set there already;
+those of a PowerShell profile are not read. From a terminal the app keeps what
+it has. Either way the folders where `claude` is usually found come last.
 If `claude` is still not found, and `config.toml` names none, a line over the
 thread says so. A second app started is a second window on the same server.
 

@@ -1497,6 +1497,10 @@ fn script(file: &Path, body: &str) {
     assert!(done.unwrap().success());
 }
 
+/// What the login shell sets as the API key.
+#[cfg(unix)]
+const SECRET: &str = "sk-of-the-login-shell";
+
 // The whole way, in a process of its own for its environment: the app starts
 // the server with the PATH it worked out, and the page hears what is missing
 // from the window that started it only.
@@ -1530,16 +1534,21 @@ async fn a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_
         }
         script(
             &at("login-shell"),
-            &format!("PATH='{}'; export PATH; eval \"$4\"", at("shell").display()),
+            &format!(
+                "PATH='{}'; export PATH; ANTHROPIC_API_KEY={SECRET}; \
+                 export ANTHROPIC_API_KEY; H7_HOME=/elsewhere; export H7_HOME; eval \"$4\"",
+                at("shell").display()
+            ),
         );
         // The app sees no claude in config.toml; the server then gets the
         // fake one there, so that it never runs another.
         let config = stage.address.home.join("config.toml");
         std::fs::rename(&config, at("config.toml")).unwrap();
         let server = format!(
-            "echo \"$PATH\" > '{}'\nread -r line < '{}'\n\
+            "echo \"$PATH\" > '{}'\necho \"$ANTHROPIC_API_KEY $H7_HOME\" > '{}'\nread -r line < '{}'\n\
              printf '%s\\n' \"$line\" > '{}' && exec '{}' \"$@\"",
             at("path").display(),
+            at("key").display(),
             at("config.toml").display(),
             config.display(),
             stage.server.display()
@@ -1555,6 +1564,7 @@ async fn a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_
             .env("HOME", at("home"))
             .env("SHELL", at("login-shell"))
             .env("PATH", at("own"))
+            .env_remove("ANTHROPIC_API_KEY")
             .env_remove("TERM");
         if let Some(term) = term {
             app.env("TERM", term);
@@ -1562,7 +1572,14 @@ async fn a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_
         let done = tokio::task::spawn_blocking(move || app.status()).await;
         assert!(done.unwrap().unwrap().success());
 
+        // The server has the shell's key, and the window and the log do not.
         let says = std::fs::read_to_string(at("says")).unwrap();
+        let log = std::fs::read_to_string(stage.address.log()).unwrap_or_default();
+        assert!(!says.contains(SECRET) && !log.contains(SECRET));
+        let key = std::fs::read_to_string(at("key")).unwrap();
+        let home = stage.address.home.display();
+        let set = if term.is_none() { SECRET } else { "" };
+        assert_eq!(key, format!("{set} {home}\n"));
         let says: Value = serde_json::from_str(&says).unwrap();
         assert_eq!(says[0]["lacks"], lacks, "{term:?}, {claude:?}: {says}");
         assert_eq!(says[1].get("lacks"), None, "{says}");
