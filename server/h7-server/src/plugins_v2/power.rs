@@ -27,7 +27,7 @@ use mlua::{Function, Lua, Table, Value};
 use super::Inner;
 use super::system::{keep_alive, later, live, raise, scopes};
 use super::wired::{Core, method, prop, session_handle, stand_in, table};
-use crate::services::agents::{BackgroundEnd, Fired, StartSpec, Starter, Subagent, TurnResult};
+use crate::services::agents::{BackgroundEnd, Fired, StartSpec, Starter, Subagent};
 use crate::services::sessions::SessionsService;
 use crate::services::{Caller, value};
 
