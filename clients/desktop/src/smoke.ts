@@ -1,6 +1,8 @@
 // The smoke run (`--smoke`): the app starts for real, and this checks from
 // inside the page that it connected, heard the server's threads, drew a
 // plugin's segment and loaded its own fonts. The Rust core prints the result and exits 0 or 1.
+// It answers no approval: nothing asks in its thread, and it shows no system dialog.
+// test/server.e2e.test.ts and src-tauri/tests/server.rs answer real ones.
 
 import type { App } from "./state/app"
 

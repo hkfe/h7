@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 import type { Agent } from "../src/protocol"
 import type { Card } from "../src/state/cards"
 import { beside, closesPicker, type Pressed, reloads, windowKey } from "../src/ui/keys"
-import { agentSays, agentState, linkSays, shortPath, waitSays } from "../src/ui/says"
+import { agentSays, agentState, linkSays, shortPath, titleOf, waitSays } from "../src/ui/says"
 
 const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
 
@@ -77,7 +77,7 @@ test("while the user's own try runs there is no button to press again", () => {
 
 test("a subagent's line and state", () => {
   expect(agentSays(agent()).mark).toBe("working")
-  expect(agentSays(agent({ state: "waiting" })).text).toContain("terminal window")
+  expect(agentSays(agent({ state: "waiting" })).text).toBe("It is waiting for you: answer it in the main chat")
   expect(agentSays(agent({ state: "done" })).mark).toBe("done")
   expect(agentSays(agent({ state: "failed" })).mark).toBe("failed")
   expect(agentState(agent(), 53_000)).toBe("running 0:52, read-only")
@@ -88,8 +88,8 @@ test("what waits for you is said in a line, and nothing while nothing does", () 
   const bash: Card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "x".repeat(9000) } }
   const question: Card = { kind: "question", requestId: "q", questions: [{ question: "Which?", header: "Pick\u202e", multi_select: false, options: [] }] }
   expect(waitSays([])).toBe("")
-  expect(waitSays([bash])).toBe("Claude waits for you: Bash command. Answer it in the terminal window.")
-  expect(waitSays([question, bash])).toBe("Claude waits for you: Pick<U+202E>, 1 of 2. Answer it in the terminal window.")
+  expect(waitSays([bash])).toBe("Claude waits for you: Bash command. Answer it in the main chat.")
+  expect(waitSays([question, bash])).toBe("Claude waits for you: Pick<U+202E>, 1 of 2. Answer it in the main chat.")
 })
 
 test("a long path keeps its end, with the system's own separator", () => {
@@ -97,4 +97,16 @@ test("a long path keeps its end, with the system's own separator", () => {
   expect(shortPath("/srv/api")).toBe("/srv/api")
   expect(shortPath("/Users/kim/work/acme-api")).toBe("…/work/acme-api")
   expect(shortPath("C:\\Users\\kim\\work\\acme-api")).toBe("…\\work\\acme-api")
+})
+
+test("a question's card is called by its header, and several by what they are", () => {
+  const asks = (...headers: string[]): Card => ({ kind: "question", requestId: "q", questions: headers.map((header) => ({ question: "Which?", header, multi_select: false, options: [] })) })
+  expect(titleOf(asks("Colour"))).toBe("Colour")
+  expect(titleOf(asks(""))).toBe("Question")
+  expect(titleOf(asks("Colour", "Size"))).toBe("h7 has questions")
+})
+
+test("whether to trust a folder is said before what Claude waits for, as it is in front", () => {
+  const bash: Card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "ls" } }
+  expect(waitSays([bash], "/w/a\u202eb")).toBe("H7 asks whether to trust the folder /w/a<U+202E>b.")
 })

@@ -1,10 +1,11 @@
 # H7 desktop
 
 The desktop app: a window (Tauri 2, Solid) on the same `h7-server` the
-terminal UI uses. For now it only reads: it lists the threads, opens a
-thread or a stored chat and follows it live, with its tools, diffs and
-subagents. An approval or a question shows as a card, and is answered in
-the terminal window; threads are started and written to there too.
+terminal UI uses. It lists the threads, opens a thread or a stored chat and
+follows it live, with its tools, diffs and subagents. Approvals and
+questions are answered on their cards, the server's question whether to
+trust a folder too, and the thread's mode is set at the foot. Threads are
+started, written to and stopped in the terminal window for now.
 
 ## The split
 
@@ -20,7 +21,8 @@ In the page:
 - `src/connection/` is the link to the server.
 - `src/state/` is the window's state, without Solid: the threads and chats
   (`threads.ts`), the thread shown (`session.ts`), its page with what the
-  user did to it (`page.ts`). `watch.ts` says how a change reaches the page.
+  user did to it (`page.ts`), the user's answers on their way to the server
+  (`asks.ts`). `watch.ts` says how a change reaches the page.
 - `src/view/` turns what the server sends into plain data: a transcript's
   items and blocks, what a tool's row says, Markdown, a plugin's view tree.
 - `src/ui/` draws that. `style.css` lists the class names; `tokens.css` has
@@ -46,6 +48,18 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 | `ctrl+b` | to the list of threads and back; then the arrows and Enter |
 | `alt+1` to `alt+4` | on the home screen, a recent chat |
 | `esc`, `[`, `]` | in a subagent: back, the one before, the one after |
+| `1` to `9`, the arrows, Enter | on a card: its answers |
+| `y`, `n` or `esc`, `e` | on an approval: yes, no, edit it first |
+| Space, left and right, `esc` | on a question: tick, the other questions, dismiss them |
+
+A card takes no answer in its first second, nor in the one after a key that
+was not for it. It stays until the server says that it was answered, and
+says why when an answer did not count; one answered in another window goes.
+A no may say what to do instead, and does not stop the turn as the TUI's
+does. The app never offers bypass mode: a thread that is in it shows so, and
+can be taken out of it. The server asks whether to trust a folder when a
+window comes to it from another; about the first folder of a window it asks
+only in the terminal window, and until then the folder stays untrusted.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
@@ -68,12 +82,14 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+| `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
+| `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
 
 Written and tested, but off: `session.send`, `session.queue`,
-`session.interrupt`, `session.approve`, `session.answer`,
-`session.set_mode`, `command.run`, and `ui.reply` to a question whether to
-trust a folder. `session.set_model` is on for `--smoke` only. Everything
-else is refused.
+`session.interrupt` and `command.run`. `session.set_model` is on for
+`--smoke` only. Everything else is refused.
 
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
@@ -177,14 +193,16 @@ npm run dev:mock
 ```
 
 It opens the page alone in your browser, on a mock server inside the page,
-with sample threads: a turn that streams, tools and diffs, an approval, a
-question, subagents and 5,000 items. It needs no Rust, no `h7-server` and
-no temporary home. The address picks what shows: `?thread=tools`,
-`?thread=agents&agent=task1`, `?link=reconnecting`, and `still` keeps it
-from moving (see `dev/main.tsx`; the threads are in `dev/scenes.ts`). The
-mock lets through only what the Rust core does: when the core's rules
-change, change `FORWARDED` and `forbidden` in `test/mock.ts` too.
-Neither `dev/` nor the mock (`test/mock.ts`) is in the app.
+with sample threads: a turn that streams, tools and diffs, approvals and
+questions of every kind, subagents and 5,000 items. It needs no Rust, no
+`h7-server` and no temporary home. The address picks what shows:
+`?thread=tools`, `?thread=agents&agent=task1`,
+`?thread=scopes&answer=edit` for a card's states, `?link=reconnecting`,
+and `still` keeps it from moving (see `dev/main.tsx`; the threads and
+states are in `dev/scenes.ts`). The browser's own question stands in for the system dialog. The mock lets
+through only what the Rust core does: when the core's rules change, change
+`FORWARDED` and `forbidden` in `test/mock.ts` too, and for answers and the
+mode `test/mock_gate.ts`. Neither `dev/` nor the mock is in the app.
 Vite runs one dev server for this folder at a time: stop `npm run dev` first.
 
 ## Test
@@ -198,6 +216,10 @@ cargo fmt -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+`test/page.test.ts` plays the window itself, its cards, keys and clicks, on
+a small page of its own (`test/page.ts`): no browser is needed, and nothing
+in it has a size. How the window looks, and what scrolls, is for `dev:mock`.
 
 `build:page` comes before cargo because Tauri embeds `dist/` when it
 compiles. The tests against a real server run only when `H7_SERVER` is set;

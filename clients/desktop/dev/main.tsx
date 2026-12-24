@@ -4,11 +4,14 @@
 // in the app.
 //
 // In the address: `?thread=<id>` opens a thread (the ids are in
-// ./scenes.ts), `?agent=<id>` its subagent, `?link=reconnecting`, `stopped`
-// or `gone` shows the window without a server, and `?still` keeps
-// everything from moving, for a screenshot. In the console, `mock` is the
-// server (`mock.kill()`, `mock.start()`, `mock.answer(..)`) and
-// `start.app` the window's state.
+// ./scenes.ts), `?agent=<id>` its subagent, `?answer=<state>` puts its
+// card or mode in a state (`ANSWERS` in ./scenes.ts; those that a system
+// dialog comes before are there after a second), `?link=reconnecting`,
+// `stopped` or `gone` shows the window without a server, and `?still`
+// keeps everything from moving, for a screenshot. The browser's own
+// question stands in for the system's dialog. In the console, `mock` is the
+// server (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
+// `mock.trust("/a/folder")`) and `start.app` the window's state.
 
 import { render } from "solid-js/web"
 
@@ -20,13 +23,23 @@ import { Start } from "../src/state/start"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
-import { fill, run } from "./scenes"
+import { ANSWERS, fill, run } from "./scenes"
 
 const asked = new URLSearchParams(location.search)
 const down = asked.get("link")
 const mock = new MockServer()
 fill(mock)
 if (!asked.has("still")) run(mock)
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+mock.confirm = async ({ title, text, yes }) => {
+  // The page says first that a dialog is up: the browser's question stops it.
+  await sleep(100)
+  const shown = Date.now()
+  if (!window.confirm(`${title}\n\n${text}\n\n[OK: ${yes}]`)) return "no"
+  return Date.now() - shown < 1000 ? "early" : "yes"
+}
 
 const native: Native = {
   openLink: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
@@ -55,6 +68,12 @@ async function show() {
     const { session_id, chat_id, cwd, title } = wanted
     await app.session.open({ session_id, chat_id, cwd, title })
     app.session.view(asked.get("agent") ?? undefined)
+  }
+  const answer = asked.get("answer") as keyof typeof ANSWERS | null
+  if (answer && Object.hasOwn(ANSWERS, answer)) {
+    // Only this one is to come in a card's first second.
+    if (answer !== "early") await sleep(1100)
+    ANSWERS[answer](mock, app)
   }
   if (down === "stopped") mock.stop()
   else if (down) mock.kill()

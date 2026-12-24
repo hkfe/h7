@@ -640,19 +640,3 @@
   font-size: var(--text-base);
   line-height: 22px;
 }
-
-.card-options {
-  margin-top: 6px;
-  padding-left: 18px;
-  line-height: 22px;
-}
-
-.card-option {
-  color: var(--color-t1);
-}
-
-.card-note {
-  flex: none;
-  padding: 10px 18px 12px;
-  font-size: var(--text-xs);
-}

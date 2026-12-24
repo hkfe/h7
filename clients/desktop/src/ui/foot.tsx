@@ -11,11 +11,13 @@ import { createMemo, Show } from "solid-js"
 import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
-import { clock, modeName, shortModel, tokens } from "../view/words"
+import { clock, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Key } from "./marks"
+import { ModeButton } from "./mode"
 import { agentSays, linkSays, type Say, waitSays } from "./says"
 import { Segments } from "./segments"
+import { TrustCard } from "./trust"
 import { nowEvery, read, tick } from "./watch"
 
 /** What a line says: its mark, its words and what the user may do. */
@@ -96,6 +98,9 @@ export function Foot(props: { app: App; start: Start }) {
   const agents = read(session.watch, () => session.agents)
   const agent = () => agents().find((a) => a.id === viewing())
   const cards = read(session.watch, () => session.cards)
+  /** Whether to trust a folder comes before the cards, as in the TUI, and is asked on the home screen too. */
+  const pick = read(app.asks.watch, () => app.asks.picks[0]?.uiId)
+  const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
   const started = read(session.watch, () => session.turn.started)
@@ -109,15 +114,15 @@ export function Foot(props: { app: App; start: Start }) {
     const target = opening()
     if (target) return { mark: "working", text: `Opening ${target.title || "the chat"}` }
     if (info() && viewing() !== undefined) return agentSays(agent())
-    if (inChat() && cards().length === 0 && started() === undefined) return { mark: "idle", text: "This window only reads for now", hint: "write in the terminal window" }
+    if (inChat() && cards().length === 0 && pick() === undefined && started() === undefined) return { mark: "idle", text: "This window only reads for now", hint: "write in the terminal window" }
   })
   /** When the turn began, if its work is what the line says. */
-  const working = () => (say() === undefined && inChat() && cards().length === 0 ? started() : undefined)
+  const working = () => (say() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
   return (
     <footer class="foot">
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
-        {waitSays(cards())}
+        {waitSays(cards(), folder())}
       </p>
       {/* The home screen says it itself. */}
       <Show when={problem() && info()}>
@@ -129,8 +134,12 @@ export function Foot(props: { app: App; start: Start }) {
         </div>
       </Show>
       {/* It stays while the link is down: what is asked can still be read. */}
-      <Show when={inChat() && cards()[0]} keyed>
-        {(card) => <AskCard app={app} card={card} />}
+      <Show when={viewing() === undefined && pick()} keyed fallback={
+        <Show when={inChat() && cards()[0]} keyed>
+          {(card) => <AskCard app={app} card={card} />}
+        </Show>
+      }>
+        {(id) => <TrustCard app={app} id={id} />}
       </Show>
       {/* One box whatever it says: the thread above would move if it went and came. */}
       <Show when={say() !== undefined || working() !== undefined}>
@@ -149,7 +158,7 @@ export function Foot(props: { app: App; start: Start }) {
       <div class="meta">
         <Show when={info()}>
           {(session) => (
-            <Show when={agent()} fallback={<b class="mode">{modeName(session().mode)}</b>}>
+            <Show when={agent()} fallback={<ModeButton app={app} mode={session().mode} />}>
               {(a) => (
                 <>
                   <b class="mode" data-inside>
