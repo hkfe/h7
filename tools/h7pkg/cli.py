@@ -159,11 +159,11 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
             located.append(core.Registry.locate(home.path, args.registry, args.ref, env))
         return located[0]
 
-    code, lines = command(args, home, registry, env.get("H7_VERSION"), env.get("H7_SERVER"))
+    code, lines = command(args, home, registry, env.get("H7_VERSION"), env.get("H7_SERVER"), env)
     return code, (located[0].notes if located else []) + lines
 
 
-def command(args, home: core.Home, registry, version, server) -> tuple[int, list[str]]:
+def command(args, home: core.Home, registry, version, server, env=None) -> tuple[int, list[str]]:
     command, names = args.command, args.names
     try:
         if command == "search":
@@ -190,7 +190,7 @@ def command(args, home: core.Home, registry, version, server) -> tuple[int, list
                 return 2, ["usage: h7 plugin remove <name>... [--purge]"]
             return 0, core.remove(names, home, force=args.force, purge=args.purge)
         if command == "list":
-            return 0, core.listing(home)
+            return 0, core.listing(home, env)
         if command == "reset-defaults":
             return 0, core.reset_defaults(names, server, force=args.force, home=home.path)
     except core.Failure as e:
