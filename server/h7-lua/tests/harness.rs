@@ -41,7 +41,7 @@ fn the_git_sample_passes() {
 #[test]
 fn the_clipboard_sample_passes() {
     let tests = harness::run(&sample("clipboard"), &Options::default()).unwrap();
-    assert_eq!(tests.len(), 7);
+    assert_eq!(tests.len(), 9);
     all_pass(&tests);
 }
 
@@ -194,7 +194,7 @@ fn manager_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/manager");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 117);
+    assert_eq!(tests.len(), 120);
     all_pass(&tests);
 }
 

@@ -35,10 +35,12 @@ h7 plugin <command> [options]
   test [path]            Run a plugin's tests (default: current folder)
                          --update rewrites tests/snapshots; -k PATTERN runs
                          only the cases whose name contains PATTERN
-  check [--fix] [path...]
+  check [--fix] [--no-fetch] [path...]
                          Check plugin folders without running them:
                          manifest, layout, types, style, lint and docs
-                         (default: current folder; h7-server runs it)
+                         (default: current folder; h7-server runs it). It
+                         installs the Luau tools on first use; --no-fetch
+                         installs none and skips the stages that need them
   types [path]           Copy H7's Luau definitions into .h7-types/
   tools [--offline DIR]  Install the Luau tools for checking plugins into
                          <home>/tools; --offline reads their release
@@ -87,6 +89,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--with", dest="features")
     p.add_argument("--dir")
     p.add_argument("--fix", action="store_true")
+    p.add_argument("--no-fetch", dest="no_fetch", action="store_true")
     p.add_argument("--dev", action="store_true")
     p.add_argument("--update", action="store_true")
     p.add_argument("-k", dest="pattern")
@@ -152,14 +155,17 @@ def commands(args, env: dict[str, str]) -> tuple[int, list[str]]:
         if args.dir is not None or args.features is not None:
             return 2, ["usage: h7 plugin check [--fix] [path...]"]
         paths = scaffold.as_paths(args.names or ["."])
-        if args.fix:
-            return scaffold.run_server(server, "check", ["plugin", "check", "--fix", *paths])
+        if args.fix or args.no_fetch:
+            flags = (["--fix"] if args.fix else []) + (["--no-fetch"] if args.no_fetch else [])
+            return scaffold.run_server(server, "check", ["plugin", "check", *flags, *paths])
         return scaffold.run_server(server, "check", ["plugin-check", *paths])
     if args.command == "migrate":
         options = args.dir is not None or args.features is not None or args.fix
         if len(args.names) > 1 or options:
             return 2, ["usage: h7 plugin migrate [path]"]
         return scaffold.run_server(server, "migrate", ["plugin-migrate", *scaffold.as_paths(args.names or ["."])])
+    if args.no_fetch and args.command != "check":
+        return 2, ["--no-fetch is only for h7 plugin check"]
     if (args.update or args.pattern is not None) and args.command != "test":
         return 2, ["--update and -k are only for h7 plugin test"]
     if args.command in ("test", "types"):

@@ -762,3 +762,90 @@ fn the_check_writes_the_plugins_types_with_its_dependencies_exports() {
     assert!(warned[0].contains("lib is not installed"), "{warned:?}");
     assert!(!own.join("deps.d.luau").exists());
 }
+
+/// `h7 plugin check` installs the tools it needs on first use (spec 13.3):
+/// each at most once per check, however many stages and folders need it.
+/// One it cannot install fails every stage that needs it, with why and
+/// how to install it by hand.
+#[test]
+fn the_check_installs_each_missing_tool_once_and_a_failed_install_is_an_error() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let a = new::create("a", root.path(), Features::default(), &home).unwrap();
+    let b = new::create("b", root.path(), Features::default(), &home).unwrap();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    let install: check::Install = Box::new(move |_, tool| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err(format!("cannot download {tool}: offline"))
+    });
+    let fetching = check::Fetching::with(&home, install, true);
+    for dir in [&a, &b] {
+        let checked = check::check(dir, &home, &fetching, false);
+        assert!(checked.failed());
+        let errors: Vec<String> = (checked.problems.iter())
+            .filter(|p| p.level == Level::Error)
+            .map(|p| p.to_string())
+            .collect();
+        assert_eq!(errors.len(), 3, "{errors:#?}");
+        for (code, tool) in [
+            ("types", "luau-lsp"),
+            ("style", "stylua"),
+            ("lint", "selene"),
+        ] {
+            let line = (errors.iter())
+                .find(|e| e.contains(&format!("h7/{code}")))
+                .unwrap_or_else(|| panic!("no h7/{code} in {errors:#?}"));
+            assert!(
+                line.contains(&format!(
+                    "{tool} could not be installed into {} (cannot download {tool}: offline); \
+                     run `h7 plugin tools` to try again",
+                    home.join("tools").display()
+                )),
+                "{line}"
+            );
+        }
+    }
+    // luau-lsp, stylua and selene, once each for both folders.
+    assert_eq!(tries.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn an_installed_tool_is_found_without_installing_it_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let root = tempfile::tempdir().unwrap();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&tries);
+    let install: check::Install = Box::new(move |home, tool| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Ok(home.join("tools").join(tool))
+    });
+    let fetching = check::Fetching::with(root.path(), install, true);
+    let want = Some(root.path().join("tools").join("stylua"));
+    assert_eq!(fetching.find("stylua"), want);
+    assert_eq!(fetching.find("stylua"), want);
+    assert_eq!(fetching.why_missing("stylua"), None);
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+    assert!(fetching.missing_is_error());
+}
+
+/// On a platform with no build of a tool the check runs, nothing would
+/// install it: its stage is skipped with a warning.
+#[test]
+fn a_platform_without_a_build_only_warns() {
+    let root = tempfile::tempdir().unwrap();
+    let home = home(root.path());
+    let dir = new::create("a", root.path(), Features::default(), &home).unwrap();
+    let install: check::Install =
+        Box::new(|_, tool| Err(format!("{tool} has no build for this platform")));
+    let fetching = check::Fetching::with(&home, install, false);
+    let checked = check::check(&dir, &home, &fetching, false);
+    assert!(!checked.failed(), "{:#?}", checked.problems);
+    let warned = (checked.problems.iter())
+        .filter(|p| p.level == Level::Warn && p.to_string().contains("could not be installed"))
+        .count();
+    assert_eq!(warned, 3, "{:#?}", checked.problems);
+}

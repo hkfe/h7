@@ -3,7 +3,7 @@
 //! `new` and `check` need neither Python nor a running server.
 //!
 //!     h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]
-//!     h7-server plugin check [--fix] [dir...]
+//!     h7-server plugin check [--fix] [--no-fetch] [dir...]
 //!     h7-server plugin dev <dir> [--once | --off]
 //!     h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list
 //!     h7-server plugin pack [dir] [--out <dir>] [--json]
@@ -37,7 +37,7 @@ pub(crate) use dev::{dev, dev_in, play};
 pub(crate) use pack::{pack, publish};
 
 pub(crate) const USAGE: &str = "usage: h7-server plugin new <name> [--with ui,tools,storage] [--dir PATH]\n       \
-                                h7-server plugin check [--fix] [dir...]\n       \
+                                h7-server plugin check [--fix] [--no-fetch] [dir...]\n       \
                                 h7-server plugin dev <dir> [--once | --off]\n       \
                                 h7-server plugin play [dir] [--scenario <name>] [--in <dir>] [--json] | --list\n       \
                                 h7-server plugin pack [dir] [--out <dir>] [--json]\n       \
@@ -124,10 +124,13 @@ fn new_command(args: &[OsString]) -> ExitCode {
 /// one; exit 1 on an error.
 fn check_command(args: &[OsString], options: bool) -> ExitCode {
     let mut fix = false;
+    let mut fetch = true;
     let mut dirs: Vec<PathBuf> = Vec::new();
     for arg in args {
         if options && arg == "--fix" {
             fix = true;
+        } else if options && arg == "--no-fetch" {
+            fetch = false;
         } else if arg.to_string_lossy().starts_with('-') {
             return usage();
         } else {
@@ -137,18 +140,23 @@ fn check_command(args: &[OsString], options: bool) -> ExitCode {
     if dirs.is_empty() {
         dirs.push(".".into());
     }
-    // A check reads the home's types and tools. It writes the plugin's
-    // generated types, `<home>/types/plugins/<name>/`, and H7's own
-    // bundle, `<home>/types/h7.d.luau`, when luau-lsp is installed and the
-    // bundle is missing.
+    // A check reads the home's types and tools. It installs the pinned
+    // Luau tools and H7's configs into `<home>/tools` on first use (not
+    // with `--no-fetch`), and writes the plugin's generated types,
+    // `<home>/types/plugins/<name>/`, and H7's own bundle,
+    // `<home>/types/h7.d.luau`, when luau-lsp is installed and the bundle
+    // is missing.
     let home = transport::resolve_home();
     let home = std::path::absolute(&home).unwrap_or(home);
-    let tools = check::Installed { home: home.clone() };
+    let tools: Box<dyn check::Toolbox> = match fetch {
+        true => Box::new(check::Fetching::new(&home)),
+        false => Box::new(check::Installed { home: home.clone() }),
+    };
     let mut failed = false;
     for dir in dirs {
         // `.` is named by the folder it is, as the manifest names it.
         let dir = std::path::absolute(&dir).unwrap_or(dir);
-        let checked = check::check(&dir, &home, &tools, fix);
+        let checked = check::check(&dir, &home, &*tools, fix);
         print_checked(&dir, &checked);
         failed |= checked.failed();
     }

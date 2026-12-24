@@ -25,6 +25,9 @@ description = "Copy 1 MiB and a byte"
 [commands.wrong]
 description = "Copy and read with a string for the window"
 
+[commands.wait]
+description = "Await the clipboard in the Run, which H7 refuses"
+
 [keys.paste]
 keys = "ctrl+y"
 description = "Paste"

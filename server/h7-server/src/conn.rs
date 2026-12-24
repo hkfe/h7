@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -244,6 +244,18 @@ pub struct Conn {
     /// The window's size, columns in the high half and rows in the low,
     /// as its last `ui.key` or `view.size` said: 0 until one does.
     size: Arc<AtomicU64>,
+    /// What the window last said of its user (`window.state`).
+    presence: Arc<Presence>,
+}
+
+/// What a window says of its user (`window.state`): the terminal's
+/// focus and its last key or click.
+#[derive(Default)]
+pub struct Presence {
+    /// 0 until the window says, 1 focused, 2 not.
+    focus: AtomicU8,
+    /// The last key or click, Unix ms: 0 until the window says.
+    last_input: AtomicU64,
 }
 
 impl Conn {
@@ -308,6 +320,33 @@ impl Conn {
             let packed = (u64::from(columns) << 32) | u64::from(rows);
             self.size.store(packed, Ordering::Relaxed);
         }
+    }
+
+    /// Records what the window says of its user (`window.state`): its
+    /// focus, and its last key or click as `idle_ms` before `now_ms`
+    /// (Unix ms). Whether its focus changed.
+    pub fn set_presence(&self, focused: Option<bool>, idle_ms: Option<u64>, now_ms: u64) -> bool {
+        if let Some(idle_ms) = idle_ms {
+            // Never 0, which says no input yet.
+            let at = now_ms.saturating_sub(idle_ms).max(1);
+            self.presence.last_input.store(at, Ordering::Relaxed);
+        }
+        focused.is_some_and(|focused| {
+            let code = if focused { 1 } else { 2 };
+            self.presence.focus.swap(code, Ordering::Relaxed) != code
+        })
+    }
+
+    /// Whether the window has the terminal's focus: true until it says it
+    /// lost it, as a terminal that never reports focus leaves it.
+    pub fn focused(&self) -> bool {
+        self.presence.focus.load(Ordering::Relaxed) != 2
+    }
+
+    /// The window's last key or click, Unix ms, as it said: 0 until it
+    /// has.
+    pub fn last_input_ms(&self) -> u64 {
+        self.presence.last_input.load(Ordering::Relaxed)
     }
 
     /// The window's size as it last said, columns and rows: 0 by 0 until
@@ -664,6 +703,7 @@ where
         told_update: Arc::default(),
         gone: Arc::default(),
         size: Arc::default(),
+        presence: Arc::default(),
     };
     let writer = tokio::spawn(write_all(write, queue, Arc::clone(&backlog)));
     log::write(format!("client {} connected", conn.id));
@@ -917,9 +957,10 @@ async fn read_requests(
                 }
                 _ => CapSet::grant(&declaration.caps),
             };
-            // Read-only, a debug client could not answer a clipboard request.
+            // Read-only, a debug client could not answer a clipboard
+            // request, nor say what its user does (no window).
             let granted = match declaration.kind {
-                ClientKind::Debug => granted.without(caps::CLIPBOARD),
+                ClientKind::Debug => (granted.without(caps::CLIPBOARD)).without(caps::WINDOW_STATE),
                 _ => granted,
             };
             let info = ClientInfo {
@@ -1274,7 +1315,8 @@ fn lane(message: &ClientMessage) -> Lane {
         | UiFormReply { .. }
         | ViewEvent { .. }
         | ViewResync { .. }
-        | ViewSize { .. } => Lane::Ui,
+        | ViewSize { .. }
+        | WindowState { .. } => Lane::Ui,
         ChatsList { .. }
         | SessionsList { .. }
         | CommandsList { .. }
@@ -2113,6 +2155,7 @@ mod tests {
             told_update: Arc::default(),
             gone: Arc::default(),
             size: Arc::default(),
+            presence: Arc::default(),
         };
         let transcript: Vec<Arc<Event>> = (0..8).map(|_| Arc::new(text(1024 * 1024))).collect();
         conn.attach(Attach {
@@ -2488,6 +2531,7 @@ pub(crate) mod testing {
             told_update: Arc::default(),
             gone: Arc::default(),
             size: Arc::default(),
+            presence: Arc::default(),
         };
         let declaration: Result<ClientDeclaration, _> = serde_json::from_value(json!({
             "kind":kind,"name":"h7-qa","version":"0.5.0","caps":caps,

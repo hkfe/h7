@@ -122,6 +122,65 @@ end
 -- Service `key`'s handle behind its scope checks: a member that needs a
 -- scope plugin.toml does not give throws h7/scope_denied, a method when it
 -- is called, a signal when it is read.
+-- The Secrets the mock made (data.rs Secret): what each holds, by the
+-- userdata the plugin gets. Net takes only these, as H7 takes only its
+-- own: a table with a Format function is not a Secret.
+local SECRETS = setmetatable({}, { __mode = "k" })
+
+local newSecret
+function newSecret(info)
+	local methods = {
+		-- secrets.rs SecretHandle::format: another Secret, wrapped.
+		Format = function(self, pattern)
+			if SECRETS[self] == nil then
+				error("h7/bad_argument: call Secret:Format with a colon", 2)
+			end
+			local before, after = nil, nil
+			if type(pattern) == "string" then
+				local _, n = string.gsub(pattern, "{}", "")
+				if n == 1 then
+					before, after = string.match(pattern, "^(.-){}(.*)$")
+				end
+			end
+			if before == nil then
+				error('h7/bad_argument: Secret:Format takes a pattern with one {} for the value, such as "Bearer {}"', 2)
+			end
+			return newSecret({
+				owner = info.owner,
+				key = info.key,
+				hosts = info.hosts,
+				before = before .. info.before,
+				after = info.after .. after,
+			})
+		end,
+	}
+	local mt = {
+		__index = function(_, key)
+			local m = methods[key]
+			if m == nil then
+				error("h7/bad_argument: a Secret has only Format, not " .. tostring(key), 2)
+			end
+			return m
+		end,
+		__tostring = function()
+			return "Secret(" .. info.key .. ")"
+		end,
+		__metatable = "Secret",
+	}
+	local secret
+	if newproxy then
+		secret = newproxy(true)
+		local own = getmetatable(secret)
+		for k, v in mt do
+			own[k] = v
+		end
+	else
+		secret = setmetatable({}, mt)
+	end
+	SECRETS[secret] = info
+	return secret
+end
+
 local function guarded(key: string, service)
 	local needs = SCOPED[key]
 	if not needs then
@@ -315,6 +374,9 @@ local function newScheduler()
 		waiting = weak(),
 		dead = weak(),
 		spawns = weak(),
+		-- A key's or command's Run: H7 calls it, not as a task, so it
+		-- cannot wait (views.rs call).
+		sync = weak(),
 		current = nil,
 		active = nil,
 		-- Derived values an Observer watches: { value, last, owner }. A
@@ -365,11 +427,11 @@ local function newScheduler()
 	--- coroutine of the plugin's own), as H7 does.
 	function s.mayWait(what: string)
 		local co = coroutine.running()
-		if not (co and s.tasks[co] and coroutine.isyieldable()) then
+		if not (co and s.tasks[co] and not s.sync[co] and coroutine.isyieldable()) then
 			error(
 				"h7/not_async: "
 					.. what
-					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads or in a coroutine of your own",
+					.. " works only in a task H7 runs (a handler, a timer, Spawn or Then), not while a file loads, in a key's or command's Run or in a coroutine of your own; use Then",
 				3
 			)
 		end
@@ -584,15 +646,26 @@ local function newFuture(sched)
 	return setmetatable({ _state = "pending", _waiters = {}, _thens = {}, _sched = sched }, Future)
 end
 
+-- A service's answer. The mock has it at once, but H7 answers later (on
+-- its next pump), so `_later` marks it: Await in a Run, which H7 calls
+-- rather than running as a task, raises h7/not_async on it, as in H7.
 local function done(sched, value)
 	local f = newFuture(sched)
-	f._state, f._value = "done", value
+	f._state, f._value, f._later = "done", value, true
 	return f
 end
 
 local function failed(sched, code: string, message: string)
 	local f = newFuture(sched)
-	f._state, f._err = "failed", h7error(code, message)
+	f._state, f._err, f._later = "failed", h7error(code, message), true
+	return f
+end
+
+-- A Future H7 gives already settled (Clipboard:Read outside the Run that
+-- may read): Await returns at once anywhere.
+local function settledNow(sched, value)
+	local f = newFuture(sched)
+	f._state, f._value = "done", value
 	return f
 end
 
@@ -638,6 +711,10 @@ end
 
 function Future:Await()
 	self._observed = true
+	local co = coroutine.running()
+	if self._later and co and self._sched.sync[co] then
+		self._sched.mayWait("Await")
+	end
 	if self._state == "pending" then
 		local sched = self._sched
 		local co = sched.mayWait("Await")
@@ -2866,7 +2943,7 @@ local function newInstance(h)
 					bad("Headers is a table of strings")
 				end
 				for name, value in req.Headers do
-					if type(name) ~= "string" or type(value) ~= "string" then
+					if type(name) ~= "string" or (type(value) ~= "string" and SECRETS[value] == nil) then
 						bad("header " .. tostring(name) .. " is a string or a Secret")
 					end
 				end
@@ -2875,6 +2952,31 @@ local function newInstance(h)
 				bad("Body is a string or a table")
 			end
 			table.insert(h.Net.Calls, copy(req))
+			-- A Secret goes only from its plugin, from a setting that lists
+			-- hosts and is set (services/net.rs header), by header name.
+			local secrets = {}
+			for name, value in req.Headers or {} do
+				if SECRETS[value] then
+					table.insert(secrets, { name = name, info = SECRETS[value] })
+				end
+			end
+			table.sort(secrets, function(a, b)
+				return a.name < b.name
+			end)
+			for _, sec in secrets do
+				local info = sec.info
+				local why = nil
+				if info.owner ~= PLUGIN then
+					why = "the secret is the " .. info.owner .. " plugin's"
+				elseif #info.hosts == 0 then
+					why = "the setting " .. info.key .. " lists no hosts, so its value is never sent"
+				elseif h._secrets[info.key] == nil then
+					why = "the secret " .. info.key .. " is not set"
+				end
+				if why then
+					return failed(sched, "h7/bad_argument", "header " .. sec.name .. ": " .. why)
+				end
+			end
 			if req.TimeoutMs ~= nil and not (positive(req.TimeoutMs, 0) and req.TimeoutMs > 0) then
 				return failed(sched, "h7/bad_argument", "TimeoutMs is a number of milliseconds above 0, not " .. tostring(req.TimeoutMs))
 			end
@@ -2883,6 +2985,21 @@ local function newInstance(h)
 			end
 			if not allowed(req.Url) then
 				return failed(sched, "h7/net_host_denied", tostring(req.Url) .. " is not on a host plugin.toml's net hosts list")
+			end
+			-- net.rs fetch_by: a Secret only to the hosts its setting lists.
+			local t = target(req.Url)
+			for _, sec in secrets do
+				local reaches = false
+				for _, entry in sec.info.hosts do
+					reaches = reaches or covers(entry, t)
+				end
+				if not reaches then
+					return failed(
+						sched,
+						"h7/perm_denied",
+						"the secret in the " .. sec.name .. " header may not go to " .. t.scheme .. "://" .. t.host .. ":" .. t.port
+					)
+				end
 			end
 			local stub = h.Net._stubs[method .. " " .. req.Url] or h.Net._stubs["* " .. req.Url]
 			if not stub then
@@ -3561,7 +3678,8 @@ local function newInstance(h)
 
 	-- Redact and NamesIn run H7's own scrubber (lua/scrub.luau). Get
 	-- refuses a key that is not a secret = true setting, as the host does
-	-- (services/secrets.rs); a test cannot set a secret, so the rest get nil.
+	-- (services/secrets.rs), gives nil while h:SetSecret has not set it,
+	-- and else a Secret: a handle Net fills in, never the value.
 	function build.Secrets()
 		return setmetatable({
 			Get = function(_self, key)
@@ -3576,7 +3694,10 @@ local function newInstance(h)
 						2
 					)
 				end
-				return nil
+				if h._secrets[key] == nil then
+					return nil
+				end
+				return newSecret({ owner = PLUGIN, key = key, hosts = decl.hosts or {}, before = "", after = "" })
 			end,
 			Redact = function(_self, text, extraNames)
 				return native.scrub.scrub(text, extraNames or {})
@@ -4038,6 +4159,16 @@ local function newInstance(h)
 		error("h7/bad_argument: Clipboard:" .. method .. " takes a Window, not " .. typeof(win), 3)
 	end
 
+	-- A Future the window answers later, as H7's: pending until the
+	-- scheduler runs, so a Run cannot Await it.
+	local function answered(value, err)
+		local f = newFuture(sched)
+		sched.spawn(function()
+			f:_settle(value, err)
+		end)
+		return f
+	end
+
 	-- The clipboard: h.Clipboard holds its text and what was copied.
 	function build.Clipboard()
 		return setmetatable({
@@ -4049,18 +4180,17 @@ local function newInstance(h)
 				end
 				local target = clipboardWindow(win, "Copy") or h._windows[1]
 				if #text > 1024 * 1024 then
-					return failed(
-						sched,
-						"h7/bad_argument",
-						PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024
+					return answered(
+						nil,
+						h7error("h7/bad_argument", PLUGIN .. " copied " .. #text .. " bytes; Clipboard:Copy takes at most " .. 1024 * 1024)
 					)
 				end
 				if target == nil or target._gone or h.Clipboard._refuse then
-					return future(false)
+					return answered(false)
 				end
 				table.insert(h.Clipboard.Copied, text)
 				h.Clipboard._text = text
-				return future(true)
+				return answered(true)
 			end,
 			-- Reads only in the Run of a key or command the test pressed in
 			-- that window, before the Run first yields: sched.invoked.
@@ -4085,11 +4215,12 @@ local function newInstance(h)
 				if target == nil then
 					error("h7/bad_argument: Clipboard:Read takes a Window, not nil", 2)
 				end
+				-- Outside the Run that may read: nil at once (reach.rs read).
 				local now = sched.invoked
-				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id or h.Clipboard._refuse then
-					return future(nil)
+				if now == nil or now.co ~= coroutine.running() or now.window.Id ~= target.Id then
+					return settledNow(sched, nil)
 				end
-				return future(h.Clipboard._text)
+				return answered(if h.Clipboard._refuse then nil else h.Clipboard._text)
 			end,
 		}, {
 			__index = function(_, key)
@@ -4825,17 +4956,21 @@ local function readsSessions(): boolean
 	return false
 end
 
---- Windows.Focused: the open window with the latest key or command; with
---- none yet, the one made last, as H7 falls back to the window that
---- connected last while no client reports input.
+--- Windows.Focused, as H7 picks it: the open window with the latest key
+--- or command, a focused one (Focused) before one that lost the focus;
+--- with no input yet, the one made last.
 function H7TestHarness:_focusedWindow()
-	local best = nil
-	for _, w in self._windows do
-		if w._input and (best == nil or w._input > best._input) then
-			best = w
+	local best, bestKey = nil, nil
+	for i, w in self._windows do
+		local key = { if w.Focused:Get() then 1 else 0, w._input or 0, i }
+		local better = bestKey == nil
+			or key[1] > bestKey[1]
+			or (key[1] == bestKey[1] and (key[2] > bestKey[2] or (key[2] == bestKey[2] and key[3] > bestKey[3])))
+		if better then
+			best, bestKey = w, key
 		end
 	end
-	return best or self._windows[#self._windows]
+	return best
 end
 
 function H7TestHarness:Window(spec)
@@ -5299,12 +5434,21 @@ function H7TestHarness:Window(spec)
 	end
 
 	-- A key's or command's Run, marked as invoked in this window while it
-	-- runs: Clipboard:Read reads only then.
-	local function invoked(run)
+	-- runs: Clipboard:Read reads only then. H7 calls a Run, as it does
+	-- IdleSpec.Run, rather than starting a task, so neither can wait;
+	-- only the user's key or command lets it read the clipboard.
+	local function called(run, invoke: boolean)
 		return function(...)
-			sched.invoked = { window = w, co = coroutine.running() }
+			local co = coroutine.running()
+			sched.sync[co] = true
+			if invoke then
+				sched.invoked = { window = w, co = co }
+			end
 			return run(...)
 		end
+	end
+	local function invoked(run)
+		return called(run, true)
 	end
 
 	function w.Idle(_self)
@@ -5313,7 +5457,7 @@ function H7TestHarness:Window(spec)
 		if not spec then
 			error("nothing waits for this window to idle", 2)
 		end
-		sched.spawn(invoked(spec.Run), invocation(""))
+		sched.spawn(called(spec.Run, false), invocation(""))
 		sched.settle()
 	end
 
@@ -5381,12 +5525,14 @@ function H7TestHarness:Window(spec)
 		sched.settle()
 	end
 
-	-- A key or command makes this the focused window (Windows.Focused).
+	-- A key or command makes this the focused window (Windows.Focused),
+	-- and its IdleMs 0, as the window's input reports do in H7.
 	for _, name in { "Press", "Command" } do
 		local run = w[name]
 		w[name] = function(self_, ...)
 			h._inputs = (h._inputs or 0) + 1
 			w._input = h._inputs
+			w.IdleMs:Set(0)
 			return run(self_, ...)
 		end
 	end
@@ -5660,6 +5806,20 @@ function H7TestHarness:SetSetting(key: string, value, folder: string?)
 		end
 		self._sched.settle()
 	end
+end
+
+--- A secret setting's value, as the user would enter it (nil unsets it):
+--- Secrets:Get then hands out a Secret, and Net sends the value in its
+--- place. Only a secret = true setting of plugin.toml has one.
+function H7TestHarness:SetSecret(key: string, value: string?)
+	local decl = (manifest.settings or {})[key]
+	if type(decl) ~= "table" or decl.secret ~= true then
+		error(string.format('%s has no secret setting "%s": declare it with secret = true in plugin.toml', PLUGIN, tostring(key)), 2)
+	end
+	if value ~= nil and type(value) ~= "string" then
+		error("a secret's value is a string, not " .. typeof(value), 2)
+	end
+	self._secrets[key] = value
 end
 
 ------------------------------------------------------------------------
@@ -6262,6 +6422,8 @@ local function newHarness()
 		_exported = nil,
 		_about = {},
 		_settings = {},
+		-- Secret settings' values, by key (h:SetSecret).
+		_secrets = {},
 		_folderSettings = {},
 		_stores = {},
 		_watches = {},
