@@ -2097,9 +2097,19 @@ impl Hub {
     }
 
     /// Ends session `session_id` for good (see `session.close`): false
-    /// if there is no such session.
+    /// if there is no such session. Kept before it returns, so before the
+    /// reply: a crash right after it does not bring the thread back. A
+    /// write is tried twice; then the close stands (logged) and the news
+    /// thread tries again.
     pub fn close(&self, session_id: &str) -> bool {
-        self.end(session_id, false)
+        if !self.end(session_id, false) {
+            return false;
+        }
+        let kept = (0..2).any(|_| self.save().is_ok());
+        if !kept {
+            self.news.wake();
+        }
+        true
     }
 
     /// Ends session `session_id` the way [`Hub::close`] does; with

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A closed thread stays closed after a crash.** `session.close` now
+  answers only once `threads.json` no longer holds the thread, so a crash
+  right after the answer cannot bring it back.
 - **A failed turn's notice shows as an error.** The notices a coding agent
   or H7 itself sends about a thread now carry a level: a failed turn, a
   message that was not sent or a refused request is an error; a resume
