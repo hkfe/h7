@@ -1398,7 +1398,6 @@ impl Hub {
         // Threads the last server held that this one could not reopen
         // (their backend not configured now, say) stay kept as they were.
         threads.extend(memory.unopened.iter().cloned());
-        memory.saved = Some(saved);
         let closed: Vec<kept::Closed> = (self.closed_steps().iter())
             .map(|c| kept::Closed {
                 chat_id: c.chat.clone(),
@@ -1425,10 +1424,18 @@ impl Hub {
                         log::write(format!("cannot keep the threads: {why}"));
                     }
                     memory.failed = Some(why);
-                    // The file still has each queue kept before.
+                    // The file still has each queue kept before, and each
+                    // thread closed since: the news tells no window it is
+                    // gone (a crash would bring it back) until a save that
+                    // drops it gets through.
                     for live in self.state().sessions.values_mut() {
                         live.keeping = false;
                     }
+                    let removed = (memory.saved.as_ref()).map_or(0, |s| s.removed);
+                    memory.saved = Some(Saved {
+                        removed: removed.min(saved.removed),
+                        ..saved
+                    });
                     return Err(e);
                 }
             };
@@ -1458,6 +1465,8 @@ impl Hub {
             h7_core::atomic::note(&kept::path(self.core.h7_home()), &Ok(()));
         }
         memory.failed = None;
+        // Kept: the news may tell it.
+        memory.saved = Some(saved);
         let mut state = self.state();
         for (id, queue) in queues {
             if let Some(live) = state.sessions.get_mut(&id) {
@@ -4046,12 +4055,14 @@ impl Hub {
             }
             let mut out: Vec<Event> = match update {
                 // A hook call Claude made (H7 answered it already): only
-                // for scripts that listen for its `claude.*` kind.
+                // for scripts that listen for its `claude.*` kind, and
+                // v2 plugins that connected `Backends.Hook`.
                 Update::Event(h7_core::Event::Hook {
                     event,
                     input,
                     tool_use_id,
                 }) => {
+                    self.plugins_v2.core().hooked(session_id, &event, &input);
                     if let Some(session) = session {
                         self.plugins
                             .hook(session_id, session, &event, input, tool_use_id);
@@ -4783,7 +4794,7 @@ const MEMORY_EVERY: Duration = Duration::from_secs(30);
 fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo {
     live.shown = live.snapshot.version;
     let status = live.snapshot.status.clone();
-    let waiting = live.snapshot.waiting();
+    let (waiting, asks) = shown_ask(live.snapshot.waiting(), &live.asks);
     let changed =
         live.sent.rev == 0 || live.sent.busy != status.busy || live.sent.waiting != waiting;
     let since_ms = match (changed, live.sent.since_ms) {
@@ -4811,7 +4822,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         waiting,
         since_ms,
         action: live.action.clone(),
-        asks: (live.asks.first()).map(|(_, what)| what.clone()),
+        asks,
         // Windows only: a qa or debug client watching is nobody looking.
         attached_clients: live.clients.values().filter(|c| c.is_window()).count() as u32,
         background: live.background.clone(),
@@ -4994,6 +5005,19 @@ fn seq_for(live: &Live, conn: &Conn) -> u64 {
     match conn.has(caps::OUTPUT_DELTA) {
         true => live.seq,
         false => live.whole.seq(live.seq),
+    }
+}
+
+/// Whether a thread's record says it waits, and what it asks: both from
+/// what the windows were sent. The session's status (`asking`) runs ahead
+/// of its events: a record read between an approval and its event would
+/// say the thread waits without saying for what, and one read between the
+/// answer and its event would still show the ask. So a thread waits only
+/// once its ask was published, and shows an ask only while it waits.
+fn shown_ask(asking: bool, asks: &[(String, String)]) -> (bool, Option<String>) {
+    match asks.first() {
+        Some((_, what)) if asking => (true, Some(what.clone())),
+        _ => (false, None),
     }
 }
 
@@ -5415,6 +5439,22 @@ mod tests {
             &diff[..20]
         );
         assert!(events::size(&*log[0]) <= events::MAX_EVENT);
+    }
+
+    // The status said waiting before the ask's event was published, so the
+    // threads list showed a waiting thread with no ask (and, once answered,
+    // a thread no longer waiting that still showed its ask).
+    #[test]
+    fn a_thread_waits_only_with_an_ask_to_show() {
+        let asks = vec![("a".to_owned(), "run ls".to_owned())];
+        assert_eq!(shown_ask(true, &[]), (false, None), "ask not published yet");
+        assert_eq!(
+            shown_ask(false, &asks),
+            (false, None),
+            "answered, event to come"
+        );
+        assert_eq!(shown_ask(false, &[]), (false, None));
+        assert_eq!(shown_ask(true, &asks), (true, Some("run ls".to_owned())));
     }
 
     #[test]
@@ -5861,6 +5901,50 @@ mod tests {
         assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
 
         // The next round's save saw it, so its news tells it.
+        hub.save().unwrap();
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 1);
+        hub.tell(Some(&saved));
+        assert!(hub.state().removed.is_empty());
+    }
+
+    /// A save that could not write still let the news tell every window a
+    /// thread was gone, while threads.json held it: a crash then brought
+    /// it back. Now it is told once a save that drops it gets through.
+    #[test]
+    fn news_never_tells_a_close_the_save_could_not_keep() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("h7");
+        std::fs::create_dir_all(&home).unwrap();
+        let core = Core::new(
+            home.clone(),
+            temp.path().join("claude"),
+            Arc::new(crate::backends::Drivers),
+        )
+        .unwrap();
+        let held = kept::Held {
+            epoch: 1,
+            ..Default::default()
+        };
+        let hub = Hub::new(core, &held, StoreBook::new(&home));
+        hub.reopen(Vec::new(), Vec::new(), false);
+        // The news thread's round for the reopen, out of the way.
+        thread::sleep(COALESCE * 4);
+
+        // Closed, and threads.json cannot be written: a folder is in its way.
+        hub.state().removed.push("s1-1".into());
+        hub.memory().closed_threads_changed = true;
+        let file = kept::path(&home);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir_all(file.join("in-the-way")).unwrap();
+        assert!(hub.save().is_err());
+        let saved = hub.memory().saved.take().expect("serving");
+        assert_eq!(saved.removed, 0);
+        hub.tell(Some(&saved));
+        assert_eq!(hub.state().removed, vec!["s1-1".to_string()]);
+
+        // Room again: the next save keeps it, and its news tells it.
+        std::fs::remove_dir_all(&file).unwrap();
         hub.save().unwrap();
         let saved = hub.memory().saved.take().expect("serving");
         assert_eq!(saved.removed, 1);

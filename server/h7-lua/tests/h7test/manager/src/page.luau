@@ -84,6 +84,10 @@ type Page = {
 	Live: Value<Live?>,
 	-- The grant a first x picked; a second x revokes it.
 	Confirm: string?,
+	-- A dev plugin's state as last seen, to check it again when it reloads.
+	Seen: string?,
+	-- The newest Seq in the plugin's own log, to spot a new line.
+	LogSeq: number,
 	-- The newest Detail and Health requests: older replies are dropped.
 	DetailReq: number,
 	HealthReq: number,
@@ -92,6 +96,14 @@ type Page = {
 local pages: { [number]: Page } = {}
 local costs: ReadValue<{ [string]: PluginCost }>? = nil
 local pageScreen: Openable
+
+-- What changes in a dev plugin's entry when it reloads.
+local function devState(p: PluginInfo?): string?
+	if not p or not p.Dev then
+		return nil
+	end
+	return p.State .. "\n" .. tostring(p.LoadMs) .. "\n" .. (p.Why or "")
+end
 
 local function installedInfo(list: { PluginInfo }, name: string): PluginInfo?
 	for _, p in list do
@@ -115,19 +127,44 @@ local function isOpen(page: Page): boolean
 	return pages[page.Win.Id] == page
 end
 
+local function newestSeq(lines: { LogEntry }): number
+	local seq = 0
+	for _, line in lines do
+		seq = math.max(seq, line.Seq)
+	end
+	return seq
+end
+
+local check: (page: Page) -> ()
+
 -- Follow an installed plugin's settings, keys, grants and log.
 local function follow(page: Page)
 	if page.Live:Get() or not installedInfo(Plugins.All:Get(), page.Name) then
 		return
 	end
 	local name = page.Name
+	local all = Plugins:Log({ Plugin = name })
+	page.LogSeq = newestSeq(all:Get())
 	page.Live:Set({
 		Settings = Plugins:SettingsOf(name),
 		Keys = Plugins:KeysOf(name, page.Win),
 		Grants = Plugins:Grants(name),
 		Last = Plugins:Log({ Plugin = name, Limit = 5 }),
-		All = Plugins:Log({ Plugin = name }),
+		All = all,
 	})
+	-- A failed dev plugin runs nothing, so a new line in its log is a save
+	-- that failed again. Its entry may not change, so check it here.
+	page.Scope:Cleanup(all.Changed:Connect(function(lines: { LogEntry })
+		local seq = newestSeq(lines)
+		if seq <= page.LogSeq then
+			return
+		end
+		page.LogSeq = seq
+		local p = installedInfo(Plugins.All:Get(), name)
+		if p and p.Dev and p.State == "failed" then
+			check(page)
+		end
+	end))
 end
 
 local function loadDetail(page: Page)
@@ -146,7 +183,7 @@ local function loadDetail(page: Page)
 	end)
 end
 
-local function check(page: Page)
+check = function(page: Page)
 	if not installedInfo(Plugins.All:Get(), page.Name) then
 		return
 	end
@@ -790,7 +827,7 @@ local function renderPage(use: Use, page: Page): Node
 		elseif d then d.Version
 		elseif e then e.Version
 		else "?"
-	local tier = if p then p.Tier elseif e then e.Tier else nil
+	local tier = if p then (if p.Dev then "unverified" else p.Tier) elseif e then e.Tier else nil
 	local title = "h7 plugins › " .. page.Name .. " " .. version
 	if tier then
 		title ..= "  " .. Rows.tier(tier)
@@ -839,6 +876,8 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 		RebindText = scope:Value(""),
 		Live = scope:Value(nil :: Live?),
 		Confirm = nil,
+		Seen = devState(installedInfo(Plugins.All:Get(), name)),
+		LogSeq = 0,
 		DetailReq = 0,
 		HealthReq = 0,
 	}
@@ -860,7 +899,12 @@ local function openPage(win: Window, name: string, version: string?, opts: PageO
 			return
 		end
 		local moved = page.Version ~= nil and not p.Dev and p.Version ~= page.Version
-		if moved or not page.Live:Get() then
+		-- A dev plugin reloads when its folder is saved: core checks the
+		-- folder again, so show its checks (file:line errors) again.
+		local seen = devState(p)
+		local reloaded = seen ~= nil and seen ~= page.Seen
+		page.Seen = seen
+		if moved or reloaded or not page.Live:Get() then
 			refresh(page)
 		end
 	end))

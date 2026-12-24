@@ -5,6 +5,7 @@ description = "A check fixture"
 
 [services]
 settings = "^2.0"
+secrets = "^2.0"
 
 [settings.flag]
 type = "bool"
@@ -19,3 +20,26 @@ optional = true
 type = "enum"
 values = ["a", "b"]
 default = "a"
+
+[settings.quiet]
+type = "bool"
+optional = true
+
+[settings.limit]
+type = "int"
+optional = true
+
+[settings.words]
+type = "list"
+item = "string"
+optional = true
+
+[settings.greet]
+type = "string"
+optional = true
+default = "hi"
+
+[settings.key]
+type = "string"
+optional = true
+secret = true
