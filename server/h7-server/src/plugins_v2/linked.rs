@@ -20,7 +20,7 @@
 //! asked again at each poll.
 //!
 //! The members of the `manage` half that neither Log, All nor
-//! [`super::manage`] wires (`Registry`, `Detail`, `SettingsOf`,
+//! [`super::manage`] wires (`SettingsOf`,
 //! `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and `Revoke`) are not
 //! wired to the runtime in this H7: each throws `h7/scope_denied` without
 //! the scope (or for a plugin that is not official), and `h7/unavailable`
@@ -59,8 +59,6 @@ const OPTIONAL: &str = "h7.v2.optional";
 /// (`apis/plugins/Plugins.d.luau`) and are not wired yet: Log, All and
 /// [`super::manage`]'s are.
 pub(super) const MANAGE_MEMBERS: &[&str] = &[
-    "Registry",
-    "Detail",
     "SettingsOf",
     "SaveSettings",
     "KeysOf",

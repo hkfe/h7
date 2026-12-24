@@ -58,6 +58,8 @@ pub struct RegistryEntry {
     pub services: BTreeMap<String, String>,
     /// The version installed here, if any.
     pub installed: Option<String>,
+    /// The newest version's one-line note.
+    pub note: Option<String>,
 }
 
 /// How a port answers a slow read: once, from any thread. `Err` says
@@ -255,6 +257,7 @@ fn registry_value(lua: &Lua, entries: Vec<RegistryEntry>) -> mlua::Result<Value>
         entry.set("Categories", lua.create_sequence_from(e.categories)?)?;
         entry.set("Services", string_map(lua, e.services)?)?;
         entry.set("Installed", e.installed)?;
+        entry.set("Note", e.note)?;
         list.push(entry)?;
     }
     Ok(Value::Table(list))
