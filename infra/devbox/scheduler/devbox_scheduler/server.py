@@ -231,10 +231,11 @@ class Scheduler:
         """What the watcher wrote, or None when there is no eviction."""
         try:
             text = self.paths.preempt.read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return None
         except OSError:
-            return {}  # there, but unreadable: still an eviction
+            # Missing, or a dir we cannot read: no eviction. A false one would
+            # refuse every job; a missed one still ends in a dropped
+            # connection, which the client handles the same way.
+            return None
         try:
             data = json.loads(text)
         except ValueError:

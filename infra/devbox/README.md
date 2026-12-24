@@ -27,15 +27,17 @@ owner's PC. The design is in
    job does not start while free memory is under a floor.
 4. The command runs as the unprivileged user `builder`, which cannot read
    any secret. Output streams back. If the connection drops, the job keeps
-   running and `devbox` reattaches. The VM is an Azure Spot VM: if Azure
-   takes it back mid-job, `devbox` starts it again and re-submits the job
-   ("Spot evictions" below).
+   running and `devbox` reattaches.
 5. After 5 minutes with no queued or running job, the box deallocates
    itself. Stuck jobs are killed after 60 minutes.
 
 There is no inbound rule: the box's public IP is for outbound traffic only.
 Only the Tailscale logins in the
 `DEVBOX_TAILSCALE_USERS` secret can reach the box ([ADMIN.md](ADMIN.md)).
+
+The VM is an Azure Spot VM, at about a fifth of the regular price. If Azure
+takes it back mid-job, `devbox` starts it again and re-submits the job
+("Spot evictions" below).
 
 ## Layout
 
