@@ -138,6 +138,9 @@ fn shown<E: std::fmt::Display + std::fmt::Debug>(e: &E) -> String {
 
 static HOOK_LOCK: Mutex<()> = Mutex::new(());
 
+/// A named closure that must panic.
+type PanicCase<'a> = (&'static str, Box<dyn FnOnce() + 'a>);
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -343,7 +346,7 @@ fn panic_payloads_and_hook_output_are_clean() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());
     write_key_file(&store, KeyKind::Node, "corrupt", &c.seed[..31]);
-    let cases: [(&str, Box<dyn FnOnce() + '_>); 5] = [
+    let cases: [PanicCase<'_>; 5] = [
         (
             "panic! with the keypair",
             Box::new(|| {
