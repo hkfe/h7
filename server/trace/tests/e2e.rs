@@ -45,13 +45,6 @@ fn a_config_error_lands_in_server_log_in_the_h7_form() {
         home.path().to_path_buf(),
         LogRotation::from_limits(limits.log_size_mb, limits.log_files),
     );
-    assert_eq!(
-        settings.rotation,
-        LogRotation {
-            max_bytes: 1024 * 1024,
-            files: 2
-        }
-    );
     let (dispatch, guard) = build(&settings).unwrap();
 
     let bad = Config::load_with(
@@ -61,11 +54,34 @@ fn a_config_error_lands_in_server_log_in_the_h7_form() {
     )
     .unwrap_err();
     let error: H7Error = bad.into();
-    tracing::dispatcher::with_default(&dispatch, || h7_trace::report(&error));
+    // Over 3 MiB of lines first, so the 1 MiB / 2 files rotation from
+    // config.toml shows on disk.
+    let filler = "x".repeat(1000);
+    tracing::dispatcher::with_default(&dispatch, || {
+        for i in 0..3400 {
+            tracing::error!(i, "{filler}");
+        }
+        h7_trace::report(&error);
+    });
     drop(dispatch);
     drop(guard);
 
-    let log = std::fs::read_to_string(home.path().join("server.log")).unwrap();
+    let exists = |name: &str| home.path().join(name).exists();
+    assert!(exists("server.log.1"), "the log never rotated");
+    assert!(exists("server.log.2"), "log_files = 2 keeps two old logs");
+    assert!(
+        !exists("server.log.3"),
+        "log_files = 2 keeps only two old logs"
+    );
+    for name in ["server.log", "server.log.1"] {
+        let len = std::fs::metadata(home.path().join(name)).unwrap().len();
+        assert!(len <= 1024 * 1024 + 4096, "{name} is {len} bytes");
+    }
+
+    // The report is the last line written: in server.log, or in
+    // server.log.1 when that write was the one that rotated it.
+    let read = |name: &str| std::fs::read_to_string(home.path().join(name)).unwrap();
+    let log = read("server.log.1") + &read("server.log");
     assert!(
         log.contains(
             "environment variable H7_LIMITS_MAILBOX: limits.mailbox = 0 must be between 1 and 1048576: h7/config_invalid"
@@ -75,4 +91,31 @@ fn a_config_error_lands_in_server_log_in_the_h7_form() {
     assert!(log.contains("  next:   set limits.mailbox"), "{log}");
     assert!(log.contains("code=h7/config_invalid"), "{log}");
     assert!(log.contains("ERROR"), "{log}");
+}
+
+#[test]
+fn a_peer_message_cannot_forge_a_server_log_line() {
+    let home = tempfile::tempdir().unwrap();
+    let settings = TraceSettings::new(home.path().to_path_buf(), LogRotation::from_limits(1, 2));
+    let (dispatch, guard) = build(&settings).unwrap();
+    let error = H7Error::new(
+        h7_errors::Code::new("h7/wire_closed"),
+        "peer said: bye\nFORGED ERROR h7/internal\r\nFORGED TOO",
+    )
+    .with_cause("remote\nFORGED CAUSE")
+    .with_next("check the peer\nand its log");
+    assert_eq!(
+        h7_trace::rendered_for_log(&error),
+        "peer said: bye\\nFORGED ERROR h7/internal\\r\\nFORGED TOO: h7/wire_closed\n  \
+         cause:  remote\\nFORGED CAUSE\n  next:   check the peer\n          and its log"
+    );
+    tracing::dispatcher::with_default(&dispatch, || h7_trace::report(&error));
+    drop(dispatch);
+    drop(guard);
+
+    let log = std::fs::read_to_string(home.path().join("server.log")).unwrap();
+    assert!(log.contains("FORGED ERROR"), "{log}");
+    for line in log.lines() {
+        assert!(!line.starts_with("FORGED"), "{log}");
+    }
 }
