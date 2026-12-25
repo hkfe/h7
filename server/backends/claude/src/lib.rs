@@ -4,5 +4,7 @@
 
 pub mod history;
 pub mod limits;
+pub mod wire;
 
 pub use limits::RateLimits;
+pub use wire::HookEvent;
