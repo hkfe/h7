@@ -193,7 +193,10 @@ fn early_head_resends_do_not_dodge_overrun() {
     let head = msg(A1, B2, 0);
     assert_eq!(inbox.receive(head.clone(), &full, now).1, Outcome::Refused);
     for n in 1..=3 {
-        assert_eq!(inbox.receive(msg(A1, B2, n), &full, now).1, Outcome::Refused);
+        assert_eq!(
+            inbox.receive(msg(A1, B2, n), &full, now).1,
+            Outcome::Refused
+        );
     }
     // Resending the head before retry_after (50 ms) keeps the count.
     let early = now + Duration::from_millis(10);
@@ -211,9 +214,18 @@ fn an_overrun_resets_the_lane_count_for_the_next_link() {
     let mut inbox = Inbox::new(&cfg);
     let full = Mailbox::new(0);
     let now = Instant::now();
-    assert_eq!(inbox.receive(msg(A1, B2, 0), &full, now).1, Outcome::Refused);
-    assert_eq!(inbox.receive(msg(A1, B2, 1), &full, now).1, Outcome::Refused);
-    assert_eq!(inbox.receive(msg(A1, B2, 2), &full, now).1, Outcome::Overrun);
+    assert_eq!(
+        inbox.receive(msg(A1, B2, 0), &full, now).1,
+        Outcome::Refused
+    );
+    assert_eq!(
+        inbox.receive(msg(A1, B2, 1), &full, now).1,
+        Outcome::Refused
+    );
+    assert_eq!(
+        inbox.receive(msg(A1, B2, 2), &full, now).1,
+        Outcome::Overrun
+    );
     // After the reconnect the lane is still blocked, but the first envelope
     // gets a busy, not an instant second overrun.
     let (reply, out) = inbox.receive(msg(A1, B2, 3), &full, now);
