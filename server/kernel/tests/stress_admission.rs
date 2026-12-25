@@ -18,9 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use h7_kernel::mailbox::{MAX_RETRY, MIN_RETRY};
-use h7_kernel::{
-    Address, ChainHead, Kernel, KernelConfig, Letter, MsgId, SendError, verify_chain,
-};
+use h7_kernel::{Address, ChainHead, Kernel, KernelConfig, Letter, MsgId, SendError, verify_chain};
 use tokio::sync::Semaphore;
 
 /// Fails with `what` instead of hanging.
@@ -83,7 +81,9 @@ async fn send_until_ok(k: &Kernel, letter: Letter, sent: &Sent) -> Vec<Duration>
             Err(err @ SendError::Busy { .. }) => {
                 let retry_after = err.retry_after().unwrap();
                 retry_in_range(retry_after);
-                let back = err.into_letter().expect("a busy answer hands the letter back");
+                let back = err
+                    .into_letter()
+                    .expect("a busy answer hands the letter back");
                 same_letter(&back, sent);
                 busy.push(retry_after);
                 letter = back;
@@ -368,7 +368,11 @@ async fn held_admission(cap: usize, senders: usize) -> (Vec<Duration>, usize, Du
         "exactly min({senders}, {cap} - 1) admitted while held"
     );
     assert_eq!(refused.len(), senders - want, "the rest are busy");
-    assert_eq!(max_depth, want + 1, "the depth counts the Hold and every admitted letter");
+    assert_eq!(
+        max_depth,
+        want + 1,
+        "the depth counts the Hold and every admitted letter"
+    );
     assert!(max_depth <= cap);
 
     // Release: the refused letters get in on retry and nothing is lost.
@@ -385,7 +389,11 @@ async fn held_admission(cap: usize, senders: usize) -> (Vec<Duration>, usize, Du
     .await;
     within(60, "the mailbox drains", drained(&k, &t)).await;
     let elapsed = begun.elapsed();
-    assert_eq!(store.entries(&t).len(), senders, "every letter handled once");
+    assert_eq!(
+        store.entries(&t).len(),
+        senders,
+        "every letter handled once"
+    );
     verify_chain(ChainHead::genesis(&t), &store.raw(&t)).expect("the chain verifies");
     assert_eq!(k.stats().undelivered, 0);
     assert_eq!(fx.census.peak(), 1);
