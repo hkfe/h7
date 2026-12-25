@@ -154,7 +154,14 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<(), GenError> {
         None => default_permissions(tmp.as_file()).map_err(io)?,
     }
     tmp.as_file().sync_all().map_err(io)?;
-    tmp.persist(path).map_err(|e| io(e.error))?;
+    // `std::fs::rename`, not `persist`: on Windows it uses POSIX rename
+    // semantics, so it replaces a file another process has open for reading
+    // (`MoveFileEx`, which `persist` uses, fails with "Access is denied").
+    // Dropping the path on failure removes the temporary file.
+    let tmp = tmp.into_temp_path();
+    std::fs::rename(&tmp, path).map_err(io)?;
+    // Renamed away: nothing is left to delete.
+    let _ = tmp.keep();
     Ok(())
 }
 
