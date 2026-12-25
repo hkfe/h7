@@ -91,12 +91,22 @@ def is_test_file(path, crate):
     rel = "/" + path[len(dirs[crate]):]
     return rel.startswith(("/tests/", "/benches/", "/fuzz/", "/examples/")) or rel.endswith("/tests.rs")
 
-# Per-crate line and function totals, from lcov (source files only).
+# Per-crate line and function totals: llvm-cov's own per-file summary (a
+# function counts once however many generic instantiations it has).
 lines = defaultdict(lambda: [0, 0])
 funcs = defaultdict(lambda: [0, 0])
+for export in json.load(open(os.path.join(out, "summary.json"), encoding="utf-8"))["data"]:
+    for f in export["files"]:
+        path = norm(f["filename"])
+        c = owner(path)
+        if c and not is_test_file(path, c):
+            lines[c][0] += f["summary"]["lines"]["count"]
+            lines[c][1] += f["summary"]["lines"]["covered"]
+            funcs[c][0] += f["summary"]["functions"]["count"]
+            funcs[c][1] += f["summary"]["functions"]["covered"]
+
+# Per-line execution counts, from lcov, to tell which error-code lines ran.
 hits = {}  # path -> {line: count}
-fn_line = {}  # (path, mangled name) -> start line
-fn_hit = {}  # (path, start line) -> any instantiation ran
 cur = None
 for raw in open(os.path.join(out, "lcov.info"), encoding="utf-8"):
     raw = raw.strip()
@@ -108,25 +118,6 @@ for raw in open(os.path.join(out, "lcov.info"), encoding="utf-8"):
     elif raw.startswith("DA:") and cur:
         ln, cnt = raw[3:].split(",")[:2]
         hits[cur][int(ln)] = hits[cur].get(int(ln), 0) + int(float(cnt))
-    elif raw.startswith("FN:") and cur:
-        # FN:<line>,<name> (or FN:<line>,<end>,<name>). One source function has an
-        # entry per generic instantiation, so functions are counted by start line.
-        parts = raw[3:].split(",")
-        fn_line[(cur, parts[-1])] = int(parts[0])
-    elif raw.startswith("FNDA:") and cur:
-        cnt, name = raw[5:].split(",", 1)
-        key = (cur, fn_line.get((cur, name), name))
-        fn_hit[key] = fn_hit.get(key, False) or int(float(cnt)) > 0
-for (path, _), hit in fn_hit.items():
-    c = owner(path)
-    if c and not is_test_file(path, c):
-        funcs[c][0] += 1
-        funcs[c][1] += hit
-for path, m in hits.items():
-    c = owner(path)
-    if c and not is_test_file(path, c):
-        lines[c][0] += len(m)
-        lines[c][1] += sum(1 for v in m.values() if v > 0)
 
 def test_lines(text):
     """Line numbers inside a #[cfg(test)] item (a test module or helper)."""
@@ -179,6 +170,12 @@ for c in sorted(dirs):
     missed = sum(1 for x in codes[c] if x[2] == "MISSED")
     na = sum(1 for x in codes[c] if x[2] == "n/a")
     if total == 0:
+        lib = dirs[c] + "src/lib.rs"
+        if os.path.exists(lib) and 'env!("OUT_DIR")' in open(lib, encoding="utf-8").read():
+            # A fixture whose code is generated into target/ (h7-services-gen-sample):
+            # llvm-cov leaves target/ out, so there is nothing of its own to measure.
+            rows.append(f"| {c} | 0 | 0 | generated | generated | {len(codes[c])} | {missed} | {na} |")
+            continue
         # Nothing instrumented: no test binary ran this crate's code.
         rows.append(f"| {c} | 0 | 0 | no data | no data | {len(codes[c])} | {missed} | {na} |")
         if gate:
