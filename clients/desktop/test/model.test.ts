@@ -388,6 +388,6 @@ test("a dropped link takes the list along", async () => {
 })
 
 test("the page declares what the list needs", () => {
-  expect(VIEW.surfaces).toEqual(["segment", "float"])
+  expect(VIEW.surfaces).toEqual(["segment", "float", "screen", "decoration"])
   expect(VIEW.components).toEqual(expect.arrayContaining(["Column", "Row", "Text", "List"]))
 })

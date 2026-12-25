@@ -1,9 +1,8 @@
 // Choosing the model and the effort: the models plugin's own list, a float
 // it opens in this window after `/model`. What may be sent to it is the
 // Rust core's to say (src-tauri/src/gate/floats.rs), and this follows it:
-// a row is chosen by its id, never by its place. The page draws this one
-// float and no other. The server cannot know that, so any other is closed at
-// once: nothing the user cannot see stays open.
+// a row is chosen by its id, never by its place. The other plugins' floats
+// are ./surfaces.ts's, which also closes those nobody can see here.
 //
 // The selection moves here only, and goes to the server with the choice:
 // an echo that comes late cannot turn it back.
@@ -43,8 +42,8 @@ export function pickList(view: View): PickList | undefined {
 /** The parts of a KeyboardEvent the list reads. */
 export type PickKey = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "repeat" | "isComposing">
 
-/** The digit of `e`, also where the row above the letters needs shift for it (AZERTY). */
-function digit(e: PickKey): number | undefined {
+/** The digit of `e`, 1 to 9, also where the row above the letters needs shift for it (AZERTY). */
+export function digit(e: Pick<PickKey, "key" | "code">): number | undefined {
   const found = /^[1-9]$/.exec(e.key)?.[0] ?? /^Digit([1-9])$/.exec(e.code)?.[1]
   return found === undefined ? undefined : Number(found)
 }
@@ -69,11 +68,6 @@ export class ModelPicker {
   /** A view message was taken in. */
   viewed(message: ViewMessage) {
     if (message.type === "view.mount" && message.surface.kind === "float") this.mounted(message.view)
-    for (const view of this.app.views.floats()) {
-      if (pickList(view)) continue
-      this.shut(view)
-      this.app.tells.tell("A plugin opened something this window does not show: open it in the terminal window", "warn")
-    }
   }
 
   private mounted(id: string) {

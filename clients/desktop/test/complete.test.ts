@@ -138,23 +138,28 @@ test("every command the core lets through is offered here, or left out on purpos
   const rust = readFileSync(join(import.meta.dir, "../src-tauri/src/gate/settings.rs"), "utf8")
   const rule = /fn command\([\s\S]*?\n}/.exec(rust)![0]
   const passes = new Set([...rule.matchAll(/^ {8}((?:"\w+"(?: \| )?)+)/gm)].flatMap((m) => [...m[1]!.matchAll(/"(\w+)"/g)].map((n) => n[1]!)))
-  expect([...passes].sort()).toEqual(["clear", "fork", "group", "model", "pin", "rename", "resume", "tag", "unpin", "usage"])
+  expect([...passes].sort()).toEqual(["backend", "clear", "fork", "group", "model", "pin", "rename", "resume", "tag", "unpin", "usage", "wt"])
   const all = [...passes].map((name) => command(name, "script"))
   const routes = [...passes].map((name) => [name, routeOf(`/${name} x`, all).kind])
-  // `/usage` draws what this window does not show. The four take no words, as the core has it.
-  expect(routes.filter(([, kind]) => kind === "refused").map(([name]) => name).sort()).toEqual(["clear", "pin", "resume", "unpin", "usage"])
+  // The five take no words, as the core has it.
+  expect(routes.filter(([, kind]) => kind === "refused").map(([name]) => name).sort()).toEqual(["backend", "clear", "pin", "resume", "unpin"])
   const none = /"clear"[^\n]*if args\.is_empty\(\)/.exec(rule)![0]
   for (const name of ["clear", "resume", "pin", "unpin"]) {
     expect(none).toContain(`"${name}"`)
-    expect(routeOf(`/${name}`, all)).toEqual({ kind: "run", name, args: "" })
   }
+  expect(rule).toContain('"backend" if args.is_empty() && thread.is_some() => Ok(None)')
+  // Alone each runs: `/rename`, `/usage`, `/wt` and `/backend` open their plugin's view.
+  for (const name of passes) expect(routeOf(`/${name}`, all)).toEqual({ kind: "run", name, args: "" })
 })
 
 test("H7's other commands stay here with why, and never go to Claude as words", () => {
-  for (const name of ["plugin", "mode", "backend", "constructor", "toString"]) {
+  for (const name of ["plugin", "mode", "dispatch", "constructor", "toString"]) {
     expect(routeOf(`/${name} x`, [command(name, "script")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })
   }
-  expect(routeOf("/rename", LIST)).toEqual({ kind: "refused", why: "Write the new name after /rename" })
+  // The core asks about what lasts, so the words go on as they are.
+  const more = [command("wt", "script"), command("backend", "script")]
+  expect(routeOf("/wt new fix Mend the build", more)).toEqual({ kind: "run", name: "wt", args: "new fix Mend the build" })
+  expect(routeOf("/backend codex", more)).toEqual({ kind: "refused", why: "/backend takes nothing after it" })
   // Alone it opens the list (sends.ts).
   expect(routeOf("/model", LIST)).toEqual({ kind: "run", name: "model", args: "" })
   expect(routeOf("/model opus high", LIST)).toEqual({ kind: "run", name: "model", args: "opus high" })
@@ -219,10 +224,10 @@ test("Up and Down choose, Tab puts the name in to write on, Enter sends it", asy
   expect(w.choose("enter")).toEqual({ start: 0, end: 4, text: "/compact", send: true })
 })
 
-test("Enter on a command that needs words puts it in with a space and does not send it", async () => {
+test("Enter on a command that can take words sends it alone, and Tab leaves room for them", async () => {
   const w = world()
   await w.type("/ren")
-  expect(w.choose("enter")).toEqual({ start: 0, end: 4, text: "/rename ", send: false })
+  expect(w.choose("enter")).toEqual({ start: 0, end: 4, text: "/rename", send: true })
   await w.type("/ren")
   expect(w.choose("tab")!.text).toBe("/rename ")
 })

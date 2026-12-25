@@ -53,6 +53,15 @@ pub(super) struct Threads {
     windows: bool,
 }
 
+/// A thread as a question names it.
+pub(super) struct Thread {
+    pub(super) id: String,
+    /// Empty if not known.
+    pub(super) folder: String,
+    /// [`Threads::shown`].
+    pub(super) shown: String,
+}
+
 /// Names and the folder (or title) of each, empty if not known. Bounded:
 /// when `new` is full it becomes `old`, and what was old is forgotten.
 #[derive(Default)]
@@ -146,7 +155,10 @@ impl Threads {
                 self.listed(&result["sessions"], Threads::session);
                 self.listed(&result["chats"], Threads::chat);
             }
-            Some(Asked::Agent) | None => {}
+            Some(
+                Asked::Agent | Asked::Choose { .. } | Asked::Close { .. } | Asked::Backend { .. },
+            )
+            | None => {}
         }
     }
 
@@ -280,6 +292,15 @@ impl Threads {
     /// The folder of thread `session`, empty if not known.
     pub(super) fn folder(&self, session: &str) -> &str {
         self.sessions.get(session).unwrap_or_default()
+    }
+
+    /// Thread `session`, for a question about what is done in its folder.
+    pub(super) fn named(&self, session: &str) -> Thread {
+        Thread {
+            id: session.to_owned(),
+            folder: self.folder(session).to_owned(),
+            shown: self.shown(session),
+        }
     }
 
     /// Thread `session` as a dialog names it: its title and its folder. If

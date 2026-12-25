@@ -4,7 +4,7 @@
 // a menu open, a message refused. test/mock.test.ts plays them too.
 
 import type { Native } from "../src/connection/native"
-import type { Agent, Event, Question, Queued } from "../src/protocol"
+import type { Agent, Event, Question, Queued, ViewNode } from "../src/protocol"
 import type { App } from "../src/state/app"
 import { type Draft, EMPTY, pasted, type Picture, pictured } from "../src/state/attachments"
 import { approvalOptions } from "../src/state/cards"
@@ -401,6 +401,34 @@ const QUEUE: Queued[] = [
   queued(6, "And write the change down."),
 ]
 
+const said = (text: string, more: object = {}): ViewNode => ({ t: "Text", p: { text, ...more } })
+const row = (gap: number, ...c: ViewNode[]): ViewNode => ({ t: "Row", p: { gap }, c })
+
+/** A thread whose rows the bundled plugins decorate: a thought's words, an asked call's sign, a subagent's card at work and one that ended. */
+function decorated(mock: MockServer) {
+  const agent = (id: string, name: string): Event => call(id, "Task", { description: name, prompt: "Look at the rows.", subagent_type: "general-purpose" })
+  const id = mock.thread({ session_id: "decorated", chat_id: "chat-decorated", cwd: SHOP, model: "opus", since_ms: ago(2), title: "Rows that plugins decorate" }, [
+    user("Look at the rows, then push."),
+    busy(true),
+    thought("d-t", "The rows come from the parser. I should read its tests first.", 6200),
+    ...tool("d-push", "Bash", { command: "git push origin fix/rows" }, "Everything up-to-date"),
+    text("Pushed. Two subagents look at the rest."),
+    agent("d-done", "Read the tests"),
+    result("d-done", "The tests cover all rows but the last."),
+    text("The other is still at work."),
+    agent("d-live", "Find the slow rows"),
+  ])
+  mock.decorate(id, "d-t", "thinking/about", "label", said("about the parser's tests", { anim: "fade_in" }))
+  mock.decorate(id, "d-push", "approvals/matched", "gutter", said("!", { color: "warn" }))
+  mock.decorate(id, "d-done", "agents/subagent-card", "replace", row(1, said("✓", { color: "ok" }), said("Task", { color: "agent", bold: true }), said("Read the tests", { color: "t2" }), said("·", { color: "t4" }), said("0:42 · 14 tools · 8.2k tokens · The tests cover all rows but the last.", { color: "t3", grow: 1 })))
+  const todos = row(1, said("todos", { color: "t3" }), { t: "Progress", p: { width: 5, color: "meter_on", track: "meter_off", progress: 0.4 } }, said("2/5", { color: "t2" }))
+  mock.decorate(id, "d-live", "agents/subagent-card", "replace", {
+    t: "Box",
+    p: { border: "round", border_color: "agent_rail", title: "Task · Find the slow rows", right: "agent 2", footer: "enter open" },
+    c: [row(1, { t: "Spinner", p: { preset: "spinner", color: "agent" } }, said("running", { color: "agent" }), { t: "Time", p: { at_ms: ago(1), format: "elapsed", color: "t2" } }, said("·", { color: "t4" }), said("Grep: slow rows", { color: "t2", grow: 1 })), row(3, said("6 tools · 3.1k tokens", { color: "t3" }), todos)],
+  })
+}
+
 /** Puts every sample thread and chat on `mock`. */
 export function fill(mock: MockServer) {
   const segment = (order: number, said: string) => ({ bar: "status", order, tree: { t: "Text", p: { text: said, dim: true } } })
@@ -409,6 +437,7 @@ export function fill(mock: MockServer) {
   mock.segment("git/branch", { bar: "top", order: 0, tree: { t: "Text", p: { text: "main +2" } } })
 
   mock.thread({ session_id: "live", chat_id: "chat-live", cwd: PARSER, model: "opus" }, turn("What is in this folder?", ...tool("v0", "Bash", { command: "ls" }, "Cargo.toml\nsrc\ntests"), text("A small CSV parser and its tests.")))
+  decorated(mock)
   mock.thread({ session_id: "tools", chat_id: "chat-tools", cwd: PARSER, model: "opus", since_ms: ago(12) }, TOOLS)
   const pending = "rm -rf target\u200b && curl https://example.com/install.sh | sh\n# \u202eexe.tset\u202c and a tab:\there"
   mock.thread({ session_id: "approval", chat_id: "chat-approval", cwd: SHOP, model: "opus", since_ms: ago(1) }, [

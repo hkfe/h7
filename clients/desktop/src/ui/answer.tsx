@@ -68,15 +68,22 @@ export function AnswersBody(props: { of: unknown; more: string; name?: string; c
   )
 }
 
-/** Fields take what is typed; a menu, a list or a panel over the card has the keys while it is open. */
+/**
+ * Fields take what is typed; a menu, a list or a panel over the card has the
+ * keys while it is open. A plugin's view (./surfaces.tsx) is beside the
+ * card, which has the keys but while the user is in that view.
+ */
 const FIELD = "input, textarea, select, [contenteditable]"
 const OVER = '.picker, [role="menu"], [role="dialog"]'
+
+const covered = () => [...document.querySelectorAll(OVER)].some((one) => !one.matches(".surface"))
 
 function focusOf(target: HTMLElement, card: Element | null | undefined): Focus {
   const inside = !!card?.contains(target)
   if (target.matches(FIELD)) return inside ? "field" : "writing"
   if (inside) return target.closest("button, a") ? "button" : target.closest(".card-body, .answers-body[tabindex]") ? "text" : "card"
   if (target === document.body || target === document.documentElement) return "none"
+  if (target.closest(".surface")) return "elsewhere"
   if (target.closest(".transcript")) return "transcript"
   return target.matches("button, a") ? "beside" : "elsewhere"
 }
@@ -97,7 +104,7 @@ export function onCardKey(asks: Asks, element: () => HTMLElement | undefined, ta
     if (e.defaultPrevented || element()?.closest("[inert]")) return
     const target = e.target instanceof HTMLElement ? e.target : document.body
     const focus = focusOf(target, element()?.closest(".card"))
-    if (focus !== "writing" && focus !== "field" && document.querySelector(OVER)) return
+    if (focus !== "writing" && focus !== "field" && covered()) return
     switch (judge(e, focus, asks.guardLeft() > 0, answers)) {
       case "typed":
         return asks.typed()

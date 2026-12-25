@@ -80,6 +80,8 @@ export class Text extends Node {
   }
 }
 
+const FIELDS = ["button", "input", "textarea", "select"]
+
 export class Element extends Node {
   readonly children: Node[] = []
   readonly attributes = new Map<string, string>()
@@ -112,8 +114,18 @@ export class Element extends Node {
     if (name === "inert" && value === true && this.contains(page.activeElement)) page.activeElement = page.body
   }
 
+  toggleAttribute(name: string, on: boolean) {
+    this.set(name, on)
+  }
+
   get dataset(): Record<string, string | undefined> {
     return new Proxy({}, { set: (_, name, value) => (this.attributes.set(`data-${String(name)}`, String(value)), true), get: (_, name) => this.attributes.get(`data-${String(name)}`) })
+  }
+
+  /** As a browser counts it: what a person can reach by Tab has 0. */
+  get tabIndex(): number {
+    const given = this.attributes.get("tabindex")
+    return given !== undefined ? Number(given) : FIELDS.includes(this.tag) ? 0 : -1
   }
 
   override get textContent(): string {
@@ -165,7 +177,7 @@ export class Element extends Node {
   }
 
   focus() {
-    const takes = ["button", "input", "textarea"].includes(this.tag) || this.attributes.has("tabindex")
+    const takes = FIELDS.includes(this.tag) || this.attributes.has("tabindex")
     if (!takes || !this.isConnected || this.closest("[inert]") || page.activeElement === this) return
     const from = page.activeElement
     page.activeElement = this
@@ -213,8 +225,13 @@ class Page extends Target {
   readonly documentElement = new Element("html")
   readonly body = new Element("body")
   activeElement: Element = this.body
+  /** Out of sight, so that nothing moves by itself. */
+  readonly visibilityState = "hidden"
   querySelector(selector: string) {
     return this.documentElement.querySelector(selector)
+  }
+  querySelectorAll(selector: string) {
+    return this.documentElement.querySelectorAll(selector)
   }
 }
 
@@ -317,6 +334,8 @@ export async function openWindow(mock: MockServer, clock: Clock, id?: string, { 
       field.selectionEnd = text.length
       happen(field, new Happened("input"))
     },
+    /** The mouse goes down on `target`. */
+    pointer: (target: Element) => happen(target, new Happened("pointerdown")),
     /** `ms` go by: a card's first second, mostly. */
     pass: (ms = 1000) => {
       clock.time += ms

@@ -15,6 +15,7 @@ import { Folders } from "./folders"
 import { ModelPicker } from "./models"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
+import { Surfaces } from "./surfaces"
 import { Tells } from "./tells"
 import { Threads } from "./threads"
 import { Watch } from "./watch"
@@ -60,6 +61,8 @@ export class App {
   readonly tells = new Tells()
   /** The list of models and efforts, while it is open. */
   readonly models: ModelPicker
+  /** The bundled plugins' floats and screens. */
+  readonly surfaces: Surfaces
   status: LinkStatus = "connected"
   /** Why the link is gone. */
   reason: string | undefined
@@ -96,6 +99,7 @@ export class App {
       this.shows(undefined)
     }
     this.models = new ModelPicker(this)
+    this.surfaces = new Surfaces(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
@@ -199,7 +203,7 @@ export class App {
         return this.pickChat?.()
       case "open_session":
         return void (arg && this.openThread(arg))
-      // `compose`, `open_chat` and `open_agent` are only for plugins' own floats, which are not drawn; `help` and `quit` are the terminal's.
+      // `compose`, `open_chat` and `open_agent` are asked for only by plugins' views that do not show here; `help` and `quit` are the terminal's.
     }
   }
 
@@ -222,6 +226,7 @@ export class App {
     this.status = stopped ? "stopped" : "reconnecting"
     // The views were the connection's: the next one mounts its own.
     this.views.clear()
+    this.surfaces.lost()
     this.threads.lost()
     this.session.lost()
     this.asks.lost()
@@ -263,12 +268,15 @@ export class App {
 
   /** A plugin view mounted, patched or unmounted; one a patch did not fit is asked for again. */
   private view(message: ViewMessage) {
+    // Asked before it is taken in: then it is no longer awaited.
+    const resynced = message.type === "view.mount" && this.views.awaitsResync(message.view)
     const resync = this.views.take(message)
     if (resync !== undefined) {
       // A failure leaves the view as it was: a later patch asks again.
       this.link.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
     }
     this.models.viewed(message)
+    this.surfaces.viewed(message, resynced)
     this.viewsWatch.changed()
   }
 }

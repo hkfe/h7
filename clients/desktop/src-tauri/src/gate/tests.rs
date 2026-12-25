@@ -749,6 +749,256 @@ fn a_float_is_answered_only_while_the_server_shows_it_and_only_in_part() {
     passed(&gate, &esc);
 }
 
+/// The list of agents, as the backend plugin draws it.
+fn agents(ids: &[&str], selected: &str) -> Value {
+    let row = |id: &&str| {
+        let text = |text: &str| json!({"t":"Text","p":{"text":text}});
+        json!({"t":"Row","p":{"gap":1},"c":[text(id), text("takes over this thread")]})
+    };
+    let items: Vec<Value> = ids.iter().map(|id| json!({"id":id})).collect();
+    let rows: Vec<Value> = ids.iter().map(row).collect();
+    json!({"t":"Column","p":{},"c":[{"t":"Text","p":{"text":"coding agent"}},
+        {"t":"List","p":{"items":items,"selected":selected},"c":rows}]})
+}
+
+const AGENTS: &str = "backend/pick#w3#float";
+
+fn agents_mount(tree: &Value) -> Value {
+    json!({"type":"view.mount","view":AGENTS,"window":3,"rev":1,"tree":tree,
+           "surface":{"kind":"float","focus":true,"keys":["1","2","enter"]}})
+}
+
+fn on_agents(id: u64, kind: &str, node: Value, value: &str) -> Value {
+    json!({"id":id,"type":"view.event","view":AGENTS,"node":node,"event":kind,
+           "value":value,"rev":1})
+}
+
+fn backend(id: u64, session: &str) -> Value {
+    json!({"id":id,"type":"command.run","session_id":session,"cwd":"/a","name":"backend","args":""})
+}
+
+/// Sends `request`, which must pass; its answer comes later.
+fn send(gate: &mut Gate, request: &Value) {
+    let request = passed(gate, request);
+    gate.sent(&request);
+}
+
+fn ok(gate: &mut Gate, id: u64, result: Value) {
+    let ok = json!({"type":"ok","id":id,"result":result});
+    gate.heard(&ok, Instant::now());
+}
+
+/// The question Enter asks in the list of agents, if it is not refused.
+fn enter(gate: &Gate) -> Option<(Request, Question)> {
+    let request = on_agents(90, "key", json!([]), "enter").to_string();
+    match gate.check(&request, Reach::Page, Instant::now()) {
+        Verdict::Confirm { request, question } => Some((request, question)),
+        Verdict::Refuse { code, .. } => {
+            assert_eq!(code, ErrorCode::Forbidden);
+            None
+        }
+        Verdict::Pass(request) => panic!("{request:?} asks nothing"),
+    }
+}
+
+/// `/backend` ran in thread `s`, and its list is open.
+fn agents_open() -> Gate {
+    let (mut gate, now) = everything_open();
+    send(&mut gate, &backend(10, "s"));
+    gate.heard(&agents_mount(&agents(&["claude", "codex"], "claude")), now);
+    assert!(enter(&gate).is_none(), "it has no answer yet");
+    ok(&mut gate, 10, json!({"handled":true}));
+    gate
+}
+
+#[test]
+fn an_agent_is_changed_only_with_a_yes_to_the_one_chosen() {
+    let mut gate = agents_open();
+    let (_, question) = enter(&gate).unwrap();
+    assert!(
+        question.text.contains("│ claude takes over"),
+        "{question:?}"
+    );
+    assert!(question.text.contains("│ /a"), "{question:?}");
+    assert!(question.readable().is_some());
+
+    // A choice counts once the server took it, and not before it says so.
+    send(&mut gate, &on_agents(11, "select", json!([1]), "codex"));
+    assert!(enter(&gate).is_none());
+    ok(&mut gate, 11, json!({}));
+    let (request, question) = enter(&gate).unwrap();
+    assert!(question.text.contains("│ codex takes over"), "{question:?}");
+    let still = |gate: &Gate| {
+        let now = Instant::now();
+        gate.confirmed(&request, &question, Reach::Page, now)
+            .is_ok()
+    };
+    assert!(still(&gate));
+    // The echo of the choice changes nothing.
+    let patch = |rev: u64, tree: Value| {
+        json!({"type":"view.patch","view":AGENTS,"rev":rev,
+               "ops":[{"op":"replace","path":[],"node":tree}]})
+    };
+    let list = ["claude", "codex"];
+    gate.heard(&patch(2, agents(&list, "codex")), Instant::now());
+    assert!(still(&gate));
+
+    // Another choice under the dialog makes the yes void, also on its way.
+    send(&mut gate, &on_agents(12, "select", json!([1]), "claude"));
+    assert!(!still(&gate));
+    ok(&mut gate, 12, json!({"stale":true}));
+    assert!(still(&gate));
+    send(&mut gate, &on_agents(13, "select", json!([1]), "claude"));
+    ok(&mut gate, 13, json!({}));
+    assert!(!still(&gate));
+    gate.heard(&patch(3, agents(&list, "claude")), Instant::now());
+    assert!(!still(&gate));
+    // So does one the plugin made, and other words in the row.
+    gate.heard(&patch(4, agents(&list, "codex")), Instant::now());
+    assert!(still(&gate));
+    let mut other = agents(&list, "codex");
+    other["c"][1]["c"][1]["c"][1]["p"]["text"] = json!("opens a new, empty thread");
+    gate.heard(&patch(5, other), Instant::now());
+    assert!(!still(&gate));
+}
+
+#[test]
+fn a_yes_to_an_agent_is_not_for_a_list_opened_since() {
+    let mut gate = agents_open();
+    let (request, question) = enter(&gate).unwrap();
+    let still = |gate: &Gate| {
+        let now = Instant::now();
+        gate.confirmed(&request, &question, Reach::Page, now)
+            .is_ok()
+    };
+    let mount = agents_mount(&agents(&["claude", "codex"], "claude"));
+    // The same list sent again (`view.resync`) is the same.
+    gate.heard(&mount, Instant::now());
+    assert!(still(&gate));
+    let gone = json!({"type":"view.unmount","view":AGENTS});
+    gate.heard(&gone, Instant::now());
+    assert!(!still(&gate));
+    // One no `/backend` of this window opened is for nobody knows which thread.
+    ok(&mut gate, 90, json!({}));
+    send(&mut gate, &backend(20, "s"));
+    assert!(forbidden_as(&gate, &backend(21, "s"), 21), "two at once");
+    gate.heard(&mount, Instant::now());
+    ok(&mut gate, 20, json!({"handled":true}));
+    assert!(enter(&gate).is_some());
+    assert!(!still(&gate));
+    // Its plugin failed or was off: the list that is up is an older one.
+    for result in [json!({"handled":true}), json!({"handled":false})] {
+        send(&mut gate, &backend(22, "s"));
+        ok(&mut gate, 22, result);
+        assert!(enter(&gate).is_none());
+    }
+    send(&mut gate, &backend(23, "s"));
+    gate.heard(&gone, Instant::now());
+    gate.heard(&mount, Instant::now());
+    gate.heard(
+        &json!({"type":"error","id":23,"code":"busy"}),
+        Instant::now(),
+    );
+    assert!(enter(&gate).is_none());
+}
+
+fn forbidden_as(gate: &Gate, request: &Value, id: u64) -> bool {
+    matches!(
+        gate.check(&request.to_string(), Reach::Page, Instant::now()),
+        Verdict::Refuse { id: Some(n), code: ErrorCode::Forbidden, .. } if n == id
+    )
+}
+
+#[test]
+fn a_choice_the_server_took_for_another_list_counts_for_none() {
+    let mut gate = agents_open();
+    send(&mut gate, &on_agents(11, "select", json!([1]), "codex"));
+    let gone = json!({"type":"view.unmount","view":AGENTS});
+    gate.heard(&gone, Instant::now());
+    send(&mut gate, &backend(12, "s"));
+    let mount = agents_mount(&agents(&["claude", "codex"], "claude"));
+    gate.heard(&mount, Instant::now());
+    ok(&mut gate, 11, json!({}));
+    ok(&mut gate, 12, json!({"handled":true}));
+    assert!(enter(&gate).is_none());
+    // A new choice is known again.
+    send(&mut gate, &on_agents(13, "select", json!([1]), "codex"));
+    ok(&mut gate, 13, json!({}));
+    let (_, question) = enter(&gate).unwrap();
+    assert!(question.text.contains("│ codex"));
+}
+
+#[test]
+fn nothing_else_changes_an_agent() {
+    let mut gate = agents_open();
+    for request in [
+        on_agents(30, "key", json!([]), "2"),
+        on_agents(30, "key", json!([1]), "enter"),
+        on_agents(30, "activate", json!([1]), "codex"),
+        on_agents(30, "select", json!([1]), "gemini"),
+        on_agents(30, "select", json!([0]), "codex"),
+        on_agents(30, "select", json!([]), "codex"),
+    ] {
+        assert!(forbidden_as(&gate, &request, 30), "{request}");
+    }
+    // A row that says more than words, or too much for the dialog.
+    let list = ["claude", "codex"];
+    let mut picture = agents(&list, "claude");
+    picture["c"][1]["c"][0]["c"][1] = json!({"t":"Badge","p":{"text":"x"}});
+    let mut long = agents(&list, "claude");
+    long["c"][1]["c"][0]["c"][1]["p"]["text"] = json!("x".repeat(400));
+    let mut silent = agents(&list, "claude");
+    silent["c"][1]["c"] = json!([]);
+    for tree in [
+        picture,
+        long,
+        silent,
+        agents(&list, "gemini"),
+        agents(&["codex", "codex"], "codex"),
+    ] {
+        gate.heard(&agents_mount(&tree), Instant::now());
+        assert!(enter(&gate).is_none(), "{tree}");
+    }
+    gate.heard(&agents_mount(&agents(&list, "claude")), Instant::now());
+    assert!(enter(&gate).is_some());
+    // Closed, the server says nothing more of it.
+    send(&mut gate, &on_agents(31, "key", json!([]), "esc"));
+    ok(&mut gate, 31, json!({}));
+    assert!(forbidden_as(
+        &gate,
+        &on_agents(32, "key", json!([]), "esc"),
+        32
+    ));
+    // The thread was left.
+    let mut gate = agents_open();
+    gate.waiting.insert(40, Asked::Detach("s".into()));
+    ok(&mut gate, 40, json!({}));
+    assert!(enter(&gate).is_none());
+}
+
+#[test]
+fn a_worktree_is_asked_about_in_the_table_too() {
+    let (mut gate, now) = everything_open();
+    let wt = |args: &str| json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"wt","args":args});
+    passed(&gate, &wt(""));
+    let mut nowhere = wt("new a");
+    nowhere.as_object_mut().unwrap().remove("session_id");
+    assert!(!goes(&gate, &nowhere, Reach::Page, now));
+    let check = |gate: &Gate| gate.check(&wt("new a").to_string(), Reach::Page, now);
+    let Verdict::Confirm { request, question } = check(&gate) else {
+        panic!("no question");
+    };
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    // The thread is in another folder by now.
+    let moved = json!({"type":"sessions_changed","sessions":[{"session_id":"s","cwd":"/b"}]});
+    gate.heard(&moved, now);
+    let said = gate.confirmed(&request, &question, Reach::Page, now);
+    assert!(said.is_err());
+}
+
 #[test]
 fn the_app_s_own_reach_is_the_page_s() {
     assert_eq!(Reach::of(false), Reach::Page);

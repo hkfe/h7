@@ -5,6 +5,8 @@
 //! what a refused request would (`/mode`, `/plugin`): only what is named
 //! here passes.
 
+use super::text::{FOLDER, quoted};
+use super::threads::Thread;
 use super::{Refusal, Ruling};
 use crate::dialogs::Question;
 
@@ -16,6 +18,16 @@ const MAX_EFFORT: usize = 16;
 
 /// The longest text after a command. H7 keeps 80 characters of a name.
 const MAX_ARGS: usize = 1024;
+
+/// How much of a task a dialog shows: all of one of [`MAX_ARGS`] in plain
+/// letters. One it would cut is refused.
+const TASK: usize = 1100;
+
+/// The longest branch, as in the worktrees plugin (`paths.luau`).
+const MAX_BRANCH: usize = 100;
+
+/// The command that opens the list of agents.
+pub(super) const BACKEND: &str = "backend";
 
 /// `session.set_model`: a plain name, never one read as an option. It ends
 /// up after `--model` when `claude` starts, on Windows perhaps through a
@@ -80,15 +92,18 @@ pub(super) fn is_mode(id: &str) -> bool {
 ///
 /// - `plugin`, `plugins`: install, update and turn plugins on;
 /// - `mode`: sets any mode, bypass too, past the rule above;
-/// - `backend`, `wt`, `dispatch`: start an agent, change worktrees and
-///   branches, file issues;
+/// - `dispatch`: files issues and starts agents;
+/// - `backend` with an agent's name: its list is the one way, as there a
+///   dialog can say what the choice does ([`super::floats`]);
 /// - `info`: shows the thread's environment;
 /// - `help`, `version`, `quit`: about the terminal window;
 /// - whatever another plugin adds.
 ///
 /// A plugin of the user's own may take one of these names over: that is
 /// the user's choice, and the same as in the terminal.
-pub(super) fn command(name: &str, args: &str) -> Ruling {
+///
+/// `thread` is the one it is run in, if any.
+pub(super) fn command(name: &str, args: &str, thread: Option<&Thread>) -> Ruling {
     // As the server does before the plugin gets them.
     let args = args.trim();
     if args.len() > MAX_ARGS || args.contains(char::is_control) {
@@ -107,6 +122,11 @@ pub(super) fn command(name: &str, args: &str) -> Ruling {
         "usage" if args.len() <= 4 && args.bytes().all(|b| b.is_ascii_digit()) => Ok(None),
         "usage" => no("/usage takes a number of days"),
         "model" => model_command(args),
+        "wt" => wt(args, thread),
+        // Its list says what each agent does to the thread it is run in.
+        "backend" if args.is_empty() && thread.is_some() => Ok(None),
+        "backend" if args.is_empty() => no("/backend needs a thread"),
+        "backend" => no("/backend takes nothing after it here: choose in its list"),
         _ => no("the app may not run this command"),
     }
 }
@@ -130,6 +150,80 @@ fn model_command(args: &str) -> Ruling {
         return no("/model takes a model and an effort");
     }
     Ok(None)
+}
+
+/// `/wt`: its list passes, and what changes the disk asks, with all of what
+/// it is told. Read as the plugin reads it (`worktrees/src/init.luau`).
+fn wt(args: &str, thread: Option<&Thread>) -> Ruling {
+    let (what, rest) = args.split_once(' ').unwrap_or((args, ""));
+    // At plain spaces only, as in `model_command`.
+    let rest = rest.trim_start_matches(' ');
+    let (branch, task) = rest.split_once(' ').unwrap_or((rest, ""));
+    let task = task.trim_start_matches(' ');
+    let quote = |text: &str| quoted(text, TASK).text;
+    let (title, does, yes) = match what {
+        "" | "list" if rest.is_empty() => return Ok(None),
+        "prune" if rest.is_empty() => (
+            "Forget lost worktrees?",
+            "Git forgets every worktree of this repository whose folder is gone.".into(),
+            "Forget",
+        ),
+        "new" | "rm" if !is_branch(branch) => return no("/wt takes a plain branch name here"),
+        "new" => {
+            if quoted(task, TASK).cut {
+                return no("the task is too long for the system's dialog to show whole");
+            }
+            let made = format!(
+                "Git makes a worktree, a new folder with the files of this branch, \
+                 and the branch if there is none:\n{}",
+                quote(branch)
+            );
+            // Quotes around the task are not part of it for the plugin.
+            let bare = (task.strip_prefix('"').and_then(|t| t.strip_suffix('"'))).unwrap_or(task);
+            let does = match bare.trim() {
+                "" => made,
+                _ => format!(
+                    "{made}\n\nAn agent starts there at once, with this task:\n{}",
+                    quote(task)
+                ),
+            };
+            ("Make a worktree?", does, "Make")
+        }
+        "rm" if task.is_empty() => (
+            "Remove a worktree?",
+            format!(
+                "Git deletes the worktree of this branch, its folder with the files \
+                 git ignores too, and then the branch if it is merged:\n{}",
+                quote(branch)
+            ),
+            "Remove",
+        ),
+        _ => return no("the app may not run this /wt"),
+    };
+    let Some(thread) = thread else {
+        return no("/wt needs a thread, for its folder's repository");
+    };
+    if thread.folder.is_empty() || quoted(&thread.folder, FOLDER).cut {
+        return no("the folder is not known, or too long for the system's dialog to show whole");
+    }
+    Ok(Some(Question {
+        title: title.into(),
+        text: format!("{}\n\n{does}", thread.shown),
+        yes: yes.into(),
+        about: format!("wt {:?} {:?} {args:?}", thread.id, thread.folder),
+    }))
+}
+
+/// A branch name the worktrees plugin takes (its `validBranch`).
+fn is_branch(name: &str) -> bool {
+    name.len() <= MAX_BRANCH
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || b"._/-".contains(&b))
+        && !["..", "//", "/.", ".lock/"]
+            .iter()
+            .any(|bad| name.contains(bad))
+        && ![".", "/", ".lock"].iter().any(|bad| name.ends_with(bad))
+        && name != "HEAD"
 }
 
 /// The mode that asks for nothing.
@@ -173,6 +267,8 @@ mod tests {
 
     const THREAD: &str = "In the thread";
     const FOLDER: &str = "/a";
+    /// What a dialog shows of a folder.
+    const FOLDER_ROOM: usize = super::super::text::FOLDER;
 
     fn passes(ruling: &Ruling) -> bool {
         matches!(ruling, Ok(None))
@@ -180,6 +276,19 @@ mod tests {
 
     fn refused(ruling: &Ruling) -> bool {
         matches!(ruling, Err(Refusal { code: ErrorCode::Forbidden, why }) if !why.is_empty())
+    }
+
+    /// Thread `s`, as a question names it.
+    fn thread() -> Thread {
+        Thread {
+            id: "s".into(),
+            folder: FOLDER.into(),
+            shown: format!("{THREAD}\n│ Fix it\nin the folder\n│ {FOLDER}"),
+        }
+    }
+
+    fn command(name: &str, args: &str) -> Ruling {
+        super::command(name, args, Some(&thread()))
     }
 
     /// The rule on what is left of `line` once it is read, as the table
@@ -311,6 +420,9 @@ mod tests {
             ("model", "opus"),
             ("model", "opus  high"),
             ("model", " sonnet[1m] xhigh "),
+            ("wt", ""),
+            ("wt", " list "),
+            ("backend", " "),
         ] {
             assert!(passes(&command(name, args)), "/{name} {args}");
         }
@@ -323,8 +435,6 @@ mod tests {
             "plugin",
             "plugins",
             "mode",
-            "backend",
-            "wt",
             "dispatch",
             "info",
             "quit",
@@ -353,12 +463,123 @@ mod tests {
         }
     }
 
+    fn asked(args: &str) -> Question {
+        match command("wt", args) {
+            Ok(Some(question)) => question,
+            other => panic!("/wt {args}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_worktree_is_made_or_removed_only_with_a_yes_that_shows_all_of_it() {
+        for args in [
+            "new fix",
+            "new fix/a-1.x_y  Fix the build",
+            "rm fix",
+            "prune",
+        ] {
+            let question = asked(args);
+            assert!(question.text.contains("│ /a"), "{}", question.text);
+            assert_eq!(question.about, asked(&format!(" {args} ")).about);
+            assert!(question.readable().is_some(), "{args}");
+        }
+        let question = asked("new fix run\u{202e} it");
+        assert!(question.text.contains("│ fix\n"), "{}", question.text);
+        assert!(question.text.contains("An agent starts"));
+        assert!(question.text.contains("│ run<U+202E> it"));
+        // The plugin starts no agent for these.
+        for args in ["new fix", "new fix \"\"", "new fix \" \""] {
+            assert!(!asked(args).text.contains("An agent"), "{args}");
+        }
+        assert!(asked("new fix \"").text.contains("An agent"));
+        let abouts = ["new a", "new b", "new a b", "rm a", "prune"].map(|args| asked(args).about);
+        for (i, about) in abouts.iter().enumerate() {
+            assert!(!abouts[..i].contains(about), "{about}");
+        }
+        // The longest task still fits the dialog, and one it would cut is refused.
+        let most = "x".repeat(MAX_ARGS - "new b ".len());
+        let question = asked(&format!("new b {most}"));
+        assert!(question.text.contains(&most) && question.readable().is_some());
+        let hidden = "\u{200b}x".repeat(200);
+        assert!(refused(&command("wt", &format!("new b {hidden}"))));
+    }
+
+    #[test]
+    fn the_longest_question_of_a_worktree_can_be_read_whole() {
+        let long = Thread {
+            shown: format!("{}\n│ {}", "x".repeat(1100), "x".repeat(FOLDER_ROOM)),
+            ..thread()
+        };
+        let args = format!("new {} ", "b".repeat(MAX_BRANCH));
+        let args = format!("{args}{}", "x".repeat(MAX_ARGS - args.len()));
+        let Ok(Some(question)) = super::command("wt", &args, Some(&long)) else {
+            panic!("no question");
+        };
+        assert!(question.readable().is_some());
+    }
+
+    #[test]
+    fn no_other_wt_passes() {
+        for args in [
+            "new",
+            "rm",
+            "rm a b",
+            "prune now",
+            "list all",
+            "remove a",
+            "New a",
+            "new -b",
+            "new --force x",
+            "new ../a",
+            "new a..b",
+            "new a//b",
+            "new a/.b",
+            "new /a",
+            "new a/",
+            "new a.",
+            "new a.lock",
+            "new a.lock/b",
+            "new HEAD",
+            "new a;b",
+            "new a\\b",
+            "new \u{e9}",
+            "new \u{a0}a",
+            "rm \"a\"",
+            "new\ta",
+            &format!("new {}", "b".repeat(MAX_BRANCH + 1)),
+        ] {
+            assert!(refused(&command("wt", args)), "/wt {args:.60}");
+        }
+    }
+
+    #[test]
+    fn what_changes_a_thread_or_its_folder_needs_a_known_one() {
+        let far = Thread {
+            folder: format!("/{}", "x".repeat(FOLDER_ROOM)),
+            ..thread()
+        };
+        let nowhere = Thread {
+            folder: String::new(),
+            ..thread()
+        };
+        for at in [None, Some(&far), Some(&nowhere)] {
+            for args in ["new a", "rm a", "prune"] {
+                assert!(refused(&super::command("wt", args, at)), "/wt {args}");
+            }
+            assert!(passes(&super::command("wt", "", at)));
+        }
+        assert!(refused(&super::command("backend", "", None)));
+    }
+
     #[test]
     fn arguments_do_not_carry_more_than_the_command_takes() {
         for (name, args) in [
             ("clear", "x"),
             ("resume", "/etc"),
             ("pin", "--all"),
+            ("backend", "codex"),
+            ("backend", "--new"),
+            ("backend", "codex --new"),
             ("usage", "-1"),
             ("usage", "7 8"),
             ("usage", "1e9"),

@@ -1,48 +1,105 @@
-//! What may be done to the plugins' floats in this window (`view.event`):
-//! any of them may be closed, and in the models plugin's list a model and
-//! an effort may be chosen. Nothing else: a float can hold anything a
-//! plugin can do.
+//! What may be done to the plugins' views in this window (`view.event`):
+//! any float, split or screen may be closed, and in those of H7's own
+//! plugins named in [`rule_of`] what that table says. Nothing else: a view
+//! can hold anything a plugin can do.
 //!
-//! `/mode` draws its list in the same float, under the same id: only the
-//! title and the ids tell the two apart, and choosing there can turn
-//! approvals off. So the gate keeps the float as the server has it, from
-//! the server's own messages, and what it cannot follow it no longer knows.
+//! A view is known by its id and by what is drawn in it, so the gate keeps
+//! its tree as the server has it, from the server's own messages, and what
+//! it cannot follow it no longer knows: that view can only be closed.
+//! `/mode` for one draws its list in the float of `/model`, under the same
+//! id: only the title and the ids tell the two apart, and choosing there
+//! can turn approvals off.
 //!
 //! The server does not look at the `rev` of a key, so an `enter` may meet
-//! a list newer than the one checked here. That is why only `select` and
-//! `enter` pass, and not the digits the plugin takes too: an `enter`
-//! chooses what is selected, in a new list what is set already, and an id
-//! of one list that the other does not have chooses nothing.
+//! a list newer than the one checked here. That is why no digits pass,
+//! which choose by place. In the lists of models an `enter` chooses what is
+//! selected, in a new list what is set already, and an id of one list that
+//! the other does not have chooses nothing. In the list of agents it lasts:
+//! there it asks, and the yes is for one agent and one thread.
+//!
+//! A plugin of the user's own may have the name of one of H7's, and
+//! nothing in the server's messages tells them apart. It then gets the few
+//! events below, as it would from the terminal.
+
+use std::collections::VecDeque;
+use std::mem::discriminant;
 
 use h7_protocol::view::{EventKind, MAX_MOUNT_BYTES, Node, Op, Surface, apply};
 use serde::Deserialize;
 use serde_json::Value;
 
 use super::settings::is_mode;
-use super::{Refusal, Ruling};
+use super::text::{FOLDER, quoted};
+use super::threads::Threads;
+use super::{Asked, Refusal, Ruling};
+use crate::dialogs::Question;
 
-/// The most floats kept: one more and the oldest is no longer known.
+/// The most views kept: one more and the oldest is no longer known.
 const MAX_FLOATS: usize = 32;
+
+/// The most rows' marks kept: the plugin itself keeps 500.
+const MAX_MARKS: usize = 1024;
 
 /// The titles of the lists `/model` opens. `/mode`'s says "permission mode".
 const TITLES: [&str; 2] = ["model", "effort"];
 
-/// Where the list is in the float: under its title.
+/// Where the list of models, and that of agents, is in its float: under
+/// its title.
 const LIST: [u32; 1] = [1];
 
-/// The plugins' floats in this window, the oldest first.
+/// The longest name typed for a chat, as after `/rename`.
+const MAX_NAME: usize = 1024;
+
+/// The plugins' views in this window that take events.
 #[derive(Default)]
-pub(super) struct Floats(Vec<Float>);
+pub(super) struct Floats {
+    /// The floats, splits and screens, the oldest first.
+    views: Vec<Float>,
+    /// How many were opened so far: the number of the last one.
+    opened: u64,
+    /// The marks of the approvals plugin, each with its row's thread.
+    marks: VecDeque<(String, String)>,
+    /// The thread of the last `/backend`, once the server ran it, and the
+    /// number up to which a list is an older one's.
+    agents_for: Option<(String, u64)>,
+}
 
 struct Float {
     view: String,
-    /// Kept for the models plugin's float only, and only while every
-    /// patch fitted.
+    /// Its number: another once it was closed and opened again.
+    opened: u64,
+    rule: Rule,
+    /// Kept only if the rule looks at it, and only while every patch fitted.
     drawn: Option<Drawn>,
+    chosen: Chosen,
+}
+
+/// What may be done in a view.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Models,
+    Usage,
+    Turns,
+    Rename,
+    Worktrees,
+    Agents,
+    /// Only closed.
+    Close,
+}
+
+/// Which agent the server has as chosen in the list of agents.
+enum Chosen {
+    /// The one drawn as selected.
+    Drawn,
+    /// This one, whose patch has not come yet.
+    Sent(String),
+    /// The server took a choice, but maybe for another list.
+    Unsure,
 }
 
 struct Drawn {
     rev: u64,
+    surface: Surface,
     tree: Node,
 }
 
@@ -53,58 +110,288 @@ pub(super) struct Event<'a> {
     pub(super) value: Option<&'a Value>,
 }
 
-/// Whether `view` is `models/pick#w<window>#float`.
-fn is_models(view: &str) -> bool {
-    view.strip_prefix("models/pick#w")
-        .and_then(|rest| rest.strip_suffix("#float"))
-        .is_some_and(|window| !window.is_empty() && window.bytes().all(|b| b.is_ascii_digit()))
+impl<'a> Event<'a> {
+    fn text(&self) -> Option<&'a str> {
+        self.value.and_then(Value::as_str)
+    }
+
+    /// The key it is, of the whole view.
+    fn key(&self) -> Option<&'a str> {
+        let whole = self.kind == EventKind::Key && self.node.is_empty();
+        self.text().filter(|_| whole)
+    }
+}
+
+/// `<name>` of `<name>#w<window><end>`, and what follows the window.
+fn split_id(view: &str) -> Option<(&str, &str)> {
+    let (name, rest) = view.split_once("#w")?;
+    let end = rest.find(|c: char| !c.is_ascii_digit())?;
+    (end > 0).then(|| (name, &rest[end..]))
+}
+
+/// The table of what is known, by id and kind of surface. A screen's id
+/// ends as a float's does.
+fn rule_of(view: &str, kind: &str) -> Rule {
+    let Some((name, "#float")) = split_id(view) else {
+        return Rule::Close;
+    };
+    match (name, kind) {
+        ("models/pick", "float") => Rule::Models,
+        ("usage/usage", "screen") => Rule::Usage,
+        ("usage/turns", "screen") => Rule::Turns,
+        ("chats/rename", "float") => Rule::Rename,
+        ("worktrees/worktrees", "float") => Rule::Worktrees,
+        ("backend/pick", "float") => Rule::Agents,
+        _ => Rule::Close,
+    }
+}
+
+/// Whether `view` is a mark of the approvals plugin at a tool's row.
+fn is_mark(view: &str) -> bool {
+    split_id(view).is_some_and(|(name, row)| name == "approvals/matched" && row.starts_with("#d:"))
 }
 
 impl Floats {
-    pub(super) fn heard(&mut self, message: &Value) {
+    /// The number of the view opened last.
+    pub(super) fn opened(&self) -> u64 {
+        self.opened
+    }
+
+    /// Learns from a message of the server; `answers` is the request it
+    /// answers, if any.
+    pub(super) fn heard(&mut self, message: &Value, answers: Option<&Asked>) {
+        if let Some(asked) = answers {
+            let result = (message["type"] == "ok").then(|| &message["result"]);
+            self.answered(asked, result);
+        }
         let Some(view) = message["view"].as_str() else {
             return;
         };
         match message["type"].as_str() {
-            Some("view.mount") => {
-                self.0.retain(|float| float.view != view);
-                if message["surface"]["kind"] != "float" {
-                    return;
-                }
-                if self.0.len() >= MAX_FLOATS {
-                    self.0.remove(0);
-                }
-                self.0.push(Float {
-                    view: view.into(),
-                    drawn: is_models(view).then(|| Drawn::mounted(message)).flatten(),
-                });
-            }
+            Some("view.mount") => self.mounted(view, message),
             Some("view.patch") => {
-                if let Some(float) = self.0.iter_mut().find(|float| float.view == view) {
+                if let Some(float) = self.views.iter_mut().find(|float| float.view == view) {
                     float.drawn = (float.drawn.take()).and_then(|drawn| drawn.patched(message));
+                    float.settle();
                 }
             }
-            Some("view.unmount") => self.0.retain(|float| float.view != view),
+            Some("view.unmount") => {
+                self.views.retain(|float| float.view != view);
+                self.marks.retain(|(mark, _)| mark != view);
+            }
             _ => {}
         }
     }
 
-    pub(super) fn event(&self, view: &str, event: &Event<'_>) -> Ruling {
-        let Some(float) = self.0.iter().find(|float| float.view == view) else {
+    fn mounted(&mut self, view: &str, message: &Value) {
+        self.marks.retain(|(mark, _)| mark != view);
+        let before = (self.views.iter().position(|float| float.view == view))
+            .map(|at| self.views.remove(at));
+        let surface = &message["surface"];
+        let kind = surface["kind"].as_str().unwrap_or_default();
+        if kind == "decoration" && is_mark(view) {
+            if let Some(session) = surface["session_id"].as_str() {
+                if self.marks.len() >= MAX_MARKS {
+                    self.marks.pop_front();
+                }
+                self.marks.push_back((view.into(), session.into()));
+            }
+            return;
+        }
+        if !matches!(kind, "float" | "split" | "screen") {
+            return;
+        }
+        if self.views.len() >= MAX_FLOATS {
+            self.views.remove(0);
+        }
+        // Not closed before, it is the same one sent again (`view.resync`).
+        let (opened, chosen) = match before {
+            Some(float) => (float.opened, float.chosen),
+            None => {
+                self.opened += 1;
+                (self.opened, Chosen::Drawn)
+            }
+        };
+        let rule = rule_of(view, kind);
+        let mut float = Float {
+            view: view.into(),
+            opened,
+            rule,
+            drawn: (rule != Rule::Close)
+                .then(|| Drawn::mounted(message))
+                .flatten(),
+            chosen,
+        };
+        float.settle();
+        self.views.push(float);
+    }
+
+    /// `result`: of an `ok`.
+    fn answered(&mut self, asked: &Asked, result: Option<&Value>) {
+        match asked {
+            Asked::Choose { view, opened, id } => {
+                let took = result.is_some_and(|result| result["stale"] != true);
+                let float = self.views.iter_mut().find(|float| float.view == *view);
+                if let Some(float) = float.filter(|_| took) {
+                    float.chosen = if float.opened == *opened {
+                        Chosen::Sent(id.clone())
+                    } else {
+                        Chosen::Unsure
+                    };
+                    float.settle();
+                }
+            }
+            // The server sends no `view.unmount` for it.
+            Asked::Close { view, opened } if result.is_some() => {
+                (self.views).retain(|float| float.view != *view || float.opened != *opened);
+            }
+            Asked::Backend { session, opened } => {
+                let ran = result.is_some_and(|result| result["handled"] == true);
+                self.agents_for = ran.then(|| (session.clone(), *opened));
+            }
+            _ => {}
+        }
+    }
+
+    /// What `event` on `view`, which passed, asks for.
+    pub(super) fn asked(&self, view: &str, event: &Event<'_>) -> Asked {
+        let Some(float) = self.views.iter().find(|float| float.view == view) else {
+            return Asked::Other;
+        };
+        let (view, opened) = (float.view.clone(), float.opened);
+        match (event.kind, event.text()) {
+            _ if event.key() == Some("esc") => Asked::Close { view, opened },
+            (EventKind::Select, Some(id)) if float.rule == Rule::Agents => Asked::Choose {
+                view,
+                opened,
+                id: id.into(),
+            },
+            _ => Asked::Other,
+        }
+    }
+
+    /// `choice_waits`: a request without an answer yet may change what is
+    /// chosen in `view`, or whose list it is.
+    pub(super) fn event(
+        &self,
+        view: &str,
+        event: &Event<'_>,
+        threads: &Threads,
+        choice_waits: bool,
+    ) -> Ruling {
+        if let Some((_, session)) = self.marks.iter().find(|(mark, _)| mark == view) {
+            threads.mine(session)?;
+            // Says which rule asked or refused.
+            let press = event.kind == EventKind::Activate && event.node.is_empty();
+            return match event.value {
+                None | Some(Value::Null) if press => Ok(None),
+                _ => no("the app may only press this mark"),
+            };
+        }
+        let Some(float) = self.views.iter().find(|float| float.view == view) else {
             return no("the app has no such float");
         };
-        let value = event.value.and_then(Value::as_str);
-        // Closing changes nothing, whatever the float is.
-        if event.kind == EventKind::Key && event.node.is_empty() && value == Some("esc") {
+        // Closing changes nothing, whatever the view is.
+        if event.key() == Some("esc") {
             return Ok(None);
         }
-        let Some(ids) = float.drawn.as_ref().and_then(|drawn| choices(&drawn.tree)) else {
+        let Some(drawn) = &float.drawn else {
             return no("the app may only close this float");
         };
-        match (event.kind, event.node, value) {
-            (EventKind::Select, node, Some(id)) if node == LIST && ids.contains(&id) => Ok(None),
-            (EventKind::Key, [], Some("enter")) => Ok(None),
-            _ => no("the app may only choose a model or an effort here"),
+        if float.rule == Rule::Models {
+            return models(&drawn.tree, event);
+        }
+        if let Some(key) = event.key() {
+            let takes = match float.rule {
+                Rule::Usage => ["tab", "enter", "r"].contains(&key),
+                Rule::Rename | Rule::Agents => key == "enter",
+                _ => false,
+            };
+            if !takes || !drawn.keys().iter().any(|k| k == key) {
+                return no("the app may not send this key here");
+            }
+            return match float.rule {
+                Rule::Agents if choice_waits => {
+                    no("the last choice has no answer yet: try again in a moment")
+                }
+                Rule::Agents => self.agent(float, &drawn.tree, threads),
+                _ => Ok(None),
+            };
+        }
+        let (Some(node), Some(text)) = (shown(&drawn.tree, event.node), event.text()) else {
+            return no("the app may not do this here");
+        };
+        let passes = match (float.rule, event.kind, node.t.as_str()) {
+            (Rule::Usage, EventKind::Select, "Tabs") => has(node, "tabs", text),
+            (Rule::Usage | Rule::Turns, EventKind::Select, "Table") => has(node, "rows", text),
+            (Rule::Worktrees, EventKind::Select | EventKind::Activate, "Table") => {
+                event.node.is_empty() && has(node, "rows", text)
+            }
+            (Rule::Rename, EventKind::Change, "TextField") => {
+                event.node.is_empty() && text.len() <= MAX_NAME && !text.contains(char::is_control)
+            }
+            (Rule::Agents, EventKind::Select, _) => {
+                event.node == LIST && agents(&drawn.tree).is_some_and(|l| has(l, "items", text))
+            }
+            _ => false,
+        };
+        if passes {
+            return Ok(None);
+        }
+        no("the app may not do this here")
+    }
+
+    /// Enter in the list of agents: the chosen one takes over the thread
+    /// the list was opened in, or gets a new one, as its row says.
+    fn agent(&self, float: &Float, tree: &Node, threads: &Threads) -> Ruling {
+        let session = match &self.agents_for {
+            Some((session, before)) if float.opened > *before => session,
+            _ => return no("not known which thread this list is for: open it again"),
+        };
+        threads.mine(session)?;
+        let chosen = match (&float.chosen, agents(tree)) {
+            (Chosen::Sent(id), Some(list)) => Some((list, id.as_str())),
+            (Chosen::Drawn, Some(list)) => selected(list).map(|id| (list, id)),
+            _ => None,
+        };
+        let Some((list, id)) = chosen.filter(|(list, id)| has(list, "items", id)) else {
+            return no("not known which agent is chosen: choose again");
+        };
+        let at = (list.p.get("items").and_then(Value::as_array))
+            .and_then(|items| items.iter().position(|item| item["id"] == id));
+        let row = at.and_then(|at| list.c.get(at)).and_then(words);
+        let row = row.filter(|row| !row.trim().is_empty());
+        let Some(says) = row.map(|row| quoted(&row, FOLDER)).filter(|row| !row.cut) else {
+            return no("the choice cannot be shown whole: choose in the terminal window");
+        };
+        let says = says.text;
+        Ok(Some(Question {
+            title: "Change the coding agent?".into(),
+            text: format!(
+                "{}\n\nYou chose this, and the list says what it does:\n{says}\n\n\
+                 An agent that takes over works in that folder from your next message, \
+                 which also sends its provider the conversation so far. A new thread \
+                 leaves this one as it is.",
+                threads.shown(session)
+            ),
+            yes: "Switch".into(),
+            about: format!(
+                "agent {:?} {} {id:?} {session:?} {says:?}",
+                float.view, float.opened
+            ),
+        }))
+    }
+}
+
+impl Float {
+    /// A choice the tree shows by now is the tree's: it may change there.
+    fn settle(&mut self) {
+        let Chosen::Sent(id) = &self.chosen else {
+            return;
+        };
+        let list = self.drawn.as_ref().and_then(|drawn| agents(&drawn.tree));
+        if list.and_then(selected) == Some(id) {
+            self.chosen = Chosen::Drawn;
         }
     }
 }
@@ -113,6 +400,7 @@ impl Drawn {
     fn mounted(message: &Value) -> Option<Drawn> {
         Drawn {
             rev: message["rev"].as_u64()?,
+            surface: Surface::deserialize(&message["surface"]).ok()?,
             tree: Node::deserialize(&message["tree"]).ok()?,
         }
         .small()
@@ -127,9 +415,11 @@ impl Drawn {
         match message.get("surface") {
             None | Some(Value::Null) => {}
             Some(surface) => {
-                let Surface::Float { .. } = Surface::deserialize(surface).ok()? else {
+                let surface = Surface::deserialize(surface).ok()?;
+                if discriminant(&surface) != discriminant(&self.surface) {
                     return None;
-                };
+                }
+                self.surface = surface;
             }
         }
         for op in Vec::<Op>::deserialize(&message["ops"]).ok()? {
@@ -143,6 +433,26 @@ impl Drawn {
     fn small(self) -> Option<Drawn> {
         let bytes = serde_json::to_vec(&self.tree).ok()?.len();
         (bytes <= MAX_MOUNT_BYTES).then_some(self)
+    }
+
+    /// The keys the plugin takes there.
+    fn keys(&self) -> &[String] {
+        match &self.surface {
+            Surface::Float { keys, .. } | Surface::Screen { keys, .. } => keys,
+            _ => &[],
+        }
+    }
+}
+
+/// What is done in the models plugin's float: a model or an effort chosen.
+fn models(tree: &Node, event: &Event<'_>) -> Ruling {
+    let Some(ids) = choices(tree) else {
+        return no("the app may only close this float");
+    };
+    match (event.kind, event.node, event.text()) {
+        (EventKind::Select, node, Some(id)) if node == LIST && ids.contains(&id) => Ok(None),
+        (EventKind::Key, [], Some("enter")) => Ok(None),
+        _ => no("the app may only choose a model or an effort here"),
     }
 }
 
@@ -163,6 +473,49 @@ fn choices(tree: &Node) -> Option<Vec<&str>> {
     ids.filter(|ids| !ids.iter().any(|id| is_mode(id)))
 }
 
+/// The list of agents in `tree`, if it is drawn as the backend plugin
+/// draws it: under a title.
+fn agents(tree: &Node) -> Option<&Node> {
+    match tree.c.as_slice() {
+        [title, _] if tree.t == "Column" && title.t == "Text" => {}
+        _ => return None,
+    }
+    shown(tree, &LIST).filter(|list| list.t == "List")
+}
+
+fn selected(list: &Node) -> Option<&str> {
+    list.p.get("selected").and_then(Value::as_str)
+}
+
+/// The node at `path`, unless it or one it is in is not shown.
+fn shown<'a>(tree: &'a Node, path: &[u32]) -> Option<&'a Node> {
+    let seen = |node: &&Node| !matches!(node.p.get("visible"), Some(Value::Bool(false)));
+    path.iter().try_fold(Some(tree).filter(seen)?, |node, &i| {
+        node.c.get(i as usize).filter(seen)
+    })
+}
+
+/// Whether `id` is of just one entry in the list `prop` of `node`, and of
+/// one that can be chosen.
+fn has(node: &Node, prop: &str, id: &str) -> bool {
+    let entries = node.p.get(prop).and_then(Value::as_array);
+    let mut named = entries.into_iter().flatten().filter(|e| e["id"] == id);
+    let heading = |e: &Value| !matches!(e["heading"], Value::Null | Value::Bool(false));
+    named.next().is_some_and(|e| !heading(e)) && named.next().is_none()
+}
+
+/// What a row of words says; none if it holds anything else.
+fn words(node: &Node) -> Option<String> {
+    match node.t.as_str() {
+        "Text" => Some(node.p.get("text")?.as_str()?.to_owned()),
+        "Row" => {
+            let parts: Option<Vec<String>> = node.c.iter().map(words).collect();
+            parts.map(|parts| parts.join(" "))
+        }
+        _ => None,
+    }
+}
+
 fn no(why: &str) -> Ruling {
     Err(Refusal::forbidden(why))
 }
@@ -170,6 +523,8 @@ fn no(why: &str) -> Ruling {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
 
     use serde_json::json;
 
@@ -206,9 +561,18 @@ mod tests {
     fn with(messages: &[Value]) -> Floats {
         let mut floats = Floats::default();
         for message in messages {
-            floats.heard(message);
+            floats.heard(message, None);
         }
         floats
+    }
+
+    /// The window opened thread `s`, `Fix it` in `/a`.
+    fn threads() -> Threads {
+        let mut threads = Threads::new(Arc::default());
+        let session = json!({"session_id":"s","cwd":"/a","title":"Fix it"});
+        let opened = json!({"type":"ok","id":1,"result":{"session":session}});
+        threads.heard(&opened, Some(&Asked::Open));
+        threads
     }
 
     fn models() -> Value {
@@ -217,7 +581,7 @@ mod tests {
 
     fn may(floats: &Floats, view: &str, node: &[u32], kind: EventKind, value: &Value) -> bool {
         let value = Some(value);
-        match floats.event(view, &Event { node, kind, value }) {
+        match floats.event(view, &Event { node, kind, value }, &threads(), false) {
             Ok(None) => true,
             Err(Refusal { why, .. }) => {
                 assert!(!why.is_empty());
@@ -253,14 +617,14 @@ mod tests {
         assert!(!selects(&floats, "Opus"));
         // The effort's list: another mount of the same float.
         let efforts = ["default", "low", "medium", "high", "xhigh", "max"];
-        floats.heard(&json!({"type":"view.unmount","view":VIEW}));
-        floats.heard(&mount(VIEW, &list("effort", &efforts)));
+        floats.heard(&json!({"type":"view.unmount","view":VIEW}), None);
+        floats.heard(&mount(VIEW, &list("effort", &efforts)), None);
         assert!(selects(&floats, "high"));
         assert!(!selects(&floats, "opus"));
         assert!(key(&floats, VIEW, "enter"));
         // The server's echo of a selection.
         let echo = json!([{"op":"set","path":[1],"props":{"selected":"high"}}]);
-        floats.heard(&patch(2, &echo));
+        floats.heard(&patch(2, &echo), None);
         assert!(selects(&floats, "max"));
     }
 
@@ -294,8 +658,10 @@ mod tests {
             kind,
             value: None,
         };
-        assert!(floats.event(VIEW, &event(EventKind::Key)).is_err());
-        assert!(floats.event(VIEW, &event(EventKind::Activate)).is_err());
+        for kind in [EventKind::Key, EventKind::Activate] {
+            let ruling = floats.event(VIEW, &event(kind), &threads(), false);
+            assert!(ruling.is_err());
+        }
     }
 
     #[test]
@@ -308,13 +674,13 @@ mod tests {
         // The title changes between two requests, and back.
         let mut floats = with(&[models()]);
         assert!(key(&floats, VIEW, "enter"));
-        floats.heard(&retitled(2, "permission mode"));
+        floats.heard(&retitled(2, "permission mode"), None);
         assert!(only_closes(&floats));
-        floats.heard(&retitled(3, "model"));
+        floats.heard(&retitled(3, "model"), None);
         assert!(key(&floats, VIEW, "enter"));
         // The whole tree changes.
         let root = json!([{"op":"replace","path":[],"node":list("permission mode", &modes)}]);
-        floats.heard(&patch(4, &root));
+        floats.heard(&patch(4, &root), None);
         assert!(only_closes(&floats));
         // The title says model, but the ids are modes, however written.
         for id in [
@@ -330,7 +696,7 @@ mod tests {
             let mut floats = with(&[models()]);
             let items = json!([{"id":"default"},{"id":"opus"},{"id":id}]);
             let ops = json!([{"op":"set","path":[1],"props":{"items":items}}]);
-            floats.heard(&patch(2, &ops));
+            floats.heard(&patch(2, &ops), None);
             assert!(only_closes(&floats), "{id}");
         }
     }
@@ -374,6 +740,8 @@ mod tests {
             "models/pick2#w3#float",
             "other-models/pick#w3#float",
             "worktrees/list#w3#float",
+            "dispatch/confirm#w3#float",
+            "manager/plugins#w3#float",
         ] {
             let floats = with(&[mount(view, &tree)]);
             assert!(key(&floats, view, "esc"), "{view}");
@@ -382,11 +750,18 @@ mod tests {
             assert!(!may(&floats, view, &LIST, EventKind::Select, &id));
             assert!(!key(&floats, VIEW, "esc"), "{view}");
         }
-        for kind in ["segment", "screen", "split", "row"] {
+        let of = |kind: &str| {
             let mut other = mount(VIEW, &tree);
-            other["surface"]["kind"] = json!(kind);
-            let floats = with(&[models(), other]);
-            assert!(!key(&floats, VIEW, "esc"), "{kind}");
+            other["surface"] = json!({"kind":kind,"bar":"top","order":0,"side":"left",
+                "session_id":"s","row":"r","place":"below"});
+            with(&[models(), other])
+        };
+        for kind in ["segment", "decoration", "row", "no-such"] {
+            assert!(!key(&of(kind), VIEW, "esc"), "{kind}");
+        }
+        // Shown over the page or beside it, by a server that draws them so.
+        for kind in ["screen", "split"] {
+            assert!(only_closes(&of(kind)), "{kind}");
         }
     }
 
@@ -409,9 +784,9 @@ mod tests {
             let mut floats = with(&[models(), lost.clone()]);
             assert!(only_closes(&floats), "{lost}");
             // A later patch that would follow does not bring it back.
-            floats.heard(&retitled(3, "model"));
+            floats.heard(&retitled(3, "model"), None);
             assert!(only_closes(&floats), "{lost}");
-            floats.heard(&models());
+            floats.heard(&models(), None);
             assert!(selects(&floats, "opus"), "{lost}");
         }
         let floats = with(&[models(), surface("float")]);
@@ -431,14 +806,220 @@ mod tests {
         let mut floats = with(&[models()]);
         let tree = json!({"t":"Text","p":{}});
         for n in 1..MAX_FLOATS {
-            floats.heard(&mount(&format!("p/f{n}#w3#float"), &tree));
+            floats.heard(&mount(&format!("p/f{n}#w3#float"), &tree), None);
         }
         assert!(selects(&floats, "opus"));
-        floats.heard(&mount("p/one-more#w3#float", &tree));
+        floats.heard(&mount("p/one-more#w3#float", &tree), None);
         assert!(!key(&floats, VIEW, "esc"));
-        assert_eq!(floats.0.len(), MAX_FLOATS);
+        assert_eq!(floats.views.len(), MAX_FLOATS);
         // The next `/model` mounts it anew.
-        floats.heard(&models());
+        floats.heard(&models(), None);
         assert!(selects(&floats, "opus"));
+    }
+
+    /// A view of a plugin, as `kind` and taking `keys`.
+    fn view(id: &str, kind: &str, keys: &[&str], tree: &Value) -> Value {
+        json!({"type":"view.mount","view":id,"window":3,"rev":1,
+               "surface":{"kind":kind,"focus":true,"keys":keys},"tree":tree})
+    }
+
+    fn rows(ids: &[&str]) -> Value {
+        let rows: Vec<Value> = (ids.iter())
+            .map(|id| json!({"id":id,"cells":{"name":id}}))
+            .collect();
+        json!({"t":"Table","p":{"columns":[{"key":"name"}],"rows":rows}})
+    }
+
+    const USAGE: &str = "usage/usage#w3#float";
+
+    fn usage(tree: &Value) -> Value {
+        view(USAGE, "screen", &["enter", "r", "tab"], tree)
+    }
+
+    fn usage_tree() -> Value {
+        json!({"t":"Column","p":{},"c":[
+            {"t":"Text","p":{"text":"7 days"}},
+            {"t":"Tabs","p":{"tabs":[{"id":"day","title":"Day"},{"id":"thread","title":"Thread"}],
+                             "selected":"day"},"c":[rows(&["c1", "c2"])]},
+            {"t":"KeyHint","p":{"keys":[["tab","next tab"]]}}]})
+    }
+
+    #[test]
+    fn the_usage_screen_takes_its_tabs_rows_and_keys() {
+        use EventKind::{Activate, Change, Select};
+        let floats = with(&[usage(&usage_tree())]);
+        let does = |node: &[u32], kind, value: &str| may(&floats, USAGE, node, kind, &json!(value));
+        for name in ["tab", "enter", "r", "esc"] {
+            assert!(key(&floats, USAGE, name), "{name}");
+        }
+        for name in ["q", "1", "shift+tab", ""] {
+            assert!(!key(&floats, USAGE, name), "{name}");
+        }
+        assert!(does(&[1], Select, "thread"));
+        assert!(does(&[1, 0], Select, "c2"));
+        for (node, kind, value) in [
+            (&[1][..], Select, "limits"),
+            (&[1], Select, "c1"),
+            (&[1, 0], Select, "day"),
+            (&[1, 0], Activate, "c1"),
+            (&[1], Change, "day"),
+            (&[], Select, "day"),
+            (&[0], Select, "day"),
+            (&[9], Select, "day"),
+            (&[1, 0, 0], Select, "c1"),
+        ] {
+            assert!(!does(node, kind, value), "{node:?} {kind:?} {value}");
+        }
+        // Its other screen has rows and no keys, whatever it says it takes.
+        let turns = "usage/turns#w3#float";
+        let floats = with(&[view(turns, "screen", &["enter"], &rows(&["t1"]))]);
+        assert!(may(&floats, turns, &[], Select, &json!("t1")));
+        assert!(!key(&floats, turns, "enter"));
+        assert!(key(&floats, turns, "esc"));
+    }
+
+    #[test]
+    fn a_key_the_view_does_not_take_and_a_view_of_another_kind_get_nothing() {
+        let floats = with(&[view(USAGE, "screen", &["tab"], &usage_tree())]);
+        assert!(key(&floats, USAGE, "tab"));
+        // The server would look for the key among the plugin's own.
+        assert!(!key(&floats, USAGE, "r"));
+        let floats = with(&[view(USAGE, "float", &["tab"], &usage_tree())]);
+        assert!(!key(&floats, USAGE, "tab"));
+        assert!(!may(&floats, USAGE, &[1], EventKind::Select, &json!("day")));
+        assert!(key(&floats, USAGE, "esc"));
+        let trees = "worktrees/worktrees#w3#float";
+        let floats = with(&[view(trees, "screen", &[], &rows(&["/a"]))]);
+        assert!(!may(&floats, trees, &[], EventKind::Activate, &json!("/a")));
+    }
+
+    #[test]
+    fn only_what_is_shown_once_and_can_be_chosen_is() {
+        let trees = "worktrees/worktrees#w3#float";
+        let may_do = |tree: &Value, kind, id: &Value| {
+            may(
+                &with(&[view(trees, "float", &[], tree)]),
+                trees,
+                &[],
+                kind,
+                id,
+            )
+        };
+        for kind in [EventKind::Select, EventKind::Activate] {
+            assert!(may_do(&rows(&["/a", "/b"]), kind, &json!("/b")));
+            assert!(!may_do(&rows(&["/a", "/b"]), kind, &json!("/c")));
+            assert!(!may_do(&rows(&["/a", "/b", "/b"]), kind, &json!("/b")));
+            assert!(!may_do(&rows(&["/a"]), kind, &json!(["/a"])));
+            assert!(!may_do(&rows(&["/a"]), kind, &json!(null)));
+            let mut heading = rows(&["/a", "/b"]);
+            heading["p"]["rows"][1]["heading"] = json!(true);
+            assert!(!may_do(&heading, kind, &json!("/b")));
+            assert!(may_do(&heading, kind, &json!("/a")));
+            let mut hidden = rows(&["/a"]);
+            hidden["p"]["visible"] = json!(false);
+            assert!(!may_do(&hidden, kind, &json!("/a")));
+            let inside = json!({"t":"Column","p":{},"c":[rows(&["/a"])]});
+            assert!(!may_do(&inside, kind, &json!("/a")));
+        }
+        // Inside what is not shown.
+        let mut tree = usage_tree();
+        tree["c"][1]["p"]["visible"] = json!(false);
+        let floats = with(&[usage(&tree)]);
+        assert!(!may(
+            &floats,
+            USAGE,
+            &[1, 0],
+            EventKind::Select,
+            &json!("c1")
+        ));
+        // A patch takes a row away.
+        let gone = json!({"type":"view.patch","view":USAGE,"rev":2,
+            "ops":[{"op":"replace","path":[1,0],"node":rows(&["c1"])}]});
+        let floats = with(&[usage(&usage_tree()), gone]);
+        assert!(may(
+            &floats,
+            USAGE,
+            &[1, 0],
+            EventKind::Select,
+            &json!("c1")
+        ));
+        assert!(!may(
+            &floats,
+            USAGE,
+            &[1, 0],
+            EventKind::Select,
+            &json!("c2")
+        ));
+    }
+
+    #[test]
+    fn a_chat_s_name_is_one_short_line() {
+        let id = "chats/rename#w3#float";
+        let field = json!({"t":"TextField","p":{"label":"Name","value":""}});
+        let floats = with(&[view(id, "float", &["enter"], &field)]);
+        let types = |value: &Value| may(&floats, id, &[], EventKind::Change, value);
+        for name in ["", "Fix the \u{e9}t\u{e9} build", &"x".repeat(MAX_NAME)] {
+            assert!(types(&json!(name)), "{name:.40}");
+        }
+        for name in [
+            json!("a\nb"),
+            json!("a\u{1b}[0m"),
+            json!("x".repeat(MAX_NAME + 1)),
+            json!(1),
+            json!(null),
+        ] {
+            assert!(!types(&name), "{name:.40}");
+        }
+        assert!(key(&floats, id, "enter"));
+        assert!(!key(&floats, id, "tab"));
+        assert!(!may(&floats, id, &[], EventKind::Submit, &json!("x")));
+        // Another root than the field.
+        let floats = with(&[view(id, "float", &["enter"], &rows(&["x"]))]);
+        assert!(!may(&floats, id, &[], EventKind::Change, &json!("x")));
+    }
+
+    #[test]
+    fn a_mark_is_pressed_only_on_a_thread_of_this_window() {
+        let id = |row: &str| format!("approvals/matched#w3#d:{row}");
+        let mark = |view: &str, session: &str| {
+            json!({"type":"view.mount","view":view,"window":3,"rev":1,"tree":{"t":"Text","p":{"text":"!"}},
+                   "surface":{"kind":"decoration","session_id":session,"row":"toolu_1","place":"gutter"}})
+        };
+        let press = |floats: &Floats, view: &str, node: &[u32], kind, value: Option<&Value>| {
+            let event = Event { node, kind, value };
+            matches!(floats.event(view, &event, &threads(), false), Ok(None))
+        };
+        let (mine, other) = (id("toolu_1"), id("toolu_2"));
+        let mut floats = with(&[mark(&mine, "s"), mark(&other, "t")]);
+        assert!(press(&floats, &mine, &[], EventKind::Activate, None));
+        assert!(!press(&floats, &other, &[], EventKind::Activate, None));
+        assert!(!press(&floats, &mine, &[0], EventKind::Activate, None));
+        assert!(!press(&floats, &mine, &[], EventKind::Select, None));
+        let value = json!("x");
+        assert!(!press(
+            &floats,
+            &mine,
+            &[],
+            EventKind::Activate,
+            Some(&value)
+        ));
+        assert!(!key(&floats, &mine, "esc"));
+        for view in [
+            "agents/subagent-card#w3#d:r",
+            "approvals/matched#wx#d:r",
+            "approvals/matched#w3#r",
+        ] {
+            let floats = with(&[mark(view, "s")]);
+            assert!(
+                !press(&floats, view, &[], EventKind::Activate, None),
+                "{view}"
+            );
+        }
+        floats.heard(&json!({"type":"view.unmount","view":mine}), None);
+        assert!(!press(&floats, &mine, &[], EventKind::Activate, None));
+        for n in 0..MAX_MARKS + 5 {
+            floats.heard(&mark(&id(&n.to_string()), "s"), None);
+        }
+        assert_eq!(floats.marks.len(), MAX_MARKS);
     }
 }

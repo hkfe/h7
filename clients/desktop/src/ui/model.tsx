@@ -11,6 +11,7 @@ import { oneLine } from "../view/unseen"
 import { shortModel } from "../view/words"
 import { isScroll, resizeOf, windowKey } from "./keys"
 import { giveBack } from "./panel"
+import { aboveFoot, floatWidth } from "./room"
 import { View } from "./view"
 import { read, tick } from "./watch"
 
@@ -87,16 +88,7 @@ function List(props: { app: App; view: () => FloatView }) {
   }
   onMount(() => document.addEventListener("pointerdown", outside))
   onCleanup(() => document.removeEventListener("pointerdown", outside))
-  onMount(() => {
-    // The foot's height is its card's and the composer's: the list stays above it.
-    const foot = room.parentElement?.querySelector(".foot")
-    if (!foot) return
-    const above = () => void (room.style.bottom = `${foot.getBoundingClientRect().height}px`)
-    above()
-    const watching = new ResizeObserver(above)
-    watching.observe(foot)
-    onCleanup(() => watching.disconnect())
-  })
+  onMount(() => aboveFoot(room))
   // The effort's list may take the place of the model's within one draw.
   createEffect(on(title, () => list()?.focus({ preventScroll: true })))
   // The selected row stays in sight.
@@ -117,7 +109,7 @@ function List(props: { app: App; view: () => FloatView }) {
   return (
     <div class="float-room" ref={room}>
       <div class="float" role="dialog" aria-label={title() === "effort" ? "Choose the effort" : "Choose the model"} onKeyDown={onKey}>
-        <div class="float-view" style={{ width: `${Math.min(200, Math.max(24, surface().width ?? 64))}ch` }}>
+        <div class="float-view" style={{ width: floatWidth(props.view()) }}>
           <View
             view={props.view()}
             label={title()}

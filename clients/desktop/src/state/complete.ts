@@ -70,16 +70,20 @@ const GROUPS: Record<Command["source"], string> = {
 const ORDER = Object.keys(GROUPS)
 
 /** The H7 commands that work here, and whether they take words after them. */
-const HERE: Record<string, "none" | "some" | "needed"> = {
+const HERE: Record<string, "none" | "some"> = {
   clear: "none",
   resume: "none",
   pin: "none",
   unpin: "none",
   fork: "some",
   group: "some",
-  rename: "needed",
+  rename: "some",
   tag: "some",
   model: "some",
+  usage: "some",
+  wt: "some",
+  // What it does to the thread is said, and asked, in its list only.
+  backend: "none",
 }
 
 /** Commands H7 runs itself; the others are Claude Code's. */
@@ -171,7 +175,6 @@ export function routeOf(text: string, commands: readonly Command[], home = false
   if (words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
   if (home && !offered(runs, home)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
   if (words === "none" && args !== "") return { kind: "refused", why: `/${name} takes nothing after it` }
-  if (words === "needed" && args === "") return { kind: "refused", why: `Write the new name after /${name}` }
   return { kind: "run", name, args }
 }
 
@@ -512,7 +515,7 @@ function entryOf(command: Command, all: readonly Command[], above: Command | und
     does: description,
     source: tag(command, all),
     ...(above && GROUPS[above.source] === group ? {} : { group }),
-    insert: ours(command) && HERE[name] === "needed" ? `/${name} ` : `/${name}`,
+    insert: `/${name}`,
   }
 }
 
