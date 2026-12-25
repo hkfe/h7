@@ -5,6 +5,7 @@
 //! decision 19: forwarding will be a third map consulted before a wake).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use dashmap::DashMap;
 use ractor::{ActorId, ActorRef};
@@ -19,18 +20,17 @@ pub(crate) struct Slot {
     pub(crate) actor: ActorRef<Cmd>,
     pub(crate) admission: Arc<Admission>,
     pub(crate) inc: Arc<Incarnation>,
-    /// Resolves once the incarnation runs (or died). Park takes it (Task 6).
-    #[allow(dead_code)]
+    /// Resolves once the incarnation runs (or died).
     pub(crate) started: Option<oneshot::Receiver<()>>,
-    /// Resolves once it has fully stopped. Park takes it (Task 6).
-    #[allow(dead_code)]
+    /// Resolves once it has fully stopped.
     pub(crate) done: Option<oneshot::Receiver<()>>,
 }
 
-/// A parking incarnation the next one must wait for. Built by park (Task 6).
-#[allow(dead_code)]
+/// A parking incarnation the next one must wait for.
 pub(crate) struct Pred {
     pub(crate) id: ActorId,
+    /// Fires once the parking incarnation's state has dropped and park has
+    /// flushed and evicted its log (park.rs): the next one waits for it.
     pub(crate) done: oneshot::Receiver<()>,
     /// Still counts the parking incarnation's queue; the next one inherits it.
     pub(crate) admission: Arc<Admission>,
@@ -69,5 +69,14 @@ impl Directory {
     pub(crate) fn forget(&self, addr: &Address, id: ActorId) {
         self.slots
             .remove_if(addr, |_, slot| slot.actor.get_id() == id);
+    }
+
+    /// `Some(retry_after)` when `addr` is parking with a full mailbox: a
+    /// new incarnation would inherit that count, so an unchecked letter is
+    /// busy before the gate (decision 4) and wakes nothing.
+    pub(crate) fn parking_busy(&self, addr: &Address) -> Option<Duration> {
+        let pred = self.preds.get(addr)?;
+        let admission = &pred.admission;
+        (admission.depth() >= admission.cap()).then(|| admission.retry_after())
     }
 }

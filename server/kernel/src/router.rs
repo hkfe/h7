@@ -292,6 +292,14 @@ impl Router {
                         let to = letter.to.clone();
                         return Err(self.lost(letter, checked, SendError::NoRoute { to }));
                     }
+                    // A parking incarnation's full queue passes to the next
+                    // one: answer busy now rather than wake it over the bound.
+                    if !checked && let Some(retry_after) = shared.dir.parking_busy(&letter.to) {
+                        return Err(SendError::Busy {
+                            retry_after,
+                            letter: Box::new(letter),
+                        });
+                    }
                     if !checked {
                         letter = self.check(letter, remote)?;
                         checked = true;
