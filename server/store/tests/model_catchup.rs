@@ -606,7 +606,8 @@ async fn cross_check(
             for e in &entries {
                 prop_assert_eq!(e.hash, ours.hashes[e.entry.seq as usize]);
             }
-            prop_assert!(verify_stored(ChainStart { seq: j, hash: h }, &entries).is_ok());
+            let end = verify_stored(ChainStart { seq: j, hash: h }, &entries);
+            prop_assert!(end.is_ok(), "{} j={} chain: {:?}", who, j, end);
         }
     }
     Ok(())
@@ -702,7 +703,8 @@ proptest! {
                 else {
                     return Err(TestCaseError::fail(format!("repair page from {at:?}")));
                 };
-                prop_assert!(verify_stored(ChainStart { seq: at.0, hash: at.1 }, &entries).is_ok());
+                let end = verify_stored(ChainStart { seq: at.0, hash: at.1 }, &entries);
+                prop_assert!(end.is_ok(), "repair chain from {:?}: {:?}", at, end);
                 if let Some(l) = entries.last() {
                     at = (l.entry.seq, l.hash);
                 }
