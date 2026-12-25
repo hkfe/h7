@@ -136,7 +136,7 @@ pub(crate) fn raise(
     let mut error = crate::error::plugin_h7error(lua, &id.name, code, vars)?;
     let own = error.code[id.name.len() + 1..].to_string();
     let empty = serde_json::Map::new();
-    let vars = match &error.details {
+    let vars = match error.details.as_deref() {
         Some(serde_json::Value::Object(map)) => map,
         _ => &empty,
     };

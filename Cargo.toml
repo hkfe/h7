@@ -5,9 +5,11 @@ members = [
     "server/h7-acp", "server/h7-api", "server/h7-backend", "server/h7-claude", "server/h7-codex", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
+    "server/backends/api",
     "server/backends/claude",
     "server/backends/contract",
     "server/config",
+    "server/errors",
     "server/identity",
     "server/kernel",
     "server/wire",
@@ -31,6 +33,11 @@ license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
+# anthropic turns on serde_json's `preserve_order` (not optional), so in a
+# build that has it every serde_json map keeps insertion order; in one that
+# does not, maps are sorted. Code must not depend on either: sort keys
+# explicitly where order shows (hashes, golden text, canonical JSON).
+anthropic = { version = "0.5", default-features = false }
 blake3 = "1"
 bytes = "1"
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
@@ -41,7 +48,7 @@ getrandom = "0.4"
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
-miette = "7"
+miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
