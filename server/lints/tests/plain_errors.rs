@@ -200,7 +200,10 @@ fn each_rule_catches_its_pattern() {
         (RESULT, "fn f() -> Result<(), String> {"),
         (RESULT, "pub fn g() -> Result<Vec<u8>, &'static str> {"),
         (RESULT, "fn h() -> Result<u8, Box<dyn std::error::Error>> {"),
-        (RESULT, "fn i() -> io::Result<u8>; fn j() -> Result<T, Box<dyn Error + Send + Sync>>"),
+        (
+            RESULT,
+            "fn i() -> io::Result<u8>; fn j() -> Result<T, Box<dyn Error + Send + Sync>>",
+        ),
         (RESULT, "fn k() -> Result<(u8, u16), String> {"),
         (RESULT, "fn l() -> Result<Vec<Vec<u8>>, String> {"),
         (RESULT, "fn m() -> Result<T, std::string::String> {"),
@@ -226,7 +229,10 @@ fn each_rule_catches_its_pattern() {
         (CATCH_ALL, "    Unknown(String),"),
         (CATCH_ALL, "    Other(&'static str),"),
         (CATCH_ALL, "    Other { message: String },"),
-        (ALIAS, "type BoxError = Box<dyn std::error::Error + Send + Sync>;"),
+        (
+            ALIAS,
+            "type BoxError = Box<dyn std::error::Error + Send + Sync>;",
+        ),
         (ALIAS, "type ErrMsg = String;"),
         (ALIAS, "pub type Error = std::string::String;"),
     ] {
