@@ -107,7 +107,10 @@ fn full_mailbox_answers_busy_and_blocks_only_that_lane() {
 
     // The refused id comes back first and unblocks the lane, in order.
     assert_eq!(inbox.receive(first.clone(), &mb, now).1, Outcome::Delivered);
-    assert_eq!(inbox.receive(second.clone(), &mb, now).1, Outcome::Delivered);
+    assert_eq!(
+        inbox.receive(second.clone(), &mb, now).1,
+        Outcome::Delivered
+    );
     assert_eq!(mb.take(), vec![first, second]);
     assert_eq!(
         inbox.stats(),
@@ -125,7 +128,10 @@ fn a_refused_id_is_not_remembered_as_seen() {
     let e = msg(A1, B2, 1);
     inbox.receive(e.clone(), &Mailbox::new(0), Instant::now());
     let mb = Mailbox::new(1);
-    assert_eq!(inbox.receive(e.clone(), &mb, Instant::now()).1, Outcome::Delivered);
+    assert_eq!(
+        inbox.receive(e.clone(), &mb, Instant::now()).1,
+        Outcome::Delivered
+    );
     assert_eq!(mb.take(), vec![e]);
 }
 

@@ -134,8 +134,7 @@ impl Inbox {
                         .retain(|_, b| now.saturating_duration_since(b.since) < ttl);
                 }
                 let busy = busy_for(&env, retry_after);
-                if !self.blocked.contains_key(&lane)
-                    && self.blocked.len() >= self.max_blocked_lanes
+                if !self.blocked.contains_key(&lane) && self.blocked.len() >= self.max_blocked_lanes
                 {
                     return (busy, Outcome::Overrun);
                 }
