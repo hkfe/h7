@@ -13,17 +13,14 @@ Exports_<name> for it. Exported functions run in the provider's VM and
 return Futures; exported values are mirrored read-only into the consumer.
 Arguments and results are copied (JSON data, ReadValues, no functions).
 
-In this H7 Export, Get, All, Log, Costs, Health, Registry, Detail,
-Install, Update, Remove, Enable and Reload work. SettingsOf,
-SaveSettings, KeysOf, Rebind, Grants and Revoke are not wired to the
-runtime yet: each throws h7/unavailable, and h7/scope_denied for a
-plugin without the manage scope or that is not official.
+Every member needing the manage scope throws h7/scope_denied for a
+plugin without that scope or that is not official.
 
 | | |
 |---|---|
 | Version | 2.0.0 |
 | Set | plugin |
-| Stability | preview |
+| Stability | stable |
 | Sensitivity | basic: listed together |
 
 ## Scopes
@@ -164,7 +161,7 @@ Since 2.0. Needs `manage`.
 function SettingsOf(self, name: string): ReadValue<SettingsForm>
 ```
 
-Another plugin's settings form (the detail page's `s`). Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Another plugin's settings form (the detail page's `s`).
 
 Since 2.0. Needs `manage`.
 
@@ -174,7 +171,7 @@ Since 2.0. Needs `manage`.
 function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: {string}?): Future<boolean>
 ```
 
-Save a settings form: writes config.toml [plugins.<name>] by today's rules. Only the keys in values and reset change. A value equal to the default removes the key. A key in reset is removed: back to its default, or unset when it has none. h7.null as a value unsets an Optional key (see SettingField.Optional): for a string, path or model setting with a default it saves "", else it removes the key as reset does; for a required key, or another kind with a default, it fails with h7/setting_invalid. Fails with h7/stale_form when config.toml changed since rev, h7/setting_invalid when a value does not match its type or a key is in both, and h7/setting_secret for a secret: a plugin never handles a secret's value, so the client's own secret prompt sets it. When it resolves true, SettingsOf's form already holds the new Rev: read it there before the next save. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Save a settings form: writes config.toml [plugins.<name>] by today's rules. Only the keys in values and reset change. A value equal to the default removes the key. A key in reset is removed: back to its default, or unset when it has none. h7.null as a value unsets an Optional key (see SettingField.Optional): for a string, path or model setting with a default it saves "", else it removes the key as reset does; for a required key, or another kind with a default, it fails with h7/setting_invalid. Fails with h7/stale_form when config.toml changed since rev, h7/setting_invalid when a value does not match its type or a key is in both, and h7/setting_secret for a secret: a plugin never handles a secret's value, so the client's own secret prompt sets it. When it resolves true, SettingsOf's form already holds the new Rev: read it there before the next save.
 
 Since 2.0. Needs `manage`.
 
@@ -184,7 +181,7 @@ Since 2.0. Needs `manage`.
 function KeysOf(self, name: string, win: Window?): ReadValue<{Binding}>
 ```
 
-Another plugin's key bindings after overrides, with their conflicts (the detail page's Keys pane). With win, the unbinds of the .h7 of that window's folder are applied too, as Input:BindingsIn. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Another plugin's key bindings after overrides, with their conflicts (the detail page's Keys pane). With win, the unbinds of the .h7 of that window's folder are meant to apply too, as Input:BindingsIn; this H7 checks win but does not apply them yet.
 
 Since 2.0. Needs `manage`.
 
@@ -194,7 +191,7 @@ Since 2.0. Needs `manage`.
 function Rebind(self, action: string, keys: {string}?): Future<boolean>
 ```
 
-Rebind an action ("<plugin>.<name>"): writes config.toml [keys]. nil keys removes the override, back to the plugin's defaults; {} unbinds it. Fails with h7/key_reserved for a key H7 reserves. Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Rebind an action ("<plugin>.<name>"): writes config.toml [keys]. nil keys removes the override, back to the plugin's defaults; {} unbinds it. Fails with h7/key_reserved for a key H7 reserves.
 
 Since 2.0. Needs `manage`.
 
@@ -204,7 +201,7 @@ Since 2.0. Needs `manage`.
 function Grants(self, name: string): ReadValue<{InstallGrant}>
 ```
 
-The approval rules a plugin's install added and the user still has (the detail page's Permissions pane). Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+The approval rules a plugin's install added and the user still has (the detail page's Permissions pane).
 
 Since 2.0. Needs `manage`.
 
@@ -214,7 +211,7 @@ Since 2.0. Needs `manage`.
 function Revoke(self, name: string, rule: string): Future<boolean>
 ```
 
-Remove one of those rules from config.toml [approvals] allow. Revoke only: nothing here adds a rule. Fails with h7/grant_unknown unless the rule is tagged by = "install:<name>". Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied without manage, or for a plugin that is not official).
+Remove one of those rules from config.toml [approvals] allow. Revoke only: nothing here adds a rule. Fails with h7/grant_unknown unless the rule is tagged by = "install:<name>".
 
 Since 2.0. Needs `manage`.
 

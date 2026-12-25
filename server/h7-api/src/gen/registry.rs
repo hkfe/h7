@@ -468,7 +468,7 @@ pub const SERVICES: &[Service] = &[
         key: "plugins",
         version: (2, 0, 0),
         set: Set::Plugin,
-        stability: Stability::Preview,
+        stability: Stability::Stable,
         sensitivity: Sensitivity::Basic,
         plain: "Uses the plugins it depends on",
         depends: &[],

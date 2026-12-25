@@ -10,9 +10,8 @@ major bump, an addition a minor one, and a scope change a bump.
 ### Added
 
 - The Plugins service, first version of plugin API v2. Uses the plugins it depends on.
-- Preview: `SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`, `Grants` and
-  `Revoke` are not wired to the runtime yet: each throws `h7/unavailable`,
-  and `h7/scope_denied` without the `manage` scope. Only Official plugins
-  may use `manage`: H7 refuses
-  every manage call of any other plugin, and the publish gates refuse a
-  community or verified plugin that declares it.
+- Every member works in the runtime, and the service is stable. Each
+  `manage` member throws `h7/scope_denied` without the `manage` scope.
+  Only Official plugins may use `manage`: H7 refuses every manage call of
+  any other plugin, and the publish gates refuse a community or verified
+  plugin that declares it.

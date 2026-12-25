@@ -9,10 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **`Plugins:Registry` and `Plugins:Detail` work** (0.5.0 known limit:
-  the Plugins service is a preview). `Registry` lists each registry
-  plugin at its newest version with the version installed here and its
-  one-line note. `Detail` gives a plugin's README, text captures,
+- **`Plugins:Registry` and `Plugins:Detail` work.** `Registry` lists
+  each registry plugin at its newest version with the version installed
+  here and its one-line note. `Detail` gives a plugin's README, text captures,
   permissions, the permission changes of an update and since the previous
   version, and the update's notes. A version other than the installed
   one is read from its checked build in the registry.
@@ -55,6 +54,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`/backend <id> --new` opens a new thread on another coding agent**, as
   `/backend <id>` did in 0.5.0.
+
+### Changed
+
+- **The Plugins service is stable.** Every member works, which lifts the
+  0.5.0 known limit "The Plugins service is a preview". A manage member
+  still throws `h7/scope_denied` without the `manage` scope or for a
+  plugin that is not official. `KeysOf` checks `win` but does not apply
+  the folder's unbinds yet.
 
 ### Fixed
 
