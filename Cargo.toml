@@ -14,6 +14,8 @@ members = [
     "server/errors",
     "server/identity",
     "server/kernel",
+    "server/plugins/runtime",
+    "server/plugins/host",
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
@@ -44,6 +46,7 @@ blake3 = "1"
 bytes = "1"
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+flate2 = "1"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
@@ -52,6 +55,7 @@ hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
 libc = "0.2"
 lru = "0.18"
+memchr = "2"
 miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
@@ -66,11 +70,14 @@ protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redb = "5"
-rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
+regex-lite = "0.1"
+ring = "0.17"
+rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
 syn = { version = "2", features = ["full"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tantivy = "0.27"
@@ -87,6 +94,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
 
