@@ -44,10 +44,11 @@ impl PeerKind {
 
     fn from_pb(v: i32) -> Result<PeerKind, WireError> {
         match pb::PeerKind::try_from(v) {
-            Ok(pb::PeerKind::Unspecified | pb::PeerKind::Node) => Ok(PeerKind::Node),
+            Ok(pb::PeerKind::Node) => Ok(PeerKind::Node),
             Ok(pb::PeerKind::Client) => Ok(PeerKind::Client),
             Ok(pb::PeerKind::Agent) => Ok(PeerKind::Agent),
-            Err(_) => Err(WireError::Unexpected {
+            // A missing kind is never read as the most privileged one.
+            Ok(pb::PeerKind::Unspecified) | Err(_) => Err(WireError::Unexpected {
                 expected: "a known peer kind",
             }),
         }
@@ -105,6 +106,18 @@ impl Peer {
     }
 }
 
+/// Decides whether a peer may link.
+///
+/// The wire layer checks only the shape of what a peer claims: a node's
+/// address is its node and never the acceptor's own, a client is
+/// `<node>/client/<id>` on the acceptor's node, an agent ends in
+/// `/agent/<id>` on it. It cannot know which key owns a node name, so
+/// `admit` must bind `Peer::node` and `Peer::addr` to `Peer::key` (node names
+/// are petnames for key fingerprints, spec 4 and 8); a kind-and-key check
+/// alone lets any admitted key claim another node's name.
+///
+/// `admit` runs before the dialer has proven it holds `Peer::key`, so it must
+/// be pure (no audit entry, no pairing) and is not an authentication event.
 pub type Admit<'a> = &'a (dyn Fn(&Peer) -> bool + Send + Sync);
 
 pub fn pick_version(ours: (u32, u32), theirs: (u32, u32)) -> Result<u32, WireError> {
@@ -180,7 +193,8 @@ fn parse_addr(s: &str) -> Result<Address, WireError> {
 }
 
 /// The kind, node and address a hello or welcome claims, checked for shape:
-/// a node's address is its node; a client's or agent's is below its node.
+/// a node's address is its node; a client's is `<node>/client/<id>`; an
+/// agent's ends in `/agent/<id>` below its node.
 fn claimed(kind: i32, node: &str, addr: &str) -> Result<(PeerKind, Address, Address), WireError> {
     let kind = PeerKind::from_pb(kind)?;
     let node = parse_addr(node)?;
@@ -196,7 +210,10 @@ fn claimed(kind: i32, node: &str, addr: &str) -> Result<(PeerKind, Address, Addr
     };
     let fits = match kind {
         PeerKind::Node => addr == node,
-        PeerKind::Client | PeerKind::Agent => !addr.is_node() && addr.node_address() == node,
+        PeerKind::Client => {
+            addr.node_address() == node && addr.depth() == 1 && addr.kind() == Some("client")
+        }
+        PeerKind::Agent => addr.node_address() == node && addr.kind() == Some("agent"),
     };
     if fits {
         Ok((kind, node, addr))
@@ -217,14 +234,23 @@ fn nonce_of(b: &[u8]) -> Result<(), WireError> {
     }
 }
 
+fn unexpected(expected: &'static str) -> WireError {
+    WireError::Unexpected { expected }
+}
+
+/// The envelope kind each handshake message travels as.
+fn kind_of(msg: &Msg) -> Kind {
+    match msg {
+        Msg::Hello(_) => Kind::Call,
+        Msg::Welcome(_) => Kind::Reply,
+        Msg::Proof(_) | Msg::Refusal(_) => Kind::Event,
+    }
+}
+
 /// Sends one handshake message; returns its exact payload bytes for the transcript.
-async fn send_msg(
-    conn: &mut Conn,
-    from: &Address,
-    kind: Kind,
-    msg: Msg,
-) -> Result<Bytes, WireError> {
+async fn send_msg(conn: &mut Conn, from: &Address, msg: Msg) -> Result<Bytes, WireError> {
     let to = parse_addr(HANDSHAKE_ADDR)?;
+    let kind = kind_of(&msg);
     let body = Bytes::from(pb::HandshakeMsg { msg: Some(msg) }.encode_to_vec());
     conn.tx
         .send(Envelope::new(kind, from.clone(), to, body.clone()))
@@ -232,19 +258,29 @@ async fn send_msg(
     Ok(body)
 }
 
-/// Receives one handshake message and its exact payload bytes.
-async fn recv_msg(conn: &mut Conn) -> Result<(Msg, Bytes), WireError> {
+/// Receives one handshake message, its exact payload bytes and its sender.
+/// The envelope must be addressed to `HANDSHAKE_ADDR` and carry the kind
+/// that message travels as.
+async fn recv_msg(conn: &mut Conn) -> Result<(Msg, Bytes, Address), WireError> {
     let env = conn.rx.recv().await?.ok_or(WireError::Closed)?;
     if env.to.to_string() != HANDSHAKE_ADDR {
-        return Err(WireError::Unexpected {
-            expected: "an envelope to the handshake address",
-        });
+        return Err(unexpected("an envelope to the handshake address"));
     }
     let msg = pb::HandshakeMsg::decode(env.payload.as_ref())?;
-    let msg = msg.msg.ok_or(WireError::Unexpected {
-        expected: "a handshake message",
-    })?;
-    Ok((msg, env.payload))
+    let msg = msg.msg.ok_or(unexpected("a handshake message"))?;
+    if env.kind != kind_of(&msg) {
+        return Err(unexpected("the envelope kind of that handshake message"));
+    }
+    Ok((msg, env.payload, env.from))
+}
+
+/// Checks that an envelope comes from the address its sender claimed.
+fn sent_by(from: &Address, claimed: &Address) -> Result<(), WireError> {
+    if from == claimed {
+        Ok(())
+    } else {
+        Err(unexpected("an envelope from the claimed address"))
+    }
 }
 
 async fn refuse(conn: &mut Conn, from: &Address, err: &WireError) {
@@ -262,8 +298,17 @@ async fn refuse(conn: &mut Conn, from: &Address, err: &WireError) {
         detail,
         refuser_lacks,
     };
-    let _ = send_msg(conn, from, Kind::Event, Msg::Refusal(refusal)).await;
+    let _ = send_msg(conn, from, Msg::Refusal(refusal)).await;
     let _ = conn.tx.close().await;
+}
+
+/// Ends the handshake with `err`, telling the peer why with a `Refusal`
+/// unless the connection is already gone.
+async fn fail<T>(conn: &mut Conn, from: &Address, err: WireError) -> Result<T, WireError> {
+    if !matches!(err, WireError::Closed | WireError::Timeout { .. }) {
+        refuse(conn, from, &err).await;
+    }
+    Err(err)
 }
 
 fn from_refusal(r: pb::Refusal) -> WireError {
@@ -324,7 +369,12 @@ pub async fn accept_handshake(
         .map_err(|_| timed_out(timeout))?
 }
 
-fn check_welcome(info: &ConnInfo, local: &LocalHello, w: &pb::Welcome) -> Result<Peer, WireError> {
+fn check_welcome(
+    info: &ConnInfo,
+    local: &LocalHello,
+    w: &pb::Welcome,
+    from: &Address,
+) -> Result<Peer, WireError> {
     let key = parse_key(&w.node_key)?;
     check_tls(info, &key)?;
     if !(MIN_VER..=MAX_VER).contains(&w.ver) {
@@ -340,10 +390,16 @@ fn check_welcome(info: &ConnInfo, local: &LocalHello, w: &pb::Welcome) -> Result
     )?;
     let (kind, node, addr) = claimed(w.kind, &w.node, &w.addr)?;
     if kind != PeerKind::Node {
-        return Err(WireError::Unexpected {
-            expected: "a node to accept the link",
-        });
+        return Err(unexpected("a node to accept the link"));
     }
+    match (local.kind, node == local.node) {
+        (PeerKind::Node, true) => return Err(unexpected("a node other than this one")),
+        (PeerKind::Client | PeerKind::Agent, false) => {
+            return Err(unexpected("the node this client or agent belongs to"));
+        }
+        _ => {}
+    }
+    sent_by(from, &addr)?;
     Ok(Peer {
         kind,
         addr,
@@ -367,27 +423,22 @@ async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireErr
         kind: local.kind.to_pb(),
         addr: local.addr.to_string(),
     };
-    let hello_bytes = send_msg(conn, &local.addr, Kind::Call, Msg::Hello(hello)).await?;
-    let (welcome, welcome_bytes) = match recv_msg(conn).await? {
-        (Msg::Welcome(w), b) => (w, b),
-        (Msg::Refusal(r), _) => return Err(from_refusal(r)),
-        _ => {
-            return Err(WireError::Unexpected {
-                expected: "welcome",
-            });
-        }
+    let hello_bytes = send_msg(conn, &local.addr, Msg::Hello(hello)).await?;
+    let (welcome, welcome_bytes, from) = match recv_msg(conn).await {
+        Ok((Msg::Welcome(w), b, from)) => (w, b, from),
+        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r)),
+        Ok(_) => return fail(conn, &local.addr, unexpected("welcome")).await,
+        Err(e) => return fail(conn, &local.addr, e).await,
     };
-    let peer = match check_welcome(&conn.info, local, &welcome) {
+    let peer = match check_welcome(&conn.info, local, &welcome, &from) {
         Ok(p) => p,
-        Err(e) => {
-            refuse(conn, &local.addr, &e).await;
-            return Err(e);
-        }
+        Err(e) => return fail(conn, &local.addr, e).await,
     };
-    let proof = match recv_msg(conn).await? {
-        (Msg::Proof(p), _) => p,
-        (Msg::Refusal(r), _) => return Err(from_refusal(r)),
-        _ => return Err(WireError::Unexpected { expected: "proof" }),
+    let proof = match recv_msg(conn).await {
+        Ok((Msg::Proof(p), _, from)) if from == peer.addr => p,
+        Ok((Msg::Refusal(r), ..)) => return Err(from_refusal(r)),
+        Ok(_) => return fail(conn, &local.addr, unexpected("proof from the acceptor")).await,
+        Err(e) => return fail(conn, &local.addr, e).await,
     };
     let binding = conn.info.channel_binding;
     if peer
@@ -398,8 +449,7 @@ async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireErr
         )
         .is_err()
     {
-        refuse(conn, &local.addr, &WireError::BadProof).await;
-        return Err(WireError::BadProof);
+        return fail(conn, &local.addr, WireError::BadProof).await;
     }
     let sig = local
         .key
@@ -407,7 +457,6 @@ async fn dial_inner(conn: &mut Conn, local: &LocalHello) -> Result<Peer, WireErr
     send_msg(
         conn,
         &local.addr,
-        Kind::Event,
         Msg::Proof(pb::Proof {
             proof: Bytes::copy_from_slice(&sig),
         }),
@@ -420,6 +469,7 @@ fn check_hello(
     info: &ConnInfo,
     local: &LocalHello,
     h: &pb::Hello,
+    from: &Address,
     admit: Admit<'_>,
 ) -> Result<Peer, WireError> {
     let key = parse_key(&h.node_key)?;
@@ -431,11 +481,14 @@ fn check_hello(
         (&h.features, &h.required),
     )?;
     let (kind, node, addr) = claimed(h.kind, &h.node, &h.addr)?;
-    if kind != PeerKind::Node && node != local.node {
-        return Err(WireError::Unexpected {
-            expected: "a client or agent of this node",
-        });
+    match (kind, node == local.node) {
+        (PeerKind::Node, true) => return Err(unexpected("a node other than this one")),
+        (PeerKind::Client | PeerKind::Agent, false) => {
+            return Err(unexpected("a client or agent of this node"));
+        }
+        _ => {}
     }
+    sent_by(from, &addr)?;
     let peer = Peer {
         kind,
         addr,
@@ -458,16 +511,14 @@ async fn accept_inner(
     local: &LocalHello,
     admit: Admit<'_>,
 ) -> Result<Peer, WireError> {
-    let (hello, hello_bytes) = match recv_msg(conn).await? {
-        (Msg::Hello(h), b) => (h, b),
-        _ => return Err(WireError::Unexpected { expected: "hello" }),
+    let (hello, hello_bytes, from) = match recv_msg(conn).await {
+        Ok((Msg::Hello(h), b, from)) => (h, b, from),
+        Ok(_) => return fail(conn, &local.addr, unexpected("hello")).await,
+        Err(e) => return fail(conn, &local.addr, e).await,
     };
-    let peer = match check_hello(&conn.info, local, &hello, admit) {
+    let peer = match check_hello(&conn.info, local, &hello, &from, admit) {
         Ok(p) => p,
-        Err(e) => {
-            refuse(conn, &local.addr, &e).await;
-            return Err(e);
-        }
+        Err(e) => return fail(conn, &local.addr, e).await,
     };
     let welcome = pb::Welcome {
         ver: peer.ver,
@@ -479,7 +530,7 @@ async fn accept_inner(
         kind: local.kind.to_pb(),
         addr: local.addr.to_string(),
     };
-    let welcome_bytes = send_msg(conn, &local.addr, Kind::Reply, Msg::Welcome(welcome)).await?;
+    let welcome_bytes = send_msg(conn, &local.addr, Msg::Welcome(welcome)).await?;
     let binding = conn.info.channel_binding;
     let sig = local
         .key
@@ -487,14 +538,13 @@ async fn accept_inner(
     send_msg(
         conn,
         &local.addr,
-        Kind::Event,
         Msg::Proof(pb::Proof {
             proof: Bytes::copy_from_slice(&sig),
         }),
     )
     .await?;
-    match recv_msg(conn).await? {
-        (Msg::Proof(p), _) => {
+    match recv_msg(conn).await {
+        Ok((Msg::Proof(p), _, from)) if from == peer.addr => {
             if peer
                 .key
                 .verify(
@@ -503,12 +553,12 @@ async fn accept_inner(
                 )
                 .is_err()
             {
-                refuse(conn, &local.addr, &WireError::BadProof).await;
-                return Err(WireError::BadProof);
+                return fail(conn, &local.addr, WireError::BadProof).await;
             }
             Ok(peer)
         }
-        (Msg::Refusal(r), _) => Err(from_refusal(r)),
-        _ => Err(WireError::Unexpected { expected: "proof" }),
+        Ok((Msg::Refusal(r), ..)) => Err(from_refusal(r)),
+        Ok(_) => fail(conn, &local.addr, unexpected("proof from the dialer")).await,
+        Err(e) => fail(conn, &local.addr, e).await,
     }
 }

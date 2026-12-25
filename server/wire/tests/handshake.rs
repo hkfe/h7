@@ -192,16 +192,30 @@ async fn different_channel_bindings_break_the_proof() {
     cd.info.channel_binding = Some([1; 32]);
     ca.info.channel_binding = Some([2; 32]);
     let allow = |_: &Peer| true;
-    let (pd, _pa) = tokio::join!(
+    let (pd, pa) = tokio::join!(
         dial_handshake(&mut cd, &d, T),
         accept_handshake(&mut ca, &acc, T, &allow)
     );
     assert_eq!(pd.unwrap_err().code(), "h7/wire_bad_proof");
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_bad_proof");
+}
+
+/// The envelope kind each handshake message travels as.
+fn kind_of(msg: &Msg) -> Kind {
+    match msg {
+        Msg::Hello(_) => Kind::Call,
+        Msg::Welcome(_) => Kind::Reply,
+        Msg::Proof(_) | Msg::Refusal(_) => Kind::Event,
+    }
+}
+
+fn raw_to(kind: Kind, msg: Msg, from: &str, to: &str) -> Envelope {
+    let body = pb::HandshakeMsg { msg: Some(msg) }.encode_to_vec();
+    Envelope::new(kind, a(from), a(to), Bytes::from(body))
 }
 
 fn raw(msg: Msg, from: &str) -> Envelope {
-    let body = pb::HandshakeMsg { msg: Some(msg) }.encode_to_vec();
-    Envelope::new(Kind::Call, a(from), a(HANDSHAKE_ADDR), Bytes::from(body))
+    raw_to(kind_of(&msg), msg, from, HANDSHAKE_ADDR)
 }
 
 fn decode(env: &Envelope) -> Msg {
@@ -248,7 +262,7 @@ async fn a_relay_that_edits_the_hello_breaks_the_proof() {
         accept_handshake(&mut ca, &acc, T, &allow)
     );
     assert_eq!(pd.unwrap_err().code(), "h7/wire_bad_proof");
-    assert!(pa.is_err());
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_bad_proof");
 }
 
 #[tokio::test]
@@ -266,6 +280,7 @@ async fn a_forged_proof_is_refused() {
             features: strings(FEATURES),
             nonce: Bytes::from(vec![1u8; 32]),
             node: "h7://o/laptop".into(),
+            kind: pb::PeerKind::Node as i32,
             ..Default::default()
         };
         cd.tx
@@ -306,6 +321,7 @@ async fn no_common_version_is_refused() {
             node_key: Bytes::copy_from_slice(&k.public().to_bytes()),
             nonce: Bytes::from(vec![2u8; 32]),
             node: "h7://o/laptop".into(),
+            kind: pb::PeerKind::Node as i32,
             ..Default::default()
         };
         cd.tx
@@ -354,4 +370,231 @@ fn version_and_feature_rules() {
             ..
         }
     ));
+}
+
+fn hand_hello(k: &Keypair, kind: i32, node: &str, addr: &str) -> pb::Hello {
+    pb::Hello {
+        min_ver: 1,
+        max_ver: 1,
+        node_key: Bytes::copy_from_slice(&k.public().to_bytes()),
+        features: strings(FEATURES),
+        nonce: Bytes::from(vec![3u8; 32]),
+        node: node.into(),
+        kind,
+        addr: addr.into(),
+        ..Default::default()
+    }
+}
+
+/// Sends `first` to an admit-all acceptor for `h7://o/desk`; returns what it
+/// answered and its result.
+async fn first_message(first: Envelope) -> (Msg, Result<Peer, WireError>) {
+    let acc = local("h7://o/desk");
+    let (mut cd, mut ca) = Conn::pair(8);
+    let allow = |_: &Peer| true;
+    let peer = async {
+        cd.tx.send(first).await.unwrap();
+        decode(&cd.rx.recv().await.unwrap().unwrap())
+    };
+    tokio::join!(peer, accept_handshake(&mut ca, &acc, T, &allow))
+}
+
+fn refusal_code(m: &Msg) -> &str {
+    match m {
+        Msg::Refusal(r) => &r.code,
+        _ => panic!("expected a refusal"),
+    }
+}
+
+/// Runs `d` against a fake acceptor that answers with `welcome` from `from`;
+/// returns the dialer's result and what it sent after the welcome.
+async fn against_fake_acceptor(
+    d: &LocalHello,
+    welcome: pb::Welcome,
+    from: &str,
+) -> (Result<Peer, WireError>, Msg) {
+    let (mut cd, mut ca) = Conn::pair(8);
+    let fake = async {
+        let Msg::Hello(_) = decode(&ca.rx.recv().await.unwrap().unwrap()) else {
+            panic!("hello")
+        };
+        ca.tx.send(raw(Msg::Welcome(welcome), from)).await.unwrap();
+        decode(&ca.rx.recv().await.unwrap().unwrap())
+    };
+    tokio::join!(dial_handshake(&mut cd, d, T), fake)
+}
+
+fn hand_welcome(k: &Keypair, node: &str) -> pb::Welcome {
+    pb::Welcome {
+        ver: 1,
+        node_key: Bytes::copy_from_slice(&k.public().to_bytes()),
+        features: strings(FEATURES),
+        nonce: Bytes::from(vec![4u8; 32]),
+        node: node.into(),
+        kind: pb::PeerKind::Node as i32,
+        addr: node.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_remote_node_claiming_the_acceptors_own_node_is_refused() {
+    // Another key that names itself after the acceptor would otherwise speak
+    // for every local address (its svc, threads, plugins).
+    let (pd, pa) = run(&local("h7://o/desk"), &local("h7://o/desk"), true).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert!(
+        matches!(pd.unwrap_err(), WireError::Refused { ref code, .. } if code == "h7/wire_handshake")
+    );
+}
+
+#[tokio::test]
+async fn an_acceptor_claiming_the_dialers_own_node_is_refused() {
+    let d = local("h7://o/laptop");
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let (pd, sent) =
+        against_fake_acceptor(&d, hand_welcome(&k, "h7://o/laptop"), "h7://o/laptop").await;
+    assert_eq!(pd.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&sent), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_client_refuses_an_acceptor_that_is_not_its_node() {
+    let c = LocalHello::client(a("h7://o/desk/client/tui-1"), key());
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let (pd, sent) =
+        against_fake_acceptor(&c, hand_welcome(&k, "h7://o/laptop"), "h7://o/laptop").await;
+    assert_eq!(pd.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&sent), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_welcome_from_another_address_is_refused() {
+    let d = local("h7://o/laptop");
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let (pd, sent) =
+        against_fake_acceptor(&d, hand_welcome(&k, "h7://o/desk"), "h7://o/desk/svc/warden").await;
+    assert_eq!(pd.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&sent), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_client_may_claim_only_its_own_client_slot() {
+    for claim in [
+        "h7://o/desk/thread/42",
+        "h7://o/desk/svc/files",
+        "h7://o/desk/plugin/manager",
+        "h7://o/desk/thread/1/client/x",
+        "h7://o/desk/client/x/agent/1",
+    ] {
+        let c = LocalHello::client(a(claim), key());
+        let (pd, pa) = run(&c, &local("h7://o/desk"), true).await;
+        assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake", "{claim}");
+        assert!(
+            matches!(pd.unwrap_err(), WireError::Refused { ref code, .. } if code == "h7/wire_handshake"),
+            "{claim}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_client_claiming_a_node_address_is_refused() {
+    let k = Keypair::generate(KeyKind::Client).unwrap();
+    let h = hand_hello(&k, pb::PeerKind::Client as i32, "h7://o/desk", "h7://o/desk");
+    let (reply, pa) = first_message(raw(Msg::Hello(h), "h7://o/desk")).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&reply), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn an_agent_speaks_for_its_own_agent_address() {
+    let me = a("h7://o/desk/thread/42/agent/7");
+    let ag = LocalHello {
+        kind: PeerKind::Agent,
+        addr: me.clone(),
+        ..LocalHello::new(a("h7://o/desk"), key())
+    };
+    let (pd, pa) = run(&ag, &local("h7://o/desk"), true).await;
+    let pa = pa.unwrap();
+    assert_eq!((pa.kind, pa.addr.clone()), (PeerKind::Agent, me));
+    assert!(pa.speaks_for(&a("h7://o/desk/thread/42/agent/7/call/1")));
+    assert!(!pa.speaks_for(&a("h7://o/desk/thread/42")));
+    assert_eq!(pd.unwrap().kind, PeerKind::Node);
+
+    let not_agent = LocalHello {
+        kind: PeerKind::Agent,
+        addr: a("h7://o/desk/svc/files"),
+        ..LocalHello::new(a("h7://o/desk"), key())
+    };
+    let (_, pa) = run(&not_agent, &local("h7://o/desk"), true).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn an_unspecified_or_unknown_kind_is_refused() {
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    for kind in [pb::PeerKind::Unspecified as i32, 99] {
+        let h = hand_hello(&k, kind, "h7://o/laptop", "");
+        let (reply, pa) = first_message(raw(Msg::Hello(h), "h7://o/laptop")).await;
+        assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake", "kind {kind}");
+        assert_eq!(refusal_code(&reply), "h7/wire_handshake", "kind {kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_envelope_not_to_the_handshake_address_is_refused() {
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let h = hand_hello(&k, pb::PeerKind::Node as i32, "h7://o/laptop", "");
+    let env = raw_to(
+        Kind::Call,
+        Msg::Hello(h),
+        "h7://o/laptop",
+        "h7://o/desk/svc/warden",
+    );
+    let (reply, pa) = first_message(env).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&reply), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_hello_in_the_wrong_envelope_kind_is_refused() {
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let h = hand_hello(&k, pb::PeerKind::Node as i32, "h7://o/laptop", "");
+    let env = raw_to(Kind::Event, Msg::Hello(h), "h7://o/laptop", HANDSHAKE_ADDR);
+    let (reply, pa) = first_message(env).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&reply), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_hello_from_another_address_is_refused() {
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let h = hand_hello(&k, pb::PeerKind::Node as i32, "h7://o/laptop", "");
+    let (reply, pa) = first_message(raw(Msg::Hello(h), "h7://o/desk/svc/warden")).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&reply), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn a_first_message_that_is_not_a_hello_is_refused() {
+    let proof = Msg::Proof(pb::Proof {
+        proof: Bytes::from(vec![0u8; 64]),
+    });
+    let (reply, pa) = first_message(raw(proof, "h7://o/laptop")).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
+    assert_eq!(refusal_code(&reply), "h7/wire_handshake");
+}
+
+#[tokio::test]
+async fn an_undecodable_first_message_is_refused_with_a_code() {
+    // Field 1, length 5, then nothing: a truncated HandshakeMsg.
+    let env = Envelope::new(
+        Kind::Call,
+        a("h7://o/laptop"),
+        a(HANDSHAKE_ADDR),
+        Bytes::from_static(&[0x0a, 0x05]),
+    );
+    let (reply, pa) = first_message(env).await;
+    assert_eq!(pa.unwrap_err().code(), "h7/wire_bad_frame");
+    assert_eq!(refusal_code(&reply), "h7/wire_bad_frame");
 }
