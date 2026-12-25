@@ -18,7 +18,7 @@ thiserror.workspace = true
 h7-services-gen = { path = ".." }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "macros"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
 
 [lints]
 workspace = true
