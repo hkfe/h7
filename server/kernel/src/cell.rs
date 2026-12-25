@@ -22,7 +22,6 @@ use ractor::{Actor, ActorId, ActorProcessingErr, ActorRef};
 use tokio::sync::oneshot;
 use tracing::{Instrument, Span};
 
-use crate::{Address, Grant};
 use crate::actor::{Behaviour, Ctx, Factory, Own};
 use crate::budget::{Charge, RestartPolicy};
 use crate::error::ActorFault;
@@ -30,6 +29,7 @@ use crate::letter::Letter;
 use crate::mailbox::{Admission, Incarnation, Ticket};
 use crate::notice::{Notice, codes};
 use crate::router::Charged;
+use crate::{Address, Grant};
 
 /// The ractor message.
 #[allow(clippy::large_enum_variant)] // a Wake is rare; boxing every letter would cost an allocation per message

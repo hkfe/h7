@@ -344,7 +344,11 @@ async fn a_router_kept_past_the_kernel_answers_stopped() {
         );
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert_eq!(starts.load(Ordering::SeqCst), 1, "nothing woke after the drop");
+    assert_eq!(
+        starts.load(Ordering::SeqCst),
+        1,
+        "nothing woke after the drop"
+    );
     assert_eq!(store.entries(&thread(1)).len(), 1);
 }
 
@@ -580,7 +584,11 @@ async fn follow_carries_the_given_cause() {
 async fn an_actor_cannot_send_as_someone_else() {
     let (hops, _) = probe(Probe::Spoof { to: thread(9) }, client()).await;
     assert_eq!(hops[1].0, Kind::Event);
-    assert_eq!(hops[1].1, a("h7://t/n/probe/1"), "from is forced to the actor");
+    assert_eq!(
+        hops[1].1,
+        a("h7://t/n/probe/1"),
+        "from is forced to the actor"
+    );
     assert_eq!(hops[1].2, thread(9));
 }
 
