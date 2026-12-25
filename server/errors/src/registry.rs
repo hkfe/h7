@@ -127,7 +127,15 @@ pub const BUILTIN: &[ErrorSpec] = &[
         code: Code::new("h7/svc_call_timeout"),
         title: "Another actor did not answer in time",
         next: "try again later; the actor may be busy",
-        doc: "A service waited longer than its call timeout (30 s) for another actor's answer.",
+        doc: "A service waited longer than its call timeout (30 s by default) for another \
+              actor's answer, or its own method ran longer than its method timeout.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_busy"),
+        title: "A service has too many calls waiting",
+        next: "try again later; the service is busy",
+        doc: "A service had as many calls waiting for a free slot as its backlog holds, \
+              so it answered this one instead of queueing it.",
     },
     ErrorSpec {
         code: Code::new("h7/svc_log_too_long"),

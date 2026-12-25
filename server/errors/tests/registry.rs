@@ -50,6 +50,7 @@ fn the_service_host_codes_are_builtin() {
         "h7/svc_call_timeout",
         "h7/svc_log_too_long",
         "h7/svc_no_outbound",
+        "h7/svc_busy",
     ] {
         assert!(reg.by_text(code).is_some(), "{code}");
     }
