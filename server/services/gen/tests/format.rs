@@ -4,7 +4,7 @@ mod common;
 
 use std::path::Path;
 
-use h7_services_gen::{ir, load};
+use h7_services_gen::{ir, load, validate};
 
 fn schema_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema")
@@ -18,7 +18,7 @@ fn the_json_schema_is_current() {
 }
 
 #[test]
-fn the_readme_examples_parse_and_lower() {
+fn the_readme_examples_parse_lower_and_validate() {
     let readme = std::fs::read_to_string(schema_dir().join("README.md"))
         .unwrap()
         .replace("\r\n", "\n");
@@ -41,6 +41,7 @@ fn the_readme_examples_parse_and_lower() {
     let notes = ir.service("notes").unwrap();
     assert_eq!(notes.calls.len(), 2);
     assert!(ir.error("h7/conflict").is_some());
+    assert_eq!(validate::validate(&ir), vec![]);
 }
 
 #[test]
