@@ -5,7 +5,7 @@
 // fake-claude must sit next to it.
 
 import { afterEach, expect, test } from "bun:test"
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -86,10 +86,8 @@ test.skipIf(!SERVER)("the usage screen, the name of a chat and the agents, as th
   const app = await world()
   const { session_id } = app.session.info!
   // What fake-claude answers with.
-  copyFileSync(join(FIXTURES, "resume.jsonl"), join(app.session.info!.cwd, "fake-claude.jsonl"))
-  await app.link.request({ type: "session.send", session_id, text: "hello" })
-  await until(() => app.session.info?.chat_id !== undefined && !app.session.info.busy, "the first turn")
-
+  const turn = readFileSync(join(FIXTURES, "text.jsonl"), "utf8").trimEnd()
+  writeFileSync(join(app.session.info!.cwd, "fake-claude.jsonl"), `${turn}\n`.repeat(40))
   await run(app, "usage")
   await until(() => top(app) === "usage/usage", "the screen")
   const usage = app.surfaces.top!.view
@@ -100,6 +98,17 @@ test.skipIf(!SERVER)("the usage screen, the name of a chat and the agents, as th
   await until(() => tabs().p.selected === "model", "the next tab")
   app.surfaces.act(usage, viewKey(app.views.get(usage)!.tree, "right", { focus: [1] })!)
   await until(() => JSON.stringify(app.views.get(usage)!.tree).includes("by thread"), "the threads")
+  // The plugin counts no turn that ends before it knows the new chat's id,
+  // and the fake answers at once: so there are turns until one is counted.
+  const counted = () => JSON.stringify(app.views.get(usage)!.tree).match(/"\d+ turns?"/)?.[0]
+  for (let i = 0; i < 30 && !counted(); i++) {
+    await app.link.request({ type: "session.send", session_id, text: `message ${i}` })
+    await until(() => app.session.info?.chat_id !== undefined && !app.session.info.busy, "the turn")
+    await Bun.sleep(100)
+    app.surfaces.press(usage, "r")
+    await Bun.sleep(100)
+  }
+  expect(counted()).toBeDefined()
   app.surfaces.press(usage, "enter")
   await until(() => top(app) === "usage/turns" || app.tells.now !== undefined, "a thread's turns")
   expect(top(app)).toBe("usage/turns")
