@@ -95,7 +95,10 @@ fn a_resumed_session_keeps_its_id_until_started_but_a_fork_does_not() {
     assert_eq!(Observed::new(&start).session_id.as_deref(), Some("parent"));
     start.fork = true;
     let mut seen = Observed::new(&start);
-    assert_eq!(seen.session_id, None, "a fork must not inherit the parent's id");
+    assert_eq!(
+        seen.session_id, None,
+        "a fork must not inherit the parent's id"
+    );
     assert_eq!(seen.run_end(None).session_id, None);
     seen.observe(&BackendEvent::main(started("child", "", "")));
     assert_eq!(seen.run_end(None).session_id.as_deref(), Some("child"));
