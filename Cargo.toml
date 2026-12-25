@@ -43,8 +43,10 @@ rust-version = "1.95"
 anthropic = { version = "0.5", default-features = false }
 blake3 = "1"
 bytes = "1"
+dashmap = "6"
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+futures = "0.3"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
@@ -67,6 +69,7 @@ prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+ractor = { version = "0.16", default-features = false, features = ["tokio_runtime"] }
 redb = "5"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
