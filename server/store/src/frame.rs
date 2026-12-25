@@ -7,10 +7,15 @@
 //! - then frames `[u32 LE len][u32 check][len bytes: encoded LogEntry][32 bytes: blake3 of those bytes]`.
 //!
 //! A frame's `check` is the first 4 bytes of blake3 of the 4 `len` bytes, so a
-//! flipped length reads as corrupt instead of as a torn tail. Only a header
-//! shorter than 8 bytes, a valid header with a short body, or an all-zero tail
-//! is a torn tail. The trailer is the entry's hash (the next entry's
-//! `prev_hash`), so a flipped byte in the last entry is caught too.
+//! flipped length reads as corrupt instead of as a torn tail. A torn tail is a
+//! header shorter than 8 bytes, a valid header with a short body, an all-zero
+//! tail, or a frame whose trailer does not match its body with no frame that
+//! passes its own checks after it. The last case is a crash before fsync that
+//! flushed a frame's header page but not its body page; the scan cannot tell
+//! it from a flipped byte in the very last frame, so both read as torn, and
+//! `write_frames` moves those bytes aside instead of dropping them. A bad
+//! trailer with a good frame after it is a `HashMismatch`. The trailer is the
+//! entry's hash (the next entry's `prev_hash`).
 //!
 //! Hash rule: an entry's hash is blake3 of its stored bytes (the frame body).
 //! Stored chains are checked against those bytes (`verify_stored`), never
@@ -129,6 +134,7 @@ pub fn read_header(path: &Path) -> Result<Option<LogHeader>, StoreError> {
 }
 
 /// One entry as stored: decoded, its hash, and the bytes the hash is over.
+/// [`verify_stored`] checks that all three agree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoredEntry {
     /// `LogEntry::decode(&raw)`.
@@ -162,8 +168,9 @@ impl ChainStart {
 pub fn verify_chain(start: ChainStart, entries: &[LogEntry]) -> Result<ChainStart, StoreError> {
     let mut at = start;
     for e in entries {
-        if e.seq != at.seq + 1 || e.prev_hash != at.hash {
-            return Err(StoreError::BadChain { seq: at.seq + 1 });
+        let next = next_seq(at)?;
+        if e.seq != next || e.prev_hash != at.hash {
+            return Err(StoreError::BadChain { seq: next });
         }
         at = ChainStart {
             seq: e.seq,
@@ -173,14 +180,28 @@ pub fn verify_chain(start: ChainStart, entries: &[LogEntry]) -> Result<ChainStar
     Ok(at)
 }
 
+/// The seq after `at`; `BadChain` when `at` is already `u64::MAX` (a start
+/// from an untrusted source, such as a garbage checkpoint).
+fn next_seq(at: ChainStart) -> Result<u64, StoreError> {
+    at.seq
+        .checked_add(1)
+        .ok_or(StoreError::BadChain { seq: at.seq })
+}
+
 /// Checks that stored entries continue the chain at `start`, hashing their
-/// raw bytes; returns the new head.
+/// raw bytes; returns the new head. Each `entry` must be what its `raw`
+/// decodes to, so the decoded entry callers read is the one the chain vouches
+/// for.
 pub fn verify_stored(start: ChainStart, entries: &[StoredEntry]) -> Result<ChainStart, StoreError> {
     let mut at = start;
     for s in entries {
-        if s.entry.seq != at.seq + 1 || s.entry.prev_hash != at.hash || entry_hash(&s.raw) != s.hash
+        let next = next_seq(at)?;
+        if s.entry.seq != next
+            || s.entry.prev_hash != at.hash
+            || entry_hash(&s.raw) != s.hash
+            || LogEntry::decode(&s.raw).ok().as_ref() != Some(&s.entry)
         {
-            return Err(StoreError::BadChain { seq: at.seq + 1 });
+            return Err(StoreError::BadChain { seq: next });
         }
         at = ChainStart {
             seq: s.entry.seq,
@@ -202,7 +223,7 @@ pub fn frame_raw(raw: &[u8]) -> Result<(Vec<u8>, Hash), StoreError> {
             max: MAX_ENTRY,
         });
     }
-    let hash = Hash::of(raw);
+    let hash = entry_hash(raw);
     let mut frame = Vec::with_capacity(FRAME_OVERHEAD + raw.len());
     let len = (raw.len() as u32).to_le_bytes();
     frame.extend_from_slice(&len);
@@ -217,10 +238,13 @@ pub fn encode_frame(entry: &LogEntry) -> Result<(Vec<u8>, Hash), StoreError> {
     frame_raw(&entry.encode_to_vec())
 }
 
-/// The encoded entry inside a frame (no copy). `frame` must come from
-/// [`frame_raw`] or [`encode_frame`], so it is at least `FRAME_OVERHEAD` long.
+/// The encoded entry inside a frame (no copy). `frame` should come from
+/// [`frame_raw`] or [`encode_frame`]; anything shorter than `FRAME_OVERHEAD`
+/// is not a frame and gives empty bytes (never a panic).
 pub fn body_of(frame: &Bytes) -> Bytes {
-    debug_assert!(frame.len() >= FRAME_OVERHEAD, "not a frame");
+    if frame.len() < FRAME_OVERHEAD {
+        return Bytes::new();
+    }
     frame.slice(HEADER..frame.len() - TRAILER)
 }
 
@@ -231,7 +255,8 @@ pub struct Scan {
     pub head: ChainStart,
     /// Absolute offset just past the last verified frame.
     pub end: u64,
-    /// A short or zero-filled final frame was found (crash before fsync).
+    /// A short, zero-filled or half-flushed final frame was found (crash
+    /// before fsync); see the module docs for the exact rule.
     pub torn: bool,
     /// Entries with seq > `collect_after`.
     pub entries: Vec<StoredEntry>,
@@ -323,7 +348,7 @@ fn scan_reader<R: Read>(
     };
     let mut off = 0u64;
     while off < avail {
-        let seq = scan.head.seq + 1;
+        let seq = scan.head.seq.checked_add(1).ok_or_else(|| corrupt(off))?;
         if collect_after.is_some_and(|after| seq > after) && scan.entries.len() >= limit {
             scan.limited = true;
             break;
@@ -357,7 +382,13 @@ fn scan_reader<R: Read>(
         let mut trailer = [0u8; TRAILER];
         r.read_exact(&mut trailer)?;
         let trailer = Hash(trailer);
-        if Hash::of(&body) != trailer {
+        if entry_hash(&body) != trailer {
+            // Half flushed before a crash, unless a good frame follows.
+            let after = left - (HEADER + len + TRAILER) as u64;
+            if !good_frame_follows(r, after)? {
+                scan.torn = true;
+                break;
+            }
             return Err(StoreError::HashMismatch { seq });
         }
         let entry = LogEntry::decode(&body).map_err(|_| corrupt(off))?;
@@ -402,9 +433,42 @@ fn rest_is_zero<R: Read>(r: &mut R, n: u64) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Whether a frame that passes its own checks (length check, trailer ==
+/// blake3(body)) starts at one of the frame boundaries in the next `n` bytes
+/// of `r`. Walks by each frame's length and gives up at the first header that
+/// fails its check or the first frame that runs past `n`.
+fn good_frame_follows<R: Read>(r: &mut R, mut n: u64) -> io::Result<bool> {
+    let mut body = Vec::new();
+    while n >= FRAME_OVERHEAD as u64 {
+        let mut header = [0u8; HEADER];
+        r.read_exact(&mut header)?;
+        let mut len = [0u8; LEN];
+        len.copy_from_slice(&header[..LEN]);
+        if header[LEN..] != len_check(len) {
+            return Ok(false);
+        }
+        let len = u32::from_le_bytes(len) as usize;
+        let extent = (HEADER + len + TRAILER) as u64;
+        if len > MAX_ENTRY || extent > n {
+            return Ok(false);
+        }
+        body.resize(len, 0);
+        r.read_exact(&mut body)?;
+        let mut trailer = [0u8; TRAILER];
+        r.read_exact(&mut trailer)?;
+        if entry_hash(&body) == Hash(trailer) {
+            return Ok(true);
+        }
+        n -= extent;
+    }
+    Ok(false)
+}
+
 /// Bytes `[from, to)` of `path` (`to` = end of file when `None`). A missing
 /// file is empty when nothing is asked of it; a file shorter than `to` (cut
-/// below what is known durable) is corrupt.
+/// below what is known durable) is corrupt. It holds the whole range in
+/// memory: for short ranges and tests, not for reading a whole log (use
+/// [`scan_file`]).
 pub fn read_range(path: &Path, from: u64, to: Option<u64>) -> Result<Vec<u8>, StoreError> {
     let corrupt = |offset| StoreError::Corrupt {
         path: path.to_path_buf(),
@@ -473,34 +537,43 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
         )));
     }
     if len > start {
-        let mut cut = Vec::with_capacity((len - start) as usize);
         let mut r = File::open(path)?;
         r.seek(SeekFrom::Start(start))?;
-        r.read_to_end(&mut cut)?;
         let mut k = torn_file(path, start)?;
-        k.write_all(&cut)?;
+        io::copy(&mut r, &mut k)?;
         k.sync_data()?;
         syncs += 1;
+        // The kept copy is a new file: make its name durable before the cut.
+        syncs += sync_parent(path)?;
         f.set_len(start)?;
     }
     f.seek(SeekFrom::Start(start))?;
     f.write_all(frames)?;
     f.sync_data()?;
     syncs += 1;
-    if !existed
-        && cfg!(unix)
-        && let Some(dir) = path.parent()
-    {
-        // A bare file name has an empty parent: the current directory.
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        File::open(dir)?.sync_all()?;
-        syncs += 1;
+    if !existed {
+        syncs += sync_parent(path)?;
     }
     Ok(syncs)
+}
+
+/// On unix, fsyncs the folder holding `path` so a newly created file's name
+/// survives a power cut; returns the number of fsyncs done (0 elsewhere).
+fn sync_parent(path: &Path) -> io::Result<u64> {
+    if !cfg!(unix) {
+        return Ok(0);
+    }
+    let Some(dir) = path.parent() else {
+        return Ok(0);
+    };
+    // A bare file name has an empty parent: the current directory.
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    File::open(dir)?.sync_all()?;
+    Ok(1)
 }
 
 /// "Entry #`seq` ends at byte `end` and hashes to `hash`."
@@ -552,13 +625,22 @@ fn idx_header() -> [u8; IDX_HEADER_LEN] {
 /// The valid prefix of a checkpoint file: whole records with strictly rising
 /// seq and end. A missing file, or one without this version's header, has none.
 pub fn read_checkpoints(path: &Path) -> io::Result<Vec<Checkpoint>> {
-    let data = match std::fs::read(path) {
-        Ok(d) => d,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
+    Ok(checkpoint_prefix(&read_idx(path)?).unwrap_or_default())
+}
+
+/// The sidecar's bytes; empty when it is missing.
+fn read_idx(path: &Path) -> io::Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(d) => Ok(d),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The valid records of sidecar bytes; `None` without this version's header.
+fn checkpoint_prefix(data: &[u8]) -> Option<Vec<Checkpoint>> {
     if data.len() < IDX_HEADER_LEN || data[..IDX_HEADER_LEN] != idx_header() {
-        return Ok(Vec::new());
+        return None;
     }
     let mut out: Vec<Checkpoint> = Vec::new();
     // A half-written last record is left out.
@@ -573,36 +655,53 @@ pub fn read_checkpoints(path: &Path) -> io::Result<Vec<Checkpoint>> {
         }
         out.push(cp);
     }
-    Ok(out)
+    Some(out)
 }
 
 /// Appends records (no fsync: the sidecar is a cache). A missing file, or one
-/// without this version's header, is started over with the header.
+/// without this version's header, is started over with the header. Bytes
+/// past the valid prefix (a torn or zero-filled record after a crash, or
+/// records that do not rise) are cut first, so they never hide later records;
+/// records that do not rise past the last kept one are skipped.
 pub fn append_checkpoints(path: &Path, cps: &[Checkpoint]) -> io::Result<()> {
     if cps.is_empty() {
         return Ok(());
     }
-    let valid = match File::open(path) {
-        Ok(f) => {
-            let mut head = Vec::with_capacity(IDX_HEADER_LEN);
-            f.take(IDX_HEADER_LEN as u64).read_to_end(&mut head)?;
-            head == idx_header()
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
-        Err(e) => return Err(e),
-    };
-    let mut buf = Vec::with_capacity(IDX_HEADER_LEN + cps.len() * CHECKPOINT_LEN);
-    let mut opts = OpenOptions::new();
-    if valid {
-        opts.append(true);
-    } else {
-        opts.write(true).create(true).truncate(true);
-        buf.extend_from_slice(&idx_header());
-    }
+    let data = read_idx(path)?;
+    let kept = checkpoint_prefix(&data);
+    let mut last = kept.as_ref().and_then(|k| k.last().copied());
+    let mut recs = Vec::with_capacity(cps.len() * CHECKPOINT_LEN);
     for cp in cps {
-        buf.extend_from_slice(&cp.encode());
+        if last.is_none_or(|l| cp.seq > l.seq && cp.end > l.end) {
+            recs.extend_from_slice(&cp.encode());
+            last = Some(*cp);
+        }
     }
-    opts.open(path)?.write_all(&buf)
+    match kept {
+        Some(k) => {
+            let clean = (IDX_HEADER_LEN + k.len() * CHECKPOINT_LEN) as u64;
+            if data.len() as u64 == clean && recs.is_empty() {
+                return Ok(());
+            }
+            let mut f = OpenOptions::new().write(true).open(path)?;
+            if data.len() as u64 != clean {
+                f.set_len(clean)?;
+            }
+            f.seek(SeekFrom::Start(clean))?;
+            f.write_all(&recs)
+        }
+        None => {
+            let mut buf = Vec::with_capacity(IDX_HEADER_LEN + recs.len());
+            buf.extend_from_slice(&idx_header());
+            buf.extend_from_slice(&recs);
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path)?
+                .write_all(&buf)
+        }
+    }
 }
 
 /// The latest checkpoint with `seq <= max_seq` and `end <= max_end`; `None`

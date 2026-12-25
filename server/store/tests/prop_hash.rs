@@ -114,4 +114,16 @@ proptest! {
         let cp = Checkpoint { seq, end, hash: Hash(hash) };
         prop_assert_eq!(Checkpoint::decode(&cp.encode()), cp);
     }
+
+    #[test]
+    fn a_half_flushed_tail_is_torn_at_the_frame_it_starts_in(ps in payloads(), at in any::<prop::sample::Index>()) {
+        let entries = chain(&ps);
+        let (mut data, ends) = bytes_of(&entries);
+        let k = at.index(entries.len());
+        let start = if k == 0 { 0 } else { ends[k - 1] as usize };
+        data[start + 8..].fill(0);
+        let scan = scan_bytes(Path::new("p"), &data, 0, genesis(), None).unwrap();
+        prop_assert!(scan.torn);
+        prop_assert_eq!((scan.head.seq, scan.end), (k as u64, start as u64));
+    }
 }

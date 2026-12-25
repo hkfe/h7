@@ -393,3 +393,139 @@ fn checkpoints_round_trip_and_pick_the_best_start() {
     append_checkpoints(&idx, &[a]).unwrap();
     assert_eq!(read_checkpoints(&idx).unwrap(), [a]);
 }
+
+/// A crash before fsync can flush a frame's header page but not its body
+/// page. That frame, and any half-flushed frames after it, read as torn; a bad
+/// frame with a good frame after it is still a hash mismatch.
+#[test]
+fn half_flushed_final_frames_are_torn_but_a_bad_frame_before_a_good_one_is_not() {
+    let entries = chain(&[b"a", b"bb", b"ccc"]);
+    let (data, ends) = bytes_of(&entries);
+    // Last frame: header kept, body and trailer zero.
+    let mut last = data.clone();
+    last[ends[1] as usize + 8..].fill(0);
+    let scan = scan_bytes(Path::new(P), &last, 0, genesis(), None).unwrap();
+    assert!(scan.torn);
+    assert_eq!((scan.head.seq, scan.end), (2, ends[1]));
+    // Last frame: body zero, trailer kept.
+    let mut body = data.clone();
+    body[ends[1] as usize + 8..ends[2] as usize - 32].fill(0);
+    let scan = scan_bytes(Path::new(P), &body, 0, genesis(), None).unwrap();
+    assert!(scan.torn);
+    assert_eq!(scan.head.seq, 2);
+    // A two-frame batch: frame #2's header kept, everything after it zero.
+    let mut batch = data.clone();
+    batch[ends[0] as usize + 8..].fill(0);
+    let scan = scan_bytes(Path::new(P), &batch, 0, genesis(), None).unwrap();
+    assert!(scan.torn);
+    assert_eq!((scan.head.seq, scan.end), (1, ends[0]));
+    // The same through a file.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.log");
+    std::fs::write(&path, &batch).unwrap();
+    let scan = scan_file(&path, 0, None, genesis(), None, usize::MAX).unwrap();
+    assert!(scan.torn);
+    assert_eq!(scan.end, ends[0]);
+    // A flipped body byte in frame #2 with a good frame #3 after it.
+    let mut mid = data.clone();
+    mid[ends[0] as usize + 9] ^= 0x01;
+    assert!(matches!(
+        scan_bytes(Path::new(P), &mid, 0, genesis(), None),
+        Err(StoreError::HashMismatch { seq: 2 })
+    ));
+}
+
+/// `verify_stored` vouches for the decoded entry, not only for `raw`.
+#[test]
+fn verify_stored_rejects_an_entry_that_is_not_what_its_raw_bytes_decode_to() {
+    let entries = chain(&[b"a", b"b"]);
+    let (data, _) = bytes_of(&entries);
+    let scan = scan_bytes(Path::new(P), &data, 0, genesis(), Some(0)).unwrap();
+    assert!(verify_stored(genesis(), &scan.entries).is_ok());
+    let mut forged = scan.entries.clone();
+    forged[0].entry.payload = Bytes::from_static(b"forged");
+    forged[0].entry.kind = "tool".into();
+    assert!(matches!(
+        verify_stored(genesis(), &forged),
+        Err(StoreError::BadChain { seq: 1 })
+    ));
+    let mut forged = scan.entries.clone();
+    forged[1].entry.time_ms = 8;
+    assert!(matches!(
+        verify_stored(genesis(), &forged),
+        Err(StoreError::BadChain { seq: 2 })
+    ));
+}
+
+/// A torn or zero-filled sidecar record (the sidecar is never synced) is cut
+/// on the next append, so later checkpoints are kept.
+#[test]
+fn a_torn_sidecar_record_never_hides_later_checkpoints() {
+    let dir = tempfile::tempdir().unwrap();
+    let idx = dir.path().join("t.idx");
+    let cp = |n: u64| Checkpoint {
+        seq: n,
+        end: n * 100,
+        hash: Hash([n as u8; 32]),
+    };
+    append_checkpoints(&idx, &[cp(1)]).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&idx)
+        .unwrap()
+        .write_all_garbage();
+    append_checkpoints(&idx, &[cp(2)]).unwrap();
+    // A whole zero-filled record (power loss) does not rise either.
+    let mut zeros = std::fs::read(&idx).unwrap();
+    zeros.extend_from_slice(&[0; CHECKPOINT_LEN + 20]);
+    std::fs::write(&idx, zeros).unwrap();
+    append_checkpoints(&idx, &[cp(3), cp(3), cp(2), cp(4)]).unwrap();
+    assert_eq!(read_checkpoints(&idx).unwrap(), [cp(1), cp(2), cp(3), cp(4)]);
+    assert_eq!(
+        std::fs::metadata(&idx).unwrap().len(),
+        (IDX_HEADER_LEN + 4 * CHECKPOINT_LEN) as u64
+    );
+    // Nothing new to add still cuts a bad tail.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&idx)
+        .unwrap()
+        .write_all_garbage();
+    append_checkpoints(&idx, &[cp(4)]).unwrap();
+    assert_eq!(
+        std::fs::metadata(&idx).unwrap().len(),
+        (IDX_HEADER_LEN + 4 * CHECKPOINT_LEN) as u64
+    );
+}
+
+/// A start from an untrusted cache can be `u64::MAX`; that is an error, never
+/// an overflow.
+#[test]
+fn a_start_at_the_last_seq_is_an_error_not_an_overflow() {
+    let entries = chain(&[b"a"]);
+    let (data, _) = bytes_of(&entries);
+    let max = ChainStart {
+        seq: u64::MAX,
+        hash: genesis().hash,
+    };
+    assert!(matches!(
+        verify_chain(max, &entries),
+        Err(StoreError::BadChain { seq: u64::MAX })
+    ));
+    let scan = scan_bytes(Path::new(P), &data, 0, genesis(), Some(0)).unwrap();
+    assert!(matches!(
+        verify_stored(max, &scan.entries),
+        Err(StoreError::BadChain { seq: u64::MAX })
+    ));
+    assert!(matches!(
+        scan_bytes(Path::new(P), &data, 0, max, None),
+        Err(StoreError::Corrupt { offset: 0, .. })
+    ));
+}
+
+#[test]
+fn body_of_a_short_buffer_is_empty_not_a_panic() {
+    assert!(body_of(&Bytes::from_static(b"short")).is_empty());
+    let (frame, _) = frame_raw(b"abc").unwrap();
+    assert_eq!(&body_of(&Bytes::from(frame))[..], b"abc");
+}
