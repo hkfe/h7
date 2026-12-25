@@ -18,6 +18,8 @@ pub struct ChatSummary {
     /// Claude's session id (the file name).
     pub id: String,
     pub title: String,
+    /// The name the user gave it in Claude Code (`/rename`); its title then.
+    pub given: Option<String>,
     /// The folder the chat ran in, from its first user message.
     pub cwd: Option<PathBuf>,
     /// When the file last changed.
@@ -131,14 +133,15 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
             read
         }
     };
-    let (title, cwd) = match titled {
+    let (title, given, cwd) = match titled {
         Some(titled) => titled,
-        None if untitled => (id.clone(), None),
+        None if untitled => (id.clone(), None, None),
         None => return None,
     };
     Some(ChatSummary {
         id,
         title,
+        given,
         cwd,
         modified,
         path: path.to_path_buf(),
@@ -146,9 +149,9 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
     })
 }
 
-/// A chat file's title and folder; `None` inside when it has no user
+/// A chat file's title, the name the user gave it and its folder; `None` inside when it has no user
 /// message. `None` outside when it cannot be opened.
-type Titled = Option<(String, Option<PathBuf>)>;
+type Titled = Option<(String, Option<String>, Option<PathBuf>)>;
 
 /// When a file was last changed and how long it was.
 type Stamp = (SystemTime, u64);
@@ -184,7 +187,8 @@ fn read_title(path: &Path, id: &str) -> Option<Titled> {
     let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
         titles.read(line, &mut cwd);
     });
-    Some(titles.best(id).map(|title| (title, cwd)))
+    let given = titles.custom.as_deref().map(one_line);
+    Some(titles.best(id).map(|title| (title, given, cwd)))
 }
 
 /// Title candidates, best first: a name the user gave (`/rename`), Claude

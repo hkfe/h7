@@ -432,6 +432,8 @@ struct Live {
     session: Session,
     /// The session's status, as last read (outside the hub's lock).
     snapshot: Snapshot,
+    /// When its chat last changed outside H7, for the next [`update`].
+    written_ms: Option<u64>,
     /// How many ends of a turn are in the log: behind the session's own
     /// count ([`Snapshot::turns`]) while the log lacks one.
     turns: u64,
@@ -796,6 +798,7 @@ impl Hub {
         };
         let _ = thread.set(id.clone());
         let live = Live {
+            written_ms: None,
             // New, or held again from the file: as kept.
             kept_queue: KeptQueue::of(&snapshot),
             keeping: false,
@@ -1949,6 +1952,7 @@ impl Hub {
                     .or(t.title.clone())
                     .unwrap_or_else(|| t.chat_id.clone());
                 let summary = h7_core::ChatSummary {
+                    given: None,
                     path: t
                         .transcript_file
                         .as_ref()
@@ -5169,7 +5173,8 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         (true, Some(kept)) if live.sent.rev == 0 && !status.busy && !waiting => Some(kept),
         (true, _) => Some(now_ms()),
         (false, kept) => kept,
-    };
+    }
+    .max(live.written_ms.take());
     let now = SessionInfo {
         session_id: session_id.into(),
         rev: live.sent.rev,

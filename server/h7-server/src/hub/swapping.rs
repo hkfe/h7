@@ -367,6 +367,7 @@ impl Hub {
     /// Claude's.
     pub fn chats(&self, scope: &Scope) -> Vec<(ChatSummary, ChatExtras)> {
         let mut listed = self.core.chats(scope.clone());
+        self.catch_up(&listed);
         let hidden = self.earlier_chats();
         let closed = self.closed_chats(scope);
         let replaced: BTreeSet<&str> = closed.iter().map(|(c, _)| c.id.as_str()).collect();
@@ -387,6 +388,32 @@ impl Hub {
             listed.sort_by_key(|(_, e)| !e.pinned);
         }
         listed
+    }
+
+    /// The threads take over what became of their chats outside H7, in a
+    /// `claude` of the user's: the name it has there, and when it last
+    /// changed, for one that sleeps here.
+    fn catch_up(&self, listed: &[(ChatSummary, ChatExtras)]) {
+        let chats: BTreeMap<&str, _> = listed.iter().map(|c| (c.0.id.as_str(), c)).collect();
+        for (id, live) in self.state().sessions.iter_mut() {
+            let chat = (live.naming.chat_id.as_deref()).and_then(|id| chats.get(id));
+            // One that changed agent has a title of its own.
+            let Some((chat, extra)) = chat.filter(|_| live.snapshot.swap.is_none()) else {
+                continue;
+            };
+            if let Some(given) = &chat.given {
+                live.naming.name = extra.name.clone();
+                live.naming.claude_title = Some(given.clone());
+            }
+            let written = (chat.modified.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |at| at.as_millis() as u64);
+            // `claude` writes a little after its turn is over.
+            let known = live.sent.since_ms.unwrap_or(0) + 60_000;
+            if live.snapshot.asleep() && written > known {
+                live.written_ms = Some(written);
+            }
+            super::update(id, live, None);
+        }
     }
 
     /// The chats that are only a part of a thread that changed agent, held
