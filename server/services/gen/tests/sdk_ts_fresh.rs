@@ -16,8 +16,8 @@ fn sdk_ts_gen_is_fresh() {
     let schema = root.join("server/services/schema");
     // Load, lower, validate and the fields.lock check, as the CLI and
     // build.rs do: a stale lock fails here too.
-    let ir = build::load_checked(&schema, &schema.join("fields.lock"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let ir =
+        build::load_checked(&schema, &schema.join("fields.lock")).unwrap_or_else(|e| panic!("{e}"));
     let gen_dir = root.join("sdk/ts/src/gen");
     let bless = std::env::var_os("H7_BLESS").is_some();
     let mut want = BTreeSet::new();
