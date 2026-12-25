@@ -54,7 +54,15 @@ pub fn arb_limits() -> impl Strategy<Value = Limits> {
         1_000u64..4_000_000_000,
     )
         .prop_map(
-            |(tools, workspace, token_budget, wall_budget_ms, concurrency, isolation, expires_at)| {
+            |(
+                tools,
+                workspace,
+                token_budget,
+                wall_budget_ms,
+                concurrency,
+                isolation,
+                expires_at,
+            )| {
                 Limits {
                     owner: OWNER.to_owned(),
                     tools,

@@ -281,8 +281,7 @@ fn is_segment(s: &str) -> bool {
     (1..=MAX_SEGMENT).contains(&s.len())
         && s != "."
         && s != ".."
-        && s
-            .bytes()
+        && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 
