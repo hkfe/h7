@@ -34,14 +34,14 @@ errors = ["h7/history_unknown_backend", "h7/history_failed"]
 doc = "A stored chat's entries, the last limit of them."
 args = { backend = { n = 1, type = "string" }, id = { n = 2, type = "string" }, limit = { n = 3, type = "u32?" } }
 returns = { entries = { n = 1, type = "list<HistoryEntry>" } }
-requires = { tool = "history:read" }
+requires = { tool = "history:read", isolation = "I0" }
 errors = ["h7/history_unknown_backend", "h7/history_not_found", "h7/history_failed"]
 
 [calls.scan]
 doc = "What changed since cursor, at most max_bytes of lines (default 4 MiB)."
 args = { backend = { n = 1, type = "string" }, cursor = { n = 2, type = "string?" }, max_bytes = { n = 3, type = "u64?" } }
 returns = { cursor = { n = 1, type = "string" }, done = { n = 2, type = "bool" }, restarted = { n = 3, type = "bool" }, reset = { n = 4, type = "list<string>" }, gone = { n = 5, type = "list<string>" }, items = { n = 6, type = "list<ScanItem>" } }
-requires = { tool = "history:read" }
+requires = { tool = "history:read", isolation = "I0" }
 errors = ["h7/history_unknown_backend", "h7/history_failed"]
 
 [calls.usage]

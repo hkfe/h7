@@ -12,8 +12,8 @@ doc = "One matching entry."
 fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, kind = { n = 3, type = "string" }, score = { n = 4, type = "f64" } }
 
 [calls.query]
-doc = "Searches every thread, or one; at most limit hits (default 20, at most 200)."
-args = { text = { n = 1, type = "string" }, thread = { n = 2, type = "address?" }, limit = { n = 3, type = "u32" } }
+doc = "Searches every thread, or one; at most limit hits (unset or 0 means 20; at most 200)."
+args = { text = { n = 1, type = "string" }, thread = { n = 2, type = "address?" }, limit = { n = 3, type = "u32?" } }
 returns = { hits = { n = 1, type = "list<Hit>" } }
 requires = { tool = "search:query" }
 errors = ["h7/search_failed"]

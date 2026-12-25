@@ -12,6 +12,9 @@ fn search_and_usage() {
     assert!(matches!(method("search", "reindex").requires.isolation, rt::Isolation::I0));
     assert_eq!(method("usage", "days").requires.tool, "usage:read");
     assert_eq!(method("usage", "budget").requires.tool, "usage:read");
+    // 0 or unset means the default limit, so the field is optional.
+    let q = pb::search::QueryRequest { text: "x".into(), thread: None, limit: None };
+    assert!(q.limit.is_none());
 }
 
 #[test]
@@ -26,12 +29,53 @@ fn history_and_backends() {
 }
 
 #[test]
+fn history_full_text_is_for_trusted_callers_only() {
+    // A folder-jailed (I1) caller must not read every folder's chats.
+    for call in ["read", "scan"] {
+        assert!(matches!(method("history", call).requires.isolation, rt::Isolation::I0), "{call}");
+    }
+}
+
+#[test]
 fn approval_rules_are_logged_and_only_trusted_callers_change_them() {
     assert!(matches!(method("approvals", "add_rule").requires.isolation, rt::Isolation::I0));
     assert!(matches!(method("approvals", "remove_rule").requires.isolation, rt::Isolation::I0));
     assert_eq!(method("approvals", "rules_for").requires.tool, "approvals:read");
-    assert!(registry::event_by_log_kind("approvals.rule_added").is_some());
-    assert!(registry::event_by_log_kind("approvals.rule_removed").is_some());
+    for (kind, event, message) in [
+        ("approvals.rule_added", "rule_added", "h7.svc.approvals.RuleAddedEvent"),
+        ("approvals.rule_removed", "rule_removed", "h7.svc.approvals.RuleRemovedEvent"),
+    ] {
+        let ev = registry::event_by_log_kind(kind).unwrap_or_else(|| panic!("{kind} missing"));
+        assert_eq!(ev.service, "approvals");
+        assert_eq!(ev.event, event);
+        assert!(ev.log, "{kind}");
+        assert!(matches!(ev.visibility, rt::Visibility::Replicated), "{kind}");
+        assert_eq!(ev.message, message);
+    }
+    let added = pb::approvals::RuleAddedEvent { rule: None };
+    assert!(added.rule.is_none());
+    let removed = pb::approvals::RuleRemovedEvent { id: "r1".into() };
+    assert_eq!(removed.id, "r1");
+}
+
+#[test]
+fn everyday_calls_are_open_to_isolated_callers() {
+    for (key, call) in [
+        ("search", "query"),
+        ("history", "list"),
+        ("history", "usage"),
+        ("usage", "days"),
+        ("usage", "budget"),
+        ("backends", "list"),
+        ("backends", "complete"),
+        ("approvals", "list_rules"),
+        ("approvals", "rules_for"),
+        ("notices", "raise"),
+        ("notices", "clear"),
+        ("notices", "list"),
+    ] {
+        assert!(!matches!(method(key, call).requires.isolation, rt::Isolation::I0), "{key}.{call}");
+    }
 }
 
 #[test]
@@ -39,6 +83,8 @@ fn notices_calls() {
     assert_eq!(method("notices", "raise").requires.tool, "notices:raise");
     assert_eq!(method("notices", "clear").requires.tool, "notices:clear");
     assert_eq!(method("notices", "list").requires.tool, "notices:read");
+    let l = pb::notices::ListRequest { limit: None };
+    assert!(l.limit.is_none());
 }
 
 #[test]
@@ -47,7 +93,17 @@ fn types_and_errors() {
     assert!(m.default);
     let r = pb::approvals::Rule { id: "r1".into(), tool: "Bash".into(), pattern: "git *".into(), decision: "allow".into(), folder: None, created_ms: 1, by: "h7://you/laptop/client/tui".into() };
     assert_eq!(r.decision, "allow");
-    for code in ["h7/search_failed", "h7/history_not_found", "h7/usage_failed", "h7/backends_unknown", "h7/approvals_bad_rule", "h7/notices_bad_notice"] {
+    for code in [
+        "h7/search_failed",
+        "h7/history_unknown_backend",
+        "h7/history_not_found",
+        "h7/history_failed",
+        "h7/usage_failed",
+        "h7/backends_unknown",
+        "h7/backends_no_helper",
+        "h7/approvals_bad_rule",
+        "h7/notices_bad_notice",
+    ] {
         assert!(registry::error(code).is_some(), "{code}");
     }
 }
