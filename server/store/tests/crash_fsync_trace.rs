@@ -18,6 +18,8 @@
 //!   trace, and its writes come after the log's fdatasync.
 //! - `atomic::write` fsyncs its temporary file before the rename, and the
 //!   caller's `atomic::sync_dir` fsyncs the folder after the rename.
+//! - a log's first frames written over an empty file a killed writer left
+//!   also fsync the folder (that writer never made the name durable).
 //!
 //! No strace (and none installable with `sudo -n apt-get`), or ptrace not
 //! allowed: the test prints `SKIP` and the reason, unless
@@ -154,6 +156,16 @@ async fn child_main(work: &Path) {
     atomic::write(&file, b"whole file").unwrap();
     atomic::sync_dir(&dir).unwrap();
     mark("end", "atomic-6");
+
+    // An empty log a killed writer created: its name may not be durable yet.
+    let d = addr(4);
+    let stale = s.path_for(&d);
+    writeln!(out, "H7PATH d {}", stale.display()).unwrap();
+    std::fs::File::create(&stale).unwrap();
+    append(&s, &d, 2).await;
+    mark("begin", "flush-stale-7");
+    s.flush(&d).await.unwrap();
+    mark("end", "flush-stale-7");
 
     out.push_str("H7DONE\n");
     print!("{out}");
@@ -439,6 +451,7 @@ struct Paths {
     a: String,
     b: String,
     c: String,
+    d: String,
     atomic: String,
     torn_off: u64,
 }
@@ -462,6 +475,7 @@ fn paths(stdout: &str) -> Paths {
         a: get("a"),
         b: get("b"),
         c: get("c"),
+        d: get("d"),
         atomic: get("atomic"),
         torn_off: torn_off.expect("no torn offset"),
     }
@@ -670,6 +684,13 @@ fn run_once(strace: &str, iter: usize) -> Vec<String> {
         syncs_of(seg, &temp).len(),
         d.iter().filter(|&&d| d > r[0]).count()
     ));
+
+    // A flush that writes a log's first frames makes its name durable, even
+    // when an empty file was already there (a writer killed before its first
+    // write never fsynced the folder for it).
+    let seg = segment(&evs, "flush-stale-7");
+    let c = check_flush(seg, "flush-stale", &p.d, &p.logs, true);
+    lines.push(report("flush-stale", &c));
     lines
 }
 
