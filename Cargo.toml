@@ -7,6 +7,7 @@ members = [
     "server/h7-server",
     "server/backends/claude",
     "server/backends/contract",
+    "server/commands",
     "server/config",
     "server/kernel",
     "server/wire",

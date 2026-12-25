@@ -2,3 +2,105 @@
 # Commit it with the schema. Never edit it: a number is never reused, a
 # removed field moves to `retired`.
 
+[messages."h7.svc.commands.Client".live]
+arch = 5
+kind = 1
+name = 2
+os = 4
+terminal = 6
+version = 3
+
+[messages."h7.svc.commands.Client".retired]
+
+[messages."h7.svc.commands.Client".types]
+arch = "string"
+kind = "string"
+name = "string"
+os = "string"
+terminal = "string?"
+version = "string"
+
+[messages."h7.svc.commands.Command".live]
+name = 1
+summary = 2
+usage = 3
+
+[messages."h7.svc.commands.Command".retired]
+
+[messages."h7.svc.commands.Command".types]
+name = "string"
+summary = "string"
+usage = "string"
+
+[messages."h7.svc.commands.CommandFailedDetails".live]
+what = 1
+
+[messages."h7.svc.commands.CommandFailedDetails".retired]
+
+[messages."h7.svc.commands.CommandFailedDetails".types]
+what = "string"
+
+[messages."h7.svc.commands.CommandLogUnreadableDetails".live]
+path = 1
+
+[messages."h7.svc.commands.CommandLogUnreadableDetails".retired]
+
+[messages."h7.svc.commands.CommandLogUnreadableDetails".types]
+path = "string"
+
+[messages."h7.svc.commands.CommandUnknownDetails".live]
+name = 1
+
+[messages."h7.svc.commands.CommandUnknownDetails".retired]
+
+[messages."h7.svc.commands.CommandUnknownDetails".types]
+name = "string"
+
+[messages."h7.svc.commands.CommandUsageDetails".live]
+usage = 1
+
+[messages."h7.svc.commands.CommandUsageDetails".retired]
+
+[messages."h7.svc.commands.CommandUsageDetails".types]
+usage = "string"
+
+[messages."h7.svc.commands.ListReply".live]
+commands = 1
+
+[messages."h7.svc.commands.ListReply".retired]
+
+[messages."h7.svc.commands.ListReply".types]
+commands = "list<Command>"
+
+[messages."h7.svc.commands.ListRequest".live]
+
+[messages."h7.svc.commands.ListRequest".retired]
+
+[messages."h7.svc.commands.RunReply".live]
+action = 2
+text = 1
+
+[messages."h7.svc.commands.RunReply".retired]
+
+[messages."h7.svc.commands.RunReply".types]
+action = "Action"
+text = "string"
+
+[messages."h7.svc.commands.RunRequest".live]
+client = 3
+line = 1
+thread = 2
+
+[messages."h7.svc.commands.RunRequest".retired]
+
+[messages."h7.svc.commands.RunRequest".types]
+client = "Client?"
+line = "string"
+thread = "address?"
+
+[enums."h7.svc.commands.Action".live]
+help = 3
+quit = 2
+show = 1
+
+[enums."h7.svc.commands.Action".retired]
