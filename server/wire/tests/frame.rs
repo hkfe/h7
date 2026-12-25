@@ -205,7 +205,8 @@ fn a_frame_of_exactly_max_passes_both_ways() {
 #[test]
 fn a_huge_prefix_with_an_unlimited_max_does_not_overflow() {
     let mut codec = FrameCodec::new(usize::MAX);
-    let mut src = BytesMut::from(&[0xffu8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]);
+    let mut src =
+        BytesMut::from(&[0xffu8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]);
     let err = codec.decode(&mut src).unwrap_err();
     assert_eq!(err.code(), "h7/wire_frame_too_large");
 }
@@ -281,7 +282,10 @@ fn busy_retry_after_refuses_non_busy_and_bad_payloads() {
     assert_eq!(err.code(), "h7/wire_protocol");
     let mut bad = busy_for(&call, Duration::from_millis(5));
     bad.payload = Bytes::from_static(&[0xff, 0xff, 0xff]);
-    assert_eq!(busy_retry_after(&bad).unwrap_err().code(), "h7/wire_bad_frame");
+    assert_eq!(
+        busy_retry_after(&bad).unwrap_err().code(),
+        "h7/wire_bad_frame"
+    );
 }
 
 fn test_info(r: &str) -> ConnInfo {
@@ -312,7 +316,9 @@ async fn byte_conn_recv_surfaces_an_oversized_frame() {
     let (sy, ry) = Framed::new(y, FrameCodec::new(8)).split();
     let mut a = byte_conn(sx, rx, test_info("y"));
     let mut b = byte_conn(sy, ry, test_info("x"));
-    a.tx.send(env(Kind::Event, b"more than eight bytes")).await.unwrap();
+    a.tx.send(env(Kind::Event, b"more than eight bytes"))
+        .await
+        .unwrap();
     let err = b.rx.recv().await.unwrap_err();
     assert_eq!(err.code(), "h7/wire_frame_too_large");
 }

@@ -53,9 +53,10 @@ impl Decoder for FrameCodec {
             .ok()
             .filter(|l| *l <= max)
             .ok_or(WireError::FrameTooLarge { len, max })?;
-        let need = head
-            .checked_add(len)
-            .ok_or(WireError::FrameTooLarge { len: len as u64, max })?;
+        let need = head.checked_add(len).ok_or(WireError::FrameTooLarge {
+            len: len as u64,
+            max,
+        })?;
         if src.len() < need {
             src.reserve(need - src.len());
             return Ok(None);
