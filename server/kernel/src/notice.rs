@@ -69,6 +69,8 @@ impl Notice {
 }
 
 /// Where notices go. Called from actor tasks: keep it quick, never block.
+/// It also runs inside `Drop` (a stopped actor's dead-letter notice), so it
+/// must never panic: a panic there while another unwinds aborts the process.
 /// A notice's `detail` is shown as is (see `Notice::detail`).
 pub trait NoticeSink: Send + Sync + 'static {
     fn notice(&self, notice: Notice);
