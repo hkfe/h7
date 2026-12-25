@@ -1,0 +1,4 @@
+{"ver":0,"kind":"event","id":"00000000000000000000000000000000","from":"h7://o/n","to":"h7://o/n","grant":null,"cause":null,"payload_hex":""}
+{"ver":4294967295,"kind":"call","id":"ffffffffffffffffffffffffffffffff","from":"h7://a.b_c~d-e/N0de/client/x","to":"h7://you/laptop/thread/1/agent/7/agent/3","grant":{"token":""},"cause":"ffffffffffffffffffffffffffffffff","payload_hex":"00"}
+{"ver":2,"kind":"reply","id":"019b5f2a000070008000000000000101","from":"h7://you/laptop/thread/1/agent/7/agent/3","to":"h7://a.b_c~d-e/N0de/client/x","grant":{"ref":"9007199254740993"},"cause":"ffffffffffffffffffffffffffffffff","payload_hex":"00ff7f80"}
+{"ver":1,"kind":"stream_chunk","id":"019b5f2a000070008000000000000102","from":"h7://you/laptop/svc/gateway","to":"h7://you/laptop/client/tui-1","grant":{"token":"00ff"},"cause":null,"payload_hex":"0a"}

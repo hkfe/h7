@@ -1,0 +1,1 @@
+{"ver":1,"kind":"call","id":"00000000000100000000000000000002","from":"h7://you/laptop/client/tui-1","to":"h7://you/laptop/svc/files","grant":{"ref":"3"},"cause":"00000000000100000000000000000001","payload_hex":"dead"}
