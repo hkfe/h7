@@ -4,11 +4,11 @@
 
 use std::path::{Path, PathBuf};
 
+use h7_errors::Code;
 use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::SdkTracerProvider;
-use h7_errors::Code;
 use tracing::Dispatch;
 use tracing_log::AsLog;
 use tracing_subscriber::layer::SubscriberExt;
