@@ -63,11 +63,14 @@ pub fn is_project_folder(folder: &str, key: &str) -> bool {
     if same(folder, key) {
         return true;
     }
-    // A key is ASCII, so cutting it by bytes cuts it by characters.
+    // `project_key` makes ASCII keys, but a caller's key or a folder on
+    // disk may not be: a cut inside a character matches nothing.
+    let (Some(folder_cut), Some(key_cut)) = (folder.get(..KEY_CUT), key.get(..KEY_CUT)) else {
+        return false;
+    };
     key.len() > KEY_CUT
         && folder.len() > KEY_CUT + 1
-        && folder.is_char_boundary(KEY_CUT)
-        && same(&folder[..KEY_CUT], &key[..KEY_CUT])
+        && same(folder_cut, key_cut)
         && folder.as_bytes()[KEY_CUT] == b'-'
 }
 
@@ -104,6 +107,17 @@ mod tests {
         ));
         let short = "-home-me-x";
         assert!(!is_project_folder("-home-me-x-1x2y", short));
+    }
+
+    // Found by the randomized tests: a key longer than the cut with a
+    // character across byte 200 panicked.
+    #[test]
+    fn a_cut_inside_a_character_matches_nothing() {
+        let key = format!("{}\u{e9}{}", "a".repeat(KEY_CUT - 1), "b".repeat(10));
+        let folder = format!("{}-hash", "a".repeat(KEY_CUT));
+        assert!(!is_project_folder(&folder, &key));
+        assert!(!is_project_folder(&key, &folder));
+        assert!(is_project_folder(&key, &key));
     }
 
     // NTFS and APFS ignore case: Claude Code reuses `C--code-app` for a

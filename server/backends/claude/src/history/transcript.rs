@@ -107,7 +107,10 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     }
     let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
     let (hour, minute, second) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    if !(1..=12).contains(&month) || day < 1 || day > month_days(year, month) {
+        return None;
+    }
+    if hour > 23 || minute > 59 {
         return None;
     }
     if second > 60 {
@@ -136,6 +139,9 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
                 return None;
             }
             let (h, m) = (num(at + 1, 2)?, num(at + 4, 2)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
             let minutes = h * 60 + m;
             if zone.starts_with('-') {
                 -minutes
@@ -155,6 +161,17 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     let days = era * 146_097 + doe - 719_468;
     let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset * 60;
     u64::try_from(secs * 1_000 + millis).ok()
+}
+
+/// Days in `month` (1 to 12) of `year`, in the Gregorian calendar.
+fn month_days(year: i64, month: i64) -> i64 {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// Which lines belong to the conversation Claude resumes. The file is a
@@ -295,7 +312,8 @@ fn context_in(reader: impl BufRead) -> Option<u64> {
         ]
         .iter()
         .filter_map(|k| usage[*k].as_u64())
-        .sum();
+        // The CLI's numbers: huge ones must not overflow.
+        .fold(0, u64::saturating_add);
         if tokens > 0 {
             last = Some(tokens);
         }
@@ -555,6 +573,33 @@ mod tests {
         assert_eq!(calls, 0);
     }
 
+    // Found by the randomized tests: two token counts that add up past
+    // u64::MAX overflowed the sum (a panic in debug builds).
+    #[test]
+    fn huge_token_counts_saturate() {
+        let line = r#"{"type":"assistant","message":{"usage":{"input_tokens":3594761837622681586,"cache_creation_input_tokens":14851982236086870030}}}"#;
+        assert_eq!(context_in(line.as_bytes()), Some(u64::MAX));
+    }
+
+    // Found by the randomized tests: a day past its month's end and an
+    // offset past 23:59 were read as other times.
+    #[test]
+    fn impossible_dates_and_offsets_are_not_times() {
+        for text in [
+            "2026-02-29T00:00:00Z",
+            "2026-02-30T00:00:00Z",
+            "2026-04-31T00:00:00Z",
+            "1900-02-29T00:00:00Z",
+            "2026-12-17T10:04:05+24:00",
+            "2026-12-17T10:04:05-00:60",
+        ] {
+            assert_eq!(rfc3339_ms(text), None, "{text}");
+        }
+        assert!(rfc3339_ms("2024-02-29T00:00:00Z").is_some());
+        assert!(rfc3339_ms("2000-02-29T00:00:00Z").is_some());
+        assert!(rfc3339_ms("2026-12-17T10:04:05+23:59").is_some());
+    }
+
     #[test]
     fn a_line_that_is_not_utf8_is_skipped_and_the_rest_read() {
         let bytes: &[u8] = b"one\r\n\xe2\x82\ntwo";
@@ -572,17 +617,6 @@ mod props {
     use crate::history::fuzz::{line, text, value};
     use proptest::prelude::*;
     use serde_json::json;
-
-    /// Days in `month` of `year`, in the proleptic Gregorian calendar.
-    fn month_days(year: i64, month: i64) -> i64 {
-        let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-        match month {
-            2 if leap => 29,
-            2 => 28,
-            4 | 6 | 9 | 11 => 30,
-            _ => 31,
-        }
-    }
 
     /// Days from 1970-01-01, counted another way than `rfc3339_ms` does.
     fn days_since_epoch(year: i64, month: i64, day: i64) -> i64 {
@@ -711,7 +745,6 @@ mod props {
             extra in 1i64..=3,
         ) {
             let d = month_days(y, mo) + extra;
-            prop_assume!(d <= 31);
             let text = format!("{y:04}-{mo:02}-{d:02}T00:00:00Z");
             prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
         }
