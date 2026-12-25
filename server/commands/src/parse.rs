@@ -30,11 +30,13 @@ impl ParseError {
     /// The schema's coded error for it.
     pub fn into_error(self) -> CommandsError {
         match self {
-            ParseError::Empty | ParseError::NotACommand => {
-                CommandsError::CommandUsage { usage: "/<command> [words]; /help lists them".to_string() }
-            }
+            ParseError::Empty | ParseError::NotACommand => CommandsError::CommandUsage {
+                usage: "/<command> [words]; /help lists them".to_string(),
+            },
             ParseError::Unknown(name) => CommandsError::CommandUnknown { name },
-            ParseError::Usage(usage) => CommandsError::CommandUsage { usage: usage.to_string() },
+            ParseError::Usage(usage) => CommandsError::CommandUsage {
+                usage: usage.to_string(),
+            },
         }
     }
 }
@@ -51,12 +53,20 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         return Err(ParseError::NotACommand);
     };
     let rest: Vec<&str> = words.collect();
-    let bare = |l: Line, usage: &'static str| if rest.is_empty() { Ok(l) } else { Err(ParseError::Usage(usage)) };
+    let bare = |l: Line, usage: &'static str| {
+        if rest.is_empty() {
+            Ok(l)
+        } else {
+            Err(ParseError::Usage(usage))
+        }
+    };
     match name.to_ascii_lowercase().as_str() {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
-        "log" => crate::log::parse_words(&rest).map(Line::Log).map_err(ParseError::Usage),
+        "log" => crate::log::parse_words(&rest)
+            .map(Line::Log)
+            .map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }
 }

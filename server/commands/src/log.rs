@@ -37,7 +37,11 @@ pub struct LogQuery {
 
 impl Default for LogQuery {
     fn default() -> LogQuery {
-        LogQuery { lines: DEFAULT_LINES, level: None, code: None }
+        LogQuery {
+            lines: DEFAULT_LINES,
+            level: None,
+            code: None,
+        }
     }
 }
 
@@ -49,7 +53,7 @@ pub fn parse_words(words: &[&str]) -> Result<LogQuery, &'static str> {
     let (mut count, mut level, mut code) = (false, false, false);
     for w in words {
         let lower = w.to_ascii_lowercase();
-        if let Ok(n) = w.parse::<usize>() {
+        if let Some(n) = count_of(w) {
             if count || n == 0 {
                 return Err(USAGE);
             }
@@ -60,7 +64,11 @@ pub fn parse_words(words: &[&str]) -> Result<LogQuery, &'static str> {
                 return Err(USAGE);
             }
             level = true;
-            q.level = Some(if lower == "warn" { Level::Warn } else { Level::Error });
+            q.level = Some(if lower == "warn" {
+                Level::Warn
+            } else {
+                Level::Error
+            });
         } else if lower.starts_with("h7/") && lower.len() > 3 {
             if code {
                 return Err(USAGE);
@@ -72,6 +80,16 @@ pub fn parse_words(words: &[&str]) -> Result<LogQuery, &'static str> {
         }
     }
     Ok(q)
+}
+
+/// A count word: a number, where a run of digits too big for `usize` counts
+/// as `usize::MAX` (so it is lowered to [`MAX_LINES`], not refused).
+fn count_of(word: &str) -> Option<usize> {
+    match word.parse::<usize>() {
+        Ok(n) => Some(n),
+        Err(_) if !word.is_empty() && word.bytes().all(|b| b.is_ascii_digit()) => Some(usize::MAX),
+        Err(_) => None,
+    }
 }
 
 /// Whether `line` starts a record: `YYYY-MM-DDT`.
@@ -118,7 +136,18 @@ fn keeps(q: &LogQuery, record: &str) -> bool {
         Some(Level::Warn) => level_of(record).is_some(),
         Some(Level::Error) => level_of(record) == Some(Level::Error),
     };
-    level_ok && q.code.as_deref().is_none_or(|c| record.contains(c))
+    level_ok && q.code.as_deref().is_none_or(|c| holds_code(record, c))
+}
+
+/// Whether `record` holds the code `code` as a whole word: `h7/plugin` does
+/// not match `h7/plugin_error`.
+fn holds_code(record: &str, code: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = record.as_bytes();
+    record.match_indices(code).any(|(at, _)| {
+        let end = at + code.len();
+        (at == 0 || !word(bytes[at - 1])) && bytes.get(end).is_none_or(|&b| !word(b))
+    })
 }
 
 /// The last [`TAIL_BYTES`] of `path` as text; `None` when it does not exist.
@@ -142,18 +171,28 @@ fn tail(path: &Path) -> io::Result<Option<String>> {
 /// few, `server.log.1`. The line format is a contract with `h7_trace`'s
 /// file layer (`tracing_subscriber::fmt`, no ANSI, RFC 3339 time first).
 pub fn read(dir: &Path, q: &LogQuery) -> Result<String, CommandsError> {
-    let unreadable = |path: &Path| CommandsError::CommandLogUnreadable { path: path.display().to_string() };
+    let unreadable = |path: &Path| CommandsError::CommandLogUnreadable {
+        path: path.display().to_string(),
+    };
     let current = dir.join(FILE);
     let newest = tail(&current).map_err(|_| unreadable(&current))?;
     let newest = newest.as_deref().map(records).unwrap_or_default();
     // Whether either file holds any record at all, before filtering.
     let mut any = !newest.is_empty();
+    let first_newest = newest.first().cloned();
     let mut kept: Vec<String> = newest.into_iter().filter(|r| keeps(q, r)).collect();
     if kept.len() < q.lines {
         // Also when server.log is missing: right after a rotation only server.log.1 exists.
         let older = dir.join(format!("{FILE}.1"));
         if let Some(text) = tail(&older).map_err(|_| unreadable(&older))? {
-            let older = records(&text);
+            let mut older = records(&text);
+            // A rotation between the two reads leaves what was read from
+            // server.log in server.log.1 too: drop that overlap.
+            if let Some(first) = &first_newest
+                && let Some(at) = older.iter().position(|r| r == first)
+            {
+                older.truncate(at);
+            }
             any |= !older.is_empty();
             let mut before: Vec<String> = older.into_iter().filter(|r| keeps(q, r)).collect();
             before.append(&mut kept);
