@@ -20,8 +20,8 @@ use checks::{Cfg, Claim, Op, Script};
 use h7_wire::handshake::{FEATURES, MAX_VER, MIN_VER, PeerKind, check_features};
 use h7_wire::pb::{self, handshake_msg::Msg};
 use h7_wire::{Side, WireError};
-use prost::Message;
 use proptest::prelude::*;
+use prost::Message;
 
 // ---- allocation counter (for the large-list costs) ---------------------------
 
@@ -198,7 +198,7 @@ fn handshake_msg() -> impl Strategy<Value = Vec<u8>> {
                 _ => Msg::Refusal(pb::Refusal {
                     code: text,
                     detail: features.join(","),
-                    refuser_lacks: a % 2 == 0,
+                    refuser_lacks: a.is_multiple_of(2),
                 }),
             };
             pb::HandshakeMsg { msg: Some(msg) }.encode_to_vec()
@@ -206,17 +206,21 @@ fn handshake_msg() -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn mutated(base: impl Strategy<Value = Vec<u8>>) -> impl Strategy<Value = Vec<u8>> {
-    (base, prop::collection::vec((any::<usize>(), any::<u8>()), 0..4)).prop_map(|(mut b, muts)| {
-        for (at, v) in muts {
-            if b.is_empty() {
-                b.push(v);
-            } else {
-                let i = at % b.len();
-                b[i] = v;
+    (
+        base,
+        prop::collection::vec((any::<usize>(), any::<u8>()), 0..4),
+    )
+        .prop_map(|(mut b, muts)| {
+            for (at, v) in muts {
+                if b.is_empty() {
+                    b.push(v);
+                } else {
+                    let i = at % b.len();
+                    b[i] = v;
+                }
             }
-        }
-        b
-    })
+            b
+        })
 }
 
 proptest! {
@@ -300,13 +304,7 @@ fn a_correct_dialer_script_links_for_every_kind() {
                     binding,
                     ..Cfg::default()
                 },
-                vec![
-                    Op::Claim(Claim {
-                        kind,
-                        ..clean()
-                    }),
-                    Op::Proof(0),
-                ],
+                vec![Op::Claim(Claim { kind, ..clean() }), Op::Proof(0)],
             );
             let peer = checks::run_accept(&s).expect("a correct script links");
             let want = [PeerKind::Node, PeerKind::Client, PeerKind::Agent][usize::from(kind % 3)];
@@ -396,7 +394,16 @@ fn every_broken_proof_is_refused() {
 fn silence_times_out_and_close_is_closed() {
     for run in [checks::run_accept, checks::run_dial] {
         let e = run(&script_of(Cfg::default(), vec![])).unwrap_err();
-        assert!(matches!(e, WireError::Timeout { during: "handshake", .. }), "{e:?}");
+        assert!(
+            matches!(
+                e,
+                WireError::Timeout {
+                    during: "handshake",
+                    ..
+                }
+            ),
+            "{e:?}"
+        );
         let e = run(&script_of(Cfg::default(), vec![Op::Close])).unwrap_err();
         assert_eq!(e.code(), "h7/wire_closed");
         let e = run(&script_of(
@@ -441,13 +448,7 @@ fn admission_and_tls_keys_are_enforced() {
             admit: 2,
             ..Cfg::default()
         },
-        vec![
-            Op::Claim(Claim {
-                key: 1,
-                ..clean()
-            }),
-            Op::Proof(0),
-        ],
+        vec![Op::Claim(Claim { key: 1, ..clean() }), Op::Proof(0)],
     ))
     .unwrap_err();
     assert_eq!(e.code(), "h7/wire_not_admitted");
@@ -548,15 +549,21 @@ fn big_lists() -> Vec<(&'static str, Vec<String>, Vec<String>)> {
         ("10k duplicates", dups.clone(), dups),
         ("10k empty names", empties.clone(), empties),
         ("4 names of 64 KiB", long.clone(), long),
-        ("10k non-ASCII", wide.clone(), wide.iter().take(3).cloned().collect()),
+        (
+            "10k non-ASCII",
+            wide.clone(),
+            wide.iter().take(3).cloned().collect(),
+        ),
         ("10k offered, 10k required", many.clone(), many),
     ]
 }
 
 #[test]
 fn large_feature_lists_are_checked_correctly() {
-    let ours: (Vec<String>, Vec<String>) =
-        (FEATURES.iter().map(|s| (*s).to_owned()).collect(), Vec::new());
+    let ours: (Vec<String>, Vec<String>) = (
+        FEATURES.iter().map(|s| (*s).to_owned()).collect(),
+        Vec::new(),
+    );
     for (what, offer, req) in big_lists() {
         let t = Instant::now();
         checks::features_agree((&ours.0, &ours.1), (&offer, &req));
@@ -571,7 +578,10 @@ fn large_feature_lists_are_checked_correctly() {
     let mut offer: Vec<String> = (0..10_000).map(|i| format!("u{i}")).collect();
     offer.push("busy.v1".into());
     let got = check_features((&ours.0, &ours.1), (&offer, &[])).unwrap();
-    assert_eq!(got.into_iter().collect::<Vec<_>>(), vec!["busy.v1".to_owned()]);
+    assert_eq!(
+        got.into_iter().collect::<Vec<_>>(),
+        vec!["busy.v1".to_owned()]
+    );
 }
 
 /// The time and heap the handshake spends on hostile lists, for the
@@ -609,11 +619,11 @@ fn feature_list_costs() {
         let Some(Msg::Hello(h)) = msg.msg else {
             panic!("hello")
         };
-        let (_, took, heap) = measure(|| check_features((&ours, &[]), (&h.features, &h.required)).is_ok());
+        let (_, took, heap) =
+            measure(|| check_features((&ours, &[]), (&h.features, &h.required)).is_ok());
         println!("COST check_features on it: {took:?}, peak heap {heap} B");
         let required = h.features;
-        let (_, took, heap) =
-            measure(|| check_features((&ours, &[]), (&ours, &required)).is_ok());
+        let (_, took, heap) = measure(|| check_features((&ours, &[]), (&ours, &required)).is_ok());
         println!("COST check_features with {n} required: {took:?}, peak heap {heap} B");
     }
     let n = 64 * 1024;
@@ -695,10 +705,7 @@ fn seed_scripts() -> Vec<Script> {
                 ..Cfg::default()
             },
             vec![
-                Op::Claim(Claim {
-                    kind: 1,
-                    ..clean()
-                }),
+                Op::Claim(Claim { kind: 1, ..clean() }),
                 Op::Recv(0),
                 Op::Proof(0),
             ],
@@ -794,7 +801,10 @@ fn write_fuzz_seeds() {
     }
     seeds.push(("msg", vec![1, 1, 4, 0, 2]));
     seeds.push(("msg", vec![1, 7, 5, 0, 0, 0, 1, 7, 1, 0, 0, 0, 2]));
-    seeds.push(("msg", vec![2, 0, 1, 4, 2, 0, 3, 2, 1, 255, 3, b'a', b'b', b'c']));
+    seeds.push((
+        "msg",
+        vec![2, 0, 1, 4, 2, 0, 3, 2, 1, 255, 3, b'a', b'b', b'c'],
+    ));
     for s in seed_scripts() {
         seeds.push(("accept", s.to_bytes()));
         seeds.push(("dial", s.to_bytes()));
@@ -836,7 +846,13 @@ fn mutations_of_a_valid_hello_decode_or_fail_cleanly() {
     }
     // Bad versions and pick_version edges.
     for (a, b) in [(0, 0), (1, 0), (u32::MAX, u32::MAX), (0, u32::MAX), (2, 1)] {
-        for (c, d) in [(0, 0), (1, 1), (u32::MAX, 0), (0, u32::MAX), (MAX_VER, MAX_VER)] {
+        for (c, d) in [
+            (0, 0),
+            (1, 1),
+            (u32::MAX, 0),
+            (0, u32::MAX),
+            (MAX_VER, MAX_VER),
+        ] {
             checks::versions_agree((a, b), (c, d));
         }
     }

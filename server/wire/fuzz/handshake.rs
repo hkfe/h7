@@ -233,7 +233,11 @@ pub fn decode(data: &[u8]) {
     let bytes = m.encode_to_vec();
     let again = pb::HandshakeMsg::decode(bytes.as_slice()).expect("a re-encoded message decodes");
     assert_eq!(again, m, "HandshakeMsg round trip");
-    assert_eq!(again.encode_to_vec(), bytes, "HandshakeMsg encoding is stable");
+    assert_eq!(
+        again.encode_to_vec(),
+        bytes,
+        "HandshakeMsg encoding is stable"
+    );
     let ours = strings(FEATURES);
     match &m.msg {
         Some(Msg::Hello(h)) => {
@@ -270,8 +274,14 @@ pub fn versions_agree(ours: (u32, u32), theirs: (u32, u32)) {
     let got = pick_version(ours, theirs);
     match &got {
         Ok(v) => {
-            assert!(meets(ours, theirs), "{ours:?} and {theirs:?} share no version, got {v}");
-            assert!(within(ours, *v) && within(theirs, *v), "{v} is not in both ranges");
+            assert!(
+                meets(ours, theirs),
+                "{ours:?} and {theirs:?} share no version, got {v}"
+            );
+            assert!(
+                within(ours, *v) && within(theirs, *v),
+                "{v} is not in both ranges"
+            );
             if let Some(next) = v.checked_add(1) {
                 assert!(
                     !within(ours, next) || !within(theirs, next),
@@ -280,7 +290,10 @@ pub fn versions_agree(ours: (u32, u32), theirs: (u32, u32)) {
             }
         }
         Err(WireError::Version { ours: o, theirs: t }) => {
-            assert!(!meets(ours, theirs), "{ours:?} and {theirs:?} meet but were refused");
+            assert!(
+                !meets(ours, theirs),
+                "{ours:?} and {theirs:?} meet but were refused"
+            );
             assert_eq!((*o, *t), (ours, theirs), "the error names the ranges given");
         }
         Err(e) => panic!("pick_version gave {e:?}"),
@@ -314,7 +327,8 @@ pub fn expect_features(
 ) -> Result<BTreeSet<String>, ()> {
     let our_offer: BTreeSet<&String> = ours.0.iter().collect();
     let their_offer: BTreeSet<&String> = theirs.0.iter().collect();
-    if ours.1.iter().any(|f| !their_offer.contains(f)) || theirs.1.iter().any(|f| !our_offer.contains(f))
+    if ours.1.iter().any(|f| !their_offer.contains(f))
+        || theirs.1.iter().any(|f| !our_offer.contains(f))
     {
         return Err(());
     }
@@ -392,7 +406,10 @@ pub enum Op {
     /// Send a hello or welcome built from the claim.
     Claim(Claim),
     /// Send raw payload bytes (kind `% 9`; to `HANDSHAKE_ADDR` below 200).
-    Raw { kind: u8, payload: Vec<u8> },
+    Raw {
+        kind: u8,
+        payload: Vec<u8>,
+    },
     /// A `Proof` with these bytes.
     GarbageProof(Vec<u8>),
     /// A real signature (`% 8`: 0 correct, then a wrong role, key, hello,
@@ -443,7 +460,11 @@ fn parse_claim(s: &mut Src) -> Claim {
     let key = s.u8();
     let vers = (s.u8() >= 160).then(|| (ver(s), ver(s)));
     let features = (s.u8() >= 154).then(|| list(s, 6));
-    let required = if s.u8() >= 180 { list(s, 3) } else { Vec::new() };
+    let required = if s.u8() >= 180 {
+        list(s, 3)
+    } else {
+        Vec::new()
+    };
     let n = (s.u8() % 5).saturating_sub(2);
     let muts = (0..n).map(|_| (s.u8(), s.u8())).collect();
     Claim {
@@ -608,7 +629,12 @@ fn encode(msg: Msg) -> Bytes {
 }
 
 fn envelope(from: &Address, msg: Msg) -> Envelope {
-    Envelope::new(kind_of(&msg), from.clone(), addr(HANDSHAKE_ADDR), encode(msg))
+    Envelope::new(
+        kind_of(&msg),
+        from.clone(),
+        addr(HANDSHAKE_ADDR),
+        encode(msg),
+    )
 }
 
 /// The handshake message an envelope carries, if it decodes as one.
@@ -635,7 +661,7 @@ fn bad_key_bytes(m: u8, p: u8) -> Bytes {
     } else {
         // Small-order points: the identity and a point of order 4.
         let mut k = [0u8; 32];
-        if p % 2 == 0 {
+        if p.is_multiple_of(2) {
             k[0] = 1;
         }
         Bytes::copy_from_slice(&k)
@@ -668,14 +694,23 @@ fn tls_fatal(tls: Option<[u8; 32]>, key: Option<&PublicKey>, fatal: &mut Vec<&'s
 }
 
 /// A hello from the scripted dialer to `acc`.
-pub fn build_hello(c: &Claim, keys: &[Keypair; 2], acc: &LocalHello, tls: Option<[u8; 32]>) -> Built {
+pub fn build_hello(
+    c: &Claim,
+    keys: &[Keypair; 2],
+    acc: &LocalHello,
+    tls: Option<[u8; 32]>,
+) -> Built {
     let key = keys[usize::from(c.key % 2)].public();
     let kind_sel = c.kind % 3;
     let (kind, node, a) = match kind_sel {
         0 => (
             pb::PeerKind::Node,
             LAPTOP,
-            if c.kind / 3 % 2 == 0 { "" } else { LAPTOP },
+            if (c.kind / 3).is_multiple_of(2) {
+                ""
+            } else {
+                LAPTOP
+            },
         ),
         1 => (pb::PeerKind::Client, DESK, CLIENT),
         _ => (pb::PeerKind::Agent, DESK, AGENT),
@@ -735,15 +770,21 @@ pub fn build_hello(c: &Claim, keys: &[Keypair; 2], acc: &LocalHello, tls: Option
                 // An address that does not fit the kind.
                 h.addr = match kind_sel {
                     0 => "h7://o/laptop/thread/1",
-                    1 => ["h7://o/desk/thread/42", "h7://o/desk/client/c1/agent/2"][usize::from(p) % 2],
+                    1 => ["h7://o/desk/thread/42", "h7://o/desk/client/c1/agent/2"]
+                        [usize::from(p) % 2],
                     _ => "h7://o/desk/svc/files",
                 }
                 .into();
                 fatal.push(HANDSHAKE);
             }
             6 => {
-                h.node = ["", "laptop", "h7://o/laptop/thread/1", "h7://O!/x", "h7://o"]
-                    [usize::from(p) % 5]
+                h.node = [
+                    "",
+                    "laptop",
+                    "h7://o/laptop/thread/1",
+                    "h7://O!/x",
+                    "h7://o",
+                ][usize::from(p) % 5]
                     .into();
                 fatal.push(HANDSHAKE);
             }
@@ -809,7 +850,12 @@ pub fn build_welcome(
         nonce: Bytes::from(vec![0x22; 32]),
         node: DESK.into(),
         kind: pb::PeerKind::Node as i32,
-        addr: if c.kind / 3 % 2 == 0 { "" } else { DESK }.into(),
+        addr: if (c.kind / 3).is_multiple_of(2) {
+            ""
+        } else {
+            DESK
+        }
+        .into(),
     };
     let mut env_kind = Kind::Reply;
     let mut to = addr(HANDSHAKE_ADDR);
@@ -977,8 +1023,14 @@ impl Scripted<'_> {
     /// The hello and welcome the side under test reads or sends, as far
     /// as the script knows them.
     fn hello_welcome(&self, log: &Log) -> (Bytes, Bytes) {
-        let first_got = log.got.first().map(|e| e.payload.clone()).unwrap_or_default();
-        let first_sent = first_sent(log).map(|e| e.payload.clone()).unwrap_or_default();
+        let first_got = log
+            .got
+            .first()
+            .map(|e| e.payload.clone())
+            .unwrap_or_default();
+        let first_sent = first_sent(log)
+            .map(|e| e.payload.clone())
+            .unwrap_or_default();
         match self.role {
             Role::Dialer => (first_sent, first_got),
             Role::Acceptor => (first_got, first_sent),
@@ -1021,7 +1073,14 @@ impl Scripted<'_> {
                     let msg = Msg::Proof(pb::Proof {
                         proof: Bytes::from(b.clone()),
                     });
-                    send(conn, &mut log, envelope(&me, msg), Sort::GarbageProof, Vec::new()).await;
+                    send(
+                        conn,
+                        &mut log,
+                        envelope(&me, msg),
+                        Sort::GarbageProof,
+                        Vec::new(),
+                    )
+                    .await;
                 }
                 Op::Proof(v) => {
                     let (mut hello, welcome) = self.hello_welcome(&log);
@@ -1076,10 +1135,17 @@ impl Scripted<'_> {
                         detail: detail.clone(),
                         refuser_lacks: *lacks,
                     });
-                    send(conn, &mut log, envelope(&me, msg), Sort::Refusal, Vec::new()).await;
+                    send(
+                        conn,
+                        &mut log,
+                        envelope(&me, msg),
+                        Sort::Refusal,
+                        Vec::new(),
+                    )
+                    .await;
                 }
                 Op::Extra(p) => {
-                    let env = if p % 2 == 0 {
+                    let env = if p.is_multiple_of(2) {
                         Envelope::new(
                             Kind::Call,
                             me.clone(),
@@ -1250,13 +1316,19 @@ fn effective(log: &Log, deadline: Instant) -> (Vec<&Sent>, bool) {
 
 fn check_common(res: &Result<Peer, WireError>, start: Instant, done: Option<Instant>) {
     let done = done.expect("the side under test finished");
-    assert!(done <= start + TIMEOUT, "the handshake ran past its timeout");
+    assert!(
+        done <= start + TIMEOUT,
+        "the handshake ran past its timeout"
+    );
     if let Err(e) = res {
         assert!(CODES.contains(&e.code()), "unexpected code {}", e.code());
         if let WireError::Timeout { after, during } = e {
             assert_eq!(*during, "handshake");
             assert_eq!(*after, TIMEOUT);
-            assert!(done + MARGIN >= start + TIMEOUT, "a timeout before the deadline");
+            assert!(
+                done + MARGIN >= start + TIMEOUT,
+                "a timeout before the deadline"
+            );
         }
     }
 }
@@ -1275,7 +1347,11 @@ fn check_refusal(r: &pb::Refusal, res: &Result<Peer, WireError>) {
 
 /// Checks the refusal's feature fields against both offers: the refuser
 /// lacks a feature the peer requires, or the peer lacks one it requires.
-fn check_feature_refusal(r: &pb::Refusal, refuser: (&[String], &[String]), peer: (&[String], &[String])) {
+fn check_feature_refusal(
+    r: &pb::Refusal,
+    refuser: (&[String], &[String]),
+    peer: (&[String], &[String]),
+) {
     if r.code != FEATURE {
         return;
     }
@@ -1341,7 +1417,11 @@ pub fn run_accept(script: &Script) -> Result<Peer, WireError> {
             .got
             .iter()
             .map(|e| {
-                assert_eq!(e.to.to_string(), HANDSHAKE_ADDR, "acceptor's envelope destination");
+                assert_eq!(
+                    e.to.to_string(),
+                    HANDSHAKE_ADDR,
+                    "acceptor's envelope destination"
+                );
                 assert_eq!(e.from, addr(DESK), "acceptor's envelope sender");
                 let m = decode_msg(e).expect("the acceptor sends handshake messages");
                 assert_eq!(e.kind, kind_of(&m), "envelope kind of {m:?}");
@@ -1380,7 +1460,10 @@ pub fn run_accept(script: &Script) -> Result<Peer, WireError> {
             assert_eq!(w.nonce.len(), 32);
             assert_eq!((w.node.as_str(), w.addr.as_str()), (DESK, DESK));
             assert_eq!(w.kind, pb::PeerKind::Node as i32);
-            assert_eq!((&w.features, &w.required), (&local.features, &local.required));
+            assert_eq!(
+                (&w.features, &w.required),
+                (&local.features, &local.required)
+            );
             let t = transcript(ACCEPTOR, &h0.payload, &log.got[0].payload, bind);
             assert!(
                 proof_verifies(&log.got[1], &addr(DESK), &my_key.public(), &t),
@@ -1390,9 +1473,16 @@ pub fn run_accept(script: &Script) -> Result<Peer, WireError> {
         if let Ok(peer) = &res {
             assert!(welcomed && refusal.is_none(), "linked without a welcome");
             let h = hello.as_ref().expect("linked without a hello");
-            assert_eq!(peer.key.to_bytes().as_slice(), h.node_key.as_ref(), "peer key");
+            assert_eq!(
+                peer.key.to_bytes().as_slice(),
+                h.node_key.as_ref(),
+                "peer key"
+            );
             assert_eq!(peer.ver, MAX_VER.min(h.max_ver), "peer version");
-            let want = expect_features((&local.features, &local.required), (&h.features, &h.required));
+            let want = expect_features(
+                (&local.features, &local.required),
+                (&h.features, &h.required),
+            );
             assert_eq!(Ok(&peer.features), want.as_ref(), "peer features");
             assert_eq!(pb_kind(peer.kind), h.kind, "peer kind");
             assert_eq!(peer.node.to_string(), h.node);
@@ -1404,7 +1494,12 @@ pub fn run_accept(script: &Script) -> Result<Peer, WireError> {
                 .get(1)
                 .and_then(|s| s.env.as_ref())
                 .expect("linked without the dialer's proof");
-            let t = transcript(DIALER, &h0.as_ref().expect("hello").payload, &log.got[0].payload, bind);
+            let t = transcript(
+                DIALER,
+                &h0.as_ref().expect("hello").payload,
+                &log.got[0].payload,
+                bind,
+            );
             assert!(
                 proof_verifies(proof, &peer.addr, &peer.key, &t),
                 "linked on a proof that does not verify"
@@ -1525,7 +1620,11 @@ pub fn run_dial(script: &Script) -> Result<Peer, WireError> {
             .got
             .iter()
             .map(|e| {
-                assert_eq!(e.to.to_string(), HANDSHAKE_ADDR, "dialer's envelope destination");
+                assert_eq!(
+                    e.to.to_string(),
+                    HANDSHAKE_ADDR,
+                    "dialer's envelope destination"
+                );
                 assert_eq!(e.from, local.addr, "dialer's envelope sender");
                 let m = decode_msg(e).expect("the dialer sends handshake messages");
                 assert_eq!(e.kind, kind_of(&m), "envelope kind of {m:?}");
@@ -1538,7 +1637,10 @@ pub fn run_dial(script: &Script) -> Result<Peer, WireError> {
         assert_eq!((h.min_ver, h.max_ver), (MIN_VER, MAX_VER));
         assert_eq!(h.node_key.as_ref(), &my_key.public().to_bytes());
         assert_eq!(h.nonce.len(), 32);
-        assert_eq!((&h.features, &h.required), (&local.features, &local.required));
+        assert_eq!(
+            (&h.features, &h.required),
+            (&local.features, &local.required)
+        );
         assert_eq!(h.node, local.node.to_string());
         assert_eq!(h.addr, local.addr.to_string());
         let hello_bytes = log.got[0].payload.clone();
@@ -1563,13 +1665,24 @@ pub fn run_dial(script: &Script) -> Result<Peer, WireError> {
                 );
             }
         }
-        assert_eq!(proved, res.is_ok(), "the dialer proves its key iff it links");
+        assert_eq!(
+            proved,
+            res.is_ok(),
+            "the dialer proves its key iff it links"
+        );
         if let Ok(peer) = &res {
             let w = welcome.as_ref().expect("linked without a welcome");
             let w0 = w0.as_ref().expect("welcome");
-            assert_eq!(peer.key.to_bytes().as_slice(), w.node_key.as_ref(), "peer key");
+            assert_eq!(
+                peer.key.to_bytes().as_slice(),
+                w.node_key.as_ref(),
+                "peer key"
+            );
             assert_eq!(peer.ver, w.ver, "peer version");
-            let want = expect_features((&local.features, &local.required), (&w.features, &w.required));
+            let want = expect_features(
+                (&local.features, &local.required),
+                (&w.features, &w.required),
+            );
             assert_eq!(Ok(&peer.features), want.as_ref(), "peer features");
             assert_eq!((peer.kind, peer.node.clone()), (PeerKind::Node, addr(DESK)));
             assert_eq!(peer.addr, addr(DESK));
