@@ -24,6 +24,8 @@ pub struct BudgetLevel {
     pub key: BudgetKey,
     pub caps: BudgetCaps,
     /// When this grant level expires (unix ms): its usage can go then.
+    /// A key keeps the expiry it was first seen with, so every level with
+    /// the same key must carry the same `expires_ms`.
     pub expires_ms: u64,
 }
 
@@ -109,7 +111,9 @@ impl State {
 
 /// Budgets kept in memory for this server's life: for tests and single
 /// runs. Everything is forgotten on restart; durable budgets implement the
-/// same trait from the log.
+/// same trait from the log. A level with `expires_ms == u64::MAX` is never
+/// pruned, so callers must not map "no expiry" to `u64::MAX` for grants
+/// that come and go, or usage grows for the server's life.
 #[derive(Debug, Default)]
 pub struct MemoryBudgets {
     state: Mutex<State>,

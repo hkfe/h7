@@ -141,6 +141,36 @@ fn no_caps_means_no_limits() {
     for _ in 0..100 {
         b.admit(&chain, Charge::SpawnChild, u64::MAX).unwrap();
     }
+    assert_eq!(b.tokens_used(&BudgetKey([1; 32])), u64::MAX);
+    assert_eq!(b.children(&BudgetKey([1; 32])), 100);
+}
+
+#[test]
+fn a_stray_child_done_does_not_underflow() {
+    let b = MemoryBudgets::new();
+    let chain = [level(1, BudgetCaps::default())];
+    b.child_done(&chain);
+    assert_eq!(b.children(&BudgetKey([1; 32])), 0);
+    b.admit(&chain, Charge::Use, 0).unwrap();
+    b.child_done(&chain);
+    assert_eq!(b.children(&BudgetKey([1; 32])), 0);
+}
+
+#[test]
+fn tokens_recorded_on_a_pruned_level_are_pruned_again() {
+    let b = MemoryBudgets::new();
+    let short = BudgetLevel {
+        expires_ms: 1_000,
+        ..level(1, BudgetCaps::default())
+    };
+    let long = level(2, BudgetCaps::default());
+    b.admit(&[short], Charge::Use, 0).unwrap();
+    b.admit(&[long], Charge::Use, 1_001).unwrap();
+    assert_eq!(b.levels(), 1);
+    b.record_tokens(&[short], 1);
+    assert_eq!(b.levels(), 2, "a late record re-creates the level");
+    b.admit(&[long], Charge::Use, 1_002).unwrap();
+    assert_eq!(b.levels(), 1, "the next admit prunes it again");
 }
 
 #[test]
