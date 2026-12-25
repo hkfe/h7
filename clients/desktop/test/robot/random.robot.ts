@@ -5,6 +5,8 @@
 
 import { expect, test } from "bun:test"
 
+import { join } from "node:path"
+
 import { asksToRun, asksUser, type Robot, RUNS, says, turn, until, World } from "./robot"
 
 const STEPS = Number(process.env.STEPS ?? 120)
@@ -28,6 +30,15 @@ const COMMANDS = ["/usage", "/model", "/mode", "/rename", "/clear", "/backend", 
 
 /** The middle of something in sight that can be pressed: what it says, and where. */
 const PRESSABLE = `[...document.querySelectorAll('button, a, input, textarea:not([aria-hidden]), [role="option"], [role="treeitem"], [role="menuitem"]')].map((e) => { const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, w: r.width, says: (e.getAttribute("aria-label") ?? e.innerText ?? "").replace(/\\s+/g, " ").slice(0, 40) } }).filter((b) => b.w > 0 && b.x > 0 && b.y > 0 && b.x < innerWidth && b.y < innerHeight)`
+
+/** From here on the page notes each key and what it did to the box. */
+const KEY_LOG = `(() => {
+  const L = (window.L = []), box = () => document.querySelector('textarea[aria-label="Message"]')
+  addEventListener("keydown", (e) => {
+    L.push(e.key + " on " + (e.target.getAttribute?.("aria-label") ?? e.target.tagName) + ", box " + JSON.stringify(box()?.value))
+    setTimeout(() => L.push("  " + (e.defaultPrevented ? "stopped, " : "") + "box " + JSON.stringify(box()?.value)))
+  }, true)
+})()`
 
 for (const seed of seeds) {
   test.skipIf(!RUNS)(`a user who presses anything, seed ${seed}`, async () => {
@@ -90,9 +101,14 @@ for (const seed of seeds) {
         return !box
       })
       for (let i = 0; i < 6; i++) await app.press("Escape")
+      await app.body.evaluate(KEY_LOG)
       await app.click("The last chat")
       await app.sees("Hello.")
-      await app.sends("are you there")
+      // Typed as the chat still opens: not a letter may go astray.
+      await app.write("are you there")
+      await until("the words in the last chat's box", async () => (await app.written()) === "are you there" && (await app.screen()).includes("The last chat\n"), 3000)
+      await Bun.sleep(300)
+      await app.press("Enter")
       await until("the message to reach claude", () => world.messages(last).includes("are you there"))
       await app.sees("Still at work.")
       // A new thread may have been started in its folder too.
@@ -100,7 +116,7 @@ for (const seed of seeds) {
       expect(await app.errors()).toEqual([])
     } catch (error) {
       const log = world.read("server.log").trimEnd().split("\n").slice(-8).join("\n")
-      throw new Error(`seed ${seed}, step ${steps.length}: ${error instanceof Error ? error.message : String(error)}\nsteps:\n${steps.slice(-30).join("\n")}\nserver.log ends:\n${log}`, { cause: error })
+      throw new Error(`seed ${seed}, step ${steps.length}: ${error instanceof Error ? error.message : String(error)}\nsent: ${["shop", "blog", "game", "last", "picked"].map((f) => `${f}: ${world.messages(join(world.temp, f)).join(", ")}`).join(" | ")}\nin the box: ${await app.written().catch(() => "?")}\nthe screen:\n${await app.screen().catch(() => "?")}\nkeys:\n${(await app.body.evaluate<string[]>("window.L ?? []").catch(() => [])).join("\n")}\nsteps:\n${steps.slice(-30).join("\n")}\nserver.log ends:\n${log}`, { cause: error })
     } finally {
       await world.end()
     }

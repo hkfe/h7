@@ -3,7 +3,7 @@
 # then runs the scenarios in the real window on a screen of its own, over
 # and over until MINUTES have gone (once, without it). Prints what failed.
 #
-#   test/robot/box.sh [file ...]     from clients/desktop; SHARD=2/6 takes a part
+#   test/robot/box.sh [file ...]     from clients/desktop
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 desktop=$PWD
@@ -29,11 +29,14 @@ if ! command -v xdotool >/dev/null && command -v nix >/dev/null; then
 fi
 [ -x "${WEBKIT_DRIVER:-}" ] || { echo "no WebKitWebDriver here"; exit 1; }
 out=$(mktemp -d)
+files=("$@")
+# Not named .test.ts: `bun test` alone does not run them.
+[ $# -gt 0 ] || files=(./test/robot/{chat,agents,window}.robot.ts)
 export ROBOT_PICTURES=$out
 end=$((SECONDS + ${MINUTES:-0} * 60)) round=0 bad=0
 while :; do
   round=$((round + 1))
-  xvfb-run -a -s "-screen 0 1400x1000x24" bun test --timeout 60000 "${@:-./test/robot}" >"$out/$round.log" 2>&1 || bad=$((bad + 1))
+  xvfb-run -a -s "-screen 0 1400x1000x24" bun test --timeout 60000 "${files[@]}" >"$out/$round.log" 2>&1 || bad=$((bad + 1))
   echo "round $round: $(grep -E '^ *[0-9]+ (pass|fail|skip)' "$out/$round.log" | tr -s ' \n' ' ')"
   grep -aE "^\(fail\)" "$out/$round.log" | sed 's/ \[.*//' | tee -a "$out/failed"
   [ $round = 1 ] && grep -aE "error:|says:" -A25 "$out/$round.log" | head -${LINES_SAID:-400}

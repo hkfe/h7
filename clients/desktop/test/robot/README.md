@@ -14,8 +14,9 @@ page says.
 cargo build -p h7-server -p fake-claude
 cargo build --manifest-path clients/desktop/src-tauri/Cargo.toml --example core
 cd clients/desktop && bun run build:page
-H7_SERVER=… H7_CORE=… bun test ./test/robot
+H7_SERVER=… H7_CORE=… bun test ./test/robot/*.robot.ts
 ```
 
-Without those variables every scenario is skipped. `ROBOT_PICTURES=folder`
+`random.robot.ts` presses anything; a failure prints the seed that repeats it.
+`bun test` alone does not run these files, and without those variables they skip. `ROBOT_PICTURES=folder`
 keeps a picture of the window for each that fails.
