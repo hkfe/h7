@@ -5,8 +5,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use tokio::sync::Notify;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio::time::{Instant, timeout_at};
 
 use crate::{Inner, ThreadLog, lock, segment};
 
@@ -14,14 +15,27 @@ use crate::{Inner, ThreadLog, lock, segment};
 const PARALLEL: usize = 16;
 
 /// Spawns the syncer. It holds only a `Weak`, so it exits once the store
-/// is dropped. `interval_at` (not `interval`) so the first tick is one
-/// window away, not immediate.
-pub(crate) fn spawn_syncer(rt: &tokio::runtime::Handle, inner: Weak<Inner>, window: Duration) {
+/// is dropped (at its next tick). The first tick is one window away, not
+/// immediate. `wake` (an append hit Busy) runs a pass early without moving
+/// the tick schedule.
+pub(crate) fn spawn_syncer(
+    rt: &tokio::runtime::Handle,
+    inner: Weak<Inner>,
+    wake: Arc<Notify>,
+    window: Duration,
+) {
     rt.spawn(async move {
-        let mut tick = interval_at(Instant::now() + window, window);
-        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut next = Instant::now() + window;
         loop {
-            tick.tick().await;
+            let woken = timeout_at(next, wake.notified()).await.is_ok();
+            if !woken {
+                // After a slow pass, delay rather than burst.
+                next += window;
+                let now = Instant::now();
+                if next <= now {
+                    next = now + window;
+                }
+            }
             let Some(inner) = inner.upgrade() else {
                 break;
             };

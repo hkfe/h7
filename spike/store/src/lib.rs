@@ -5,22 +5,33 @@
 //! at most once per sync window; `flush` forces it. Threads load lazily: the
 //! first touch scans and verifies the thread's file, so opening a store with
 //! 100k cold threads is O(1). `scan_heads` measures the eager variant.
+//!
+//! One writer per directory: `open` takes an exclusive lock on `<dir>/LOCK`
+//! (held until the last handle and the syncer let go of the store).
 
 mod segment;
 mod sync;
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use spike_core::{Address, BoxFut, Hash, LogStore, pb};
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 
-/// Once a thread's unsynced tail passes this, `append` waits for that
-/// thread's sync first (push back on a stalled disk, never grow unbounded).
+/// A thread's unsynced tail never grows past this (one larger entry is
+/// still accepted into an empty tail). An append that would pass it
+/// returns `StoreError::Busy` at once and wakes the syncer: push back on a
+/// slow disk, never block the send path on an fsync, never grow unbounded.
 pub const MAX_TAIL_BYTES: usize = 4 << 20;
+
+/// How long `open` waits for a just-dropped store on the same directory
+/// (its syncer may be finishing a tick) before giving up.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
 
 const ZERO: Hash = [0; 32];
 
@@ -32,6 +43,9 @@ pub enum StoreError {
     SeqAhead { seq: u64, head: u64 },
     #[error("corrupt log {path} at byte {offset}")]
     Corrupt { path: PathBuf, offset: u64 },
+    /// The thread's unsynced tail is full; retry after at most `retry_after`.
+    #[error("log busy, retry after {retry_after:?}")]
+    Busy { retry_after: Duration },
 }
 
 /// A cheap, clonable handle to a log directory.
@@ -42,6 +56,11 @@ pub struct FileStore {
 
 pub(crate) struct Inner {
     dir: PathBuf,
+    window: Duration,
+    /// Wakes the syncer before its next tick (an append hit Busy).
+    wake: Arc<Notify>,
+    /// Exclusive lock on `<dir>/LOCK`, released on drop.
+    _lock: File,
     syncs: AtomicU64,
     torn: AtomicU64,
     /// Touched threads, keyed by file id (blake3 of the address string).
@@ -91,19 +110,25 @@ impl FileStore {
     /// Opens (creating if needed) the log directory `dir`. Needs a tokio
     /// runtime: it spawns the background syncer, which stops when the last
     /// handle is dropped. Dropping without `flush` loses at most one window.
+    /// Fails if another live `FileStore` (in any process) holds the directory.
     pub fn open(dir: &Path, sync_window: Duration) -> anyhow::Result<Self> {
         let rt = tokio::runtime::Handle::try_current()
             .map_err(|_| anyhow::anyhow!("FileStore::open needs a tokio runtime"))?;
         anyhow::ensure!(!sync_window.is_zero(), "sync window must be > 0");
         std::fs::create_dir_all(dir)?;
+        let lock = lock_dir(dir)?;
+        let wake = Arc::new(Notify::new());
         let inner = Arc::new(Inner {
             dir: dir.to_path_buf(),
+            window: sync_window,
+            wake: wake.clone(),
+            _lock: lock,
             syncs: AtomicU64::new(0),
             torn: AtomicU64::new(0),
             threads: Mutex::new(HashMap::new()),
             dirty: Mutex::new(HashMap::new()),
         });
-        sync::spawn_syncer(&rt, Arc::downgrade(&inner), sync_window);
+        sync::spawn_syncer(&rt, Arc::downgrade(&inner), wake, sync_window);
         Ok(Self { inner })
     }
 
@@ -129,7 +154,7 @@ impl FileStore {
         for item in std::fs::read_dir(&self.inner.dir)? {
             let path = item?.path();
             if path.extension().is_some_and(|e| e == "log") {
-                segment::scan_file(&path, None, false)?;
+                segment::scan_file(&path, None, None)?;
                 n += 1;
             }
         }
@@ -141,6 +166,60 @@ impl FileStore {
         let all: Vec<_> = lock(&self.inner.threads).values().cloned().collect();
         sync::sync_many(&self.inner, all).await
     }
+
+    /// Drops the thread's in-memory state if nothing is pending and no one
+    /// else holds it (call when its actor parks). Returns whether it did.
+    /// The next touch reloads it from the file.
+    pub fn evict(&self, thread: &Address) -> bool {
+        let id = file_id(thread);
+        let mut threads = lock(&self.inner.threads);
+        let Some(t) = threads.get(&id) else {
+            return false;
+        };
+        if !t.state.get().is_none_or(|st| lock(st).tail.is_empty()) {
+            return false;
+        }
+        // Lock order: threads, then dirty. With an empty tail a dirty entry
+        // is stale (already flushed). Idle means only the maps hold it: no
+        // append, sync or read is in flight, and under the map lock no one
+        // can take a new clone.
+        let mut dirty = lock(&self.inner.dirty);
+        let held = 1 + usize::from(dirty.contains_key(&id));
+        if Arc::strong_count(t) != held {
+            return false;
+        }
+        dirty.remove(&id);
+        threads.remove(&id);
+        true
+    }
+
+    /// Number of threads currently held in memory.
+    pub fn loaded_threads(&self) -> usize {
+        lock(&self.inner.threads).len()
+    }
+}
+
+/// Takes the exclusive lock on `<dir>/LOCK`, waiting up to `LOCK_WAIT`.
+fn lock_dir(dir: &Path) -> anyhow::Result<File> {
+    let path = dir.join("LOCK");
+    let f = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    let until = Instant::now() + LOCK_WAIT;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                anyhow::bail!("{} is in use by another FileStore", dir.display())
+            }
+            Err(TryLockError::Error(e)) => return Err(e.into()),
+        }
+    }
 }
 
 fn file_id(thread: &Address) -> Hash {
@@ -151,7 +230,7 @@ impl Inner {
     fn path_of(&self, id: &Hash) -> PathBuf {
         let mut name = String::with_capacity(68);
         for b in id {
-            name.push_str(&format!("{b:02x}"));
+            let _ = write!(name, "{b:02x}");
         }
         name.push_str(".log");
         self.dir.join(name)
@@ -195,7 +274,7 @@ impl Inner {
             .get_or_try_init(|| async {
                 let path = t.path.clone();
                 let scan =
-                    tokio::task::spawn_blocking(move || segment::scan_file(&path, None, false))
+                    tokio::task::spawn_blocking(move || segment::scan_file(&path, None, None))
                         .await??;
                 if scan.torn {
                     self.torn.fetch_add(1, Ordering::Relaxed);
@@ -220,13 +299,6 @@ impl Inner {
         payload: Vec<u8>,
     ) -> anyhow::Result<u64> {
         let st = self.load(&t).await?;
-        loop {
-            let over = lock(st).tail_bytes > MAX_TAIL_BYTES;
-            if !over {
-                break;
-            }
-            sync::sync_thread(self, &t).await?;
-        }
         let seq = {
             let mut s = lock(st);
             let entry = pb::LogEntry {
@@ -245,6 +317,14 @@ impl Inner {
                 "entry too large: {} bytes",
                 frame.len()
             );
+            if !s.tail.is_empty() && s.tail_bytes + frame.len() > MAX_TAIL_BYTES {
+                drop(s);
+                self.wake.notify_one();
+                return Err(StoreError::Busy {
+                    retry_after: self.window,
+                }
+                .into());
+            }
             s.head_seq = entry.seq;
             s.head_hash = hash;
             s.tail_bytes += frame.len();
@@ -265,11 +345,18 @@ impl Inner {
             return check_empty(seq, hash);
         };
         let st = self.load(&t).await?;
-        let (head_seq, durable_seq, durable_bytes, tail) = {
+        // Only the tail entries the caller is missing, plus the hash of #seq
+        // if it is in the tail.
+        let (head_seq, durable_seq, durable_bytes, tail, tail_mark) = {
             let s = lock(st);
-            let tail: Vec<(pb::LogEntry, Hash)> =
-                s.tail.iter().map(|p| (p.entry.clone(), p.hash)).collect();
-            (s.head_seq, s.durable_seq, s.durable_bytes, tail)
+            let tail: Vec<pb::LogEntry> = s
+                .tail
+                .iter()
+                .filter(|p| p.entry.seq > seq)
+                .map(|p| p.entry.clone())
+                .collect();
+            let mark = s.tail.iter().find(|p| p.entry.seq == seq).map(|p| p.hash);
+            (s.head_seq, s.durable_seq, s.durable_bytes, tail, mark)
         };
         if seq > head_seq {
             return Err(StoreError::SeqAhead {
@@ -279,34 +366,34 @@ impl Inner {
             .into());
         }
         // Read and verify the whole durable prefix, so tampering anywhere
-        // in the file errors (no offset index in the spike).
-        let mut all = if durable_bytes > 0 {
+        // in the file errors (no offset index in the spike); keep only the
+        // entries after `seq`.
+        let scan = if durable_bytes > 0 {
             let path = t.path.clone();
             tokio::task::spawn_blocking(move || {
-                segment::scan_file(&path, Some(durable_bytes), true)
+                segment::scan_file(&path, Some(durable_bytes), Some(seq))
             })
             .await??
-            .entries
         } else {
-            Vec::new()
+            segment::Scan {
+                mark: (seq == 0).then_some(ZERO),
+                ..Default::default()
+            }
         };
-        if all.len() as u64 != durable_seq {
+        if scan.head_seq != durable_seq {
             return Err(StoreError::Corrupt {
                 path: t.path.clone(),
                 offset: durable_bytes,
             }
             .into());
         }
-        all.extend(tail);
-        let at = if seq == 0 {
-            ZERO
-        } else {
-            all[seq as usize - 1].1
-        };
-        if at != hash {
+        let at = scan.mark.or(tail_mark);
+        if at != Some(hash) {
             return Err(StoreError::HashMismatch { seq }.into());
         }
-        Ok(all.into_iter().skip(seq as usize).map(|(e, _)| e).collect())
+        let mut out: Vec<pb::LogEntry> = scan.entries.into_iter().map(|(e, _)| e).collect();
+        out.extend(tail);
+        Ok(out)
     }
 
     async fn head(&self, t: Option<Arc<ThreadLog>>) -> anyhow::Result<(u64, Hash)> {
