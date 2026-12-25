@@ -191,7 +191,10 @@ fn one_mb_three_files_under_eight_threads_keeps_a_suffix() {
     let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, PER_THREAD);
-    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
+    assert!(
+        assert_global_suffix(&lines, total) > 0,
+        "nothing was pruned"
+    );
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -272,7 +275,10 @@ fn one_old_file_is_the_floor() {
     let total = write_through_mutex(dir.path(), rotation, 4, 0..1200, LEN, 0); // 4.8 MB
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, 4, 1200);
-    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
+    assert!(
+        assert_global_suffix(&lines, total) > 0,
+        "nothing was pruned"
+    );
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -288,7 +294,11 @@ fn a_hundred_files_prune_nothing_below_the_cap() {
     let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     let starts = assert_suffix(&lines, THREADS, PER_THREAD);
-    assert_eq!(starts, [Some(0); THREADS], "a line was pruned below the cap");
+    assert_eq!(
+        starts,
+        [Some(0); THREADS],
+        "a line was pruned below the cap"
+    );
     assert_eq!(assert_global_suffix(&lines, total), 0, "a line was pruned");
     // 12 MB in files of a little over 1 MB each.
     let count = names(dir.path()).len();
@@ -351,7 +361,10 @@ fn spec_defaults_under_sixteen_threads_keep_a_suffix() {
     let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, PER_THREAD);
-    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
+    assert!(
+        assert_global_suffix(&lines, total) > 0,
+        "nothing was pruned"
+    );
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -382,7 +395,10 @@ fn a_hundred_files_past_the_cap_keep_a_suffix() {
     let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, PER_THREAD);
-    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
+    assert!(
+        assert_global_suffix(&lines, total) > 0,
+        "nothing was pruned"
+    );
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
