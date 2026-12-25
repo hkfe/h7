@@ -750,8 +750,9 @@ mod props {
         }
 
         #[test]
-        fn an_offset_out_of_range_is_refused(h in 0i64..100, m in 0i64..100) {
-            prop_assume!(h > 23 || m > 59);
+        fn an_offset_out_of_range_is_refused(
+            (h, m) in prop_oneof![(24i64..100, 0i64..100), (0i64..100, 60i64..100)],
+        ) {
             let text = format!("2026-12-17T10:04:05+{h:02}:{m:02}");
             prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
         }

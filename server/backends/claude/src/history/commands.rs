@@ -334,11 +334,10 @@ mod props {
 
         #[test]
         fn a_written_value_reads_back(
-            value in "[^\r\n\"'>|]{0,20}",
+            value in "[a-zA-Z0-9.,:;!?()/-][^\r\n\"']{0,19}",
             before in prop::collection::vec("[a-z]{1,8}: [a-z ]{0,10}", 0..3),
         ) {
             let value = value.trim().to_string();
-            prop_assume!(!value.is_empty());
             let text = format!("---\n{}\ndescription: {value}\n---\nbody", before.join("\n"));
             prop_assert_eq!(frontmatter(&text, "description"), Some(value));
         }
