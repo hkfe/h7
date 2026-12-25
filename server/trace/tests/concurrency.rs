@@ -19,9 +19,10 @@ use opentelemetry::trace::{SpanId, TracerProvider as _};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider};
 use tracing_subscriber::layer::SubscriberExt;
 
-const THREADS: usize = 8;
-const CHAINS: u16 = 64;
-const DEPTH: u16 = 8;
+// Smaller under Miri, which also checks these threads for data races.
+const THREADS: usize = if cfg!(miri) { 3 } else { 8 };
+const CHAINS: u16 = if cfg!(miri) { 3 } else { 64 };
+const DEPTH: u16 = if cfg!(miri) { 3 } else { 8 };
 
 fn assert_send_sync<T: Send + Sync>() {}
 fn assert_send<T: Send>() {}
@@ -199,12 +200,13 @@ fn a_small_cache_under_contention_stays_bounded_and_in_trace() {
 // no line is split across files or interleaved with another.
 #[test]
 fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
-    const LINES: usize = 300;
+    const MAX_BYTES: u64 = if cfg!(miri) { 300 } else { 4096 };
+    const LINES: usize = if cfg!(miri) { 20 } else { 300 };
     let dir = tempfile::tempdir().unwrap();
     let log = RotatingLog::open(
         dir.path(),
         LogRotation {
-            max_bytes: 4096,
+            max_bytes: MAX_BYTES,
             files: 256,
         },
     )
@@ -237,7 +239,7 @@ fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.len() % 60, 0, "{}: a line was split", path.display());
         assert!(
-            text.len() <= 4096 + 60,
+            u64::try_from(text.len()).unwrap() <= MAX_BYTES + 60,
             "{}: {}",
             path.display(),
             text.len()
