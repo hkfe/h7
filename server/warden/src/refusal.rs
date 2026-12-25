@@ -1,11 +1,15 @@
 //! Coded refusals. Messages carry no code; `code()` does. Task 13 joins
 //! them to `h7_errors::Coded`, Plan 11 registers the codes.
 
-/// Why the Warden refused an envelope.
+/// Why the Warden refused an envelope. Peer-supplied text (node, owner,
+/// level, workspace, path, tool) renders with `{:?}` so control characters
+/// and ANSI escapes reach logs and the TUI escaped, never raw.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
     #[error("no grant on this envelope")]
     GrantMissing,
+    /// Carries only the verifier's error kind: never token bytes or block
+    /// contents, since refusals reach logs and peers.
     #[error("the grant is not valid: {0}")]
     GrantInvalid(String),
     #[error("the grant was issued by a key this node does not trust")]
@@ -14,11 +18,11 @@ pub enum Refusal {
     GrantExpired,
     #[error("the grant reference was never presented by this sender on this link")]
     GrantUnknownRef,
-    #[error("the sender's node {0} is not the node this link authenticated")]
+    #[error("the sender's node {0:?} is not the node this link authenticated")]
     GrantSenderMismatch(String),
-    #[error("the grant belongs to owner {0}, not to the receiver's owner")]
+    #[error("the grant belongs to owner {0:?}, not to the receiver's owner")]
     GrantOwnerMismatch(String),
-    #[error("isolation level {0} cannot be enforced on this node")]
+    #[error("isolation level {0:?} cannot be enforced on this node")]
     IsolationUnavailable(String),
     #[error("tool {0:?} is not in the grant")]
     ToolNotGranted(String),
@@ -26,11 +30,11 @@ pub enum Refusal {
     ToolPathsUnknown(String),
     #[error("the grant gives no workspace")]
     NoWorkspace,
-    #[error("workspace {0} is not on this node")]
+    #[error("workspace {0:?} is not on this node")]
     WorkspaceUnknown(String),
-    #[error("{0} is outside the workspace")]
+    #[error("{0:?} is outside the workspace")]
     PathOutsideWorkspace(String),
-    #[error("{0} is read-only under this grant")]
+    #[error("{0:?} is read-only under this grant")]
     ReadOnly(String),
     #[error("the token budget is used up")]
     TokenBudget,
