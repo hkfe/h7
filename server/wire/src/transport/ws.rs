@@ -5,17 +5,30 @@
 //! Plain `ws://` would carry grant tokens in clear, so `listen` takes
 //! loopback IP literals only (`h7/wire_public_listen`); TLS comes from the
 //! gateway in front (Decision 16), which serves ProtoWire on a WebSocket it
-//! accepted itself through [`ws_conn`].
+//! accepted itself through [`ws_conn`]. `dial` is loopback only for the same
+//! reason.
+//!
+//! `max_frame` is enforced both ways: sending an envelope over it fails with
+//! `h7/wire_frame_too_large` and leaves the link up, as the pipe and QUIC
+//! frame codec do; receiving one ends the link with the same code.
+//!
+//! `listen` does no browser `Origin` check: any web page can open a socket
+//! to it (the handshake and admission still stop unadmitted keys).
+//! Browser-facing listeners go through the gateway, which checks `Origin`.
+//! `accept` upgrades one client at a time, each capped at
+//! [`UPGRADE_TIMEOUT`].
 
 use std::io;
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt, future};
+use futures_util::{Sink, StreamExt, future};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
-use tokio_tungstenite::tungstenite::error::ProtocolError;
+use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
@@ -49,14 +62,15 @@ impl WsTransport {
 /// Reading ends with `Ok(None)` on a closing handshake and also when the
 /// peer went away without one (reset, end of stream), as the `EnvelopeRx`
 /// contract asks. Sending once the socket is closed gives `WireError::Closed`.
+/// An envelope over the socket's `max_message_size` is refused on send with
+/// `WireError::FrameTooLarge`, and the link stays usable.
 pub fn ws_conn<S>(ws: WebSocketStream<S>, remote: String) -> Conn
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let max = ws.get_config().max_message_size;
     let (sink, stream) = ws.split();
-    let sink = sink
-        .sink_map_err(send_error)
-        .with(|b: Bytes| future::ready(Ok::<Message, WireError>(Message::Binary(b))));
+    let sink = BinarySink { inner: sink, max };
     let stream = stream.filter_map(|m| {
         future::ready(match m {
             Ok(Message::Binary(b)) => Some(Ok(b)),
@@ -65,6 +79,12 @@ where
             Ok(Message::Ping(_) | Message::Pong(_) | Message::Close(_) | Message::Frame(_)) => None,
             // The stream is fused after an error, so skipping one ends it.
             Err(e) if peer_gone(&e) => None,
+            Err(WsError::Capacity(CapacityError::MessageTooLong { size, max_size })) => {
+                Some(Err(WireError::FrameTooLarge {
+                    len: size as u64,
+                    max: max_size,
+                }))
+            }
             Err(e) => Some(Err(WireError::from(e))),
         })
     });
@@ -78,6 +98,45 @@ where
             channel_binding: None,
         },
     )
+}
+
+/// Sends each frame as one binary message, refusing frames over `max`
+/// before they reach the socket. (`SinkExt::with` cannot do this: an error
+/// from its closure leaves it unusable.)
+struct BinarySink<Si> {
+    inner: Si,
+    max: Option<usize>,
+}
+
+impl<Si> Sink<Bytes> for BinarySink<Si>
+where
+    Si: Sink<Message, Error = WsError> + Unpin,
+{
+    type Error = WireError;
+
+    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Pin::new(&mut self.inner).poll_ready(cx).map_err(send_error)
+    }
+
+    fn start_send(mut self: Pin<&mut Self>, item: Bytes) -> Result<(), WireError> {
+        if let Some(max) = self.max.filter(|max| item.len() > *max) {
+            return Err(WireError::FrameTooLarge {
+                len: item.len() as u64,
+                max,
+            });
+        }
+        Pin::new(&mut self.inner)
+            .start_send(Message::Binary(item))
+            .map_err(send_error)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Pin::new(&mut self.inner).poll_flush(cx).map_err(send_error)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Pin::new(&mut self.inner).poll_close(cx).map_err(send_error)
+    }
 }
 
 /// The peer closed, or went away without closing.
@@ -136,11 +195,17 @@ impl Transport for WsTransport {
         "ws"
     }
 
+    /// `target` is a loopback IP literal and port, like `listen` takes:
+    /// plain `ws://` would carry grant tokens in clear across the network.
+    /// Host names are refused with `h7/wire_endpoint`, public IPs with
+    /// `h7/wire_public_listen` (before anything is dialed).
     fn dial(&self, target: &str) -> BoxFut<'_, Result<Conn, WireError>> {
-        let url = format!("ws://{target}/h7");
-        let remote = format!("ws:{target}");
+        let target = target.to_owned();
         let config = self.config();
         Box::pin(async move {
+            let addr = loopback_addr(&target)?;
+            let url = format!("ws://{addr}/h7");
+            let remote = format!("ws:{addr}");
             let (ws, _resp) =
                 tokio_tungstenite::connect_async_with_config(url, Some(config), true).await?;
             Ok(ws_conn::<MaybeTlsStream<TcpStream>>(ws, remote))
@@ -154,14 +219,7 @@ impl Transport for WsTransport {
         let at = at.to_owned();
         let config = self.config();
         Box::pin(async move {
-            let addr: SocketAddr = at.parse().map_err(|_| WireError::BadEndpoint {
-                endpoint: format!("ws:{at}"),
-            })?;
-            if !addr.ip().is_loopback() {
-                return Err(WireError::PublicListen {
-                    endpoint: format!("ws:{at}"),
-                });
-            }
+            let addr = loopback_addr(&at)?;
             let inner = TcpListener::bind(addr).await?;
             let local = inner.local_addr()?;
             let listener: Box<dyn Listener> = Box::new(WsListener {
@@ -172,4 +230,17 @@ impl Transport for WsTransport {
             Ok(listener)
         })
     }
+}
+
+/// Parses `at` as an IP literal and port and refuses non-loopback IPs.
+fn loopback_addr(at: &str) -> Result<SocketAddr, WireError> {
+    let addr: SocketAddr = at.parse().map_err(|_| WireError::BadEndpoint {
+        endpoint: format!("ws:{at}"),
+    })?;
+    if !addr.ip().is_loopback() {
+        return Err(WireError::PublicListen {
+            endpoint: format!("ws:{at}"),
+        });
+    }
+    Ok(addr)
 }
