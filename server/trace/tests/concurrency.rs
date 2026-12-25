@@ -177,7 +177,10 @@ fn a_small_cache_under_contention_stays_bounded_and_in_trace() {
     }
     provider.force_flush().unwrap();
     let spans = exporter.get_finished_spans().unwrap();
-    assert_eq!(spans.len(), THREADS * usize::from(CHAINS) * usize::from(DEPTH));
+    assert_eq!(
+        spans.len(),
+        THREADS * usize::from(CHAINS) * usize::from(DEPTH)
+    );
     for span in &spans {
         let tree = span
             .attributes
@@ -216,7 +219,7 @@ fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
             std::thread::spawn(move || {
                 barrier.wait();
                 for n in 0..LINES {
-                    let line = format!("t{t:02} n{n:04} {}\n", "x".repeat(47)); // 60 bytes
+                    let line = format!("t{t:02} n{n:04} {}\n", "x".repeat(49)); // 60 bytes
                     writer.write_all(line.as_bytes()).unwrap();
                 }
             })
@@ -233,7 +236,12 @@ fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
         let path = entry.unwrap().path();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.len() % 60, 0, "{}: a line was split", path.display());
-        assert!(text.len() <= 4096 + 60, "{}: {}", path.display(), text.len());
+        assert!(
+            text.len() <= 4096 + 60,
+            "{}: {}",
+            path.display(),
+            text.len()
+        );
         for line in text.lines() {
             assert_eq!(line.len(), 59, "{line:?}");
             *seen.entry(line.to_owned()).or_insert(0u32) += 1;
