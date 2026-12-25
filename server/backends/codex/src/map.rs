@@ -287,7 +287,10 @@ impl Mapper {
                 };
             }
             _ => {
-                return Event::warn(codes::UNSUPPORTED, format!("codex: unsupported request {method}"));
+                return Event::warn(
+                    codes::UNSUPPORTED,
+                    format!("codex: unsupported request {method}"),
+                );
             }
         };
         self.pending
@@ -312,7 +315,10 @@ impl Mapper {
 }
 
 fn declined(what: &str, why: &str) -> Event {
-    Event::warn(codes::DECLINED, format!("codex: declined {what} because {why}."))
+    Event::warn(
+        codes::DECLINED,
+        format!("codex: declined {what} because {why}."),
+    )
 }
 
 fn request_key(id: &Id) -> String {
