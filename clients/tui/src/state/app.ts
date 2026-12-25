@@ -14,7 +14,6 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
-export type { Server } from "../connection/port"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
@@ -47,6 +46,8 @@ import { Questions, type Step } from "./questions"
 import { Reveal } from "./reveal"
 import { Scroll, type ScrollSpot } from "./scroll"
 import { type Panel, type PluginPopup, type PluginScreen, PluginViews, type Segment } from "./views"
+
+export type { Server } from "../connection/port"
 
 /** A subagent's own event, as `agent_event` carries it. */
 type AgentEvent = Extract<Event, { kind: "agent_event" }>
