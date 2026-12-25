@@ -6,17 +6,28 @@ use h7_config::isolation::{
 use h7_config::{Effective, Enforce, Isolation, Level};
 
 const V: Enforce = Enforce::V0_6;
-const ALL: Enforce = Enforce { worktrees: true, os_sandbox: true, remote: true };
+const ALL: Enforce = Enforce {
+    worktrees: true,
+    os_sandbox: true,
+    remote: true,
+};
 
 fn spec_defaults() -> Isolation {
-    Isolation { default: Level::I0, swarm_workers: Level::I2, max: Level::I3 }
+    Isolation {
+        default: Level::I0,
+        swarm_workers: Level::I2,
+        max: Level::I3,
+    }
 }
 
 #[test]
 fn own_threads_use_the_default() {
     assert_eq!(
         spec_defaults().own_thread(V),
-        Ok(Effective { asked: Level::I0, runs_as: Level::I0 })
+        Ok(Effective {
+            asked: Level::I0,
+            runs_as: Level::I0
+        })
     );
 }
 
@@ -32,19 +43,33 @@ fn swarm_workers_ask_for_i2_and_run_as_i1_for_now() {
 #[test]
 fn a_swarm_worker_is_never_looser_than_its_parent() {
     let iso = spec_defaults();
-    assert_eq!(iso.swarm_worker(Level::I3, V), Err(IsolationError::Unavailable { asked: Level::I3 }));
-    assert_eq!(iso.swarm_worker(Level::I3, ALL).map(|e| e.runs_as), Ok(Level::I3));
+    assert_eq!(
+        iso.swarm_worker(Level::I3, V),
+        Err(IsolationError::Unavailable { asked: Level::I3 })
+    );
+    assert_eq!(
+        iso.swarm_worker(Level::I3, ALL).map(|e| e.runs_as),
+        Ok(Level::I3)
+    );
 }
 
 #[test]
 fn a_child_inherits_its_parent_s_level() {
     let e = spec_defaults().child(Level::I1, None, V).unwrap();
-    assert_eq!(e, Effective { asked: Level::I1, runs_as: Level::I1 });
+    assert_eq!(
+        e,
+        Effective {
+            asked: Level::I1,
+            runs_as: Level::I1
+        }
+    );
 }
 
 #[test]
 fn a_child_may_be_stricter() {
-    let e = spec_defaults().child(Level::I0, Some(Level::I1), V).unwrap();
+    let e = spec_defaults()
+        .child(Level::I0, Some(Level::I1), V)
+        .unwrap();
     assert_eq!(e.asked, Level::I1);
 }
 
@@ -52,7 +77,10 @@ fn a_child_may_be_stricter() {
 fn a_looser_child_is_refused_not_tightened() {
     assert_eq!(
         spec_defaults().child(Level::I1, Some(Level::I0), V),
-        Err(IsolationError::Looser { parent: Level::I1, asked: Level::I0 })
+        Err(IsolationError::Looser {
+            parent: Level::I1,
+            asked: Level::I0
+        })
     );
 }
 
@@ -62,16 +90,26 @@ fn within_is_the_one_never_looser_rule() {
     assert_eq!(Level::I3.within(Level::I1), Ok(()));
     assert_eq!(
         Level::I0.within(Level::I2),
-        Err(IsolationError::Looser { parent: Level::I2, asked: Level::I0 })
+        Err(IsolationError::Looser {
+            parent: Level::I2,
+            asked: Level::I0
+        })
     );
 }
 
 #[test]
 fn nothing_is_stricter_than_max() {
-    let iso = Isolation { default: Level::I0, swarm_workers: Level::I1, max: Level::I1 };
+    let iso = Isolation {
+        default: Level::I0,
+        swarm_workers: Level::I1,
+        max: Level::I1,
+    };
     assert_eq!(
         iso.child(Level::I0, Some(Level::I2), ALL),
-        Err(IsolationError::AboveMax { asked: Level::I2, max: Level::I1 })
+        Err(IsolationError::AboveMax {
+            asked: Level::I2,
+            max: Level::I1
+        })
     );
 }
 
@@ -85,16 +123,34 @@ fn levels_0_6_cannot_enforce_are_refused() {
 
 #[test]
 fn each_refusal_has_its_code_and_next_step() {
-    let looser = IsolationError::Looser { parent: Level::I1, asked: Level::I0 };
-    let above = IsolationError::AboveMax { asked: Level::I4, max: Level::I3 };
+    let looser = IsolationError::Looser {
+        parent: Level::I1,
+        asked: Level::I0,
+    };
+    let above = IsolationError::AboveMax {
+        asked: Level::I4,
+        max: Level::I3,
+    };
     let gone = IsolationError::Unavailable { asked: Level::I3 };
     assert_eq!(looser.code(), ISOLATION_LOOSER);
     assert_eq!(above.code(), ISOLATION_ABOVE_MAX);
     assert_eq!(gone.code(), ISOLATION_UNAVAILABLE);
-    assert_eq!(looser.to_string(), "isolation I0 is looser than its parent's I1");
-    assert_eq!(above.to_string(), "isolation I4 is stricter than isolation.max = I3");
+    assert_eq!(
+        looser.to_string(),
+        "isolation I0 is looser than its parent's I1"
+    );
+    assert_eq!(
+        above.to_string(),
+        "isolation I4 is stricter than isolation.max = I3"
+    );
     assert_eq!(gone.to_string(), "isolation I3 cannot be enforced yet");
     assert_eq!(looser.next_step(), "start the child at I1 or stricter");
-    assert_eq!(above.next_step(), "ask for I3 or looser, or raise isolation.max in config.toml");
-    assert_eq!(gone.next_step(), "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)");
+    assert_eq!(
+        above.next_step(),
+        "ask for I3 or looser, or raise isolation.max in config.toml"
+    );
+    assert_eq!(
+        gone.next_step(),
+        "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
+    );
 }
