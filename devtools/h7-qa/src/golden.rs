@@ -145,16 +145,17 @@ pub fn normalize(message: &Value, paths: &[(&str, String)], names: &mut Names) -
     if out["event"]["kind"] == "session_updated"
         && let Some(session) = out["event"]["session"].as_object_mut()
     {
-        session.shift_remove("busy");
-        session.shift_remove("rev");
+        session.remove("busy");
+        session.remove("rev");
     }
     // A request's id says nothing about what was shown.
     if let Some(object) = out.as_object_mut()
         && message["type"] == "transcript"
     {
-        object.shift_remove("id");
+        object.remove("id");
     }
-    out
+    // Sorted again: with `preserve_order` a removal moves the last key.
+    sorted(&out)
 }
 
 fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
@@ -323,7 +324,7 @@ impl Threads {
             .map(|record| {
                 let mut record = record.clone();
                 if let Some(object) = record.as_object_mut() {
-                    object.shift_remove("rev");
+                    object.remove("rev");
                 }
                 record
             })
@@ -658,7 +659,7 @@ pub fn render(lines: &[Value]) -> String {
                 // `behavior` (allow, deny) as the kind.
                 let mut answer = line["answer"].clone();
                 if let Some(object) = answer.as_object_mut()
-                    && let Some(behavior) = object.shift_remove("behavior")
+                    && let Some(behavior) = object.remove("behavior")
                 {
                     object.insert("kind".into(), behavior);
                 }
@@ -677,8 +678,9 @@ pub fn render(lines: &[Value]) -> String {
                 for mut record in sessions {
                     let id = record["session_id"].as_str().unwrap_or("?").to_string();
                     if let Some(object) = record.as_object_mut() {
-                        object.shift_remove("session_id");
+                        object.remove("session_id");
                     }
+                    let record = sorted(&record);
                     out.push_str(&format!("{client}  threads  {id}  {record}\n"));
                 }
             }
@@ -703,11 +705,11 @@ pub fn render(lines: &[Value]) -> String {
 fn row(client: &str, at: &str, item: &Value) -> String {
     let kind = item["kind"].as_str().unwrap_or("?");
     let mut rest = item.as_object().cloned().unwrap_or_default();
-    rest.shift_remove("kind");
+    rest.remove("kind");
     let rest = match (rest.len(), rest.get("text")) {
         (0, _) => String::new(),
         (1, Some(text)) => text.to_string(),
-        _ => Value::Object(rest).to_string(),
+        _ => sorted(&Value::Object(rest)).to_string(),
     };
     format!("{client}  {at}  {kind}  {rest}")
         .trim_end()
@@ -1059,7 +1061,7 @@ async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
         return Err(why);
     }
     lines.extend(answers(&capture.claude_logs, &paths, &mut names));
-    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let jsonl: String = lines.iter().map(|l| format!("{}\n", sorted(l))).collect();
     let text = render(&lines);
     Ok((jsonl, text))
 }
