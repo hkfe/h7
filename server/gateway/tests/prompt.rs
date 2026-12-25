@@ -53,10 +53,7 @@ fn the_first_answer_wins() {
     );
     assert_eq!(b.pop(), None);
     assert!(!b.is_open(&a(P1)));
-    assert!(
-        !b.open(prompt(P1, 1_000)),
-        "decided: wait for the owner"
-    );
+    assert!(!b.open(prompt(P1, 1_000)), "decided: wait for the owner");
 }
 
 #[test]
