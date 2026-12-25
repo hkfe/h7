@@ -39,3 +39,21 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## h7-services-gen
+
+`services_gen_grammar` (field types, rates, error-message placeholders),
+`services_gen_schema` (one schema file as TOML through lower, validate,
+lock and every emitter: a schema that validates must generate) and
+`services_gen_lock` (`fields.lock` text) call the generator directly and
+have no seeds in h7-fuzz-targets. Seed `services_gen_schema` with the
+sample schema:
+
+```
+mkdir -p /tmp/sg && cp server/services/gen/tests/fixtures/sample/*.toml /tmp/sg/
+cargo +nightly fuzz run services_gen_schema /tmp/sg --fuzz-dir devtools/fuzz
+```
+
+The same checks run on every `cargo test` as property tests in
+`server/services/gen/tests/fuzz.rs`. Commit a crash there as a
+regression test with its fix.
