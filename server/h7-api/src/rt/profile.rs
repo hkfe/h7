@@ -40,6 +40,8 @@ struct Stat {
     host: bool,
     count: u64,
     max: Duration,
+    /// Time spent in it in all.
+    total: Duration,
     recent: VecDeque<Duration>,
 }
 
@@ -93,6 +95,7 @@ impl Profile {
             stat.host = host;
             stat.count += 1;
             stat.max = stat.max.max(took);
+            stat.total = stat.total.saturating_add(took);
             keep(&mut stat.recent, took);
             if !host {
                 keep(&mut self.recent, took);
@@ -121,6 +124,7 @@ impl Profile {
                     count: stat.count,
                     p95: p95(&mut recent),
                     max: stat.max,
+                    total: stat.total,
                 }
             })
             .collect();
@@ -139,6 +143,7 @@ impl Profile {
             calls: own().map(|stat| stat.count).sum(),
             p95: p95(&mut self.recent.iter().copied().collect::<Vec<_>>()),
             max: own().map(|stat| stat.max).max().unwrap_or_default(),
+            total: own().map(|stat| stat.total).sum(),
             heap,
             recomputes: self.recomputes,
             per_second,
@@ -171,6 +176,8 @@ pub struct Report {
     pub p95: Duration,
     /// Over all its entries but host work.
     pub max: Duration,
+    /// Time spent in all its entries but host work, for sorting by total.
+    pub total: Duration,
     /// The bytes its heap holds.
     pub heap: usize,
     /// Computeds, `ForValues` and `ForPairs` runs, in all.
@@ -188,6 +195,8 @@ pub struct EntryReport {
     pub count: u64,
     pub p95: Duration,
     pub max: Duration,
+    /// Time spent in it in all, for "slowest handlers".
+    pub total: Duration,
 }
 
 #[cfg(test)]
@@ -220,6 +229,7 @@ mod tests {
         assert_eq!(event.count, SAMPLES as u64 + 1);
         assert_eq!(event.max, ms(500));
         assert_eq!(event.p95, ms(2));
+        assert_eq!(event.total, ms(500 + 2 * SAMPLES as u64));
     }
 
     #[test]
@@ -293,6 +303,7 @@ mod tests {
         assert_eq!(report.calls, 10);
         assert_eq!(report.p95, ms(40));
         assert_eq!(report.max, ms(40));
+        assert_eq!(report.total, ms(400));
         let count = |name: &str| {
             (report.entries.iter())
                 .find(|e| e.name == name)
@@ -311,6 +322,7 @@ mod tests {
         let report = profile.report("a", 0, now);
         assert_eq!(report.load, ms(7));
         assert_eq!(report.calls, 0);
+        assert_eq!(report.total, Duration::ZERO);
         assert!(report.entries.is_empty());
     }
 }

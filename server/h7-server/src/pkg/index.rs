@@ -88,6 +88,10 @@ pub struct Build {
     /// for nothing, so no prompt is made for it.
     #[serde(default)]
     pub grants: Option<Grants>,
+    /// This version's release notes (its CHANGELOG.md entry), as CI
+    /// copies them; the registry's Updates tab shows their first line.
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 fn any() -> VersionReq {

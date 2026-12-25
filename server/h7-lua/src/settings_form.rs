@@ -171,8 +171,9 @@ pub fn build(
 }
 
 /// What saving `value` for setting `s` writes: `None` removes the key
-/// (the default, or unset), or why it cannot be saved.
-fn change_for(s: &Setting, value: &J) -> Result<Option<toml::Value>, String> {
+/// (the default, or unset), or why it cannot be saved. Also used by
+/// `Plugins:SaveSettings` (h7-server's plugins_v2).
+pub fn change_for(s: &Setting, value: &J) -> Result<Option<toml::Value>, String> {
     if s.secret {
         return Err("a secret is not set here: put it in secrets.toml".into());
     }
@@ -223,7 +224,7 @@ fn typed_items(kind: &Kind, value: toml::Value) -> toml::Value {
 
 /// The older names of setting `s` to clear with it: not one another
 /// setting is or was also called.
-fn old_names(m: &Manifest, s: &Setting) -> Vec<String> {
+pub fn old_names(m: &Manifest, s: &Setting) -> Vec<String> {
     (s.renamed_from.iter())
         .filter(|old| {
             !(m.settings.iter()).any(|o| {

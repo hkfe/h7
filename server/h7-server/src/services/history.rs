@@ -282,6 +282,8 @@ pub fn claude_entries(marked: Vec<h7_history::MarkedEntry>) -> Vec<Entry> {
                 post_tokens: 0,
                 at_ms,
             }),
+            // For the subagents' states; nothing the chat shows.
+            E::TaskEnded { .. } => {}
         }
     }
     out

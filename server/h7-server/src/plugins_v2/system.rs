@@ -40,7 +40,7 @@ use crate::services::approvals::{
 use crate::services::backends::{BackendInfo, BackendsHost, Choice};
 use crate::services::exec::{ExecParams, RunResult, RunSpec};
 use crate::services::git::Places as GitPlaces;
-use crate::services::sessions::SessionsService;
+use crate::services::sessions::{SessionsService, limits_table};
 use crate::services::tasks::{self, Promise};
 use crate::services::workspace::{Folder, plain_name};
 use crate::services::{Caller, value};
@@ -178,14 +178,9 @@ pub(super) fn later<T: Send + 'static>(
         .name("plugins-v2-work".into())
         .spawn(move || {
             let result = work();
-            let vm = (me.upgrade()).and_then(|inner| {
-                inner
-                    .state()
-                    .plugins
-                    .get(&plugin)
-                    .and_then(|p| p.vm.clone())
-            });
-            let Some(vm) = vm else { return };
+            let Some(vm) = vm_once_loaded(&me, &plugin) else {
+                return;
+            };
             let _ = vm.run_as(Entry::Event, "settle", move |lua| {
                 let Some(promise) = waiting(lua).0.borrow_mut().remove(&id) else {
                     return Ok(());
@@ -208,6 +203,25 @@ pub(super) fn later<T: Send + 'static>(
         ));
     }
     Ok(future)
+}
+
+/// The VM of `plugin`. One that asked while it loads has none yet, and the
+/// answer may be quick: it waits for the load to end, which has a deadline.
+fn vm_once_loaded(me: &Weak<Inner>, plugin: &str) -> Option<VmHandle> {
+    loop {
+        {
+            let inner = me.upgrade()?;
+            let state = inner.state();
+            let found = state.plugins.get(plugin)?;
+            if let Some(vm) = &found.vm {
+                return Some(vm.clone());
+            }
+            if !state.lazy.is_loading(plugin) && !found.reloading {
+                return None;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The scopes `grant` holds of `service`, declared and implied.
@@ -338,6 +352,7 @@ fn backend_of(core: &Core, lua: &Lua, session: &Value) -> mlua::Result<String> {
 pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
     let unavailable = |why: String| thrown("h7/unavailable", format!("Backends: {why}"));
     let (c1, c2, c3) = (core.clone(), core.clone(), core.clone());
+    let (c6, p6) = (core.clone(), grant.plugin().to_string());
     let methods = vec![
         method(lua, "Backends", "Get", move |lua, id: String| {
             let host = c1.backends().map_err(unavailable)?;
@@ -367,6 +382,35 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
                 Ok(host.model_label(&backend, &model))
             },
         )?,
+        method(lua, "Backends", "Usage", move |lua, id: String| {
+            let host = c6.backends().map_err(unavailable)?;
+            let info = (host.get(&id))
+                .ok_or_else(|| bad_argument(format!("Backends:Usage: no backend {id:?}")))?;
+            let (driver, plan) = (host.driver(&id), c6.plan_limits.clone());
+            // One turned off is not run.
+            let driver = driver.filter(|_| info.enabled);
+            let work = move || {
+                let asked = driver.map(|d| d.check_usage(USAGE_WAIT));
+                match asked {
+                    Some(Ok(Some(limits))) => Ok(Some(limits)),
+                    Some(Err(e)) => Err(H7Error {
+                        code: "h7/unavailable".into(),
+                        message: format!("{}: {e}", info.name),
+                        retry: None,
+                        after_ms: None,
+                        details: None,
+                    }),
+                    _ => Ok(plan.last(
+                        &id,
+                        crate::services::Clock::now_ms(&crate::services::SystemClock),
+                    )),
+                }
+            };
+            later(lua, &c6.me, &p6, work, |lua, limits| match limits {
+                Some(limits) => Ok(Value::Table(limits_table(lua, &limits)?)),
+                None => Ok(Value::Nil),
+            })
+        })?,
     ];
     let (c4, plugin) = (core.clone(), grant.plugin().to_string());
     let (c5, p5, held) = (core.clone(), plugin.clone(), scopes(grant, "Backends"));
@@ -392,6 +436,9 @@ pub(super) fn backends_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua
     ];
     table(lua, methods, props)
 }
+
+/// How long `Backends:Usage` waits for a CLI to say what is left.
+const USAGE_WAIT: Duration = Duration::from_secs(10);
 
 /// The named registry key of a VM's Backends signals.
 const BACKEND_SIGNALS: &str = "h7.v2.backend_signals";

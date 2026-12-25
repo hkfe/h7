@@ -606,8 +606,9 @@ fn an_ask_answers_with_its_cost_and_times_out() {
     assert_eq!(reply.usage.cost_usd, Some(0.0001));
     let asked = headless_log(dir.path());
     assert_eq!(asked["system"], "One line.");
-    // The model may write no more than MaxTokens.
-    assert_eq!(asked["max_output_tokens"], "30");
+    // The model's own cap is never under the floor: past it the call
+    // fails, so a small MaxTokens only cuts the text.
+    assert_eq!(asked["max_output_tokens"], "4096");
     // Thinking the user's settings turn on must not spend that budget.
     assert_eq!(asked["max_thinking_tokens"], "0");
     let log = std::fs::read_to_string(dir.path().join("fake-claude.log")).unwrap();

@@ -9,7 +9,8 @@
 //!   trigger, and the handler runs as a task of the plugin's VM, polled
 //!   by the runtime's pump until it answers.
 //! - **Plugins manage.** Enable, Reload, Costs, Health, Install,
-//!   Update and Remove ([`PluginsManage`]) go in the `Plugins` table next
+//!   Update, Remove, Registry and Detail ([`PluginsManage`]) go in the
+//!   `Plugins` table next
 //!   to Export and Get. They need the `manage` scope, which only plugins
 //!   in the official tier may hold (`apis/plugins/service.toml`); for
 //!   any other plugin they throw `h7/scope_denied`. The manage host is
@@ -59,7 +60,7 @@ use crate::services::{tasks, value};
 /// The manage methods, in `Plugins.d.luau` order.
 /// `Log` is [`super::linked`]'s, on the Log host.
 const MANAGE: &[&str] = &[
-    "Install", "Update", "Remove", "Enable", "Reload", "Costs", "Health",
+    "Install", "Update", "Remove", "Enable", "Reload", "Costs", "Health", "Registry", "Detail",
 ];
 
 /// How long after a `Costs` or `Health` read the pump keeps the VMs'
@@ -227,22 +228,50 @@ impl Extra {
     }
 }
 
-/// Where the package engine reads the registry index: the web, and in
-/// unit tests a folder that is not there, so they never fetch.
+/// Where `H7_PLUGIN_INDEX` says the registry index is: a URL, or a
+/// folder (a mirror; the snapshot and QA sandboxes name one that is not
+/// there, so they never fetch).
+pub const INDEX_ENV: &str = "H7_PLUGIN_INDEX";
+
+/// Where the package engine reads the registry index: `H7_PLUGIN_INDEX`,
+/// else the web, and in unit tests a folder that is not there, so they
+/// never fetch.
 fn index(home: &Path) -> Box<dyn crate::pkg::engine::Source> {
     if cfg!(test) {
         return Box::new(crate::pkg::engine::Folder(home.join("no-index")));
     }
-    Box::new(crate::pkg::engine::Web(
-        crate::pkg::engine::INDEX_URL.into(),
-    ))
+    index_at(std::env::var(INDEX_ENV).ok().as_deref())
 }
 
-/// A VM profile as `PluginCost`.
+/// The index source `at` names (`H7_PLUGIN_INDEX`): a URL, a folder, or
+/// the registry's when it names none.
+fn index_at(at: Option<&str>) -> Box<dyn crate::pkg::engine::Source> {
+    use crate::pkg::engine::{Folder, INDEX_URL, Web};
+    match at.map(str::trim).filter(|at| !at.is_empty()) {
+        Some(url) if url.starts_with("https://") || url.starts_with("http://") => {
+            let base = if url.ends_with('/') {
+                url.to_string()
+            } else {
+                format!("{url}/")
+            };
+            Box::new(Web(base))
+        }
+        Some(folder) => Box::new(Folder(PathBuf::from(folder))),
+        None => Box::new(Web(INDEX_URL.into())),
+    }
+}
+
+/// A VM profile as `PluginCost`. The plugin-wide p95 is nil before its
+/// first call.
 fn cost_of(report: &Report) -> PluginCost {
     let ms = |d: Duration| d.as_secs_f64() * 1000.0;
     PluginCost {
         load_ms: Some(ms(report.load)),
+        trigger: report.trigger.clone(),
+        calls: report.calls,
+        p95_ms: (report.calls > 0).then(|| ms(report.p95)),
+        total_ms: ms(report.total),
+        recomputes_per_sec: report.per_second as f64,
         memory_bytes: report.heap as u64,
         memory_limit: 0,
         entries: (report.entries.iter())
@@ -254,6 +283,7 @@ fn cost_of(report: &Report) -> PluginCost {
                     count: e.count,
                     p95_ms: Some(ms(e.p95)),
                     max_ms: ms(e.max),
+                    total_ms: ms(e.total),
                 }
             })
             .collect(),
@@ -391,12 +421,16 @@ fn laters(lua: &Lua) -> Laters {
 }
 
 /// Settles each manage Future of this VM whose host work ended: whether
-/// any still waits.
+/// any still waits, or one settled now. A settled Future's `Then` and
+/// `Await` run as tasks, which the tasks pump that ran before this has
+/// not seen: the VM must run its tasks again at the next tick, or they
+/// would wait for some other event to wake it.
 fn poll_laters(lua: &Lua) -> bool {
     let Some(found) = lua.app_data_ref::<LatersKey>().map(|l| Rc::clone(&l.0)) else {
         return false;
     };
     let waiting = std::mem::take(&mut *found.borrow_mut());
+    let settled = waiting.len();
     let mut left = Vec::new();
     for (later, promise) in waiting {
         let state = later.call_method::<String>("State", ());
@@ -418,9 +452,10 @@ fn poll_laters(lua: &Lua) -> bool {
             log::write(format!("plugins v2: a manage Future did not settle: {e}"));
         }
     }
+    let settled = settled > left.len();
     let mut now = found.borrow_mut();
     now.extend(left);
-    !now.is_empty()
+    settled || !now.is_empty()
 }
 
 /// A v1 plugin in `scripts/` (a folder, or a loose `.luau` script) as
@@ -612,7 +647,7 @@ impl Inner {
             let lock =
                 lock.get_or_insert_with(|| crate::seed::read_lock(&self.home).unwrap_or_default());
             let shipped = crate::seed::default_intact(&self.home, &name);
-            let manifest = super::parse_manifest(&dir).ok();
+            let manifest = h7_manifest::parse_dir(&dir).ok();
             out.push(PluginInfo {
                 tier: super::tier_of(lock, &name, shipped).as_str().to_string(),
                 version: (manifest.as_ref())

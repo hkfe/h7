@@ -115,9 +115,6 @@ const SCHEMA_KEYS: &[&str] = &[
 const JSON_TYPES: &[&str] = &[
     "object", "array", "string", "number", "integer", "boolean", "null",
 ];
-/// Why a schema-3 manifest may not declare tools in this version.
-const TOOLS_NOT_SERVED: &str = "the Tools service is not available in this version of H7: \
-     it does not serve plugin tools to the agent yet, so remove [tools] and tools from [services]";
 /// The longest `why`, in characters.
 const WHY_MAX: usize = 200;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
@@ -191,30 +188,7 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     errors(ck, t, &mut m, true);
     exports(ck, t, &mut m);
     storage(ck, t, &mut m);
-    if !ck.serve_tools {
-        tools_not_served(ck, t);
-    }
     name.map(|_| m)
-}
-
-/// Refuses `[tools]` and `tools` in `[services]`: this version of H7 does
-/// not serve the Tools service (no MCP server gives the agent plugin
-/// tools, and `h7:GetService("Tools")` throws h7/unavailable), so a
-/// plugin that declares tools would be granted a powerful service at
-/// install and fail when it loads. The rest of `[tools]` is still read,
-/// so its own problems show too.
-fn tools_not_served(ck: &mut Ck<'_>, t: &Table) {
-    let declares = |v: Option<&Value>| {
-        v.and_then(Value::as_table)
-            .is_some_and(|tools| tools.keys().any(|k| !k.starts_with("x-")))
-    };
-    if declares(t.get("tools")) {
-        ck.bad(path!["tools"], TOOLS_NOT_SERVED);
-    }
-    let services = t.get("services").and_then(Value::as_table);
-    if services.is_some_and(|s| s.contains_key("tools")) {
-        ck.bad(path!["services", "tools"], TOOLS_NOT_SERVED);
-    }
 }
 
 /// [`Ck::only`] for a top-level table, naming what replaced a schema-2 key.
