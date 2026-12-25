@@ -211,7 +211,9 @@ impl Inner {
         let window = self.sup.restart_window;
         self.health.remove_if(addr, |_, h| {
             h.cold_until.is_none_or(|u| u <= now)
-                && h.restarts.iter().all(|at| now.duration_since(*at) >= window)
+                && h.restarts
+                    .iter()
+                    .all(|at| now.duration_since(*at) >= window)
         });
     }
 

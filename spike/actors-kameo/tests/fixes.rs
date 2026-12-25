@@ -203,7 +203,10 @@ async fn give_up_counts_undelivered_and_goes_cold() {
 
     match send_msg(&rt, &a, "cold") {
         Err(SendError::Busy(left)) => {
-            assert!(left > BUSY_RETRY && left <= Duration::from_millis(300), "{left:?}")
+            assert!(
+                left > BUSY_RETRY && left <= Duration::from_millis(300),
+                "{left:?}"
+            )
         }
         other => panic!("expected busy while cold, got {other:?}"),
     }
@@ -291,7 +294,10 @@ async fn panic_while_waking_keeps_the_queue() {
     let first = send_msg(&rt, &a, "a").unwrap();
     let second = send_msg(&rt, &a, "b").unwrap();
     assert_eq!(tokio::time::timeout(WAIT, first).await.unwrap().unwrap(), 1);
-    assert_eq!(tokio::time::timeout(WAIT, second).await.unwrap().unwrap(), 2);
+    assert_eq!(
+        tokio::time::timeout(WAIT, second).await.unwrap().unwrap(),
+        2
+    );
     assert_eq!(rt.undelivered(), 0);
     assert_eq!(rt.live(), 1);
 }
