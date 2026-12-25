@@ -230,10 +230,13 @@ retitle = function(session: Session)
 		return
 	end
 	queue.push(session.Id, function(done: () -> ())
+		-- Then also hears of a check that H7 stopped (it ran too long),
+		-- which pcall cannot catch: the queue would wait for it for ever.
 		Tasks:Spawn(function()
-			local ok, err = pcall(checkTitle, session)
-			if not ok then
-				Log:Error("the title check failed", { why = tostring(err) })
+			checkTitle(session)
+		end):Then(function(_value, err: H7Error?)
+			if err then
+				Log:Error("the title check failed", { why = err.message })
 			end
 			done()
 		end)

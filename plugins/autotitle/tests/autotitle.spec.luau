@@ -410,6 +410,23 @@ describe("the plugin", function()
 		expect(#h.Problems):toBe(0)
 	end)
 
+	it("goes on with titles after H7 stopped a check", function()
+		-- pcall cannot catch H7's stop, so the check never says it is over.
+		local stop = true
+		h.Model:Reply(function(_spec: CompleteSpec): string
+			if stop then
+				-- A wait H7 does not allow: it drops the task.
+				stop = false
+				coroutine.yield()
+			end
+			return "Fix the login button"
+		end)
+		prompt("the login button does nothing")
+		expect(h:NameOf(s)):toBeNil()
+		prompt("still broken")
+		expect(h:NameOf(s)):toBe("Fix the login button")
+	end)
+
 	it("shows one notice in all when titles keep failing", function()
 		replies = {}
 		local other = h:Session({
