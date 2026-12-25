@@ -1071,8 +1071,11 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
+ "h7-claude",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
