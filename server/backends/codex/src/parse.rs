@@ -308,7 +308,10 @@ impl CodexParser {
             && depth < self.children.len()
         {
             depth += 1;
-            parent = self.children.get(up.as_str()).and_then(|c| c.parent.as_ref());
+            parent = self
+                .children
+                .get(up.as_str())
+                .and_then(|c| c.parent.as_ref());
         }
         depth
     }
