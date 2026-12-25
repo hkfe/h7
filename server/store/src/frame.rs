@@ -561,10 +561,10 @@ pub fn read_checkpoints(path: &Path) -> io::Result<Vec<Checkpoint>> {
         return Ok(Vec::new());
     }
     let mut out: Vec<Checkpoint> = Vec::new();
-    for chunk in data[IDX_HEADER_LEN..].chunks_exact(CHECKPOINT_LEN) {
-        let mut b = [0u8; CHECKPOINT_LEN];
-        b.copy_from_slice(chunk);
-        let cp = Checkpoint::decode(&b);
+    // A half-written last record is left out.
+    let (records, _) = data[IDX_HEADER_LEN..].as_chunks::<CHECKPOINT_LEN>();
+    for b in records {
+        let cp = Checkpoint::decode(b);
         if out
             .last()
             .is_some_and(|l| cp.seq <= l.seq || cp.end <= l.end)
