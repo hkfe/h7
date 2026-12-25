@@ -231,13 +231,11 @@ impl Budgets {
 
     /// `revive` at `now`: a hold that already ended does not count as held.
     pub(crate) fn revive_at(&self, addr: &Address, now: Instant) -> bool {
-        self.health
-            .remove(addr)
-            .is_some_and(|(_, h)| match h.hold {
-                Some(Until::Revive) => true,
-                Some(Until::At(until)) => until > now,
-                None => false,
-            })
+        self.health.remove(addr).is_some_and(|(_, h)| match h.hold {
+            Some(Until::Revive) => true,
+            Some(Until::At(until)) => until > now,
+            None => false,
+        })
     }
 
     /// Addresses held at `now`. Sweeps stale entries first, so addresses
