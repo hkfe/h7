@@ -1,0 +1,6 @@
+# Local fuzz output, including unreviewed crashes
+/artifacts/
+/corpus/
+/coverage/
+/target/
+/Cargo.lock
