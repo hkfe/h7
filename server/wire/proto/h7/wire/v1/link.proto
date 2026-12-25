@@ -3,7 +3,8 @@
 syntax = "proto3";
 package h7.wire.v1;
 
-// What a key speaks for. Unspecified is read as a node.
+// What a key speaks for. Unspecified (or an unknown value) is refused with
+// h7/wire_handshake, never read as a node.
 enum PeerKind {
   PEER_KIND_UNSPECIFIED = 0;
   PEER_KIND_NODE = 1;
