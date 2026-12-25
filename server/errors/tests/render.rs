@@ -8,12 +8,12 @@ const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 fn spec_example() -> H7Error {
     H7Error::new(PLUGIN_ERROR, "manager stopped")
         .with_cause("src/profile.luau:38 floor() got nil (Costs.Calls missing)")
-        .with_next("it restarts in 30 s, or /plugin reload manager · /plugin log manager")
+        .with_next("it restarts in 30 s, or /plugin reload manager Â· /plugin log manager")
 }
 
 const SPEC_TEXT: &str = "manager stopped: h7/plugin_error
   cause:  src/profile.luau:38 floor() got nil (Costs.Calls missing)
-  next:   it restarts in 30 s, or /plugin reload manager · /plugin log manager";
+  next:   it restarts in 30 s, or /plugin reload manager Â· /plugin log manager";
 
 #[test]
 fn renders_the_spec_example_exactly() {

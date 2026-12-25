@@ -1,1 +1,11 @@
-//! H7 coded errors (spec 10.2). Not written yet.
+//! H7's coded errors (spec 10.2): every error has a code (`h7/<name>`), a
+//! message, a cause and a next step, built on `thiserror` + `miette`, and
+//! renders the same way everywhere.
+
+mod code;
+mod error;
+mod render;
+
+pub use code::{Code, CodeError};
+pub use error::{Coded, H7Error};
+pub use render::{H7Handler, install_hook, render_diagnostic, render_parts};

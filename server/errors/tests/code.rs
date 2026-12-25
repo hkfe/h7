@@ -20,8 +20,17 @@ fn good_codes_parse() {
 #[test]
 fn bad_codes_are_refused() {
     for text in [
-        "", "h7/", "plugin_error", "h7/Plugin", "h7/plugin-error", "h7/_x", "h7/x_", "h7/a__b",
-        "h7/9lives", "h8/x", "h7/x y",
+        "",
+        "h7/",
+        "plugin_error",
+        "h7/Plugin",
+        "h7/plugin-error",
+        "h7/_x",
+        "h7/x_",
+        "h7/a__b",
+        "h7/9lives",
+        "h8/x",
+        "h7/x y",
     ] {
         assert!(Code::parse(text).is_err(), "{text}");
     }
