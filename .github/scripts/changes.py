@@ -288,6 +288,11 @@ GROUPS = {
 # Paths that need no job: docs, the site, packaging and repo meta. Only the
 # tests read this list (every tracked path either plans a job or is here),
 # so a new top-level path is placed by a person, deliberately.
+# The 0.6.0 spike: its own Cargo workspace, excluded from the root one, so
+# no CI job builds it (its devbox run is the gate). plan() drops its paths
+# before matching, so its build.rs plans no release build either.
+SPIKE = ["spike/*"]
+
 NO_JOB = [
     # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
     "devtools/fuzz/*",
@@ -311,6 +316,7 @@ NO_JOB = [
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
     "infra/devbox/*",
+    *SPIKE,
 ]
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
@@ -483,6 +489,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     `base` and `head` the pull request's branches; `platform` why it
     touches platform code (platform_reasons)."""
     labels = set(labels)
+    files = [f for f in files if not matches(f, SPIKE)]
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
