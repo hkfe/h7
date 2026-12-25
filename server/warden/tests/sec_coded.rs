@@ -107,7 +107,7 @@ fn every_refusal_is_listed_and_has_a_next_step() {
     let all = every_refusal("x");
     assert_eq!(all.len(), Refusal::CODES.len());
     let codes: BTreeSet<&str> = all.iter().map(Refusal::code).collect();
-    assert_eq!(codes, Refusal::CODES.into_iter().collect());
+    assert_eq!(codes, Refusal::CODES.into_iter().collect::<BTreeSet<_>>());
     for r in &all {
         assert!(is_code(r.code()), "{}", r.code());
         assert!(!r.next_step().trim().is_empty(), "{} has no next step", r.code());
@@ -268,7 +268,10 @@ type Sender = (u64, &'static str);
 
 /// What Task 11 rule 3 does with a `Grant::Ref`: a cache miss refuses.
 fn by_ref(c: &SenderCache<Sender, u32>, sender: &Sender, r: u64) -> Result<u32, Refusal> {
-    c.get(sender, r).map(|v| *v).ok_or(Refusal::GrantUnknownRef)
+    c.get(sender, r)
+        .as_deref()
+        .copied()
+        .ok_or(Refusal::GrantUnknownRef)
 }
 
 #[test]
@@ -426,24 +429,35 @@ fn vault_errors(dir: &Path) -> Vec<(&'static str, VaultError, &'static str)> {
         ),
     ];
     assert_eq!(cmd.get_envs().count(), 0, "a refused inject puts nothing");
-    #[cfg(unix)]
-    {
-        let open = dir.join("open.toml");
-        write_mode(&open, b"[secrets]\nA = \"sk-canary-5\"", 0o644);
-        out.push((
+    out.extend(unix_vault_errors(dir));
+    out
+}
+
+/// The vault paths that only Unix has: the mode check, and a folder that
+/// opens like a file.
+#[cfg(unix)]
+fn unix_vault_errors(dir: &Path) -> Vec<(&'static str, VaultError, &'static str)> {
+    let open = dir.join("open.toml");
+    write_mode(&open, b"[secrets]\nA = \"sk-canary-5\"", 0o644);
+    let folder = dir.join("folder.toml");
+    std::fs::create_dir(&folder).unwrap();
+    vec![
+        (
             "group or world readable",
             Vault::load(&open).unwrap_err(),
             "h7/vault_too_open",
-        ));
-        let folder = dir.join("folder.toml");
-        std::fs::create_dir(&folder).unwrap();
-        out.push((
+        ),
+        (
             "not a regular file",
             Vault::load(&folder).unwrap_err(),
             "h7/vault_io",
-        ));
-    }
-    out
+        ),
+    ]
+}
+
+#[cfg(not(unix))]
+fn unix_vault_errors(_dir: &Path) -> Vec<(&'static str, VaultError, &'static str)> {
+    Vec::new()
 }
 
 #[test]
@@ -594,17 +608,11 @@ fn every_jail_error_path_is_reached_and_maps_to_a_refusal_code() {
     let dir = tempfile::tempdir().unwrap();
     let mut variants = BTreeSet::new();
     for (case, err) in jail_errors(dir.path()) {
+        // Task 11 rule 7 turns a refused path into PathOutsideWorkspace.
         let (variant, refusal) = match &err {
             JailError::Root(_) => ("root", None),
-            JailError::Outside(p) | JailError::BadPath(p) => (
-                if matches!(err, JailError::Outside(_)) {
-                    "outside"
-                } else {
-                    "bad_path"
-                },
-                // Task 11 rule 7 turns a jail refusal into this.
-                Some(Refusal::PathOutsideWorkspace(p.clone())),
-            ),
+            JailError::Outside(p) => ("outside", Some(Refusal::PathOutsideWorkspace(p.clone()))),
+            JailError::BadPath(p) => ("bad_path", Some(Refusal::PathOutsideWorkspace(p.clone()))),
         };
         variants.insert(variant);
         assert!(!err.to_string().is_empty(), "{case}");
