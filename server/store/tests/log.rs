@@ -122,6 +122,40 @@ async fn background_syncer_makes_durable_without_flush() {
     assert_eq!(s.head(&a).await.unwrap().0, 5);
 }
 
+/// A store dropped while its syncer is mid-pass must free its `LOCK` once
+/// the blocking writes in flight end, even though a reopen blocks the only
+/// runtime thread and the syncer task cannot run again. (The syncer used to
+/// hold the store across `sync_many(..).await`, so this reopen timed out
+/// with `Locked`, and `background_syncer_makes_durable_without_flush` was
+/// flaky the same way.)
+#[tokio::test]
+async fn a_store_dropped_mid_pass_reopens_on_a_current_thread_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    const THREADS: usize = 200;
+    for round in 0..3 {
+        {
+            // One pass picks up all the threads appended within the window.
+            let s = LogStore::open(dir.path(), opts(50)).unwrap();
+            for i in 0..THREADS {
+                s.append(&addr(1000 + i), NewEntry::new(actor(), "user", vec![7u8; 4096]))
+                    .await
+                    .unwrap();
+            }
+            let before = s.syncs();
+            // The first writes of the pass have ended; most are still to come.
+            while s.syncs() == before {
+                tokio::task::yield_now().await;
+            }
+        }
+        let s = LogStore::open(dir.path(), opts(3_600_000))
+            .unwrap_or_else(|e| panic!("round {round}: reopen after a mid-pass drop: {e}"));
+        for i in 0..THREADS {
+            let (seq, _) = s.verify(&addr(1000 + i)).await.unwrap();
+            assert!(seq <= round as u64 + 1, "round {round}: thread {i} at {seq}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn sync_hook_gets_the_durable_heads() {
     let dir = tempfile::tempdir().unwrap();

@@ -21,5 +21,9 @@ proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
+# Model tests only: RUSTFLAGS="--cfg shuttle" (see tests/syncer_model.rs).
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.8"
+
 [lints]
 workspace = true

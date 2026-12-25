@@ -248,6 +248,11 @@ fn lock_dir(dir: &Path) -> Result<File, StoreError> {
     }
 }
 
+/// After a successful sync: the thread's next failure waits one window.
+fn backoff_clear(t: &ThreadLog) {
+    *lock(&t.retry) = Backoff::default();
+}
+
 /// What loading a thread found.
 #[derive(Default)]
 struct Loaded {
@@ -365,9 +370,9 @@ impl LogStore {
     /// the syncer, which stops when the last handle is dropped. Dropping
     /// without `flush_all` loses at most one window. Blocks the calling
     /// thread for up to 2 s while a just-dropped store releases the lock:
-    /// call it at startup (or inside `spawn_blocking`). On a current-thread
-    /// runtime, a reopen right after a drop can time out with `Locked` if
-    /// the old syncer was mid-pass (it cannot finish while `open` blocks).
+    /// call it at startup (or inside `spawn_blocking`). A dropped store's
+    /// background writes run on blocking threads and hold the lock only
+    /// until they end, so this works on a current-thread runtime too.
     pub fn open(dir: &Path, opts: LogOptions) -> Result<Self, StoreError> {
         let rt = tokio::runtime::Handle::try_current().map_err(StoreError::from_task)?;
         let opts = LogOptions {
@@ -576,17 +581,17 @@ impl LogStore {
         let Some(t) = t else {
             return Ok(());
         };
-        if let Some(head) = sync::sync_thread(&self.inner, &t).await? {
+        if let Some(head) = sync::sync_thread(&Arc::downgrade(&self.inner), &t).await? {
             self.inner.run_hook(vec![head]).await;
         }
-        self.inner.backoff_clear(&t);
+        backoff_clear(&t);
         Ok(())
     }
 
     /// Forces every loaded thread's tail to disk (clean shutdown, tests).
     pub async fn flush_all(&self) -> Result<(), StoreError> {
         let all: Vec<_> = lock(&self.inner.threads).values().cloned().collect();
-        let (heads, err) = sync::sync_many(&self.inner, all).await;
+        let (heads, err) = sync::sync_many(&Arc::downgrade(&self.inner), all).await;
         self.inner.run_hook(heads).await;
         err.map_or(Ok(()), Err)
     }
@@ -833,10 +838,6 @@ impl Inner {
             MAX_BACKOFF.max(self.opts.sync_window),
         );
         b.until = Some(Instant::now() + b.delay);
-    }
-
-    fn backoff_clear(&self, t: &ThreadLog) {
-        *lock(&t.retry) = Backoff::default();
     }
 
     /// Whether the syncer should leave `t` for a later pass.
