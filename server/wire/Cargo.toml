@@ -42,6 +42,7 @@ protox.workspace = true
 [dev-dependencies]
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
+h7-wire-chaos = { path = "../wire-chaos" }
 proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
