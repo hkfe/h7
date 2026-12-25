@@ -127,23 +127,24 @@ fn msg_id(s: &mut Src<'_>) -> MsgId {
 /// the default exercises the 16 MiB edge.
 pub fn max_frame(s: &mut Src<'_>) -> usize {
     match s.u8() % 8 {
-        0 => usize::from(s.u8()),
-        1 => 256 + usize::from(s.u16()),
-        2 => 4096,
-        3 => 64 * 1024,
-        4 => 1 << 20,
+        0 | 1 => usize::from(s.u8()),
+        2 | 3 => 256 + usize::from(s.u16()),
+        4 => 4096,
+        5 => 64 * 1024,
+        6 => 1 << 20,
         _ => default_max_frame(),
     }
 }
 
 /// A byte-string length: mostly small, sometimes around the frame limit or
-/// between 1 MiB and 16 MiB (and one past it).
+/// between 1 MiB and 16 MiB (and one past it). The big ones are rare, so
+/// the fuzzer keeps its speed.
 pub fn size(s: &mut Src<'_>, max: usize) -> usize {
     match s.u8() {
-        0..=199 => usize::from(s.u8() % 65),
-        200..=231 => usize::from(s.u16()),
-        232..=243 => max.saturating_sub(usize::from(s.u8() % 96)) + usize::from(s.u8() % 3),
-        244..=249 => (1 << 20) + usize::from(s.u8() % 3) * (5 << 20) / 2,
+        0..=207 => usize::from(s.u8() % 65),
+        208..=239 => usize::from(s.u16()),
+        240..=251 => max.saturating_sub(usize::from(s.u8() % 96)) + usize::from(s.u8() % 3),
+        252 | 253 => (1 << 20) + usize::from(s.u8() % 3) * (5 << 20) / 2,
         _ => (16 << 20) - 1 + usize::from(s.u8() % 3),
     }
 }
@@ -602,7 +603,7 @@ pub fn dump(data: &[u8]) {
         Tail::Clean => (None, false),
         Tail::BadVarint => {
             input.extend(std::iter::repeat_n(0x80 | (s.u8() & 0x7f), 9));
-            input.push(0x02 | (s.u8() & 0x7c) | 0x80 * u8::from(s.bool()));
+            input.push(0x02 | (s.u8() & 0x7c) | (0x80 * u8::from(s.bool())));
             (Some("h7/wire_bad_frame"), true)
         }
         Tail::TooLarge => {
@@ -779,7 +780,7 @@ pub fn undump(data: &[u8]) {
         }
         if i + 1 < n || s.bool() {
             text.extend(eol(&mut s).as_bytes());
-        } else if bad_at.is_some() || s.u8() % 4 != 0 {
+        } else if bad_at.is_some() || !s.u8().is_multiple_of(4) {
             text.push(b'\n');
         }
     }
@@ -808,8 +809,11 @@ pub fn undump(data: &[u8]) {
     assert_eq!(again, frames, "undump(dump(frames)) changed the bytes");
 }
 
+/// A check: one fuzz input in, panics on a failure.
+pub type Check = fn(&[u8]);
+
 /// Every check by target name (cargo-fuzz target `wire_<name>`).
-pub const TARGETS: [(&str, fn(&[u8])); 4] = [
+pub const TARGETS: [(&str, Check); 4] = [
     ("codec", codec_raw),
     ("codec_struct", codec_struct),
     ("dump", dump),

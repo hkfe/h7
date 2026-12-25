@@ -317,7 +317,7 @@ fn write_fuzz_seeds() {
         seeds.push(("dump", [choices.clone(), frames].concat()));
         let text = format!(
             "{}{}\r\n\n  {}\n",
-            if i % 2 == 0 { "\u{feff}" } else { "" },
+            if i.is_multiple_of(2) { "\u{feff}" } else { "" },
             env.to_canonical_json(),
             env.to_canonical_json()
         );
