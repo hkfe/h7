@@ -176,10 +176,14 @@ pub enum SettingKind {
 pub enum VersionCheck {
     /// The answer holds no version.
     Unknown,
-    TooOld { min: String },
+    TooOld {
+        min: String,
+    },
     Supported,
     /// Newer than the last drift check: it may have changed its format.
-    Newer { checked: String },
+    Newer {
+        checked: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -233,14 +237,19 @@ impl BackendManifest {
     }
 
     pub fn load(path: &Path) -> Result<BackendManifest, ManifestError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|source| ManifestError::Io { path: path.display().to_string(), source })?;
+        let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
         BackendManifest::parse(&text)
     }
 
     /// The model marked default, else the first.
     pub fn default_model(&self) -> Option<&ModelSpec> {
-        self.models.iter().find(|m| m.default).or_else(|| self.models.first())
+        self.models
+            .iter()
+            .find(|m| m.default)
+            .or_else(|| self.models.first())
     }
 
     pub fn model(&self, id: &str) -> Option<&ModelSpec> {
@@ -262,7 +271,9 @@ impl BackendManifest {
         if let Some(checked) = install.and_then(|i| i.checked_version.as_ref())
             && version_parts(checked).is_some_and(|c| compare(&found, &c) == Ordering::Greater)
         {
-            return VersionCheck::Newer { checked: checked.clone() };
+            return VersionCheck::Newer {
+                checked: checked.clone(),
+            };
         }
         VersionCheck::Supported
     }
@@ -288,7 +299,10 @@ impl BackendManifest {
                 property.insert("enum".into(), json!(field.choices));
             }
             if let Some(default) = &field.default {
-                property.insert("default".into(), serde_json::to_value(default).unwrap_or(Value::Null));
+                property.insert(
+                    "default".into(),
+                    serde_json::to_value(default).unwrap_or(Value::Null),
+                );
             }
             if field.secret {
                 property.insert("writeOnly".into(), json!(true));
@@ -305,7 +319,11 @@ impl BackendManifest {
     }
 
     fn validate(&self) -> Result<(), ManifestError> {
-        let slug = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        let slug = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
         if !slug(&self.backend.id) {
             return Err(ManifestError::BadId(self.backend.id.clone()));
         }
@@ -340,7 +358,12 @@ impl BackendManifest {
 }
 
 fn check_model(model: &ModelSpec) -> Result<(), ManifestError> {
-    let bad = |why: &str| Err(ManifestError::BadModel { id: model.id.clone(), why: why.to_owned() });
+    let bad = |why: &str| {
+        Err(ManifestError::BadModel {
+            id: model.id.clone(),
+            why: why.to_owned(),
+        })
+    };
     if model.context == 0 || model.max_output == 0 {
         return bad("context and max_output must be above zero");
     }
@@ -364,8 +387,17 @@ fn check_model(model: &ModelSpec) -> Result<(), ManifestError> {
 }
 
 fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> {
-    let bad = |why: &str| Err(ManifestError::Setting { name: name.to_owned(), why: why.to_owned() });
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') {
+    let bad = |why: &str| {
+        Err(ManifestError::Setting {
+            name: name.to_owned(),
+            why: why.to_owned(),
+        })
+    };
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
         return bad("names are lowercase letters, digits and underscores");
     }
     if field.secret && field.default.is_some() {
@@ -387,8 +419,12 @@ fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> 
         SettingKind::String => default.is_str(),
         SettingKind::Bool => default.is_bool(),
         SettingKind::Integer => default.is_integer(),
-        SettingKind::Enum => default.as_str().is_some_and(|d| field.choices.iter().any(|c| c == d)),
-        SettingKind::StringList => default.as_array().is_some_and(|items| items.iter().all(toml::Value::is_str)),
+        SettingKind::Enum => default
+            .as_str()
+            .is_some_and(|d| field.choices.iter().any(|c| c == d)),
+        SettingKind::StringList => default
+            .as_array()
+            .is_some_and(|items| items.iter().all(toml::Value::is_str)),
     };
     if !fits {
         return bad("the default does not fit its type or choices");
@@ -399,8 +435,13 @@ fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> 
 /// The version in a `--version` answer: the first word that starts with a
 /// digit, cut to its digits and dots (`2.1.353 (Claude Code)` -> [2, 1, 353]).
 pub fn version_parts(text: &str) -> Option<Vec<u64>> {
-    let word = text.split_whitespace().find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
-    let version: String = word.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+    let word = text
+        .split_whitespace()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
+    let version: String = word
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
     let parts: Option<Vec<u64>> = version
         .split('.')
         .filter(|p| !p.is_empty())
