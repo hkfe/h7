@@ -885,7 +885,9 @@ dependencies = [
  "heck",
  "miette",
  "prettyplease 0.2.37",
+ "prost",
  "prost-build",
+ "prost-types",
  "protox",
  "schemars",
  "semver",
@@ -895,6 +897,19 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "h7-services-gen-sample"
+version = "0.5.0"
+dependencies = [
+ "futures-core",
+ "h7-services-gen",
+ "miette",
+ "mlua",
+ "prost",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
