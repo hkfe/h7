@@ -1,0 +1,669 @@
+//! The limits keeper (spec 7.3, 10.1; Decisions 10, 11): one per server.
+//! It keeps the hot set under [limits].hot_memory_mb, parks warm threads
+//! beyond warm_threads, turns notices into Notice nodes and tells clients
+//! the numbers through `limits.changed`.
+//!
+//! The keeper is a supervised task, not a kernel actor (Decision 17):
+//! threads, the kernel and the replicator reach it through a
+//! [`KeeperHandle`], and it folds what they sent on its next tick.
+
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use h7_backend_runtime::rate::RateGate;
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, StoreFault};
+use h7_kernel::{Address, Body, Envelope, Grant, Kernel, Kind, SendError};
+use h7_placement::{NodeAdvert, PlacementMsg, placement_address};
+use h7_services_api::pb;
+use h7_statetree::replicator::{NoticeSink as TreeNoticeSink, supervise};
+use prost::Message;
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+
+use crate::codes;
+use crate::kinds::{limits, tree};
+use crate::limits::{HelperQueue, LimitsSnapshot};
+use crate::msg::ThreadMsg;
+use crate::pool::ProcessPool;
+use crate::signals::{TierEvent, TierSink};
+use crate::tier::{TierAction, TierBook};
+
+const MB: u64 = 1024 * 1024;
+
+/// The shortest tick the keeper runs at (tokio's interval refuses zero).
+const MIN_TICK: Duration = Duration::from_millis(1);
+
+#[derive(Clone, Debug)]
+pub struct KeeperConfig {
+    /// The hot set's memory budget ([limits] hot_memory_mb).
+    pub budget_bytes: u64,
+    /// Warm threads kept before the least recently active are parked.
+    pub warm_max: usize,
+    pub tick: Duration,
+    /// What a hot thread without a process (an `api` agent) counts.
+    pub api_bytes: u64,
+    /// The same notice code for the same address is recorded once per window.
+    pub notice_window: Duration,
+    /// `limits.changed` is appended at most once per this.
+    pub limits_every: Duration,
+    pub advert_every: Duration,
+    /// `h7/hot_over_budget` is raised at most once per this.
+    pub over_budget_every: Duration,
+    /// A tick slower than this raises `h7/keeper_lagging`.
+    pub lag_after: Duration,
+}
+
+impl Default for KeeperConfig {
+    fn default() -> KeeperConfig {
+        KeeperConfig {
+            budget_bytes: 2048 * MB,
+            warm_max: 500,
+            tick: Duration::from_secs(1),
+            api_bytes: MB,
+            notice_window: Duration::from_secs(30),
+            limits_every: Duration::from_secs(1),
+            advert_every: Duration::from_secs(10),
+            over_budget_every: Duration::from_secs(60),
+            lag_after: Duration::from_secs(5),
+        }
+    }
+}
+
+impl KeeperConfig {
+    pub fn from_limits(l: &h7_config::Limits) -> KeeperConfig {
+        KeeperConfig {
+            budget_bytes: l.hot_memory_bytes(),
+            warm_max: usize::try_from(l.warm_threads).unwrap_or(usize::MAX),
+            ..KeeperConfig::default()
+        }
+    }
+}
+
+/// Measures the resident memory of backend processes.
+pub trait MemoryProbe: Send + 'static {
+    /// Bytes per live pid; a pid that is gone is left out.
+    fn rss(&mut self, pids: &[u32]) -> HashMap<u32, u64>;
+}
+
+/// Process RSS through `sysinfo` (spec 7.3 "measured"). Only memory is
+/// refreshed, and only for the pids asked about, so a probe stays short.
+pub struct SysinfoProbe {
+    sys: sysinfo::System,
+}
+
+impl SysinfoProbe {
+    pub fn new() -> SysinfoProbe {
+        SysinfoProbe {
+            sys: sysinfo::System::new(),
+        }
+    }
+}
+
+impl Default for SysinfoProbe {
+    fn default() -> SysinfoProbe {
+        SysinfoProbe::new()
+    }
+}
+
+impl MemoryProbe for SysinfoProbe {
+    fn rss(&mut self, pids: &[u32]) -> HashMap<u32, u64> {
+        let wanted: Vec<sysinfo::Pid> = pids.iter().map(|p| sysinfo::Pid::from_u32(*p)).collect();
+        self.sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&wanted),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().with_memory(),
+        );
+        pids.iter()
+            .filter_map(|p| {
+                self.sys
+                    .process(sysinfo::Pid::from_u32(*p))
+                    .map(|proc_| (*p, proc_.memory()))
+            })
+            .collect()
+    }
+}
+
+/// What the keeper does to the world. Production uses [`KernelActions`];
+/// tests record the calls.
+pub trait KeeperActions: Send + Sync + 'static {
+    /// Asks a hot thread to stop its backend session (it stays warm).
+    fn cool(&self, thread: &Address);
+    /// Parks a warm thread (cold); true when it was parked.
+    fn park(&self, thread: &Address) -> BoxFuture<'static, bool>;
+    /// Appends an entry to `limits/main`.
+    fn record(
+        &self,
+        kind: &'static str,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), StoreFault>>;
+    /// Tells the placement actor about the home node.
+    fn advertise(&self, advert: NodeAdvert);
+}
+
+/// `h7://<owner>/<node>/limits/main`.
+pub fn limits_address(home: &Address) -> Address {
+    // "limits" and "main" are valid segments, so this cannot fail; fall
+    // back to the node address rather than panic.
+    let node = home.node_address();
+    let addr = node.child("limits", "main");
+    debug_assert!(addr.is_ok(), "limits/main is a valid child of {node}");
+    addr.unwrap_or(node)
+}
+
+/// The production actions: letters through the kernel's router (as events:
+/// nobody waits for a reply), parks through the kernel, records through the
+/// store the replicator follows.
+pub struct KernelActions {
+    kernel: Arc<Kernel>,
+    store: Arc<dyn ActorStore>,
+    me: Address,
+    placement: Address,
+    grant: Grant,
+}
+
+impl KernelActions {
+    pub fn new(
+        kernel: Arc<Kernel>,
+        store: Arc<dyn ActorStore>,
+        home: Address,
+        grant: Grant,
+    ) -> KernelActions {
+        KernelActions {
+            kernel,
+            store,
+            me: limits_address(&home),
+            placement: placement_address(&home),
+            grant,
+        }
+    }
+
+    /// Sends an event letter. A full mailbox does not drop it: a lost
+    /// `Cool` would leave the thread marked cooling in the tier book until
+    /// its next tier event, so the letter is sent again on its own task,
+    /// waiting out the busy mailbox, and the tick goes on.
+    fn send(&self, to: &Address, body: Body) {
+        let env = Envelope::new(Kind::Event, self.me.clone(), to.clone(), body)
+            .with_grant(self.grant.clone());
+        match self.kernel.router().send(env) {
+            Ok(()) => {}
+            Err(SendError::Busy { letter, .. }) => match tokio::runtime::Handle::try_current() {
+                Ok(rt) => {
+                    let router = self.kernel.router();
+                    let to = to.clone();
+                    rt.spawn(async move {
+                        if let Err(e) = router.send_waiting(*letter).await {
+                            tracing::warn!(to = %to, error = %e, "keeper letter not delivered");
+                        }
+                    });
+                }
+                Err(_) => {
+                    tracing::warn!(to = %to, "keeper letter not delivered: busy and no runtime to wait on")
+                }
+            },
+            Err(e) => tracing::warn!(to = %to, error = %e, "keeper letter not delivered"),
+        }
+    }
+}
+
+impl KeeperActions for KernelActions {
+    fn cool(&self, thread: &Address) {
+        self.send(thread, Body::local(ThreadMsg::Cool));
+    }
+
+    fn park(&self, thread: &Address) -> BoxFuture<'static, bool> {
+        let kernel = self.kernel.clone();
+        let thread = thread.clone();
+        Box::pin(async move {
+            match kernel.park(&thread).await {
+                Ok(_) => true,
+                Err(e) => {
+                    tracing::warn!(thread = %thread, error = %e, "park failed; the thread stays warm");
+                    false
+                }
+            }
+        })
+    }
+
+    fn record(
+        &self,
+        kind: &'static str,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), StoreFault>> {
+        let store = self.store.clone();
+        let me = self.me.clone();
+        Box::pin(async move {
+            let entry = NewEntry::new(me.clone(), kind, payload);
+            store.append(&me, &entry).await.map(|_| ())
+        })
+    }
+
+    fn advertise(&self, advert: NodeAdvert) {
+        let placement = self.placement.clone();
+        self.send(&placement, Body::local(PlacementMsg::Advertise(advert)));
+    }
+}
+
+enum KeeperIn {
+    Tier(TierEvent),
+    /// `next: None` is looked up in the error registry when the notice is
+    /// recorded (replicator notices carry only a code).
+    Notice {
+        code: &'static str,
+        addr: Address,
+        detail: String,
+        next: Option<&'static str>,
+    },
+}
+
+/// What threads, the kernel and the replicator hold to reach the keeper.
+/// Sending never blocks; the keeper folds everything on its next tick.
+///
+/// The queue is unbounded on purpose: a lost tier event (`Parked`,
+/// `Heated`) would leave the tier book wrong for good. Notice storms are
+/// bounded in effect by the per-tick drain and the notice window.
+#[derive(Clone)]
+pub struct KeeperHandle {
+    tx: mpsc::UnboundedSender<KeeperIn>,
+    home: Address,
+}
+
+impl TierSink for KeeperHandle {
+    fn tier(&self, event: TierEvent) {
+        if self.tx.send(KeeperIn::Tier(event)).is_err() {
+            tracing::debug!("the limits keeper has ended; tier event dropped");
+        }
+    }
+}
+
+impl NoticeSink for KeeperHandle {
+    fn notice(&self, n: Notice) {
+        let msg = KeeperIn::Notice {
+            code: n.code,
+            addr: n.addr,
+            detail: n.detail,
+            next: Some(n.next),
+        };
+        if self.tx.send(msg).is_err() {
+            tracing::warn!(
+                code = n.code,
+                "the limits keeper has ended; notice not recorded"
+            );
+        }
+    }
+}
+
+impl TreeNoticeSink for KeeperHandle {
+    fn notice(&self, code: &'static str, message: String) {
+        let msg = KeeperIn::Notice {
+            code,
+            addr: self.home.clone(),
+            detail: message,
+            next: None,
+        };
+        if self.tx.send(msg).is_err() {
+            tracing::warn!(code, "the limits keeper has ended; notice not recorded");
+        }
+    }
+}
+
+/// The error registry, built once (the next step of replicator notices).
+fn registry() -> &'static h7_errors::Registry {
+    static REGISTRY: OnceLock<h7_errors::Registry> = OnceLock::new();
+    REGISTRY.get_or_init(h7_errors::Registry::builtin)
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// True when `every` has passed since `last` (or nothing happened yet).
+fn due(last: Option<u64>, now_ms: u64, every: Duration) -> bool {
+    last.is_none_or(|at| now_ms.saturating_sub(at) >= millis(every))
+}
+
+type StoreErrors = Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+pub struct Keeper {
+    cfg: KeeperConfig,
+    home: Address,
+    book: TierBook,
+    rx: mpsc::UnboundedReceiver<KeeperIn>,
+    probe: Box<dyn MemoryProbe>,
+    actions: Arc<dyn KeeperActions>,
+    rate: Option<Arc<RateGate>>,
+    helpers: Option<Arc<HelperQueue>>,
+    pool: Option<Arc<ProcessPool>>,
+    backends: Vec<String>,
+    store_errors: Option<StoreErrors>,
+    seen: HashMap<(&'static str, String), u64>,
+    notices: u64,
+    recorded: Option<LimitsSnapshot>,
+    recorded_ms: Option<u64>,
+    advert_ms: Option<u64>,
+    over_ms: Option<u64>,
+}
+
+impl Keeper {
+    /// The keeper and the first handle. The keeper holds no sender itself,
+    /// so it can tell when every handle is gone.
+    pub fn new(
+        cfg: KeeperConfig,
+        home: Address,
+        probe: Box<dyn MemoryProbe>,
+        actions: Arc<dyn KeeperActions>,
+    ) -> (Keeper, KeeperHandle) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let handle = KeeperHandle {
+            tx,
+            home: home.clone(),
+        };
+        let keeper = Keeper {
+            cfg,
+            home,
+            book: TierBook::new(),
+            rx,
+            probe,
+            actions,
+            rate: None,
+            helpers: None,
+            pool: None,
+            backends: Vec::new(),
+            store_errors: None,
+            seen: HashMap::new(),
+            notices: 0,
+            recorded: None,
+            recorded_ms: None,
+            advert_ms: None,
+            over_ms: None,
+        };
+        (keeper, handle)
+    }
+
+    pub fn with_rate(mut self, rate: Arc<RateGate>) -> Self {
+        self.rate = Some(rate);
+        self
+    }
+
+    pub fn with_helpers(mut self, helpers: Arc<HelperQueue>) -> Self {
+        self.helpers = Some(helpers);
+        self
+    }
+
+    pub fn with_pool(mut self, pool: Arc<ProcessPool>) -> Self {
+        self.pool = Some(pool);
+        self
+    }
+
+    /// The backends this node runs (sent in the node advert).
+    pub fn with_backends(mut self, backends: Vec<String>) -> Self {
+        self.backends = backends;
+        self
+    }
+
+    /// The store's last sync error, checked every tick (`h7/store_trouble`).
+    pub fn with_store_errors(
+        mut self,
+        f: impl Fn() -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.store_errors = Some(Arc::new(f));
+        self
+    }
+
+    /// The numbers as the tier book has them now.
+    pub fn snapshot(&self) -> LimitsSnapshot {
+        let c = self.book.counts();
+        LimitsSnapshot {
+            hot: c.hot,
+            warm: c.warm,
+            parked: c.parked,
+            hot_mb: c.hot_bytes / MB,
+            budget_mb: self.cfg.budget_bytes / MB,
+            rate: self.rate.as_ref().map_or_else(Vec::new, |g| {
+                g.waiting_all()
+                    .into_iter()
+                    .map(|(k, n)| {
+                        (
+                            format!("{}/{}", k.account, k.model),
+                            u32::try_from(n).unwrap_or(u32::MAX),
+                        )
+                    })
+                    .collect()
+            }),
+            spawns_waiting: c.spawns_waiting,
+            helpers_waiting: self
+                .helpers
+                .as_ref()
+                .map_or(0, |h| u32::try_from(h.waiting()).unwrap_or(u32::MAX)),
+        }
+    }
+
+    /// Records a `tree.notice`, once per code and address per window.
+    async fn notice(
+        &mut self,
+        now_ms: u64,
+        code: &'static str,
+        addr: &Address,
+        detail: String,
+        next: Option<&'static str>,
+    ) {
+        let key = (code, addr.to_string());
+        let window = millis(self.cfg.notice_window);
+        if self
+            .seen
+            .get(&key)
+            .is_some_and(|at| now_ms.saturating_sub(*at) < window)
+        {
+            return;
+        }
+        self.seen
+            .retain(|_, at| now_ms.saturating_sub(*at) < window);
+        self.seen.insert(key, now_ms);
+        self.notices += 1;
+        let next = next.unwrap_or_else(|| registry().by_text(code).map_or("", |s| s.next));
+        tracing::warn!(code, addr = %addr, detail = %detail, "notice");
+        let ev = pb::tree::NoticeEvent {
+            id: format!("n{}-{}", now_ms, self.notices),
+            level: "warn".into(),
+            code: code.into(),
+            message: format!("{addr}: {detail}"),
+            next: next.into(),
+        };
+        if let Err(e) = self.actions.record(tree::NOTICE, ev.encode_to_vec()).await {
+            tracing::warn!(code, error = %e, "notice not recorded");
+        }
+    }
+
+    /// A notice the keeper raises about the home node.
+    async fn own_notice(&mut self, now_ms: u64, code: &'static str, detail: String) {
+        let home = self.home.clone();
+        self.notice(now_ms, code, &home, detail, Some(codes::next_step(code)))
+            .await;
+    }
+
+    /// One pass: fold what the handles sent, measure, cool and park, raise
+    /// notices, record the limits and advertise the node.
+    pub async fn tick(&mut self, now_ms: u64) {
+        // Only what was queued when the tick began, so producers faster
+        // than the keeper cannot hold one tick forever.
+        for _ in 0..self.rx.len() {
+            let Ok(msg) = self.rx.try_recv() else { break };
+            match msg {
+                KeeperIn::Tier(ev) => self.book.apply(&ev, now_ms),
+                KeeperIn::Notice {
+                    code,
+                    addr,
+                    detail,
+                    next,
+                } => self.notice(now_ms, code, &addr, detail, next).await,
+            }
+        }
+
+        let hot = self.book.hot();
+        let pids: Vec<u32> = hot.iter().filter_map(|(_, pid)| *pid).collect();
+        let rss = self.probe.rss(&pids);
+        for (thread, pid) in &hot {
+            let bytes = pid
+                .and_then(|p| rss.get(&p).copied())
+                .unwrap_or(self.cfg.api_bytes);
+            self.book.set_memory(thread, bytes);
+        }
+        // What was measured, before any cool lands.
+        let measured = self.snapshot();
+
+        let plan = self.book.plan(self.cfg.budget_bytes, self.cfg.warm_max);
+        for action in plan.actions {
+            match action {
+                TierAction::Cool(t) => self.actions.cool(&t),
+                TierAction::Park(t) => {
+                    let parked = self.actions.park(&t).await;
+                    if parked {
+                        self.book.apply(&TierEvent::Parked { thread: t }, now_ms);
+                    } else {
+                        // Back to warm; `Woke` clears `parking`.
+                        let user_facing = self.book.get(&t).is_some_and(|e| e.user_facing);
+                        self.book.apply(
+                            &TierEvent::Woke {
+                                thread: t,
+                                user_facing,
+                            },
+                            now_ms,
+                        );
+                    }
+                }
+            }
+        }
+        if plan.over_budget && due(self.over_ms, now_ms, self.cfg.over_budget_every) {
+            self.over_ms = Some(now_ms);
+            let detail = format!(
+                "hot sessions use {} MB of {} MB and none can cool now",
+                measured.hot_mb, measured.budget_mb
+            );
+            self.own_notice(now_ms, codes::HOT_OVER_BUDGET, detail)
+                .await;
+        }
+
+        if let Some(pool) = self.pool.clone() {
+            for e in pool.refill().await {
+                self.own_notice(now_ms, e.code(), e.to_string()).await;
+            }
+            pool.sweep(Instant::now()).await;
+        }
+
+        let store_error = self.store_errors.as_ref().and_then(|f| f());
+        if let Some(err) = store_error {
+            self.own_notice(now_ms, codes::STORE_TROUBLE, err).await;
+        }
+
+        let snapshot = LimitsSnapshot {
+            hot_mb: measured.hot_mb,
+            ..self.snapshot()
+        };
+        if self.recorded.as_ref() != Some(&snapshot)
+            && due(self.recorded_ms, now_ms, self.cfg.limits_every)
+        {
+            let payload = snapshot.to_event(now_ms).encode_to_vec();
+            match self.actions.record(limits::CHANGED, payload).await {
+                Ok(()) => {
+                    self.recorded = Some(snapshot.clone());
+                    self.recorded_ms = Some(now_ms);
+                }
+                // Not remembered, so the next tick tries again.
+                Err(e) => tracing::warn!(error = %e, "limits not recorded"),
+            }
+        }
+
+        if due(self.advert_ms, now_ms, self.cfg.advert_every) {
+            self.advert_ms = Some(now_ms);
+            self.actions.advertise(NodeAdvert {
+                node: self.home.node_address(),
+                backends: self.backends.clone(),
+                hot: snapshot.hot,
+                warm: snapshot.warm,
+                hot_mb: snapshot.hot_mb,
+                budget_mb: snapshot.budget_mb,
+                at_ms: now_ms,
+            });
+        }
+    }
+
+    async fn run(&mut self, mut stop: watch::Receiver<bool>) {
+        let mut every = tokio::time::interval(self.cfg.tick.max(MIN_TICK));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // A monotonic clock anchored at the wall clock: a wall clock that
+        // jumps back cannot stall the adverts, limits and notice windows.
+        let base_ms = wall_ms();
+        let started = Instant::now();
+        let now = move || base_ms.saturating_add(millis(started.elapsed()));
+        loop {
+            if *stop.borrow() {
+                return;
+            }
+            tokio::select! {
+                _ = every.tick() => {}
+                _ = stop.changed() => return,
+            }
+            if self.rx.is_closed() && self.rx.is_empty() {
+                return;
+            }
+            let began = Instant::now();
+            self.tick(now()).await;
+            let took = began.elapsed();
+            if took > self.cfg.lag_after {
+                let detail = format!("a keeper tick took {} ms", took.as_millis());
+                self.own_notice(now(), codes::KEEPER_LAGGING, detail).await;
+            }
+        }
+    }
+
+    /// Runs the keeper on its own task, restarted when it panics
+    /// (`h7/keeper_restarted`). It ends once every handle is dropped, or at
+    /// once when `KeeperTask::stop` is called. Aborting the handle
+    /// `supervise` returns would not do: the work runs on an inner
+    /// `tokio::spawn`, which an abort of the outer task only detaches.
+    pub fn spawn(self, notices: Arc<dyn TreeNoticeSink>) -> KeeperTask {
+        let keeper = Arc::new(AsyncMutex::new(self));
+        let (stop, stopped) = watch::channel(false);
+        let join = supervise("keeper", codes::KEEPER_RESTARTED, notices, move || {
+            let keeper = keeper.clone();
+            let stopped = stopped.clone();
+            async move { keeper.lock().await.run(stopped).await }
+        });
+        KeeperTask { stop, join }
+    }
+}
+
+/// The running keeper. `stop` ends its loop (the inner run sees the
+/// signal at its next await, and a restart after a panic returns at once)
+/// and waits for the supervisor to finish.
+pub struct KeeperTask {
+    stop: watch::Sender<bool>,
+    join: tokio::task::JoinHandle<()>,
+}
+
+impl KeeperTask {
+    pub async fn stop(self) {
+        // An error only means the loop already ended and dropped its receiver.
+        let _ = self.stop.send(true);
+        if let Err(e) = self.join.await {
+            tracing::warn!(error = %e, "the keeper's supervisor ended badly");
+        }
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.join.is_finished()
+    }
+
+    /// Waits for the keeper to end on its own (every handle dropped).
+    pub async fn join(self) {
+        if let Err(e) = self.join.await {
+            tracing::warn!(error = %e, "the keeper's supervisor ended badly");
+        }
+    }
+}
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, millis)
+}
