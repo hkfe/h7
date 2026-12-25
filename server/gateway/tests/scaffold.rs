@@ -18,6 +18,9 @@ fn config_defaults() {
     assert_eq!(c.max_subs, 64);
     assert_eq!(c.summary_min, Duration::from_millis(100));
     assert_eq!(c.summary_default, Duration::from_millis(250));
+    assert_eq!(c.busy_retry, Duration::from_millis(10));
+    assert_eq!(c.link_retry_min, Duration::from_millis(5));
+    assert_eq!(c.decided_cap, 4096);
     assert_eq!(c.held_cap, 256);
     assert_eq!(c.client_grant_ttl, Duration::from_secs(24 * 3600));
 }
@@ -58,6 +61,12 @@ fn every_error_has_a_unique_listed_code_and_a_next_step() {
         assert!(!e.next_step().is_empty());
     }
     let listed: BTreeSet<&str> = GatewayError::CODES.into_iter().collect();
+    assert_eq!(
+        listed.len(),
+        GatewayError::CODES.len(),
+        "CODES has duplicates"
+    );
+    assert_eq!(GatewayError::CODES[14], "h7/gateway_refused");
     for e in &all {
         if !matches!(e, GatewayError::Refused { .. }) {
             assert!(listed.contains(e.code()), "{}", e.code());
@@ -71,6 +80,11 @@ fn every_error_has_a_unique_listed_code_and_a_next_step() {
         Some(Duration::from_millis(7))
     );
     assert_eq!(GatewayError::PromptAnswered.retry_after(), None);
+    assert_ne!(
+        GatewayError::Grant("bad".into()).next_step(),
+        GatewayError::NotGranted("x".into()).next_step(),
+        "a mint failure is not a missing permission"
+    );
     assert_eq!(
         GatewayError::Refused {
             code: "h7/unknown_cause",

@@ -94,8 +94,9 @@ impl GatewayError {
             GatewayError::NoHandler(_) => {
                 "the service that answers it is not running; check /plugin or server.log"
             }
-            GatewayError::NotGranted(_) | GatewayError::Grant(_) => {
-                "ask for a grant that names this tool"
+            GatewayError::NotGranted(_) => "ask for a grant that names this tool",
+            GatewayError::Grant(_) => {
+                "the gateway could not mint the client grant; check server.log"
             }
             GatewayError::Busy { .. } => "it retries by itself after the wait it was given",
             GatewayError::TooManySubs(_) => "close subscriptions you no longer draw",
