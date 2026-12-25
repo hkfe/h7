@@ -3,3 +3,6 @@
 //! Pure: Plan 6B starts the CLI.
 
 pub mod history;
+pub mod wire;
+
+pub use wire::HookEvent;
