@@ -133,9 +133,8 @@ impl RotatingLog {
         let Some(inner) = self.inner.as_mut() else {
             return self.start();
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate())).unwrap_or_else(|_| {
-            Err(io::Error::other(LogFileError::RotationPanicked))
-        });
+        let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate()))
+            .unwrap_or_else(|_| Err(io::Error::other(LogFileError::RotationPanicked)));
         // `file-rotate` reopens server.log without reporting a failure:
         // the rename moved it away, so it exists only if the reopen worked.
         let outcome = outcome.and_then(|()| {
