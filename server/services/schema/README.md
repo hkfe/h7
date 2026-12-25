@@ -1,0 +1,188 @@
+# The service schema
+
+Every service H7 offers is declared once here, in TOML (spec 9.1). The
+generator `h7-services-gen` (`server/services/gen`) reads every `*.toml`
+in this folder and emits:
+
+| Output | Where | Who uses it |
+|---|---|---|
+| `.proto` files, package `h7.svc.<key>` | `proto/h7/svc/` | the wire (ProtoWire payloads), protobuf-es |
+| Rust: prost types, one trait per service, `dispatch`, remote traits and senders, the registry, typed errors, Luau bindings, `DESCRIPTORS` | `h7-services-api` (`server/services/api`), the one crate that runs `h7_services_gen::build::rust`; everything else depends on it | services (Plan 7), Warden (Plan 4), gateway (Plan 8), plugins (Plan 10, with the `luau` feature) |
+| `.d.luau` per service and a bundle | `luau/` | plugin authors, luau-lsp |
+| TS clients over protobuf-es types | `ts/` | `sdk/ts` (Plan 12) |
+| Markdown: one page per service, errors, permissions | `docs/` | people |
+
+Add an editor hint as the first line of each file: `#:schema ./schema.json`.
+
+The generator also writes `rust/` under `--out`: that copy is the reference used by the golden tests. Crates get the Rust through `h7-services-api`.
+
+Service traffic rides the frozen envelope as `h7.svc.common` payloads: `Call` (method or remote name plus encoded args), `Reply` (ok bytes or a `ServiceError`), `StreamClose` and `Event` (event or one-way remote name plus encoded body). The table is in the Plan 5 "Contracts this plan owns" section; the generated code builds and reads them.
+
+## A file
+
+A file describes one service, or holds only shared errors.
+
+```toml
+#:schema ./schema.json
+[service]
+name = "Notes"
+key = "notes"
+version = "1.0.0"
+doc = "Short notes pinned to a thread."
+
+[enums.Color]
+doc = "A note's color."
+values = { yellow = 1, blue = 2 }
+
+[types.Note]
+doc = "One note."
+fields = { id = { n = 1, type = "string" }, text = { n = 2, type = "string" }, color = { n = 3, type = "Color" }, thread = { n = 4, type = "address?" } }
+
+[calls.add]
+doc = "Pins a note to a thread."
+args = { thread = { n = 1, type = "address" }, text = { n = 2, type = "string" } }
+returns = { note = { n = 1, type = "Note" } }
+requires = { tool = "notes:write", workspace = "read" }
+errors = ["h7/note_too_long", "h7/conflict"]
+
+[calls.list]
+doc = "Streams a thread's notes."
+args = { thread = { n = 1, type = "address" } }
+returns = { note = { n = 1, type = "Note" } }
+stream = true
+requires = { tool = "notes:read" }
+
+[events.added]
+doc = "A note was pinned."
+visibility = "replicated"
+log = true
+fields = { note = { n = 1, type = "Note" } }
+
+[errors.note_too_long]
+doc = "Notes are short."
+message = "a note holds at most {max} characters"
+next = "shorten it, or split it into two notes"
+fields = { max = { n = 1, type = "u32" } }
+
+[remotes.drafting]
+doc = "A client is writing a note."
+kind = "unreliable"
+direction = "client-to-server"
+args = { thread = { n = 1, type = "address" } }
+rate = "10/s"
+coalesce = "latest"
+
+[nodes.Pinboard]
+doc = "A thread's notes, as clients see them."
+path = "thread/{thread}/notes/board"
+visibility = "replicated"
+
+[nodes.Pinboard.props]
+count = { n = 1, type = "u32", visibility = "replicated", coalesce = true }
+last = { n = 2, type = "Note?", visibility = "replicated" }
+owner_grant = { n = 3, type = "bytes", visibility = "server-only" }
+```
+
+A file without `[service]` holds only `[errors]`, which any call may name:
+
+```toml
+#:schema ./schema.json
+[errors.conflict]
+doc = "Someone else changed it first."
+message = "it changed while you edited it"
+next = "reload it and try again"
+```
+
+## `[service]`
+
+| Key | Meaning |
+|---|---|
+| `name` | PascalCase. The Luau `h7:GetService` name, the Rust trait `<Name>Service`, the TS class `<Name>Client`. |
+| `key` | snake_case, not `common`. The Protobuf package `h7.svc.<key>` and the default tool area. |
+| `version` | semver of this service's surface. `.d.luau` shows `@since <major>.<minor>`. |
+| `doc` | One or more lines; the first line is the summary. |
+
+## Fields
+
+Every field is `name = { n = <number>, type = "<type>", doc = "...", secret = false }`. Names are snake_case. Only the args of a `vault = true` call may set `secret` (see Secrets).
+
+| Type | Wire | Rust | Luau | TS (protobuf-es) |
+|---|---|---|---|---|
+| `bool` | bool | bool | boolean | boolean |
+| `i32` `i64` `u32` `u64` | int32 int64 uint32 uint64 | same | number | number / bigint |
+| `f64` | double | f64 | number | number |
+| `string` | string | String | string | string |
+| `bytes` | bytes | `Vec<u8>` | buffer | Uint8Array |
+| `address` | string (`h7://owner/node/kind/id`) | String | string | string |
+| `time` | uint64, ms since the epoch | u64 | number | bigint |
+| `Name`, `key.Name` | a type or enum of this or another service | prost type | `<Service><Name>` | generated type |
+| `list<T>` | repeated | `Vec<T>` | `{ T }` | `T[]` |
+| `map<string, T>` | map | `BTreeMap<String, T>` | `{ [string]: T }` | `{ [key: string]: T }` |
+| `T?` | proto3 `optional` (messages always have presence) | `Option<T>` | `T?` | `T \| undefined` |
+
+A list or map is never optional and never holds another list, map or optional. A type may hold itself only through a list or map. Type strings have no spaces, except one optional space after the comma in `map<string, T>`. Luau numbers are 64-bit floats: an `i64`, `u64` or `time` above 2^53 loses precision in Luau (the Rust and TS sides keep every bit).
+
+## `[types.<Name>]` and `[enums.<Name>]`
+
+Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, numbered from 1; 0 is always "unspecified". In Luau an enum is a string union of its value names.
+
+## `[calls.<name>]`
+
+| Key | Meaning |
+|---|---|
+| `args`, `returns` | Fields of `<Name>Request` and `<Name>Reply`. In Luau the args are positional, in number order; a reply with one field returns that field, none returns nil, more returns a record. |
+| `requires` | The grant facts it needs (spec 8): `tool` (default `<key>:<name>`, written `area:name`), `workspace` (`none`, `read`, `write`), `tokens` (charges the token budget), `wall_clock` (charges the wall-clock budget), `spawns` (starts child threads, so it counts against concurrency), `isolation` (`I0` to `I4`: the most isolated level a caller may run at and still make the call; `I0` is trusted callers only, the default `I4` is anyone). Expiry and owner are checked on every envelope, so they are not listed per call. The Warden checks these before dispatch; this is the only permission list. |
+| `errors` | Codes it can fail with besides the built-in ones (`h7/bad_argument`, `h7/bad_request`, `h7/busy`, `h7/denied`, `h7/internal`, `h7/unknown_method`), each declared in some file. |
+| `stream` | Replies are a stream of `returns` messages (Luau `Stream<T>`, TS `AsyncIterable`). |
+| `vault` | Its args go straight to the vault: the Warden never logs them and audits the call without its payload. Only a vault call's args may hold a secret. |
+
+## `[events.<name>]`
+
+`fields`, `visibility` (`replicated` or `server-only`, required), `log` (written to the thread's log as a `LogEntry` of kind `<key>.<event>`). Clients see only replicated events; plugins, which run on the server, see every event. An event never holds a secret.
+
+## `[errors.<name>]`
+
+`code` (default `h7/<name>`), `message` (`{field}` fills in a details field: required, not bytes), `next` (the next step for the person), `doc`, and in service files `fields` (scalars only; not `source`, `backtrace` or a Rust keyword). The generator turns them into a `thiserror` + `miette` enum per service, the `ERRORS` registry, the TS `ERRORS` table and `docs/errors.md`.
+
+## `[remotes.<name>]`
+
+| Key | Meaning |
+|---|---|
+| `kind` | `event` (RemoteEvent, one-way), `function` (RemoteFunction, client asks, server answers), `unreliable` (may drop or coalesce). |
+| `direction` | `client-to-server`, `server-to-client` or `both`; required for event and unreliable, absent for function. |
+| `args`, `returns` | `returns` only for a function. |
+| `requires` | As for calls; the default tool is `<key>:<name>`, shared with a call of the same name. |
+| `rate` | `N/s` or `N/m`, per session, required; digits only, no sign or spaces. |
+| `coalesce` | Unreliable only, and required there: `latest` or `drop`. |
+
+Remotes cross to clients, so they never hold a secret. Plugins are server-only and do not get remotes.
+
+## `[nodes.<Name>]`
+
+State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types of this service), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
+
+## Secrets
+
+Secrets live in the vault and never travel in logs, replicas or envelopes (spec 8). `secret = true` marks a field that holds one, and it may sit only in the args of a call marked `vault = true`, directly or inside a type. Anywhere else (other call args, replies, events of either visibility, node properties, remotes, error details) the generator refuses the schema. The Warden hands a vault call's args straight to the vault, never logs them and audits the call without its payload. `registry::SECRET_FIELDS` lists every secret field so anything that shows a payload redacts it.
+
+## Field numbers and `fields.lock`
+
+Numbers are `1..=536870911`, outside Protobuf's `19000..=19999`, unique per message. `fields.lock` records every number ever used:
+
+- a field keeps its number forever; renumbering is refused;
+- a field keeps its type, except that it may become optional (`T` to `T?`); any other type change is refused;
+- a removed field's number is retired (written as `reserved` in the `.proto`) and never reused, by any name;
+- a field added to a message already in the lock must be optional (`?`, a list or a map);
+- a removed message or enum keeps its numbers, retired.
+
+A crate's `build.rs` only checks the lock. To update it after a schema change:
+
+```
+cargo run -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out <dir> --write-lock
+```
+
+and commit the schema and the lock together. `--check` compares `<dir>` with fresh output and fails when anything is stale.
+
+## Generated names
+
+A type `Item` is message `Item`; call `get` makes `GetRequest`/`GetReply`; event `renamed` makes `RenamedEvent`; remote `typing` makes `TypingRemote` (and `TypingRemoteReply` for a function); node `Board` makes `BoardNode` and `BoardView`; error `missing` with fields makes `MissingDetails`. Two of these may not collide.
