@@ -7,6 +7,7 @@ members = [
     "server/h7-server",
     "server/backends/claude",
     "server/backends/contract",
+    "server/config",
     "server/kernel",
     "server/services/gen",
     "server/services/gen/sample",
@@ -50,6 +51,7 @@ semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 syn = { version = "2", features = ["full"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tantivy = "0.27"
 tempfile = "3"
 thiserror = "2"
