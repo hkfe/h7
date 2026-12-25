@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use heck::{ToLowerCamelCase, ToUpperCamelCase};
 
 use crate::emit::{HEADER_LINE, OutFile, first_line};
-use crate::ir::{BUILTIN_ERRORS, Ir, Node, Service};
-use crate::model::{Direction, RemoteKind, Visibility};
+use crate::ir::{BUILTIN_ERRORS, Ir, Node, Requires, Service};
+use crate::model::{Direction, Isolation, RemoteKind, Visibility, WorkspaceAccess};
 
 pub const TRANSPORT: &str = r#"/**
  * How the generated clients reach the server. The SDK implements it over
@@ -48,23 +48,70 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
     ];
     let mut index =
         format!("{head}export * from \"./transport.js\";\nexport * from \"./errors.js\";\n");
+    let mut aliases: Vec<String> = Vec::new();
     for s in ir.services.iter().filter(|s| has_client(s)) {
+        let stem = file_stem(&s.key);
         out.push(OutFile {
-            path: format!("ts/{}.ts", s.key),
+            path: format!("ts/{stem}.ts"),
             contents: service(s),
         });
-        let _ = writeln!(
-            index,
-            "export * as {} from \"./{}.js\";",
-            s.key.to_lower_camel_case(),
-            s.key
-        );
+        let alias = namespace_alias(&s.key, &aliases);
+        let _ = writeln!(index, "export * as {alias} from \"./{stem}.js\";");
+        aliases.push(alias);
     }
     out.push(OutFile {
         path: "ts/index.ts".to_string(),
         contents: index,
     });
     out
+}
+
+/// The fixed SDK files next to the service files (without `.ts`).
+pub const FIXED_FILES: &[&str] = &["transport", "errors", "index"];
+
+/// The file stem for a service: its key, or `<key>.svc` when the key names
+/// a fixed SDK file. Keys are snake_case and never hold a dot, so the two
+/// forms cannot collide with each other or with another key.
+fn file_stem(key: &str) -> String {
+    if FIXED_FILES.contains(&key) {
+        format!("{key}.svc")
+    } else {
+        key.to_string()
+    }
+}
+
+/// The index's namespace name for a service: its key in lowerCamel, with a
+/// trailing `_` while it is `default` (which would become the module's
+/// default export) or already taken (`get2` and `get_2` both give `get2`).
+fn namespace_alias(key: &str, taken: &[String]) -> String {
+    let mut alias = key.to_lower_camel_case();
+    while alias == "default" || taken.contains(&alias) {
+        alias.push('_');
+    }
+    alias
+}
+
+/// The grant facts a call or remote needs (spec 9.1), as one sentence.
+fn needs(r: &Requires) -> String {
+    let mut v = vec![format!("`{}`", r.tool)];
+    match r.workspace {
+        WorkspaceAccess::None => {}
+        WorkspaceAccess::Read => v.push("workspace read".to_string()),
+        WorkspaceAccess::Write => v.push("workspace write".to_string()),
+    }
+    if r.tokens {
+        v.push("tokens".to_string());
+    }
+    if r.wall_clock {
+        v.push("wall clock".to_string());
+    }
+    if r.spawns {
+        v.push("spawns".to_string());
+    }
+    if r.isolation != Isolation::I4 {
+        v.push(format!("isolation up to {:?}", r.isolation));
+    }
+    format!("Needs {}.", v.join(", "))
 }
 
 fn js(s: &str) -> String {
@@ -129,11 +176,14 @@ fn service(s: &Service) -> String {
     let _ = writeln!(o, "export const SERVICE = {};\n", js(&s.key));
     let nodes: Vec<&Node> = s.nodes.iter().filter(|n| n.view.is_some()).collect();
     if !nodes.is_empty() {
+        // Clients never see server-only nodes, not even as a child type.
+        let replicated: Vec<&str> = nodes.iter().map(|n| n.name.as_str()).collect();
         o.push_str("/** Replicated state-tree nodes: path patterns and child node types. */\nexport const NODES = {\n");
         for n in &nodes {
             let children = n
                 .children
                 .iter()
+                .filter(|c| replicated.contains(&c.as_str()))
                 .map(|c| js(c))
                 .collect::<Vec<_>>()
                 .join(", ");
@@ -167,7 +217,7 @@ fn service(s: &Service) -> String {
         let m = c.name.to_lower_camel_case();
         let (req, rep) = (&c.request, &c.reply);
         let mut about = comment(&c.doc);
-        let _ = write!(about, " Needs `{}`.", c.requires.tool);
+        let _ = write!(about, " {}", needs(&c.requires));
         if !c.errors.is_empty() {
             let _ = write!(about, " Errors: {}.", c.errors.join(", "));
         }
@@ -217,7 +267,8 @@ fn service(s: &Service) -> String {
     }
     for r in &s.remotes {
         let (p, a) = (r.name.to_upper_camel_case(), &r.args);
-        let about = comment(&r.doc);
+        let about = format!("{} {}", comment(&r.doc), needs(&r.requires));
+        let about = about.trim();
         if r.kind == RemoteKind::Function {
             let rep = r.reply.clone().unwrap_or_default();
             let _ = writeln!(o, "\n  /** {about} */");
