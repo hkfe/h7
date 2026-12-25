@@ -121,7 +121,8 @@ async fn the_store_trait_is_object_safe() {
     let store: Arc<dyn ActorStore> = Arc::new(Genesis);
     let t = a("h7://t/n/thread/9");
     assert_eq!(store.head(&t).await.unwrap(), ChainHead::genesis(&t));
-    let fut = store.append(&t, &NewEntry::new(t.clone(), "k", Bytes::new()));
+    let entry = NewEntry::new(t.clone(), "k", Bytes::new());
+    let fut = store.append(&t, &entry);
     fn is_send<T: Send>(_: &T) {}
     is_send(&fut);
     assert_eq!(fut.await.unwrap().seq, 1);
