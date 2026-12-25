@@ -7,7 +7,9 @@ use h7_config::{Config, ConfigError, Host, HotMemory, Layer, Level, Source, conf
 const HOST: Host = Host { total_ram_mb: 8192 };
 
 fn vars(list: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-    list.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    list.iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect()
 }
 
 fn home_with(text: &str) -> tempfile::TempDir {
@@ -38,7 +40,10 @@ fn file_values_are_used_and_traced_to_the_file() {
     let config = Config::load_with(home.path(), vars(&[]), HOST).unwrap();
     assert_eq!(config.limits().mailbox, 64);
     assert_eq!(config.isolation().default, Level::I1);
-    assert_eq!(config.origin("limits.mailbox"), Source::File(config_path(home.path())));
+    assert_eq!(
+        config.origin("limits.mailbox"),
+        Source::File(config_path(home.path()))
+    );
 }
 
 #[test]
@@ -57,7 +62,10 @@ fn environment_variables_win_over_the_file() {
     assert_eq!(config.limits().mailbox, 2048);
     assert_eq!(config.limits().hot_memory, HotMemory::Auto);
     assert_eq!(config.isolation().default, Level::I1);
-    assert_eq!(config.origin("limits.mailbox"), Source::Env("H7_LIMITS_MAILBOX".into()));
+    assert_eq!(
+        config.origin("limits.mailbox"),
+        Source::Env("H7_LIMITS_MAILBOX".into())
+    );
 }
 
 #[test]
@@ -73,14 +81,27 @@ fn a_misspelt_variable_is_an_error_that_names_it() {
     let home = tempfile::tempdir().unwrap();
     let e = Config::load_with(home.path(), vars(&[("H7_LIMITS_MAILBX", "3")]), HOST).unwrap_err();
     assert!(matches!(&e, ConfigError::Shape { at: Source::Env(v), .. } if v == "H7_LIMITS_MAILBX"));
-    assert!(e.to_string().starts_with("environment variable H7_LIMITS_MAILBX"), "{e}");
+    assert!(
+        e.to_string()
+            .starts_with("environment variable H7_LIMITS_MAILBX"),
+        "{e}"
+    );
 }
 
 #[test]
 fn bad_toml_names_the_file() {
     let home = home_with("[limits\nmailbox = 3\n");
     let e = Config::load_with(home.path(), vars(&[]), HOST).unwrap_err();
-    assert!(matches!(&e, ConfigError::Toml { at: Source::File(_), .. }), "{e}");
+    assert!(
+        matches!(
+            &e,
+            ConfigError::Toml {
+                at: Source::File(_),
+                ..
+            }
+        ),
+        "{e}"
+    );
 }
 
 #[test]
@@ -90,7 +111,10 @@ fn a_range_error_names_the_file() {
     let path = config_path(home.path());
     assert_eq!(
         e.to_string(),
-        format!("{}: limits.mailbox = 0 must be between 1 and 1048576", path.display())
+        format!(
+            "{}: limits.mailbox = 0 must be between 1 and 1048576",
+            path.display()
+        )
     );
 }
 
@@ -105,11 +129,18 @@ fn inline_layers_stack_in_order() {
 
 #[test]
 fn env_layers_come_one_per_variable_in_name_order() {
-    let layers = Layer::env(vars(&[("H7_LIMITS_MAILBOX", "5"), ("H7_ISOLATION_MAX", "I2")])).unwrap();
+    let layers = Layer::env(vars(&[
+        ("H7_LIMITS_MAILBOX", "5"),
+        ("H7_ISOLATION_MAX", "I2"),
+    ]))
+    .unwrap();
     let names: Vec<Source> = layers.iter().map(|l| l.at.clone()).collect();
     assert_eq!(
         names,
-        [Source::Env("H7_ISOLATION_MAX".into()), Source::Env("H7_LIMITS_MAILBOX".into())]
+        [
+            Source::Env("H7_ISOLATION_MAX".into()),
+            Source::Env("H7_LIMITS_MAILBOX".into())
+        ]
     );
 }
 
@@ -118,7 +149,10 @@ fn env_layers_come_one_per_variable_in_name_order() {
 fn a_variable_that_is_not_text_is_an_error() {
     use std::os::unix::ffi::OsStringExt;
 
-    let bad = vec![(OsString::from("H7_LIMITS_MAILBOX"), OsString::from_vec(vec![0xff, 0xfe]))];
+    let bad = vec![(
+        OsString::from("H7_LIMITS_MAILBOX"),
+        OsString::from_vec(vec![0xff, 0xfe]),
+    )];
     let e = Layer::env(bad).unwrap_err();
     assert!(matches!(&e, ConfigError::EnvNotText { var } if var == "H7_LIMITS_MAILBOX"));
 }
@@ -131,7 +165,10 @@ fn the_prefix_matches_in_any_case() {
     let config =
         Config::load_with(home.path(), vars(&[("h7_limits_mailbox", "77")]), HOST).unwrap();
     assert_eq!(config.limits().mailbox, 77);
-    assert_eq!(config.origin("limits.mailbox"), Source::Env("h7_limits_mailbox".into()));
+    assert_eq!(
+        config.origin("limits.mailbox"),
+        Source::Env("h7_limits_mailbox".into())
+    );
 }
 
 #[test]
