@@ -35,6 +35,10 @@ tracing.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Model tests only: RUSTFLAGS="--cfg shuttle" (see tests/shuttle_models.rs).
+[target.'cfg(shuttle)'.dependencies]
+shuttle = "0.9"
+
 [build-dependencies]
 prost-build.workspace = true
 protox.workspace = true
