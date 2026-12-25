@@ -405,6 +405,8 @@ impl LogStore {
 
     pub async fn append(&self, thread: &Address, e: NewEntry) -> Result<Appended, StoreError> {
         let t = self.inner.thread(thread);
+        // A thread whose address cannot head a log could never be synced.
+        frame::check_header_len(t.first)?;
         let st = self.inner.load(&t).await?;
         let out = {
             let mut s = lock(st);

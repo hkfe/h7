@@ -73,12 +73,27 @@ pub struct LogHeader {
     pub len: u64,
 }
 
+/// Longest thread address, as text, that a log header can name.
+pub const MAX_ADDRESS: usize = u16::MAX as usize;
+
+/// `TooLarge` when an address of `len` bytes cannot head a log.
+fn check_address_len(len: usize) -> Result<u16, StoreError> {
+    u16::try_from(len).map_err(|_| StoreError::TooLarge {
+        size: len,
+        max: MAX_ADDRESS,
+    })
+}
+
+/// `TooLarge` when a log header of `header_len` bytes (see [`header_len`])
+/// would name an address longer than [`MAX_ADDRESS`].
+pub fn check_header_len(header_len: u64) -> Result<(), StoreError> {
+    let len = usize::try_from(header_len).unwrap_or(usize::MAX);
+    check_address_len(len.saturating_sub(LOG_HEADER_FIXED)).map(|_| ())
+}
+
 /// The header that starts the log of `address`.
 pub fn encode_header(address: &str) -> Result<Vec<u8>, StoreError> {
-    let len = u16::try_from(address.len()).map_err(|_| StoreError::TooLarge {
-        size: address.len(),
-        max: usize::from(u16::MAX),
-    })?;
+    let len = check_address_len(address.len())?;
     let mut b = Vec::with_capacity(LOG_HEADER_FIXED + address.len());
     b.extend_from_slice(&LOG_MAGIC);
     b.extend_from_slice(&LOG_VERSION.to_le_bytes());
