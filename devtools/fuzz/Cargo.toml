@@ -9,8 +9,15 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+arbitrary = "1"
+bytes = "1"
 h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+# The wire_* targets include server/wire/fuzz/*.rs, which h7-wire's own
+# tests (tests/fuzz_*_props.rs) share.
+h7-wire = { path = "../../server/wire" }
 libfuzzer-sys = "0.4"
+prost = "0.14"
+tokio-util = { version = "0.7", features = ["codec"] }
 
 [workspace]
 
@@ -80,6 +87,20 @@ bench = false
 [[bin]]
 name = "contract_parser"
 path = "fuzz_targets/contract_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_frame_codec"
+path = "fuzz_targets/wire_frame_codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_frame_read"
+path = "fuzz_targets/wire_frame_read.rs"
 test = false
 doc = false
 bench = false
