@@ -70,26 +70,165 @@ fn is_mod(line: &str) -> bool {
         .any(|p| line.starts_with(p))
 }
 
+/// As in `plain_errors.rs`: `text` with every comment and the inside of every string, raw string
+/// and char literal turned into spaces. Newlines stay, so line numbers do
+/// not move; the quotes of a string stay, so `Err("..")` still reads as
+/// an `Err` built from a literal.
+fn code_only(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let n = c.len();
+    let at = |j: usize| c.get(j).copied().unwrap_or('\0');
+    let word = |j: usize| c[j].is_alphanumeric() || c[j] == '_';
+    let mut out = String::with_capacity(text.len());
+    let blank = |out: &mut String, from: usize, to: usize| {
+        for &ch in &c[from..to.min(n)] {
+            out.push(if matches!(ch, '\n' | '\r') { ch } else { ' ' });
+        }
+    };
+    let mut i = 0;
+    while i < n {
+        let ch = c[i];
+        if ch == '/' && at(i + 1) == '/' {
+            let end = (i..n).find(|&j| c[j] == '\n').unwrap_or(n);
+            blank(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        if ch == '/' && at(i + 1) == '*' {
+            let (mut j, mut depth) = (i, 0);
+            while j < n {
+                if c[j] == '/' && at(j + 1) == '*' {
+                    depth += 1;
+                    j += 2;
+                } else if c[j] == '*' && at(j + 1) == '/' {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut out, i, j);
+            i = j;
+            continue;
+        }
+        // Raw strings: r"..", r#".."#, br"..", cr"..".
+        let raw_at = if ch == 'r' {
+            Some(i)
+        } else if matches!(ch, 'b' | 'c') && at(i + 1) == 'r' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(r) = raw_at.filter(|_| i == 0 || !word(i - 1)) {
+            let mut open = r + 1;
+            while at(open) == '#' {
+                open += 1;
+            }
+            if at(open) == '"' {
+                let hashes = open - r - 1;
+                let close = (open + 1..n)
+                    .find(|&k| c[k] == '"' && (1..=hashes).all(|h| at(k + h) == '#'))
+                    .unwrap_or(n);
+                blank(&mut out, i, open);
+                out.push('"');
+                blank(&mut out, open + 1, close);
+                if close < n {
+                    out.push('"');
+                    blank(&mut out, close + 1, close + 1 + hashes);
+                }
+                i = close + 1 + hashes;
+                continue;
+            }
+        }
+        if ch == '"' {
+            let mut k = i + 1;
+            while k < n && c[k] != '"' {
+                k += if c[k] == '\\' { 2 } else { 1 };
+            }
+            out.push('"');
+            blank(&mut out, i + 1, k);
+            if k < n {
+                out.push('"');
+            }
+            i = k + 1;
+            continue;
+        }
+        // A char literal ('x', '\n', '\u{..}'); a lifetime ('a) is code.
+        if ch == '\'' {
+            let close = if at(i + 1) == '\\' {
+                (i + 3..n).find(|&k| c[k] == '\'' || c[k] == '\n')
+            } else if at(i + 2) == '\'' && at(i + 1) != '\n' {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(k) = close.filter(|&k| c[k] == '\'') {
+                out.push('\'');
+                blank(&mut out, i + 1, k);
+                out.push('\'');
+                i = k + 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+/// The last line of the block that opens on line `from` (the line where
+/// its braces balance again), or the last line if they never do.
+fn block_end(lines: &[String], from: usize) -> usize {
+    let mut depth = 0i64;
+    let mut opened = false;
+    for (l, line) in lines.iter().enumerate().skip(from) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth <= 0 {
+            return l;
+        }
+    }
+    lines.len().saturating_sub(1)
+}
+
 /// Every code literal in `text` as (line number, code). Comment lines are
-/// skipped. A `#[cfg(test)]` that opens an inline test module ends the
-/// scan; one on a single item or a `mod x;` declaration skips that line.
+/// skipped. A `#[cfg(test)]` inline test module is skipped up to its
+/// closing brace (braces counted outside literals and comments), and the
+/// code after it is still checked; one on a single item or a `mod x;`
+/// declaration skips that line.
 fn codes_in(text: &str, re: &Regex) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
+    let code: Vec<String> = code_only(text).split('\n').map(str::to_owned).collect();
     let mut found = Vec::new();
+    let mut resume = 0;
     for (n, line) in lines.iter().enumerate() {
+        if n < resume {
+            continue;
+        }
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("#[cfg(test)]") {
             let next = lines.get(n + 1).map_or("", |l| l.trim_start());
             let rest = rest.trim_start();
             let module = if is_mod(rest) {
-                Some(rest)
+                Some(n)
             } else if rest.is_empty() && is_mod(next) {
-                Some(next)
+                Some(n + 1)
             } else {
                 None
             };
-            if module.is_some_and(|m| !m.trim_end().ends_with(';')) {
-                break;
+            if let Some(m) = module.filter(|&m| !lines[m].trim_end().ends_with(';')) {
+                resume = block_end(&code, m) + 1;
             }
             continue;
         }

@@ -30,36 +30,47 @@ const CORE_DIRS: &[&str] = &[
 
 const ALLOW: &str = "h7-lint: allow(plain-error)";
 
-/// Text error types: a `String`, a `&str` or a boxed `dyn Error`.
+/// Text error types: a `String`, a `&str` or a boxed `dyn Error`. Each
+/// pattern runs over the whole file with comments and literal contents
+/// blanked (see [`code_only`]), so a match may span lines: a signature,
+/// call or variant split by rustfmt is one match, reported on its first
+/// line.
 const RULES: &[(&str, &str)] = &[
     (
         "Result with a text or boxed error",
-        r"Result<(\([^()]*\)|[^,<>()]*(<[^<>]*(<[^<>]*>)?[^<>]*>)?[^,<>]*),\s*((std::string::)?String|&'static str|&str|Box<dyn\s+((std|core)::error::)?Error[^>]*>)\s*>",
+        // `Result<T, E>` (or `Result::<..>`, or an alias with `E = ..`)
+        // whose E is text. T may hold generics three deep and tuples two
+        // deep; `;`, `{` and `}` end a match, so it never leaves the item.
+        r"Result\s*(?:::\s*)?<\s*(?:[^,<>(){};]|<(?:[^<>{};]|<(?:[^<>{};]|<[^<>{};]*>)*>)*>|\((?:[^(){};]|\([^(){};]*\))*\))*,\s*(?:\w+\s*=\s*)?(?:(?:(?:::)?(?:std|alloc)::string::)?String|&\s*(?:'\w+\s+)?str|Box<\s*str\s*>|(?:(?:std|alloc)::borrow::)?Cow<\s*'\w+\s*,\s*str\s*>|Box<\s*dyn\s+(?:(?:::)?(?:std|core)::error::)?\w*Error\b[^>]*>)\s*,?\s*>",
     ),
     (
         "Err built from text",
-        r#"Err\(\s*(format!|"|String::from|[a-z_][\w.]*\.to_string\(\))"#,
+        // `Err(text)`, `.ok_or(text)` and `.ok_or_else(|| text)`.
+        r#"Err\s*(?:::\s*<[^;{}]*?>\s*)?\(\s*(?:(?:[\w:]*::)?(?:format|concat)!|"|(?:[\w:]*::)?String::from|[$a-z_][\w.]*\.to_string\(\))|\.ok_or\s*\(\s*(?:(?:[\w:]*::)?(?:format|concat)!|"|(?:[\w:]*::)?String::from|[$a-z_][\w.]*\.to_string\(\))|\.ok_or_else\s*\(\s*(?:move\s*)?\|\|\s*\{?\s*(?:(?:[\w:]*::)?(?:format|concat)!|"|(?:[\w:]*::)?String::from|[$a-z_][\w.]*\.to_string\(\))"#,
     ),
     (
         "error turned into text",
-        r"map_err\(\s*\|[^|]*\|\s*[a-z_][\w.]*\.to_string\(\)\s*\)",
+        r"map_err\s*\(\s*(?:(?:move\s*)?\|[^|]*\|\s*\{?\s*[$a-z_][\w.]*\.to_string\(\)(?:\.into\(\))?\s*\}?\s*,?\s*\)|(?:[\w:]*::)?to_string\s*,?\s*\))",
     ),
     (
         "error replaced by text",
-        r#"map_err\(\s*\|[^|]*\|\s*(format!|"|String::from)"#,
+        r#"map_err\s*\(\s*(?:move\s*)?\|[^|]*\|\s*\{?\s*(?:(?:[\w:]*::)?(?:format|concat)!|"|(?:[\w:]*::)?String::from)"#,
     ),
-    ("anyhow or eyre", r"(\b|_)(anyhow|eyre)\s*(::|!)"),
+    (
+        "anyhow or eyre",
+        r"(\b|_)(anyhow|eyre)\s*(::|!)|\bcrate\s+(anyhow|eyre)\b",
+    ),
     (
         "io::Error from text",
-        r#"\bError::(other|new)\([^)]*(format!|")"#,
+        r#"\bError::(other|new)\s*\([^);{}]*(?:(?:[\w:]*::)?(?:format|concat)!|"|[$a-z_][\w.]*\.to_string\(\))"#,
     ),
     (
         "catch-all text variant",
-        r"^\s*(Other|Message|Msg|Generic|Custom|Unknown)\s*(\(\s*(String|&'static str|&str)\s*\)|\{\s*\w+\s*:\s*(String|&'static str|&str)\s*,?\s*\})",
+        r"(?m)^[ \t]*(?:Other|Message|Msg|Generic|Custom|Unknown|Internal|Error)\s*(?:\(\s*(?:(?:(?:::)?(?:std|alloc)::string::)?String|&\s*(?:'\w+\s+)?str|Box<\s*str\s*>|(?:(?:std|alloc)::borrow::)?Cow<\s*'\w+\s*,\s*str\s*>)\s*,?\s*\)|\{\s*\w+\s*:\s*(?:(?:(?:::)?(?:std|alloc)::string::)?String|&\s*(?:'\w+\s+)?str|Box<\s*str\s*>|(?:(?:std|alloc)::borrow::)?Cow<\s*'\w+\s*,\s*str\s*>)\s*,?\s*\})",
     ),
     (
         "text or boxed error alias",
-        r"\btype\s+\w*Err(or)?\w*\s*(<[^>]*>)?\s*=\s*((std::string::)?String|&'static str|&str|Box<dyn\s+((std|core)::error::)?Error\b)",
+        r"\btype\s+\w*Err(?:or)?\w*\s*(?:<[^>]*>)?\s*=\s*(?:(?:(?:::)?(?:std|alloc)::string::)?String\b|&\s*(?:'\w+\s+)?str\b|Box<\s*str\s*>|(?:(?:std|alloc)::borrow::)?Cow<\s*'\w+\s*,\s*str\s*>|Box<\s*dyn\s+(?:(?:::)?(?:std|core)::error::)?\w*Error\b)",
     ),
 ];
 
@@ -76,47 +87,198 @@ fn is_mod(line: &str) -> bool {
         .any(|p| line.starts_with(p))
 }
 
-/// Every hit in `text` as (line number, rule name). Stops at a
-/// `#[cfg(test)]` that opens an inline test module; a `#[cfg(test)]` on a
-/// single item (`#[cfg(test)] use ...`) or on a `mod x;` declaration skips
-/// only that item.
-fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut found = Vec::new();
-    let mut allowed_by_previous = false;
-    for (n, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("#[cfg(test)]") {
-            let next = lines.get(n + 1).map_or("", |l| l.trim_start());
-            let rest = rest.trim_start();
-            let module = if is_mod(rest) {
-                Some(rest)
-            } else if rest.is_empty() && is_mod(next) {
-                Some(next)
+/// `text` with every comment and the inside of every string, raw string
+/// and char literal turned into spaces. Newlines stay, so line numbers do
+/// not move; the quotes of a string stay, so `Err("..")` still reads as
+/// an `Err` built from a literal.
+fn code_only(text: &str) -> String {
+    let c: Vec<char> = text.chars().collect();
+    let n = c.len();
+    let at = |j: usize| c.get(j).copied().unwrap_or('\0');
+    let word = |j: usize| c[j].is_alphanumeric() || c[j] == '_';
+    let mut out = String::with_capacity(text.len());
+    let blank = |out: &mut String, from: usize, to: usize| {
+        for &ch in &c[from..to.min(n)] {
+            out.push(if matches!(ch, '\n' | '\r') { ch } else { ' ' });
+        }
+    };
+    let mut i = 0;
+    while i < n {
+        let ch = c[i];
+        if ch == '/' && at(i + 1) == '/' {
+            let end = (i..n).find(|&j| c[j] == '\n').unwrap_or(n);
+            blank(&mut out, i, end);
+            i = end;
+            continue;
+        }
+        if ch == '/' && at(i + 1) == '*' {
+            let (mut j, mut depth) = (i, 0);
+            while j < n {
+                if c[j] == '/' && at(j + 1) == '*' {
+                    depth += 1;
+                    j += 2;
+                } else if c[j] == '*' && at(j + 1) == '/' {
+                    depth -= 1;
+                    j += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            blank(&mut out, i, j);
+            i = j;
+            continue;
+        }
+        // Raw strings: r"..", r#".."#, br"..", cr"..".
+        let raw_at = if ch == 'r' {
+            Some(i)
+        } else if matches!(ch, 'b' | 'c') && at(i + 1) == 'r' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(r) = raw_at.filter(|_| i == 0 || !word(i - 1)) {
+            let mut open = r + 1;
+            while at(open) == '#' {
+                open += 1;
+            }
+            if at(open) == '"' {
+                let hashes = open - r - 1;
+                let close = (open + 1..n)
+                    .find(|&k| c[k] == '"' && (1..=hashes).all(|h| at(k + h) == '#'))
+                    .unwrap_or(n);
+                blank(&mut out, i, open);
+                out.push('"');
+                blank(&mut out, open + 1, close);
+                if close < n {
+                    out.push('"');
+                    blank(&mut out, close + 1, close + 1 + hashes);
+                }
+                i = close + 1 + hashes;
+                continue;
+            }
+        }
+        if ch == '"' {
+            let mut k = i + 1;
+            while k < n && c[k] != '"' {
+                k += if c[k] == '\\' { 2 } else { 1 };
+            }
+            out.push('"');
+            blank(&mut out, i + 1, k);
+            if k < n {
+                out.push('"');
+            }
+            i = k + 1;
+            continue;
+        }
+        // A char literal ('x', '\n', '\u{..}'); a lifetime ('a) is code.
+        if ch == '\'' {
+            let close = if at(i + 1) == '\\' {
+                (i + 3..n).find(|&k| c[k] == '\'' || c[k] == '\n')
+            } else if at(i + 2) == '\'' && at(i + 1) != '\n' {
+                Some(i + 2)
             } else {
                 None
             };
-            // An inline test module runs to the end of the file; a
-            // `mod x;` declaration is one line, and the file goes on.
-            if module.is_some_and(|m| !m.trim_end().ends_with(';')) {
-                break;
-            }
-            // The skipped item uses up any allow mark above it.
-            allowed_by_previous = false;
-            continue;
-        }
-        let comment = trimmed.starts_with("//");
-        let allows = line.contains(ALLOW);
-        if !comment && !allows && !allowed_by_previous {
-            for (name, re) in rules {
-                if re.is_match(line) {
-                    found.push((n + 1, *name));
-                }
+            if let Some(k) = close.filter(|&k| c[k] == '\'') {
+                out.push('\'');
+                blank(&mut out, i + 1, k);
+                out.push('\'');
+                i = k + 1;
+                continue;
             }
         }
-        allowed_by_previous = comment && allows;
+        out.push(ch);
+        i += 1;
     }
+    out
+}
+
+/// The last line of the block that opens on line `from` (the line where
+/// its braces balance again), or the last line if they never do.
+fn block_end(lines: &[String], from: usize) -> usize {
+    let mut depth = 0i64;
+    let mut opened = false;
+    for (l, line) in lines.iter().enumerate().skip(from) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth <= 0 {
+            return l;
+        }
+    }
+    lines.len().saturating_sub(1)
+}
+
+/// Every hit in `text` as (line number, rule name), in line order.
+/// Comments and literal contents never hit. A `#[cfg(test)]` inline test
+/// module is skipped up to its closing brace, and the code after it is
+/// still linted; a `#[cfg(test)]` on a single item (`#[cfg(test)] use
+/// ...`) or on a `mod x;` declaration skips only that line. A hit is
+/// allowed by a mark on one of its lines or on a comment line just above.
+fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str)> {
+    let raw: Vec<&str> = text.split('\n').collect();
+    let mut lines: Vec<String> = code_only(text).split('\n').map(str::to_owned).collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let Some(rest) = lines[i].trim_start().strip_prefix("#[cfg(test)]") else {
+            i += 1;
+            continue;
+        };
+        let rest = rest.trim();
+        let next = lines.get(i + 1).map_or("", |l| l.trim());
+        let module = if is_mod(rest) {
+            Some(i)
+        } else if rest.is_empty() && is_mod(next) {
+            Some(i + 1)
+        } else {
+            None
+        };
+        // An inline test module runs to its closing brace; a `mod x;`
+        // declaration or a single item is one line.
+        let last = match module {
+            Some(m) if !lines[m].trim_end().ends_with(';') => block_end(&lines, m),
+            _ => i,
+        };
+        for line in &mut lines[i..=last] {
+            line.clear();
+        }
+        i = last + 1;
+    }
+    // `->` and `=>` are not brackets: blank them so `<` and `>` balance.
+    let code = lines.join("\n").replace("->", "  ").replace("=>", "  ");
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(code.match_indices('\n').map(|(o, _)| o + 1))
+        .collect();
+    let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
+    let marked = |l: usize| raw.get(l).is_some_and(|r| r.contains(ALLOW));
+    let mark_above =
+        |l: usize| l > 0 && raw[l - 1].trim_start().starts_with("//") && marked(l - 1);
+    let mut found = Vec::new();
+    for (index, (_, re)) in rules.iter().enumerate() {
+        for m in re.find_iter(&code) {
+            let first = line_of(m.start());
+            let last = line_of(m.end().saturating_sub(1).max(m.start()));
+            if !mark_above(first) && !(first..=last).any(marked) {
+                found.push((first, index));
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
     found
+        .into_iter()
+        .map(|(line, index)| (line + 1, rules[index].0))
+        .collect()
 }
 
 fn repo_root() -> PathBuf {
@@ -377,7 +539,7 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     // An Option turned into a text error.
     (ERR_RULE, 1, "let v = opt.ok_or(\"missing\")?;"),
     (ERR_RULE, 1, "let v = opt.ok_or_else(|| format!(\"missing {k}\"))?;"),
-    (ERR_RULE, 1, "let v = opt\n    .ok_or_else(|| \"no `}`\".to_string())?;"),
+    (ERR_RULE, 2, "let v = opt\n    .ok_or_else(|| \"no `}`\".to_string())?;"),
     // `.map_err(|e| e.to_string())` and `.map_err(|_| "x")` across lines.
     (TO_TEXT_RULE, 1, ".map_err(\n    |e| e.to_string(),\n)?;"),
     (TO_TEXT_RULE, 1, ".map_err(|e| {\n    e.to_string()\n})?;"),
@@ -394,7 +556,7 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     (ANYHOW_RULE, 1, "use eyre::{Result, WrapErr};"),
     (ANYHOW_RULE, 1, "use ::anyhow::Error as Failure;"),
     (ANYHOW_RULE, 1, "pub type R<T> = anyhow::Result<T>;"),
-    (ANYHOW_RULE, 1, "use {\n    anyhow::Context,\n    std::io,\n};"),
+    (ANYHOW_RULE, 2, "use {\n    anyhow::Context,\n    std::io,\n};"),
     (ANYHOW_RULE, 1, "extern crate anyhow as failure;"),
     // io::Error from text.
     (IO_RULE, 1, "Err(io::Error::other(format!(\"x {y}\")))"),
