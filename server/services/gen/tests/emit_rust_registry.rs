@@ -68,9 +68,10 @@ fn help_text_braces_are_escaped() {
 fn a_service_error_is_a_diagnostic_and_keeps_it_through_with_cause() {
     assert!(rust_registry::RT.contains("impl miette::Diagnostic for ServiceError {"));
     assert!(rust_registry::RT.contains("Some(Box::new(&self.code))"));
-    assert!(rust_registry::RT.contains(
-        "if self.next.is_empty() { None } else { Some(Box::new(&self.next)) }"
-    ));
+    assert!(
+        rust_registry::RT
+            .contains("if self.next.is_empty() { None } else { Some(Box::new(&self.next)) }")
+    );
     assert!(
         !rust_registry::RT.contains("#[error(\"{code}: {message}\")]"),
         "the code shows through miette, not in the message"

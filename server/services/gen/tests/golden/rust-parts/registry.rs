@@ -122,8 +122,8 @@ pub mod rt {
         pub service: Option<&'static str>,
     }
     /// A failed call as it travels (spec 10.2): code, message, next step, cause, details.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    #[error("{code}: {message}")]
+    /// It shows as its message (and cause); miette shows its code and next step.
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ServiceError {
         pub code: String,
         pub message: String,
@@ -149,7 +149,7 @@ pub mod rt {
         pub fn bad_request(why: impl std::fmt::Display) -> Self {
             Self::new(
                 "h7/bad_request",
-                format!("the arguments do not decode: {why}"),
+                format!("the call's arguments do not decode: {why}"),
                 "check the call's arguments against the service docs",
             )
         }
@@ -157,7 +157,9 @@ pub mod rt {
         pub fn unknown_method(service: &str, method: &str) -> Self {
             Self::new(
                 "h7/unknown_method",
-                format!("{service} has no method {method}"),
+                format!(
+                    "the service has no such method: {service} has no method {method}"
+                ),
                 "update the client, or check the method name",
             )
         }
@@ -165,13 +167,33 @@ pub mod rt {
         pub fn unknown_remote(service: &str, remote: &str) -> Self {
             Self::new(
                 "h7/unknown_method",
-                format!("{service} has no remote {remote}"),
+                format!(
+                    "the service has no such method: {service} has no remote {remote}"
+                ),
                 "update the client, or check the remote name",
             )
         }
         pub fn with_cause(mut self, cause: impl Into<String>) -> Self {
             self.cause = cause.into();
             self
+        }
+    }
+    impl std::fmt::Display for ServiceError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)?;
+            if !self.cause.is_empty() {
+                write!(f, ": {}", self.cause)?;
+            }
+            Ok(())
+        }
+    }
+    impl std::error::Error for ServiceError {}
+    impl miette::Diagnostic for ServiceError {
+        fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+            Some(Box::new(&self.code))
+        }
+        fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+            if self.next.is_empty() { None } else { Some(Box::new(&self.next)) }
         }
     }
     impl From<ServiceError> for super::pb::common::ServiceError {
@@ -558,7 +580,8 @@ pub mod errors {
         #[diagnostic(code("h7/sample_missing"), help("list items with Sample:Watch"))]
         SampleMissing { id: String },
         /// Any other failure, already coded: bad request, denied, busy, internal.
-        #[error("{0}")]
+        #[error(transparent)]
+        #[diagnostic(transparent)]
         Other(rt::ServiceError),
     }
     impl SampleError {
