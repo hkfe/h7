@@ -8,6 +8,7 @@ members = [
     "server/backends/contract",
     "server/kernel",
     "server/services/gen",
+    "server/store",
     "server/trace",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
@@ -40,11 +41,13 @@ prost = "0.14"
 prost-build = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
+redb = "5"
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 syn = { version = "2", features = ["full"] }
+tantivy = "0.27"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
