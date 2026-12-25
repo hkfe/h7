@@ -143,6 +143,32 @@ mod links {
         let p = jail.resolve(Path::new("up/../src/main.rs")).unwrap();
         assert!(p.starts_with(jail.root()) && p.ends_with("src/main.rs"));
     }
+
+    #[test]
+    fn a_link_in_an_unreadable_folder_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, jail) = setup();
+        let locked = d.path().join("ws/locked");
+        fs::create_dir(&locked).unwrap();
+        symlink("/etc", locked.join("esc")).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root ignores permissions, so the lookup succeeds and the link is
+        // followed and refused anyway; only run the denied branch as a user.
+        let denied = fs::symlink_metadata(locked.join("esc")).is_err();
+        let refused = outside(&jail, Path::new("locked/esc/passwd"));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(refused, "denied lookup: {denied}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lookup_that_fails_for_another_reason_is_refused() {
+    // A component longer than NAME_MAX fails with ENAMETOOLONG, not
+    // "missing", so it must not be treated as a new file.
+    let (_d, jail) = setup();
+    let long = "a".repeat(300);
+    assert!(outside(&jail, Path::new(&format!("src/{long}/x"))));
 }
 
 #[test]
