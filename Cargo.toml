@@ -71,6 +71,7 @@ schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+shuttle = "0.8"
 syn = { version = "2", features = ["full"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tantivy = "0.27"
@@ -89,6 +90,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "regist
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
+
+[workspace.lints.rust]
+# `--cfg shuttle` builds the shuttle concurrency models (server/statetree,
+# server/gateway tests); a normal build leaves them out without a warning.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
