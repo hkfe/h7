@@ -1,0 +1,15 @@
+[package]
+name = "h7-backend-contract"
+description = "The H7 0.6 backend contract: normalized backend events, stream framing, the Backend trait and backend.toml."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
