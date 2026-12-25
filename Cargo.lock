@@ -1358,6 +1358,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "file-rotate",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -2275,6 +2276,7 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2304,6 +2306,7 @@ dependencies = [
  "prost",
  "reqwest",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
