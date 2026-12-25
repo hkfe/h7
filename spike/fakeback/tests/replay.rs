@@ -65,7 +65,10 @@ impl LogStore for MemStore {
             verify_chain(&log)?;
             let anchor = match seq {
                 0 => [0; 32],
-                n => entry_hash(log.get(n as usize - 1).ok_or_else(|| anyhow::anyhow!("gap"))?),
+                n => entry_hash(
+                    log.get(n as usize - 1)
+                        .ok_or_else(|| anyhow::anyhow!("gap"))?,
+                ),
             };
             anyhow::ensure!(anchor == hash, "hash mismatch at {seq}");
             Ok(log[seq as usize..].to_vec())
