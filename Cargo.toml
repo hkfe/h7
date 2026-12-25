@@ -8,9 +8,11 @@ members = [
     "server/backends/acp",
     "server/backends/api",
     "server/backends/claude",
+    "server/backends/codex",
     "server/backends/contract",
     "server/config",
     "server/errors",
+    "server/gateway",
     "server/identity",
     "server/kernel",
     "server/lints",
@@ -51,6 +53,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 h7-config = { path = "server/config" }
 h7-errors = { path = "server/errors" }
 getrandom = "0.4"
+governor = "0.10"
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }

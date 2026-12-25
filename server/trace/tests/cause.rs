@@ -230,3 +230,76 @@ fn span_cost() {
         took.as_nanos() / u128::from(n)
     );
 }
+
+fn attr(span: &SpanData, key: &str) -> String {
+    span.attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == key)
+        .map(|kv| kv.value.to_string())
+        .unwrap_or_default()
+}
+
+// The id fields are the full lowercase hex of the raw ids, and the tree
+// is the text given (mutation testing: only the keys were checked).
+#[test]
+fn the_id_fields_are_lowercase_hex() {
+    let causes = CauseSpans::new(16);
+    let mut msg = [0u8; 16];
+    for (i, b) in msg.iter_mut().enumerate() {
+        *b = u8::try_from(i).unwrap() * 17;
+    }
+    let done = with_otel(|| {
+        drop(causes.span(msg, Some(id(0xab)), THREAD, "turn"));
+        drop(causes.span(id(1), None, THREAD, "root"));
+    });
+    let turn = named(&done, "turn");
+    assert_eq!(attr(turn, "h7.msg_id"), "00112233445566778899aabbccddeeff");
+    assert_eq!(attr(turn, "h7.cause"), "010000000000000000000000000000ab");
+    assert_eq!(attr(turn, "h7.tree"), THREAD);
+    let root = named(&done, "root");
+    assert_eq!(attr(root, "h7.cause"), "");
+}
+
+// A root's stand-in parent is the tree hash's bytes 16..24, so every root
+// of one thread hangs off the same (never exported) parent.
+#[test]
+fn a_root_s_parent_comes_from_the_tree_hash() {
+    let causes = CauseSpans::new(16);
+    let done = with_otel(|| drop(causes.span(id(1), None, THREAD, "root")));
+    let root = named(&done, "root");
+    let hash = blake3::hash(THREAD.as_bytes());
+    let mut want = [0u8; 8];
+    want.copy_from_slice(&hash.as_bytes()[16..24]);
+    assert_eq!(root.parent_span_id, SpanId::from_bytes(want));
+}
+
+// A forgotten cause whose last 8 bytes are zero would give the invalid
+// all-zero span id, which OTel treats as no parent (a new random trace).
+// The stand-in uses ...01 instead, so the span stays in its tree's trace.
+#[test]
+fn a_cause_ending_in_zeros_still_has_a_valid_parent() {
+    let causes = CauseSpans::new(16);
+    let mut cause = [0u8; 16];
+    cause[0] = 7;
+    let done = with_otel(|| drop(causes.span(id(1), Some(cause), THREAD, "a")));
+    let a = named(&done, "a");
+    assert_eq!(a.span_context.trace_id(), trace_id_of(THREAD));
+    assert_eq!(
+        a.parent_span_id,
+        SpanId::from_bytes([0, 0, 0, 0, 0, 0, 0, 1])
+    );
+}
+
+// A zero capacity is raised to one rather than building an unusable cache.
+#[test]
+fn a_zero_capacity_cache_still_works() {
+    let causes = CauseSpans::new(0);
+    with_otel(|| drop(causes.span(id(1), None, THREAD, "x")));
+    assert_eq!(causes.len(), 1);
+}
+
+// The router's cache is one per process.
+#[test]
+fn the_global_cache_is_one_cache() {
+    assert!(std::ptr::eq(CauseSpans::global(), CauseSpans::global()));
+}
