@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bytes::Bytes;
-use h7_kernel::{DecodeError, Envelope, Grant, Hash, Kind, LogEntry, MsgId};
+use h7_kernel::{DecodeError, Envelope, Grant, Hash, HashError, Kind, LogEntry, MsgId, MsgIdError};
 
 fn envelope() -> Envelope {
     Envelope {
@@ -137,6 +137,34 @@ fn rejects_bad_json() {
         Envelope::from_canonical_json(&bad_id),
         Err(DecodeError::Id(_))
     ));
+    for token in ["DEAD", "abc", "zz"] {
+        let bad_token =
+            ENVELOPE_JSON.replace(r#"{"ref":"3"}"#, &format!(r#"{{"token":"{token}"}}"#));
+        assert!(
+            matches!(
+                Envelope::from_canonical_json(&bad_token),
+                Err(DecodeError::Hex("grant.token"))
+            ),
+            "{bad_token}"
+        );
+    }
+    // Decision 7: uppercase hex in an id or cause is an error.
+    let upper_id = ENVELOPE_JSON.replace(
+        "00000000000100000000000000000002",
+        "0000000000010000000000000000000A",
+    );
+    assert!(matches!(
+        Envelope::from_canonical_json(&upper_id),
+        Err(DecodeError::Id(MsgIdError::Hex))
+    ));
+    let upper_cause = ENVELOPE_JSON.replace(
+        "00000000000100000000000000000001",
+        "0000000000010000000000000000000B",
+    );
+    assert!(matches!(
+        Envelope::from_canonical_json(&upper_cause),
+        Err(DecodeError::Id(MsgIdError::Hex))
+    ));
     let bad_ref = ENVELOPE_JSON.replace(r#"{"ref":"3"}"#, r#"{"ref":"03"}"#);
     assert!(matches!(
         Envelope::from_canonical_json(&bad_ref),
@@ -166,6 +194,32 @@ fn rejects_bad_json() {
     assert!(matches!(
         LogEntry::from_canonical_json(&numeric_seq),
         Err(DecodeError::Json(_))
+    ));
+    for time_ms in ["01", "-1", "", "18446744073709551616"] {
+        let bad = log_entry_json().replace(
+            r#""time_ms":"1735084800000""#,
+            &format!(r#""time_ms":"{time_ms}""#),
+        );
+        assert!(
+            matches!(
+                LogEntry::from_canonical_json(&bad),
+                Err(DecodeError::Int("time_ms"))
+            ),
+            "{bad}"
+        );
+    }
+    let upper_prev = log_entry_json().replace(&"0".repeat(64), &format!("A{}", "0".repeat(63)));
+    assert!(matches!(
+        LogEntry::from_canonical_json(&upper_prev),
+        Err(DecodeError::Hash(HashError::Hex))
+    ));
+    let upper_cause = log_entry_json().replace(
+        r#""cause":null"#,
+        r#""cause":"0000000000010000000000000000000A""#,
+    );
+    assert!(matches!(
+        LogEntry::from_canonical_json(&upper_cause),
+        Err(DecodeError::Id(MsgIdError::Hex))
     ));
     for seq in ["01", "+1", "", "1e3"] {
         let bad = log_entry_json().replace(r#""seq":"1""#, &format!(r#""seq":"{seq}""#));
