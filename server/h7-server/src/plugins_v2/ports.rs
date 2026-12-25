@@ -629,7 +629,13 @@ pub fn threads(me: Weak<Inner>) -> crate::services::Threads {
         let Some(hub) = hub(&me) else {
             return Vec::new();
         };
-        (hub.infos().into_iter())
+        let t0 = std::time::Instant::now();
+        let infos = hub.infos();
+        let took = t0.elapsed();
+        if took > std::time::Duration::from_millis(10) {
+            eprintln!("H7PROF threads hub.infos {took:?}");
+        }
+        (infos.into_iter())
             .map(|info| {
                 let kept = (hub.session(&info.session_id)).and_then(|s| s.env());
                 crate::services::Thread {

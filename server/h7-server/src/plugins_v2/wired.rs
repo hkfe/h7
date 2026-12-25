@@ -581,7 +581,13 @@ where
             return Err(colon(service, name));
         }
         let rest = A::from_lua_multi(MultiValue::from_vec(args.collect()), lua)?;
-        f(lua, rest)
+        let t0 = std::time::Instant::now();
+        let out = f(lua, rest);
+        let took = t0.elapsed();
+        if took > std::time::Duration::from_millis(20) {
+            eprintln!("H7PROF host {service}.{name} {took:?}");
+        }
+        out
     })?;
     Ok((name, f))
 }

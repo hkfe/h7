@@ -1836,12 +1836,17 @@ impl Hub {
         if let Some(thread) = self.closed_thread(chat_id) {
             return self.reopen_closed(thread);
         }
+        let t0 = std::time::Instant::now();
         let session = self.core.open(h7_core::Open::Chat(chat_id.into()))?;
+        eprintln!("H7PROF open_chat core.open {:?}", t0.elapsed());
         session.set_env(env);
         if let Some(warning) = self.core.backend_config_warning() {
             log::write(warning);
         }
-        Ok(self.add(session))
+        let t0 = std::time::Instant::now();
+        let added = self.add(session);
+        eprintln!("H7PROF open_chat add {:?}", t0.elapsed());
+        Ok(added)
     }
 
     /// The closed thread kept for chat `chat_id` (or a chat that had that
@@ -2495,17 +2500,31 @@ impl Hub {
         id: u64,
         full: bool,
     ) -> Result<(), Failure> {
+        let t0 = std::time::Instant::now();
         let session_id = self.resolve(target)?;
+        eprintln!("H7PROF attach resolve {:?}", t0.elapsed());
         let not_found = || (ErrorCode::NotFound, format!("no session {session_id}"));
         let session = self.session(&session_id).ok_or_else(not_found)?;
+        let t0 = std::time::Instant::now();
         let transition = session.transition();
+        eprintln!("H7PROF attach transition {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
         if let Err(e) = transition.wake() {
             log::write(format!("session {session_id}: cannot read its chat: {e}"));
         }
+        eprintln!("H7PROF attach wake {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
         self.reload(&session_id);
+        eprintln!("H7PROF attach reload {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
         let now = session.snapshot();
+        eprintln!("H7PROF attach snapshot {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
         self.keep_queue(&session_id, &now, 1);
+        eprintln!("H7PROF attach keep_queue {:?}", t0.elapsed());
+        let t0 = std::time::Instant::now();
         let mut state = self.state();
+        eprintln!("H7PROF attach state_lock {:?}", t0.elapsed());
         if !state.sessions.contains_key(&session_id) {
             return Err(not_found());
         }

@@ -1725,9 +1725,11 @@ async fn write_all(
             }
             Outgoing::Attach(attach, whole) => {
                 // Turning a long transcript into JSON takes a while.
+                let t0 = std::time::Instant::now();
                 let lines = tokio::task::spawn_blocking(move || attach_lines(*attach, whole))
                     .await
                     .unwrap_or_default();
+                eprintln!("H7PROF writer attach_lines {:?} ({} lines)", t0.elapsed(), lines.len());
                 backlog.queued_reply(lines.iter().map(String::len).sum());
                 backlog.written(cost);
                 for line in lines {
@@ -1873,7 +1875,8 @@ fn attach_lines(attach: Attach, whole: bool) -> Vec<String> {
         transcript = crate::events::WholeLines::shared(&transcript);
     }
     let session = serde_json::to_string(&session).unwrap_or_else(|_| "{}".into());
-    paged_lines(
+    let t0 = std::time::Instant::now();
+    let out = paged_lines(
         id,
         &session_id,
         transcript.iter().map(|e| &**e),
@@ -1882,7 +1885,9 @@ fn attach_lines(attach: Attach, whole: bool) -> Vec<String> {
                 "{{\"type\":\"ok\",\"id\":{id},\"result\":{{\"session\":{session},\"transcript\":{list},\"more\":{more},\"seq\":{seq}}}}}\n"
             )
         },
-    )
+    );
+    eprintln!("H7PROF attach_lines paged {:?}", t0.elapsed());
+    out
 }
 
 /// The lines of a `session.agent` reply: like [`attach_lines`], the reply

@@ -554,7 +554,9 @@ impl Core {
                 .with_store(self.claude_dir.clone())
                 .with_trust(self.h7_home.clone(), self.claude_dir.clone())),
             Open::Chat(id) => {
+                let t0 = std::time::Instant::now();
                 let stored = load_chat(&self.claude_dir, &id)?;
+                eprintln!("H7PROF open_on load_chat {:?}", t0.elapsed());
                 // Never another folder: `claude` would resume there, with
                 // that folder's files, permissions and settings.
                 let cwd = match stored.cwd {
@@ -836,16 +838,26 @@ pub(crate) struct Stored {
 
 /// Reads stored chat `id` from Claude's folder.
 pub(crate) fn load_chat(claude_dir: &Path, id: &str) -> io::Result<Stored> {
+    let t0 = std::time::Instant::now();
     let chat = h7_history::find_chat(claude_dir, id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no chat {id}")))?;
-    let history = h7_history::load_timed_transcript(&chat.path)?
+    eprintln!("H7PROF load_chat find_chat {:?}", t0.elapsed());
+    let t0 = std::time::Instant::now();
+    let timed = h7_history::load_timed_transcript(&chat.path)?;
+    eprintln!("H7PROF load_chat load_timed_transcript {:?}", t0.elapsed());
+    let t0 = std::time::Instant::now();
+    let history = timed
         .into_iter()
         .map(|(at, entry)| (at, entry_event(entry)))
         .collect();
+    eprintln!("H7PROF load_chat entry_event {:?}", t0.elapsed());
+    let t0 = std::time::Instant::now();
+    let context = h7_history::last_context(&chat.path).unwrap_or(0);
+    eprintln!("H7PROF load_chat last_context {:?}", t0.elapsed());
     Ok(Stored {
         history,
         cwd: chat.cwd,
-        context: h7_history::last_context(&chat.path).unwrap_or(0),
+        context,
     })
 }
 

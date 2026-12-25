@@ -435,11 +435,14 @@ impl Vm {
         let gate = Rc::clone(&self.gate);
         let armed = gate.arm(self.budgets.of(entry));
         let oom = Rc::clone(&self.oom);
+        let prof0 = std::time::Instant::now();
+        let prof_f = std::cell::Cell::new(None);
         let result = catch_unwind(AssertUnwindSafe(|| {
             if !batch {
                 return Vm::checked(lua, f(lua));
             }
             let out = Vm::checked(lua, reactive::begin(lua)).and_then(|()| f(lua));
+            prof_f.set(Some(prof0.elapsed()));
             // After an overrun every run would fail: the marks stay for
             // the next entry's flush.
             if oom.get() || gate.tripped() || matches!(&out, Err(err) if out_of_memory(err)) {
@@ -452,6 +455,9 @@ impl Vm {
             }
         }));
         let trip = armed.and_then(|armed| armed.end());
+        if prof0.elapsed() > std::time::Duration::from_millis(100) || trip.is_some() {
+            eprintln!("H7PROF vm entry {entry:?} total {:?} f {:?} tripped {}", prof0.elapsed(), prof_f.get(), trip.is_some());
+        }
         // Only a call entry runs a call task's slices.
         let excused = self.excused.replace(false) && entry == Entry::Call;
         let fault = match (result, trip) {
