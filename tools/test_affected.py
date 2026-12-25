@@ -140,6 +140,10 @@ class AffectedTest(unittest.TestCase):
         for path in ["qa/golden/scenarios/approvals/denied.toml", "protocol/conformance/hello-v7.toml"]:
             self.assertEqual(self.check([path, "clients/tui/src/main.tsx"]), ["h7-qa"], path)
 
+    def test_new_core_folders_run_the_import_lint(self):
+        for path in ["server/threads/Cargo.toml", "server/server-06/src/main.rs", "server/lints/tests/imports.rs"]:
+            self.assertIn("h7-lints", self.check([path]), path)
+
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
         files.append("devtools/fake-claude/src/lib.rs")
