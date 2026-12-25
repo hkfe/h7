@@ -10,10 +10,15 @@ publish = false
 blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
+h7-config = { path = "../config" }
+h7-kernel = { path = "../kernel" }
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]
