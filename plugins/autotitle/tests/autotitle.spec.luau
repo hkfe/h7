@@ -163,6 +163,25 @@ describe("queue", function()
 		expect(started):toEqual({ "a", "b", "c", "a" })
 	end)
 
+	it("runs a key once more when it was asked for while it ran", function()
+		local q = Queue.new()
+		local ran = 0
+		local over: () -> ()
+		local function job(done: () -> ())
+			ran += 1
+			over = done
+		end
+		q.push("a", job)
+		expect(q.push("a", job)):toBe(true)
+		expect(q.push("a", job)):toBe(false)
+		expect(ran):toBe(1)
+		over()
+		expect(ran):toBe(2)
+		over()
+		expect(ran):toBe(2)
+		expect(q.running()):toBeNil()
+	end)
+
 	it("goes on after a job that is done at once", function()
 		local q = Queue.new()
 		local ran = 0
@@ -408,6 +427,36 @@ describe("the plugin", function()
 		expect(#h.Model.Calls):toBe(2)
 		expect(h:NameOf(s)):toBe("Fix the login button")
 		expect(#h.Problems):toBe(0)
+	end)
+
+	-- pcall cannot catch H7's stop, so a stopped check never says it is
+	-- over. The model's fake stops it with a wait that H7 does not allow.
+	local function stopping(times: number)
+		h.Model:Reply(function(_spec: CompleteSpec): string
+			if times > 0 then
+				times -= 1
+				coroutine.yield()
+			end
+			return "Fix the login button"
+		end)
+	end
+
+	it("makes a check that H7 stopped again a second later", function()
+		stopping(1)
+		prompt("the login button does nothing")
+		expect(h:NameOf(s)):toBeNil()
+		h.Clock:Advance(1000)
+		expect(h:NameOf(s)):toBe("Fix the login button")
+	end)
+
+	it("waits for your next message once a check was stopped twice", function()
+		stopping(2)
+		prompt("the login button does nothing")
+		h.Clock:Advance(120000)
+		expect(#h.Model.Calls):toBe(2)
+		expect(h:NameOf(s)):toBeNil()
+		prompt("still broken")
+		expect(h:NameOf(s)):toBe("Fix the login button")
 	end)
 
 	it("shows one notice in all when titles keep failing", function()
