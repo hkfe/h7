@@ -74,6 +74,7 @@ tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+zeroize = "1.8"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

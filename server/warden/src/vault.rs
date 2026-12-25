@@ -1,0 +1,240 @@
+//! Secrets. A value goes in once and comes out only through
+//! [`Vault::inject`] into a [`SecretSink`]: a child process environment
+//! at launch, or (API backend) a request at send time. Values have no
+//! Display, Clone, Serialize or getter and are zeroed on drop, so they
+//! cannot reach logs, replicas or envelopes by accident.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
+
+use zeroize::Zeroizing;
+
+/// The name a secret is stored under: 1 to 64 of `A-Z a-z 0-9 _ - .`.
+/// Names are not secret; they show up in `Debug` and errors.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SecretName(String);
+
+impl SecretName {
+    pub fn new(name: &str) -> Result<SecretName, VaultError> {
+        let ok = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
+        if ok {
+            Ok(SecretName(name.to_owned()))
+        } else {
+            Err(VaultError::BadName(name.to_owned()))
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SecretName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A secret value. Zeroed on drop; `Debug` prints `[redacted]`. There is
+/// deliberately no Clone, Display, Serialize or getter.
+pub struct SecretValue(Zeroizing<String>);
+
+impl SecretValue {
+    pub fn new(value: String) -> SecretValue {
+        SecretValue(Zeroizing::new(value))
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for SecretValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretValue([redacted])")
+    }
+}
+
+/// Where a secret may go: a child environment, or a request header.
+pub trait SecretSink {
+    fn put_secret(&mut self, key: &str, value: &str);
+}
+
+impl SecretSink for std::process::Command {
+    fn put_secret(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+}
+
+#[cfg(feature = "tokio")]
+impl SecretSink for tokio::process::Command {
+    fn put_secret(&mut self, key: &str, value: &str) {
+        self.env(key, value);
+    }
+}
+
+/// Named secrets. `Debug` lists names only.
+#[derive(Default)]
+pub struct Vault {
+    secrets: BTreeMap<SecretName, SecretValue>,
+}
+
+impl fmt::Debug for Vault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.secrets.keys().map(SecretName::as_str).collect();
+        f.debug_struct("Vault").field("names", &names).finish()
+    }
+}
+
+impl Vault {
+    pub fn new() -> Vault {
+        Vault::default()
+    }
+
+    pub fn insert(&mut self, name: SecretName, value: SecretValue) {
+        self.secrets.insert(name, value);
+    }
+
+    pub fn remove(&mut self, name: &SecretName) -> bool {
+        self.secrets.remove(name).is_some()
+    }
+
+    pub fn contains(&self, name: &SecretName) -> bool {
+        self.secrets.contains_key(name)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &SecretName> {
+        self.secrets.keys()
+    }
+
+    /// Puts each wanted secret into `sink` under its key. All or nothing:
+    /// every key and name is checked before anything is put.
+    pub fn inject<S: SecretSink + ?Sized>(
+        &self,
+        wanted: &[(&str, &SecretName)],
+        sink: &mut S,
+    ) -> Result<(), VaultError> {
+        for (key, name) in wanted {
+            if key.is_empty() || key.contains(['=', '\0']) {
+                return Err(VaultError::BadEnvKey((*key).to_owned()));
+            }
+            if !self.secrets.contains_key(*name) {
+                return Err(VaultError::Missing(name.as_str().to_owned()));
+            }
+        }
+        for (key, name) in wanted {
+            if let Some(value) = self.secrets.get(*name) {
+                sink.put_secret(key, &value.0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads `[secrets] NAME = "value"` from a TOML file only its owner can
+    /// read. A missing file is an empty vault. Permissions are checked on
+    /// the open handle before anything is read, so a too-open file's
+    /// secrets never enter memory. Errors never quote the file.
+    pub fn load(path: &Path) -> Result<Vault, VaultError> {
+        let shown = path.display().to_string();
+        let io_err = |e: io::Error| VaultError::Io(format!("{shown}: {}", e.kind()));
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vault::new()),
+            Err(e) => return Err(io_err(e)),
+        };
+        let size = check_private(&file, &shown)?;
+        // Sized up front so reading does not reallocate and leave unzeroed
+        // copies of the text behind.
+        let mut text = Zeroizing::new(String::with_capacity(size.saturating_add(1)));
+        file.read_to_string(&mut text).map_err(io_err)?;
+
+        let mut table: toml::Table = toml::from_str(&text)
+            .map_err(|e| VaultError::Parse(format!("{shown}: {}", line_of(&text, e.span()))))?;
+        let mut vault = Vault::new();
+        let secrets = match table.remove("secrets") {
+            None => return Ok(vault),
+            Some(toml::Value::Table(secrets)) => secrets,
+            Some(_) => {
+                return Err(VaultError::Parse(format!(
+                    "{shown}: [secrets] is not a table"
+                )));
+            }
+        };
+        for (name, value) in secrets {
+            let toml::Value::String(value) = value else {
+                return Err(VaultError::Parse(format!(
+                    "{shown}: secret {name} is not a string"
+                )));
+            };
+            // Moved, not copied: the parsed string becomes the zeroized value.
+            let value = SecretValue::new(value);
+            vault.insert(SecretName::new(&name)?, value);
+        }
+        Ok(vault)
+    }
+}
+
+/// "bad TOML at line N", counted from the error's span. Never the toml
+/// error's own text: it quotes the offending line, which may be a secret.
+fn line_of(text: &str, span: Option<std::ops::Range<usize>>) -> String {
+    match span {
+        Some(span) => {
+            let upto = span.start.min(text.len());
+            let line = text
+                .get(..upto)
+                .map_or(0, |s| s.bytes().filter(|b| *b == b'\n').count())
+                + 1;
+            format!("bad TOML at line {line}")
+        }
+        None => "bad TOML".to_owned(),
+    }
+}
+
+/// Refuses a file group or others can read; returns its size.
+#[cfg(unix)]
+fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = file
+        .metadata()
+        .map_err(|e| VaultError::Io(format!("{shown}: {}", e.kind())))?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(VaultError::TooOpen(shown.to_owned()));
+    }
+    Ok(usize::try_from(meta.len()).unwrap_or(0))
+}
+
+/// Windows relies on the `%USERPROFILE%` ACL; no mode check.
+#[cfg(not(unix))]
+fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
+    let meta = file
+        .metadata()
+        .map_err(|e| VaultError::Io(format!("{shown}: {}", e.kind())))?;
+    Ok(usize::try_from(meta.len()).unwrap_or(0))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    #[error("h7/vault_bad_name: {0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
+    BadName(String),
+    #[error("h7/vault_bad_env_key: {0:?}")]
+    BadEnvKey(String),
+    #[error("h7/vault_missing: no secret named {0}")]
+    Missing(String),
+    #[error("h7/vault_io: {0}")]
+    Io(String),
+    #[error("h7/vault_parse: {0}")]
+    Parse(String),
+    #[error("h7/vault_too_open: {0} can be read by other users; chmod 600 it")]
+    TooOpen(String),
+}

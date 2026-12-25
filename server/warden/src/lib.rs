@@ -7,7 +7,9 @@
 mod action;
 mod refusal;
 mod taint;
+mod vault;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use refusal::Refusal;
 pub use taint::Taint;
+pub use vault::{SecretName, SecretSink, SecretValue, Vault, VaultError};
