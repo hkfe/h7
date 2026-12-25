@@ -179,6 +179,25 @@ fn a_lost_turn_interrupts_or_fails_open_foreground_tasks_in_id_order() {
 }
 
 #[test]
+fn a_turn_end_ends_children_before_their_parents() {
+    // Found by contract_props: in plain id order "a" ended before its
+    // child "b", whose end then named a finished parent.
+    let mut tree = AgentTree::new();
+    tree.spawn(task("a", None, false));
+    tree.spawn(task("b", Some("a"), false));
+    tree.spawn(task("c", Some("b"), false));
+    tree.spawn(task("d", None, false));
+    let ended = finished(&tree.turn_ended(false));
+    assert_eq!(
+        ended
+            .iter()
+            .map(|e| (e.0.as_deref(), e.1.as_str()))
+            .collect::<Vec<_>>(),
+        [(Some("b"), "c"), (Some("a"), "b"), (None, "a"), (None, "d")]
+    );
+}
+
+#[test]
 fn a_second_start_of_a_known_agent_only_corrects_it() {
     let mut tree = AgentTree::new();
     tree.touch(&id("toolu_x"), true);
@@ -266,6 +285,45 @@ fn a_task_end_interrupts_its_whole_branch_deepest_first() {
             ("grandchild", SubagentStatus::Interrupted),
             ("child", SubagentStatus::Interrupted),
             ("bg", SubagentStatus::Completed),
+        ]
+    );
+}
+
+#[test]
+fn a_first_start_never_puts_an_agent_under_itself() {
+    // Found by contract_props: the agent was its own parent.
+    let mut tree = AgentTree::new();
+    let spawned = tree.spawn(task("a", Some("a"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("a"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [(None, "a".into(), SubagentStatus::Completed, "done".into())]
+    );
+
+    // child names parent before parent starts; parent's start names
+    // child as its parent: parent goes under the main agent instead of
+    // making a loop, and child ends before it.
+    let mut tree = AgentTree::new();
+    tree.spawn(task("child", Some("parent"), false));
+    let spawned = tree.spawn(task("parent", Some("child"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("parent"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [
+            (
+                Some("parent".into()),
+                "child".into(),
+                SubagentStatus::Interrupted,
+                String::new()
+            ),
+            (
+                None,
+                "parent".into(),
+                SubagentStatus::Completed,
+                "done".into()
+            ),
         ]
     );
 }
