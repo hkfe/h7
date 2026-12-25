@@ -75,8 +75,14 @@ pub enum StoreFault {
 }
 
 impl StoreFault {
-    pub fn failed(code: &'static str, source: impl std::error::Error + Send + Sync + 'static) -> StoreFault {
-        StoreFault::Failed { code, source: Box::new(source) }
+    pub fn failed(
+        code: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> StoreFault {
+        StoreFault::Failed {
+            code,
+            source: Box::new(source),
+        }
     }
 }
 
@@ -85,11 +91,20 @@ impl StoreFault {
 pub trait ActorStore: Send + Sync + 'static {
     /// Appends to the in-memory tail and returns the new head. Never blocks
     /// on a sync; answers `Busy` instead.
-    fn append<'a>(&'a self, addr: &'a Address, entry: &'a NewEntry) -> BoxFuture<'a, Result<ChainHead, StoreFault>>;
+    fn append<'a>(
+        &'a self,
+        addr: &'a Address,
+        entry: &'a NewEntry,
+    ) -> BoxFuture<'a, Result<ChainHead, StoreFault>>;
     /// The current head; `ChainHead::genesis(addr)` for an empty log.
     fn head<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<ChainHead, StoreFault>>;
     /// At most `max` entries after `have`.
-    fn since<'a>(&'a self, addr: &'a Address, have: ChainHead, max: usize) -> BoxFuture<'a, Result<Since, StoreFault>>;
+    fn since<'a>(
+        &'a self,
+        addr: &'a Address,
+        have: ChainHead,
+        max: usize,
+    ) -> BoxFuture<'a, Result<Since, StoreFault>>;
     /// Makes everything appended so far durable.
     fn flush<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<(), StoreFault>>;
     /// Drops the log's in-memory state; false when it still has unsynced

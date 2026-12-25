@@ -23,10 +23,14 @@ pub mod codes {
 /// `ErrorSpec` in `h7_errors::BUILTIN`).
 pub fn next_step(code: &str) -> &'static str {
     match code {
-        codes::ACTOR_RESTARTED => "nothing to do: it rebuilt its state from its log and kept its queue",
+        codes::ACTOR_RESTARTED => {
+            "nothing to do: it rebuilt its state from its log and kept its queue"
+        }
         codes::ACTOR_FAILED => "it starts again on the next message; h7 log shows the cause",
         codes::ACTOR_UNDELIVERED => "the senders saw their replies drop; send them again",
-        codes::ACTOR_COLD => "messages to it answer busy until the hold ends; h7 log shows the cause",
+        codes::ACTOR_COLD => {
+            "messages to it answer busy until the hold ends; h7 log shows the cause"
+        }
         _ => "h7 log shows the cause",
     }
 }
@@ -42,8 +46,18 @@ pub struct Notice {
 }
 
 impl Notice {
-    pub fn new(code: &'static str, addr: Address, detail: impl Into<String>, next: &'static str) -> Notice {
-        Notice { code, addr, detail: detail.into(), next }
+    pub fn new(
+        code: &'static str,
+        addr: Address,
+        detail: impl Into<String>,
+        next: &'static str,
+    ) -> Notice {
+        Notice {
+            code,
+            addr,
+            detail: detail.into(),
+            next,
+        }
     }
 
     /// A notice with the kernel's next step for `code`.

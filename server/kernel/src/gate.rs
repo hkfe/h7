@@ -9,5 +9,9 @@ pub trait Gate<P>: Send + Sync {
     /// `remote`: Plan 3's link id and the handshake-proven node key, `None`
     /// for local senders. `Err((code, message))`: the router answers the
     /// sender with `SendError::Refused` and drops the envelope.
-    fn admit(&self, env: Envelope<P>, remote: Option<(u64, [u8; 32])>) -> Result<Envelope<P>, (&'static str, String)>;
+    fn admit(
+        &self,
+        env: Envelope<P>,
+        remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Envelope<P>, (&'static str, String)>;
 }

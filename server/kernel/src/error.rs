@@ -12,7 +12,10 @@ pub enum SendError {
     /// The mailbox is full, or the address is held cold. The letter comes
     /// back; send it again after `retry_after` (spec 5, 10.1).
     #[error("{} is busy, retry after {retry_after:?}", .letter.to)]
-    Busy { retry_after: Duration, letter: Box<Letter> },
+    Busy {
+        retry_after: Duration,
+        letter: Box<Letter>,
+    },
     /// The gate (the Warden) refused it; it was dropped.
     #[error("refused: {code}: {message}")]
     Refused { code: &'static str, message: String },
@@ -50,7 +53,10 @@ pub enum KernelError {
     NoRoute { to: Address },
     /// `retry_after`: the hold left, `None` when held until `Kernel::revive`.
     #[error("{addr} is held after too many failures")]
-    Cold { addr: Address, retry_after: Option<Duration> },
+    Cold {
+        addr: Address,
+        retry_after: Option<Duration>,
+    },
     #[error("{addr} could not wake")]
     WakeFailed { addr: Address },
     #[error("parking {addr} failed: {source}")]
@@ -78,7 +84,13 @@ pub enum ActorFault {
 }
 
 impl ActorFault {
-    pub fn failed(code: &'static str, source: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
-        ActorFault::Failed { code, source: Box::new(source) }
+    pub fn failed(
+        code: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> ActorFault {
+        ActorFault::Failed {
+            code,
+            source: Box::new(source),
+        }
     }
 }
