@@ -1,6 +1,6 @@
 //! Which subagents a session has open, from the start calls, results and
-//! task notices its stream shows: the `parent_tool_use_id` tree mirrored
-//! as events (spec 7.2). Ported from the spike's fakeback.
+//! task notices its stream shows: the parent-call tree a stream shows,
+//! mirrored as events (spec 7.2). Ported from the spike's fakeback.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +9,7 @@ use crate::{AgentId, BackendEvent, EventBody, SubagentKind, SubagentStatus};
 /// The most of a subagent's answer its `SubagentFinished` keeps, in bytes.
 pub const MAX_RESULT: usize = 200;
 
-/// The `parent_tool_use_id` prefix of a forked skill's messages.
+/// The id prefix that marks an implicitly started agent as a skill.
 pub const FORKED_SKILL: &str = "forked-command-";
 
 /// A call that starts a subagent.
@@ -37,7 +37,8 @@ struct Sub {
 #[derive(Debug, Default)]
 pub struct AgentTree {
     open: HashMap<AgentId, Sub>,
-    /// Every agent ever started, open or not.
+    /// Every agent ever started, open or not. Like `aliases`, it only grows
+    /// for the life of a session: bounded by the agents it starts.
     seen: HashSet<AgentId>,
     /// Other names of an agent (a task id, an agent id) to its id.
     aliases: HashMap<String, AgentId>,
@@ -58,11 +59,18 @@ impl AgentTree {
 
     /// A start call. A second start of a known agent (it was seen through
     /// its messages first, or the call repeated in a split message) only
-    /// corrects what it is: no second `SubagentSpawned`.
+    /// corrects what it is: no second `SubagentSpawned`. A correction that
+    /// would put the agent under itself or under its own descendant keeps
+    /// its old parent: parents always form a tree.
     pub fn spawn(&mut self, request: SpawnRequest) -> Vec<BackendEvent> {
         if !self.seen.insert(request.id.clone()) {
+            let loops = request.parent.as_ref().is_some_and(|parent| {
+                parent == &request.id || self.depth_under(parent, &request.id).is_some()
+            });
             if let Some(sub) = self.open.get_mut(&request.id) {
-                sub.parent = request.parent;
+                if !loops {
+                    sub.parent = request.parent;
+                }
                 sub.background = request.background;
                 sub.ends_with_turn = request.ends_with_turn;
             }
@@ -120,19 +128,23 @@ impl AgentTree {
 
     /// The result of call `id` arrived: it ends a foreground subagent. A
     /// background agent's call answers at once with its launch notice.
+    /// Every agent still open under it ends first, as `Interrupted`, deepest
+    /// first: nothing outlives the agent that started it.
     pub fn call_result(&mut self, id: &AgentId, output: &str, is_error: bool) -> Vec<BackendEvent> {
         if !matches!(self.open.get(id), Some(sub) if !sub.background) {
             return Vec::new();
         }
+        let mut out = self.interrupt_descendants(id);
         let Some(sub) = self.open.remove(id) else {
-            return Vec::new();
+            return out;
         };
         let status = if is_error {
             SubagentStatus::Failed
         } else {
             SubagentStatus::Completed
         };
-        vec![finished(id.clone(), sub.parent, status, first_line(output))]
+        out.push(finished(id.clone(), sub.parent, status, first_line(output)));
+        out
     }
 
     /// Its task ended (a task notification, a closed peer agent). Every
@@ -147,17 +159,7 @@ impl AgentTree {
         if !self.open.contains_key(id) {
             return Vec::new();
         }
-        let mut out = Vec::new();
-        for child in self.descendants(id) {
-            if let Some(sub) = self.open.remove(&child) {
-                out.push(finished(
-                    child,
-                    sub.parent,
-                    SubagentStatus::Interrupted,
-                    String::new(),
-                ));
-            }
-        }
+        let mut out = self.interrupt_descendants(id);
         if let Some(sub) = self.open.remove(id) {
             out.push(finished(
                 id.clone(),
@@ -169,13 +171,15 @@ impl AgentTree {
         out
     }
 
+    /// A progress notice for an open agent; the summary is cut to
+    /// `MAX_RESULT` like a final one.
     pub fn progress(&self, id: &AgentId, summary: &str) -> Vec<BackendEvent> {
         match self.open.get(id) {
             Some(sub) => vec![BackendEvent::of(
                 sub.parent.clone(),
                 EventBody::SubagentProgress {
                     id: id.clone(),
-                    summary: summary.to_owned(),
+                    summary: cut(summary, MAX_RESULT).to_owned(),
                 },
             )],
             None => Vec::new(),
@@ -224,11 +228,29 @@ impl AgentTree {
             .collect()
     }
 
-    /// The open agents under `id`, deepest first, then in id order.
+    /// Ends every open agent under `id` as `Interrupted`, deepest first.
+    fn interrupt_descendants(&mut self, id: &AgentId) -> Vec<BackendEvent> {
+        let mut out = Vec::new();
+        for child in self.descendants(id) {
+            if let Some(sub) = self.open.remove(&child) {
+                out.push(finished(
+                    child,
+                    sub.parent,
+                    SubagentStatus::Interrupted,
+                    String::new(),
+                ));
+            }
+        }
+        out
+    }
+
+    /// The open agents under `id` (never `id` itself), deepest first, then
+    /// in id order.
     fn descendants(&self, id: &AgentId) -> Vec<AgentId> {
         let mut found: Vec<(usize, AgentId)> = self
             .open
             .keys()
+            .filter(|other| *other != id)
             .filter_map(|other| {
                 self.depth_under(other, id)
                     .map(|depth| (depth, other.clone()))
