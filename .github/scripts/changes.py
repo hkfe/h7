@@ -113,6 +113,8 @@ GROUPS = {
         "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
         "apis/*",
+        # h7-services-gen's sdk_ts_fresh checks the generated TS SDK.
+        "sdk/ts/src/gen/*",
     ],
     # The TUI, and the protocol it is generated from (ts-rs).
     # The snapshot corpus: the TUI's `.snap` writer must read and write it.
@@ -316,6 +318,9 @@ NO_JOB = [
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
     "infra/devbox/*",
+    # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
+    # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
+    "sdk/ts/*",
     *SPIKE,
 ]
 
