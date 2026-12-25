@@ -33,7 +33,7 @@ fn every_output_matches_golden() {
 fn check_mode_passes_on_the_golden_tree() {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     match generate::run(&sample_opts(golden, true)) {
-        Ok(Outcome::Current(n)) => assert!(n > 10, "{n}"),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 17),
         other => panic!("{other:?}"),
     }
 }
@@ -84,6 +84,7 @@ fn an_out_of_date_lock_fails_unless_written() {
         rust: RustOptions { luau: false },
     };
     assert!(matches!(generate::run(&o), Err(GenError::Lock(_))));
+    assert!(!o.out.exists(), "a failing run must write nothing");
     o.write_lock = true;
     assert!(matches!(generate::run(&o), Ok(Outcome::Written(_))));
     let expected = std::fs::read_to_string(common::fixtures().join("sample/fields.lock"))
@@ -112,6 +113,8 @@ fn invalid_schemas_list_every_problem() {
         panic!("expected schema problems")
     };
     assert_eq!(d.len(), 3, "{d:?}");
+    assert!(!o.lock.exists(), "a broken schema must not write the lock");
+    assert!(!o.out.exists(), "a broken schema must write no outputs");
 }
 
 #[test]
@@ -167,4 +170,83 @@ fn arguments() {
             .unwrap_err()
             .contains("usage")
     );
+    let w = parse_args(["--schema", "s", "--lock", "l", "--out", "o", "--write-lock"].map(String::from))
+        .unwrap();
+    assert!(w.write_lock && !w.check && w.rust.luau);
+    assert!(parse_args(["--help".to_string()]).unwrap_err().starts_with("usage"));
+    assert!(parse_args(["-h".to_string()]).unwrap_err().starts_with("usage"));
+}
+
+#[test]
+fn a_flag_is_not_taken_as_a_missing_value() {
+    let err = parse_args(["--schema", "--check", "--lock", "l", "--out", "o"].map(String::from))
+        .unwrap_err();
+    assert!(err.contains("`--schema` needs a value"), "{err}");
+    let err = parse_args(["--schema", "s", "--lock", "l", "--out"].map(String::from)).unwrap_err();
+    assert!(err.contains("`--out` needs a value"), "{err}");
+}
+
+#[test]
+fn write_lock_and_check_cannot_be_combined() {
+    let err = parse_args(
+        ["--schema", "s", "--lock", "l", "--out", "o", "--write-lock", "--check"].map(String::from),
+    )
+    .unwrap_err();
+    assert!(err.contains("cannot be combined"), "{err}");
+}
+
+#[test]
+fn errors_render_as_a_diagnostic_with_line_breaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = generate::run(&sample_opts(dir.path().to_path_buf(), true)).unwrap_err();
+    let text = generate::render_error(&err);
+    assert!(text.starts_with("error[h7::gen::stale]: generated files are stale:\n"), "{text}");
+    assert!(text.contains("\n  docs/sample.md is missing\n"), "{text}");
+    assert!(text.ends_with("\nhelp: rerun h7-services-gen without --check and commit the result"), "{text}");
+    assert!(!text.contains("Diagnostic {") && !text.contains("\\n"), "{text}");
+}
+
+#[test]
+fn an_unreadable_output_is_not_called_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    generate::run(&sample_opts(dir.path().to_path_buf(), false)).unwrap();
+    std::fs::remove_file(dir.path().join("docs/sample.md")).unwrap();
+    std::fs::create_dir(dir.path().join("docs/sample.md")).unwrap();
+    let Err(GenError::Stale(list)) = generate::run(&sample_opts(dir.path().to_path_buf(), true)) else {
+        panic!("expected stale")
+    };
+    assert!(
+        list.iter().any(|s| s.starts_with("docs/sample.md cannot be read: ")),
+        "{list:?}"
+    );
+    assert!(!list.iter().any(|s| s.contains("is missing")), "{list:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn check_mode_does_not_follow_a_symlink_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    generate::run(&sample_opts(dir.path().to_path_buf(), false)).unwrap();
+    std::os::unix::fs::symlink("..", dir.path().join("luau/loop")).unwrap();
+    let Err(GenError::Stale(list)) = generate::run(&sample_opts(dir.path().to_path_buf(), true)) else {
+        panic!("expected stale")
+    };
+    assert_eq!(list, vec!["luau/loop is not generated any more".to_string()]);
+}
+
+#[test]
+fn rerunning_leaves_unchanged_files_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    generate::run(&sample_opts(dir.path().to_path_buf(), false)).unwrap();
+    let path = dir.path().join("docs/sample.md");
+    let crlf = std::fs::read_to_string(&path).unwrap().replace('\n', "\r\n");
+    std::fs::write(&path, &crlf).unwrap();
+    std::fs::write(dir.path().join("ts/index.ts"), "old").unwrap();
+    generate::run(&sample_opts(dir.path().to_path_buf(), false)).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), crlf, "unchanged file was rewritten");
+    assert_ne!(std::fs::read_to_string(dir.path().join("ts/index.ts")).unwrap(), "old");
+    assert!(matches!(
+        generate::run(&sample_opts(dir.path().to_path_buf(), true)),
+        Ok(Outcome::Current(17))
+    ));
 }

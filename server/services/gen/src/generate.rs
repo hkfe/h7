@@ -67,20 +67,30 @@ pub fn run(opts: &Options) -> Result<Outcome, GenError> {
         };
     }
     for f in &out {
-        write(&opts.out.join(&f.path), &f.contents)?;
+        let path = opts.out.join(&f.path);
+        // An unchanged file is left alone, so its mtime (and a checkout's
+        // CRLF line endings) survive a rerun.
+        if std::fs::read_to_string(&path).is_ok_and(|t| t.replace("\r\n", "\n") == f.contents) {
+            continue;
+        }
+        write(&path, &f.contents)?;
     }
     Ok(Outcome::Written(out.len()))
 }
 
 /// Every way the tree under `out` differs from `files`: "<path> differs",
-/// "<path> is missing" or "<path> is not generated any more".
+/// "<path> is missing", "<path> cannot be read: <why>" or "<path> is not
+/// generated any more".
 pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
     let mut bad = Vec::new();
     for f in files {
         match std::fs::read_to_string(out.join(&f.path)) {
             Ok(text) if text.replace("\r\n", "\n") == f.contents => {}
             Ok(_) => bad.push(format!("{} differs", f.path)),
-            Err(_) => bad.push(format!("{} is missing", f.path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bad.push(format!("{} is missing", f.path))
+            }
+            Err(e) => bad.push(format!("{} cannot be read: {e}", f.path)),
         }
     }
     let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
@@ -99,13 +109,15 @@ fn walk(dir: &Path, rel: &str) -> Result<Vec<String>, GenError> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Ok(found);
     };
+    let io = |source| GenError::Io {
+        path: dir.display().to_string(),
+        source,
+    };
     for entry in entries {
-        let entry = entry.map_err(|source| GenError::Io {
-            path: dir.display().to_string(),
-            source,
-        })?;
+        let entry = entry.map_err(io)?;
         let child = format!("{rel}/{}", entry.file_name().to_string_lossy());
-        if entry.path().is_dir() {
+        // `file_type` does not follow symlinks, so a link loop cannot recurse.
+        if entry.file_type().map_err(io)?.is_dir() {
             found.extend(walk(&entry.path(), &child)?);
         } else {
             found.push(child);
@@ -126,6 +138,29 @@ fn write(path: &Path, text: &str) -> Result<(), GenError> {
     std::fs::write(path, text).map_err(io)
 }
 
+/// Renders an error for the terminal: `error[<code>]: <message>`, then
+/// `help: <next step>` when there is one. Multi-line messages (the stale
+/// file list, the schema problems) keep their line breaks.
+pub fn render_error(e: &GenError) -> String {
+    use miette::Diagnostic;
+    let mut s = match e.code() {
+        Some(code) => format!("error[{code}]: {e}"),
+        None => format!("error: {e}"),
+    };
+    if let Some(help) = e.help() {
+        s = format!("{s}\nhelp: {help}");
+    }
+    s
+}
+
+/// The value after `flag`; a missing value or another flag is an error.
+fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
+        _ => Err(format!("`{flag}` needs a value\n{USAGE}")),
+    }
+}
+
 /// Parses the CLI arguments (without the program name). The error is the
 /// message to print.
 pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
@@ -134,15 +169,20 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--schema" => schema = args.next().map(PathBuf::from),
-            "--lock" => lock = args.next().map(PathBuf::from),
-            "--out" => out = args.next().map(PathBuf::from),
+            "--schema" => schema = Some(value(&mut args, "--schema")?),
+            "--lock" => lock = Some(value(&mut args, "--lock")?),
+            "--out" => out = Some(value(&mut args, "--out")?),
             "--write-lock" => write_lock = true,
             "--check" => check = true,
             "--no-luau" => luau = false,
             "-h" | "--help" => return Err(USAGE.to_string()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
+    }
+    if write_lock && check {
+        return Err(format!(
+            "`--write-lock` and `--check` cannot be combined\n{USAGE}"
+        ));
     }
     Ok(Options {
         schema: schema.ok_or_else(|| USAGE.to_string())?,
