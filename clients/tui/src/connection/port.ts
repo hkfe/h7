@@ -1,0 +1,167 @@
+// The port between the TUI's state and whatever serves it: the requests
+// and messages of the TUI's model (src/protocol.ts) and the Server
+// interface the App depends on. SdkServer (src/connection/sdk/server.ts)
+// serves it over H7 0.6.0; the mock server serves it in tests.
+
+import type {
+  AgentResult,
+  BackendsListResult,
+  ChatsListResult,
+  ClientMessage,
+  CommandRunResult,
+  CommandsListResult,
+  ErrorCode,
+  QueueGetResult,
+  SendResult,
+  ServerMessage,
+  SessionResult,
+  SessionsListResult,
+  UiKeyResult,
+  UiLoadResult,
+  ViewEventResult,
+} from "../protocol"
+
+/** The server asks this window to copy or read its clipboard (capability `clipboard`). */
+export type ClipboardRequest = Extract<ServerMessage, { type: "clipboard.copy" | "clipboard.read" }>
+
+/** What the window answers: `ok` false when it could not; `text` is what a read found. */
+export interface ClipboardAnswer {
+  ok: boolean
+  text?: string
+}
+
+/** Copies or reads for the server; none answers `ok: false`. */
+export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | Promise<ClipboardAnswer>
+
+type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
+
+/** A request as the caller writes it: the client adds the `id`. */
+export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
+export type EventMessage = Extract<ServerMessage, { type: "event" }>
+export type UiMessage = Extract<ServerMessage, { type: "ui" }>
+export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
+export type SessionsChangedMessage = Extract<ServerMessage, { type: "sessions_changed" }>
+export type ChipsMessage = Extract<ServerMessage, { type: "chips" }>
+export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
+export type Opened = SessionResult
+
+/** What each request's `ok` reply carries. */
+export interface Results {
+  "chats.list": ChatsListResult
+  "session.open": SessionResult
+  "session.detach": Record<string, never>
+  "session.close": Record<string, never>
+  /** A `SendResult` when the request has a `send_id`. */
+  "session.send": Record<string, never> | SendResult
+  "session.chip_remove": Record<string, never>
+  "session.approve": Record<string, never>
+  "session.answer": Record<string, never>
+  "session.seen": Record<string, never>
+  "session.interrupt": Record<string, never>
+  /** `QueueGetResult` for `get`; empty otherwise. */
+  "session.queue": QueueGetResult | Record<string, never>
+  "session.set_model": Record<string, never>
+  "session.set_mode": Record<string, never>
+  "session.agent": AgentResult
+  "sessions.list": SessionsListResult
+  "commands.list": CommandsListResult
+  "command.run": CommandRunResult
+  "ui.reply": Record<string, never>
+  "ui.form.reply": Record<string, never>
+  "ui.load": UiLoadResult
+  "ui.key": UiKeyResult
+  "server.stop": Record<string, never>
+  "server.update_ready": Record<string, never>
+  "backends.list": BackendsListResult
+  "debug.tap": Record<string, never>
+  "debug.untap": { tapping: boolean }
+  "debug.state": Record<string, unknown>
+  "view.event": ViewEventResult
+  "view.resync": Record<string, never>
+  "view.size": Record<string, never>
+  "clipboard.reply": Record<string, never>
+  "window.state": Record<string, never>
+}
+
+/** An `error` reply. */
+/** The codes this build knows; a newer server's other code is `internal`. */
+const CODES: ReadonlySet<string> = new Set<ErrorCode>([
+  "protocol_mismatch",
+  "bad_request",
+  "not_found",
+  "busy",
+  "claude_failed",
+  "internal",
+  "unauthorized",
+  "forbidden",
+  "overloaded",
+  "deadline_exceeded",
+  "cancelled",
+  "too_large",
+  "unavailable",
+])
+
+/** The code a client acts on: one it knows, else `internal`. */
+export function knownCode(code: string): ErrorCode {
+  return CODES.has(code) ? (code as ErrorCode) : "internal"
+}
+
+export class ServerError extends Error {
+  readonly code: ErrorCode
+  constructor(
+    code: string,
+    message: string,
+    /** errors.v2: the same request may work if sent again (after `afterMs`). */
+    readonly retry = false,
+    readonly afterMs?: number,
+    readonly details?: unknown,
+  ) {
+    super(message)
+    this.code = knownCode(code)
+  }
+}
+
+/**
+ * Called with a `session.open` reply as soon as it is
+ * read (its last transcript part, for a long one), before the next message
+ * is: so what follows the reply on the wire is taken in after it.
+ */
+export type Attached = (reply: SessionResult) => void
+
+/** What the app needs of the server connection. */
+export interface Server {
+  /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
+  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
+  onEvent(handler: (message: EventMessage) => void): void
+  onUi(handler: (message: UiMessage) => void): void
+  /** Renames and pins of any chat; older or fake servers may not have it. */
+  onChats?(handler: (message: ChatsChangedMessage) => void): void
+  /** Every session the server holds, as they come, change and go. */
+  onSessions?(handler: (message: SessionsChangedMessage) => void): void
+  /** A thread's context chips; older or fake servers may not have it. */
+  onChips?(handler: (message: ChipsMessage) => void): void
+  /** The capabilities the server granted; none from an older or fake server. */
+  readonly caps?: string[]
+  /** This window's id (`hello_ok.conn`); none from an older or fake server. */
+  readonly conn?: number
+  /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
+  onUpdate?(handler: (version: string | undefined) => void): void
+  /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
+  onClipboard?(handler: ClipboardHandler): void
+  /** Plugin views (protocol 8); older or fake servers send none. */
+  onView?(handler: (message: ViewMessage) => void): void
+}
+
+/** A Server that is a live link: what main.tsx needs beyond the App's port. */
+export interface LinkedServer extends Server {
+  /** True while a connection is up. */
+  readonly up: boolean
+  readonly serverVersion: string
+  /** The connection dropped; `stopped`: the server was stopped on purpose. */
+  onLost(handler: (stopped: boolean) => void): void
+  /** A connection is back after a drop. */
+  onBack(handler: () => void): void
+  /** The link gave up for good. */
+  onGone(handler: (error: Error) => void): void
+  close(): void
+}
