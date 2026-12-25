@@ -45,7 +45,10 @@ fn bad_names_are_refused() {
     let long = "x".repeat(65);
     for name in ["", "../x", "A", "a/b", "a.b", long.as_str()] {
         assert!(
-            matches!(store.path(KeyKind::Node, name), Err(IdentityError::BadName(_))),
+            matches!(
+                store.path(KeyKind::Node, name),
+                Err(IdentityError::BadName(_))
+            ),
             "{name:?} was accepted"
         );
     }

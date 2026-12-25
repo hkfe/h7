@@ -23,8 +23,15 @@ fn the_fingerprint_is_stable_and_32_hex_chars() {
     assert_eq!(a, b);
     let shown = a.to_string();
     assert_eq!(shown.len(), 32);
-    assert!(shown.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-    assert_ne!(a, Keypair::from_seed(KeyKind::Node, &[8u8; 32]).fingerprint());
+    assert!(
+        shown
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
+    assert_ne!(
+        a,
+        Keypair::from_seed(KeyKind::Node, &[8u8; 32]).fingerprint()
+    );
 }
 
 #[test]

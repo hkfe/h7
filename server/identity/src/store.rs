@@ -63,8 +63,11 @@ impl KeyStore {
         let path = self.path(kind, name)?;
         match write_new(&path, kp.seed().as_slice()) {
             Ok(()) => Ok(kp),
-            Err(IdentityError::Io { source, .. }) if source.kind() == io::ErrorKind::AlreadyExists => {
-                self.load(kind, name)?.ok_or(IdentityError::BadKeyFile { path })
+            Err(IdentityError::Io { source, .. })
+                if source.kind() == io::ErrorKind::AlreadyExists =>
+            {
+                self.load(kind, name)?
+                    .ok_or(IdentityError::BadKeyFile { path })
             }
             Err(e) => Err(e),
         }
@@ -119,7 +122,10 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), IdentityError> {
 fn temp_path(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let mut name = path.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
     name.push(format!(".tmp-{}-{n}", std::process::id()));
     path.with_file_name(name)
 }
