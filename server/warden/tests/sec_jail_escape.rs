@@ -428,6 +428,20 @@ mod links {
         outside(&f.jail, "sfl/x");
     }
 
+    #[test]
+    fn a_link_target_that_treats_a_file_as_a_folder_is_refused() {
+        // Found by the property test's model: `f/.` and `f/..` with `f` a
+        // file fail in the kernel (ENOTDIR), so the link is dangling.
+        let f = fx();
+        fs::create_dir(f.top.join("ws/a")).unwrap();
+        fs::write(f.top.join("ws/f"), "x").unwrap();
+        symlink("../f/.", f.top.join("ws/a/dot")).unwrap();
+        symlink("../f/..", f.top.join("ws/a/dotdot")).unwrap();
+        for p in ["a/dot", "a/dot/x", "a/dotdot", "a/dotdot/src"] {
+            outside(&f.jail, p);
+        }
+    }
+
     /// By design (SEC-jail-escape-01): a hard link is the same inode under
     /// another name. The jail checks names, so it cannot see that `hl` is
     /// the outside secret. The files service reads it.

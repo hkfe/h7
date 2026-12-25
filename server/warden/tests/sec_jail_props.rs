@@ -121,6 +121,7 @@ mod trees {
     use std::collections::VecDeque;
     use std::fs;
     use std::io::ErrorKind;
+    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::symlink;
     use std::path::Component;
 
@@ -307,6 +308,8 @@ mod trees {
                 continue;
             }
             if name == "." {
+                // Only link targets keep `.`; the folder check for it is
+                // done when the name before it was a file.
                 continue;
             }
             let cand = cur.join(&name);
@@ -320,15 +323,16 @@ mod trees {
                     if to.is_absolute() {
                         cur = PathBuf::from("/");
                     }
-                    let mut front = Vec::new();
-                    for c in to.components() {
-                        match c {
-                            Component::RootDir | Component::CurDir => {}
-                            Component::ParentDir => front.push(("..".into(), true)),
-                            Component::Normal(n) => front.push((n.to_os_string(), true)),
-                            Component::Prefix(_) => return None,
-                        }
-                    }
+                    // Split the raw bytes: `Path::components` drops a
+                    // `.` after a name, but the kernel does not (`f/.`
+                    // with `f` a file is ENOTDIR).
+                    let front: Vec<(std::ffi::OsString, bool)> = to
+                        .as_os_str()
+                        .as_bytes()
+                        .split(|b| *b == b'/')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| (std::ffi::OsStr::from_bytes(s).to_os_string(), true))
+                        .collect();
                     for item in front.into_iter().rev() {
                         todo.push_front(item);
                     }
