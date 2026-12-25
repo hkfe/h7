@@ -31,19 +31,19 @@ export class SampleClient {
     return fromBinary(pb.GetReplySchema, reply);
   }
 
-  /** Renames an item. Needs `sample:write`. Errors: h7/sample_missing, h7/conflict. */
+  /** Renames an item. Needs `sample:write`, workspace write. Errors: h7/sample_missing, h7/conflict. */
   async rename(request: MessageInitShape<typeof pb.RenameRequestSchema>): Promise<pb.RenameReply> {
     const reply = await this.transport.call(SERVICE, "rename", toBinary(pb.RenameRequestSchema, create(pb.RenameRequestSchema, request)));
     return fromBinary(pb.RenameReplySchema, reply);
   }
 
-  /** Stores an API key in the vault. The key never leaves the server. Needs `sample:secrets`. */
+  /** Stores an API key in the vault. The key never leaves the server. Needs `sample:secrets`, workspace read, isolation up to I1. */
   async setKey(request: MessageInitShape<typeof pb.SetKeyRequestSchema>): Promise<pb.SetKeyReply> {
     const reply = await this.transport.call(SERVICE, "set_key", toBinary(pb.SetKeyRequestSchema, create(pb.SetKeyRequestSchema, request)));
     return fromBinary(pb.SetKeyReplySchema, reply);
   }
 
-  /** Streams items as they change. Needs `sample:watch`. */
+  /** Streams items as they change. Needs `sample:watch`, tokens, wall clock, spawns. */
   async *watch(request: MessageInitShape<typeof pb.WatchRequestSchema>): AsyncIterable<pb.WatchReply> {
     for await (const reply of this.transport.stream(SERVICE, "watch", toBinary(pb.WatchRequestSchema, create(pb.WatchRequestSchema, request)))) {
       yield fromBinary(pb.WatchReplySchema, reply);
@@ -55,28 +55,28 @@ export class SampleClient {
     return this.transport.subscribe(SERVICE, "renamed", (payload) => fn(fromBinary(pb.RenamedEventSchema, payload)));
   }
 
-  /** The server asks every client to flash a thread. */
+  /** The server asks every client to flash a thread. Needs `sample:flash`. */
   listenFlash(fn: (args: pb.FlashRemote) => void): () => void {
     return this.transport.listen(SERVICE, "flash", (payload) => fn(fromBinary(pb.FlashRemoteSchema, payload)));
   }
 
-  /** A client asks the server to measure a text. */
+  /** A client asks the server to measure a text. Needs `sample:measure`. */
   async invokeMeasure(args: MessageInitShape<typeof pb.MeasureRemoteSchema>): Promise<pb.MeasureRemoteReply> {
     const reply = await this.transport.invoke(SERVICE, "measure", toBinary(pb.MeasureRemoteSchema, create(pb.MeasureRemoteSchema, args)));
     return fromBinary(pb.MeasureRemoteReplySchema, reply);
   }
 
-  /** Either side checks the other is there. */
+  /** Either side checks the other is there. Needs `sample:ping`. */
   firePing(args: MessageInitShape<typeof pb.PingRemoteSchema>): void {
     this.transport.fire(SERVICE, "ping", toBinary(pb.PingRemoteSchema, create(pb.PingRemoteSchema, args)), false);
   }
 
-  /** Either side checks the other is there. */
+  /** Either side checks the other is there. Needs `sample:ping`. */
   listenPing(fn: (args: pb.PingRemote) => void): () => void {
     return this.transport.listen(SERVICE, "ping", (payload) => fn(fromBinary(pb.PingRemoteSchema, payload)));
   }
 
-  /** A client is typing. May drop or coalesce. */
+  /** A client is typing. May drop or coalesce. Needs `sample:typing`. */
   fireTyping(args: MessageInitShape<typeof pb.TypingRemoteSchema>): void {
     this.transport.fire(SERVICE, "typing", toBinary(pb.TypingRemoteSchema, create(pb.TypingRemoteSchema, args)), true);
   }

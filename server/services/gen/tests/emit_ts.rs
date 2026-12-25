@@ -95,7 +95,9 @@ fn service_keys_never_clobber_sdk_files_or_index_names() {
     assert_eq!(paths.len(), n, "duplicate output paths: {paths:?}");
     assert!(file(&files, "ts/transport.ts").contains("export interface Transport {"));
     assert!(file(&files, "ts/errors.ts").contains("export const ERRORS = {"));
-    assert!(file(&files, "ts/transport.svc.ts").contains("export const SERVICE = \"transport\";\n"));
+    assert!(
+        file(&files, "ts/transport.svc.ts").contains("export const SERVICE = \"transport\";\n")
+    );
     assert!(file(&files, "ts/errors.svc.ts").contains("export const SERVICE = \"errors\";\n"));
     assert!(file(&files, "ts/index.svc.ts").contains("export const SERVICE = \"index\";\n"));
     let index = file(&files, "ts/index.ts");
