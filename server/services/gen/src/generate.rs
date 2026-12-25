@@ -1,0 +1,195 @@
+//! Every output at once (the CLI), and `--check`: committed outputs must
+//! match fresh ones, with nothing missing and nothing left over.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use crate::build;
+use crate::emit::rust::{self, RustOptions};
+use crate::emit::{OutFile, dluau, docs, proto, ts};
+use crate::error::GenError;
+use crate::ir::Ir;
+use crate::lock;
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub schema: PathBuf,
+    pub lock: PathBuf,
+    pub out: PathBuf,
+    pub write_lock: bool,
+    pub check: bool,
+    pub rust: RustOptions,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Written(usize),
+    Current(usize),
+}
+
+/// The folders under `--out` the generator owns.
+pub const OUTPUT_DIRS: &[&str] = &["proto", "luau", "ts", "docs", "rust"];
+
+const USAGE: &str = "usage: h7-services-gen --schema <dir> --lock <file> --out <dir> [--write-lock] [--check] [--no-luau]";
+
+/// Every generated file, sorted by path.
+pub fn outputs(ir: &Ir, rust_opts: &RustOptions) -> Result<Vec<OutFile>, GenError> {
+    let mut files = proto::emit(ir);
+    files.extend(dluau::emit(ir));
+    files.extend(ts::emit(ir));
+    files.extend(docs::emit(ir));
+    files.push(OutFile {
+        path: "rust/services.rs".to_string(),
+        contents: rust::emit(ir, rust_opts)?,
+    });
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(files)
+}
+
+/// Writes every output under `opts.out`, or with `check` compares them.
+pub fn run(opts: &Options) -> Result<Outcome, GenError> {
+    if opts.write_lock && !opts.check {
+        let ir = build::load_valid(&opts.schema)?;
+        let old = lock::read(&opts.lock)?;
+        let new = lock::check(&ir, &old).map_err(GenError::Schema)?;
+        if new != old {
+            write(&opts.lock, &lock::render(&new)?)?;
+        }
+    }
+    let ir = build::load_checked(&opts.schema, &opts.lock)?;
+    let out = outputs(&ir, &opts.rust)?;
+    if opts.check {
+        let bad = stale(&opts.out, &out)?;
+        return if bad.is_empty() {
+            Ok(Outcome::Current(out.len()))
+        } else {
+            Err(GenError::Stale(bad))
+        };
+    }
+    for f in &out {
+        let path = opts.out.join(&f.path);
+        // An unchanged file is left alone, so its mtime (and a checkout's
+        // CRLF line endings) survive a rerun.
+        if std::fs::read_to_string(&path).is_ok_and(|t| t.replace("\r\n", "\n") == f.contents) {
+            continue;
+        }
+        write(&path, &f.contents)?;
+    }
+    Ok(Outcome::Written(out.len()))
+}
+
+/// Every way the tree under `out` differs from `files`: "<path> differs",
+/// "<path> is missing", "<path> cannot be read: <why>" or "<path> is not
+/// generated any more".
+pub fn stale(out: &Path, files: &[OutFile]) -> Result<Vec<String>, GenError> {
+    let mut bad = Vec::new();
+    for f in files {
+        match std::fs::read_to_string(out.join(&f.path)) {
+            Ok(text) if text.replace("\r\n", "\n") == f.contents => {}
+            Ok(_) => bad.push(format!("{} differs", f.path)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                bad.push(format!("{} is missing", f.path))
+            }
+            Err(e) => bad.push(format!("{} cannot be read: {e}", f.path)),
+        }
+    }
+    let wanted: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    for dir in OUTPUT_DIRS {
+        for rel in walk(&out.join(dir), dir)? {
+            if !wanted.contains(rel.as_str()) {
+                bad.push(format!("{rel} is not generated any more"));
+            }
+        }
+    }
+    Ok(bad)
+}
+
+fn walk(dir: &Path, rel: &str) -> Result<Vec<String>, GenError> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(found);
+    };
+    let io = |source| GenError::Io {
+        path: dir.display().to_string(),
+        source,
+    };
+    for entry in entries {
+        let entry = entry.map_err(io)?;
+        let child = format!("{rel}/{}", entry.file_name().to_string_lossy());
+        // `file_type` does not follow symlinks, so a link loop cannot recurse.
+        if entry.file_type().map_err(io)?.is_dir() {
+            found.extend(walk(&entry.path(), &child)?);
+        } else {
+            found.push(child);
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
+fn write(path: &Path, text: &str) -> Result<(), GenError> {
+    let io = |source| GenError::Io {
+        path: path.display().to_string(),
+        source,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(io)?;
+    }
+    std::fs::write(path, text).map_err(io)
+}
+
+/// Renders an error for the terminal: `error[<code>]: <message>`, then
+/// `help: <next step>` when there is one. Multi-line messages (the stale
+/// file list, the schema problems) keep their line breaks.
+pub fn render_error(e: &GenError) -> String {
+    use miette::Diagnostic;
+    let mut s = match e.code() {
+        Some(code) => format!("error[{code}]: {e}"),
+        None => format!("error: {e}"),
+    };
+    if let Some(help) = e.help() {
+        s = format!("{s}\nhelp: {help}");
+    }
+    s
+}
+
+/// The value after `flag`; a missing value or another flag is an error.
+fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
+        _ => Err(format!("`{flag}` needs a value\n{USAGE}")),
+    }
+}
+
+/// Parses the CLI arguments (without the program name). The error is the
+/// message to print.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+    let (mut schema, mut lock, mut out) = (None, None, None);
+    let (mut write_lock, mut check, mut luau) = (false, false, true);
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--schema" => schema = Some(value(&mut args, "--schema")?),
+            "--lock" => lock = Some(value(&mut args, "--lock")?),
+            "--out" => out = Some(value(&mut args, "--out")?),
+            "--write-lock" => write_lock = true,
+            "--check" => check = true,
+            "--no-luau" => luau = false,
+            "-h" | "--help" => return Err(USAGE.to_string()),
+            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+        }
+    }
+    if write_lock && check {
+        return Err(format!(
+            "`--write-lock` and `--check` cannot be combined\n{USAGE}"
+        ));
+    }
+    Ok(Options {
+        schema: schema.ok_or_else(|| USAGE.to_string())?,
+        lock: lock.ok_or_else(|| USAGE.to_string())?,
+        out: out.ok_or_else(|| USAGE.to_string())?,
+        write_lock,
+        check,
+        rust: RustOptions { luau },
+    })
+}
