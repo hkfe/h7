@@ -13,11 +13,19 @@ fn a(s: &str) -> Address {
 }
 
 fn msg(from: &str, n: u8) -> Envelope {
-    Envelope::new(Kind::Event, a(from), a("h7://o/b/thread/2"), Bytes::from(vec![n]))
+    Envelope::new(
+        Kind::Event,
+        a(from),
+        a("h7://o/b/thread/2"),
+        Bytes::from(vec![n]),
+    )
 }
 
 fn cfg(window: usize) -> WireConfig {
-    WireConfig { lane_window: window, ..WireConfig::default() }
+    WireConfig {
+        lane_window: window,
+        ..WireConfig::default()
+    }
 }
 
 fn ids(v: &[Envelope]) -> Vec<MsgId> {
@@ -60,7 +68,11 @@ fn no_timer_resends_only_a_reset_does() {
     o.push(e.clone());
     let t0 = Instant::now();
     assert_eq!(o.poll_send(t0).len(), 1);
-    assert_eq!(o.next_deadline(), None, "ordered, reliable connections need no retransmit timer");
+    assert_eq!(
+        o.next_deadline(),
+        None,
+        "ordered, reliable connections need no retransmit timer"
+    );
     assert!(o.poll_send(t0 + Duration::from_secs(3600)).is_empty());
     assert_eq!(o.oldest_unacked(), Some(t0));
     o.reset();
@@ -83,7 +95,11 @@ fn lanes_are_dropped_once_empty() {
     o.on_ack(e.id); // a late ack empties the lane while it is paused
     assert_eq!(o.lanes(), 1, "kept while paused");
     assert!(o.poll_send(t0 + Duration::from_millis(10)).is_empty());
-    assert_eq!(o.lanes(), 0, "an emptied lane is dropped once its pause ends");
+    assert_eq!(
+        o.lanes(),
+        0,
+        "an emptied lane is dropped once its pause ends"
+    );
     assert_eq!(o.pending(), 0);
 }
 
@@ -100,7 +116,10 @@ fn busy_pauses_the_lane_and_resends_in_order() {
     o.on_busy(m[1].id, Duration::from_millis(300), t0);
     let later = msg("h7://o/a/thread/1", 9);
     o.push(later.clone());
-    assert!(o.poll_send(t0 + Duration::from_millis(299)).is_empty(), "lane paused");
+    assert!(
+        o.poll_send(t0 + Duration::from_millis(299)).is_empty(),
+        "lane paused"
+    );
     assert_eq!(o.next_deadline(), Some(t0 + Duration::from_millis(300)));
     let resent = o.poll_send(t0 + Duration::from_millis(300));
     assert_eq!(ids(&resent), vec![m[1].id, m[2].id, later.id]);
@@ -108,7 +127,10 @@ fn busy_pauses_the_lane_and_resends_in_order() {
 
 #[test]
 fn busy_retry_after_is_clamped() {
-    let c = WireConfig { max_retry_after: Duration::from_secs(1), ..cfg(8) };
+    let c = WireConfig {
+        max_retry_after: Duration::from_secs(1),
+        ..cfg(8)
+    };
     let mut o = Outbox::new(&c);
     let e = msg("h7://o/a/thread/1", 1);
     o.push(e.clone());

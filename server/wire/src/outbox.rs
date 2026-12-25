@@ -78,18 +78,26 @@ impl Outbox {
                 }
             }
             while q.inflight.len() < window {
-                let Some(env) = q.waiting.pop_front() else { break };
+                let Some(env) = q.waiting.pop_front() else {
+                    break;
+                };
                 self.index.insert(env.id, lane.clone());
                 out.push(env.clone());
-                q.inflight.push_back(Inflight { env, sent_at: Some(now) });
+                q.inflight.push_back(Inflight {
+                    env,
+                    sent_at: Some(now),
+                });
             }
         }
-        self.lanes.retain(|_, q| !q.is_empty() || q.paused_until.is_some());
+        self.lanes
+            .retain(|_, q| !q.is_empty() || q.paused_until.is_some());
         out
     }
 
     pub fn on_ack(&mut self, acked: MsgId) {
-        let Some(lane) = self.index.remove(&acked) else { return };
+        let Some(lane) = self.index.remove(&acked) else {
+            return;
+        };
         if let Some(q) = self.lanes.get_mut(&lane) {
             q.inflight.retain(|f| f.env.id != acked);
             if q.is_empty() && q.paused_until.is_none() {
@@ -99,9 +107,15 @@ impl Outbox {
     }
 
     pub fn on_busy(&mut self, refused: MsgId, retry_after: Duration, now: Instant) {
-        let Some(lane) = self.index.get(&refused) else { return };
-        let Some(q) = self.lanes.get_mut(lane) else { return };
-        let Some(pos) = q.inflight.iter().position(|f| f.env.id == refused) else { return };
+        let Some(lane) = self.index.get(&refused) else {
+            return;
+        };
+        let Some(q) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        let Some(pos) = q.inflight.iter().position(|f| f.env.id == refused) else {
+            return;
+        };
         q.paused_until = Some(now + retry_after.min(self.max_retry_after));
         for f in q.inflight.iter_mut().skip(pos) {
             f.sent_at = None;
@@ -113,7 +127,10 @@ impl Outbox {
     }
 
     pub fn oldest_unacked(&self) -> Option<Instant> {
-        self.lanes.values().flat_map(|q| q.inflight.iter().filter_map(|f| f.sent_at)).min()
+        self.lanes
+            .values()
+            .flat_map(|q| q.inflight.iter().filter_map(|f| f.sent_at))
+            .min()
     }
 
     pub fn reset(&mut self) {
@@ -126,11 +143,16 @@ impl Outbox {
     }
 
     pub fn pending(&self) -> usize {
-        self.lanes.values().map(|q| q.waiting.len() + q.inflight.len()).sum()
+        self.lanes
+            .values()
+            .map(|q| q.waiting.len() + q.inflight.len())
+            .sum()
     }
 
     pub fn inflight(&self, from: &Address, to: &Address) -> usize {
-        self.lanes.get(&(from.clone(), to.clone())).map_or(0, |q| q.inflight.len())
+        self.lanes
+            .get(&(from.clone(), to.clone()))
+            .map_or(0, |q| q.inflight.len())
     }
 
     pub fn lanes(&self) -> usize {
