@@ -169,6 +169,9 @@ impl Kernel {
     /// Wakes `addr` (if needed) and waits until its behaviour has started.
     pub async fn ensure(&self, addr: &Address) -> Result<(), KernelError> {
         let shared = &self.router.shared;
+        if shared.is_stopped() {
+            return Err(KernelError::Stopped);
+        }
         for _ in 0..2 {
             let slot = shared.slot(addr)?;
             let (tx, rx) = oneshot::channel();
@@ -219,7 +222,12 @@ impl Kernel {
 }
 
 impl Drop for Kernel {
+    /// `Router` clones outlive the kernel: mark it stopped first, so their
+    /// letters get `Stopped` instead of waking under a dead supervisor, and
+    /// forget every slot so no letter queues into a stopping incarnation.
     fn drop(&mut self) {
+        self.router.shared.stopped.store(true, Ordering::Release);
+        self.router.shared.dir.slots.clear();
         self.sup.stop_children(None);
         self.sup.stop(None);
     }

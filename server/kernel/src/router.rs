@@ -5,13 +5,13 @@
 //! once (Plan 1B decision 4). Addresses no pattern matches have no route;
 //! letters for other nodes go to the remote link (Task 12).
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
-use ractor::{ActorCell, ActorId, ActorRuntime, MessagingErr};
+use ractor::{ActorCell, ActorId, ActorRuntime, ActorStatus, MessagingErr};
 use tokio::sync::oneshot;
 
 use crate::actor::{Ctx, Factory};
@@ -70,6 +70,9 @@ pub(crate) struct Shared {
     pub(crate) counters: Counters,
     /// The supervisor every cell is linked to; set once at start.
     pub(crate) sup: OnceLock<ActorCell>,
+    /// Set first when the `Kernel` drops: `Router` clones outlive it, and
+    /// their letters must get `Stopped`, not wake under a dead supervisor.
+    pub(crate) stopped: AtomicBool,
 }
 
 impl Shared {
@@ -87,7 +90,21 @@ impl Shared {
             charged: DashMap::new(),
             counters: Counters::default(),
             sup: OnceLock::new(),
+            stopped: AtomicBool::new(false),
         }
+    }
+
+    /// True once the kernel has stopped (or its supervisor is going away).
+    pub(crate) fn is_stopped(&self) -> bool {
+        if self.stopped.load(Ordering::Acquire) {
+            return true;
+        }
+        self.sup.get().is_some_and(|sup| {
+            matches!(
+                sup.get_status(),
+                ActorStatus::Draining | ActorStatus::Stopping | ActorStatus::Stopped
+            )
+        })
     }
 
     pub(crate) fn notify(&self, n: Notice) {
@@ -175,6 +192,9 @@ impl Shared {
         factory: Arc<dyn Factory>,
         policy: Arc<RestartPolicy>,
     ) -> Result<Slot, KernelError> {
+        if self.is_stopped() {
+            return Err(KernelError::Stopped);
+        }
         let sup = self.sup.get().cloned().ok_or(KernelError::Stopped)?;
         let (prev, admission) = match self.dir.preds.remove(addr) {
             Some((_, pred)) => (Some(pred.done), pred.admission),
@@ -247,6 +267,9 @@ impl Router {
 
     fn deliver(&self, letter: Letter, remote: Option<(u64, [u8; 32])>) -> Result<(), SendError> {
         let shared = &self.shared;
+        if shared.is_stopped() {
+            return Err(SendError::Stopped);
+        }
         let mut letter = letter;
         let mut checked = false;
         // A second try covers an incarnation that stopped (park, failure)
@@ -266,21 +289,31 @@ impl Router {
                         return Err(self.held(letter, hold.left(), checked));
                     }
                     if shared.route_for(&letter.to).is_none() {
-                        return Err(SendError::NoRoute { to: letter.to });
+                        let to = letter.to.clone();
+                        return Err(self.lost(letter, checked, SendError::NoRoute { to }));
                     }
                     if !checked {
                         letter = self.check(letter, remote)?;
                         checked = true;
                     }
+                    // Senders that race here while nothing is live all pass
+                    // the gate and are admitted over the bound (a checked
+                    // letter is never handed back), so a burst at wake time
+                    // can exceed `mailbox` by the number of racing senders.
                     match shared.slot(&letter.to) {
                         Ok(slot) => slot,
                         Err(KernelError::Cold { retry_after, .. }) => {
                             return Err(self.held(letter, retry_after, checked));
                         }
-                        Err(KernelError::NoRoute { to }) => return Err(SendError::NoRoute { to }),
+                        Err(KernelError::NoRoute { to }) => {
+                            return Err(self.lost(letter, checked, SendError::NoRoute { to }));
+                        }
+                        Err(KernelError::Stopped) => {
+                            return Err(self.lost(letter, checked, SendError::Stopped));
+                        }
                         Err(err) => {
                             tracing::warn!(%err, to = %letter.to, "the kernel could not wake an actor");
-                            return Err(SendError::Stopped);
+                            return Err(self.lost(letter, checked, SendError::Stopped));
                         }
                     }
                 }
@@ -320,10 +353,26 @@ impl Router {
                     letter = back;
                     shared.dir.forget(&letter.to, slot.actor.get_id());
                 }
+                // The ticket went down with the letter: dropped pending, it
+                // is counted lost.
                 Err(_) => return Err(SendError::Stopped),
             }
         }
-        Err(SendError::Stopped)
+        // Checked, and two incarnations in a row stopped under it.
+        Err(self.lost(letter, checked, SendError::Stopped))
+    }
+
+    /// A checked letter that cannot be delivered is dropped and counted
+    /// (decision 4); an unchecked one was never accepted, so it is not.
+    fn lost(&self, letter: Letter, checked: bool, err: SendError) -> SendError {
+        if checked {
+            self.shared
+                .counters
+                .undelivered
+                .fetch_add(1, Ordering::Relaxed);
+        }
+        drop(letter);
+        err
     }
 
     /// A held address. An unchecked letter comes back busy (`MAX_RETRY`

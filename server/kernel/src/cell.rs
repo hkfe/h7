@@ -22,7 +22,7 @@ use ractor::{Actor, ActorId, ActorProcessingErr, ActorRef};
 use tokio::sync::oneshot;
 use tracing::{Instrument, Span};
 
-use crate::Address;
+use crate::{Address, Grant};
 use crate::actor::{Behaviour, Ctx, Factory, Own};
 use crate::budget::{Charge, RestartPolicy};
 use crate::error::ActorFault;
@@ -180,6 +180,9 @@ impl CellState {
                     ),
                 ));
                 self.behaviour = None;
+                // The failed behaviour's grant goes with it too: the rebuilt
+                // one sets its own in `start`, or sends with none.
+                self.ctx.set_grant(Grant::None);
                 let woke = self.wake().await;
                 if woke.is_err() {
                     // Charged above: the supervisor reports the escape

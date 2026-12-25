@@ -64,7 +64,7 @@ async fn a_restart_rebuilds_state_from_the_store() {
 
 #[tokio::test]
 async fn past_the_budget_the_address_is_held_and_queued_letters_are_counted() {
-    let policy = RestartPolicy::new(2, Duration::from_secs(10), Duration::from_secs(1));
+    let policy = RestartPolicy::new(2, Duration::from_secs(10), Duration::from_secs(2));
     let store = Arc::new(MemStore::new());
     let fx = start_with(64, policy, store.clone());
     let t = thread(1);
@@ -103,7 +103,7 @@ async fn past_the_budget_the_address_is_held_and_queued_letters_are_counted() {
     let err = append(&fx.kernel, &t, "late").unwrap_err();
     let left = err.retry_after().unwrap();
     assert!(
-        left > Duration::ZERO && left <= Duration::from_secs(1),
+        left > Duration::ZERO && left <= Duration::from_secs(2),
         "{left:?}"
     );
     assert!(matches!(fx.kernel.presence(&t), Presence::Cold { .. }));
@@ -113,7 +113,7 @@ async fn past_the_budget_the_address_is_held_and_queued_letters_are_counted() {
     ));
     assert_eq!(fx.kernel.stats().held, 1);
     assert!(store.entries(&t).is_empty());
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
     assert_eq!(
         append_ok(&fx.kernel, &t, "after").await,
         1,
