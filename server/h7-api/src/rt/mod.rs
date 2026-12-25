@@ -18,7 +18,7 @@ pub mod view;
 mod vm;
 mod worker;
 
-pub use budget::{Budgets, DEFAULT_HEAP, Entry, MAX_HEAP, check_heap, parse_memory};
+pub use budget::{Budgets, DEFAULT_HEAP, Entry, MAX_HEAP, check_heap, overran, parse_memory};
 pub use exports::{Exports, Future, MAX_NESTING};
 pub use profile::{EntryReport, Report};
 pub use reactive::CoreValue;
