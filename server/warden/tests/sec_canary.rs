@@ -308,13 +308,21 @@ fn not_utf8_too_large_and_not_a_file_errors_are_clean() {
 fn a_too_open_file_error_is_clean() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
-    for mode in [0o644, 0o640, 0o604, 0o660, 0o666, 0o700] {
+    for mode in [0o644, 0o640, 0o604, 0o660, 0o666, 0o602, 0o620] {
         let path = dir.path().join(format!("open-{mode:o}.toml"));
         let text = format!("[secrets]\nAPI = \"{}\"\n", c.value);
         write_file(&path, text.as_bytes(), mode);
         let err = Vault::load(&path).unwrap_err();
         assert!(matches!(err, VaultError::TooOpen(_)), "{mode:o}: {err}");
         assert_clean(&c, &format!("too open {mode:o}"), &shown_err(&err));
+    }
+    // Owner-only modes load.
+    for mode in [0o600, 0o400, 0o700] {
+        let path = dir.path().join(format!("private-{mode:o}.toml"));
+        let text = format!("[secrets]\nAPI = \"{}\"\n", c.value);
+        write_file(&path, text.as_bytes(), mode);
+        let v = Vault::load(&path).unwrap();
+        assert!(v.contains(&name("API")), "{mode:o}");
     }
 }
 
