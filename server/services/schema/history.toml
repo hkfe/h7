@@ -1,0 +1,70 @@
+#:schema ./schema.json
+# Chats an agent CLI stored itself (0.5 History), read through the backend
+# that owns them (h7-backend-services implements the source).
+[service]
+name = "History"
+key = "history"
+version = "1.0.0"
+doc = "Chats stored by agent CLIs on this computer."
+
+[types.HistoryChat]
+doc = "One stored chat. here: it ran in the folder asked about."
+fields = { id = { n = 1, type = "string" }, backend = { n = 2, type = "string" }, title = { n = 3, type = "string" }, cwd = { n = 4, type = "string?" }, modified_ms = { n = 5, type = "time" }, here = { n = 6, type = "bool" } }
+
+[types.HistoryEntry]
+doc = "One displayable entry: kind is user, text, tool_call, tool_result, compacted or task_ended."
+fields = { kind = { n = 1, type = "string" }, text = { n = 2, type = "string" }, tool = { n = 3, type = "string?" }, is_error = { n = 4, type = "bool" } }
+
+[types.ScanItem]
+doc = "One message, text block or tool name to index."
+fields = { chat_id = { n = 1, type = "string" }, cwd = { n = 2, type = "string?" }, entry_id = { n = 3, type = "string?" }, at_ms = { n = 4, type = "time?" }, role = { n = 5, type = "string" }, text = { n = 6, type = "string" } }
+
+[types.UsageRow]
+doc = "What one model used on one day (UTC), from the CLI's own files."
+fields = { day = { n = 1, type = "string" }, model = { n = 2, type = "string" }, input_tokens = { n = 3, type = "u64" }, output_tokens = { n = 4, type = "u64" }, cache_creation_tokens = { n = 5, type = "u64" }, cache_read_tokens = { n = 6, type = "u64" }, messages = { n = 7, type = "u64" } }
+
+[calls.list]
+doc = "Stored chats of one backend or all, those of cwd first."
+args = { backend = { n = 1, type = "string?" }, cwd = { n = 2, type = "string?" } }
+returns = { chats = { n = 1, type = "list<HistoryChat>" } }
+requires = { tool = "history:read" }
+errors = ["h7/history_unknown_backend", "h7/history_failed"]
+
+[calls.read]
+doc = "A stored chat's entries, the last limit of them."
+args = { backend = { n = 1, type = "string" }, id = { n = 2, type = "string" }, limit = { n = 3, type = "u32?" } }
+returns = { entries = { n = 1, type = "list<HistoryEntry>" } }
+requires = { tool = "history:read" }
+errors = ["h7/history_unknown_backend", "h7/history_not_found", "h7/history_failed"]
+
+[calls.scan]
+doc = "What changed since cursor, at most max_bytes of lines (default 4 MiB)."
+args = { backend = { n = 1, type = "string" }, cursor = { n = 2, type = "string?" }, max_bytes = { n = 3, type = "u64?" } }
+returns = { cursor = { n = 1, type = "string" }, done = { n = 2, type = "bool" }, restarted = { n = 3, type = "bool" }, reset = { n = 4, type = "list<string>" }, gone = { n = 5, type = "list<string>" }, items = { n = 6, type = "list<ScanItem>" } }
+requires = { tool = "history:read" }
+errors = ["h7/history_unknown_backend", "h7/history_failed"]
+
+[calls.usage]
+doc = "Tokens by day and model since since_ms, from the CLI's own files."
+args = { backend = { n = 1, type = "string?" }, since_ms = { n = 2, type = "time?" } }
+returns = { rows = { n = 1, type = "list<UsageRow>" } }
+requires = { tool = "history:read" }
+errors = ["h7/history_unknown_backend", "h7/history_failed"]
+
+[errors.history_unknown_backend]
+doc = "No history source for this backend."
+message = "no stored history for backend {backend}"
+next = "list backends with backends.list"
+fields = { backend = { n = 1, type = "string" } }
+
+[errors.history_not_found]
+doc = "No stored chat has this id."
+message = "no stored chat {id}"
+next = "list chats with history.list"
+fields = { id = { n = 1, type = "string" } }
+
+[errors.history_failed]
+doc = "Reading the CLI's files failed."
+message = "reading stored chats failed: {why}"
+next = "check the CLI's data folder can be read"
+fields = { why = { n = 1, type = "string" } }

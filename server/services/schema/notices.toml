@@ -1,0 +1,38 @@
+#:schema ./schema.json
+# Coded notices for people (spec 10.2). A notice is a tree.notice entry in
+# the log at svc/notices (Plan 8's event and deriver), cleared by
+# tree.notice_cleared; clients see them as Notice nodes.
+[service]
+name = "Notices"
+key = "notices"
+version = "1.0.0"
+doc = "Raises and clears coded notices."
+
+[types.Notice]
+doc = "An open notice: level is info, warn or error."
+fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" }, at_ms = { n = 6, type = "time" }, source = { n = 7, type = "address" } }
+
+[calls.raise]
+doc = "Raises a notice. code is area/snake_case (h7/... or a plugin's own area)."
+args = { level = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, next = { n = 4, type = "string" } }
+returns = { id = { n = 1, type = "string" } }
+requires = { tool = "notices:raise" }
+errors = ["h7/notices_bad_notice"]
+
+[calls.clear]
+doc = "Clears a notice."
+args = { id = { n = 1, type = "string" } }
+returns = { cleared = { n = 1, type = "bool" } }
+requires = { tool = "notices:clear" }
+
+[calls.list]
+doc = "Open notices, newest first, at most limit (default 100)."
+args = { limit = { n = 1, type = "u32" } }
+returns = { notices = { n = 1, type = "list<Notice>" } }
+requires = { tool = "notices:read" }
+
+[errors.notices_bad_notice]
+doc = "The notice is not valid."
+message = "that notice is not valid: {why}"
+next = "level is info, warn or error; code is area/snake_case; message is not empty"
+fields = { why = { n = 1, type = "string" } }
