@@ -333,7 +333,10 @@ impl Run {
         let mut out = HashMap::new();
         for span in self.spans.iter().filter(|s| s.name != BLOCKING) {
             let id = attr(span, "h7.msg_id").expect("an envelope span has its id");
-            assert!(out.insert(id.clone(), span).is_none(), "{id} exported twice");
+            assert!(
+                out.insert(id.clone(), span).is_none(),
+                "{id} exported twice"
+            );
         }
         out
     }
@@ -349,7 +352,11 @@ impl Run {
         assert!(!handled.is_empty(), "{tree} handled nothing");
         for h in &handled {
             let span = envelopes[&hex(&h.id)];
-            assert!(h.current_held, "{} lost its span across an await", hex(&h.id));
+            assert!(
+                h.current_held,
+                "{} lost its span across an await",
+                hex(&h.id)
+            );
             assert_eq!(attr(span, "h7.tree").as_deref(), Some(tree));
             assert_eq!(span.span_context.trace_id(), trace, "{}", hex(&h.id));
             assert!(ids.insert(span.span_context.span_id()), "span id reused");
@@ -542,6 +549,16 @@ fn a_small_cache_over_a_thousand_hops_falls_back_to_stand_ins() {
         run.max_len
     );
     assert!(run.len <= CAPACITY && run.len > 0, "{} entries", run.len);
+    // How many parents were stand-ins for an evicted cause (it varies by
+    // run): `-- --nocapture` shows it.
+    let envelopes = run.envelopes();
+    let evicted = run
+        .log
+        .iter()
+        .filter_map(|h| Some((envelopes[&hex(&h.id)], envelopes[&hex(&h.cause?)])))
+        .filter(|(span, cause)| span.parent_span_id != cause.span_context.span_id())
+        .count();
+    println!("stand-ins for evicted causes: {evicted} of 1000");
 }
 
 // (f)
