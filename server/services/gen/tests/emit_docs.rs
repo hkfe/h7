@@ -49,13 +49,13 @@ fn pages_say_what_matters() {
     assert!(sample.contains("| `key_rotated` | `fingerprint: string` | server-only | no |\n"));
     assert!(sample.contains("| `typing` | Unreliable (latest) | client to server | `thread: address` | - | `sample:typing` | 20/s |\n"));
     assert!(sample.contains("| `measure` | RemoteFunction | client to server | `text: string` | `width: u32` | `sample:measure` | 100/m |\n"));
-    assert!(sample.contains("| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated), `grant: bytes` (server-only) | `Card` |\n"));
+    assert!(sample.contains("| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated, coalesced), `grant: bytes` (server-only) | `Card` |\n"));
     assert!(sample.contains("| `blob` | 15 | `other.Blob?` |  |\n"));
     let errors = file(&files, "docs/errors.md");
-    assert!(errors.contains("| `h7/busy` | the actor is busy | it retries by itself after the wait it was given | built in |\n"));
-    assert!(errors.contains("| `h7/conflict` | it changed while you edited it | reload it and try again | shared (shared.toml) |\n"));
+    assert!(errors.contains("| `h7/busy` | the actor is busy |  | it retries by itself after the wait it was given | built in |\n"));
+    assert!(errors.contains("| `h7/conflict` | it changed while you edited it | Someone else changed it first. | reload it and try again | shared (shared.toml) |\n"));
     assert!(errors.contains(
-        "| `h7/sample_missing` | no item {id} | list items with Sample:Watch | sample |\n"
+        "| `h7/sample_missing` | no item {id} | The item does not exist. | list items with Sample:Watch | sample |\n"
     ));
     let perms = file(&files, "docs/permissions.md");
     assert!(perms.contains("| `sample:write` | `sample.rename` | write | no | no | no | any |\n"));
@@ -68,4 +68,60 @@ fn pages_say_what_matters() {
         perms
             .contains("| `sample:typing` | remote `sample.typing` | none | no | no | no | any |\n")
     );
+}
+
+#[test]
+fn no_stale_golden_files() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/docs");
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| format!("docs/{}", e.unwrap().file_name().to_string_lossy()))
+        .collect();
+    on_disk.sort();
+    let mut emitted: Vec<String> = docs::emit(&common::sample_ir())
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    emitted.sort();
+    assert_eq!(on_disk, emitted, "golden/docs has files the emitter no longer writes");
+}
+
+#[test]
+fn a_stream_vault_call_shows_both() {
+    let mut ir = common::sample_ir();
+    let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
+    s.calls.iter_mut().find(|c| c.name == "watch").unwrap().vault = true;
+    let page = file(&docs::emit(&ir), "docs/sample.md");
+    assert!(page.contains("| `watch` (stream, vault) | "), "{page}");
+}
+
+#[test]
+fn every_schema_doc_reaches_the_page() {
+    let files = docs::emit(&common::sample_ir());
+    let sample = file(&files, "docs/sample.md");
+    // events, remotes and nodes get a doc section as calls do
+    assert!(sample.contains(
+        "### key_rotated\n\nThe stored key changed. Server-only; it names the key by fingerprint, never the key.\n"
+    ));
+    assert!(sample.contains("### typing\n\nA client is typing. May drop or coalesce.\n"));
+    assert!(sample.contains("### Board\n\nA board of cards.\n"));
+    // per-service errors show the cause and the details fields
+    assert!(sample.contains("| `h7/sample_missing` | no item {id} | The item does not exist. | list items with Sample:Watch | `id: string` |\n"));
+    assert!(sample.contains("| `h7/conflict` | it changed while you edited it | Someone else changed it first. | reload it and try again | - |\n"));
+    let errors = file(&files, "docs/errors.md");
+    assert!(errors.contains("| Code | Message | Cause | Next step | Declared in |\n"));
+}
+
+#[test]
+fn an_empty_doc_leaves_no_empty_paragraph() {
+    let mut ir = common::sample_ir();
+    let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
+    s.messages.iter_mut().find(|m| m.name == "Item").unwrap().doc = String::new();
+    s.enums.iter_mut().find(|e| e.name == "Phase").unwrap().doc = "  ".to_string();
+    s.calls.iter_mut().find(|c| c.name == "get").unwrap().doc = String::new();
+    let page = file(&docs::emit(&ir), "docs/sample.md");
+    assert!(page.contains("### Item\n\n| Field | # | Type | Notes |\n"), "{page}");
+    assert!(page.contains("### Phase\n\n| Value | # |\n"), "{page}");
+    assert!(page.contains("### get\n\n### rename\n"), "{page}");
+    assert!(!page.contains("\n\n\n"), "{page}");
 }

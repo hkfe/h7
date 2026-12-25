@@ -93,6 +93,16 @@ fn needs(r: &Requires) -> String {
     v.join(", ")
 }
 
+/// A `### name` heading and its doc paragraph; the paragraph is left out
+/// when the doc is empty, so it never renders as an empty block.
+fn doc_section(o: &mut String, name: &str, doc: &str) {
+    let _ = writeln!(o, "### {name}\n");
+    let doc = doc.trim();
+    if !doc.is_empty() {
+        let _ = writeln!(o, "{doc}\n");
+    }
+}
+
 /// Who may call, by isolation level: `any` for I4, else `up to I<n>`.
 fn isolation(i: Isolation) -> String {
     if i == Isolation::I4 {
@@ -136,7 +146,8 @@ fn service(ir: &Ir, s: &Service) -> String {
                 continue;
             };
             let name = match (c.stream, c.vault) {
-                (true, _) => format!("`{}` (stream)", c.name),
+                (true, true) => format!("`{}` (stream, vault)", c.name),
+                (true, false) => format!("`{}` (stream)", c.name),
                 (false, true) => format!("`{}` (vault)", c.name),
                 (false, false) => format!("`{}`", c.name),
             };
@@ -156,7 +167,7 @@ fn service(ir: &Ir, s: &Service) -> String {
         }
         o.push('\n');
         for c in &s.calls {
-            let _ = writeln!(o, "### {}\n\n{}\n", c.name, c.doc.trim());
+            doc_section(&mut o, &c.name, &c.doc);
         }
     }
     if !s.events.is_empty() {
@@ -175,6 +186,9 @@ fn service(ir: &Ir, s: &Service) -> String {
             );
         }
         o.push('\n');
+        for e in &s.events {
+            doc_section(&mut o, &e.name, &e.doc);
+        }
     }
     if !s.remotes.is_empty() {
         o.push_str("## Remotes\n\n| Remote | Kind | Direction | Arguments | Returns | Needs | Rate |\n|---|---|---|---|---|---|---|\n");
@@ -212,6 +226,9 @@ fn service(ir: &Ir, s: &Service) -> String {
             );
         }
         o.push('\n');
+        for r in &s.remotes {
+            doc_section(&mut o, &r.name, &r.doc);
+        }
     }
     if !s.nodes.is_empty() {
         o.push_str("## State tree\n\n| Node | Path | Visibility | Properties | Children |\n|---|---|---|---|---|\n");
@@ -222,8 +239,9 @@ fn service(ir: &Ir, s: &Service) -> String {
                     m.fields
                         .iter()
                         .map(|f| {
+                            let coalesced = if f.coalesce { ", coalesced" } else { "" };
                             format!(
-                                "`{}: {}` ({})",
+                                "`{}: {}` ({}{coalesced})",
                                 f.name,
                                 f.ty.display_in(&s.key),
                                 vis(f.visibility.unwrap_or(Visibility::ServerOnly))
@@ -248,6 +266,9 @@ fn service(ir: &Ir, s: &Service) -> String {
             );
         }
         o.push('\n');
+        for n in &s.nodes {
+            doc_section(&mut o, &n.name, &n.doc);
+        }
     }
     let types: Vec<&Message> = s
         .messages
@@ -257,12 +278,8 @@ fn service(ir: &Ir, s: &Service) -> String {
     if !types.is_empty() {
         o.push_str("## Types\n\n");
         for m in types {
-            let _ = writeln!(
-                o,
-                "### {}\n\n{}\n\n| Field | # | Type | Notes |\n|---|---|---|---|",
-                m.name,
-                m.doc.trim()
-            );
+            doc_section(&mut o, &m.name, &m.doc);
+            o.push_str("| Field | # | Type | Notes |\n|---|---|---|---|\n");
             for f in &m.fields {
                 let mut notes = cell(&f.doc);
                 if f.secret {
@@ -283,12 +300,8 @@ fn service(ir: &Ir, s: &Service) -> String {
     if !s.enums.is_empty() {
         o.push_str("## Enums\n\n");
         for e in &s.enums {
-            let _ = writeln!(
-                o,
-                "### {}\n\n{}\n\n| Value | # |\n|---|---|",
-                e.name,
-                e.doc.trim()
-            );
+            doc_section(&mut o, &e.name, &e.doc);
+            o.push_str("| Value | # |\n|---|---|\n");
             for v in &e.values {
                 let _ = writeln!(o, "| `{}` | {} |", v.name, v.n);
             }
@@ -297,13 +310,23 @@ fn service(ir: &Ir, s: &Service) -> String {
     }
     let errs = s.errors(ir);
     if !errs.is_empty() {
-        o.push_str("## Errors\n\nBesides the built-in ones in [errors](errors.md).\n\n| Code | Message | Next step |\n|---|---|---|\n");
+        o.push_str("## Errors\n\nBesides the built-in ones in [errors](errors.md).\n\n| Code | Message | Cause | Next step | Details |\n|---|---|---|---|---|\n");
         for e in errs {
+            let details = e
+                .details
+                .as_ref()
+                .zip(e.service.as_deref())
+                .and_then(|(d, k)| {
+                    let owner = ir.service(k)?;
+                    Some(fields_text(owner, owner.message(d)?))
+                })
+                .unwrap_or_else(|| "-".to_string());
             let _ = writeln!(
                 o,
-                "| `{}` | {} | {} |",
+                "| `{}` | {} | {} | {} | {details} |",
                 e.code,
                 cell(&e.message),
+                cell(&e.doc),
                 cell(&e.next)
             );
         }
@@ -314,13 +337,14 @@ fn service(ir: &Ir, s: &Service) -> String {
 
 fn errors(ir: &Ir) -> String {
     let mut o = head("Errors");
-    o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2).\n\n| Code | Message | Next step | Declared in |\n|---|---|---|---|\n");
-    let mut rows: Vec<(String, String, String, String)> = BUILTIN_ERRORS
+    o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2). The cause column is the schema's description of the error; at run time an error also carries the chain of causes that led to it.\n\n| Code | Message | Cause | Next step | Declared in |\n|---|---|---|---|---|\n");
+    let mut rows: Vec<(String, String, String, String, String)> = BUILTIN_ERRORS
         .iter()
         .map(|(c, m, n)| {
             (
                 c.to_string(),
                 m.to_string(),
+                String::new(),
                 n.to_string(),
                 "built in".to_string(),
             )
@@ -331,14 +355,21 @@ fn errors(ir: &Ir) -> String {
             Some(k) => k.clone(),
             None => format!("shared ({})", e.file),
         };
-        rows.push((e.code.clone(), e.message.clone(), e.next.clone(), at));
+        rows.push((
+            e.code.clone(),
+            e.message.clone(),
+            e.doc.clone(),
+            e.next.clone(),
+            at,
+        ));
     }
     rows.sort();
-    for (code, message, next, at) in rows {
+    for (code, message, cause, next, at) in rows {
         let _ = writeln!(
             o,
-            "| `{code}` | {} | {} | {at} |",
+            "| `{code}` | {} | {} | {} | {at} |",
             cell(&message),
+            cell(&cause),
             cell(&next)
         );
     }
