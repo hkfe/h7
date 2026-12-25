@@ -274,7 +274,7 @@ pub fn versions_agree(ours: (u32, u32), theirs: (u32, u32)) {
             assert!(within(ours, *v) && within(theirs, *v), "{v} is not in both ranges");
             if let Some(next) = v.checked_add(1) {
                 assert!(
-                    !(within(ours, next) && within(theirs, next)),
+                    !within(ours, next) || !within(theirs, next),
                     "{v} is not the highest common version of {ours:?} and {theirs:?}"
                 );
             }
