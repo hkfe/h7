@@ -167,7 +167,7 @@ impl Plan {
         let files = (0..6)
             .map(|_| {
                 let size = r.range(0, big as u64) as usize;
-                let old = (r.next() % 2 == 0).then(|| r.range(0, 2000) as usize);
+                let old = r.next().is_multiple_of(2).then(|| r.range(0, 2000) as usize);
                 (size, old)
             })
             .collect();
@@ -187,7 +187,7 @@ impl Plan {
             threads,
             preseed: r.range(1, 3) as usize,
             torn_len,
-            torn_zero: r.next() % 3 == 0,
+            torn_zero: r.next().is_multiple_of(3),
             rounds,
             max_payload,
             files,
@@ -351,7 +351,8 @@ fn child_logs(root: &Path, plan: &Plan, seed: u64) {
                 for _ in 0..rounds {
                     let mut last = None;
                     for _ in 0..r.range(1, 3) {
-                        let payload = r.bytes(r.range(0, max) as usize);
+                        let size = r.range(0, max) as usize;
+                        let payload = r.bytes(size);
                         match s.append(&a, NewEntry::new(actor(), "crash", payload)).await {
                             Ok(got) => {
                                 println!("APP {t} {} {}", got.seq, got.hash);
@@ -1146,4 +1147,30 @@ fn a_full_tmpfs_loses_nothing_acknowledged() {
     if n >= 3 {
         assert!(seen.failed_flushes > 0, "the disk never filled: {seen:?}");
     }
+}
+
+// ------------------------------------------- write_frames after a failure
+
+#[test]
+fn a_retry_over_its_own_short_write_keeps_no_copy_and_syncs_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.log");
+    // What a write of these bytes that the disk cut short left behind.
+    fs::write(&path, b"head").unwrap();
+    let syncs = frame::write_frames(&path, 0, b"header and frames").unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"header and frames");
+    assert!(torn_files(dir.path()).is_empty());
+    // The failed write may have made the file: its name is synced too.
+    assert_eq!(syncs, 2);
+}
+
+#[test]
+fn a_retry_into_an_empty_file_it_made_syncs_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.log");
+    fs::write(&path, b"").unwrap();
+    assert_eq!(frame::write_frames(&path, 0, b"header").unwrap(), 2);
+    // Appending to a log that is whole syncs only the data.
+    assert_eq!(frame::write_frames(&path, 6, b"frame").unwrap(), 1);
+    assert_eq!(fs::read(&path).unwrap(), b"headerframe");
 }
