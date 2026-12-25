@@ -306,6 +306,16 @@ test("a chat is on the agent its thread is on now, whichever was heard of first,
   expect(agents()).toContainEqual(["a", "Codex"])
 })
 
+test("a thread that changed agent and is then renamed has one chat, its new one", async () => {
+  const { threads, asked } = world()
+  const loaded = threads.loadChats()
+  asked[0]!.answer({ chats: [chat("first"), chat("other")] })
+  await loaded
+  threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "second", aliases: ["first"], backend: CODEX })] })
+  threads.chatChanged({ type: "chats_changed", chat: chat("second", { name: "renamed", backend: CODEX }) })
+  expect(threads.chats!.map((c) => c.id).sort()).toEqual(["other", "second"])
+})
+
 test("a chat is opened as the thread that has it, else by its own id", () => {
   const { threads } = world()
   threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "now", aliases: ["before"], title: "t" })] })

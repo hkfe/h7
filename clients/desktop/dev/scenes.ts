@@ -480,7 +480,7 @@ export function fill(mock: MockServer) {
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
     mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
   // On other agents: one from the user's config has the name written there.
-  mock.thread({ session_id: "codex", chat_id: "chat-codex", cwd: SHOP, model: "gpt-5.2-codex", effort: "high", since_ms: ago(8), title: "Find out why the orders of last night were charged twice", backend: { id: "codex", name: "Codex" } }, turn("Why were they charged twice?", text("The job ran twice.")))
+  mock.thread({ session_id: "codex", chat_id: "chat-codex", cwd: SHOP, model: "gpt-5.2-codex", effort: "high", since_ms: ago(8), title: "Find out why the orders of last night were charged twice", backend: { id: "codex", name: "Codex CLI" } }, turn("Why were they charged twice?", text("The job ran twice.")))
   mock.thread({ session_id: "custom", chat_id: "chat-custom", cwd: PARSER, dormant: true, since_ms: ago(2000), title: "Move the parser's tests to their own folder", backend: { id: "house", name: "The house's own agent, second edition" } }, turn("Move the tests.", text("Done.")))
   for (let i = 0; i < 40; i++) {
     mock.chat({ id: `stored${i}`, title: `Stored chat ${i}${i % 8 ? "" : ` with a title that is much longer than any row of the list could ever show, number ${i}`}`, cwd: `${HOME}/${["shop", "parser", "site"][i % 3]}`, updated_at: ago(3000 + i * 700), pinned: i === 5 }, turn(`The question of chat ${i}`, text(`The answer of chat ${i}.`)))

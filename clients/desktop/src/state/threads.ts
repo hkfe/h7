@@ -418,7 +418,9 @@ export class Threads {
     if (this.loading) this.changedChats.set(chat.id, chat)
     // Not listed yet: the list brings it.
     if (!this.chats) return
-    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id), chat])
+    // One row for a thread that changed agent: the chat it had before goes.
+    const held = this.sessions.find((info) => info.chat_id === chat.id)
+    this.chats = byPin([...this.chats.filter((known) => known.id !== chat.id && !(held && has(held, known))), chat])
     this.retag()
     this.watch.changed()
   }

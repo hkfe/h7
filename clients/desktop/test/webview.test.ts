@@ -306,7 +306,7 @@ if (process.platform === "darwin") {
           return { over: row.scrollWidth > row.clientWidth, title: row.querySelector(".picker-title").clientWidth, cut: name.scrollWidth > name.clientWidth, whole: name.title }
         })`)
         expect(rows.map(({ over, cut, whole }) => ({ over, cut, whole }))).toEqual([
-          { over: false, cut: false, whole: "Codex" },
+          { over: false, cut: false, whole: "Codex CLI" },
           { over: false, cut: true, whole: "The house's own agent, second edition" },
         ])
         for (const row of rows) expect(row.title).toBeGreaterThan(50)
