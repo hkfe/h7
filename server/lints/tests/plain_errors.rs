@@ -275,8 +275,7 @@ fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str
         .collect();
     let line_of = |offset: usize| starts.partition_point(|&s| s <= offset) - 1;
     let marked = |l: usize| raw.get(l).is_some_and(|r| r.contains(ALLOW));
-    let mark_above =
-        |l: usize| l > 0 && raw[l - 1].trim_start().starts_with("//") && marked(l - 1);
+    let mark_above = |l: usize| l > 0 && raw[l - 1].trim_start().starts_with("//") && marked(l - 1);
     let mut found = Vec::new();
     for (index, (_, re)) in rules.iter().enumerate() {
         for m in re.find_iter(&code) {
@@ -505,41 +504,129 @@ const ALIAS_RULE: &str = "text or boxed error alias";
 /// caller a `String` instead of a coded error.
 const EVASIONS: &[(&str, usize, &str)] = &[
     // The error type on a later line of a multi-line signature.
-    (RESULT_RULE, 3, "fn f(\n    path: &Path,\n) -> Result<Config, String> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<\n    Config,\n    String,\n> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<Config,\n                 String> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<\n    Config,\n    String\n> {"),
+    (
+        RESULT_RULE,
+        3,
+        "fn f(\n    path: &Path,\n) -> Result<Config, String> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<\n    Config,\n    String,\n> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<Config,\n                 String> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<\n    Config,\n    String\n> {",
+    ),
     // `where` clauses.
-    (RESULT_RULE, 1, "fn f<T>(x: T) -> Result<T, String>\nwhere\n    T: Clone,\n{"),
-    (RESULT_RULE, 2, "fn f<T>(x: T)\n-> Result<\n    T,\n    String,\n>\nwhere\n    T: Clone,\n{"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f<T>(x: T) -> Result<T, String>\nwhere\n    T: Clone,\n{",
+    ),
+    (
+        RESULT_RULE,
+        2,
+        "fn f<T>(x: T)\n-> Result<\n    T,\n    String,\n>\nwhere\n    T: Clone,\n{",
+    ),
     // `impl Trait` arguments and returns.
-    (RESULT_RULE, 1, "fn f(x: impl Into<String>) -> Result<(), String> {"),
-    (RESULT_RULE, 1, "fn f(cb: impl Fn(u8) -> Result<u8, String>) {"),
-    (RESULT_RULE, 1, "fn f() -> impl Future<Output = Result<(), String>> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f(x: impl Into<String>) -> Result<(), String> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f(cb: impl Fn(u8) -> Result<u8, String>) {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> impl Future<Output = Result<(), String>> {",
+    ),
     // `pub(crate)` and `async fn`.
-    (RESULT_RULE, 1, "pub(crate) async fn f() -> Result<(), String> {"),
-    (RESULT_RULE, 3, "pub(crate) async fn f(\n    &self,\n) -> Result<\n    Vec<u8>,\n    &'static str,\n> {"),
+    (
+        RESULT_RULE,
+        1,
+        "pub(crate) async fn f() -> Result<(), String> {",
+    ),
+    (
+        RESULT_RULE,
+        3,
+        "pub(crate) async fn f(\n    &self,\n) -> Result<\n    Vec<u8>,\n    &'static str,\n> {",
+    ),
     // Trait method declarations.
-    (RESULT_RULE, 2, "trait Load {\n    fn load(&self) -> Result<Config, String>;\n}"),
-    (RESULT_RULE, 4, "trait Load {\n    fn load(\n        &self,\n    ) -> Result<\n        Config,\n        Box<dyn std::error::Error + Send + Sync + 'static>,\n    >;\n}"),
+    (
+        RESULT_RULE,
+        2,
+        "trait Load {\n    fn load(&self) -> Result<Config, String>;\n}",
+    ),
+    (
+        RESULT_RULE,
+        4,
+        "trait Load {\n    fn load(\n        &self,\n    ) -> Result<\n        Config,\n        Box<dyn std::error::Error + Send + Sync + 'static>,\n    >;\n}",
+    ),
     // Boxed errors and other spellings of the text types.
-    (RESULT_RULE, 1, "fn f() -> Result<(), Box<dyn Error + Send + Sync + 'static>> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<(), Box<dyn ::std::error::Error>> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<(), Box<dyn StdError + Send + Sync>> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<(), Box<dyn Error + Send + Sync + 'static>> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<(), Box<dyn ::std::error::Error>> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<(), Box<dyn StdError + Send + Sync>> {",
+    ),
     (RESULT_RULE, 1, "fn f() -> Result<u8, &'a str> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<u8, alloc::string::String> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<u8, alloc::string::String> {",
+    ),
     (RESULT_RULE, 1, "fn f() -> Result<(), Cow<'static, str>> {"),
     (RESULT_RULE, 1, "fn f() -> Result<(), Box<str>> {"),
-    (RESULT_RULE, 1, "fn f() -> std::result::Result<u8, String> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> std::result::Result<u8, String> {",
+    ),
     (RESULT_RULE, 1, "fn f() -> Result<(), /* why */ String> {"),
     // Ok types the old pattern could not balance.
-    (RESULT_RULE, 1, "fn f() -> Result<Vec<Vec<Vec<u8>>>, String> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<HashMap<Vec<u8>, Vec<u8>>, String> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<Vec<Vec<Vec<u8>>>, String> {",
+    ),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<HashMap<Vec<u8>, Vec<u8>>, String> {",
+    ),
     (RESULT_RULE, 1, "fn f() -> Result<((u8, u8), u8), String> {"),
-    (RESULT_RULE, 1, "fn f() -> Result<Box<dyn Fn() -> u8>, String> {"),
+    (
+        RESULT_RULE,
+        1,
+        "fn f() -> Result<Box<dyn Fn() -> u8>, String> {",
+    ),
     // A turbofish, and an alias whose error defaults to text.
     (RESULT_RULE, 1, "let r = Result::<(), String>::Ok(());"),
-    (RESULT_RULE, 1, "type Result<T, E = String> = std::result::Result<T, E>;"),
+    (
+        RESULT_RULE,
+        1,
+        "type Result<T, E = String> = std::result::Result<T, E>;",
+    ),
     // `Err(format!(..))` and `Err("..".into())` split over lines.
     (ERR_RULE, 1, "return Err(\n    format!(\"bad {x}\"),\n);"),
     (ERR_RULE, 1, "return Err(\n    \"nope\".into(),\n);"),
@@ -549,11 +636,23 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     (ERR_RULE, 1, "Err(concat!(\"a\", \"b\"))"),
     (ERR_RULE, 1, "Err::<(), String>(format!(\"x\"))"),
     (ERR_RULE, 1, "Err(r\"raw text\")"),
-    (ERR_RULE, 1, "macro_rules! fail { ($m:expr) => { Err($m.to_string()) } }"),
+    (
+        ERR_RULE,
+        1,
+        "macro_rules! fail { ($m:expr) => { Err($m.to_string()) } }",
+    ),
     // An Option turned into a text error.
     (ERR_RULE, 1, "let v = opt.ok_or(\"missing\")?;"),
-    (ERR_RULE, 1, "let v = opt.ok_or_else(|| format!(\"missing {k}\"))?;"),
-    (ERR_RULE, 2, "let v = opt\n    .ok_or_else(|| \"no `}`\".to_string())?;"),
+    (
+        ERR_RULE,
+        1,
+        "let v = opt.ok_or_else(|| format!(\"missing {k}\"))?;",
+    ),
+    (
+        ERR_RULE,
+        2,
+        "let v = opt\n    .ok_or_else(|| \"no `}`\".to_string())?;",
+    ),
     // `.map_err(|e| e.to_string())` and `.map_err(|_| "x")` across lines.
     (TO_TEXT_RULE, 1, ".map_err(\n    |e| e.to_string(),\n)?;"),
     (TO_TEXT_RULE, 1, ".map_err(|e| {\n    e.to_string()\n})?;"),
@@ -561,7 +660,11 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     (TO_TEXT_RULE, 1, ".map_err(|e| e.to_string().into())?;"),
     (REPLACED_RULE, 1, ".map_err(|_| \"x\")?;"),
     (REPLACED_RULE, 1, ".map_err(\n    |_| \"x\",\n)?;"),
-    (REPLACED_RULE, 1, ".map_err(|e| {\n    format!(\"read: {e}\")\n})?;"),
+    (
+        REPLACED_RULE,
+        1,
+        ".map_err(|e| {\n    format!(\"read: {e}\")\n})?;",
+    ),
     (REPLACED_RULE, 1, ".map_err(|_| std::format!(\"x\"))?;"),
     // anyhow and eyre imports and aliases.
     (ANYHOW_RULE, 1, "use anyhow::Result;"),
@@ -570,20 +673,44 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     (ANYHOW_RULE, 1, "use eyre::{Result, WrapErr};"),
     (ANYHOW_RULE, 1, "use ::anyhow::Error as Failure;"),
     (ANYHOW_RULE, 1, "pub type R<T> = anyhow::Result<T>;"),
-    (ANYHOW_RULE, 2, "use {\n    anyhow::Context,\n    std::io,\n};"),
+    (
+        ANYHOW_RULE,
+        2,
+        "use {\n    anyhow::Context,\n    std::io,\n};",
+    ),
     (ANYHOW_RULE, 1, "extern crate anyhow as failure;"),
     // io::Error from text.
     (IO_RULE, 1, "Err(io::Error::other(format!(\"x {y}\")))"),
     (IO_RULE, 1, "io::Error::new(io::ErrorKind::Other, \"text\")"),
     (IO_RULE, 1, "std::io::Error::new(kind, \"text\")"),
-    (IO_RULE, 1, "io::Error::new(\n    io::ErrorKind::InvalidData,\n    format!(\"bad {n}\"),\n)"),
+    (
+        IO_RULE,
+        1,
+        "io::Error::new(\n    io::ErrorKind::InvalidData,\n    format!(\"bad {n}\"),\n)",
+    ),
     (IO_RULE, 1, "io::Error::other(\n    \"not open\",\n)"),
     (IO_RULE, 1, "io::Error::other(e.to_string())"),
     // Catch-all variants, with a doc comment or attribute in between.
-    (CATCH_ALL_RULE, 2, "    /// Anything else.\n    Other(String),"),
-    (CATCH_ALL_RULE, 3, "    #[error(\"{0}\")]\n    /// Anything else.\n    Message(String),"),
-    (CATCH_ALL_RULE, 1, "    Other(\n        /// The text.\n        String,\n    ),"),
-    (CATCH_ALL_RULE, 1, "    Other {\n        /// What went wrong.\n        message: String,\n    },"),
+    (
+        CATCH_ALL_RULE,
+        2,
+        "    /// Anything else.\n    Other(String),",
+    ),
+    (
+        CATCH_ALL_RULE,
+        3,
+        "    #[error(\"{0}\")]\n    /// Anything else.\n    Message(String),",
+    ),
+    (
+        CATCH_ALL_RULE,
+        1,
+        "    Other(\n        /// The text.\n        String,\n    ),",
+    ),
+    (
+        CATCH_ALL_RULE,
+        1,
+        "    Other {\n        /// What went wrong.\n        message: String,\n    },",
+    ),
     (CATCH_ALL_RULE, 1, "    Custom(&'a str),"),
     (CATCH_ALL_RULE, 1, "    Other(Box<str>),"),
     (CATCH_ALL_RULE, 1, "    Other(Cow<'static, str>),"),
@@ -593,7 +720,11 @@ const EVASIONS: &[(&str, usize, &str)] = &[
     (ALIAS_RULE, 1, "pub type Error = String;"),
     (ALIAS_RULE, 1, "type BoxErr = Box<dyn std::error::Error>;"),
     (ALIAS_RULE, 1, "type Err = String;"),
-    (ALIAS_RULE, 1, "pub(crate) type BoxError = Box<dyn ::std::error::Error + Send>;"),
+    (
+        ALIAS_RULE,
+        1,
+        "pub(crate) type BoxError = Box<dyn ::std::error::Error + Send>;",
+    ),
     (ALIAS_RULE, 1, "type ErrorText<'a> = &'a str;"),
     (ALIAS_RULE, 1, "type DynError = Box<dyn StdError>;"),
     (ALIAS_RULE, 1, "pub type Error =\n    String;"),
@@ -703,8 +834,14 @@ fn code_after_a_test_module_is_still_linted() {
 /// One line per rule family that a planted-violation sweep can insert at
 /// any item boundary. Each hits exactly one rule.
 const PLANTS: &[(&str, &str)] = &[
-    (RESULT_RULE, "fn zz_planted() -> Result<(), String> { todo!() }"),
-    (ERR_RULE, "fn zz_planted() { drop(Err::<(), _>(format!(\"zz\"))) }"),
+    (
+        RESULT_RULE,
+        "fn zz_planted() -> Result<(), String> { todo!() }",
+    ),
+    (
+        ERR_RULE,
+        "fn zz_planted() { drop(Err::<(), _>(format!(\"zz\"))) }",
+    ),
     (ALIAS_RULE, "type ZzPlantedError = String;"),
     (ANYHOW_RULE, "use anyhow::Result as ZzPlanted;"),
     (
@@ -789,7 +926,11 @@ fn plant_points(lines: &[&str], before: usize) -> Vec<usize> {
                 }
                 In::Comment(nest) => {
                     if c[i] == '*' && at(i + 1) == '/' {
-                        state = if nest == 1 { In::Code } else { In::Comment(nest - 1) };
+                        state = if nest == 1 {
+                            In::Code
+                        } else {
+                            In::Comment(nest - 1)
+                        };
                         i += 1;
                     } else if c[i] == '/' && at(i + 1) == '*' {
                         state = In::Comment(nest + 1);
@@ -856,7 +997,10 @@ fn shifted(hits: &[(usize, &'static str)], at: usize) -> Vec<(usize, &'static st
 }
 
 fn rule_order(rule: &str) -> usize {
-    RULES.iter().position(|(name, _)| *name == rule).unwrap_or(usize::MAX)
+    RULES
+        .iter()
+        .position(|(name, _)| *name == rule)
+        .unwrap_or(usize::MAX)
 }
 
 #[test]
