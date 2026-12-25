@@ -35,10 +35,19 @@ struct Actions {
 
 impl Actions {
     fn kinds(&self, kind: &str) -> Vec<Vec<u8>> {
-        self.records.lock().unwrap().iter().filter(|(k, _)| *k == kind).map(|(_, p)| p.clone()).collect()
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, p)| p.clone())
+            .collect()
     }
     fn notice_codes(&self) -> Vec<String> {
-        self.kinds(tree::NOTICE).iter().map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().code).collect()
+        self.kinds(tree::NOTICE)
+            .iter()
+            .map(|p| pb::tree::NoticeEvent::decode(p.as_slice()).unwrap().code)
+            .collect()
     }
 }
 
@@ -50,7 +59,11 @@ impl KeeperActions for Actions {
         self.parked.lock().unwrap().push(thread.clone());
         Box::pin(async { true })
     }
-    fn record(&self, kind: &'static str, payload: Vec<u8>) -> BoxFuture<'static, Result<(), StoreFault>> {
+    fn record(
+        &self,
+        kind: &'static str,
+        payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), StoreFault>> {
         self.records.lock().unwrap().push((kind, payload));
         Box::pin(async { Ok(()) })
     }
@@ -68,7 +81,11 @@ impl MemoryProbe for Probe {
 }
 
 fn cfg() -> KeeperConfig {
-    KeeperConfig { budget_bytes: 400 * MB, warm_max: 100, ..KeeperConfig::default() }
+    KeeperConfig {
+        budget_bytes: 400 * MB,
+        warm_max: 100,
+        ..KeeperConfig::default()
+    }
 }
 
 fn keeper(cfg: KeeperConfig) -> (Keeper, h7_threads::keeper::KeeperHandle, Arc<Actions>) {
@@ -78,8 +95,15 @@ fn keeper(cfg: KeeperConfig) -> (Keeper, h7_threads::keeper::KeeperHandle, Arc<A
 }
 
 fn heat(h: &h7_threads::keeper::KeeperHandle, t: &str, user_facing: bool, pid: u32) {
-    h.tier(TierEvent::Woke { thread: a(t), user_facing });
-    h.tier(TierEvent::Heated { thread: a(t), user_facing, pid: Some(pid) });
+    h.tier(TierEvent::Woke {
+        thread: a(t),
+        user_facing,
+    });
+    h.tier(TierEvent::Heated {
+        thread: a(t),
+        user_facing,
+        pid: Some(pid),
+    });
 }
 
 #[tokio::test]
@@ -88,18 +112,33 @@ async fn over_the_budget_background_threads_cool_first() {
     heat(&h, "h7://you/laptop/thread/1", true, 1);
     heat(&h, "h7://you/laptop/thread/2", false, 2);
     k.tick(1_000).await;
-    assert_eq!(act.cooled.lock().unwrap().as_slice(), [a("h7://you/laptop/thread/2")]);
+    assert_eq!(
+        act.cooled.lock().unwrap().as_slice(),
+        [a("h7://you/laptop/thread/2")]
+    );
     assert_eq!(k.snapshot().hot_mb, 600, "measured before the cool lands");
 }
 
 #[tokio::test]
 async fn warm_threads_beyond_the_cap_are_parked() {
-    let (mut k, h, act) = keeper(KeeperConfig { warm_max: 1, ..cfg() });
-    h.tier(TierEvent::Woke { thread: a("h7://you/laptop/thread/1"), user_facing: false });
+    let (mut k, h, act) = keeper(KeeperConfig {
+        warm_max: 1,
+        ..cfg()
+    });
+    h.tier(TierEvent::Woke {
+        thread: a("h7://you/laptop/thread/1"),
+        user_facing: false,
+    });
     k.tick(1_000).await;
-    h.tier(TierEvent::Woke { thread: a("h7://you/laptop/thread/2"), user_facing: false });
+    h.tier(TierEvent::Woke {
+        thread: a("h7://you/laptop/thread/2"),
+        user_facing: false,
+    });
     k.tick(2_000).await;
-    assert_eq!(act.parked.lock().unwrap().as_slice(), [a("h7://you/laptop/thread/1")]);
+    assert_eq!(
+        act.parked.lock().unwrap().as_slice(),
+        [a("h7://you/laptop/thread/1")]
+    );
     let s = k.snapshot();
     assert_eq!((s.warm, s.parked), (1, 1));
 }
@@ -109,8 +148,14 @@ async fn nothing_to_cool_is_reported_once_a_minute() {
     let (mut k, h, act) = keeper(cfg());
     heat(&h, "h7://you/laptop/thread/1", false, 1);
     heat(&h, "h7://you/laptop/thread/2", false, 2);
-    h.tier(TierEvent::Busy { thread: a("h7://you/laptop/thread/1"), busy: true });
-    h.tier(TierEvent::Busy { thread: a("h7://you/laptop/thread/2"), busy: true });
+    h.tier(TierEvent::Busy {
+        thread: a("h7://you/laptop/thread/1"),
+        busy: true,
+    });
+    h.tier(TierEvent::Busy {
+        thread: a("h7://you/laptop/thread/2"),
+        busy: true,
+    });
     k.tick(1_000).await;
     k.tick(2_000).await;
     assert_eq!(act.notice_codes(), [codes::HOT_OVER_BUDGET]);
@@ -119,7 +164,12 @@ async fn nothing_to_cool_is_reported_once_a_minute() {
 }
 
 fn notice(code: &'static str) -> Notice {
-    Notice { code, addr: a("h7://you/laptop/thread/9"), detail: "it broke".into(), next: "retry" }
+    Notice {
+        code,
+        addr: a("h7://you/laptop/thread/9"),
+        detail: "it broke".into(),
+        next: "retry",
+    }
 }
 
 #[tokio::test]
@@ -136,7 +186,11 @@ async fn notices_become_tree_notices_once_per_window() {
     assert_eq!(act.notice_codes().len(), 2, "the window passed");
     let n = pb::tree::NoticeEvent::decode(act.kinds(tree::NOTICE)[0].as_slice()).unwrap();
     assert_eq!(n.next, "retry");
-    assert!(n.message.contains("thread/9") && n.message.contains("it broke"), "{}", n.message);
+    assert!(
+        n.message.contains("thread/9") && n.message.contains("it broke"),
+        "{}",
+        n.message
+    );
 }
 
 #[tokio::test]
@@ -146,16 +200,29 @@ async fn limits_are_recorded_when_they_change_at_most_once_a_second() {
     assert_eq!(act.kinds(limits::CHANGED).len(), 1, "the first snapshot");
     k.tick(3_000).await;
     assert_eq!(act.kinds(limits::CHANGED).len(), 1, "nothing changed");
-    h.tier(TierEvent::Woke { thread: a("h7://you/laptop/thread/1"), user_facing: false });
+    h.tier(TierEvent::Woke {
+        thread: a("h7://you/laptop/thread/1"),
+        user_facing: false,
+    });
     k.tick(3_100).await;
-    h.tier(TierEvent::SpawnsWaiting { thread: a("h7://you/laptop/thread/1"), waiting: 2 });
+    h.tier(TierEvent::SpawnsWaiting {
+        thread: a("h7://you/laptop/thread/1"),
+        waiting: 2,
+    });
     k.tick(3_500).await;
-    assert_eq!(act.kinds(limits::CHANGED).len(), 2, "changed; the second one waits for the next second");
+    assert_eq!(
+        act.kinds(limits::CHANGED).len(),
+        2,
+        "changed; the second one waits for the next second"
+    );
     k.tick(4_600).await;
     let all = act.kinds(limits::CHANGED);
     assert_eq!(all.len(), 3);
     let last = pb::limits::ChangedEvent::decode(all[2].as_slice()).unwrap();
-    assert_eq!((last.warm, last.spawns_waiting, last.budget_mb), (1, 2, 400));
+    assert_eq!(
+        (last.warm, last.spawns_waiting, last.budget_mb),
+        (1, 2, 400)
+    );
 }
 
 #[tokio::test]
@@ -188,7 +255,10 @@ impl h7_statetree::replicator::NoticeSink for Silent {
 
 #[tokio::test]
 async fn the_spawned_keeper_ticks_on_its_own() {
-    let (k, h, act) = keeper(KeeperConfig { tick: Duration::from_millis(20), ..cfg() });
+    let (k, h, act) = keeper(KeeperConfig {
+        tick: Duration::from_millis(20),
+        ..cfg()
+    });
     let task = k.spawn(Arc::new(Silent));
     heat(&h, "h7://you/laptop/thread/1", true, 1);
     heat(&h, "h7://you/laptop/thread/2", false, 2);
@@ -198,9 +268,14 @@ async fn the_spawned_keeper_ticks_on_its_own() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(act.cooled.lock().unwrap().as_slice(), [a("h7://you/laptop/thread/2")]);
+    assert_eq!(
+        act.cooled.lock().unwrap().as_slice(),
+        [a("h7://you/laptop/thread/2")]
+    );
     drop(h);
-    tokio::time::timeout(Duration::from_secs(5), task.join()).await.expect("ends once every handle is gone");
+    tokio::time::timeout(Duration::from_secs(5), task.join())
+        .await
+        .expect("ends once every handle is gone");
 }
 
 #[tokio::test]
@@ -217,9 +292,15 @@ async fn stop_ends_the_keeper_while_handles_live() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    tokio::time::timeout(Duration::from_secs(5), task.stop()).await.expect("stop returns");
+    tokio::time::timeout(Duration::from_secs(5), task.stop())
+        .await
+        .expect("stop returns");
     let adverts = act.adverts.lock().unwrap().len();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(act.adverts.lock().unwrap().len(), adverts, "no tick after stop, though a handle is still alive");
+    assert_eq!(
+        act.adverts.lock().unwrap().len(),
+        adverts,
+        "no tick after stop, though a handle is still alive"
+    );
     drop(h);
 }
