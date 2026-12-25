@@ -73,4 +73,10 @@ pub enum GenError {
     #[error("{0}")]
     #[diagnostic(code(h7::gen::lock))]
     Lock(String),
+    #[error("generated files are stale:\n{}", .0.iter().map(|s| format!("  {s}")).collect::<Vec<_>>().join("\n"))]
+    #[diagnostic(
+        code(h7::gen::stale),
+        help("rerun h7-services-gen without --check and commit the result")
+    )]
+    Stale(Vec<String>),
 }
