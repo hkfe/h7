@@ -7,7 +7,8 @@ use bytes::Bytes;
 use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::handshake::{
-    FEATURES, HANDSHAKE_ADDR, LocalHello, Peer, PeerKind, accept_handshake, check_features, dial_handshake, pick_version,
+    FEATURES, HANDSHAKE_ADDR, LocalHello, Peer, PeerKind, accept_handshake, check_features,
+    dial_handshake, pick_version,
 };
 use h7_wire::pb::{self, handshake_msg::Msg};
 use h7_wire::{Conn, Side, WireError};
@@ -27,10 +28,17 @@ fn local(node: &str) -> LocalHello {
     LocalHello::new(a(node), key())
 }
 
-async fn run(d: &LocalHello, acc: &LocalHello, admit: bool) -> (Result<Peer, WireError>, Result<Peer, WireError>) {
+async fn run(
+    d: &LocalHello,
+    acc: &LocalHello,
+    admit: bool,
+) -> (Result<Peer, WireError>, Result<Peer, WireError>) {
     let (mut cd, mut ca) = Conn::pair(8);
     let allow = move |_: &Peer| admit;
-    tokio::join!(dial_handshake(&mut cd, d, T), accept_handshake(&mut ca, acc, T, &allow))
+    tokio::join!(
+        dial_handshake(&mut cd, d, T),
+        accept_handshake(&mut ca, acc, T, &allow)
+    )
 }
 
 fn strings(v: &[&str]) -> Vec<String> {
@@ -43,12 +51,18 @@ async fn both_sides_learn_each_other() {
     let acc = local("h7://o/desk");
     let (pd, pa) = run(&d, &acc, true).await;
     let (pd, pa) = (pd.unwrap(), pa.unwrap());
-    assert_eq!((pd.kind, pd.addr.clone(), pd.node.clone()), (PeerKind::Node, acc.node.clone(), acc.node.clone()));
+    assert_eq!(
+        (pd.kind, pd.addr.clone(), pd.node.clone()),
+        (PeerKind::Node, acc.node.clone(), acc.node.clone())
+    );
     assert_eq!(pd.key, acc.key.public());
     assert_eq!(pa.node, d.node);
     assert_eq!(pa.key, d.key.public());
     assert_eq!(pd.ver, 1);
-    assert_eq!(pd.features, FEATURES.iter().map(|s| (*s).to_owned()).collect());
+    assert_eq!(
+        pd.features,
+        FEATURES.iter().map(|s| (*s).to_owned()).collect()
+    );
     assert!(pa.speaks_for(&a("h7://o/laptop/thread/9")));
     assert!(!pa.speaks_for(&a("h7://o/desk/thread/9")));
 }
@@ -56,14 +70,23 @@ async fn both_sides_learn_each_other() {
 #[tokio::test]
 async fn a_client_proves_its_own_key_and_address() {
     let me = a("h7://o/desk/client/tui-1");
-    let c = LocalHello::client(me.clone(), Arc::new(Keypair::generate(KeyKind::Client).unwrap()));
+    let c = LocalHello::client(
+        me.clone(),
+        Arc::new(Keypair::generate(KeyKind::Client).unwrap()),
+    );
     let acc = local("h7://o/desk");
     let (pd, pa) = run(&c, &acc, true).await;
     let pa = pa.unwrap();
-    assert_eq!((pa.kind, pa.addr.clone(), pa.node.clone()), (PeerKind::Client, me, a("h7://o/desk")));
+    assert_eq!(
+        (pa.kind, pa.addr.clone(), pa.node.clone()),
+        (PeerKind::Client, me, a("h7://o/desk"))
+    );
     assert_eq!(pa.key, c.key.public());
     assert!(pa.speaks_for(&a("h7://o/desk/client/tui-1/view/2")));
-    assert!(!pa.speaks_for(&a("h7://o/desk/thread/1")), "a client speaks only for its own address");
+    assert!(
+        !pa.speaks_for(&a("h7://o/desk/thread/1")),
+        "a client speaks only for its own address"
+    );
     assert_eq!(pd.unwrap().kind, PeerKind::Node);
 }
 
@@ -72,7 +95,9 @@ async fn a_client_address_on_another_node_is_refused() {
     let c = LocalHello::client(a("h7://o/laptop/client/tui-1"), key());
     let (pd, pa) = run(&c, &local("h7://o/desk"), true).await;
     assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
-    assert!(matches!(pd.unwrap_err(), WireError::Refused { ref code, .. } if code == "h7/wire_handshake"));
+    assert!(
+        matches!(pd.unwrap_err(), WireError::Refused { ref code, .. } if code == "h7/wire_handshake")
+    );
 }
 
 #[tokio::test]
@@ -95,8 +120,16 @@ async fn acceptor_requiring_a_missing_feature_refuses_with_a_code() {
     let (ed, ea) = (pd.unwrap_err(), pa.unwrap_err());
     assert_eq!(ed.code(), "h7/wire_feature_missing");
     assert_eq!(ea.code(), "h7/wire_feature_missing");
-    assert!(matches!(ed, WireError::MissingFeature { ref feature, missing_on: Side::Local } if feature == "x.required"));
-    assert!(matches!(ea, WireError::MissingFeature { missing_on: Side::Remote, .. }));
+    assert!(
+        matches!(ed, WireError::MissingFeature { ref feature, missing_on: Side::Local } if feature == "x.required")
+    );
+    assert!(matches!(
+        ea,
+        WireError::MissingFeature {
+            missing_on: Side::Remote,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -106,8 +139,20 @@ async fn dialer_requiring_a_missing_feature_refuses_with_a_code() {
     d.required.push("y.required".into());
     let acc = local("h7://o/desk");
     let (pd, pa) = run(&d, &acc, true).await;
-    assert!(matches!(pd.unwrap_err(), WireError::MissingFeature { missing_on: Side::Remote, .. }));
-    assert!(matches!(pa.unwrap_err(), WireError::MissingFeature { missing_on: Side::Local, .. }));
+    assert!(matches!(
+        pd.unwrap_err(),
+        WireError::MissingFeature {
+            missing_on: Side::Remote,
+            ..
+        }
+    ));
+    assert!(matches!(
+        pa.unwrap_err(),
+        WireError::MissingFeature {
+            missing_on: Side::Local,
+            ..
+        }
+    ));
 }
 
 #[tokio::test]
@@ -122,9 +167,17 @@ async fn a_tls_key_that_differs_is_refused() {
     let d = local("h7://o/laptop");
     let acc = local("h7://o/desk");
     let (mut cd, mut ca) = Conn::pair(8);
-    ca.info.tls_peer_key = Some(Keypair::generate(KeyKind::Node).unwrap().public().to_bytes());
+    ca.info.tls_peer_key = Some(
+        Keypair::generate(KeyKind::Node)
+            .unwrap()
+            .public()
+            .to_bytes(),
+    );
     let allow = |_: &Peer| true;
-    let (pd, pa) = tokio::join!(dial_handshake(&mut cd, &d, T), accept_handshake(&mut ca, &acc, T, &allow));
+    let (pd, pa) = tokio::join!(
+        dial_handshake(&mut cd, &d, T),
+        accept_handshake(&mut ca, &acc, T, &allow)
+    );
     assert_eq!(pa.unwrap_err().code(), "h7/wire_peer_key");
     let ed = pd.unwrap_err();
     assert!(matches!(ed, WireError::Refused { ref code, .. } if code == "h7/wire_peer_key"));
@@ -139,7 +192,10 @@ async fn different_channel_bindings_break_the_proof() {
     cd.info.channel_binding = Some([1; 32]);
     ca.info.channel_binding = Some([2; 32]);
     let allow = |_: &Peer| true;
-    let (pd, _pa) = tokio::join!(dial_handshake(&mut cd, &d, T), accept_handshake(&mut ca, &acc, T, &allow));
+    let (pd, _pa) = tokio::join!(
+        dial_handshake(&mut cd, &d, T),
+        accept_handshake(&mut ca, &acc, T, &allow)
+    );
     assert_eq!(pd.unwrap_err().code(), "h7/wire_bad_proof");
 }
 
@@ -149,7 +205,10 @@ fn raw(msg: Msg, from: &str) -> Envelope {
 }
 
 fn decode(env: &Envelope) -> Msg {
-    pb::HandshakeMsg::decode(env.payload.as_ref()).unwrap().msg.unwrap()
+    pb::HandshakeMsg::decode(env.payload.as_ref())
+        .unwrap()
+        .msg
+        .unwrap()
 }
 
 #[tokio::test]
@@ -164,9 +223,16 @@ async fn a_relay_that_edits_the_hello_breaks_the_proof() {
     tokio::spawn(async move {
         // Strip the dialer's required features, then pass everything else through.
         let mut hello = r1.rx.recv().await.unwrap().unwrap();
-        let Msg::Hello(mut h) = decode(&hello) else { panic!("hello") };
+        let Msg::Hello(mut h) = decode(&hello) else {
+            panic!("hello")
+        };
         h.required.clear();
-        hello.payload = Bytes::from(pb::HandshakeMsg { msg: Some(Msg::Hello(h)) }.encode_to_vec());
+        hello.payload = Bytes::from(
+            pb::HandshakeMsg {
+                msg: Some(Msg::Hello(h)),
+            }
+            .encode_to_vec(),
+        );
         r2.tx.send(hello).await.unwrap();
         loop {
             tokio::select! {
@@ -177,7 +243,10 @@ async fn a_relay_that_edits_the_hello_breaks_the_proof() {
         }
     });
     let allow = |_: &Peer| true;
-    let (pd, pa) = tokio::join!(dial_handshake(&mut cd, &d, T), accept_handshake(&mut ca, &acc, T, &allow));
+    let (pd, pa) = tokio::join!(
+        dial_handshake(&mut cd, &d, T),
+        accept_handshake(&mut ca, &acc, T, &allow)
+    );
     assert_eq!(pd.unwrap_err().code(), "h7/wire_bad_proof");
     assert!(pa.is_err());
 }
@@ -199,11 +268,26 @@ async fn a_forged_proof_is_refused() {
             node: "h7://o/laptop".into(),
             ..Default::default()
         };
-        cd.tx.send(raw(Msg::Hello(hello), "h7://o/laptop")).await.unwrap();
-        let Msg::Welcome(w) = decode(&cd.rx.recv().await.unwrap().unwrap()) else { panic!("welcome") };
-        let Msg::Proof(_) = decode(&cd.rx.recv().await.unwrap().unwrap()) else { panic!("acceptor proof") };
+        cd.tx
+            .send(raw(Msg::Hello(hello), "h7://o/laptop"))
+            .await
+            .unwrap();
+        let Msg::Welcome(w) = decode(&cd.rx.recv().await.unwrap().unwrap()) else {
+            panic!("welcome")
+        };
+        let Msg::Proof(_) = decode(&cd.rx.recv().await.unwrap().unwrap()) else {
+            panic!("acceptor proof")
+        };
         let sig = actual.sign(&w.nonce);
-        cd.tx.send(raw(Msg::Proof(pb::Proof { proof: Bytes::copy_from_slice(&sig) }), "h7://o/laptop")).await.unwrap();
+        cd.tx
+            .send(raw(
+                Msg::Proof(pb::Proof {
+                    proof: Bytes::copy_from_slice(&sig),
+                }),
+                "h7://o/laptop",
+            ))
+            .await
+            .unwrap();
     };
     let (_, pa) = tokio::join!(forger, accept_handshake(&mut ca, &acc, T, &allow));
     assert_eq!(pa.unwrap_err().code(), "h7/wire_bad_proof");
@@ -224,7 +308,10 @@ async fn no_common_version_is_refused() {
             node: "h7://o/laptop".into(),
             ..Default::default()
         };
-        cd.tx.send(raw(Msg::Hello(hello), "h7://o/laptop")).await.unwrap();
+        cd.tx
+            .send(raw(Msg::Hello(hello), "h7://o/laptop"))
+            .await
+            .unwrap();
         decode(&cd.rx.recv().await.unwrap().unwrap())
     };
     let (reply, pa) = tokio::join!(old, accept_handshake(&mut ca, &acc, T, &allow));
@@ -237,17 +324,34 @@ async fn a_silent_peer_times_out() {
     let acc = local("h7://o/desk");
     let (_cd, mut ca) = Conn::pair(8);
     let allow = |_: &Peer| true;
-    let err = accept_handshake(&mut ca, &acc, T, &allow).await.unwrap_err();
-    assert!(matches!(err, WireError::Timeout { during: "handshake", .. }));
+    let err = accept_handshake(&mut ca, &acc, T, &allow)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        WireError::Timeout {
+            during: "handshake",
+            ..
+        }
+    ));
 }
 
 #[test]
 fn version_and_feature_rules() {
     assert_eq!(pick_version((1, 3), (2, 5)).unwrap(), 3);
-    assert_eq!(pick_version((1, 1), (2, 2)).unwrap_err().code(), "h7/wire_version");
+    assert_eq!(
+        pick_version((1, 1), (2, 2)).unwrap_err().code(),
+        "h7/wire_version"
+    );
     let offered = strings(&["a", "b"]);
     let ok = check_features((&offered, &[]), (&strings(&["b", "c"]), &strings(&["b"]))).unwrap();
     assert_eq!(ok.into_iter().collect::<Vec<_>>(), vec!["b".to_owned()]);
     let err = check_features((&offered, &strings(&["z"])), (&offered, &[])).unwrap_err();
-    assert!(matches!(err, WireError::MissingFeature { missing_on: Side::Remote, .. }));
+    assert!(matches!(
+        err,
+        WireError::MissingFeature {
+            missing_on: Side::Remote,
+            ..
+        }
+    ));
 }
