@@ -388,6 +388,9 @@ pub fn check_agent_ops(ops: &[AgentOp]) {
                     }
                     ended_now.insert(id);
                 }
+                EventBody::SubagentProgress { id, .. } => {
+                    assert!(spawned.contains(&id) && !finished.contains(&id), "step {step}");
+                }
                 _ => panic!("step {step}: unexpected event {:?}", event.body),
             }
         }

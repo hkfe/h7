@@ -330,6 +330,9 @@ fn check_tree(ops: &[Op]) -> Result<(), TestCaseError> {
                     }
                     ended_now.insert(id);
                 }
+                EventBody::SubagentProgress { id, .. } => {
+                    prop_assert!(spawned.contains(&id) && !finished.contains(&id));
+                }
                 other => prop_assert!(false, "step {}: unexpected {:?}", step, other),
             }
         }
