@@ -762,10 +762,21 @@ pub async fn float_or_notice(
             }));
         }
         let piece = &message["piece"];
-        (message["type"] == "ui" && piece["kind"] == "notice")
-            .then(|| Err(piece["text"].as_str().unwrap_or_default().to_string()))
+        let text = piece["text"].as_str().unwrap_or_default();
+        (message["type"] == "ui" && piece["kind"] == "notice" && !other_did_not_load(text, plugin))
+            .then(|| Err(text.to_string()))
     })
     .await
+}
+
+/// Whether `notice` says that a plugin other than `plugin` did not load:
+/// on a slow machine a default plugin may say so (its load ran past its
+/// budget) while `plugin` answers. Not the answer: taken for it, the float
+/// that comes next would wait, queued, for whatever reads next.
+fn other_did_not_load(notice: &str, plugin: &str) -> bool {
+    let own = notice.starts_with(&format!("{plugin} "))
+        || notice.starts_with(&format!("plugin {plugin} "));
+    notice.contains(" did not load") && !own
 }
 
 /// Reads until a v2 plugin's toast says `text` (an info toast is the
