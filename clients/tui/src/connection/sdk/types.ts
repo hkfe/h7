@@ -1,0 +1,63 @@
+// What SdkServer needs of H7 0.6.0's services beyond the gateway: the
+// requests of the TUI's model as service calls (Ports), and log entries
+// as the TUI's events (Decoders). ports.ts and decode.ts (Plan 12 Task 12)
+// are the only files that name the thread, commands, node and plugin
+// services; tests give fakes.
+
+import type {
+  ApproveScope,
+  Attachment,
+  BackendEntry,
+  Chat,
+  Command,
+  CommandRunResult,
+  Decision,
+  Event,
+  QueueGetResult,
+  QueueOp,
+  Scope,
+  SendResult,
+  ViewEventKind,
+  ViewEventResult,
+} from "../../protocol"
+
+/** Live output that is not logged (the thread service's unreliable `delta` remote). */
+export type Delta = { thread: string; kind: "text" | "thinking" | "tool_output"; id?: string; text: string }
+
+/** One log entry, decoded from its envelope bytes by the SDK. */
+export interface LogRecord {
+  thread: string
+  seq: bigint
+  kind: string
+  actor: string
+  timeMs: bigint
+  payload: Uint8Array
+}
+
+export interface Ports {
+  listChats(cwd: string, scope: Scope): Promise<Chat[]>
+  open(req: { thread?: string; chatId?: string; cwd: string; env?: Record<string, string> }): Promise<{ thread: string }>
+  detach(thread: string): Promise<void>
+  close(thread: string): Promise<void>
+  send(req: { thread: string; text: string; attachments: Attachment[]; sendId?: string; steer?: boolean }): Promise<SendResult | Record<string, never>>
+  chipRemove(thread: string, chip: number): Promise<void>
+  approve(req: { thread: string; requestId: string; decision: Decision; input?: unknown; reason?: string; scope?: ApproveScope }): Promise<void>
+  seen(thread: string, requestId: string): Promise<void>
+  answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
+  interrupt(thread: string): Promise<void>
+  queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
+  setModel(thread: string, model: string): Promise<void>
+  setMode(thread: string, mode: string): Promise<void>
+  commands(cwd: string, thread?: string): Promise<Command[]>
+  runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
+  backends(): Promise<BackendEntry[]>
+  stop(): Promise<void>
+  viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
+  /** Live deltas for every thread; returns the stop function. */
+  onDelta(fn: (delta: Delta) => void): () => void
+}
+
+export interface Decoders {
+  /** The TUI events one log entry stands for; none for kinds the TUI does not show. */
+  decode(entry: LogRecord): Event[]
+}
