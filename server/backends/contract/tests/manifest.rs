@@ -195,20 +195,29 @@ fn the_settings_schema_is_json_schema() {
 #[test]
 fn bad_install_versions_are_refused_so_the_check_cannot_fail_open() {
     for bad in ["v2.1.346", "2.1.x", "", "2..1", "2.1.346 "] {
-        let text = FULL.replace("min_version = \"2.1.346\"", &format!("min_version = {bad:?}"));
+        let text = FULL.replace(
+            "min_version = \"2.1.346\"",
+            &format!("min_version = {bad:?}"),
+        );
         assert!(
             matches!(err(&text), ManifestError::BadInstall { .. }),
             "min_version {bad:?} was accepted"
         );
     }
-    let checked = FULL.replace("checked_version = \"2.1.356\"", "checked_version = \"latest\"");
+    let checked = FULL.replace(
+        "checked_version = \"2.1.356\"",
+        "checked_version = \"latest\"",
+    );
     assert!(matches!(err(&checked), ManifestError::BadInstall { .. }));
     assert_eq!(err(&checked).code(), "h7/backend_manifest");
     let inverted = FULL.replace("min_version = \"2.1.346\"", "min_version = \"2.2.0\"");
     assert!(matches!(err(&inverted), ManifestError::BadInstall { why } if why.contains("above")));
     let no_program = FULL.replace("program = \"claude\"", "program = \" \"");
     assert!(matches!(err(&no_program), ManifestError::BadInstall { .. }));
-    let no_args = FULL.replace("program = \"claude\"", "program = \"claude\"\nversion_args = []");
+    let no_args = FULL.replace(
+        "program = \"claude\"",
+        "program = \"claude\"\nversion_args = []",
+    );
     assert!(matches!(err(&no_args), ManifestError::BadInstall { .. }));
 }
 
@@ -246,7 +255,11 @@ fn default_effort_is_checked_against_the_backend_and_model_efforts() {
 #[test]
 fn bypass_modes_need_the_bypass_flag() {
     let m = BackendManifest::parse(FULL).unwrap();
-    let bypass = m.modes.iter().find(|mode| mode.id == "bypassPermissions").unwrap();
+    let bypass = m
+        .modes
+        .iter()
+        .find(|mode| mode.id == "bypassPermissions")
+        .unwrap();
     assert_eq!(bypass.h7.as_deref(), Some("bypassPermissions"));
     let no_flag = FULL.replace(
         "h7 = \"bypassPermissions\"\nbypass = true",
@@ -260,7 +273,10 @@ fn bypass_modes_need_the_bypass_flag() {
 #[test]
 fn shape_gaps_are_refused() {
     let empty_model_id = FULL.replace("id = \"haiku\"", "id = \"\"");
-    assert!(matches!(err(&empty_model_id), ManifestError::BadModel { .. }));
+    assert!(matches!(
+        err(&empty_model_id),
+        ManifestError::BadModel { .. }
+    ));
     let empty_model_name = FULL.replace("name = \"Haiku\"", "name = \"\"");
     assert!(matches!(err(&empty_model_name), ManifestError::BadModel { id, .. } if id == "haiku"));
     let empty_mode_name = FULL.replace("name = \"Default\"", "name = \"\"");
@@ -275,7 +291,9 @@ fn shape_gaps_are_refused() {
         matches!(err(&output_over_context), ManifestError::BadModel { id, .. } if id == "haiku")
     );
     let choices_on_bool = FULL.replace("type = \"bool\"", "type = \"bool\"\nchoices = [\"a\"]");
-    assert!(matches!(err(&choices_on_bool), ManifestError::Setting { name, .. } if name == "hooks"));
+    assert!(
+        matches!(err(&choices_on_bool), ManifestError::Setting { name, .. } if name == "hooks")
+    );
     let duplicate_choice = FULL.replace(
         "choices = [\"default\", \"low\", \"high\"]",
         "choices = [\"default\", \"low\", \"low\"]",
@@ -298,7 +316,10 @@ fn model_and_settings_defaults_load() {
     let haiku = m.model("haiku").unwrap();
     assert!(haiku.images, "images defaults to true");
     assert!(!haiku.hidden);
-    let hidden = FULL.replace("id = \"haiku\"", "id = \"haiku\"\nhidden = true\nimages = false");
+    let hidden = FULL.replace(
+        "id = \"haiku\"",
+        "id = \"haiku\"\nhidden = true\nimages = false",
+    );
     let parsed = BackendManifest::parse(&hidden).unwrap();
     let haiku = parsed.model("haiku").unwrap();
     assert!(haiku.hidden && !haiku.images);
