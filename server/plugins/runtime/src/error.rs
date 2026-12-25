@@ -7,6 +7,9 @@ use h7_errors::Code;
 
 /// A wrong argument: a missing field, a word not in a union.
 pub const BAD_ARGUMENT: Code = Code::new("h7/bad_argument");
+/// A plugin did not read a stream, which was closed rather than drop an
+/// item.
+pub const BUSY: Code = Code::new("h7/busy");
 /// A call to another plugin's export raised an error or ran too long.
 pub const CALL_FAILED: Code = Code::new("h7/call_failed");
 /// The plugin gave up on a Future (`Future:Cancel()`).
