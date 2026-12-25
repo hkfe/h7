@@ -19,6 +19,8 @@ testing = []
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
+h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 interprocess.workspace = true
 miette.workspace = true
