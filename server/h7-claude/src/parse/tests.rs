@@ -344,7 +344,7 @@ fn only_the_awaited_answer_of_a_parser_told_where_teaches() {
     parser.line(MODELS.trim());
     assert_eq!(listed("parse-tests/unasked"), built_in);
     // Another request's answer.
-    let mut parser = Parser::new().learning(Path::new("parse-tests/other"));
+    let mut parser = Parser::new().learning([Some(&PathBuf::from("parse-tests/other")), None]);
     parser.initialize(&[]);
     parser.line(&MODELS.trim().replace("h7-initialize", "h7-1"));
     assert_eq!(listed("parse-tests/other"), built_in);
