@@ -7,7 +7,9 @@
 //! slot; the next send or ensure spawns a fresh actor that rebuilds its
 //! state from the log store), and the supervision policy (a panicking
 //! thread actor restarts in place, keeping its mailbox, up to a budget;
-//! past it the thread goes cold for a while and sends answer busy).
+//! past it the thread goes cold for a while and sends answer busy). The
+//! handler catches its own panics rather than using kameo's `on_panic`;
+//! see `handle` for the kameo bug that forces this.
 //!
 //! The restart history lives in the runtime, not in the actor, so a woken
 //! incarnation inherits it: a poison thread cannot reset its budget by
@@ -17,14 +19,17 @@
 //! `park`) needs a tokio runtime: kameo spawns the actor task with
 //! `tokio::spawn`, and park drains in a spawned task.
 
+use std::any::Any;
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use futures::FutureExt;
 use kameo::Actor;
 use kameo::actor::{ActorId, ActorRef, Spawn, WeakActorRef};
 use kameo::error::{ActorStopReason, PanicError, SendError as KameoSendError};
@@ -438,6 +443,10 @@ struct ThreadActor {
     seq: u64,
     store: Arc<dyn LogStore>,
     inner: Weak<Inner>,
+    /// Past its restart budget: every further message is a dead letter.
+    dead: bool,
+    /// Dead letters this incarnation dropped (counted and announced).
+    dropped: usize,
 }
 
 impl ThreadActor {
@@ -464,15 +473,79 @@ impl ThreadActor {
         }
     }
 
-    /// Frees the slot before a terminal stop. kameo hands what is queued
-    /// at that point to `on_undelivered`, but a tell that lands after that
-    /// drain and before the mailbox closes is dropped with no hook; taking
-    /// the slot away first means no new tell can reach this actor (the
-    /// fast path tells under the shard read lock, `forget` takes the write
-    /// lock), so later sends see a vacant, cold thread and answer busy.
-    fn give_up(&self) {
+    async fn handle_msg(&mut self, msg: Msg) {
+        match msg {
+            Msg::Send { text, reply } => {
+                if let Some(seq) = self.append("send", text.into_bytes()).await
+                    && let Some(reply) = reply
+                {
+                    let _ = reply.send(seq);
+                }
+            }
+            Msg::Event { kind, payload } => {
+                #[cfg(feature = "test-hooks")]
+                if kind == PANIC_EVENT {
+                    panic!("test panic");
+                }
+                self.append(&kind, payload).await;
+            }
+            Msg::Ping(tx) => {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    /// Restart in place after a caught panic: rebuild state from the store
+    /// and keep the mailbox, so only the message that panicked is lost (its
+    /// reply drops). Past the budget the thread dies and goes cold.
+    async fn recover(&mut self, panic: Box<dyn Any + Send>) {
+        let what = panic
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_owned())
+            .or_else(|| panic.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "non-string panic".to_owned());
+        // No runtime left means nobody can send here any more: die.
+        let past_budget = self
+            .inner
+            .upgrade()
+            .is_none_or(|inner| inner.record_panic(&self.addr));
+        if past_budget {
+            eprintln!("E-ACTOR-GIVE-UP {} {what}; cold", self.addr);
+            self.die();
+            return;
+        }
+        match self.store.head(&self.addr).await {
+            Ok((seq, _)) => {
+                self.seq = seq;
+                eprintln!("E-ACTOR-RESTART {} {what}", self.addr);
+            }
+            Err(store_err) => {
+                eprintln!(
+                    "E-ACTOR-GIVE-UP {} {what}; rebuild: {store_err:#}",
+                    self.addr
+                );
+                self.die();
+            }
+        }
+    }
+
+    /// Stops taking work. The slot goes first, so no new tell can reach
+    /// this actor (the fast path tells under the shard read lock, `forget`
+    /// takes the write lock) and later sends see a vacant, cold thread.
+    /// Whatever is already queued drains through `handle` as counted dead
+    /// letters; once the last sender is gone kameo stops the actor.
+    fn die(&mut self) {
+        self.dead = true;
         if let Some(inner) = self.inner.upgrade() {
             inner.forget(&self.addr, self.id);
+        }
+    }
+
+    /// Counts one dead letter; dropping the message drops its reply.
+    fn dead_letter(&mut self, n: usize) {
+        self.dropped += n;
+        if let Some(inner) = self.inner.upgrade() {
+            inner.undelivered.fetch_add(n, Ordering::Relaxed);
         }
     }
 }
@@ -493,68 +566,45 @@ impl Actor for ThreadActor {
             seq,
             store: args.store,
             inner: args.inner,
+            dead: false,
+            dropped: 0,
         })
     }
 
-    /// Restart in place: rebuild state from the store and keep the mailbox,
-    /// so only the message that panicked is lost (its reply drops).
+    /// Only reached by a panic outside `handle` (which catches its own):
+    /// stop for good, loudly.
     async fn on_panic(
         &mut self,
         _actor_ref: WeakActorRef<Self>,
         err: PanicError,
     ) -> Result<ControlFlow<ActorStopReason>, ActorError> {
-        let what = err
-            .with_str(str::to_owned)
-            .unwrap_or_else(|| err.to_string());
-        // No runtime left means nobody can send here any more: stop.
-        let past_budget = self
-            .inner
-            .upgrade()
-            .is_none_or(|inner| inner.record_panic(&self.addr));
-        if past_budget {
-            eprintln!("E-ACTOR-GIVE-UP {} {what}; cold", self.addr);
-            self.give_up();
-            return Ok(ControlFlow::Break(ActorStopReason::Panicked(err)));
-        }
-        match self.store.head(&self.addr).await {
-            Ok((seq, _)) => self.seq = seq,
-            Err(store_err) => {
-                eprintln!(
-                    "E-ACTOR-GIVE-UP {} {what}; rebuild: {store_err:#}",
-                    self.addr
-                );
-                self.give_up();
-                return Ok(ControlFlow::Break(ActorStopReason::Panicked(err)));
-            }
-        }
-        eprintln!("E-ACTOR-RESTART {} {what}", self.addr);
-        Ok(ControlFlow::Continue(()))
+        eprintln!("E-ACTOR-GIVE-UP {} {err}", self.addr);
+        self.die();
+        Ok(ControlFlow::Break(ActorStopReason::Panicked(err)))
     }
 
-    /// The dead letters of a terminal stop (past the restart budget):
-    /// count them and say so, never drop them silently. Their reply
-    /// senders drop, so waiting callers see a closed reply.
+    /// The dead letters of a terminal stop kameo initiates (a kill, an
+    /// uncaught panic): counted, never dropped silently.
     async fn on_undelivered(
         &mut self,
-        reason: ActorStopReason,
+        _reason: ActorStopReason,
         undelivered: Vec<BoxMessage<Self>>,
     ) -> Result<(), ActorError> {
-        let n = undelivered.len();
-        if let Some(inner) = self.inner.upgrade() {
-            inner.undelivered.fetch_add(n, Ordering::Relaxed);
-        }
-        eprintln!("E-ACTOR-UNDELIVERED {} n={n} ({reason})", self.addr);
+        self.dead_letter(undelivered.len());
         Ok(())
     }
 
-    /// Frees the slot when the actor stops on its own (past its restart
-    /// budget). A park has already swapped the slot to `Parking`, so this
-    /// does nothing then.
+    /// Frees the slot when the actor stops on its own, and announces any
+    /// dead letters. A park has already swapped the slot to `Parking`, so
+    /// the forget does nothing then.
     async fn on_stop(
         &mut self,
         _actor_ref: WeakActorRef<Self>,
         _reason: ActorStopReason,
     ) -> Result<(), ActorError> {
+        if self.dropped > 0 {
+            eprintln!("E-ACTOR-UNDELIVERED {} n={}", self.addr, self.dropped);
+        }
         if let Some(inner) = self.inner.upgrade() {
             inner.forget(&self.addr, self.id);
         }
@@ -565,25 +615,19 @@ impl Actor for ThreadActor {
 impl Message<Msg> for ThreadActor {
     type Reply = ();
 
+    /// Panics are caught here, not left to kameo's `on_panic`: kameo 0.22.2
+    /// replays the messages that arrived before `on_start` finished with
+    /// `?`, so a panic among them silently drops the rest of that buffer
+    /// (`ActorBehaviour::handle_startup_finished`). A send that wakes a
+    /// cold thread always lands in that buffer.
     async fn handle(&mut self, msg: Msg, _ctx: &mut Context<Self, Self::Reply>) {
-        match msg {
-            Msg::Send { text, reply } => {
-                if let Some(seq) = self.append("send", text.into_bytes()).await
-                    && let Some(reply) = reply
-                {
-                    let _ = reply.send(seq);
-                }
-            }
-            Msg::Event { kind, payload } => {
-                #[cfg(feature = "test-hooks")]
-                if kind == PANIC_EVENT {
-                    panic!("test panic");
-                }
-                self.append(&kind, payload).await;
-            }
-            Msg::Ping(tx) => {
-                let _ = tx.send(());
-            }
+        if self.dead {
+            drop(msg);
+            self.dead_letter(1);
+            return;
+        }
+        if let Err(panic) = AssertUnwindSafe(self.handle_msg(msg)).catch_unwind().await {
+            self.recover(panic).await;
         }
     }
 }

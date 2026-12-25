@@ -275,3 +275,20 @@ async fn zero_mailbox_is_raised_to_one() {
     let rt = Rt::new(cfg(0, &store));
     assert_eq!(send_retry(&rt, &addr(1), "one").await, 1);
 }
+
+/// A panic among the messages that wake a thread (queued before its start
+/// finished) keeps the rest of the queue. kameo 0.22.2's own `on_panic`
+/// path drops them silently.
+#[tokio::test]
+async fn panic_while_waking_keeps_the_queue() {
+    let store = store(Duration::ZERO);
+    let rt = Rt::new(cfg(16, &store));
+    let a = addr(1);
+    panic(&rt, &a);
+    let first = send_msg(&rt, &a, "a").unwrap();
+    let second = send_msg(&rt, &a, "b").unwrap();
+    assert_eq!(tokio::time::timeout(WAIT, first).await.unwrap().unwrap(), 1);
+    assert_eq!(tokio::time::timeout(WAIT, second).await.unwrap().unwrap(), 2);
+    assert_eq!(rt.undelivered(), 0);
+    assert_eq!(rt.live(), 1);
+}

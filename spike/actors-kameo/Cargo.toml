@@ -10,6 +10,7 @@ publish.workspace = true
 spike-core.workspace = true
 anyhow.workspace = true
 dashmap.workspace = true
+futures.workspace = true
 kameo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
