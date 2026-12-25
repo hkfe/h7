@@ -3,6 +3,11 @@
 //! at launch, or (API backend) a request at send time. Values have no
 //! Display, Clone, Serialize or getter and are zeroed on drop, so they
 //! cannot reach logs, replicas or envelopes by accident.
+//!
+//! One gap: when the vault file is not valid TOML, the `toml` crate's
+//! parse error holds its own copy of the file text, which is freed
+//! without being zeroed when the error drops. That copy is never
+//! displayed; [`Vault::load`] reports only the line number.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -84,6 +89,9 @@ impl SecretSink for tokio::process::Command {
     }
 }
 
+/// The largest vault file [`Vault::load`] reads: 1 MiB.
+pub const MAX_VAULT_BYTES: usize = 1 << 20;
+
 /// Named secrets. `Debug` lists names only.
 #[derive(Default)]
 pub struct Vault {
@@ -154,13 +162,17 @@ impl Vault {
             Err(e) => return Err(io_err(e)),
         };
         let size = check_private(&file, &shown)?;
-        // Sized up front so reading does not reallocate and leave unzeroed
-        // copies of the text behind.
-        let mut text = Zeroizing::new(String::with_capacity(size.saturating_add(1)));
-        file.read_to_string(&mut text).map_err(io_err)?;
+        if size > MAX_VAULT_BYTES {
+            return Err(VaultError::Io(format!(
+                "{shown}: larger than {MAX_VAULT_BYTES} bytes"
+            )));
+        }
+        let bytes = read_exact_size(&mut file, size, &shown)?;
+        let text = std::str::from_utf8(&bytes)
+            .map_err(|_| VaultError::Parse(format!("{shown}: not UTF-8")))?;
 
-        let mut table: toml::Table = toml::from_str(&text)
-            .map_err(|e| VaultError::Parse(format!("{shown}: {}", line_of(&text, e.span()))))?;
+        let mut table: toml::Table = toml::from_str(text)
+            .map_err(|e| VaultError::Parse(format!("{shown}: {}", line_of(text, e.span()))))?;
         let mut vault = Vault::new();
         let secrets = match table.remove("secrets") {
             None => return Ok(vault),
@@ -172,6 +184,11 @@ impl Vault {
             }
         };
         for (name, value) in secrets {
+            let Ok(secret_name) = SecretName::new(&name) else {
+                return Err(VaultError::Parse(format!(
+                    "{shown}: bad secret name {name:?}"
+                )));
+            };
             let toml::Value::String(value) = value else {
                 return Err(VaultError::Parse(format!(
                     "{shown}: secret {name} is not a string"
@@ -179,10 +196,41 @@ impl Vault {
             };
             // Moved, not copied: the parsed string becomes the zeroized value.
             let value = SecretValue::new(value);
-            vault.insert(SecretName::new(&name)?, value);
+            vault.insert(secret_name, value);
         }
         Ok(vault)
     }
+}
+
+/// Reads exactly `size` bytes into a buffer allocated once and zeroed on
+/// drop. A file that grew since it was measured is refused rather than
+/// read into a reallocated (and unzeroed) buffer.
+fn read_exact_size(
+    file: &mut File,
+    size: usize,
+    shown: &str,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let mut buf = Zeroizing::new(vec![0u8; size.saturating_add(1)]);
+    let mut filled = 0;
+    loop {
+        let Some(rest) = buf.get_mut(filled..) else {
+            break;
+        };
+        if rest.is_empty() {
+            break;
+        }
+        match file.read(rest) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(VaultError::Io(format!("{shown}: {}", e.kind()))),
+        }
+    }
+    if filled > size {
+        return Err(VaultError::Io(format!("{shown}: changed while being read")));
+    }
+    buf.truncate(filled);
+    Ok(buf)
 }
 
 /// "bad TOML at line N", counted from the error's span. Never the toml
@@ -208,10 +256,13 @@ fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
     let meta = file
         .metadata()
         .map_err(|e| VaultError::Io(format!("{shown}: {}", e.kind())))?;
+    if !meta.is_file() {
+        return Err(VaultError::Io(format!("{shown}: not a regular file")));
+    }
     if meta.permissions().mode() & 0o077 != 0 {
         return Err(VaultError::TooOpen(shown.to_owned()));
     }
-    Ok(usize::try_from(meta.len()).unwrap_or(0))
+    Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX))
 }
 
 /// Windows relies on the `%USERPROFILE%` ACL; no mode check.
@@ -220,7 +271,10 @@ fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
     let meta = file
         .metadata()
         .map_err(|e| VaultError::Io(format!("{shown}: {}", e.kind())))?;
-    Ok(usize::try_from(meta.len()).unwrap_or(0))
+    if !meta.is_file() {
+        return Err(VaultError::Io(format!("{shown}: not a regular file")));
+    }
+    Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

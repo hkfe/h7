@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 use std::process::Command;
 
-use h7_warden::{SecretName, SecretSink, SecretValue, Vault, VaultError};
+use h7_warden::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
 
 const VALUE: &str = "sk-very-secret-123";
 
@@ -97,6 +97,99 @@ fn load_reads_the_secrets_table() {
     let v = Vault::load(&path).unwrap();
     assert!(v.contains(&name("API_KEY")) && v.contains(&name("OTHER")));
     assert_eq!(v.names().count(), 2);
+    let mut got = MapSink::default();
+    v.inject(&[("A", &name("API_KEY")), ("O", &name("OTHER"))], &mut got)
+        .unwrap();
+    assert_eq!(got.0.get("A").map(String::as_str), Some("sk-1"));
+    assert_eq!(got.0.get("O").map(String::as_str), Some("x"));
+}
+
+#[derive(Default)]
+struct MapSink(BTreeMap<String, String>);
+
+impl SecretSink for MapSink {
+    fn put_secret(&mut self, key: &str, value: &str) {
+        self.0.insert(key.to_owned(), value.to_owned());
+    }
+}
+
+fn load_text(text: &str) -> Result<Vault, VaultError> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.toml");
+    write_private(&path, text);
+    Vault::load(&path)
+}
+
+#[test]
+fn shape_errors_are_parse_errors_that_never_echo_the_value() {
+    for text in [
+        "[secrets]\nA = [\"sk-x\"]\n",
+        "secrets = \"sk-x\"\n",
+        "[secrets]\n\"bad name\" = \"sk-x\"\n",
+    ] {
+        let err = load_text(text).unwrap_err();
+        let shown = err.to_string();
+        assert!(matches!(err, VaultError::Parse(_)), "{text:?}: {shown}");
+        assert!(!shown.contains("sk-x"), "{shown}");
+    }
+}
+
+#[test]
+fn a_bad_secret_name_names_the_file() {
+    let err = load_text("[secrets]\n\"bad name\" = \"v\"\n").unwrap_err();
+    let shown = err.to_string();
+    assert!(shown.contains("vault.toml"), "{shown}");
+    assert!(shown.contains("bad name"), "{shown}");
+}
+
+#[test]
+fn invalid_utf8_is_a_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.toml");
+    std::fs::write(&path, b"[secrets]\nA = \"\xff\xfe\"\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let err = Vault::load(&path).unwrap_err();
+    assert!(matches!(err, VaultError::Parse(_)), "{err}");
+    assert!(err.to_string().contains("not UTF-8"), "{err}");
+}
+
+#[test]
+fn a_directory_is_not_a_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let err = Vault::load(dir.path()).unwrap_err();
+    assert!(matches!(err, VaultError::Io(_)), "{err}");
+}
+
+#[test]
+fn an_oversized_file_is_refused() {
+    let mut text = String::from("[secrets]\nA = \"");
+    text.push_str(&"x".repeat(MAX_VAULT_BYTES));
+    text.push_str("\"\n");
+    let err = load_text(&text).unwrap_err();
+    assert!(matches!(err, VaultError::Io(_)), "{err}");
+    assert!(err.to_string().contains("larger than"), "{err}");
+}
+
+#[test]
+fn a_file_at_the_size_cap_still_loads() {
+    let head = "[secrets]\nA = \"";
+    let tail = "\"\n";
+    let fill = MAX_VAULT_BYTES - head.len() - tail.len();
+    let text = format!("{head}{}{tail}", "x".repeat(fill));
+    assert_eq!(text.len(), MAX_VAULT_BYTES);
+    let v = load_text(&text).unwrap();
+    let mut got = MapSink::default();
+    v.inject(&[("A", &name("A"))], &mut got).unwrap();
+    assert_eq!(got.0.get("A").map(String::len), Some(fill));
 }
 
 #[test]

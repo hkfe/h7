@@ -12,4 +12,4 @@ mod vault;
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use refusal::Refusal;
 pub use taint::Taint;
-pub use vault::{SecretName, SecretSink, SecretValue, Vault, VaultError};
+pub use vault::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
