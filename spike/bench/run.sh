@@ -5,12 +5,12 @@
 # returns stdout).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo build --release -p spike-bench
+cargo build --release --locked -p spike-bench
 BENCH_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 export BENCH_SHA
 mkdir -p bench/results
 for n in 1 2 3; do
   for rt in ractor kameo; do
-    target/release/spike-bench --runtime "$rt" --run "$n" --out "bench/results/$rt-$n.json"
+    cargo run --quiet --release --locked -p spike-bench -- --runtime "$rt" --run "$n" --out "bench/results/$rt-$n.json"
   done
 done
