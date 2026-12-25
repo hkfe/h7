@@ -165,3 +165,80 @@ fn the_sample_lock_is_current() {
     let on_disk = lock::read(&common::fixtures().join("sample/fields.lock")).unwrap();
     assert_eq!(lock::check(&ir, &on_disk).unwrap(), on_disk);
 }
+
+const MERGED: &str = "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, w = 3 }\nretired = { z = 3 }\ntypes = { x = \"string\", w = \"string?\", z = \"string?\" }\n";
+
+#[test]
+fn a_lock_that_reuses_a_number_is_refused() {
+    let bad = lock::parse("fields.lock", MERGED).unwrap();
+    let schema = "[types.A.fields]\nx = { n = 1, type = \"string\" }\nw = { n = 3, type = \"string?\" }\n";
+    let d = lock::check(&ir_of(schema), &bad).unwrap_err();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].file, "fields.lock");
+    assert_eq!(d[0].path, "messages.h7.svc.t.A");
+    assert!(
+        d[0].message.contains("number 3 is held by `w` and retired `z`"),
+        "{}",
+        d[0]
+    );
+}
+
+#[test]
+fn a_name_both_live_and_retired_is_refused() {
+    let bad = lock::parse(
+        "fields.lock",
+        "[enums.\"h7.svc.t.E\"]\nlive = { a = 1 }\nretired = { a = 2 }\n",
+    )
+    .unwrap();
+    let d = lock::check(&ir_of("[enums.E]\nvalues = { a = 1 }\n"), &bad).unwrap_err();
+    assert_eq!(d[0].path, "enums.h7.svc.t.E");
+    assert!(d[0].message.contains("`a` is both live and retired"), "{}", d[0]);
+}
+
+#[test]
+fn a_message_field_without_a_type_is_refused() {
+    let bad = lock::parse(
+        "fields.lock",
+        "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, y = 2 }\ntypes = { x = \"string\" }\n",
+    )
+    .unwrap();
+    let d = lock::check(&ir_of(V1), &bad).unwrap_err();
+    assert!(d[0].message.contains("`y` has no type"), "{}", d[0]);
+}
+
+#[test]
+fn retired_fields_come_back_optional() {
+    let only_x = "[types.A.fields]\nx = { n = 1, type = \"string\" }\n";
+    let l2 = lock::check(&ir_of(only_x), &v1()).unwrap();
+    let d = lock::check(&ir_of(V1), &l2).unwrap_err();
+    assert_eq!(d[0].path, "types.A.fields.y");
+    assert!(d[0].message.contains("must be optional"), "{}", d[0]);
+}
+
+#[test]
+fn enum_values_retire_and_are_reserved() {
+    let l1 = lock::check(
+        &ir_of("[enums.E]\nvalues = { a = 1, b = 2 }\n[enums.F]\nvalues = { p = 1 }\n"),
+        &Lock::default(),
+    )
+    .unwrap();
+    let only_a = "[enums.E]\nvalues = { a = 1 }\n";
+    let l2 = lock::check(&ir_of(only_a), &l1).unwrap();
+    assert_eq!(l2.enums["h7.svc.t.E"].retired, map(&[("b", 2)]));
+    let f = &l2.enums["h7.svc.t.F"];
+    assert!(f.live.is_empty());
+    assert_eq!(f.retired, map(&[("p", 1)]));
+    let mut ir = ir_of(only_a);
+    lock::apply(&mut ir, &l2);
+    assert_eq!(ir.services[0].enum_("E").unwrap().reserved, vec![2]);
+}
+
+#[test]
+fn an_unknown_lock_key_is_a_toml_error() {
+    let e = lock::parse("fields.lock", "[messages.\"h7.svc.t.A\"]\nnumbers = { x = 1 }\n")
+        .unwrap_err();
+    assert!(
+        matches!(e, h7_services_gen::error::GenError::Toml { .. }),
+        "{e:?}"
+    );
+}
