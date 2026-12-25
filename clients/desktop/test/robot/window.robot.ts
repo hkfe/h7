@@ -63,14 +63,24 @@ scenario("the turn goes on without the window, and its answer is there when the 
   expect(world.messages(folder)).toEqual(["Go"])
 })
 
-scenario("the server stops: the app starts it again, and what is written goes once", async (world) => {
+scenario("the server is stopped: what is written stays until the user has it started again, and goes once", async (world) => {
   const folder = world.folder("shop", turn(says("I am back.")))
   world.chat(folder, "Stopped")
   const app = await world.open()
   await app.click("Stopped")
   await app.sees("Hello.")
   await world.stopServer()
+  await app.sees("waiting for it to start again")
   await app.write("written while it was gone")
+  await app.press("Enter")
+  await app.sees("send once it is back")
+  expect(await app.written()).toBe("written while it was gone")
+  await app.click("Start it now")
+  await app.seesNo("h7-server stopped")
+  // The thread is read again: Enter before that sends nothing.
+  await Bun.sleep(1500)
+  await app.click("", 'textarea[aria-label="Message"]')
+  expect(await app.written()).toBe("written while it was gone")
   await app.press("Enter")
   await app.sees("I am back.")
   expect(world.messages(folder)).toEqual(["written while it was gone"])

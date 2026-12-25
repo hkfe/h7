@@ -144,8 +144,7 @@ scenario("a Codex thread says so in the sidebar and is once in the list of chats
     await app.press("Escape")
   }
   await labelled()
-  await world.stopServer()
-  // A word to it brings the server back.
+  await world.restartServer()
   await app.sends("are you there")
   await app.sees("Codex echo: are you there")
   await labelled()
