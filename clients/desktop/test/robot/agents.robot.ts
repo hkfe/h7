@@ -85,8 +85,7 @@ scenario("a chat with Claude goes over to Codex, in a folder that is not trusted
   await Bun.sleep(1200)
   await app.press("1")
   await app.answers(true)
-  await until("the folder to be trusted", () => world.read("trusted.json").includes("shop"))
-  await to("Codex")
+  // A yes is all it takes: nobody has to ask for Codex again.
   await app.sees("This thread is on Codex")
   await app.sends("second question")
   await app.sees("Codex echo: second question")
