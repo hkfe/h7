@@ -354,10 +354,13 @@ async fn starter_loaded(client: &mut support::Client, cwd: &Path) {
 }
 
 /// The next notice's text.
+/// The next notice the test's plugin gave (`ctx.notify`, at `info`): not
+/// a warning the server gives every window meanwhile, such as a default
+/// plugin that did not load in time on a slow machine.
 async fn notice(client: &mut support::Client) -> String {
     loop {
         let message = client.next().await.unwrap();
-        if message["piece"]["kind"] == "notice" {
+        if message["piece"]["kind"] == "notice" && message["piece"]["level"] == "info" {
             return message["piece"]["text"].as_str().unwrap().to_string();
         }
     }

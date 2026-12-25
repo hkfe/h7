@@ -48,6 +48,10 @@ fn stored_chat(server: &Server, dir: &Path, id: &str) {
     .unwrap();
 }
 
+/// Runs command `name` in thread `session`: the notice it gave there. Not
+/// one about no thread that came meanwhile (a default plugin that did not
+/// load in time on a slow machine says so to every window): taken for the
+/// command's, its text was a fork's id to every `starts_with('s')`.
 async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args: &str) -> String {
     let handled = client
         .request(
@@ -61,10 +65,24 @@ async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args:
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let message = client.next_within(left).await.expect("a notice in time");
-        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
+        if message["type"] == "ui"
+            && message["piece"]["kind"] == "notice"
+            && message["session_id"] == *session
+        {
             return message["piece"]["text"].as_str().unwrap().to_string();
         }
     }
+}
+
+/// The lines of `dir`'s `fake-claude.log` that are whole: a line still
+/// being written (read between its first bytes and its newline) is not
+/// yet one.
+fn log_lines(dir: &Path) -> Vec<String> {
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    (log.split_inclusive('\n'))
+        .filter_map(|l| l.strip_suffix('\n'))
+        .map(|l| l.trim_end_matches('\r').to_string())
+        .collect()
 }
 
 async fn sessions(client: &mut Client) -> Vec<Value> {
@@ -92,11 +110,8 @@ fn chats(server: &Server) -> Value {
 
 /// The chat launches fake-claude logged in `dir`.
 fn launches(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join("fake-claude.log"))
-        .unwrap_or_default()
-        .lines()
+    (log_lines(dir).into_iter())
         .filter(|l| l.starts_with('[') && l.contains("stream-json"))
-        .map(str::to_string)
         .collect()
 }
 

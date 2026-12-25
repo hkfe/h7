@@ -203,7 +203,10 @@ async fn turn_env(client: &mut support::Client, dir: &Path) -> Value {
         .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
         .await
         .unwrap();
-    client.events_until("turn_ended").await;
+    // This thread's turn: one of the thread opened before that ended
+    // late is not this launch, whose environment the log may not have
+    // yet.
+    while client.events_until("turn_ended").await.last().unwrap()["session_id"] != id {}
     let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
     let last = (log.lines())
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())

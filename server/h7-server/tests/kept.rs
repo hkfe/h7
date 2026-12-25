@@ -49,10 +49,12 @@ fn restart_with(server: &mut Server, threads: Value) {
 }
 
 /// The chat launches fake-claude logged in `dir` (not one-off calls).
+/// Only whole lines: one read while fake-claude writes it is not one yet.
 fn launches(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join("fake-claude.log"))
-        .unwrap_or_default()
-        .lines()
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    (log.split_inclusive('\n'))
+        .filter_map(|l| l.strip_suffix('\n'))
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| l.starts_with('[') && l.contains("stream-json"))
         .map(str::to_string)
         .collect()
@@ -890,6 +892,18 @@ async fn a_queue_behind_a_first_turn_is_kept_when_the_chat_id_comes_late() {
     let first = sessions(&mut a).await;
     assert_eq!(first[0]["queued"][0]["text"], "then the docs", "{first:?}");
     stored_chat_as(&server, &dir, ASKING_CHAT);
+    // The stop comes once Claude has the first message: its chat id is a
+    // line delay away, well inside the stop's wait. Stopped before that,
+    // a loaded machine's launch took the wait as well, and the chat was
+    // not kept.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !(fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default())
+        .lines()
+        .any(|l| l.starts_with('{') && l.contains("\"write it\""))
+    {
+        assert!(Instant::now() < deadline, "claude never got the message");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 
     stop_and_start(&mut server, &mut a).await;
     let mut b = window(&server, "000000000000000b").await;

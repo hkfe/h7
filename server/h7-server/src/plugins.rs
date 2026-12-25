@@ -1089,8 +1089,9 @@ enum Job {
         name: String,
         args: String,
         session: Option<(String, Session)>,
-        /// The window that sent it.
-        window: u64,
+        /// The window that sent it: what the command shows goes to it
+        /// from here, before the next job's.
+        window: Conn,
         reply: Sender<Option<Shown>>,
         /// Set when the caller stopped waiting: not run if not started.
         given_up: Arc<AtomicBool>,
@@ -1373,14 +1374,16 @@ impl Plugins {
         wait_call(&answer, &given_up, "health")
     }
 
-    /// Runs a command: [`Call::NotFound`] if no script has it.
+    /// Runs a command: [`Call::NotFound`] if no script has it. What it
+    /// shows goes to `window` (and the thread's other windows) before the
+    /// answer, in order with what the scripts show next.
     pub fn run(
         &self,
         cwd: PathBuf,
         name: String,
         args: String,
         session: Option<(String, Session)>,
-        window: u64,
+        window: Conn,
     ) -> Call<Shown> {
         let (reply, answer) = mpsc::channel();
         let given_up = Arc::new(AtomicBool::new(false));
@@ -1851,9 +1854,19 @@ impl Host {
                 self.at(Some(&cwd));
                 let scripts = &mut self.global;
                 let shown =
-                    (scripts.run_command_from(Some(window), &name, &args, session.as_ref()))
+                    (scripts.run_command_from(Some(window.id), &name, &args, session.as_ref()))
                         .then(|| scripts.take_output());
-                let shown = shown.map(|ui| self.shown(session_id, ui));
+                // Sent from this thread, before the reply: what a handler
+                // shows next (a `background_ended` the command led to,
+                // say) never reaches the window ahead of what the command
+                // showed, as it could from the caller's thread.
+                let shown = shown.map(|ui| {
+                    let shown = self.shown(session_id, ui);
+                    if let Some(hub) = self.hub.upgrade() {
+                        hub.deliver(Some(&window), shown);
+                    }
+                    Shown::default()
+                });
                 let _ = reply.send(shown);
             }
             Job::Ran {

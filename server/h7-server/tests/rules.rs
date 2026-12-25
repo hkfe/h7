@@ -56,10 +56,13 @@ fn chatty(dir: &Path, deltas: usize) {
 }
 
 /// The chat launches fake-claude logged in `dir` (not one-off calls).
+/// Only whole lines: one read while fake-claude writes it has its first
+/// bytes (`stream-json` among them) but not yet its `--resume`.
 fn launches(dir: &Path) -> Vec<String> {
-    fs::read_to_string(dir.join("fake-claude.log"))
-        .unwrap_or_default()
-        .lines()
+    let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+    (log.split_inclusive('\n'))
+        .filter_map(|l| l.strip_suffix('\n'))
+        .map(|l| l.trim_end_matches('\r'))
         .filter(|l| l.starts_with('[') && l.contains("stream-json"))
         .map(str::to_string)
         .collect()
