@@ -7,6 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[lib]
+# No #[bench] functions here; `cargo bench -p h7-wire -- <criterion args>`
+# would hand the criterion flags to the libtest harness, which refuses them.
+bench = false
+
 [lints]
 workspace = true
 
