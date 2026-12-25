@@ -181,7 +181,9 @@ export class World {
 /** What the page is given to tell the robot what the user sees. */
 export const EYES = `(() => {
   window.robotErrors = []
-  addEventListener("error", (e) => robotErrors.push(String(e.error?.stack ?? e.message)))
+  // Not an error: the browser says a size is looked at a frame later.
+  const later = /^ResizeObserver loop/
+  addEventListener("error", (e) => later.test(e.message) || robotErrors.push(String(e.error?.stack ?? e.message)))
   addEventListener("unhandledrejection", (e) => robotErrors.push("unhandled: " + String(e.reason?.stack ?? e.reason?.message ?? e.reason)))
   addEventListener("securitypolicyviolation", (e) => robotErrors.push("the page's security policy refused " + e.violatedDirective + " " + e.blockedURI))
   // What the user sees: elements in sight, on top, by their words or name.
