@@ -129,6 +129,27 @@ fn time_the_worker_is_stopped_does_not_count_against_the_budget() {
     assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
 }
 
+// Time off the CPU is free only up to the wall-clock ceiling (2 s on the
+// 100 ms budget): an entry blocked for longer is still stopped.
+#[test]
+fn an_entry_blocked_past_the_ceiling_is_stopped() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let fault = a
+        .run(Entry::Event, |lua| {
+            let pause = lua.create_function(|_, ms: u64| {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
+            })?;
+            let chunk = "local pause = ... pause(2100) for i = 1, 10 do end return 1";
+            lua.load(chunk).call::<f64>(pause)
+        })
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the worker answers")
+        .unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+}
+
 #[test]
 fn out_of_memory_caught_by_pcall_still_kills_the_vm() {
     let pool = Pool::new(1);

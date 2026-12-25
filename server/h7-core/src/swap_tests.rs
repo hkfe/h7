@@ -487,8 +487,15 @@ fn a_request_the_hooks_never_answer_is_shown_at_the_deadline() {
     thread.session.send("go").unwrap();
     thread.session.set_policy(Arc::new(Silent));
     let before = thread.heard().len();
+    let sent = Instant::now();
     last(&a).emit(asks("r1"));
     wait_for("shown", || thread.session.waiting());
+    // Not before the deadline: a lower bound, which load only grows.
+    assert!(
+        sent.elapsed() >= crate::gate::GATE_DEADLINE,
+        "shown after {:?}",
+        sent.elapsed()
+    );
     assert_eq!(
         thread.heard()[before..],
         [Update::Event(asks("r1"))],

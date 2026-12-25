@@ -1,7 +1,8 @@
 //! The CPU time a plugin's entry used: what its budget counts. A runner
 //! busy with other work, which stops this thread for a while, makes the
-//! wall clock run on but not this clock, so a plugin is never blamed
-//! for time it did not run.
+//! wall clock run on but not this clock, so a plugin is not blamed for
+//! time it did not run. Only a wall-clock ceiling far past the budget
+//! ([`ceiling`]) stops an entry that is blocked off the CPU.
 //!
 //! The same code is in `h7-api` (`rt/cpu.rs`): keep the two in step.
 
@@ -13,12 +14,24 @@ pub(crate) fn thread_time() -> Option<Duration> {
     imp::thread_time()
 }
 
-/// A budget of CPU time on the thread that made it. A thread's CPU time
-/// never runs faster than the wall clock, so until `budget` of wall time
-/// has passed the budget cannot be spent, and only the wall clock is
-/// read (cheap, as the interrupt runs often). Past that, the CPU time is
-/// read: what is left of the budget becomes the next wall-clock wait.
-/// Where the CPU time cannot be read, it is a plain wall-clock deadline.
+/// The wall time an entry with `budget` may take, whatever CPU time it
+/// used: `budget` x 10, at least 2 s. Far past anything a busy
+/// machine adds, so it does not flake, but an entry blocked off the CPU
+/// (a slow disk, a held lock, a host call that waits) is still stopped.
+pub(crate) fn ceiling(budget: Duration) -> Duration {
+    budget.saturating_mul(10).max(Duration::from_secs(2))
+}
+
+/// A budget of CPU time on the thread that made it, with a wall-clock
+/// [`ceiling`] as a backstop. A thread's CPU time never runs faster than
+/// the wall clock, so until `budget` of wall time has passed the budget
+/// cannot be spent, and only the wall clock is read (cheap, as the
+/// interrupt runs often). Past that, the CPU time is read: what is left
+/// of the budget becomes the next wall-clock wait. Where the CPU time
+/// cannot be read, it is a plain wall-clock deadline.
+///
+/// Windows counts thread CPU time in ticks of about 15.6 ms, so there a
+/// budget can run up to one tick over (a 5 ms budget takes about 16 ms).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CpuBudget {
     budget: Duration,
@@ -26,30 +39,45 @@ pub(crate) struct CpuBudget {
     start: Option<Duration>,
     /// No check of the CPU time before this.
     next: Instant,
+    /// Spent at this wall time, whatever CPU time was used.
+    ceiling: Instant,
 }
 
 impl CpuBudget {
     /// A budget of `budget`, from now, on this thread.
     pub fn start(budget: Duration) -> CpuBudget {
+        CpuBudget::with_ceiling(budget, ceiling(budget))
+    }
+
+    /// A budget of `budget` that is spent after `wall` on the wall clock
+    /// at the latest.
+    fn with_ceiling(budget: Duration, wall: Duration) -> CpuBudget {
+        let now = Instant::now();
+        let ceiling = now + wall;
         CpuBudget {
             budget,
             start: thread_time(),
-            next: Instant::now() + budget,
+            next: (now + budget).min(ceiling),
+            ceiling,
         }
     }
 
-    /// True once this thread used `budget` of CPU time since the start.
+    /// True once this thread used `budget` of CPU time since the start,
+    /// or the wall clock reached the ceiling.
     pub fn spent(&mut self) -> bool {
         let now = Instant::now();
         if now < self.next {
             return false;
+        }
+        if now >= self.ceiling {
+            return true;
         }
         let (Some(start), Some(cpu)) = (self.start, thread_time()) else {
             return true;
         };
         match self.budget.checked_sub(cpu.saturating_sub(start)) {
             Some(left) if !left.is_zero() => {
-                self.next = now + left;
+                self.next = (now + left).min(self.ceiling);
                 false
             }
             _ => true,
@@ -140,6 +168,27 @@ mod tests {
         assert!(!budget.spent());
         std::thread::sleep(Duration::from_millis(200));
         assert!(!budget.spent());
+    }
+
+    // A thread blocked off the CPU for good (a slow disk, a held lock)
+    // still has its entry stopped, at the wall-clock ceiling.
+    #[test]
+    fn a_blocked_thread_is_stopped_at_the_ceiling() {
+        let mut budget =
+            CpuBudget::with_ceiling(Duration::from_millis(50), Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!budget.spent());
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(budget.spent());
+        assert!(budget.spent(), "it stays spent");
+    }
+
+    #[test]
+    fn the_ceiling_is_ten_budgets_and_at_least_two_seconds() {
+        assert_eq!(ceiling(Duration::ZERO), Duration::from_secs(2));
+        assert_eq!(ceiling(Duration::from_millis(50)), Duration::from_secs(2));
+        assert_eq!(ceiling(Duration::from_millis(500)), Duration::from_secs(5));
+        assert_eq!(ceiling(Duration::from_secs(2)), Duration::from_secs(20));
     }
 
     #[test]

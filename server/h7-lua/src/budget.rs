@@ -2,11 +2,12 @@
 //!
 //! Every entry point H7 calls (a handler, key, command, callback, or a
 //! file loading) has a budget of CPU time ([`CpuBudget`]: time the thread
-//! was stopped, on a busy machine, does not count). A Luau interrupt stops
-//! the code past it, and stays tripped until the entry returns, so `pcall`
-//! cannot swallow it. The [`FaultBook`] counts each plugin's errors and overruns: one
-//! that fails too often is turned off until its files change or H7
-//! restarts.
+//! was stopped, on a busy machine, does not count; an entry blocked off
+//! the CPU still stops at a wall-clock ceiling, ten budgets and at least
+//! 2 s). A Luau interrupt stops the code past it, and stays tripped until
+//! the entry returns, so `pcall` cannot swallow it. The [`FaultBook`]
+//! counts each plugin's errors and overruns: one that fails too often is
+//! turned off until its files change or H7 restarts.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, VecDeque};
@@ -315,5 +316,19 @@ mod tests {
         );
         let trip = armed.end().unwrap();
         assert_eq!(trip.budget, Duration::from_millis(50));
+    }
+
+    // Time off the CPU is free only up to the wall-clock ceiling (2 s on
+    // a 50 ms budget): an entry that blocks for longer is still stopped.
+    #[test]
+    fn an_entry_blocked_past_the_ceiling_is_stopped() {
+        let (lua, gate) = vm();
+        let armed = gate.arm(Duration::from_millis(50)).unwrap();
+        let err = lua
+            .load("pause(2100) local n = 0 for i = 1, 10 do n += i end return n")
+            .eval::<i64>()
+            .unwrap_err();
+        assert!(err.to_string().contains("took longer than 50 ms"), "{err}");
+        assert!(armed.end().is_some(), "tripped");
     }
 }

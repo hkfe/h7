@@ -452,13 +452,14 @@ proptest! {
                 Outcome::Done(_, elapsed) => {
                     prop_assert!(elapsed <= limit, "{} {:?} took {:?}", path, args, elapsed);
                 }
-                // The budget stopped it: that is the budget holding. The
-                // command as a whole still ends near it (the margin is for
-                // a slow machine around the call).
+                // The budget stopped it: that is the budget holding. It
+                // counts CPU time, which a loaded machine stretches on the
+                // wall clock, so the bound is its wall ceiling (ten
+                // budgets), plus a margin for the machine around the call.
                 Outcome::Stopped => {
                     let taken = begun.elapsed();
                     prop_assert!(
-                        taken <= probe.budget + Duration::from_millis(1_000),
+                        taken <= probe.budget * 10 + Duration::from_millis(1_000),
                         "{} {:?} was stopped only after {:?}", path, args, taken
                     );
                 }

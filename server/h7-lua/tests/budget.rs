@@ -11,6 +11,12 @@ use std::time::{Duration, Instant, SystemTime};
 use h7_lua::{Budgets, FaultBook, Level, Origin, PluginId, Scripts, Setup, UiPiece};
 use serde_json::json;
 
+/// How soon an endless entry on a 50 ms budget is stopped: by 50 ms of
+/// CPU time, which a loaded machine stretches on the wall clock, or by
+/// the 2 s wall ceiling at the latest. Only a gate that never trips is
+/// past it.
+const STOPPED_BY: Duration = Duration::from_secs(5);
+
 fn budgets() -> Budgets {
     Budgets {
         load: Duration::from_millis(50),
@@ -80,7 +86,7 @@ fn an_endless_handler_is_stopped_and_others_still_run() {
     let begun = Instant::now();
     let shown = tick(&mut scripts);
     assert!(
-        begun.elapsed() < Duration::from_secs(1),
+        begun.elapsed() < STOPPED_BY,
         "{:?}",
         begun.elapsed()
     );
@@ -130,7 +136,7 @@ fn pcall_cannot_swallow_the_interrupt() {
     let begun = Instant::now();
     let shown = tick(&mut scripts);
     assert!(
-        begun.elapsed() < Duration::from_secs(1),
+        begun.elapsed() < STOPPED_BY,
         "{:?}",
         begun.elapsed()
     );
@@ -175,7 +181,7 @@ fn an_endless_chunk_at_load_stops_and_others_load() {
     let begun = Instant::now();
     let mut scripts = load(dir.path(), budgets(), &faults);
     assert!(
-        begun.elapsed() < Duration::from_secs(1),
+        begun.elapsed() < STOPPED_BY,
         "{:?}",
         begun.elapsed()
     );

@@ -1,8 +1,10 @@
 //! How long each entry of a plugin may run, and how much memory its VM
 //! may hold (design spec 7.1). Every VM has its own [`Gate`]: a Luau
 //! interrupt stops code past the entry's budget of CPU time ([`CpuBudget`]:
-//! time the worker thread was stopped, on a busy machine, does not count)
-//! and stays tripped until the entry returns, so `pcall` cannot swallow it.
+//! time the worker thread was stopped, on a busy machine, does not count;
+//! an entry blocked off the CPU still stops at a wall-clock ceiling, ten
+//! budgets and at least 2 s) and stays tripped until the entry returns, so
+//! `pcall` cannot swallow it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
