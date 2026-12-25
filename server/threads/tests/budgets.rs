@@ -220,3 +220,37 @@ fn tokens_recorded_before_restore_do_not_start_the_clock() {
     assert_eq!(b.admit(&[l], Charge::Use, 10_099), Ok(()));
     assert_eq!(b.admit(&[l], Charge::Use, 10_100), Err(Refusal::WallBudget));
 }
+
+#[test]
+fn an_expired_restored_level_is_pruned_and_restores_again() {
+    let b = LogBudgets::new();
+    let short = BudgetLevel {
+        key: BudgetKey([11; 32]),
+        caps: BudgetCaps {
+            tokens: Some(10),
+            ..BudgetCaps::default()
+        },
+        expires_ms: 100,
+    };
+    let long = level(12, BudgetCaps::default());
+    let logged = Restored {
+        tokens: 5,
+        children: 1,
+        first_ms: 1,
+    };
+    b.restore(&short, logged);
+    assert_eq!(b.levels(), 1);
+    assert_eq!(b.admit(&[long], Charge::Use, 100), Ok(()));
+    assert_eq!(b.levels(), 2, "a level is kept up to its expiry");
+    assert_eq!(b.admit(&[long], Charge::Use, 101), Ok(()));
+    assert_eq!(b.levels(), 1, "an expired level is dropped at the next admit");
+    assert_eq!(b.tokens_used(&short.key), 0);
+    assert_eq!(b.children(&short.key), 0);
+    b.restore(&short, logged);
+    assert_eq!(
+        b.tokens_used(&short.key),
+        5,
+        "pruning drops the restored flag, so the log merges again"
+    );
+    assert_eq!(b.children(&short.key), 1);
+}

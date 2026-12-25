@@ -107,7 +107,10 @@ impl LogBudgets {
     /// log does not hold yet, so tokens and children add, and the clock
     /// starts at the earlier of the two. Counting a child's tokens twice
     /// (once live, once in a `thread.child_done` logged meanwhile) errs on
-    /// the strict side: a budget is never looser after a restart.
+    /// the strict side: a restored level never counts less than its own
+    /// log. It can count less than it did live: an ancestor's live usage
+    /// also held open grandchildren's slots and open children's tokens,
+    /// which its own log does not hold until those children finish.
     pub fn restore(&self, level: &BudgetLevel, restored: Restored) {
         let mut state = self.lock();
         let u = state.entry(level);
