@@ -243,7 +243,11 @@ fn an_expired_restored_level_is_pruned_and_restores_again() {
     assert_eq!(b.admit(&[long], Charge::Use, 100), Ok(()));
     assert_eq!(b.levels(), 2, "a level is kept up to its expiry");
     assert_eq!(b.admit(&[long], Charge::Use, 101), Ok(()));
-    assert_eq!(b.levels(), 1, "an expired level is dropped at the next admit");
+    assert_eq!(
+        b.levels(),
+        1,
+        "an expired level is dropped at the next admit"
+    );
     assert_eq!(b.tokens_used(&short.key), 0);
     assert_eq!(b.children(&short.key), 0);
     b.restore(&short, logged);
