@@ -223,27 +223,47 @@ local function checkTitle(session: Session)
 	save(session, latest)
 end
 
+-- The check that holds the queue, if any: its task, and how it gives
+-- its place up.
+type Check = { task: Future<nil>, over: () -> () }
+local running: Check? = nil
+
 -- Checks the chat's title once it is its turn: one chat at a time, and
 -- once per chat however often it is asked for meanwhile. The next check
--- starts once the task is over, however it ended: H7 stops a task past
--- its budget (a slice that waited on a slow disk, a call past the 60 s
--- wall cap), and no code of the task runs after that, not even under
--- pcall. Its Then still runs, so the queue never waits for ever.
+-- starts once the task is over, however it ended. H7 stops a task that
+-- runs past its budget (a slice that waited on a slow disk, a call past
+-- the 60 s wall cap): no code of it runs after that, not even under
+-- pcall, and nor may its Then, which H7 runs in the same budget. So a
+-- check that is over gives its place up in its Then, or else here, at
+-- the next check asked for.
 retitle = function(session: Session)
 	if session.ChatId:Get() == nil then
 		return
 	end
+	if running and running.task:State() ~= "pending" then
+		Log:Warn("the last title check was stopped")
+		running.over()
+	end
 	queue.push(session.Id, function(done: () -> ())
-		Tasks:Spawn(function()
-			local ok, err = pcall(checkTitle, session)
-			if not ok then
-				Log:Error("the title check failed", { why = tostring(err) })
-			end
-		end):Then(function(_, err: H7Error?)
-			if err then
-				Log:Warn("the title check was stopped", { why = err.message })
+		local check: Check
+		local function over()
+			if running == check then
+				running = nil
 			end
 			done()
+		end
+		check = {
+			task = Tasks:Spawn(function()
+				local ok, err = pcall(checkTitle, session)
+				if not ok then
+					Log:Error("the title check failed", { why = tostring(err) })
+				end
+			end),
+			over = over,
+		}
+		running = check
+		check.task:Then(function(_value, _err)
+			over()
 		end)
 	end)
 end
