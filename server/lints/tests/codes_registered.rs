@@ -71,40 +71,74 @@ fn is_mod(line: &str) -> bool {
 }
 
 /// Every code literal in `text` as (line number, code). Comment lines are
-/// skipped. A `#[cfg(test)]` that opens an inline test module ends the
-/// scan; one on a single item or a `mod x;` declaration skips that line.
+/// skipped. An inline `#[cfg(test)]` module is skipped up to its closing
+/// brace (other attributes may sit between the two); a `#[cfg(test)]` on a
+/// single item or a `mod x;` declaration skips that line only.
 fn codes_in(text: &str, re: &Regex) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
     let mut found = Vec::new();
-    for (n, line) in lines.iter().enumerate() {
-        let trimmed = line.trim_start();
+    let mut n = 0;
+    while n < lines.len() {
+        let trimmed = lines[n].trim_start();
         if let Some(rest) = trimmed.strip_prefix("#[cfg(test)]") {
-            let next = lines.get(n + 1).map_or("", |l| l.trim_start());
             let rest = rest.trim_start();
-            let module = if is_mod(rest) {
-                Some(rest)
-            } else if rest.is_empty() && is_mod(next) {
-                Some(next)
+            let mut at = n;
+            let mut module = rest;
+            if rest.is_empty() {
+                // Skip further attributes to the item they decorate.
+                at += 1;
+                while lines
+                    .get(at)
+                    .is_some_and(|l| l.trim_start().starts_with("#["))
+                {
+                    at += 1;
+                }
+                module = lines.get(at).map_or("", |l| l.trim_start());
+            }
+            if is_mod(module) && !module.trim_end().ends_with(';') {
+                n = skip_block(&lines, at);
             } else {
-                None
-            };
-            if module.is_some_and(|m| !m.trim_end().ends_with(';')) {
-                break;
+                n += 1;
             }
             continue;
         }
-        if trimmed.starts_with("//") {
-            continue;
+        if !trimmed.starts_with("//") {
+            for c in re.captures_iter(lines[n]) {
+                found.push((n + 1, c[1].to_string()));
+            }
         }
-        for c in re.captures_iter(line) {
-            found.push((n + 1, c[1].to_string()));
-        }
+        n += 1;
     }
     found
 }
 
+/// The index of the line after the block that opens at or after `start`.
+fn skip_block(lines: &[&str], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut opened = false;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if opened && depth == 0 {
+            return i + 1;
+        }
+    }
+    lines.len()
+}
+
+/// A code starts a string: `"h7/name"` alone, or `"h7/name: ..."` at the
+/// head of a message (`#[error("h7/x: {0}")]`). `"h7/wire/v1"`-style paths
+/// are not codes.
 fn code_literal() -> Regex {
-    Regex::new(r#""(h7/[a-z][a-z0-9_]*)""#).unwrap()
+    Regex::new(r#""(h7/[a-z][a-z0-9_]*)(?:"|:)"#).unwrap()
 }
 
 #[test]
@@ -163,4 +197,32 @@ fn a_test_module_declaration_does_not_end_the_check() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn the_check_finds_codes_at_the_head_of_a_message() {
+    let text = "#[error(\"h7/x_y: {0}\")]\n\
+                let m = format!(\"h7/bad_thing: {why}\");\n\
+                const P: &str = \"h7/wire/v1/frame\";\n\
+                const Q: &str = \"proto/h7/svc/x.proto\";\n";
+    assert_eq!(
+        codes_in(text, &code_literal()),
+        vec![(1, "h7/x_y".to_string()), (2, "h7/bad_thing".to_string())]
+    );
+}
+
+#[test]
+fn an_inline_test_module_is_skipped_not_the_rest_of_the_file() {
+    let text = "#[cfg(test)]\n\
+                #[allow(dead_code)]\n\
+                mod tests {\n\
+                    fn f() { let _ = \"h7/test_only\"; }\n\
+                }\n\
+                const A: Code = Code::new(\"h7/after\");\n\
+                #[cfg(test)] mod more { const T: &str = \"h7/also_test\"; }\n\
+                const B: Code = Code::new(\"h7/last\");\n";
+    assert_eq!(
+        codes_in(text, &code_literal()),
+        vec![(6, "h7/after".to_string()), (8, "h7/last".to_string())]
+    );
 }

@@ -9,4 +9,4 @@ mod report;
 pub mod setup;
 
 pub use logfile::{LogRotation, RotatingLog};
-pub use report::report;
+pub use report::{rendered_for_log, report};
