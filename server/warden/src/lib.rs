@@ -5,9 +5,11 @@
 //! child process environment.
 
 mod action;
+mod jail;
 mod refusal;
 mod taint;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
+pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
