@@ -486,6 +486,33 @@ working stop then; what they did so far is kept.
 `~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
 Windows, tick *Delete the application data* to remove the window's own data.
 
+### Try a branch on a Mac
+
+The app of a branch, built on your own Mac without waiting for CI. It needs
+Rust (rustup), Node.js and `xcode-select --install`:
+
+```
+git clone --branch desktop/agents-sidebar https://github.com/hkfe/h7 h7-desktop
+cd h7-desktop/clients/desktop
+npm ci
+npm run package
+open src-tauri/target/installers/*.dmg
+```
+
+Drag H7 to Applications. An installed H7 has a server of its own, which the
+app would use, without what the branch changed in `server/`. This opens the
+app with the server that came with it, in a home of its own beside `~/.h7`:
+
+```
+open -n --env H7_SERVER=/Applications/H7.app/Contents/MacOS/h7-server \
+  --env H7_HOME="$HOME/.h7-desktop-try" /Applications/H7.app
+```
+
+Claude Code's own chats show there too. For a newer state of the branch:
+`git pull`, then again from `npm ci`. Stop the old server before you open the
+new app: "h7-server" in Activity Monitor, the one whose open files are in
+`~/.h7-desktop-try`.
+
 ### Build them
 
 ```
