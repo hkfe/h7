@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# The SDK's gate on the devbox: generation is fresh, tsc is clean, every
+# bun test passes. H7_TS_LOCK=1 rewrites package-lock.json first.
+#
+# Freshness compares src/gen before and after gen.sh, not against git: the
+# devbox may receive the work as uncommitted changes, so git's view of
+# src/gen depends on how they were applied.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+# One Node for gen.sh and this script.
+source "$here/scripts/node.sh"
+cd "$here"
+rm -rf work-check
+trap 'rm -rf "$here/work-check"' EXIT
+mkdir -p work-check/before
+if [ -d src/gen ]; then cp -R src/gen/. work-check/before/; fi
+bash "$here/scripts/gen.sh"
+if ! diff -r work-check/before src/gen; then
+  echo "check: src/gen is stale; run scripts/gen.sh and commit it" >&2
+  exit 1
+fi
+want="Version $(node -p 'require("./package.json").devDependencies.typescript')"
+have="$(npx tsc --version)"
+if [ "$have" != "$want" ]; then
+  echo "check: tsc is '$have', package.json pins '$want'; run npm install on the devbox and commit package-lock.json" >&2
+  exit 1
+fi
+echo "$have"
+npx tsc --noEmit -p .
+npx bun test
+echo "check: sdk/ts ok"

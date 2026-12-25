@@ -1,0 +1,50 @@
+// A connection: an ordered pipe of envelopes produced by a transport
+// (Plan 3's Conn). memPair is the in-process pair the tests use.
+
+import type { Envelope } from "../envelope.js"
+import { H7Error } from "../errors.js"
+import { AsyncQueue } from "../queue.js"
+
+export interface ConnInfo {
+  transport: string
+  remote: string
+}
+
+export interface Conn {
+  readonly info: ConnInfo
+  /** Resolves once written; rejects with h7/sdk_closed after close. */
+  send(env: Envelope): Promise<void>
+  /** The next envelope, or undefined once the peer closed. */
+  recv(): Promise<Envelope | undefined>
+  close(): Promise<void>
+}
+
+export function queueConn(info: ConnInfo, write: (env: Envelope) => Promise<void>, incoming: AsyncQueue<Envelope>, shut: () => void): Conn {
+  let closed = false
+  return {
+    info,
+    async send(env) {
+      if (closed || incoming.closed) throw H7Error.sdk("h7/sdk_closed")
+      await write(env)
+    },
+    recv: () => incoming.next(),
+    async close() {
+      if (closed) return
+      closed = true
+      incoming.close()
+      shut()
+    },
+  }
+}
+
+export function memPair(): [Conn, Conn] {
+  const toA = new AsyncQueue<Envelope>()
+  const toB = new AsyncQueue<Envelope>()
+  const shut = () => {
+    toA.close()
+    toB.close()
+  }
+  const a = queueConn({ transport: "mem", remote: "b" }, async (env) => void toB.push(env), toA, shut)
+  const b = queueConn({ transport: "mem", remote: "a" }, async (env) => void toA.push(env), toB, shut)
+  return [a, b]
+}
