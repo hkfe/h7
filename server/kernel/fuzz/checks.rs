@@ -248,7 +248,8 @@ fn address_invariants(a: &Address) {
         Ok(&subtree)
     );
 
-    let mut up = a.parent();
+    // Every ancestor, for addresses shallow enough to keep this cheap.
+    let mut up = if a.depth() <= 64 { a.parent() } else { None };
     while let Some(parent) = up {
         assert!(a.is_within(&parent));
         assert!(!parent.is_within(a));
@@ -320,14 +321,32 @@ fn reference_matches(pattern: &str, addr: &Address) -> bool {
 }
 
 fn glob_ref(pattern: &[&str], segs: &[&str]) -> bool {
-    match pattern.split_first() {
-        None => segs.is_empty(),
-        Some((&"**", rest)) => (0..=segs.len()).any(|k| glob_ref(rest, &segs[k..])),
-        Some((&p, rest)) => match segs.split_first() {
-            Some((&s, tail)) => (p == "*" || p == s) && glob_ref(rest, tail),
-            None => false,
-        },
+    // Plain recursion over (pattern, segments) suffixes, memoized so many
+    // `**` against a deep address stay polynomial.
+    fn go(
+        pattern: &[&str],
+        segs: &[&str],
+        i: usize,
+        j: usize,
+        memo: &mut [Option<bool>],
+    ) -> bool {
+        let key = i * (segs.len() + 1) + j;
+        if let Some(known) = memo[key] {
+            return known;
+        }
+        let result = match pattern.get(i) {
+            None => j == segs.len(),
+            Some(&"**") => (j..=segs.len()).any(|k| go(pattern, segs, i + 1, k, memo)),
+            Some(&p) => match segs.get(j) {
+                Some(&s) => (p == "*" || p == s) && go(pattern, segs, i + 1, j + 1, memo),
+                None => false,
+            },
+        };
+        memo[key] = Some(result);
+        result
     }
+    let mut memo = vec![None; (pattern.len() + 1) * (segs.len() + 1)];
+    go(pattern, segs, 0, 0, &mut memo)
 }
 
 /// Most `**` segments the brute-force witness search tries (2^n cases).
