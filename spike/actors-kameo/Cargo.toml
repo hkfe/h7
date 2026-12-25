@@ -1,0 +1,25 @@
+[package]
+name = "actors-kameo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+spike-core.workspace = true
+anyhow.workspace = true
+dashmap.workspace = true
+futures.workspace = true
+kameo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[features]
+# Builds the panic test hook (`PANIC_EVENT`). Tests enable it through the
+# self dev-dependency below; nothing else should.
+test-hooks = []
+
+[dev-dependencies]
+actors-kameo = { path = ".", features = ["test-hooks"] }
+futures.workspace = true
