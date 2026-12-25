@@ -14,5 +14,11 @@ kameo.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
+[features]
+# Builds the panic test hook (`PANIC_EVENT`). Tests enable it through the
+# self dev-dependency below; nothing else should.
+test-hooks = []
+
 [dev-dependencies]
+actors-kameo = { path = ".", features = ["test-hooks"] }
 futures.workspace = true

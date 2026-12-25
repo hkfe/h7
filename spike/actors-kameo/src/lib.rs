@@ -6,10 +6,16 @@
 //! answers busy and never grows), park and wake (a parked thread has no
 //! slot; the next send or ensure spawns a fresh actor that rebuilds its
 //! state from the log store), and the supervision policy (a panicking
-//! thread actor restarts in place, keeping its mailbox, up to a budget).
+//! thread actor restarts in place, keeping its mailbox, up to a budget;
+//! past it the thread goes cold for a while and sends answer busy).
 //!
-//! Every entry point that can wake a thread (`send`, `ensure`) needs a
-//! tokio runtime: kameo spawns the actor task with `tokio::spawn`.
+//! The restart history lives in the runtime, not in the actor, so a woken
+//! incarnation inherits it: a poison thread cannot reset its budget by
+//! dying and being woken again.
+//!
+//! Every entry point that can wake or park a thread (`send`, `ensure`,
+//! `park`) needs a tokio runtime: kameo spawns the actor task with
+//! `tokio::spawn`, and park drains in a spawned task.
 
 use std::collections::VecDeque;
 use std::ops::ControlFlow;
@@ -23,23 +29,42 @@ use kameo::Actor;
 use kameo::actor::{ActorId, ActorRef, Spawn, WeakActorRef};
 use kameo::error::{ActorStopReason, PanicError, SendError as KameoSendError};
 use kameo::mailbox;
-use kameo::message::{Context, Message};
+use kameo::message::{BoxMessage, Context, Message};
 use spike_core::{Address, BoxFut, LogStore, Msg, Runtime, RuntimeConfig, SendError};
 
 /// The `retry_after` a busy answer carries. A constant for the spike; it
 /// could be derived from queue length times mean handle time.
 pub const BUSY_RETRY: Duration = Duration::from_millis(10);
 
-/// The `Msg::Event` kind that makes a thread actor panic (test hook).
+/// The `Msg::Event` kind that makes a thread actor panic. Only built with
+/// the `test-hooks` feature, so no production path can crash an actor.
+#[cfg(feature = "test-hooks")]
 pub const PANIC_EVENT: &str = "panic";
-
-/// A thread actor restarts in place at most this many times...
-const RESTART_LIMIT: usize = 3;
-/// ...within this window; past it, the actor stops and goes cold.
-const RESTART_WINDOW: Duration = Duration::from_secs(10);
 
 /// How long `ensure` waits for an in-flight park of the same thread.
 const PARK_WAIT: Duration = Duration::from_secs(5);
+
+/// The supervision policy for thread actors.
+#[derive(Clone, Copy, Debug)]
+pub struct Supervision {
+    /// A thread restarts in place at most this many times...
+    pub restart_limit: usize,
+    /// ...within this window (counted across incarnations)...
+    pub restart_window: Duration,
+    /// ...past which it stops and stays cold this long: sends answer
+    /// busy with the remaining cooldown and `ensure` fails.
+    pub cold_for: Duration,
+}
+
+impl Default for Supervision {
+    fn default() -> Self {
+        Self {
+            restart_limit: 3,
+            restart_window: Duration::from_secs(10),
+            cold_for: Duration::from_secs(10),
+        }
+    }
+}
 
 /// The thread actor runtime on kameo.
 pub struct KameoRuntime {
@@ -49,9 +74,23 @@ pub struct KameoRuntime {
 struct Inner {
     mailbox: usize,
     store: Arc<dyn LogStore>,
+    sup: Supervision,
     slots: DashMap<Address, Slot>,
+    /// Restart history per thread, outside the actor so a woken
+    /// incarnation inherits it. Only threads that panicked have an entry.
+    /// Lock order: a `slots` guard may be held while taking a `health`
+    /// guard, never the other way round.
+    health: DashMap<Address, Health>,
     /// Slots that hold an actor (`Live` or `Parking`).
     live: AtomicUsize,
+    /// Accepted messages dropped because their actor stopped for good.
+    undelivered: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Health {
+    restarts: VecDeque<Instant>,
+    cold_until: Option<Instant>,
 }
 
 enum Slot {
@@ -88,6 +127,15 @@ impl Told {
     }
 }
 
+/// What `get_or_wake` found.
+enum Woke {
+    Actor(ActorRef<ThreadActor>),
+    /// A park of this thread is still draining.
+    Parking,
+    /// The thread is cold for this much longer.
+    Cold(Duration),
+}
+
 impl Inner {
     /// Spawns a fresh thread actor. Sync: kameo runs `on_start` in the
     /// actor's task while messages already queue in its mailbox.
@@ -98,23 +146,106 @@ impl Inner {
                 store: self.store.clone(),
                 inner: Arc::downgrade(self),
             },
-            mailbox::bounded(self.mailbox.max(1)),
+            mailbox::bounded(self.mailbox),
         )
     }
 
-    /// The live actor at `addr`, waking one if the slot is empty; `None`
-    /// while a park of `addr` is still draining.
-    fn get_or_wake(self: &Arc<Self>, addr: &Address) -> Option<ActorRef<ThreadActor>> {
+    /// Spawns a fresh thread actor for a send, plus a watcher: kameo does
+    /// not run `on_stop` when `on_start` fails, so the watcher frees the
+    /// slot and says so (the queued messages are lost with the mailbox).
+    fn wake_for_send(self: &Arc<Self>, addr: &Address) -> ActorRef<ThreadActor> {
+        let actor = self.spawn(addr);
+        let watch = actor.clone();
+        let inner = Arc::downgrade(self);
+        let addr = addr.clone();
+        tokio::spawn(async move {
+            if let Err(err) = watch.wait_for_startup_result().await {
+                eprintln!("E-ACTOR-START {addr}: {err}; queued messages lost");
+                if let Some(inner) = inner.upgrade() {
+                    inner.forget(&addr, watch.id());
+                }
+            }
+        });
+        actor
+    }
+
+    /// The remaining cooldown while `addr` is cold; clears an expired one.
+    fn cold(&self, addr: &Address) -> Option<Duration> {
+        let now = Instant::now();
+        let until = self.health.get(addr).and_then(|h| h.cold_until)?;
+        let left = until.saturating_duration_since(now);
+        if left.is_zero() {
+            self.health
+                .remove_if(addr, |_, h| h.cold_until.is_some_and(|u| u <= now));
+            return None;
+        }
+        Some(left)
+    }
+
+    /// Records a panic of `addr`; `true` when it is past its budget (the
+    /// thread then goes cold).
+    fn record_panic(&self, addr: &Address) -> bool {
+        let now = Instant::now();
+        let window = self.sup.restart_window;
+        let mut health = self.health.entry(addr.clone()).or_default();
+        health
+            .restarts
+            .retain(|at| now.duration_since(*at) < window);
+        health.restarts.push_back(now);
+        if health.restarts.len() > self.sup.restart_limit {
+            health.restarts.clear();
+            health.cold_until = Some(now + self.sup.cold_for);
+            return true;
+        }
+        false
+    }
+
+    /// Drops `addr`'s restart history once nothing in it counts any more.
+    fn prune_health(&self, addr: &Address) {
+        let now = Instant::now();
+        let window = self.sup.restart_window;
+        self.health.remove_if(addr, |_, h| {
+            h.cold_until.is_none_or(|u| u <= now)
+                && h.restarts.iter().all(|at| now.duration_since(*at) >= window)
+        });
+    }
+
+    /// The live actor at `addr`, waking one if the slot is empty or holds
+    /// a stopped actor.
+    fn get_or_wake(self: &Arc<Self>, addr: &Address) -> Woke {
+        // Fast path under the shard's read lock.
+        if let Some(slot) = self.slots.get(addr) {
+            match &*slot {
+                Slot::Live(actor) if actor.is_alive() => return Woke::Actor(actor.clone()),
+                Slot::Parking => return Woke::Parking,
+                Slot::Live(_) => {}
+            }
+        }
         match self.slots.entry(addr.clone()) {
-            Entry::Occupied(slot) => match slot.get() {
-                Slot::Live(actor) => Some(actor.clone()),
-                Slot::Parking => None,
+            Entry::Occupied(mut slot) => match slot.get() {
+                Slot::Live(actor) if actor.is_alive() => Woke::Actor(actor.clone()),
+                Slot::Parking => Woke::Parking,
+                // Stopped past its budget, on_stop not run yet: replace it
+                // in place (the live count stays) unless the thread is cold.
+                Slot::Live(_) => {
+                    if let Some(left) = self.cold(addr) {
+                        return Woke::Cold(left);
+                    }
+                    let actor = self.spawn(addr);
+                    slot.insert(Slot::Live(actor.clone()));
+                    Woke::Actor(actor)
+                }
             },
             Entry::Vacant(slot) => {
+                if let Some(left) = self.cold(addr) {
+                    return Woke::Cold(left);
+                }
+                // Count before the slot is visible, so a racing park can
+                // never decrement first.
+                self.live.fetch_add(1, Ordering::Relaxed);
                 let actor = self.spawn(addr);
                 slot.insert(Slot::Live(actor.clone()));
-                self.live.fetch_add(1, Ordering::Relaxed);
-                Some(actor)
+                Woke::Actor(actor)
             }
         }
     }
@@ -135,10 +266,13 @@ impl Inner {
     fn send_slow(self: &Arc<Self>, addr: &Address, msg: Msg) -> Result<(), SendError> {
         match self.slots.entry(addr.clone()) {
             Entry::Vacant(slot) => {
-                let actor = self.spawn(addr);
+                if let Some(left) = self.cold(addr) {
+                    return Err(SendError::Busy(left));
+                }
+                self.live.fetch_add(1, Ordering::Relaxed);
+                let actor = self.wake_for_send(addr);
                 let told = tell(&actor, msg);
                 slot.insert(Slot::Live(actor));
-                self.live.fetch_add(1, Ordering::Relaxed);
                 told.into_result()
             }
             Entry::Occupied(mut slot) => {
@@ -149,9 +283,12 @@ impl Inner {
                     // A stale slot: on_start failed, or the actor stopped
                     // past its restart budget and on_stop has not run yet.
                     // Replace it in place (the live count stays) and resend
-                    // once.
+                    // once, unless the thread is cold.
                     Told::Dead(msg) => {
-                        let actor = self.spawn(addr);
+                        if let Some(left) = self.cold(addr) {
+                            return Err(SendError::Busy(left));
+                        }
+                        let actor = self.wake_for_send(addr);
                         let told = tell(&actor, msg);
                         slot.insert(Slot::Live(actor));
                         told.into_result()
@@ -164,17 +301,36 @@ impl Inner {
 }
 
 impl KameoRuntime {
-    /// Builds the runtime. Waking threads needs a tokio runtime; building
-    /// it does not.
+    /// Builds the runtime with the default supervision policy. Waking
+    /// threads needs a tokio runtime; building it does not.
     pub fn new(cfg: RuntimeConfig) -> Self {
+        Self::with_supervision(cfg, Supervision::default())
+    }
+
+    /// Builds the runtime with an explicit supervision policy. A mailbox
+    /// capacity of 0 is raised to 1 (kameo cannot build an empty bounded
+    /// mailbox) with a coded notice.
+    pub fn with_supervision(cfg: RuntimeConfig, sup: Supervision) -> Self {
+        if cfg.mailbox == 0 {
+            eprintln!("E-ACTOR-CONFIG mailbox capacity 0 raised to 1");
+        }
         Self {
             inner: Arc::new(Inner {
-                mailbox: cfg.mailbox,
+                mailbox: cfg.mailbox.max(1),
                 store: cfg.store,
+                sup,
                 slots: DashMap::new(),
+                health: DashMap::new(),
                 live: AtomicUsize::new(0),
+                undelivered: AtomicUsize::new(0),
             }),
         }
+    }
+
+    /// Accepted messages dropped, with an `E-ACTOR-UNDELIVERED` notice,
+    /// because their thread stopped for good before handling them.
+    pub fn undelivered(&self) -> usize {
+        self.inner.undelivered.load(Ordering::Relaxed)
     }
 }
 
@@ -184,8 +340,10 @@ impl Runtime for KameoRuntime {
         Box::pin(async move {
             let deadline = Instant::now() + PARK_WAIT;
             let actor = loop {
-                if let Some(actor) = self.inner.get_or_wake(&addr) {
-                    break actor;
+                match self.inner.get_or_wake(&addr) {
+                    Woke::Actor(actor) => break actor,
+                    Woke::Cold(left) => anyhow::bail!("E-ACTOR-COLD {addr}: cold for {left:?}"),
+                    Woke::Parking => {}
                 }
                 anyhow::ensure!(
                     Instant::now() < deadline,
@@ -229,19 +387,29 @@ impl Runtime for KameoRuntime {
                     Slot::Parking => return Ok(()),
                 }
             };
-            // Queued messages finish first. Ignore "not running": the actor
-            // may have stopped on its own.
-            let _ = actor.stop_gracefully().await;
-            actor.wait_for_shutdown().await;
-            drop(actor);
-            let removed = self
-                .inner
-                .slots
-                .remove_if(&addr, |_, slot| matches!(slot, Slot::Parking));
-            if removed.is_some() {
-                self.inner.live.fetch_sub(1, Ordering::Relaxed);
-            }
-            Ok(())
+            // The drain and the slot removal run in their own task, spawned
+            // in the same poll as the swap above: if the caller drops this
+            // future (a timeout, a select), the park still completes and
+            // the slot never stays `Parking`.
+            let inner = self.inner.clone();
+            let drain_addr = addr.clone();
+            let drain = tokio::spawn(async move {
+                // Queued messages finish first. Ignore "not running": the
+                // actor may have stopped on its own.
+                let _ = actor.stop_gracefully().await;
+                actor.wait_for_shutdown().await;
+                drop(actor);
+                let removed = inner
+                    .slots
+                    .remove_if(&drain_addr, |_, slot| matches!(slot, Slot::Parking));
+                if removed.is_some() {
+                    inner.live.fetch_sub(1, Ordering::Relaxed);
+                }
+                inner.prune_health(&drain_addr);
+            });
+            drain
+                .await
+                .map_err(|err| anyhow::anyhow!("E-ACTOR-PARK {addr}: drain task failed: {err}"))
         })
     }
 
@@ -270,7 +438,6 @@ struct ThreadActor {
     seq: u64,
     store: Arc<dyn LogStore>,
     inner: Weak<Inner>,
-    restarts: VecDeque<Instant>,
 }
 
 impl ThreadActor {
@@ -278,7 +445,15 @@ impl ThreadActor {
     async fn append(&mut self, kind: &str, payload: Vec<u8>) -> Option<u64> {
         match self.store.append(&self.addr, kind, &[], payload).await {
             Ok(seq) => {
-                debug_assert_eq!(seq, self.seq + 1, "rebuilt seq out of step");
+                if seq != self.seq + 1 {
+                    // Something else appended to this thread's log. The
+                    // store is the truth: resync rather than crash.
+                    eprintln!(
+                        "E-ACTOR-SEQ {} expected seq {} got {seq}; resynced",
+                        self.addr,
+                        self.seq + 1
+                    );
+                }
                 self.seq = seq;
                 Some(seq)
             }
@@ -286,6 +461,18 @@ impl ThreadActor {
                 eprintln!("E-ACTOR-STORE {} {err:#}", self.addr);
                 None
             }
+        }
+    }
+
+    /// Frees the slot before a terminal stop. kameo hands what is queued
+    /// at that point to `on_undelivered`, but a tell that lands after that
+    /// drain and before the mailbox closes is dropped with no hook; taking
+    /// the slot away first means no new tell can reach this actor (the
+    /// fast path tells under the shard read lock, `forget` takes the write
+    /// lock), so later sends see a vacant, cold thread and answer busy.
+    fn give_up(&self) {
+        if let Some(inner) = self.inner.upgrade() {
+            inner.forget(&self.addr, self.id);
         }
     }
 }
@@ -306,7 +493,6 @@ impl Actor for ThreadActor {
             seq,
             store: args.store,
             inner: args.inner,
-            restarts: VecDeque::new(),
         })
     }
 
@@ -317,15 +503,17 @@ impl Actor for ThreadActor {
         _actor_ref: WeakActorRef<Self>,
         err: PanicError,
     ) -> Result<ControlFlow<ActorStopReason>, ActorError> {
-        let now = Instant::now();
-        self.restarts
-            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
-        self.restarts.push_back(now);
         let what = err
             .with_str(str::to_owned)
             .unwrap_or_else(|| err.to_string());
-        if self.restarts.len() > RESTART_LIMIT {
-            eprintln!("E-ACTOR-GIVE-UP {} {what}", self.addr);
+        // No runtime left means nobody can send here any more: stop.
+        let past_budget = self
+            .inner
+            .upgrade()
+            .is_none_or(|inner| inner.record_panic(&self.addr));
+        if past_budget {
+            eprintln!("E-ACTOR-GIVE-UP {} {what}; cold", self.addr);
+            self.give_up();
             return Ok(ControlFlow::Break(ActorStopReason::Panicked(err)));
         }
         match self.store.head(&self.addr).await {
@@ -335,11 +523,28 @@ impl Actor for ThreadActor {
                     "E-ACTOR-GIVE-UP {} {what}; rebuild: {store_err:#}",
                     self.addr
                 );
+                self.give_up();
                 return Ok(ControlFlow::Break(ActorStopReason::Panicked(err)));
             }
         }
         eprintln!("E-ACTOR-RESTART {} {what}", self.addr);
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// The dead letters of a terminal stop (past the restart budget):
+    /// count them and say so, never drop them silently. Their reply
+    /// senders drop, so waiting callers see a closed reply.
+    async fn on_undelivered(
+        &mut self,
+        reason: ActorStopReason,
+        undelivered: Vec<BoxMessage<Self>>,
+    ) -> Result<(), ActorError> {
+        let n = undelivered.len();
+        if let Some(inner) = self.inner.upgrade() {
+            inner.undelivered.fetch_add(n, Ordering::Relaxed);
+        }
+        eprintln!("E-ACTOR-UNDELIVERED {} n={n} ({reason})", self.addr);
+        Ok(())
     }
 
     /// Frees the slot when the actor stops on its own (past its restart
@@ -370,6 +575,7 @@ impl Message<Msg> for ThreadActor {
                 }
             }
             Msg::Event { kind, payload } => {
+                #[cfg(feature = "test-hooks")]
                 if kind == PANIC_EVENT {
                     panic!("test panic");
                 }
