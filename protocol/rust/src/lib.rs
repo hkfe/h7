@@ -25,7 +25,9 @@ pub use message::{
     MAX_IMAGE_BYTES, MAX_IMAGES, QueueGetResult, QueueOp, Scope, SendResult, SendState,
     ServerMessage, SessionResult, SessionsListResult, UiItem, UiKeyResult, UiLoadResult,
 };
-pub use shapes::{Agent, AgentState, Background, Chat, Command, Queued, SessionInfo, Source, Todo};
+pub use shapes::{
+    Agent, AgentState, BackendTag, Background, Chat, Command, Queued, SessionInfo, Source, Todo,
+};
 pub use ui::{
     Action, Align, Anim, AnimKind, BarCell, Cell, CellKind, Choice, Column, FieldKind, FormField,
     Hint, KeyBinding, PickOption, Placement, Row, ScreenView, Slot, Span, Style, Transition,

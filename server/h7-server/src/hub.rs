@@ -3547,6 +3547,7 @@ impl Hub {
                     updated_at: now_ms(),
                     pinned: info.pinned,
                     name: info.name,
+                    backend: info.backend,
                 });
                 if live.snapshot.swap.is_some() {
                     chat.title = title;
@@ -5182,6 +5183,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         name: live.naming.name.clone(),
         pinned: live.naming.pinned,
         cwd: status.cwd.to_string_lossy().into_owned(),
+        backend: None,
         model: status.model,
         mode: status.mode,
         effort: status.effort,
