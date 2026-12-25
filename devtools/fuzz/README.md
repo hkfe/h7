@@ -39,3 +39,23 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## Wire handshake targets
+
+`wire_handshake_msg` decodes `HandshakeMsg` bytes and checks
+`pick_version` and `check_features` against an oracle;
+`wire_handshake_accept` and `wire_handshake_dial` run `accept_handshake`
+and `dial_handshake` against a peer that plays a script decoded from the
+input (mutated hellos and welcomes, garbage and valid proofs, refusals,
+extra envelopes, sleeps, close) on a paused-time runtime. Their checks
+live in [server/wire/fuzz/handshake.rs](../../server/wire/fuzz/handshake.rs),
+which h7-wire's `tests/fuzz_handshake_props.rs` also runs under proptest;
+that test replays `regressions/wire_handshake_<name>/` and the minimized
+corpora in `server/wire/fuzz/corpus/`, and writes the seeds:
+
+```
+cargo test -p h7-wire --test fuzz_handshake_props -- --ignored write_fuzz_seeds
+cargo +nightly fuzz run wire_handshake_<name> server/wire/fuzz/corpus/wire_handshake_<name> devtools/fuzz/seeds/wire_handshake_<name> --fuzz-dir devtools/fuzz
+```
+
+They are not in the nightly matrix yet.

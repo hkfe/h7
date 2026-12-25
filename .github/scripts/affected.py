@@ -48,6 +48,8 @@ ALL = [
 # Paths outside the crates that packages' tests or builds read.
 EXTRA = {
     "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
+    # h7-wire's fuzz_handshake_props replays its targets' regressions.
+    "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
     # h7-manifest's tests check scaffold.py's copy of the reserved names.
     "tools/h7pkg/*": ["h7-server", "h7-manifest"],

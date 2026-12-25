@@ -9,8 +9,16 @@ publish = false
 cargo-fuzz = true
 
 [dependencies]
+bytes = "1"
 h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+# The wire_handshake_* targets include server/wire/fuzz/handshake.rs,
+# which h7-wire's tests/fuzz_handshake_props.rs shares.
+h7-identity = { path = "../../server/identity" }
+h7-kernel = { path = "../../server/kernel" }
+h7-wire = { path = "../../server/wire" }
 libfuzzer-sys = "0.4"
+prost = "0.14"
+tokio = { version = "1", features = ["rt", "time", "test-util", "macros"] }
 
 [workspace]
 
@@ -80,6 +88,27 @@ bench = false
 [[bin]]
 name = "contract_parser"
 path = "fuzz_targets/contract_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_handshake_msg"
+path = "fuzz_targets/wire_handshake_msg.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_handshake_accept"
+path = "fuzz_targets/wire_handshake_accept.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_handshake_dial"
+path = "fuzz_targets/wire_handshake_dial.rs"
 test = false
 doc = false
 bench = false
