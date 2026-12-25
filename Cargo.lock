@@ -842,6 +842,7 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
+ "toml",
  "tracing",
  "tracing-appender",
  "tracing-chrome",

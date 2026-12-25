@@ -78,3 +78,111 @@ fn the_log_is_the_owner_s_only() {
     let mode = std::fs::metadata(log.path()).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 }
+
+// Each server.log a rotation starts is the owner's only too.
+#[cfg(unix)]
+#[test]
+fn a_rotated_in_log_is_the_owner_s_only() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 10,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for _ in 0..3 {
+        log.write_all(b"0123456789ab\n").unwrap();
+    }
+    log.flush().unwrap();
+    assert!(dir.path().join("server.log.1").exists());
+    for name in ["server.log", "server.log.1"] {
+        let mode = std::fs::metadata(dir.path().join(name))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "{name}: {mode:o}");
+    }
+}
+
+// A server.log some other tool left readable by others is made the
+// owner's at open, so its rotated copies are too.
+#[cfg(unix)]
+#[test]
+fn an_old_world_readable_log_is_made_the_owner_s() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("server.log");
+    std::fs::write(&path, b"old\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let _log = RotatingLog::open(dir.path(), LogRotation::from_limits(1, 1)).unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "{mode:o}");
+}
+
+fn line(n: usize) -> String {
+    format!("line {n:02} {}\n", "x".repeat(51)) // 60 bytes
+}
+
+// file-rotate asserts when a rotated log is on disk but not in its cached
+// list (a delete that failed, another writer). That must not panic the
+// writer thread: the write fails with an Err, and logging goes on.
+#[test]
+fn a_stray_rotated_log_is_an_error_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    log.write_all(line(1).as_bytes()).unwrap();
+    log.write_all(line(2).as_bytes()).unwrap();
+    std::fs::write(dir.path().join("server.log.1"), b"stray\n").unwrap();
+
+    assert!(log.write_all(line(3).as_bytes()).is_err());
+    log.write_all(line(4).as_bytes()).unwrap();
+    log.write_all(line(5).as_bytes()).unwrap();
+    log.flush().unwrap();
+
+    assert_eq!(
+        names(dir.path()),
+        ["server.log", "server.log.1", "server.log.2"]
+    );
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.2"), "stray\n");
+    assert_eq!(read("server.log.1"), line(1) + &line(2));
+    assert_eq!(read("server.log"), line(4) + &line(5));
+}
+
+// Two writers on one folder (a second server on the same H7_HOME): the
+// one whose cached list went stale gets an Err once, then writes again.
+#[test]
+fn a_second_writer_on_the_folder_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let rotation = LogRotation {
+        max_bytes: 100,
+        files: 3,
+    };
+    let mut a = RotatingLog::open(dir.path(), rotation).unwrap();
+    let mut b = RotatingLog::open(dir.path(), rotation).unwrap();
+    for n in 0..3 {
+        a.write_all(line(n).as_bytes()).unwrap();
+    }
+    assert!(dir.path().join("server.log.1").exists());
+    let results: Vec<bool> = (10..14)
+        .map(|n| b.write_all(line(n).as_bytes()).is_ok())
+        .collect();
+    assert_eq!(results, [true, true, false, true]);
+    b.write_all(line(20).as_bytes()).unwrap();
+    b.flush().unwrap();
+    for name in names(dir.path()) {
+        assert!(name.starts_with("server.log"), "{name}");
+    }
+}

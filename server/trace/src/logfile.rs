@@ -3,6 +3,7 @@
 
 use std::fs::OpenOptions;
 use std::io::{self, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
 use file_rotate::compression::Compression;
@@ -31,12 +32,21 @@ impl LogRotation {
 /// logs are kept. A write is never split across files, so lines stay
 /// whole. On Unix the files are readable by their owner only.
 ///
-/// `open` turns every failure it can see into an `Err`. After that,
-/// `file-rotate` drops writes if it cannot reopen `server.log` after a
-/// rotation, and panics if the folder is gone and cannot be made again.
+/// No silent failures (spec 1.2): every failure is an `Err` from `open` or
+/// `write`, never a panic and never a dropped line reported as written.
+/// `RotatingLog` counts the bytes itself and asks `file-rotate` to rotate,
+/// with its panics caught: `file-rotate` asserts when a rotated file on
+/// disk is missing from its cached list (a delete that failed, a second
+/// writer on the folder). After a failed rotation the write returns `Err`
+/// and the next write starts `file-rotate` again, which rescans the folder.
 pub struct RotatingLog {
-    inner: FileRotate<AppendCount>,
+    /// `None` after a failed rotation, until the next write restarts it.
+    inner: Option<FileRotate<AppendCount>>,
     path: PathBuf,
+    absolute: PathBuf,
+    rotation: LogRotation,
+    /// Bytes in the current `server.log`.
+    written: u64,
 }
 
 /// How every `server.log` is opened, the first one and each one a rotation
@@ -60,33 +70,107 @@ impl RotatingLog {
         // the folder listing: make both safe here so they cannot panic.
         let absolute = std::path::absolute(&path)?;
         drop(std::fs::read_dir(dir)?);
-        // `FileRotate::new` returns no error when it cannot open the file
-        // (it would drop lines later), so open it once here to find out.
-        drop(log_options().open(&path)?);
-        let limit = usize::try_from(rotation.max_bytes)
-            .unwrap_or(usize::MAX)
-            .max(1);
-        let inner = FileRotate::new(
+        let mut log = RotatingLog {
+            inner: None,
+            path,
             absolute,
-            AppendCount::new(rotation.files.max(1)),
-            ContentLimit::BytesSurpassed(limit),
-            Compression::None,
-            Some(log_options()),
-        );
-        Ok(RotatingLog { inner, path })
+            rotation,
+            written: 0,
+        };
+        log.start()?;
+        Ok(log)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// (Re)starts `file-rotate` on the folder as it is on disk now.
+    fn start(&mut self) -> io::Result<()> {
+        // `FileRotate::new` returns no error when it cannot open the file
+        // (it would drop lines later), so open it once here to find out.
+        let file = log_options().open(&self.path)?;
+        // `mode` only applies to a new file: an old server.log left
+        // readable by others is made the owner's too.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        self.written = file.metadata()?.len();
+        drop(file);
+        let absolute = self.absolute.clone();
+        let files = self.rotation.files.max(1);
+        let inner = catch_unwind(move || {
+            FileRotate::new(
+                absolute,
+                AppendCount::new(files),
+                ContentLimit::None,
+                Compression::None,
+                Some(log_options()),
+            )
+        })
+        .map_err(|_| io::Error::other("server.log: starting the log rotation panicked"))?;
+        self.inner = Some(inner);
+        Ok(())
+    }
+
+    fn rotate(&mut self) -> io::Result<()> {
+        let Some(inner) = self.inner.as_mut() else {
+            return self.start();
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate())).unwrap_or_else(|_| {
+            Err(io::Error::other(
+                "server.log: the rotation panicked (a rotated log on disk it did not expect)",
+            ))
+        });
+        // `file-rotate` reopens server.log without reporting a failure:
+        // the rename moved it away, so it exists only if the reopen worked.
+        let outcome = outcome.and_then(|()| {
+            if self.path.exists() {
+                Ok(())
+            } else {
+                Err(io::Error::other(
+                    "server.log: could not be reopened after a rotation",
+                ))
+            }
+        });
+        match outcome {
+            Ok(()) => {
+                self.written = 0;
+                Ok(())
+            }
+            Err(e) => {
+                self.inner = None;
+                Err(e)
+            }
+        }
+    }
 }
 
 impl Write for RotatingLog {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.inner.write(buf)
+        if self.inner.is_none() {
+            self.start()?;
+        }
+        if self.written > self.rotation.max_bytes {
+            self.rotate()?;
+        }
+        let inner = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| io::Error::other("server.log: not open"))?;
+        inner.write_all(buf)?;
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(buf.len()).unwrap_or(u64::MAX));
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
+        match self.inner.as_mut() {
+            Some(inner) => inner.flush(),
+            None => Ok(()),
+        }
     }
 }

@@ -22,23 +22,23 @@ rust-version = "1.95"
 [workspace.dependencies]
 blake3 = "1"
 file-rotate = "0.9"
+mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
 quick_cache = "0.6"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tempfile = "3"
 thiserror = "2"
+tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
+toml = "0.9"
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-chrome = "0.7"
 tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
-mlua = { version = "~0.12.3", features = ["luau", "serde"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
-tempfile = "3"
-tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
-toml = "0.9"
 unicode-segmentation = "1.12"
 
 [workspace.lints.clippy]
