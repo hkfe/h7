@@ -30,6 +30,20 @@ fn values_fit_their_kinds() {
 }
 
 #[test]
+fn integer_and_time_edges_do_not_convert_silently() {
+    assert!(!Value::U64(5).fits(ValueKind::Time));
+    assert!(!Value::Time(5).fits(ValueKind::U64));
+    assert!(!Value::I64(5).fits(ValueKind::U64));
+    assert_eq!(Value::U64(u64::MAX).as_i64(), None);
+    assert_eq!(Value::Time(u64::MAX).as_i64(), None);
+    assert_eq!(Value::I64(i64::MIN).as_u64(), None);
+    assert_eq!(Value::U64(1).as_f64(), None);
+    assert_eq!(Value::I64(1).as_f64(), None);
+    assert_eq!(Value::F64(1.5).as_f64(), Some(1.5));
+    assert_eq!(Value::F64(1.0).as_i64(), None);
+}
+
+#[test]
 fn node_types_are_found_by_the_last_kind_of_an_address() {
     let t = types();
     assert_eq!(
