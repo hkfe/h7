@@ -150,7 +150,14 @@ fn entries_with_a_wrong_seq_or_prev_hash_break_the_chain() {
     assert!(matches!(e, StoreError::BadChain { seq: 3 }), "{e:?}");
 
     // A chain that starts from #1 but is given a later start.
-    let e = verify_chain(ChainStart { seq: 5, hash: g.hash }, &good).unwrap_err();
+    let e = verify_chain(
+        ChainStart {
+            seq: 5,
+            hash: g.hash,
+        },
+        &good,
+    )
+    .unwrap_err();
     assert!(matches!(e, StoreError::BadChain { seq: 6 }), "{e:?}");
 
     // A start at u64::MAX has no next seq.
@@ -201,7 +208,10 @@ fn stored_entries_whose_raw_bytes_lie_break_the_chain() {
     let mut garbage = stored;
     garbage[0].raw = Bytes::from_static(&[0xff; 7]);
     garbage[0].hash = Hash::of(&garbage[0].raw);
-    assert_code(&verify_stored(g, &garbage).unwrap_err(), "h7/store_bad_chain");
+    assert_code(
+        &verify_stored(g, &garbage).unwrap_err(),
+        "h7/store_bad_chain",
+    );
 }
 
 // h7/store_corrupt
@@ -336,7 +346,9 @@ async fn an_entry_over_the_frame_limit_is_too_large_and_takes_no_seq() {
 fn raw_bytes_over_the_frame_limit_and_a_huge_header_are_too_large() {
     let e = frame::frame_raw(&vec![0u8; MAX_ENTRY + 1]).unwrap_err();
     assert_code(&e, "h7/store_too_large");
-    assert!(matches!(e, StoreError::TooLarge { size, max } if size == MAX_ENTRY + 1 && max == MAX_ENTRY));
+    assert!(
+        matches!(e, StoreError::TooLarge { size, max } if size == MAX_ENTRY + 1 && max == MAX_ENTRY)
+    );
     let long = "a".repeat(usize::from(u16::MAX) + 1);
     let e = encode_header(&long).unwrap_err();
     assert_code(&e, "h7/store_too_large");
@@ -378,7 +390,10 @@ async fn a_second_store_on_one_folder_is_locked() {
     let _s = LogStore::open(dir.path(), opts()).unwrap();
     let e = LogStore::open(dir.path(), opts()).err().unwrap();
     assert_code(&e, "h7/store_locked");
-    assert!(matches!(&e, StoreError::Locked { path } if path.as_path() == dir.path()), "{e:?}");
+    assert!(
+        matches!(&e, StoreError::Locked { path } if path.as_path() == dir.path()),
+        "{e:?}"
+    );
 }
 
 // h7/store_blob_corrupt
@@ -386,8 +401,11 @@ async fn a_second_store_on_one_folder_is_locked() {
 #[test]
 fn a_blob_changed_in_place_is_corrupt_on_read() {
     let dir = tempfile::tempdir().unwrap();
-    let b = BlobStore::open(dir.path(), &BlobSpace::Workspace("ws://o/n/w".parse().unwrap()))
-        .unwrap();
+    let b = BlobStore::open(
+        dir.path(),
+        &BlobSpace::Workspace("ws://o/n/w".parse().unwrap()),
+    )
+    .unwrap();
     let h = b.put(b"twelve bytes").unwrap();
     // Same length, so `put` would not notice; `get` does.
     fs::write(b.path_of(&h), b"TWELVE BYTES").unwrap();
@@ -405,7 +423,10 @@ fn a_blob_changed_in_place_is_corrupt_on_read() {
 fn a_blob_folder_keyed_for_another_space_is_a_workspace_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let space = BlobSpace::Imported("/old/h7/home".into());
-    let root = BlobStore::open(dir.path(), &space).unwrap().root().to_path_buf();
+    let root = BlobStore::open(dir.path(), &space)
+        .unwrap()
+        .root()
+        .to_path_buf();
     fs::write(root.join("WORKSPACE"), "ws://someone/else/w").unwrap();
     let e = BlobStore::open(dir.path(), &space).unwrap_err();
     assert_code(&e, "h7/store_workspace_mismatch");
@@ -468,7 +489,9 @@ fn opening_a_log_store_outside_a_runtime_is_a_task_error() {
 async fn a_sync_hook_that_panics_is_noted_as_a_task_error() {
     let dir = tempfile::tempdir().unwrap();
     let s = LogStore::open(dir.path(), opts()).unwrap();
-    s.set_sync_hook(Arc::new(|_: &[SyncedHead]| panic!("hook failed on purpose")));
+    s.set_sync_hook(Arc::new(|_: &[SyncedHead]| {
+        panic!("hook failed on purpose")
+    }));
     let a = addr(10);
     s.append(&a, ne("x")).await.unwrap();
     // The data is durable; only the hook failed.
@@ -525,8 +548,11 @@ fn blob_index_and_search_paths_that_cannot_be_made_are_io_errors() {
 #[test]
 fn a_blob_path_taken_by_a_folder_is_an_io_error() {
     let dir = tempfile::tempdir().unwrap();
-    let b = BlobStore::open(dir.path(), &BlobSpace::Workspace("ws://o/n/w".parse().unwrap()))
-        .unwrap();
+    let b = BlobStore::open(
+        dir.path(),
+        &BlobSpace::Workspace("ws://o/n/w".parse().unwrap()),
+    )
+    .unwrap();
     let h = Hash::of(b"taken");
     fs::create_dir_all(b.path_of(&h).join("inside")).unwrap();
     assert_code(&b.get(&h).unwrap_err(), "h7/store_io");
@@ -539,10 +565,16 @@ fn a_blob_path_taken_by_a_folder_is_an_io_error() {
 fn a_workspace_key_that_cannot_be_read_is_an_io_error() {
     let dir = tempfile::tempdir().unwrap();
     let space = BlobSpace::Workspace("ws://o/n/w".parse().unwrap());
-    let root = BlobStore::open(dir.path(), &space).unwrap().root().to_path_buf();
+    let root = BlobStore::open(dir.path(), &space)
+        .unwrap()
+        .root()
+        .to_path_buf();
     fs::remove_file(root.join("WORKSPACE")).unwrap();
     fs::create_dir(root.join("WORKSPACE")).unwrap();
-    assert_code(&BlobStore::open(dir.path(), &space).unwrap_err(), "h7/store_io");
+    assert_code(
+        &BlobStore::open(dir.path(), &space).unwrap_err(),
+        "h7/store_io",
+    );
 }
 
 // Deferred: h7/store_seq_ahead is raised only by catch-up (PR #1121) and

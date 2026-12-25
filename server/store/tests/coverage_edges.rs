@@ -10,6 +10,7 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use h7_store::StoreError;
 use h7_store::atomic;
 use h7_store::blob::{BlobSpace, BlobStore, workspace_key};
 use h7_store::frame::{
@@ -20,7 +21,6 @@ use h7_store::frame::{
 use h7_store::index::{Index, Snapshot, ThreadRow};
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, genesis_hash, hash_entry};
 use h7_store::log::{LogOptions, LogStore, NewEntry};
-use h7_store::StoreError;
 
 fn addr(i: usize) -> Address {
     format!("h7://you/laptop/thread/{i}").parse().unwrap()
@@ -105,7 +105,15 @@ async fn zero_length_payloads_round_trip_through_a_reopen() {
     assert_eq!(s.checkpoint_loads(), 1);
     let path = s.path_for(&a);
     let h = read_header(&path).unwrap().unwrap();
-    let scan = scan_file(&path, h.len, None, ChainStart::genesis(&a), Some(0), usize::MAX).unwrap();
+    let scan = scan_file(
+        &path,
+        h.len,
+        None,
+        ChainStart::genesis(&a),
+        Some(0),
+        usize::MAX,
+    )
+    .unwrap();
     assert_eq!(scan.entries.len(), 5);
     assert!(scan.entries.iter().all(|e| e.entry.payload.is_empty()));
 }
@@ -140,13 +148,27 @@ async fn a_log_of_only_a_header_is_an_empty_thread_that_can_grow() {
     assert_eq!(s.verify(&a).await.unwrap(), (0, genesis_hash(&a)));
     assert!(s.disk_heads().unwrap().is_empty(), "no entries, no head");
     assert_eq!(s.torn_tails(), 0);
-    let one = s.append(&a, NewEntry::new(actor(), "k", Bytes::new())).await.unwrap();
+    let one = s
+        .append(&a, NewEntry::new(actor(), "k", Bytes::new()))
+        .await
+        .unwrap();
     s.flush(&a).await.unwrap();
     assert_eq!(s.verify(&a).await.unwrap(), (1, one.hash));
     // The header was not written twice.
-    assert_eq!(read_header(&path).unwrap().unwrap().len, header_len(&a.to_string()));
+    assert_eq!(
+        read_header(&path).unwrap().unwrap().len,
+        header_len(&a.to_string())
+    );
     let h = read_header(&path).unwrap().unwrap();
-    let scan = scan_file(&path, h.len, None, ChainStart::genesis(&a), None, usize::MAX).unwrap();
+    let scan = scan_file(
+        &path,
+        h.len,
+        None,
+        ChainStart::genesis(&a),
+        None,
+        usize::MAX,
+    )
+    .unwrap();
     assert_eq!((scan.head.seq, scan.torn), (1, false));
 }
 
@@ -160,10 +182,16 @@ async fn an_empty_or_zero_filled_log_file_is_an_empty_thread() {
     assert_eq!(s.head(&a).await.unwrap().0, 0);
     assert_eq!(s.torn_tails(), 0, "an empty file is not torn");
     assert_eq!(s.head(&b).await.unwrap().0, 0);
-    assert_eq!(s.torn_tails(), 1, "a zero-filled file is a torn first write");
+    assert_eq!(
+        s.torn_tails(),
+        1,
+        "a zero-filled file is a torn first write"
+    );
     assert!(s.disk_heads().unwrap().is_empty());
     for t in [&a, &b] {
-        s.append(t, NewEntry::new(actor(), "k", &b"x"[..])).await.unwrap();
+        s.append(t, NewEntry::new(actor(), "k", &b"x"[..]))
+            .await
+            .unwrap();
     }
     s.flush_all().await.unwrap();
     assert_eq!(s.verify(&a).await.unwrap().0, 1);
@@ -182,7 +210,9 @@ async fn a_last_frame_cut_short_is_dropped_on_reopen_and_the_log_goes_on() {
     let path = {
         let s = LogStore::open(dir.path(), opts()).unwrap();
         for i in 0..3u8 {
-            s.append(&a, NewEntry::new(actor(), "k", vec![i; 50])).await.unwrap();
+            s.append(&a, NewEntry::new(actor(), "k", vec![i; 50]))
+                .await
+                .unwrap();
         }
         s.flush(&a).await.unwrap();
         s.path_for(&a)
@@ -194,7 +224,13 @@ async fn a_last_frame_cut_short_is_dropped_on_reopen_and_the_log_goes_on() {
     let s = LogStore::open(dir.path(), opts()).unwrap();
     assert_eq!(s.head(&a).await.unwrap().0, 2);
     assert_eq!(s.torn_tails(), 1);
-    assert_eq!(s.append(&a, NewEntry::new(actor(), "k", &b"new"[..])).await.unwrap().seq, 3);
+    assert_eq!(
+        s.append(&a, NewEntry::new(actor(), "k", &b"new"[..]))
+            .await
+            .unwrap()
+            .seq,
+        3
+    );
     s.flush(&a).await.unwrap();
     assert_eq!(s.verify(&a).await.unwrap().0, 3);
 }
@@ -204,7 +240,9 @@ async fn loaded_idle_threads_evict_and_reload() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(7);
     let s = LogStore::open(dir.path(), opts()).unwrap();
-    s.append(&a, NewEntry::new(actor(), "k", Bytes::new())).await.unwrap();
+    s.append(&a, NewEntry::new(actor(), "k", Bytes::new()))
+        .await
+        .unwrap();
     assert!(!s.evict(&a), "pending tail");
     s.flush(&a).await.unwrap();
     assert!(s.evict(&a));
@@ -218,12 +256,18 @@ async fn files_that_are_not_logs_are_ignored_by_disk_heads() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(8);
     let s = LogStore::open(dir.path(), opts()).unwrap();
-    s.append(&a, NewEntry::new(actor(), "k", Bytes::new())).await.unwrap();
+    s.append(&a, NewEntry::new(actor(), "k", Bytes::new()))
+        .await
+        .unwrap();
     s.flush(&a).await.unwrap();
     fs::write(dir.path().join("notes.txt"), "x").unwrap();
     fs::write(dir.path().join("noext"), "x").unwrap();
     // A .log whose header does not parse as an address.
-    fs::write(dir.path().join("bad.log"), encode_header("not an address").unwrap()).unwrap();
+    fs::write(
+        dir.path().join("bad.log"),
+        encode_header("not an address").unwrap(),
+    )
+    .unwrap();
     // A torn-header .log: no head, not an error.
     fs::write(dir.path().join("torn.log"), b"H7L").unwrap();
     let heads = s.disk_heads().unwrap();
@@ -292,12 +336,26 @@ fn every_cut_inside_the_last_frame_is_torn_at_the_frame_before() {
     let data = frames_of(&es);
     let two = frames_of(&es[..2]).len();
     for cut in two + 1..data.len() {
-        let s = scan_bytes(Path::new("x.log"), &data[..cut], 0, ChainStart::genesis(&a), Some(0)).unwrap();
+        let s = scan_bytes(
+            Path::new("x.log"),
+            &data[..cut],
+            0,
+            ChainStart::genesis(&a),
+            Some(0),
+        )
+        .unwrap();
         assert!(s.torn, "cut at {cut}");
         assert_eq!((s.head.seq, s.end), (2, two as u64), "cut at {cut}");
         assert_eq!(s.entries.len(), 2);
     }
-    let s = scan_bytes(Path::new("x.log"), &data[..two], 0, ChainStart::genesis(&a), None).unwrap();
+    let s = scan_bytes(
+        Path::new("x.log"),
+        &data[..two],
+        0,
+        ChainStart::genesis(&a),
+        None,
+    )
+    .unwrap();
     assert!(!s.torn);
     assert_eq!(s.head.seq, 2);
 }
@@ -319,8 +377,18 @@ fn scans_and_reads_of_missing_or_short_files() {
     let g = ChainStart::genesis(&a);
     let missing = dir.path().join("missing.log");
     // Nothing asked of a missing file: empty.
-    assert_eq!(scan_file(&missing, 0, None, g, None, usize::MAX).unwrap().head, g);
-    assert_eq!(scan_file(&missing, 0, Some(0), g, None, usize::MAX).unwrap().end, 0);
+    assert_eq!(
+        scan_file(&missing, 0, None, g, None, usize::MAX)
+            .unwrap()
+            .head,
+        g
+    );
+    assert_eq!(
+        scan_file(&missing, 0, Some(0), g, None, usize::MAX)
+            .unwrap()
+            .end,
+        0
+    );
     assert!(read_range(&missing, 0, None).unwrap().is_empty());
     assert!(read_range(&missing, 0, Some(0)).unwrap().is_empty());
     // Something asked of it: corrupt at 0.
@@ -336,17 +404,31 @@ fn scans_and_reads_of_missing_or_short_files() {
     fs::write(&path, [1u8; 10]).unwrap();
     // Past the end, and from after to.
     for (e, at) in [
-        (scan_file(&path, 0, Some(11), g, None, usize::MAX).unwrap_err(), 10),
-        (scan_file(&path, 6, Some(5), g, None, usize::MAX).unwrap_err(), 6),
+        (
+            scan_file(&path, 0, Some(11), g, None, usize::MAX).unwrap_err(),
+            10,
+        ),
+        (
+            scan_file(&path, 6, Some(5), g, None, usize::MAX).unwrap_err(),
+            6,
+        ),
         (read_range(&path, 0, Some(11)).unwrap_err(), 10),
         (read_range(&path, 6, Some(5)).unwrap_err(), 6),
     ] {
-        assert!(matches!(e, StoreError::Corrupt { offset, .. } if offset == at), "{e:?}");
+        assert!(
+            matches!(e, StoreError::Corrupt { offset, .. } if offset == at),
+            "{e:?}"
+        );
     }
     assert_eq!(read_range(&path, 2, Some(4)).unwrap(), [1, 1]);
     assert_eq!(read_range(&path, 10, None).unwrap(), Vec::<u8>::new());
     // A range of nothing scans to nothing.
-    assert_eq!(scan_file(&path, 4, Some(4), g, None, usize::MAX).unwrap().end, 4);
+    assert_eq!(
+        scan_file(&path, 4, Some(4), g, None, usize::MAX)
+            .unwrap()
+            .end,
+        4
+    );
 }
 
 #[test]
@@ -400,12 +482,18 @@ fn headers_of_odd_shapes() {
     let mut v2 = good.clone();
     v2[4] = 2;
     fs::write(&p, &v2).unwrap();
-    assert!(matches!(read_header(&p), Err(StoreError::Corrupt { offset: 0, .. })));
+    assert!(matches!(
+        read_header(&p),
+        Err(StoreError::Corrupt { offset: 0, .. })
+    ));
     // A bad check.
     let mut bad = good.clone();
     *bad.last_mut().unwrap() ^= 1;
     fs::write(&p, &bad).unwrap();
-    assert!(matches!(read_header(&p), Err(StoreError::Corrupt { offset: 0, .. })));
+    assert!(matches!(
+        read_header(&p),
+        Err(StoreError::Corrupt { offset: 0, .. })
+    ));
     // An address that is not UTF-8 but whose check matches.
     let mut raw = b"H7LG".to_vec();
     raw.extend_from_slice(&1u16.to_le_bytes());
@@ -414,7 +502,10 @@ fn headers_of_odd_shapes() {
     let check = blake3::hash(&raw);
     raw.extend_from_slice(&check.as_bytes()[..4]);
     fs::write(&p, &raw).unwrap();
-    assert!(matches!(read_header(&p), Err(StoreError::Corrupt { offset: 0, .. })));
+    assert!(matches!(
+        read_header(&p),
+        Err(StoreError::Corrupt { offset: 0, .. })
+    ));
     // A folder in the way is an io error.
     let d = dir.path().join("dir.log");
     fs::create_dir(&d).unwrap();
@@ -495,8 +586,7 @@ fn atomic_writes_of_nothing_and_of_new_files() {
     atomic::write_unsynced_keeping_mode(&dir.path().join("fresh"), b"f").unwrap();
     assert_eq!(names(dir.path()), ["empty", "fresh"]);
     // A refusal before the rename keeps the old file.
-    let e = atomic::write_keeping_mode(&p, b"no", || Err(io::Error::other("refused")))
-        .unwrap_err();
+    let e = atomic::write_keeping_mode(&p, b"no", || Err(io::Error::other("refused"))).unwrap_err();
     assert_eq!(e.to_string(), "refused");
     assert_eq!(fs::read(&p).unwrap(), b"");
     assert_eq!(names(dir.path()), ["empty", "fresh"]);
@@ -519,7 +609,16 @@ fn atomic_writes_into_a_missing_folder_fail_cleanly() {
 fn temp_names_map_back_to_their_files() {
     assert_eq!(atomic::temp_of("a.1-2.tmp"), Some("a"));
     assert_eq!(atomic::temp_of("a.b.1-2.tmp"), Some("a.b"));
-    for not in ["", ".tmp", "a.tmp", "a.1-2", "a.1-x.tmp", "a.x-1.tmp", "a.-.tmp", "a.12.tmp"] {
+    for not in [
+        "",
+        ".tmp",
+        "a.tmp",
+        "a.1-2",
+        "a.1-x.tmp",
+        "a.x-1.tmp",
+        "a.-.tmp",
+        "a.12.tmp",
+    ] {
         assert_eq!(atomic::temp_of(not), None, "{not:?}");
     }
     let dir = tempfile::tempdir().unwrap();
@@ -703,7 +802,10 @@ fn threads_under_stops_at_the_limit_and_at_the_prefix_end() {
             .map(|r| r.address)
             .collect::<Vec<_>>()
     };
-    assert_eq!(got("h7://o/n/thread/1", 2), ["h7://o/n/thread/1", "h7://o/n/thread/1/agent/a"]);
+    assert_eq!(
+        got("h7://o/n/thread/1", 2),
+        ["h7://o/n/thread/1", "h7://o/n/thread/1/agent/a"]
+    );
     assert_eq!(got("h7://o/n/thread/1", 1), ["h7://o/n/thread/1"]);
     assert_eq!(got("h7://o/", 10).len(), 4);
     assert_eq!(got("h7://o/n/thread/2", 10), Vec::<String>::new());
