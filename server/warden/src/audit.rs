@@ -51,7 +51,9 @@ impl AuditSink for NullAudit {
     fn record(&self, _entry: AuditEntry) {}
 }
 
-/// Keeps the newest `cap` entries in memory.
+/// Keeps the newest `cap` entries in memory (at least one). For tests and
+/// small dev rings: `record` takes a short uncontended lock and does no
+/// I/O. Production sinks queue entries to a writer instead.
 #[derive(Debug)]
 pub struct MemoryAudit {
     cap: usize,
@@ -89,11 +91,21 @@ impl AuditSink for MemoryAudit {
     }
 }
 
-/// A short label for an action: no paths, no arguments.
+/// The most characters of a tool name an audit label keeps.
+pub const TOOL_LABEL_MAX_CHARS: usize = 128;
+
+/// A short label for an action: no paths, no arguments. Tool names are
+/// peer-supplied, so they are cut to [`TOOL_LABEL_MAX_CHARS`] and escaped
+/// (`escape_debug`): control characters and ANSI escapes never reach a log
+/// raw, and one entry stays small. `from`, `to` and `issuer` are already
+/// length-checked kernel addresses and fingerprints.
 pub fn action_label(action: &Action) -> String {
     match action {
         Action::Call => "call".to_owned(),
         Action::Spawn => "spawn".to_owned(),
-        Action::Tool { name, .. } => format!("tool:{name}"),
+        Action::Tool { name, .. } => {
+            let cut: String = name.chars().take(TOOL_LABEL_MAX_CHARS).collect();
+            format!("tool:{}", cut.escape_debug())
+        }
     }
 }

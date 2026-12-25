@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use h7_warden::{
     Action, AuditEntry, AuditSink, Decision, GrantSeen, MemoryAudit, NullAudit, PathAccess, Paths,
-    Taint, action_label,
+    TOOL_LABEL_MAX_CHARS, Taint, action_label,
 };
 
 fn entry(n: u8) -> AuditEntry {
@@ -37,13 +37,43 @@ fn memory_audit_keeps_the_newest_entries() {
 
 #[test]
 fn sinks_work_behind_a_shared_trait_object() {
-    let sinks: Vec<Arc<dyn AuditSink>> = vec![Arc::new(NullAudit), Arc::new(MemoryAudit::new(4))];
+    let memory = Arc::new(MemoryAudit::new(4));
+    let sinks: Vec<Arc<dyn AuditSink>> = vec![Arc::new(NullAudit), memory.clone()];
     for sink in &sinks {
         sink.record(entry(1));
     }
-    let memory = MemoryAudit::new(4);
-    memory.record(entry(1));
     assert_eq!(memory.entries(), vec![entry(1)]);
+}
+
+#[test]
+fn a_zero_cap_still_keeps_the_newest_entry() {
+    let audit = MemoryAudit::new(0);
+    audit.record(entry(1));
+    audit.record(entry(2));
+    assert_eq!(audit.entries(), vec![entry(2)]);
+}
+
+fn tool(name: &str) -> Action {
+    Action::Tool {
+        name: name.into(),
+        paths: Paths::None,
+        web: false,
+    }
+}
+
+#[test]
+fn tool_labels_escape_peer_supplied_names() {
+    let label = action_label(&tool("x\nh7 admitted\r\u{1b}[2J"));
+    assert!(!label.contains('\n'), "{label:?}");
+    assert!(!label.contains('\r'), "{label:?}");
+    assert!(!label.contains('\u{1b}'), "{label:?}");
+    assert!(label.starts_with("tool:x\\n"), "{label:?}");
+}
+
+#[test]
+fn tool_labels_are_bounded() {
+    let label = action_label(&tool(&"a".repeat(10_000)));
+    assert_eq!(label, format!("tool:{}", "a".repeat(TOOL_LABEL_MAX_CHARS)));
 }
 
 #[test]
