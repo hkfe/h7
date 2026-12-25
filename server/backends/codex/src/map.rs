@@ -174,6 +174,10 @@ impl Mapper {
                 item["arguments"].clone(),
             ),
             "webSearch" => ("WebSearch".into(), json!({"query": item["query"]})),
+            "collabAgentToolCall" => (
+                "Agent".into(),
+                json!({"tool": item["tool"], "prompt": item["prompt"], "receivers": item["receiverThreadIds"]}),
+            ),
             _ => return None,
         };
         Some(Event::ToolCall { id, name, input })
@@ -216,6 +220,14 @@ impl Mapper {
                     .map(Value::to_string)
                     .unwrap_or_default(),
                 false,
+            ),
+            "collabAgentToolCall" => (
+                array(&item["receiverThreadIds"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                failed,
             ),
             _ => return None,
         };

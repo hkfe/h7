@@ -93,3 +93,36 @@ fn a_childs_resolved_request_cancels_its_approval() {
     assert_eq!(tagged(parser.feed(resolved)), [child(EventBody::ApprovalCancelled { request_id: "codex-n5".into() })]);
     assert!(parser.handler().mapper().pending("codex-n5").is_none());
 }
+
+#[test]
+fn closing_an_agent_ends_and_forgets_the_agents_it_spawned() {
+    let spawn: Vec<u8> = COLLAB.split(|b| *b == b'\n').take(4).flat_map(|l| [l, b"\n"].concat()).collect();
+    let mut parser = Lines::new(CodexParser::new(None, 0));
+    let _ = parser.feed(&spawn);
+    let nested = br#"{"method":"item/completed","params":{"threadId":"c1","turnId":"b","item":{"id":"s2","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","senderThreadId":"c1","receiverThreadIds":["c2"],"prompt":"Check the fixtures.\nThen report."}}}
+"#;
+    let events = tagged(parser.feed(nested));
+    assert_eq!(
+        events.last(),
+        Some(&(
+            Some("c1".to_string()),
+            EventBody::SubagentSpawned { id: AgentId::new("c2"), kind: SubagentKind::Peer, description: "Check the fixtures.".into(), subagent_type: None, background: false, implicit: false }
+        ))
+    );
+    let close = br#"{"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"id":"w1","type":"collabAgentToolCall","tool":"closeAgent","status":"completed","senderThreadId":"t","receiverThreadIds":["c1"]}}}
+"#;
+    let finished: Vec<_> = tagged(parser.feed(close))
+        .into_iter()
+        .filter_map(|(a, b)| match b {
+            EventBody::SubagentFinished { id, status, .. } => Some((a, id.0, status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        finished,
+        [(Some("c1".to_string()), "c2".to_string(), SubagentStatus::Interrupted), (None, "c1".to_string(), SubagentStatus::Completed)]
+    );
+    let late = br#"{"method":"item/agentMessage/delta","params":{"threadId":"c2","itemId":"m","delta":"x"}}
+"#;
+    assert!(parser.feed(late).is_empty());
+}
