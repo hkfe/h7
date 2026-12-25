@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_errors::{BUILTIN, Code, ErrorSpec, Registry, RegistryError};
+use h7_errors::{BUILTIN, Code, Coded, ErrorSpec, REGISTRY_INVALID, Registry, RegistryError};
 
 const A: ErrorSpec = ErrorSpec {
     code: Code::new("h7/test_a"),
@@ -89,4 +89,63 @@ fn the_plugin_spec_builds_the_spec_example() {
         e.render(),
         "manager stopped: h7/plugin_error\n  cause:  src/profile.luau:38 floor() got nil (Costs.Calls missing)\n  next:   it restarts in 30 s, or /plugin reload manager · /plugin log manager"
     );
+}
+
+#[test]
+fn a_spec_with_no_next_step_renders_no_next_line() {
+    const C: ErrorSpec = ErrorSpec {
+        code: Code::new("h7/test_c"),
+        title: "C",
+        next: "",
+        doc: "",
+    };
+    let e = C.error("c failed", &[("name", "x")]);
+    assert_eq!(e.next_step(), None);
+    assert!(!e.render().contains("next:"), "{}", e.render());
+}
+
+#[test]
+fn next_with_edge_cases() {
+    let spec = |next: &'static str| ErrorSpec {
+        code: Code::new("h7/test_e"),
+        title: "E",
+        next,
+        doc: "",
+    };
+    let args = [("name", "m")];
+    assert_eq!(spec("open {name").next_with(&args), "open {name");
+    assert_eq!(spec("{{name}").next_with(&args), "{m");
+    assert_eq!(spec("{name} and {name}").next_with(&args), "m and m");
+    assert_eq!(spec("a · {name} · b").next_with(&args), "a · m · b");
+    assert_eq!(spec("{a{name}}").next_with(&args), "{am}");
+    assert_eq!(spec("").next_with(&args), "");
+}
+
+#[test]
+fn registry_errors_carry_their_codes() {
+    assert_eq!(
+        RegistryError::Duplicate(Code::new("h7/test_a")).code(),
+        REGISTRY_INVALID
+    );
+    assert_eq!(RegistryError::AlreadyInstalled.code(), "h7/internal");
+}
+
+#[test]
+fn an_empty_registry_is_empty() {
+    let reg = Registry::default();
+    assert!(reg.is_empty());
+    assert_eq!(reg.len(), 0);
+    assert!(!Registry::builtin().is_empty());
+}
+
+#[test]
+fn iter_lists_specs_in_code_order() {
+    let codes: Vec<&str> = Registry::builtin()
+        .iter()
+        .map(|s| s.code.as_str())
+        .collect();
+    let mut sorted = codes.clone();
+    sorted.sort_unstable();
+    assert_eq!(codes, sorted);
+    assert_eq!(codes.len(), BUILTIN.len());
 }

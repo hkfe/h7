@@ -64,10 +64,13 @@ impl ErrorSpec {
 
 pub const REGISTRY_INVALID: Code = Code::new("h7/registry_invalid");
 
+/// `h7/internal`: a state H7 should never reach.
+const INTERNAL: Code = Code::new("h7/internal");
+
 /// H7's own base errors, until the generator emits the schema's list.
 pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
-        code: Code::new("h7/internal"),
+        code: INTERNAL,
         title: "Something inside H7 failed",
         next: "it was logged; h7 bug --with-log reports it",
         doc: "A state H7 should never reach. It is a bug in H7, not in your setup.",
@@ -130,8 +133,13 @@ pub enum RegistryError {
 }
 
 impl Coded for RegistryError {
+    /// A duplicate is a schema mistake (`h7/registry_invalid`); a second
+    /// [`install`] is a bug in H7 (`h7/internal`).
     fn code(&self) -> Code {
-        REGISTRY_INVALID
+        match self {
+            RegistryError::Duplicate(_) => REGISTRY_INVALID,
+            RegistryError::AlreadyInstalled => INTERNAL,
+        }
     }
 }
 
@@ -154,9 +162,20 @@ impl Registry {
         Ok(Registry { specs })
     }
 
-    /// [`BUILTIN`] alone (its tests prove it has no duplicates).
+    /// [`BUILTIN`] alone (its tests prove it has no duplicates). Should a
+    /// bad merge ever add one, the first spec for a code wins, so the
+    /// registry loses one title rather than every one.
     pub fn builtin() -> Registry {
-        Registry::from_parts(&[BUILTIN]).unwrap_or_default()
+        Registry::first_wins(BUILTIN)
+    }
+
+    /// `specs`, keeping the first spec for each code.
+    fn first_wins(specs: &'static [ErrorSpec]) -> Registry {
+        let mut map = BTreeMap::new();
+        for spec in specs {
+            map.entry(spec.code).or_insert(spec);
+        }
+        Registry { specs: map }
     }
 
     pub fn get(&self, code: Code) -> Option<&'static ErrorSpec> {
@@ -171,6 +190,7 @@ impl Registry {
             .find(|s| s.code.as_str() == text)
     }
 
+    /// Every spec, in code order (alphabetical), for docs and `/help`.
     pub fn iter(&self) -> impl Iterator<Item = &'static ErrorSpec> + '_ {
         self.specs.values().copied()
     }
@@ -193,10 +213,41 @@ pub fn install(registry: Registry) -> Result<(), RegistryError> {
         .map_err(|_| RegistryError::AlreadyInstalled)
 }
 
-/// The installed registry, or [`BUILTIN`] before [`install`].
+/// The installed registry, or [`BUILTIN`] before [`install`]. Call it
+/// where it is used; a reference kept from before [`install`] stays on
+/// the fallback.
 pub fn global() -> &'static Registry {
     static FALLBACK: OnceLock<Registry> = OnceLock::new();
     GLOBAL
         .get()
         .unwrap_or_else(|| FALLBACK.get_or_init(Registry::builtin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_duplicate_in_the_builtin_list_keeps_the_first_spec() {
+        static DUP: &[ErrorSpec] = &[
+            ErrorSpec {
+                code: Code::new("h7/test_dup"),
+                title: "first",
+                next: "",
+                doc: "",
+            },
+            ErrorSpec {
+                code: Code::new("h7/test_dup"),
+                title: "second",
+                next: "",
+                doc: "",
+            },
+        ];
+        let reg = Registry::first_wins(DUP);
+        assert_eq!(reg.len(), 1);
+        assert_eq!(
+            reg.get(Code::new("h7/test_dup")).map(|s| s.title),
+            Some("first")
+        );
+    }
 }
