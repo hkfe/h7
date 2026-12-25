@@ -173,7 +173,6 @@ pub(crate) struct Scope {
 }
 
 /// Where an incarnation timer posts: the incarnation's own mailbox.
-#[allow(dead_code)] // Task 7 reads it
 pub(crate) struct Own {
     pub(crate) actor: ActorRef<Cmd>,
     pub(crate) admission: Arc<Admission>,
@@ -189,7 +188,6 @@ impl Scope {
         }
     }
 
-    #[allow(dead_code)] // Task 7 uses it
     pub(crate) fn keep(&self, timer: AbortHandle) {
         let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
         timers.retain(|t| !t.is_finished());
