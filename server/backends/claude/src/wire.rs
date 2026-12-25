@@ -349,7 +349,7 @@ mod props {
         ]) {
             let event: HookEvent = serde_json::from_value(json!(name)).unwrap();
             if event != HookEvent::Unknown {
-                prop_assert_eq!(format!("{event:?}"), name);
+                prop_assert_eq!(format!("{event:?}"), name.as_str());
                 prop_assert_eq!(serde_json::to_value(event).unwrap(), json!(format!("{event:?}")));
             }
             let _ = serde_json::from_str::<HookEvent>(&name);
