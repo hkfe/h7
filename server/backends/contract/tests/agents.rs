@@ -91,12 +91,26 @@ fn a_background_task_outlives_its_turn_and_ends_with_its_task() {
         })]
     );
     // Its child, still open, ends first: nothing outlives its parent.
-    let ended = tree.task_ended(&id("bg"), SubagentStatus::Completed, "Agent \"audit\" completed");
+    let ended = tree.task_ended(
+        &id("bg"),
+        SubagentStatus::Completed,
+        "Agent \"audit\" completed",
+    );
     assert_eq!(
         finished(&ended),
         [
-            (Some("bg".into()), "child".into(), SubagentStatus::Interrupted, String::new()),
-            (None, "bg".into(), SubagentStatus::Completed, "Agent \"audit\" completed".into()),
+            (
+                Some("bg".into()),
+                "child".into(),
+                SubagentStatus::Interrupted,
+                String::new()
+            ),
+            (
+                None,
+                "bg".into(),
+                SubagentStatus::Completed,
+                "Agent \"audit\" completed".into()
+            ),
         ]
     );
     assert_eq!(tree.open_count(), 0);
@@ -122,12 +136,21 @@ fn an_agent_seen_only_through_its_lines_is_spawned_implicitly() {
     let between = tree.touch(&id("stray"), false);
     assert!(matches!(
         &between[0].body,
-        EventBody::SubagentSpawned { kind: SubagentKind::Unknown, background: true, .. }
+        EventBody::SubagentSpawned {
+            kind: SubagentKind::Unknown,
+            background: true,
+            ..
+        }
     ));
     // The forked skill ends with the turn; the stray one runs on.
     assert_eq!(
         finished(&tree.turn_ended(false)),
-        [(None, "forked-command-7f3a".into(), SubagentStatus::Completed, String::new())]
+        [(
+            None,
+            "forked-command-7f3a".into(),
+            SubagentStatus::Completed,
+            String::new()
+        )]
     );
     assert!(tree.is_open(&id("stray")));
 }
@@ -139,11 +162,20 @@ fn a_lost_turn_interrupts_or_fails_open_foreground_tasks_in_id_order() {
     tree.spawn(task("a", None, false));
     let ended = finished(&tree.turn_ended(false));
     assert_eq!(
-        ended.iter().map(|e| (e.1.as_str(), e.2)).collect::<Vec<_>>(),
-        [("a", SubagentStatus::Interrupted), ("b", SubagentStatus::Interrupted)]
+        ended
+            .iter()
+            .map(|e| (e.1.as_str(), e.2))
+            .collect::<Vec<_>>(),
+        [
+            ("a", SubagentStatus::Interrupted),
+            ("b", SubagentStatus::Interrupted)
+        ]
     );
     tree.spawn(task("c", None, false));
-    assert_eq!(finished(&tree.turn_ended(true))[0].2, SubagentStatus::Failed);
+    assert_eq!(
+        finished(&tree.turn_ended(true))[0].2,
+        SubagentStatus::Failed
+    );
 }
 
 #[test]
@@ -161,6 +193,8 @@ fn a_long_result_is_cut_on_a_char_boundary() {
     let mut tree = AgentTree::new();
     tree.spawn(task("t", None, false));
     let long = "é".repeat(150);
-    let result = finished(&tree.call_result(&id("t"), &long, false))[0].3.clone();
+    let result = finished(&tree.call_result(&id("t"), &long, false))[0]
+        .3
+        .clone();
     assert!(result.len() <= 200 && long.starts_with(&result) && !result.is_empty());
 }
