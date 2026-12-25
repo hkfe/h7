@@ -1,1 +1,425 @@
-//! Bounded mailboxes: Plan 1B Task 3 fills this module.
+//! Bounded mailboxes (spec 5: "Mailboxes are always bounded").
+//!
+//! ractor's mailbox is unbounded, so the bound is an admission counter per
+//! address (spike report 3, 6.3 items 8 and 9): it counts letters accepted
+//! and not yet finished, including the one being handled. It belongs to the
+//! address, not to one incarnation: a parked incarnation that still drains
+//! hands it to the next one, so the bound holds across park and wake. A
+//! full counter answers busy and never grows.
+//!
+//! Every accepted letter holds a `Ticket`. A ticket dropped before its
+//! letter was handled (the actor stopped with it queued) counts one lost
+//! letter on its `Incarnation`; when the incarnation's last holder drops,
+//! one `h7/actor_undelivered` notice gives the total.
+#![cfg_attr(not(test), allow(dead_code))] // crate-private; some accessors only the unit tests use
+
+use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::Address;
+use crate::notice::{Notice, NoticeSink, codes};
+
+/// The shortest `retry_after` a busy answer carries.
+pub const MIN_RETRY: Duration = Duration::from_millis(1);
+/// The longest `retry_after` a busy answer carries.
+pub const MAX_RETRY: Duration = Duration::from_secs(5);
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// The admission counter of one address.
+#[derive(Debug)]
+pub(crate) struct Admission {
+    cap: usize,
+    depth: AtomicUsize,
+    /// Mean handle time in nanoseconds (EWMA, weight 1/8); 0 = no sample.
+    mean_ns: AtomicU64,
+    epoch: Instant,
+    /// When the running letter began: nanoseconds since `epoch`, plus one;
+    /// 0 when no letter is running.
+    running: AtomicU64,
+}
+
+impl Admission {
+    pub(crate) fn new(cap: usize) -> Admission {
+        Admission {
+            cap: cap.max(1),
+            depth: AtomicUsize::new(0),
+            mean_ns: AtomicU64::new(0),
+            epoch: Instant::now(),
+            running: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn cap(&self) -> usize {
+        self.cap
+    }
+
+    pub(crate) fn depth(&self) -> usize {
+        self.depth.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mean(&self) -> Duration {
+        Duration::from_nanos(self.mean_ns.load(Ordering::Relaxed))
+    }
+
+    /// A ticket for one more letter, or `None` when the mailbox is full.
+    pub(crate) fn admit(self: &Arc<Self>, inc: &Arc<Incarnation>) -> Option<Ticket> {
+        if self.depth.fetch_add(1, Ordering::AcqRel) >= self.cap {
+            self.depth.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(self.ticket(inc))
+    }
+
+    /// A ticket even when full: for a letter the gate already passed, which
+    /// the router never hands back (Plan 1B decision 4). At most one extra
+    /// per sender racing a stopped incarnation.
+    pub(crate) fn admit_over(self: &Arc<Self>, inc: &Arc<Incarnation>) -> Ticket {
+        self.depth.fetch_add(1, Ordering::AcqRel);
+        self.ticket(inc)
+    }
+
+    fn ticket(self: &Arc<Self>, inc: &Arc<Incarnation>) -> Ticket {
+        Ticket {
+            admission: Arc::clone(self),
+            inc: Arc::clone(inc),
+            state: State::Pending,
+        }
+    }
+
+    /// How long a refused sender should wait: the queue ahead of it times
+    /// the mean handle time (report 6.3 item 9), but never less than the
+    /// age of the letter running now (no history must not mean "retry in
+    /// 1 ms" behind a long first letter), within `[MIN_RETRY, MAX_RETRY]`.
+    pub(crate) fn retry_after(&self) -> Duration {
+        let depth = u64::try_from(self.depth().max(1)).unwrap_or(u64::MAX);
+        let queued =
+            Duration::from_nanos(self.mean_ns.load(Ordering::Relaxed).saturating_mul(depth));
+        queued.max(self.running_for()).clamp(MIN_RETRY, MAX_RETRY)
+    }
+
+    fn running_for(&self) -> Duration {
+        let since = self.running.load(Ordering::Acquire);
+        if since == 0 {
+            return Duration::ZERO;
+        }
+        let now = nanos(self.epoch.elapsed()).saturating_add(1);
+        Duration::from_nanos(now.saturating_sub(since))
+    }
+
+    fn record(&self, took: Duration) {
+        self.running.store(0, Ordering::Release);
+        let sample = nanos(took);
+        // A plain compare-exchange loop: `fetch_update` is deprecated on
+        // current toolchains, and this builds the same on all of them.
+        let mut old = self.mean_ns.load(Ordering::Relaxed);
+        loop {
+            let mean = if old == 0 {
+                sample
+            } else {
+                old - old / 8 + sample / 8
+            };
+            match self.mean_ns.compare_exchange_weak(
+                old,
+                mean,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(now) => old = now,
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    Pending,
+    Done,
+    Released,
+}
+
+/// One accepted letter's place in its mailbox.
+#[derive(Debug)]
+pub(crate) struct Ticket {
+    admission: Arc<Admission>,
+    inc: Arc<Incarnation>,
+    state: State,
+}
+
+impl Ticket {
+    /// Its letter starts running now (the `retry_after` floor).
+    pub(crate) fn begin(&self) {
+        let now = nanos(self.admission.epoch.elapsed()).saturating_add(1);
+        self.admission.running.store(now, Ordering::Release);
+    }
+
+    /// The letter was handled (successfully or not) in `took`.
+    pub(crate) fn done(mut self, took: Duration) {
+        self.admission.record(took);
+        self.state = State::Done;
+    }
+
+    /// The letter never reached the actor (the gate refused it, or it is
+    /// being resent to a new incarnation): not a lost letter.
+    pub(crate) fn release(mut self) {
+        self.state = State::Released;
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.admission.depth.fetch_sub(1, Ordering::AcqRel);
+        if self.state == State::Pending {
+            self.inc.lost.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// One incarnation of an actor, for dead-letter accounting.
+pub(crate) struct Incarnation {
+    addr: Address,
+    lost: AtomicU64,
+    notices: Arc<dyn NoticeSink>,
+    /// The kernel-wide total of lost letters.
+    undelivered: Arc<AtomicU64>,
+}
+
+impl Incarnation {
+    pub(crate) fn new(
+        addr: Address,
+        notices: Arc<dyn NoticeSink>,
+        undelivered: Arc<AtomicU64>,
+    ) -> Incarnation {
+        Incarnation {
+            addr,
+            lost: AtomicU64::new(0),
+            notices,
+            undelivered,
+        }
+    }
+
+    pub(crate) fn addr(&self) -> &Address {
+        &self.addr
+    }
+
+    pub(crate) fn lost(&self) -> u64 {
+        self.lost.load(Ordering::Relaxed)
+    }
+}
+
+impl fmt::Debug for Incarnation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Incarnation")
+            .field("addr", &self.addr)
+            .field("lost", &self.lost())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for Incarnation {
+    fn drop(&mut self) {
+        let n = *self.lost.get_mut();
+        if n > 0 {
+            self.undelivered.fetch_add(n, Ordering::Relaxed);
+            self.notices.notice(Notice::kernel(
+                codes::ACTOR_UNDELIVERED,
+                self.addr.clone(),
+                format!("{n} accepted message(s) were dropped when this actor stopped"),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::sync::Mutex;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Log(Mutex<Vec<Notice>>);
+
+    impl NoticeSink for Log {
+        fn notice(&self, n: Notice) {
+            self.0.lock().unwrap().push(n);
+        }
+    }
+
+    fn addr() -> Address {
+        "h7://t/n/thread/1".parse().unwrap()
+    }
+
+    fn inc(log: &Arc<Log>, total: &Arc<AtomicU64>) -> Arc<Incarnation> {
+        Arc::new(Incarnation::new(addr(), log.clone(), total.clone()))
+    }
+
+    #[test]
+    fn admits_up_to_the_cap_then_refuses() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(2));
+        let a = adm.admit(&i).unwrap();
+        let b = adm.admit(&i).unwrap();
+        assert!(adm.admit(&i).is_none(), "the third is refused");
+        assert_eq!(adm.depth(), 2, "a refusal leaves no trace");
+        a.done(Duration::from_millis(1));
+        assert_eq!(adm.depth(), 1);
+        assert!(adm.admit(&i).is_some());
+        b.release();
+    }
+
+    #[test]
+    fn zero_cap_is_raised_to_one() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let adm = Arc::new(Admission::new(0));
+        assert_eq!(adm.cap(), 1);
+        let _t = adm.admit(&inc(&log, &total)).unwrap();
+    }
+
+    #[test]
+    fn done_and_release_are_not_lost() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(4));
+        adm.admit(&i).unwrap().done(Duration::ZERO);
+        adm.admit(&i).unwrap().release();
+        assert_eq!(i.lost(), 0);
+        drop(i);
+        assert!(
+            log.0.lock().unwrap().is_empty(),
+            "no notice without lost letters"
+        );
+        assert_eq!(total.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn dropped_tickets_are_counted_and_announced_once() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(8));
+        let tickets: Vec<_> = (0..3).map(|_| adm.admit(&i).unwrap()).collect();
+        drop(tickets);
+        assert_eq!(adm.depth(), 0, "dropped tickets free their slots");
+        assert_eq!(i.lost(), 3);
+        assert!(
+            log.0.lock().unwrap().is_empty(),
+            "the notice waits for the incarnation"
+        );
+        drop(i);
+        let notices = log.0.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].code, codes::ACTOR_UNDELIVERED);
+        assert!(notices[0].detail.starts_with("3 "), "{}", notices[0].detail);
+        assert_eq!(total.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn the_last_holder_fires_the_notice() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(8));
+        let t = adm.admit(&i).unwrap();
+        assert_eq!(i.addr(), &addr());
+        drop(i);
+        assert!(
+            log.0.lock().unwrap().is_empty(),
+            "a queued ticket still holds the incarnation"
+        );
+        drop(t);
+        let notices = log.0.lock().unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].addr, addr(), "the notice names the actor");
+    }
+
+    #[test]
+    fn the_count_is_shared_across_incarnations() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let adm = Arc::new(Admission::new(2));
+        let old = inc(&log, &total);
+        let queued = adm.admit(&old).unwrap();
+        let new = inc(&log, &total);
+        let _one = adm.admit(&new).unwrap();
+        assert!(
+            adm.admit(&new).is_none(),
+            "the parked incarnation's letter still counts"
+        );
+        queued.done(Duration::ZERO);
+        assert!(adm.admit(&new).is_some());
+    }
+
+    #[test]
+    fn retry_after_follows_depth_and_mean() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(64));
+        assert_eq!(adm.retry_after(), MIN_RETRY, "no history: the floor");
+        adm.admit(&i).unwrap().done(Duration::from_millis(4));
+        assert_eq!(
+            adm.mean(),
+            Duration::from_millis(4),
+            "the first sample sets the mean"
+        );
+        let held: Vec<_> = (0..10).map(|_| adm.admit(&i).unwrap()).collect();
+        assert_eq!(adm.retry_after(), Duration::from_millis(40));
+        drop(held);
+        for _ in 0..200 {
+            adm.admit(&i).unwrap().done(Duration::from_secs(60));
+        }
+        let _held: Vec<_> = (0..10).map(|_| adm.admit(&i).unwrap()).collect();
+        assert_eq!(adm.retry_after(), MAX_RETRY, "clamped");
+    }
+
+    #[test]
+    fn a_checked_letter_is_admitted_over_the_cap() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(1));
+        let _first = adm.admit(&i).unwrap();
+        assert!(adm.admit(&i).is_none());
+        let over = adm.admit_over(&i);
+        assert_eq!(adm.depth(), 2, "over the cap, and counted");
+        over.done(Duration::ZERO);
+        assert_eq!(adm.depth(), 1);
+        assert!(
+            adm.admit(&i).is_none(),
+            "admit_over never makes room for others"
+        );
+    }
+
+    #[test]
+    fn retry_after_is_at_least_the_running_letters_age() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(4));
+        let t = adm.admit(&i).unwrap();
+        t.begin();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(
+            adm.retry_after() >= Duration::from_millis(20),
+            "no samples yet, but a long first letter"
+        );
+        t.done(Duration::from_millis(20));
+        assert_eq!(
+            adm.retry_after(),
+            Duration::from_millis(20),
+            "idle again: depth x mean"
+        );
+    }
+
+    #[test]
+    fn the_mean_moves_by_an_eighth() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(4));
+        adm.admit(&i).unwrap().done(Duration::from_nanos(8_000));
+        adm.admit(&i).unwrap().done(Duration::from_nanos(16_000));
+        assert_eq!(adm.mean(), Duration::from_nanos(9_000));
+    }
+}
