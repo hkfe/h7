@@ -167,7 +167,10 @@ impl Plan {
         let files = (0..6)
             .map(|_| {
                 let size = r.range(0, big as u64) as usize;
-                let old = r.next().is_multiple_of(2).then(|| r.range(0, 2000) as usize);
+                let old = r
+                    .next()
+                    .is_multiple_of(2)
+                    .then(|| r.range(0, 2000) as usize);
                 (size, old)
             })
             .collect();
@@ -458,6 +461,8 @@ fn parse(stdout: &str) -> ChildOut {
         _ => Err(w[3].parse::<i32>().unwrap()),
     };
     for line in stdout.lines() {
+        // The first line shares its line with libtest's `test child_short ... `.
+        let line = line.rsplit_once(" ... ").map_or(line, |(_, rest)| rest);
         let w: Vec<&str> = line.split_whitespace().collect();
         let n = |i: usize| w[i].parse::<u64>().unwrap();
         match w.first().copied() {
@@ -551,7 +556,11 @@ fn plant(root: &Path, src: &Path, plan: &Plan, seed: u64) -> Seeded {
     fs::create_dir_all(&files).unwrap();
     for (i, (_, old)) in plan.files.iter().enumerate() {
         if let Some(n) = old {
-            fs::write(files.join(format!("f{i}")), content(seed, 50 + i as u64, *n)).unwrap();
+            fs::write(
+                files.join(format!("f{i}")),
+                content(seed, 50 + i as u64, *n),
+            )
+            .unwrap();
         }
     }
     let blobs = BlobStore::open(&root.join("blobs"), &space()).unwrap();
@@ -884,12 +893,7 @@ fn check_logs(
             "the planted tail was not kept: {ctx}"
         );
     }
-    if plan.cut == Cut::TornCopy
-        && out
-            .errs
-            .iter()
-            .any(|(t, _, _)| *t == 2)
-    {
+    if plan.cut == Cut::TornCopy && out.errs.iter().any(|(t, _, _)| *t == 2) {
         seen.mid_copy += 1;
     }
 
@@ -972,7 +976,10 @@ fn check_logs(
     for (name, bytes) in &after_child {
         assert_eq!(now.get(name), Some(bytes), "{name} was changed: {ctx}");
     }
-    let mut new: Vec<&String> = now.keys().filter(|n| !after_child.contains_key(*n)).collect();
+    let mut new: Vec<&String> = now
+        .keys()
+        .filter(|n| !after_child.contains_key(*n))
+        .collect();
     for (t, a) in plan.threads.iter().enumerate() {
         let d = &disk[t];
         let name = log_name(a);

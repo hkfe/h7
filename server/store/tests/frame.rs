@@ -259,7 +259,11 @@ fn write_frames_appends_and_keeps_every_torn_tail_aside() {
     let torn = |name: String| std::fs::read(dir.path().join(name)).unwrap();
     assert_eq!(torn(format!("t.log.torn-{}", ends[0])), [7, 7, 7]);
     assert_eq!(torn(format!("t.log.torn-{}-1", ends[0])), [7, 7, 7]);
-    assert!(!dir.path().join(format!("t.log.torn-{}-2", ends[0])).exists());
+    assert!(
+        !dir.path()
+            .join(format!("t.log.torn-{}-2", ends[0]))
+            .exists()
+    );
     assert_eq!(
         read_range(&path, ends[0], None).unwrap(),
         &data[ends[0] as usize..]
