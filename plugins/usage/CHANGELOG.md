@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- The first turn after H7 starts counts, and so does a new chat's first turn that ends before the chat has an id.
+- `/usage` right after closing it opens it again. Before, it could open nothing.
+
 ## 0.5.2
 
 - A default: H7 ships it and seeds it on first start, so it no longer needs installing.

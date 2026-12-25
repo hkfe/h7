@@ -199,6 +199,22 @@ describe("the plugin", function()
 		expect(#h.History.Calls >= 3):toBe(true)
 	end)
 
+	it("counts the turns of a new chat that end before it has an id", function()
+		local named = s
+		s = h:Session({ Cwd = "/work/api", ChatId = "chat-2", Name = "New one" })
+		s:Set("ChatId", nil)
+		turn("t1", 0.25)
+		turn("t2", 0.5)
+		s:Set("ChatId", "chat-2")
+		h.Clock:Advance(0)
+		s = named
+		w:Command("/usage")
+		w:Press("tab")
+		w:Press("tab")
+		expect(w:Front()):toContain("New one")
+		expect(w:Front()):toContain("2 turns")
+	end)
+
 	it("keeps thread costs across a restart", function()
 		turn("t1", 0.25)
 		h:Restart()
