@@ -35,9 +35,16 @@ fn ended() -> EventBody {
 fn a_session_start_round_trips_and_defaults_what_it_leaves_out() {
     let mut start = SessionStart::new("claude", "/work");
     start.model = Some("opus".into());
-    start.secrets.push(SecretEnv { env: "ANTHROPIC_API_KEY".into(), secret: "CLAUDE_KEY".into() });
+    start.secrets.push(SecretEnv {
+        env: "ANTHROPIC_API_KEY".into(),
+        secret: "CLAUDE_KEY".into(),
+    });
     let text = serde_json::to_string(&start).unwrap();
-    assert!(text.contains("\"env\":\"ANTHROPIC_API_KEY\"") && text.contains("\"secret\":\"CLAUDE_KEY\""), "a start names its secrets: {text}");
+    assert!(
+        text.contains("\"env\":\"ANTHROPIC_API_KEY\"")
+            && text.contains("\"secret\":\"CLAUDE_KEY\""),
+        "a start names its secrets: {text}"
+    );
     let back: SessionStart = serde_json::from_str(&text).unwrap();
     assert_eq!(back, start);
     let minimal: SessionStart = serde_json::from_str(r#"{"backend":"codex","cwd":"/w"}"#).unwrap();
@@ -57,10 +64,19 @@ fn observed_follows_the_main_agent_only() {
     // A subagent's events never change the session's facts.
     seen.observe(&BackendEvent::sub(
         h7_backend_contract::AgentId::new("toolu_1"),
-        EventBody::ModelChanged { model: "haiku".into() },
+        EventBody::ModelChanged {
+            model: "haiku".into(),
+        },
     ));
-    seen.observe(&BackendEvent::main(EventBody::ModeChanged { mode: "plan".into() }));
-    let limits = Limits { session: Some(0.5), weekly: None, resets_at_ms: None, limited: false };
+    seen.observe(&BackendEvent::main(EventBody::ModeChanged {
+        mode: "plan".into(),
+    }));
+    let limits = Limits {
+        session: Some(0.5),
+        weekly: None,
+        resets_at_ms: None,
+        limited: false,
+    };
     seen.observe(&BackendEvent::main(EventBody::Limits(limits.clone())));
     seen.observe(&BackendEvent::main(ended()));
     assert!(!seen.turn_open);
@@ -95,7 +111,9 @@ fn codes_are_unique_and_named_like_h7_codes() {
 fn every_code_is_registered_with_a_next_step() {
     let registry = h7_errors::Registry::builtin();
     for code in codes::ALL {
-        let spec = registry.by_text(code).unwrap_or_else(|| panic!("{code} is not in h7_errors::BUILTIN"));
+        let spec = registry
+            .by_text(code)
+            .unwrap_or_else(|| panic!("{code} is not in h7_errors::BUILTIN"));
         assert!(!spec.title.is_empty() && !spec.next.is_empty(), "{code}");
     }
 }
@@ -104,7 +122,10 @@ fn every_code_is_registered_with_a_next_step() {
 fn errors_are_coded() {
     assert_eq!(DriverError::Unsupported("x").code(), codes::INPUT_REFUSED);
     assert_eq!(EngineError::Gone.code(), codes::INPUT_REFUSED);
-    assert_eq!(EngineError::from(DriverError::NoRequest("r".into())).code(), codes::INPUT_REFUSED);
+    assert_eq!(
+        EngineError::from(DriverError::NoRequest("r".into())).code(),
+        codes::INPUT_REFUSED
+    );
 }
 
 #[test]
@@ -117,7 +138,10 @@ fn a_launch_spec_takes_cwd_env_and_secret_names_from_the_start() {
     let mut start = SessionStart::new("claude", "/work");
     start.env.insert("A".into(), Some("1".into()));
     start.env.insert("B".into(), None);
-    start.secrets.push(SecretEnv { env: "K".into(), secret: "S".into() });
+    start.secrets.push(SecretEnv {
+        env: "K".into(),
+        secret: "S".into(),
+    });
     let spec = LaunchSpec::from_start("claude".into(), vec!["-p".into()], &start);
     assert_eq!(spec.cwd, std::path::PathBuf::from("/work"));
     assert_eq!(spec.args, ["-p"]);
@@ -125,5 +149,8 @@ fn a_launch_spec_takes_cwd_env_and_secret_names_from_the_start() {
     assert_eq!(spec.secrets, start.secrets);
     assert_eq!(LaunchSpec::new("x", "/w").args.len(), 0);
     assert_eq!(spec.hint, None);
-    assert_eq!(spec.with_hint(Some("npm i -g x".into())).hint.as_deref(), Some("npm i -g x"));
+    assert_eq!(
+        spec.with_hint(Some("npm i -g x".into())).hint.as_deref(),
+        Some("npm i -g x")
+    );
 }

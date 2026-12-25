@@ -17,4 +17,11 @@ pub const INPUT_REFUSED: &str = "h7/backend_input_refused";
 pub const RECORD_FAILED: &str = "h7/backend_record_failed";
 
 /// Every code above.
-pub const ALL: [&str; 6] = [SPAWN_FAILED, EXITED, RPC_ERROR, STALLED, INPUT_REFUSED, RECORD_FAILED];
+pub const ALL: [&str; 6] = [
+    SPAWN_FAILED,
+    EXITED,
+    RPC_ERROR,
+    STALLED,
+    INPUT_REFUSED,
+    RECORD_FAILED,
+];

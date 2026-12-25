@@ -81,18 +81,38 @@ impl SessionStart {
 /// What the thread sends its backend session.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
-    User { text: String, images: Vec<Image> },
+    User {
+        text: String,
+        images: Vec<Image>,
+    },
     /// The answer to an `ApprovalNeeded`; `mode` switches the session's mode
     /// when it allows (leaving plan mode).
-    Approval { request_id: String, approval: Approval, mode: Option<String> },
+    Approval {
+        request_id: String,
+        approval: Approval,
+        mode: Option<String>,
+    },
     /// The answers to a `Question`: question text to the chosen label.
-    Answer { request_id: String, answers: BTreeMap<String, String> },
+    Answer {
+        request_id: String,
+        answers: BTreeMap<String, String>,
+    },
     /// The result of a tool H7 ran for the agent (API backend only).
-    ToolResult { id: String, output: String, is_error: bool },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
     Interrupt,
-    SetModel { model: String },
-    SetMode { mode: String },
-    SetEffort { effort: String },
+    SetModel {
+        model: String,
+    },
+    SetMode {
+        mode: String,
+    },
+    SetEffort {
+        effort: String,
+    },
 }
 
 /// What a running session reports.
@@ -100,7 +120,11 @@ pub enum Input {
 pub enum SessionEvent {
     Backend(BackendEvent),
     /// The engine ended; `expected` when H7 stopped it.
-    Exited { code: Option<i32>, expected: bool, stderr_tail: String },
+    Exited {
+        code: Option<i32>,
+        expected: bool,
+        stderr_tail: String,
+    },
 }
 
 /// What a driver wants done: events to report, lines to write to stdin.
@@ -112,11 +136,17 @@ pub struct Reaction {
 
 impl Reaction {
     pub fn lines(lines: Vec<String>) -> Reaction {
-        Reaction { events: Vec::new(), lines }
+        Reaction {
+            events: Vec::new(),
+            lines,
+        }
     }
 
     pub fn events(events: Vec<BackendEvent>) -> Reaction {
-        Reaction { events, lines: Vec::new() }
+        Reaction {
+            events,
+            lines: Vec::new(),
+        }
     }
 }
 
@@ -245,7 +275,12 @@ impl Observed {
             return;
         }
         match &event.body {
-            EventBody::Started { session_id, model, mode, .. } => {
+            EventBody::Started {
+                session_id,
+                model,
+                mode,
+                ..
+            } => {
                 self.session_id = Some(session_id.clone());
                 if !model.is_empty() {
                     self.model = Some(model.clone());

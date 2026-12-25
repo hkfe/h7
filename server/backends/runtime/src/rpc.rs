@@ -27,7 +27,12 @@ pub struct RpcOutbox {
 
 impl RpcOutbox {
     pub fn new(version: bool) -> RpcOutbox {
-        RpcOutbox { version, next: 1, pending: BTreeMap::new(), told: BTreeSet::new() }
+        RpcOutbox {
+            version,
+            next: 1,
+            pending: BTreeMap::new(),
+            told: BTreeSet::new(),
+        }
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> (RpcId, String) {
@@ -61,8 +66,12 @@ impl RpcOutbox {
     }
 
     pub fn overdue(&mut self, now: Instant, limit: Duration) -> Vec<Sent> {
-        let late: Vec<i64> = self.pending.iter()
-            .filter(|(n, sent)| now.saturating_duration_since(sent.at) >= limit && !self.told.contains(n))
+        let late: Vec<i64> = self
+            .pending
+            .iter()
+            .filter(|(n, sent)| {
+                now.saturating_duration_since(sent.at) >= limit && !self.told.contains(n)
+            })
             .map(|(n, _)| *n)
             .collect();
         late.into_iter()
@@ -82,12 +91,23 @@ impl RpcOutbox {
         std::mem::take(&mut self.pending).into_values().collect()
     }
 
-    fn make(&mut self, method: &str, params: Value, tag: Option<&str>, track: bool) -> (RpcId, String) {
+    fn make(
+        &mut self,
+        method: &str,
+        params: Value,
+        tag: Option<&str>,
+        track: bool,
+    ) -> (RpcId, String) {
         let n = self.next;
         self.next += 1;
         let id = RpcId::Num(n);
         if track {
-            let sent = Sent { id: id.clone(), method: method.to_owned(), tag: tag.map(str::to_owned), at: Instant::now() };
+            let sent = Sent {
+                id: id.clone(),
+                method: method.to_owned(),
+                tag: tag.map(str::to_owned),
+                at: Instant::now(),
+            };
             self.pending.insert(n, sent);
         }
         let mut line = json!({"id": n, "method": method, "params": params});
