@@ -182,3 +182,41 @@ fn the_log_keeps_the_last_lines_and_hands_out_new_ones() {
     book.write(Level::Warn, &"x".repeat(500));
     assert_eq!(book.take_new()[0].text.chars().count(), 200);
 }
+
+#[test]
+fn an_empty_error_gives_a_cause_that_says_so() {
+    assert_eq!(cause_of(""), "no message");
+    assert_eq!(cause_of("runtime error: \nstack"), "no message");
+    let mut book = FaultBook::new("p");
+    assert_eq!(book.load_failed("", Instant::now()).cause, "no message");
+}
+
+#[test]
+fn late_faults_after_a_stop_are_logged_and_totalled_but_never_stop_it_again() {
+    let mut book = FaultBook::new("p");
+    let t = Instant::now();
+    stopped(book.record(&Fault::OutOfMemory, t));
+    assert!(book.take_unnoticed().is_some());
+    book.take_new();
+    let slow = Fault::Timeout {
+        budget: Duration::from_millis(200),
+        file: Some("src/init.luau".into()),
+    };
+    for _ in 0..6 {
+        assert_eq!(book.record(&error("src/a.luau:3: boom"), t), Verdict::Ignored);
+        assert_eq!(book.record(&slow, t), Verdict::Ignored);
+    }
+    assert_eq!(book.record(&Fault::Handled("x".into()), t), Verdict::Ignored);
+    assert_eq!(book.record(&Fault::OutOfMemory, t), Verdict::Ignored);
+    assert_eq!(book.restarts(), 1, "one stop is counted once");
+    assert!(book.take_unnoticed().is_none(), "no second notice");
+    assert_eq!(book.totals(), (6, 6));
+    let lines: Vec<String> = book.take_new().into_iter().map(|l| l.text).collect();
+    assert_eq!(lines.len(), 13, "{lines:?}");
+    assert_eq!(lines[0], "error: src/a.luau:3");
+    assert_eq!(lines[1], "timeout: src/init.luau (200 ms)");
+    assert_eq!(lines[12], "handled error");
+    // Counting starts again once the plugin has started.
+    book.started();
+    assert_eq!(book.record(&slow, t), Verdict::Logged);
+}

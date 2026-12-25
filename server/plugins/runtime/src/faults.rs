@@ -12,8 +12,10 @@
 //!   once.
 //! - Each stop gives one coded notice ([`FaultBook::take_unnoticed`]);
 //!   single errors only reach the log. Between a stop and the next
-//!   [`FaultBook::started`], late faults are ignored, so one stop is
-//!   counted once.
+//!   [`FaultBook::started`], late faults never count towards a stop, so
+//!   one stop is counted once; they still reach the log and
+//!   [`FaultBook::totals`]. The host calls [`FaultBook::started`] after
+//!   every load that succeeds, a restart included.
 //! - Problems (`Log:Problem`) are not kept here: the host's Log service
 //!   keeps them, with the plugin's log. The host moves the lines this
 //!   book writes there ([`FaultBook::take_new`]), so each plugin has one
@@ -56,7 +58,8 @@ pub enum Verdict {
     /// the kernel, which holds it; `PluginNotices` then raises the notice.
     Stop(Stopped),
     /// Nothing to do: the VM was already gone, or the plugin has stopped
-    /// and not started again.
+    /// and not started again (the fault is logged, never counted towards
+    /// a stop).
     Ignored,
 }
 
@@ -106,8 +109,9 @@ pub struct FaultBook {
     restarts: u32,
     /// The last stop, until `PluginNotices` takes it.
     unnoticed: Option<Stopped>,
-    /// Stopped and not started again: [`FaultBook::record`] ignores
-    /// faults, so a late one does not count the same stop twice.
+    /// Stopped and not started again: [`FaultBook::record`] logs faults
+    /// but never counts them, so a late one does not count the same stop
+    /// twice.
     halted: bool,
     log: VecDeque<LogLine>,
     /// The last lines of [`Self::log`] that [`FaultBook::take_new`] has
@@ -157,17 +161,13 @@ impl FaultBook {
     /// Records `fault` at `now`.
     pub fn record(&mut self, fault: &Fault, now: Instant) -> Verdict {
         if self.halted {
+            self.late(fault);
             return Verdict::Ignored;
         }
         match fault {
             Fault::Dead => Verdict::Ignored,
             Fault::CallError(text) | Fault::Handled(text) => {
-                let kind = match fault {
-                    Fault::CallError(_) => "call",
-                    _ => "handled",
-                };
-                let line = error_line(&self.name, text);
-                self.write(Level::Warn, &format!("{kind} {line}"));
+                self.write(Level::Warn, &soft_line(&self.name, fault, text));
                 Verdict::Logged
             }
             Fault::Error(text) => {
@@ -189,12 +189,7 @@ impl FaultBook {
                 Verdict::Stop(self.stop(message, cause_of(text)))
             }
             Fault::Timeout { budget, file } => {
-                let ms = budget.as_millis();
-                let line = match file {
-                    Some(file) if is_file(file) => format!("timeout: {file} ({ms} ms)"),
-                    _ => format!("timeout ({ms} ms)"),
-                };
-                self.write(Level::Error, &line);
+                self.write(Level::Error, &timeout_line(*budget, file.as_deref()));
                 self.totals.1 += 1;
                 self.timeouts += 1;
                 if self.timeouts < TIMEOUT_LIMIT {
@@ -215,6 +210,27 @@ impl FaultBook {
                 let message = format!("{} stopped: H7 failed inside it", self.name);
                 Verdict::Stop(self.stop(message, fault.to_string()))
             }
+        }
+    }
+
+    /// A fault after a stop, before [`FaultBook::started`]: logged, and
+    /// errors and overruns kept in [`FaultBook::totals`], but never
+    /// counted towards a stop. Out-of-memory and panics after a stop are
+    /// the same dying VM: nothing to add.
+    fn late(&mut self, fault: &Fault) {
+        match fault {
+            Fault::CallError(text) | Fault::Handled(text) => {
+                self.write(Level::Warn, &soft_line(&self.name, fault, text));
+            }
+            Fault::Error(text) => {
+                self.write(Level::Error, &error_line(&self.name, text));
+                self.totals.0 += 1;
+            }
+            Fault::Timeout { budget, file } => {
+                self.write(Level::Error, &timeout_line(*budget, file.as_deref()));
+                self.totals.1 += 1;
+            }
+            Fault::Dead | Fault::OutOfMemory | Fault::Panic(_) => {}
         }
     }
 
@@ -318,10 +334,30 @@ fn human(d: Duration) -> String {
     }
 }
 
+/// The log line of a handled or call error: `handled error: ...` or
+/// `call error: ...`.
+fn soft_line(plugin: &str, fault: &Fault, text: &str) -> String {
+    let kind = match fault {
+        Fault::CallError(_) => "call",
+        _ => "handled",
+    };
+    format!("{kind} {}", error_line(plugin, text))
+}
+
+/// The log line of an overrun: the file only when it is a plugin file.
+fn timeout_line(budget: Duration, file: Option<&str>) -> String {
+    let ms = budget.as_millis();
+    match file {
+        Some(file) if is_file(file) => format!("timeout: {file} ({ms} ms)"),
+        _ => format!("timeout ({ms} ms)"),
+    }
+}
+
 /// The cause line: the error's first line, without mlua's kind, with its
 /// `file:line` first and the colon after it dropped (spec 10.2:
 /// `src/profile.luau:38 floor() got nil (Costs.Calls missing)`), cut to
-/// [`LINE_CHARS`].
+/// [`LINE_CHARS`]. An empty error gives `no message`, so the notice never
+/// shows an empty cause.
 pub fn cause_of(error: &str) -> String {
     let first = error.lines().next().unwrap_or_default();
     let first = (KINDS.iter())
@@ -331,6 +367,9 @@ pub fn cause_of(error: &str) -> String {
         Some((place, rest)) => format!("{place} {rest}"),
         None => first.to_string(),
     };
+    if text.trim().is_empty() {
+        return "no message".into();
+    }
     text.chars().take(LINE_CHARS).collect()
 }
 
