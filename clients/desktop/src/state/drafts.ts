@@ -19,7 +19,7 @@ export interface OnDisk {
 
 /** The home screen's draft: no id has this name. */
 const HOME_NAME = "_home"
-/** Written this long after the last change; one with a lot to write, later. */
+/** Written this long after the first change that is not: typing on does not put it off. One with a lot to write, later. */
 const PAUSE_MS = 300
 const LONG_PAUSE_MS = 2000
 const LONG = 100_000
@@ -84,15 +84,15 @@ export class DraftsOnDisk {
     }
     this.kept = now
     if (this.changed.size === 0) return
-    clearTimeout(this.timer)
     // One that was sent goes at once: it must not come back as unsent.
     if (gone) return void this.flush()
-    this.timer = setTimeout(() => void this.flush(), size > LONG ? LONG_PAUSE_MS : PAUSE_MS)
+    this.timer ??= setTimeout(() => void this.flush(), size > LONG ? LONG_PAUSE_MS : PAUSE_MS)
   }
 
   /** Writes what is not written yet, now. It never rejects. */
   flush(): Promise<void> {
     clearTimeout(this.timer)
+    this.timer = undefined
     this.writing ??= this.write().finally(() => {
       this.writing = undefined
       // It changed as the last was written.
