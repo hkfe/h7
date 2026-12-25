@@ -5,7 +5,9 @@ seeds and replay saved regressions. Only a local fuzz run needs nightly
 Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 
 From the repo root, replace `<target>` in both places with `claude_lines`,
-`lenient_json`, `rules` or `scrub`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
+`lenient_json`, `rules`, `scrub` or one of the h7-backend-contract
+targets: `contract_lines`, `contract_lenient`, `contract_rpc`,
+`contract_event_json`, `contract_agents` and `contract_parser`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
 points at the separate workspace under `devtools/`.
 
 ```
