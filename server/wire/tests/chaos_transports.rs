@@ -16,6 +16,11 @@
 //! 10 s watchdog; and afterwards a new dial on the same transport moves 1000
 //! envelopes each way, in order.
 //!
+//! QUIC runs over UDP under TLS, so there are no stream bytes to cut: its
+//! cases kill a connection (either end, in the middle of an 8 MiB frame),
+//! half-close it, stall the sender at a frame boundary, and take the
+//! listener away while a dial is being set up or pending.
+//!
 //! The pipe cases need Unix sockets (the proxy is a `tokio` Unix listener);
 //! Windows named pipes are covered by `tests/pipe.rs` only.
 //!
@@ -1043,6 +1048,267 @@ async fn seeded_byte_chaos_between_real_transports() {
     }
 }
 
+// --------------------------------------------------------------------- quic
+
+/// Two QUIC transports (own node keys) and a listener on 127.0.0.1:0.
+struct Quic {
+    dialer: h7_wire::transport::quic::QuicTransport,
+    server: h7_wire::transport::quic::QuicTransport,
+    listener: Option<Box<dyn Listener>>,
+    /// The listener's `ip:port`.
+    target: String,
+}
+
+fn quic_transport() -> h7_wire::transport::quic::QuicTransport {
+    let key = h7_identity::Keypair::generate(h7_identity::KeyKind::Node).unwrap();
+    h7_wire::transport::quic::QuicTransport::new(&key, MAX_FRAME).unwrap()
+}
+
+/// Listens on `target` again, retrying while the old endpoint's socket is
+/// still being released (a closing connection keeps it a little while).
+async fn listen_again(
+    server: &h7_wire::transport::quic::QuicTransport,
+    target: &str,
+) -> Box<dyn Listener> {
+    for _ in 0..250 {
+        match server.listen(target).await {
+            Ok(l) => return l,
+            Err(e) => {
+                coded(&e);
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    panic!("could not listen on {target} again");
+}
+
+impl Quic {
+    async fn new() -> Quic {
+        let server = quic_transport();
+        let listener = server.listen("127.0.0.1:0").await.unwrap();
+        let target = split_endpoint(&listener.local_endpoint())
+            .unwrap()
+            .1
+            .to_owned();
+        Quic {
+            dialer: quic_transport(),
+            server,
+            listener: Some(listener),
+            target,
+        }
+    }
+
+    async fn relisten(&mut self) {
+        self.listener = Some(listen_again(&self.server, &self.target).await);
+    }
+
+    /// The acceptor sees a QUIC connection once the dialer writes, so the
+    /// dialer writes a hello first, which the acceptor reads.
+    async fn pair(&mut self) -> (Conn, Conn) {
+        let (dialer, target) = (&self.dialer, &self.target);
+        let listener = self.listener.as_mut().expect("listening");
+        let hello = numbered(u64::MAX, 8);
+        let dial = async {
+            let mut d = dialer.dial(target).await.unwrap();
+            d.tx.send(hello.clone()).await.unwrap();
+            d
+        };
+        let (d, a) = tokio::join!(dial, listener.accept());
+        let mut a = a.unwrap();
+        read_all(&mut a.rx, std::slice::from_ref(&hello)).await;
+        (d, a)
+    }
+
+    async fn clean_exchange(&mut self, n: usize) {
+        let (mut d, mut a) = self.pair().await;
+        let sizes: Vec<usize> = (0..n).map(|i| 8 + (i * 37) % 700).collect();
+        let up = batch(&sizes);
+        let down = batch(&sizes);
+        tokio::join!(
+            send_all(&mut d.tx, &up),
+            read_all(&mut a.rx, &up),
+            send_all(&mut a.tx, &down),
+            read_all(&mut d.rx, &down),
+        );
+        // `close` lingers until the peer closes too: run both.
+        let (closed, end) = tokio::join!(d.tx.close(), async {
+            let end = read_to_end(&mut a.rx, &[]).await;
+            drop(a);
+            end
+        });
+        closed.unwrap();
+        assert_eq!(end, (0, End::Clean));
+    }
+}
+
+/// One end dies (every handle dropped) right after the first envelope,
+/// while an 8 MiB frame is on its way: the reader gets a whole prefix and
+/// then the end; the sender stops with a code at worst.
+async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) {
+    let (d, a) = q.pair().await;
+    let (mut s, mut r) = sender_reader(dir, d, a);
+    let envs = batch(&[1000, BIG, 50]);
+    if kill_sender {
+        let to_send = envs.clone();
+        let sender = tokio::spawn(async move {
+            send_until_error(&mut s.tx, &to_send).await;
+            std::future::pending::<()>().await;
+        });
+        read_all(&mut r.rx, &envs[..1]).await;
+        sender.abort();
+        let (got, _end) = read_to_end(&mut r.rx, &envs[1..]).await;
+        assert!(got <= 2);
+    } else {
+        let reader = tokio::spawn(async move {
+            read_all(&mut r.rx, &envs[..1]).await;
+            drop(r);
+        });
+        send_until_error(&mut s.tx, &batch(&[1000, BIG, 50, BIG])).await;
+        reader.await.unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_an_end_killed_during_an_8_mib_frame() {
+    let mut q = Quic::new().await;
+    for dir in [Dir::Up, Dir::Down] {
+        for kill_sender in [true, false] {
+            let what = format!("quic kill {dir:?} sender={kill_sender}");
+            watchdog(&what, quic_kill(&mut q, dir, kill_sender)).await;
+            watchdog(&what, q.clean_exchange(1000)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_half_close_reads_as_the_end_and_the_other_way_lives() {
+    let mut q = Quic::new().await;
+    for dir in [Dir::Up, Dir::Down] {
+        let what = format!("quic half-close {dir:?}");
+        watchdog(&what, async {
+            let (d, a) = q.pair().await;
+            let (s, mut r) = sender_reader(dir, d, a);
+            // Async blocks capture whole variables: take the halves apart.
+            let Conn {
+                tx: mut s_tx,
+                rx: mut s_rx,
+                guard: _s_guard,
+                ..
+            } = s;
+            let envs = batch(&[40, 3000]);
+            let back = batch(&[10, 2000, 30]);
+            let (closed, (), ()) = tokio::join!(
+                async {
+                    send_all(&mut s_tx, &envs).await;
+                    s_tx.close().await
+                },
+                async {
+                    assert_eq!(read_to_end(&mut r.rx, &envs).await, (2, End::Clean));
+                    // The finished direction does not stop the other one.
+                    send_all(&mut r.tx, &back).await;
+                },
+                async {
+                    read_all(&mut s_rx, &back).await;
+                },
+            );
+            closed.unwrap();
+        })
+        .await;
+        watchdog(&what, q.clean_exchange(1000)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_sender_stall_longer_than_the_reader_waits_loses_nothing() {
+    let mut q = Quic::new().await;
+    for dir in [Dir::Up, Dir::Down] {
+        let what = format!("quic stall {dir:?}");
+        watchdog(&what, async {
+            let (d, a) = q.pair().await;
+            let (mut s, mut r) = sender_reader(dir, d, a);
+            let envs = batch(&[40, 300_000, 10, 5]);
+            let ((), timeouts) = tokio::join!(
+                async {
+                    send_all(&mut s.tx, &envs[..2]).await;
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    send_all(&mut s.tx, &envs[2..]).await;
+                },
+                read_all_patiently(&mut r.rx, &envs, Duration::from_millis(100)),
+            );
+            assert!(timeouts >= 1);
+        })
+        .await;
+        watchdog(&what, q.clean_exchange(1000)).await;
+    }
+}
+
+/// The listener goes away while a dialed connection is still being set up
+/// (the acceptor sees it only after the first write); then a listener on
+/// the same port serves new dials.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_dial_to_a_listener_that_dies_mid_accept() {
+    let mut q = Quic::new().await;
+    for round in 0..3 {
+        let what = format!("quic dies mid-accept, round {round}");
+        watchdog(&what, async {
+            let mut d = q.dialer.dial(&q.target).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            drop(q.listener.take());
+            let _ = send_until_error(&mut d.tx, &batch(&[16])).await;
+            let (got, _end) = read_to_end(&mut d.rx, &[]).await;
+            assert_eq!(got, 0);
+            drop(d);
+            q.relisten().await;
+        })
+        .await;
+        watchdog(&what, q.clean_exchange(1000)).await;
+    }
+}
+
+/// A dial started while the listener is down completes once a listener is
+/// back on the same port (QUIC resends its first packets), well inside the
+/// idle timeout.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_dial_waits_for_a_listener_that_comes_back() {
+    let mut q = Quic::new().await;
+    drop(q.listener.take());
+    watchdog("quic listener back", async {
+        let dial = q.dialer.dial(&q.target);
+        let back = async {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            listen_again(&q.server, &q.target).await
+        };
+        let (d, l) = tokio::join!(dial, back);
+        let mut d = d.unwrap();
+        q.listener = Some(l);
+        let hello = numbered(1, 64);
+        d.tx.send(hello.clone()).await.unwrap();
+        let mut a = q.listener.as_mut().unwrap().accept().await.unwrap();
+        read_all(&mut a.rx, std::slice::from_ref(&hello)).await;
+    })
+    .await;
+    watchdog("quic listener back: clean exchange", q.clean_exchange(1000)).await;
+}
+
+/// Nobody ever listens again: the dial fails with a code within the idle
+/// timeout (30 s), not later and not never. (Plain UDP gives no refusal.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quic_a_dial_to_a_dead_listener_fails_within_the_idle_timeout() {
+    let mut q = Quic::new().await;
+    drop(q.listener.take());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    let r = tokio::time::timeout(Duration::from_secs(40), q.dialer.dial(&q.target))
+        .await
+        .expect("the dial gives up within the idle timeout");
+    let err = r.err().expect("nobody listens");
+    eprintln!(
+        "quic dial to a dead port: {} after {:?}",
+        coded(&err),
+        started.elapsed()
+    );
+}
+
 // ------------------------------------------------------------ random soak
 
 /// Uniform in `0..n` (`n > 0`).
@@ -1201,6 +1467,37 @@ async fn random_faults_soak() {
             i
         });
     }
+    workers.spawn(async move {
+        let mut rng = Rng::new(seed ^ 0x5157_4943);
+        let mut q = Quic::new().await;
+        let mut i = 0;
+        while Instant::now() < deadline {
+            let dir = if below(&mut rng, 2) == 0 { Dir::Up } else { Dir::Down };
+            let pick = below(&mut rng, 3);
+            let what = format!("seed {seed} quic iteration {i}: {dir:?} pick {pick}");
+            let _trail = Trail(what.clone());
+            let fut = async {
+                match pick {
+                    0 => quic_kill(&mut q, dir, true).await,
+                    1 => quic_kill(&mut q, dir, false).await,
+                    _ => {
+                        let mut d = q.dialer.dial(&q.target).await.unwrap();
+                        drop(q.listener.take());
+                        let _ = send_until_error(&mut d.tx, &batch(&[16])).await;
+                        let _ = read_to_end(&mut d.rx, &[]).await;
+                        drop(d);
+                        q.relisten().await;
+                    }
+                }
+                q.clean_exchange(if i % 25 == 0 { 1000 } else { 100 }).await;
+            };
+            if tokio::time::timeout(WATCHDOG * 3, fut).await.is_err() {
+                panic!("{what}: hung");
+            }
+            i += 1;
+        }
+        i
+    });
     let mut total = 0;
     while let Some(done) = workers.join_next().await {
         total += done.unwrap_or_else(|e| panic!("seed {seed}: a worker failed: {e}"));
