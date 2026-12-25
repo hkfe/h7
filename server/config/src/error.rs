@@ -60,6 +60,8 @@ pub enum ConfigError {
         key: &'static str,
         level: Level,
     },
+    #[error("environment variable {var} is not valid text")]
+    EnvNotText { var: String },
 }
 
 impl ConfigError {
@@ -89,6 +91,7 @@ impl ConfigError {
             ConfigError::Unenforceable { key, .. } => {
                 format!("set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)")
             }
+            ConfigError::EnvNotText { var } => format!("set {var} to plain text, or unset it"),
         }
     }
 }
