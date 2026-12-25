@@ -197,7 +197,7 @@ if (process.platform === "darwin") {
   })
 
   page("pictures and long pastes: pasted they are chips, dropped beside the box they open nothing, late they go to no other thread", async () => {
-    const seen = await inPage("thread=tools", async ({ start, mock, box, until, $ }) => {
+    const seen = await inPage("thread=tools", async ({ start, mock, box, until, sleep, $ }) => {
       const { composer, session } = start.app!
       const canvas = Object.assign(document.createElement("canvas"), { width: 4, height: 4 })
       canvas.getContext("2d")!.fillRect(0, 0, 4, 4)
@@ -217,12 +217,17 @@ if (process.platform === "darwin") {
       box().focus()
       const taken = paste(data((d) => d.setData("text/plain", "line\n".repeat(20))))
       const pasted = chips()
+      // Two steps for undo, as a person's are: edits of one moment can be one.
+      await sleep(100)
       // Taken out, and undone: the mark stands for the same again.
       $(".chip button").click()
       await until(() => chips().length === 0, "the chip to go")
       const removed = chips()
       document.execCommand("undo")
-      await until(() => chips().length === 1, "the chip to come back")
+      await until(() => chips().length === 1, "the chip to come back").catch((error: Error) => {
+        // Seen now and then on a busy Mac in CI; this says what undo did.
+        throw new Error(`${error.message}: the box has ${JSON.stringify(box().value)}, and the keys: ${document.activeElement === box()}`)
+      })
       const undone = chips()
       composer.put({ text: "", chips: [] })
       paste(data((d) => d.items.add(file)))
