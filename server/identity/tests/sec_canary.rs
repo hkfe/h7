@@ -181,7 +181,7 @@ fn debug_of_key_types_never_shows_the_secret() {
     let fp = kp.fingerprint();
     let store = KeyStore::open(home.path());
     let boxed = Box::new(c.keypair(KeyKind::Client));
-    let list = vec![c.keypair(KeyKind::Agent)];
+    let list: Vec<Keypair> = std::iter::once(c.keypair(KeyKind::Agent)).collect();
     let some = Some(c.keypair(KeyKind::Node));
     let ok: Result<Keypair, IdentityError> = Ok(c.keypair(KeyKind::Node));
     for (what, text) in [
@@ -247,7 +247,7 @@ fn identity_errors_from_corrupt_key_files_are_clean() {
 
     // A key path that is a folder: open or read fails with an io error.
     let dir = store.path(KeyKind::Client, "folder").unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
     let err = store.load(KeyKind::Client, "folder").unwrap_err();
     assert_clean(&c.encodings, "key path is a folder", &shown(&err));
 
@@ -343,7 +343,7 @@ fn panic_payloads_and_hook_output_are_clean() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());
     write_key_file(&store, KeyKind::Node, "corrupt", &c.seed[..31]);
-    let cases: Vec<(&str, Box<dyn FnOnce()>)> = vec![
+    let cases: [(&str, Box<dyn FnOnce() + '_>); 5] = [
         (
             "panic! with the keypair",
             Box::new(|| {
@@ -459,7 +459,7 @@ fn keystore_files_hold_raw_seeds_only_and_no_leftovers() {
     let blocked = store.path(KeyKind::Node, "blocked").unwrap();
     std::fs::create_dir_all(&blocked).unwrap();
     assert!(store.save(&node, "blocked").is_err());
-    std::fs::remove_dir(&blocked).unwrap();
+    std::fs::remove_dir(blocked).unwrap();
 
     let mut encodings = c.encodings.clone();
     let client_seed = *client.seed();
@@ -673,7 +673,7 @@ fn freed_copies(f: impl FnOnce(&[u8; 32])) -> usize {
     }
     HITS.store(0, Ordering::Relaxed);
     ARMED.store(true, Ordering::Release);
-    f(&seed);
+    f(&*seed);
     ARMED.store(false, Ordering::Release);
     HITS.load(Ordering::Relaxed)
 }
@@ -715,7 +715,7 @@ fn keystore_round_trips_are_zeroed() {
         let mut long = [0u8; 33];
         long[..32].copy_from_slice(seed);
         let path = store.path(KeyKind::Node, "long").unwrap();
-        std::fs::write(&path, long).unwrap();
+        std::fs::write(path, long).unwrap();
         assert!(store.load(KeyKind::Node, "long").is_err());
         long.fill(0);
     });

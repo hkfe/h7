@@ -192,7 +192,7 @@ fn debug_of_vault_and_values_never_shows_a_value() {
     // Inside containers: derived Debug of a holder reaches ours.
     let boxed = Box::new(vault_with(&c));
     let some = Some(SecretValue::new(c.value.clone()));
-    let list = vec![SecretValue::new(c.value.clone())];
+    let list: Vec<SecretValue> = std::iter::once(SecretValue::new(c.value.clone())).collect();
     let res: Result<Vault, VaultError> = Ok(vault_with(&c));
     for (what, text) in [
         ("Box<Vault>", format!("{boxed:#?}")),
@@ -364,7 +364,7 @@ fn panic_payloads_and_hook_output_are_clean() {
         0o600,
     );
 
-    let cases: Vec<(&str, Box<dyn FnOnce()>)> = vec![
+    let cases: [(&str, Box<dyn FnOnce() + '_>); 7] = [
         (
             "panic! with the vault",
             Box::new(|| {
@@ -703,13 +703,17 @@ fn vault_load_leaves_no_unzeroed_copy() {
         ),
         ("[secrets] not a table", b"secrets = \"", b"\"\n"),
     ];
+    let mut leaks = Vec::new();
     for (case, before, after) in cases {
         let hits = freed_copies(|p| {
             let result = load_case(d, "z.toml", &[*before, &p[..], *after], 0o600);
             drop(result);
         });
-        assert_eq!(hits, 0, "{case}: freed without zeroing");
+        if hits > 0 {
+            leaks.push(format!("{case}: {hits} block(s)"));
+        }
     }
+    assert!(leaks.is_empty(), "freed without zeroing: {leaks:?}");
 }
 
 #[test]
