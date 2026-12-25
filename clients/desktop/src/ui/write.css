@@ -185,7 +185,7 @@
   margin-left: auto;
 }
 
-.meta :is(.segments[data-bar="status"], .own) ~ .send {
+.meta :is(.segments[data-bar="status"]:not(:empty), .own) ~ .send {
   margin-left: 0;
 }
 
