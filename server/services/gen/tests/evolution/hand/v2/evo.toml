@@ -1,0 +1,115 @@
+# Schema evolution, the newer side: every change fields.lock allows, made to
+# tests/evolution/hand/v1/evo.toml.
+[service]
+name = "Evo"
+key = "evo"
+version = "1.1.0"
+doc = "Schema evolution: the newer schema."
+
+[enums.Phase]
+doc = "v2 removes `gone` and adds `paused`."
+values = { idle = 1, running = 2, done = 3, paused = 5 }
+
+[enums.Mood]
+doc = "A new enum."
+values = { calm = 1, wild = 2 }
+
+[types.Inner]
+doc = "v2 adds fields to this nested message."
+
+[types.Inner.fields]
+id = { n = 1, type = "string" }
+size = { n = 2, type = "u64" }
+extra = { n = 3, type = "string?" }
+more = { n = 4, type = "list<Extra>" }
+
+[types.Extra]
+doc = "A new message."
+
+[types.Extra.fields]
+note = { n = 1, type = "string" }
+nums = { n = 2, type = "list<u32>" }
+mood = { n = 3, type = "Mood" }
+inner = { n = 4, type = "Inner" }
+
+[types.Record]
+doc = "v2 removes fields 6 to 10 and adds an optional field, list and map of every shape."
+
+[types.Record.fields]
+id = { n = 1, type = "string" }
+flag = { n = 2, type = "bool" }
+phase = { n = 3, type = "Phase" }
+inner = { n = 4, type = "Inner" }
+small = { n = 5, type = "i32" }
+tags = { n = 11, type = "list<string>" }
+phases = { n = 12, type = "list<Phase>" }
+labels = { n = 13, type = "map<string, string>" }
+by_phase = { n = 14, type = "map<string, Phase>" }
+ratio = { n = 15, type = "f64" }
+total = { n = 16, type = "u64" }
+o_bool = { n = 20, type = "bool?" }
+o_i32 = { n = 21, type = "i32?" }
+o_i64 = { n = 22, type = "i64?" }
+o_u32 = { n = 23, type = "u32?" }
+o_u64 = { n = 24, type = "u64?" }
+o_f64 = { n = 25, type = "f64?" }
+o_string = { n = 26, type = "string?" }
+o_bytes = { n = 27, type = "bytes?" }
+o_address = { n = 28, type = "address?" }
+o_time = { n = 29, type = "time?" }
+o_phase = { n = 30, type = "Phase?" }
+o_mood = { n = 31, type = "Mood?" }
+o_inner = { n = 32, type = "Inner?" }
+o_extra = { n = 33, type = "Extra?" }
+o_blob = { n = 34, type = "ext.Blob?" }
+l_bool = { n = 35, type = "list<bool>" }
+l_i32 = { n = 36, type = "list<i32>" }
+l_i64 = { n = 37, type = "list<i64>" }
+l_u32 = { n = 38, type = "list<u32>" }
+l_u64 = { n = 39, type = "list<u64>" }
+l_f64 = { n = 40, type = "list<f64>" }
+l_string = { n = 41, type = "list<string>" }
+l_bytes = { n = 42, type = "list<bytes>" }
+l_address = { n = 43, type = "list<address>" }
+l_time = { n = 44, type = "list<time>" }
+l_phase = { n = 45, type = "list<Phase>" }
+l_mood = { n = 46, type = "list<Mood>" }
+l_inner = { n = 47, type = "list<Inner>" }
+l_extra = { n = 48, type = "list<Extra>" }
+l_blob = { n = 49, type = "list<ext.Blob>" }
+l_record = { n = 50, type = "list<Record>" }
+m_bool = { n = 51, type = "map<string, bool>" }
+m_i32 = { n = 52, type = "map<string, i32>" }
+m_i64 = { n = 53, type = "map<string, i64>" }
+m_u32 = { n = 54, type = "map<string, u32>" }
+m_u64 = { n = 55, type = "map<string, u64>" }
+m_f64 = { n = 56, type = "map<string, f64>" }
+m_string = { n = 57, type = "map<string, string>" }
+m_bytes = { n = 58, type = "map<string, bytes>" }
+m_address = { n = 59, type = "map<string, address>" }
+m_time = { n = 60, type = "map<string, time>" }
+m_phase = { n = 61, type = "map<string, Phase>" }
+m_mood = { n = 62, type = "map<string, Mood>" }
+m_inner = { n = 63, type = "map<string, Inner>" }
+m_extra = { n = 64, type = "map<string, Extra>" }
+m_blob = { n = 65, type = "map<string, ext.Blob>" }
+m_record = { n = 66, type = "map<string, Record>" }
+o_far = { n = 536870911, type = "string?" }
+
+[types.Holder]
+doc = "Records nested in a message, a list and a map, so unknown fields sit below the top."
+
+[types.Holder.fields]
+record = { n = 1, type = "Record" }
+records = { n = 2, type = "list<Record>" }
+named = { n = 3, type = "map<string, Record>" }
+holders = { n = 4, type = "list<Holder>" }
+extra = { n = 5, type = "Extra?" }
+
+[types.Widen]
+doc = "v2 makes each field optional (`T` to `T?`), the one type change the lock allows."
+
+[types.Widen.fields]
+count = { n = 1, type = "u32?" }
+text = { n = 2, type = "string?" }
+phase = { n = 3, type = "Phase?" }

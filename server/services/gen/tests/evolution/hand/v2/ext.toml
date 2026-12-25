@@ -1,0 +1,10 @@
+# A second service. v1 has it but does not use it; v2 starts to use its type.
+[service]
+name = "Ext"
+key = "ext"
+version = "1.0.0"
+doc = "A second service whose type the newer schema starts to use."
+
+[types.Blob]
+doc = "Some stored bytes, by hash."
+fields = { hash = { n = 1, type = "bytes" }, size = { n = 2, type = "u64" } }

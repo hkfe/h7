@@ -1,0 +1,55 @@
+# Schema evolution, the older side. tests/evolution/hand/v2/evo.toml makes
+# every change the lock allows to it; tests/evolution.rs checks both ways.
+[service]
+name = "Evo"
+key = "evo"
+version = "1.0.0"
+doc = "Schema evolution: the older schema."
+
+[enums.Phase]
+doc = "v2 removes `gone` and adds `paused`."
+values = { idle = 1, running = 2, done = 3, gone = 4 }
+
+[types.Inner]
+doc = "v2 adds fields to this nested message."
+
+[types.Inner.fields]
+id = { n = 1, type = "string" }
+size = { n = 2, type = "u64" }
+
+[types.Record]
+doc = "v2 removes fields 6 to 10 and adds an optional field, list and map of every shape."
+
+[types.Record.fields]
+id = { n = 1, type = "string" }
+flag = { n = 2, type = "bool" }
+phase = { n = 3, type = "Phase" }
+inner = { n = 4, type = "Inner" }
+small = { n = 5, type = "i32" }
+dropped_str = { n = 6, type = "string" }
+dropped_list = { n = 7, type = "list<i64>" }
+dropped_map = { n = 8, type = "map<string, Inner>" }
+dropped_msg = { n = 9, type = "Inner" }
+dropped_opt = { n = 10, type = "f64?" }
+tags = { n = 11, type = "list<string>" }
+phases = { n = 12, type = "list<Phase>" }
+labels = { n = 13, type = "map<string, string>" }
+by_phase = { n = 14, type = "map<string, Phase>" }
+ratio = { n = 15, type = "f64" }
+total = { n = 16, type = "u64" }
+
+[types.Holder]
+doc = "Records nested in a message, a list and a map, so unknown fields sit below the top."
+
+[types.Holder.fields]
+record = { n = 1, type = "Record" }
+records = { n = 2, type = "list<Record>" }
+named = { n = 3, type = "map<string, Record>" }
+
+[types.Widen]
+doc = "v2 makes each field optional (`T` to `T?`), the one type change the lock allows."
+
+[types.Widen.fields]
+count = { n = 1, type = "u32" }
+text = { n = 2, type = "string" }
+phase = { n = 3, type = "Phase" }
