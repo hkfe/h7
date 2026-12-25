@@ -62,7 +62,10 @@ fn lanes_have_separate_credit() {
     assert_eq!(o.inflight(&x.from, &x.to), 1);
     assert_eq!(o.inflight(&y.from, &y.to), 1);
     o.push(msg("h7://o/a/thread/1", 3));
-    assert!(o.poll_send(Instant::now()).is_empty(), "x's lane is out of credit");
+    assert!(
+        o.poll_send(Instant::now()).is_empty(),
+        "x's lane is out of credit"
+    );
     assert_eq!(o.inflight(&x.from, &x.to), 1);
 }
 
