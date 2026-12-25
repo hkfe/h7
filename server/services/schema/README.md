@@ -152,7 +152,7 @@ Types are messages: `doc` and `fields`. Enums are `values = { name = number }`, 
 | `direction` | `client-to-server`, `server-to-client` or `both`; required for event and unreliable, absent for function. |
 | `args`, `returns` | `returns` only for a function. |
 | `requires` | As for calls; the default tool is `<key>:<name>`, shared with a call of the same name. |
-| `rate` | `N/s` or `N/m`, per session; digits only, no sign or spaces. |
+| `rate` | `N/s` or `N/m`, per session, required; digits only, no sign or spaces. |
 | `coalesce` | Unreliable only, and required there: `latest` or `drop`. |
 
 Remotes cross to clients, so they never hold a secret. Plugins are server-only and do not get remotes.
