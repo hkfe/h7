@@ -298,10 +298,12 @@ fn a_tree_deeper_than_the_limit_is_refused() {
         Node::from_json(&deep).unwrap_err(),
         format!("a view node is nested deeper than {MAX_DEPTH}")
     );
-    // Far past the limit, the refusal comes before any stack trouble, on
-    // a thread with a small stack.
+    // Far past the limit, the refusal comes before any stack trouble. A
+    // level takes over 1 KiB of stack in a debug build, so without the
+    // limit 100 000 levels would overflow this 8 MiB stack many times.
     let refused = std::thread::Builder::new()
-        .stack_size(256 * 1024)
+        .name("deep-view".into())
+        .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             let very_deep = chain(100_000);
             let refused = Node::from_json(&very_deep).is_err();
