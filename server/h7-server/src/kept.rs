@@ -1393,7 +1393,7 @@ pub fn write_with_closed(
     // A thread reopened since the last write leaves the closed list only
     // once the held threads' files name it: a failure in between leaves it
     // listed in both (a held chat is not listed as closed, see
-    // `Hub::closed_chats`), never in neither.
+    // `Hub::own_chats`), never in neither.
     let write_closed = |threads: &[Kept]| {
         let index = serde_json::json!({"threads":threads});
         write_list(home, CLOSED, &index)

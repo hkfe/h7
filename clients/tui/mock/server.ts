@@ -55,7 +55,7 @@ export interface Turn {
 
 export interface Script {
   model?: string
-  /** Stored chats; `$CWD` in a chat's cwd is the folder the client asks about. */
+  /** Stored chats, `backend` on those of another agent than Claude Code; `$CWD` in a chat's cwd is the folder the client asks about. */
   chats?: (Chat & { transcript?: Event[] })[]
   /** Extra commands (Claude's, skills, ...), after the built-ins and demo scripts. */
   commands?: Command[]
@@ -697,6 +697,7 @@ export class MockServer {
             pinned: stored?.pinned ?? false,
             ...(stored ? { chat_id: stored.id } : {}),
             cwd: stored?.cwd ?? m.cwd,
+            ...(stored?.backend ? { backend: stored.backend } : {}),
             model: this.script.model,
             mode: "default",
             busy: false,

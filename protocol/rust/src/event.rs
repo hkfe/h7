@@ -136,7 +136,7 @@ pub enum Event {
     /// ...): the whole new one. Not part of the transcript; the attach
     /// reply has the current one.
     SessionUpdated {
-        session: SessionInfo,
+        session: Box<SessionInfo>,
     },
     TurnEnded {
         /// The CLI's `usage` object of the turn, as it reported it.

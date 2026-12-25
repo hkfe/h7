@@ -476,12 +476,12 @@ fn chats(hub: &Hub, cwd: String, scope: Scope) -> ChatsListResult {
         Scope::All => CoreScope::All(cwd),
     };
     let listed = hub.chats(&scope);
-    let chats = listed.into_iter().map(|(c, e)| chat(c, e)).collect();
+    let chats = listed.into_iter().map(chat).collect();
     ChatsListResult { chats }
 }
 
 /// A chat for the protocol.
-pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat {
+pub(crate) fn chat((c, extra, backend): crate::hub::Listed) -> Chat {
     Chat {
         updated_at: c
             .modified
@@ -496,7 +496,7 @@ pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat 
         title: c.title,
         pinned: extra.pinned,
         name: extra.name,
-        backend: None,
+        backend,
     }
 }
 

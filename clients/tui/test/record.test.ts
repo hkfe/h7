@@ -63,3 +63,26 @@ test("home lists pinned chats first, marked, and follows a rename or pin made an
   await waitFor(() => shown(w).includes("Unpinned now"), "the picker to follow")
   expect(shown(w)).not.toMatch(/Unpinned now · pinned/)
 })
+
+// Nothing told a Codex chat from a Claude Code one.
+test("home and the chat picker say which agent a chat runs on, and nothing for Claude Code", async () => {
+  const backend = { id: "codex", name: "Codex" }
+  const long = "A long title that does not fit in the column of recent chats"
+  w = await world({ ...demo, chats: [{ ...chats[0]!, backend }, chats[1]!, { ...chats[2]!, title: long, backend }] })
+  await waitFor(() => w.app.recent.length === 3, "the recent chats")
+  for (const columns of [120, 80, 40]) {
+    const home = frameText(screen(w.app, columns, 30))
+    expect(home.find((row) => row.includes("Newest"))).toMatch(/2 {3}Newest chat · Codex ·* {2}\S+/)
+    expect(home.find((row) => row.includes("Middle"))).toMatch(/3 {3}Middle chat ·+ {2}\S+/)
+    expect(home.find((row) => row.includes("A lo"))).toMatch(/1 {3}A lo.*… · Codex · pinned ·* {2}\S+/)
+  }
+  press(w.app, ctrl("r"))
+  await waitFor(() => w.app.picker?.kind === "chats", "the chat picker")
+  type(w.app, "codex")
+  expect(shown(w)).toMatch(/❯ Newest chat · Codex +here/)
+  expect(shown(w)).not.toMatch(/Middle chat +here/)
+  // Opened, the thread's record says it too.
+  press(w.app, "enter")
+  await waitFor(() => w.app.session?.chat_id === "new", "the chat")
+  expect(w.app.session?.backend).toEqual(backend)
+})
