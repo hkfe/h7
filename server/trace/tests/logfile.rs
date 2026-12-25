@@ -211,3 +211,78 @@ fn a_second_writer_on_the_folder_does_not_panic() {
         assert!(name.starts_with("server.log"), "{name}");
     }
 }
+
+// Rotation happens before the write that finds the log past max_bytes,
+// and each file holds exactly the lines written while it was current, in
+// order (mutation testing: the old checks passed with `>` turned to `<`).
+#[test]
+fn each_rotated_log_holds_its_own_lines_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=10 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(
+        names(dir.path()),
+        ["server.log", "server.log.1", "server.log.2"]
+    );
+    assert_eq!(read("server.log"), line(9) + &line(10));
+    assert_eq!(read("server.log.1"), line(7) + &line(8));
+    assert_eq!(read("server.log.2"), line(5) + &line(6));
+}
+
+// "Past max_bytes" is strictly past: a log exactly at the limit takes one
+// more write before it moves aside (mutation testing: `>` vs `>=`).
+#[test]
+fn a_log_exactly_at_the_limit_is_not_rotated_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 120,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=3 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log"]);
+    log.write_all(line(4).as_bytes()).unwrap();
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log", "server.log.1"]);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(1) + &line(2) + &line(3));
+    assert_eq!(read("server.log"), line(4));
+}
+
+// Bytes already in a server.log from an earlier run count toward the
+// limit: the first write of a new run rotates a full old log.
+#[test]
+fn an_old_full_log_is_rotated_on_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("server.log"), line(0).repeat(3)).unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    log.write_all(line(1).as_bytes()).unwrap();
+    log.flush().unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(0).repeat(3));
+    assert_eq!(read("server.log"), line(1));
+}

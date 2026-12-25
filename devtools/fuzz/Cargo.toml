@@ -53,6 +53,48 @@ doc = false
 bench = false
 
 [[bin]]
+name = "contract_lines"
+path = "fuzz_targets/contract_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_lenient"
+path = "fuzz_targets/contract_lenient.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_rpc"
+path = "fuzz_targets/contract_rpc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_event_json"
+path = "fuzz_targets/contract_event_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_agents"
+path = "fuzz_targets/contract_agents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "contract_parser"
+path = "fuzz_targets/contract_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "trace_tree_root"
 path = "fuzz_targets/trace_tree_root.rs"
 test = false
