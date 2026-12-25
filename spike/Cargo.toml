@@ -34,6 +34,7 @@ tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sy
 bytes = "1"
 futures-util = { version = "0.3", features = ["sink"] }
 indexmap = "2"
+libc = "0.2"
 interprocess = { version = "2.4", features = ["tokio"] }
 serde = { version = "1", features = ["derive"] }
 tokio-tungstenite = "0.30"
