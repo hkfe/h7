@@ -31,16 +31,30 @@ pub enum ApiMessage {
 pub enum UserBlock {
     Text(String),
     /// Base64 bytes of a PNG, JPEG, GIF or WebP image.
-    Image { media_type: String, data: String },
-    ToolResult { tool_use_id: String, content: String, is_error: bool },
+    Image {
+        media_type: String,
+        data: String,
+    },
+    ToolResult {
+        tool_use_id: String,
+        content: String,
+        is_error: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AssistantBlock {
     Text(String),
     /// Passed back unchanged: the API needs earlier thinking blocks as sent.
-    Thinking { thinking: String, signature: String },
-    ToolUse { id: String, name: String, input: Value },
+    Thinking {
+        thinking: String,
+        signature: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
 }
 
 /// A tool the model may call: a plugin tool or a built-in one.
@@ -110,9 +124,10 @@ pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
         Some(ApiMessage::Assistant(_)) => return Err(BuildError::FirstNotUser),
         None => return Err(BuildError::NoMessages),
     };
-    let mut params = MessageCreateParams::new(turn.model.as_str(), [first], i64::from(turn.max_tokens))
-        .thinking(ThinkingConfigAdaptive::new().display(ThinkingDisplayMode::Summarized))
-        .output_config(OutputConfig::new().effort(effort(turn.effort)));
+    let mut params =
+        MessageCreateParams::new(turn.model.as_str(), [first], i64::from(turn.max_tokens))
+            .thinking(ThinkingConfigAdaptive::new().display(ThinkingDisplayMode::Summarized))
+            .output_config(OutputConfig::new().effort(effort(turn.effort)));
     if let Some(system) = &turn.system {
         params = params.system(system.as_str());
     }
@@ -123,8 +138,12 @@ pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
         });
     }
     for tool in &turn.tools {
-        let schema = ToolInputSchema::try_from(tool.input_schema.clone())
-            .map_err(|source| BuildError::ToolSchema { name: tool.name.clone(), source })?;
+        let schema = ToolInputSchema::try_from(tool.input_schema.clone()).map_err(|source| {
+            BuildError::ToolSchema {
+                name: tool.name.clone(),
+                source,
+            }
+        })?;
         params = params.add_tool(
             Tool::new(tool.name.as_str(), schema)
                 .description(tool.description.as_str())
@@ -136,8 +155,9 @@ pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
 
 /// A user message; tool results first, as the API requires.
 fn user(blocks: &[UserBlock]) -> Result<MessageParam, BuildError> {
-    let (results, rest): (Vec<&UserBlock>, Vec<&UserBlock>) =
-        blocks.iter().partition(|block| matches!(block, UserBlock::ToolResult { .. }));
+    let (results, rest): (Vec<&UserBlock>, Vec<&UserBlock>) = blocks
+        .iter()
+        .partition(|block| matches!(block, UserBlock::ToolResult { .. }));
     let mut content: Vec<ContentBlockParam> = Vec::with_capacity(blocks.len());
     for block in results.into_iter().chain(rest) {
         content.push(match block {
@@ -145,12 +165,14 @@ fn user(blocks: &[UserBlock]) -> Result<MessageParam, BuildError> {
             UserBlock::Image { media_type, data } => {
                 ImageBlockParam::from_base64(data.as_str(), media(media_type)?).into()
             }
-            UserBlock::ToolResult { tool_use_id, content, is_error } => {
-                ToolResultBlockParam::new(tool_use_id.as_str())
-                    .content(content.as_str())
-                    .is_error(*is_error)
-                    .into()
-            }
+            UserBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+            } => ToolResultBlockParam::new(tool_use_id.as_str())
+                .content(content.as_str())
+                .is_error(*is_error)
+                .into(),
         });
     }
     Ok(MessageParam::user(content))
@@ -161,21 +183,20 @@ fn assistant(blocks: &[AssistantBlock]) -> MessageParam {
         .iter()
         .map(|block| match block {
             AssistantBlock::Text(text) => ContentBlockParam::text(text.as_str()),
-            AssistantBlock::Thinking { thinking, signature } => {
-                ThinkingBlockParam::builder()
-                    .signature(signature.as_str())
-                    .thinking(thinking.as_str())
-                    .build()
-                    .into()
-            }
-            AssistantBlock::ToolUse { id, name, input } => {
-                ToolUseBlockParam::builder()
-                    .id(id.as_str())
-                    .name(name.as_str())
-                    .input(input.clone())
-                    .build()
-                    .into()
-            }
+            AssistantBlock::Thinking {
+                thinking,
+                signature,
+            } => ThinkingBlockParam::builder()
+                .signature(signature.as_str())
+                .thinking(thinking.as_str())
+                .build()
+                .into(),
+            AssistantBlock::ToolUse { id, name, input } => ToolUseBlockParam::builder()
+                .id(id.as_str())
+                .name(name.as_str())
+                .input(input.clone())
+                .build()
+                .into(),
         })
         .collect();
     MessageParam::assistant(content)

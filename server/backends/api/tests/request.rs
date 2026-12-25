@@ -4,14 +4,22 @@ use anthropic::transport::mock::MockHttpClient;
 use anthropic::types::messages::Message;
 use h7_backend_api::*;
 use serde_json::{Value, json};
+use std::time::Duration;
 
 /// The JSON body the SDK sends for `turn` (through its mock client: no
-/// network).
+/// network). The call sets a timeout: without one the SDK refuses a
+/// non-streaming request whose `max_tokens` is above 21,333. Plan 6B
+/// streams, so the real send path never hits that check.
 async fn sent(turn: &ApiTurn) -> Value {
     let api = MockHttpClient::new();
     api.push_message(Message::mock("ok"));
     let params = build(turn).unwrap();
-    api.client().messages().create(params).await.unwrap();
+    api.client()
+        .messages()
+        .create(params)
+        .timeout(Duration::from_secs(600))
+        .await
+        .unwrap();
     api.last_request().json()
 }
 
@@ -28,7 +36,10 @@ fn turn(messages: Vec<ApiMessage>) -> ApiTurn {
 
 #[tokio::test]
 async fn a_plain_turn_sets_model_effort_and_adaptive_thinking() {
-    let body = sent(&turn(vec![ApiMessage::User(vec![UserBlock::Text("hi".into())])])).await;
+    let body = sent(&turn(vec![ApiMessage::User(vec![UserBlock::Text(
+        "hi".into(),
+    )])]))
+    .await;
     assert_eq!(body["model"], "claude-opus-5-6");
     assert_eq!(body["max_tokens"], 64_000);
     assert_eq!(body["thinking"]["type"], "adaptive");
@@ -46,14 +57,25 @@ async fn history_replays_thinking_tool_calls_and_results_in_order() {
     let body = sent(&turn(vec![
         ApiMessage::User(vec![UserBlock::Text("list files".into())]),
         ApiMessage::Assistant(vec![
-            AssistantBlock::Thinking { thinking: "".into(), signature: "sig".into() },
+            AssistantBlock::Thinking {
+                thinking: "".into(),
+                signature: "sig".into(),
+            },
             AssistantBlock::Text("Looking.".into()),
-            AssistantBlock::ToolUse { id: "toolu_1".into(), name: "Bash".into(), input: json!({"command": "ls"}) },
+            AssistantBlock::ToolUse {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                input: json!({"command": "ls"}),
+            },
         ]),
         // The text comes first here; results must lead the message.
         ApiMessage::User(vec![
             UserBlock::Text("and be quick".into()),
-            UserBlock::ToolResult { tool_use_id: "toolu_1".into(), content: "a\nb".into(), is_error: false },
+            UserBlock::ToolResult {
+                tool_use_id: "toolu_1".into(),
+                content: "a\nb".into(),
+                is_error: false,
+            },
         ]),
     ]))
     .await;
@@ -90,7 +112,10 @@ async fn tools_are_declared_with_their_schema_and_stream_their_input() {
 #[tokio::test]
 async fn images_go_as_base64_blocks() {
     let body = sent(&turn(vec![ApiMessage::User(vec![
-        UserBlock::Image { media_type: "image/png".into(), data: "iVBORw0K".into() },
+        UserBlock::Image {
+            media_type: "image/png".into(),
+            data: "iVBORw0K".into(),
+        },
         UserBlock::Text("what is this?".into()),
     ])]))
     .await;
@@ -104,18 +129,31 @@ async fn images_go_as_base64_blocks() {
 #[test]
 fn bad_turns_are_refused_with_a_code() {
     let user = || ApiMessage::User(vec![UserBlock::Text("hi".into())]);
-    assert!(matches!(build(&turn(vec![])).unwrap_err(), BuildError::NoMessages));
     assert!(matches!(
-        build(&turn(vec![ApiMessage::Assistant(vec![AssistantBlock::Text("x".into())])])).unwrap_err(),
+        build(&turn(vec![])).unwrap_err(),
+        BuildError::NoMessages
+    ));
+    assert!(matches!(
+        build(&turn(vec![ApiMessage::Assistant(vec![
+            AssistantBlock::Text("x".into())
+        ])]))
+        .unwrap_err(),
         BuildError::FirstNotUser
     ));
     let mut zero = turn(vec![user()]);
     zero.max_tokens = 0;
     assert!(matches!(build(&zero).unwrap_err(), BuildError::MaxTokens));
-    let bmp = turn(vec![ApiMessage::User(vec![UserBlock::Image { media_type: "image/bmp".into(), data: "x".into() }])]);
+    let bmp = turn(vec![ApiMessage::User(vec![UserBlock::Image {
+        media_type: "image/bmp".into(),
+        data: "x".into(),
+    }])]);
     assert!(matches!(build(&bmp).unwrap_err(), BuildError::ImageType(t) if t == "image/bmp"));
     let mut bad_tool = turn(vec![user()]);
-    bad_tool.tools.push(ApiTool { name: "t".into(), description: String::new(), input_schema: json!("not a schema") });
+    bad_tool.tools.push(ApiTool {
+        name: "t".into(),
+        description: String::new(),
+        input_schema: json!("not a schema"),
+    });
     let error = build(&bad_tool).unwrap_err();
     assert!(matches!(&error, BuildError::ToolSchema { name, .. } if name == "t"));
     // The SDK's reason is kept as the source, not flattened into text.
