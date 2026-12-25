@@ -937,6 +937,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-statetree"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-kernel",
+ "prost",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "h7-trace"
 version = "0.5.0"
 dependencies = [
