@@ -819,14 +819,12 @@ fn check_image(tree: &StateTree) {
         );
     }
     no_leak(&back.subtree(&all, View::Client), "subtree after from_image");
-    let mut n = 0;
     for (th, m) in tree.positions() {
-        n += 1;
         assert_eq!(back.position(th), Some(*m));
         assert!(back.floor(th) >= m.seq, "floor of {th} is below its position");
         assert!(back.floor(th) >= tree.floor(th), "from_image lowered the floor of {th}");
     }
-    assert_eq!(back.positions().count(), n);
+    assert_eq!(back.positions().count(), tree.positions().count());
 }
 
 /// The node type name for an address, by its last kind.
