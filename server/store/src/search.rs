@@ -15,6 +15,11 @@ use crate::error::{Cause, StoreError};
 /// The smallest per-thread writer heap tantivy accepts.
 const MIN_HEAP_BYTES: usize = 15_000_000;
 
+/// The most hits one search returns. tantivy preallocates collector memory
+/// in proportion to the limit, so a client-supplied `usize::MAX` would
+/// otherwise panic or abort the process.
+pub const MAX_HITS: usize = 10_000;
+
 /// One log entry's searchable text and the pointer back into its log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchDoc {
@@ -35,14 +40,18 @@ pub struct SearchHit {
 }
 
 pub trait SearchIndex: Send + Sync {
-    /// Buffers docs; visible after `commit`.
+    /// Buffers docs; visible after `commit`. Not atomic: a failed add may
+    /// leave earlier docs of the batch buffered for the next `commit`.
     fn add(&self, docs: &[SearchDoc]) -> Result<(), StoreError>;
     /// Makes every buffered add and delete visible to `search`.
     fn commit(&self) -> Result<(), StoreError>;
     /// Removes every doc of `thread`, applied at the next `commit`.
     fn delete_thread(&self, thread: &str) -> Result<(), StoreError>;
     /// Best matches first; `thread` limits to one thread's docs. User text
-    /// never errors: queries are parsed leniently.
+    /// never errors: queries are parsed leniently. At most `limit` hits,
+    /// capped at [`MAX_HITS`]. User text may name other fields
+    /// (`thread:b`), but the `thread` filter still holds, so callers scope
+    /// through `thread`, not by filtering hits afterwards.
     fn search(
         &self,
         query: &str,
@@ -153,7 +162,12 @@ impl SearchIndex for TantivySearch {
         thread: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SearchHit>, StoreError> {
-        // `TopDocs::with_limit(0)` panics, so this guard stays first.
+        // tantivy allocates collector memory per segment in proportion to
+        // the limit, and `TopDocs::with_limit(0)` panics: clamp to the docs
+        // there are and to `MAX_HITS`, then return early on zero.
+        let searcher = self.reader.searcher();
+        let docs = usize::try_from(searcher.num_docs()).unwrap_or(usize::MAX);
+        let limit = limit.min(docs).min(MAX_HITS);
         if limit == 0 || query.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -172,7 +186,6 @@ impl SearchIndex for TantivySearch {
                 ]))
             }
         };
-        let searcher = self.reader.searcher();
         let top = searcher
             .search(&q, &TopDocs::with_limit(limit).order_by_score())
             .map_err(se)?;

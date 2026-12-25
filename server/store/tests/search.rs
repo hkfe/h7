@@ -43,11 +43,49 @@ fn thread_filter_limit_and_odd_queries() {
     .unwrap();
     s.commit().unwrap();
     assert_eq!(s.search("build", None, 10).unwrap().len(), 3);
-    assert_eq!(s.search("build", Some("a"), 10).unwrap().len(), 2);
+    let a = s.search("build", Some("a"), 10).unwrap();
+    assert_eq!(a.len(), 2);
+    assert!(a.iter().all(|h| h.thread == "a"));
     assert_eq!(s.search("build", None, 1).unwrap().len(), 1);
     assert!(s.search("build", None, 0).unwrap().is_empty());
     assert!(s.search("   ", None, 10).unwrap().is_empty());
-    s.search("build AND (\"unclosed", None, 10).unwrap();
+    // Lenient parsing still finds the `build` docs (all three contain it).
+    let odd = s.search("build AND (\"unclosed", None, 10).unwrap();
+    assert!(!odd.is_empty());
+    assert!(odd.iter().all(|h| [1, 2, 3].contains(&h.seq)));
+}
+
+#[test]
+fn huge_limits_are_clamped_not_fatal() {
+    let s = TantivySearch::in_memory(HEAP).unwrap();
+    // Empty index: no docs, no collector, no allocation.
+    assert!(s.search("build", None, usize::MAX).unwrap().is_empty());
+    s.add(&[
+        doc("a", 1, "build failed"),
+        doc("b", 2, "build passed"),
+        doc("a", 3, "build again"),
+    ])
+    .unwrap();
+    s.commit().unwrap();
+    assert_eq!(s.search("build", None, usize::MAX).unwrap().len(), 3);
+    assert_eq!(s.search("build", None, 1 << 40).unwrap().len(), 3);
+    assert_eq!(s.search("build", Some("a"), usize::MAX).unwrap().len(), 2);
+}
+
+#[test]
+fn hits_come_best_match_first() {
+    let s = TantivySearch::in_memory(HEAP).unwrap();
+    s.add(&[
+        doc("a", 1, "rust once among many other words here today"),
+        doc("a", 2, "rust rust rust rust"),
+        doc("a", 3, "rust rust and some words"),
+    ])
+    .unwrap();
+    s.commit().unwrap();
+    let hits = s.search("rust", None, 10).unwrap();
+    assert_eq!(hits.len(), 3);
+    assert!(hits.windows(2).all(|w| w[0].score >= w[1].score));
+    assert_eq!(hits[0].seq, 2);
 }
 
 #[test]
