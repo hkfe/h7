@@ -13,5 +13,9 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+# Model tests only: RUSTFLAGS="--cfg loom" (see src/history/cache.rs).
+[target.'cfg(loom)'.dev-dependencies]
+loom = "0.7"
+
 [lints]
 workspace = true
