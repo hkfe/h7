@@ -14,7 +14,6 @@
 mod common;
 
 use std::collections::{HashMap, HashSet};
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -37,7 +36,7 @@ impl Rng {
         Rng(seed)
     }
 
-    fn next(&mut self) -> u64 {
+    fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -47,7 +46,7 @@ impl Rng {
 
     /// Uniform enough in `0..n` for test choices.
     fn below(&mut self, n: u64) -> u64 {
-        self.next() % n.max(1)
+        self.next_u64() % n.max(1)
     }
 
     fn index(&mut self, n: usize) -> usize {
@@ -57,7 +56,7 @@ impl Rng {
     /// An independent stream for task `i`.
     fn fork(seed: u64, i: u64) -> Rng {
         let mut r = Rng::new(seed ^ i.wrapping_mul(0xA24B_AED4_963E_E407));
-        r.next();
+        r.next_u64();
         r
     }
 }
