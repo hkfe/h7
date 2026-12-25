@@ -226,7 +226,8 @@ impl Canon {
             Some(code) => {
                 self.fold("coded_notice");
                 if !KNOWN_CODES.contains(&code) {
-                    self.violations.push(format!("notice with an unknown code {code}"));
+                    self.violations
+                        .push(format!("notice with an unknown code {code}"));
                 }
             }
             None if level != Level::Info => self

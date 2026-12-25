@@ -132,7 +132,10 @@ impl Pair {
         self.canon
             .replaced_task_ends(&mut old, &new_canon, canon::finishes_subagent(&new));
         if let Some(violation) = self.canon.violations.first() {
-            return Err(format!("0.6 broke a rule: {violation}\non line {}", cut(line)));
+            return Err(format!(
+                "0.6 broke a rule: {violation}\non line {}",
+                cut(line)
+            ));
         }
         if old != new_canon {
             return Err(format!(
@@ -154,7 +157,8 @@ impl Pair {
     /// Feeds every line; the first difference, with its line number.
     pub fn lines<'a>(&mut self, lines: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
         for (n, line) in lines.into_iter().enumerate() {
-            self.line(line).map_err(|e| format!("line {}: {e}", n + 1))?;
+            self.line(line)
+                .map_err(|e| format!("line {}: {e}", n + 1))?;
         }
         Ok(())
     }
@@ -220,7 +224,9 @@ fn check_turn_starts(events: &[BackendEvent]) -> Result<(), String> {
             }
             body => {
                 if !open && opens_turn(body) {
-                    return Err(format!("main event #{i} opens a turn with no TurnStarted: {body:?}"));
+                    return Err(format!(
+                        "main event #{i} opens a turn with no TurnStarted: {body:?}"
+                    ));
                 }
                 if matches!(body, EventBody::TurnEnded { .. }) {
                     open = false;
@@ -235,7 +241,13 @@ fn check_turn_starts(events: &[BackendEvent]) -> Result<(), String> {
 /// order, out of range ones ignored), with line limit `max`, and to 0.5
 /// through the reference framing; compares the canonical events and the
 /// replies.
-pub fn stream(bytes: &[u8], cuts: &[usize], max: usize, setup: Setup, t15: bool) -> Result<(), String> {
+pub fn stream(
+    bytes: &[u8],
+    cuts: &[usize],
+    max: usize,
+    setup: Setup,
+    t15: bool,
+) -> Result<(), String> {
     let mut canon = Canon::new(t15);
     // 0.5 through the reference framing.
     let mut old = setup.old();
@@ -253,7 +265,11 @@ pub fn stream(bytes: &[u8], cuts: &[usize], max: usize, setup: Setup, t15: bool)
     }
     // 0.6 as a stream parser.
     let mut parser = Lines::with_max(setup.new_parser(), max);
-    let mut cuts: Vec<usize> = cuts.iter().copied().filter(|&c| c > 0 && c < bytes.len()).collect();
+    let mut cuts: Vec<usize> = cuts
+        .iter()
+        .copied()
+        .filter(|&c| c > 0 && c < bytes.len())
+        .collect();
     cuts.sort_unstable();
     cuts.dedup();
     let mut events = Vec::new();
@@ -261,7 +277,9 @@ pub fn stream(bytes: &[u8], cuts: &[usize], max: usize, setup: Setup, t15: bool)
     let mut from = 0;
     for to in cuts.into_iter().chain([bytes.len()]) {
         let piece = &bytes[from..to];
-        events.extend(guarded("0.6 Lines::feed", "<chunk>", || parser.feed(piece))?);
+        events.extend(guarded("0.6 Lines::feed", "<chunk>", || {
+            parser.feed(piece)
+        })?);
         new_replies.extend(StreamParser::take_replies(&mut parser));
         from = to;
     }
@@ -274,7 +292,10 @@ pub fn stream(bytes: &[u8], cuts: &[usize], max: usize, setup: Setup, t15: bool)
         return Err(format!("0.6 stream broke a rule: {violation}"));
     }
     if expected != got {
-        return Err(format!("stream events differ:\n{}", canon::explain(&expected, &got)));
+        return Err(format!(
+            "stream events differ:\n{}",
+            canon::explain(&expected, &got)
+        ));
     }
     if old_replies != new_replies {
         return Err(format!(

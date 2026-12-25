@@ -14,7 +14,7 @@ impl Rng {
         Rng(seed)
     }
 
-    pub fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -24,7 +24,7 @@ impl Rng {
 
     /// A number below `n` (`n` > 0).
     pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+        (self.next_u64() % n as u64) as usize
     }
 
     pub fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
@@ -350,8 +350,16 @@ pub fn mutate(line: &str, kind: Kind, rng: &mut Rng) -> Vec<u8> {
             }
         }
         Kind::UnknownType | Kind::UnknownSubtype => {
-            let key = if kind == Kind::UnknownType { "type" } else { "subtype" };
-            let names = if kind == Kind::UnknownType { UNKNOWN_TYPES } else { UNKNOWN_SUBTYPES };
+            let key = if kind == Kind::UnknownType {
+                "type"
+            } else {
+                "subtype"
+            };
+            let names = if kind == Kind::UnknownType {
+                UNKNOWN_TYPES
+            } else {
+                UNKNOWN_SUBTYPES
+            };
             let mut at: Vec<Vec<Step>> = (paths(&value).into_iter())
                 .filter(|p| p.last() == Some(&Step::Key(key.into())))
                 .collect();
@@ -362,7 +370,10 @@ pub fn mutate(line: &str, kind: Kind, rng: &mut Rng) -> Vec<u8> {
         }
         Kind::UnknownBlock => {
             let block = rng.pick(&odd_blocks()).clone();
-            match value["message"]["content"].as_array_mut() {
+            let content = (value.get_mut("message"))
+                .and_then(|m| m.get_mut("content"))
+                .and_then(Value::as_array_mut);
+            match content {
                 Some(blocks) if !blocks.is_empty() && rng.below(2) == 0 => {
                     let at = rng.below(blocks.len());
                     if let Some(slot) = blocks[at].get_mut("type") {
@@ -382,7 +393,11 @@ pub fn mutate(line: &str, kind: Kind, rng: &mut Rng) -> Vec<u8> {
                 }
             }
         }
-        Kind::ParentNull => set(&mut value, &[Step::Key("parent_tool_use_id".into())], Value::Null),
+        Kind::ParentNull => set(
+            &mut value,
+            &[Step::Key("parent_tool_use_id".into())],
+            Value::Null,
+        ),
         Kind::ParentMissing => {
             if let Some(map) = value.as_object_mut() {
                 map.remove("parent_tool_use_id");
@@ -390,9 +405,21 @@ pub fn mutate(line: &str, kind: Kind, rng: &mut Rng) -> Vec<u8> {
         }
         Kind::ParentOther => {
             let parent = rng
-                .pick(&[json!("toolu_task1"), json!("toolu_other"), json!(""), json!(7), json!(true), json!({}), json!(["toolu_task1"])])
+                .pick(&[
+                    json!("toolu_task1"),
+                    json!("toolu_other"),
+                    json!(""),
+                    json!(7),
+                    json!(true),
+                    json!({}),
+                    json!(["toolu_task1"]),
+                ])
                 .clone();
-            set(&mut value, &[Step::Key("parent_tool_use_id".into())], parent);
+            set(
+                &mut value,
+                &[Step::Key("parent_tool_use_id".into())],
+                parent,
+            );
         }
         Kind::WrongType => {
             let all = paths(&value);
@@ -443,7 +470,10 @@ fn raw_string(value: &Value, rng: &mut Rng) -> String {
         let at = match rng.below(3) {
             0 => 0,
             1 => text.len(),
-            _ => (0..=text.len() / 2).rev().find(|&i| text.is_char_boundary(i)).unwrap_or(0),
+            _ => (0..=text.len() / 2)
+                .rev()
+                .find(|&i| text.is_char_boundary(i))
+                .unwrap_or(0),
         };
         text.insert_str(at, MARK);
     }

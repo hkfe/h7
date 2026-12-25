@@ -128,7 +128,13 @@ fn every_fixture_matches_as_a_stream_however_cut() {
             diff_stream(&fixture.name, bytes, &[], MAX, setup);
             let mut rng = Rng::new(i as u64);
             for _ in 0..4 {
-                diff_stream(&fixture.name, bytes, &random_cuts(bytes.len(), &mut rng), MAX, setup);
+                diff_stream(
+                    &fixture.name,
+                    bytes,
+                    &random_cuts(bytes.len(), &mut rng),
+                    MAX,
+                    setup,
+                );
             }
         }
         for chunk in [1, 2, 3, 7, 64, 1000, 4096] {
@@ -165,8 +171,9 @@ fn every_line_truncated_at_every_byte() {
             let bytes = line.as_bytes();
             for cut in 0..=bytes.len() {
                 let piece = String::from_utf8_lossy(&bytes[..cut]);
-                pair.line(&piece)
-                    .unwrap_or_else(|e| panic!("{} line {} cut at {cut}: {e}", fixture.name, n + 1));
+                pair.line(&piece).unwrap_or_else(|e| {
+                    panic!("{} line {} cut at {cut}: {e}", fixture.name, n + 1)
+                });
             }
         }
     }
@@ -178,7 +185,10 @@ fn every_line_truncated_at_every_byte() {
 fn a_stream_that_ends_mid_line_matches() {
     for fixture in corpus() {
         let bytes = &fixture.bytes;
-        for end in (0..=bytes.len()).step_by(97).chain([bytes.len().saturating_sub(1)]) {
+        for end in (0..=bytes.len())
+            .step_by(97)
+            .chain([bytes.len().saturating_sub(1)])
+        {
             diff_stream(&fixture.name, &bytes[..end], &[end / 3], MAX, setup());
         }
     }
@@ -228,7 +238,9 @@ fn every_value_of_another_type() {
             let chosen: Vec<&Value> = if path.len() <= 3 {
                 options.iter().collect()
             } else {
-                (0..3).map(|k| &options[(i * 3 + k) % options.len()]).collect()
+                (0..3)
+                    .map(|k| &options[(i * 3 + k) % options.len()])
+                    .collect()
             };
             for new in chosen {
                 let mut value = value.clone();
@@ -261,7 +273,14 @@ fn unknown_types_subtypes_blocks_and_parents() {
             with(&["request", "subtype"], json!(name));
             with(&["response", "subtype"], json!(name));
         }
-        for parent in [Value::Null, json!("toolu_task1"), json!("toolu_new"), json!(""), json!(1), json!({})] {
+        for parent in [
+            Value::Null,
+            json!("toolu_task1"),
+            json!("toolu_new"),
+            json!(""),
+            json!(1),
+            json!({}),
+        ] {
             with(&["parent_tool_use_id"], parent);
         }
         let mut missing = value.clone();
@@ -273,11 +292,14 @@ fn unknown_types_subtypes_blocks_and_parents() {
             for block in mutate::odd_blocks() {
                 for at in [0, blocks.len()] {
                     let mut value = value.clone();
-                    value["message"]["content"].as_array_mut().unwrap().insert(at, block.clone());
+                    value["message"]["content"]
+                        .as_array_mut()
+                        .unwrap()
+                        .insert(at, block.clone());
                     out.push(value.to_string().into_bytes());
                 }
             }
-            for i in 0..blocks.len() {
+            for i in (0..blocks.len()).filter(|&i| blocks[i].is_object()) {
                 let mut value = value.clone();
                 value["message"]["content"][i]["type"] = json!("brand_new_block");
                 out.push(value.to_string().into_bytes());
@@ -326,18 +348,32 @@ fn duplicated_lines_crlf_bom_and_blank_lines() {
     for fixture in corpus() {
         let lines = fixture.lines();
         let twice: Vec<String> = lines.iter().flat_map(|l| [l.clone(), l.clone()]).collect();
-        let blank: Vec<String> = lines.iter().flat_map(|l| [String::new(), l.clone(), " \t".into()]).collect();
+        let blank: Vec<String> = lines
+            .iter()
+            .flat_map(|l| [String::new(), l.clone(), " \t".into()])
+            .collect();
         let bom_each: Vec<String> = lines.iter().map(|l| format!("\u{feff}{l}")).collect();
         let cr_each: Vec<String> = lines.iter().map(|l| format!("{l}\r")).collect();
         for variant in [&twice, &blank, &bom_each, &cr_each] {
             diff_lines(&fixture.name, setup(), variant);
             let bytes = variant.join("\n").into_bytes();
             diff_stream(&fixture.name, &bytes, &[], MAX, setup());
-            diff_stream(&fixture.name, &bytes, &[1, 2, 3, bytes.len() / 2], MAX, setup());
+            diff_stream(
+                &fixture.name,
+                &bytes,
+                &[1, 2, 3, bytes.len() / 2],
+                MAX,
+                setup(),
+            );
         }
         // The file with CRLF line ends, with and without a last one, and
         // with a byte order mark before its first line.
-        for (crlf, bom, last) in [(true, false, true), (true, false, false), (false, true, true), (true, true, false)] {
+        for (crlf, bom, last) in [
+            (true, false, true),
+            (true, false, false),
+            (false, true, true),
+            (true, true, false),
+        ] {
             let mut text = lines.join(if crlf { "\r\n" } else { "\n" });
             if last {
                 text.push_str(if crlf { "\r\n" } else { "\n" });
@@ -363,7 +399,13 @@ fn line_limits_hold_however_the_stream_is_cut() {
         for max in [0, 1, 2, 50, 200, 500, 1000, 2000, 4096] {
             diff_stream(&fixture.name, bytes, &[], max, setup());
             for _ in 0..3 {
-                diff_stream(&fixture.name, bytes, &random_cuts(bytes.len(), &mut rng), max, setup());
+                diff_stream(
+                    &fixture.name,
+                    bytes,
+                    &random_cuts(bytes.len(), &mut rng),
+                    max,
+                    setup(),
+                );
             }
         }
     }
@@ -394,7 +436,9 @@ fn a_line_over_the_default_limit_is_one_warning() {
         bytes.extend(text_line(len));
         bytes.extend_from_slice(end);
     }
-    bytes.extend_from_slice(br#"{"type":"assistant","message":{"content":[{"type":"text","text":"after"}]}}"#);
+    bytes.extend_from_slice(
+        br#"{"type":"assistant","message":{"content":[{"type":"text","text":"after"}]}}"#,
+    );
     let cuts: Vec<usize> = (0..bytes.len()).step_by(1 << 20).collect();
     diff_stream("over DEFAULT_MAX", &bytes, &cuts, MAX, setup());
     // Through `Lines::new` itself (the default limit), counted.
@@ -407,7 +451,15 @@ fn a_line_over_the_default_limit_is_one_warning() {
     let texts = (events.iter())
         .filter(|e| matches!(&e.body, EventBody::Text { .. }))
         .count();
-    assert_eq!((warnings, texts), (3, 3), "{:?}", bodies(events).iter().map(|b| format!("{b:?}").chars().take(80).collect::<String>()).collect::<Vec<_>>());
+    assert_eq!(
+        (warnings, texts),
+        (3, 3),
+        "{:?}",
+        bodies(events)
+            .iter()
+            .map(|b| format!("{b:?}").chars().take(80).collect::<String>())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -429,9 +481,18 @@ fn the_initialize_answer_offers_its_models() {
         .unwrap();
     let line = fixture.lines().remove(0);
     let value: Value = serde_json::from_str(&line).unwrap();
-    let listed: Vec<String> = (value["response"]["response"]["models"].as_array().unwrap().iter())
-        .filter_map(|m| m["value"].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned))
-        .collect();
+    let listed: Vec<String> = (value["response"]["response"]["models"]
+        .as_array()
+        .unwrap()
+        .iter())
+    .filter_map(|m| {
+        m["value"]
+            .as_str()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    })
+    .collect();
     let mut parser = Parser::new();
     let _ = parser.initialize(&[]);
     let events = bodies(parser.line(&line));
@@ -461,25 +522,43 @@ fn any_json() -> impl Strategy<Value = Value> {
         any::<bool>().prop_map(Value::Bool),
         any::<i64>().prop_map(|n| json!(n)),
         any::<u64>().prop_map(|n| json!(n)),
-        any::<f64>().prop_filter("finite", |f| f.is_finite()).prop_map(|f| json!(f)),
+        any::<f64>()
+            .prop_filter("finite", |f| f.is_finite())
+            .prop_map(|f| json!(f)),
         ".{0,12}".prop_map(Value::String),
         prop::sample::select(vec!["text", "type", "", "\u{1F600}"]).prop_map(|s| json!(s)),
     ];
     leaf.prop_recursive(4, 48, 6, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..6).prop_map(Value::Array),
-            prop::collection::vec((prop::sample::select(vec!["text", "type", "content", "x"]), inner), 0..6)
-                .prop_map(|pairs| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())),
+            prop::collection::vec(
+                (
+                    prop::sample::select(vec!["text", "type", "content", "x"]),
+                    inner
+                ),
+                0..6
+            )
+            .prop_map(|pairs| Value::Object(
+                pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+            )),
         ]
     })
 }
 
 /// A fixture (or the synthetic corpus) with up to three of its lines
 /// mutated and its lines maybe duplicated, dropped or swapped.
-fn mutated_lines(fixture: usize, picks: &[(Index, usize, u64)], reorder: u64) -> (String, Vec<Vec<u8>>) {
+fn mutated_lines(
+    fixture: usize,
+    picks: &[(Index, usize, u64)],
+    reorder: u64,
+) -> (String, Vec<Vec<u8>>) {
     let corpus = corpus();
     let fixture = &corpus[fixture % corpus.len()];
-    let mut lines: Vec<Vec<u8>> = fixture.lines().into_iter().map(String::into_bytes).collect();
+    let mut lines: Vec<Vec<u8>> = fixture
+        .lines()
+        .into_iter()
+        .map(String::into_bytes)
+        .collect();
     for (at, kind, seed) in picks {
         if lines.is_empty() {
             break;
