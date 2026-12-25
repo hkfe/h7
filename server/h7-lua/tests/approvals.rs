@@ -232,7 +232,11 @@ fn an_overrun_is_missing_and_a_guard_turned_off_stays_lost_until_disabled() {
     let begun = Instant::now();
     let v = ask(&mut scripts, "ls");
     // Stopped by 50 ms of CPU time, or the 2 s wall ceiling at the latest.
-    assert!(begun.elapsed() < Duration::from_secs(5), "{:?}", begun.elapsed());
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
     assert_eq!(v.missing, vec!["slow".to_string()]);
     // Three overruns turn it off: its hook is lost, and the user is told.
     ask(&mut scripts, "ls");

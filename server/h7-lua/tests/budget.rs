@@ -85,11 +85,7 @@ fn an_endless_handler_is_stopped_and_others_still_run() {
     let mut scripts = load(dir.path(), budgets(), &faults);
     let begun = Instant::now();
     let shown = tick(&mut scripts);
-    assert!(
-        begun.elapsed() < STOPPED_BY,
-        "{:?}",
-        begun.elapsed()
-    );
+    assert!(begun.elapsed() < STOPPED_BY, "{:?}", begun.elapsed());
     assert!(
         shown
             .iter()
@@ -135,11 +131,7 @@ fn pcall_cannot_swallow_the_interrupt() {
     let mut scripts = load(dir.path(), budgets(), &faults);
     let begun = Instant::now();
     let shown = tick(&mut scripts);
-    assert!(
-        begun.elapsed() < STOPPED_BY,
-        "{:?}",
-        begun.elapsed()
-    );
+    assert!(begun.elapsed() < STOPPED_BY, "{:?}", begun.elapsed());
     assert!(shown.iter().any(|n| n.contains("took longer")), "{shown:?}");
 }
 
@@ -180,11 +172,7 @@ fn an_endless_chunk_at_load_stops_and_others_load() {
     let faults = FaultBook::new();
     let begun = Instant::now();
     let mut scripts = load(dir.path(), budgets(), &faults);
-    assert!(
-        begun.elapsed() < STOPPED_BY,
-        "{:?}",
-        begun.elapsed()
-    );
+    assert!(begun.elapsed() < STOPPED_BY, "{:?}", begun.elapsed());
     assert!(scripts.loaded().contains("y.luau"));
     assert!(!scripts.loaded().contains("x.luau"));
     let shown = notices(&mut scripts);
