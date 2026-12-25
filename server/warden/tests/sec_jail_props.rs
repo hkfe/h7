@@ -68,8 +68,23 @@ fn hostile_char() -> impl Strategy<Value = char> {
 
 fn hostile_prefix() -> impl Strategy<Value = String> {
     prop::sample::select(vec![
-        "", "", "", "/", "//", r"\\?\", r"\\.\", r"\\?\UNC\", r"\\?\GLOBALROOT\", r"\\",
-        "C:", r"C:\", "C:/", r"\\?\C:\", "~/", "../", "./",
+        "",
+        "",
+        "",
+        "/",
+        "//",
+        r"\\?\",
+        r"\\.\",
+        r"\\?\UNC\",
+        r"\\?\GLOBALROOT\",
+        r"\\",
+        "C:",
+        r"C:\",
+        "C:/",
+        r"\\?\C:\",
+        "~/",
+        "../",
+        "./",
     ])
     .prop_map(str::to_string)
 }
@@ -172,10 +187,7 @@ mod trees {
         (
             prop::collection::vec(((0usize..64), prop::sample::select(NAMES)), 0..8),
             prop::collection::vec(((0usize..64), prop::sample::select(NAMES)), 0..4),
-            prop::collection::vec(
-                ((0usize..64), prop::sample::select(LINKS), target()),
-                0..6,
-            ),
+            prop::collection::vec(((0usize..64), prop::sample::select(LINKS), target()), 0..6),
         )
             .prop_map(|(dirs, files, links)| Tree { dirs, files, links })
     }

@@ -158,7 +158,14 @@ fn absolute_paths_outside_are_refused() {
 #[test]
 fn unix_absolute_paths_outside_are_refused() {
     let f = fx();
-    for p in ["/", "/etc/passwd", "//etc/passwd", "/../etc", "/tmp", "/proc/self/root"] {
+    for p in [
+        "/",
+        "/etc/passwd",
+        "//etc/passwd",
+        "/../etc",
+        "/tmp",
+        "/proc/self/root",
+    ] {
         outside(&f.jail, p);
     }
 }
@@ -209,7 +216,11 @@ fn unicode_dot_look_alikes_are_plain_names() {
         inside_at(&f.jail, name, name);
         let deeper = format!("{name}/secret.txt");
         inside_at(&f.jail, &deeper, &deeper);
-        inside_at(&f.jail, format!("{name}/{name}"), Path::new(name).join(name));
+        inside_at(
+            &f.jail,
+            format!("{name}/{name}"),
+            Path::new(name).join(name),
+        );
     }
 }
 
@@ -367,7 +378,16 @@ mod links {
         symlink(f.top.join("ws/a"), f.top.join("ws/b")).unwrap();
         symlink("self", f.top.join("ws/self")).unwrap();
         symlink("./src/../loopdir", f.top.join("ws/loopdir")).unwrap();
-        for p in ["a", "b", "a/x", "b/x/y", "self", "self/x", "loopdir", "loopdir/x"] {
+        for p in [
+            "a",
+            "b",
+            "a/x",
+            "b/x/y",
+            "self",
+            "self/x",
+            "loopdir",
+            "loopdir/x",
+        ] {
             outside(&f.jail, p);
         }
     }
@@ -506,13 +526,9 @@ mod windows {
     #[test]
     fn a_symlink_to_outside_is_refused_when_one_can_be_made() {
         let f = fx();
-        let ok = std::os::windows::fs::symlink_dir(f.top.join("out"), f.top.join("ws\\sl"))
-            .is_ok()
-            && std::os::windows::fs::symlink_file(
-                f.top.join("secret.txt"),
-                f.top.join("ws\\sf"),
-            )
-            .is_ok();
+        let ok = std::os::windows::fs::symlink_dir(f.top.join("out"), f.top.join("ws\\sl")).is_ok()
+            && std::os::windows::fs::symlink_file(f.top.join("secret.txt"), f.top.join("ws\\sf"))
+                .is_ok();
         if !ok {
             eprintln!("no symlink privilege; skipped");
             return;
@@ -573,7 +589,11 @@ mod windows {
     #[test]
     fn alternate_data_streams_stay_on_inside_files() {
         let f = fx();
-        for p in [r"src\main.rs:evil", r"src\main.rs:evil:$DATA", r"src\main.rs::$DATA"] {
+        for p in [
+            r"src\main.rs:evil",
+            r"src\main.rs:evil:$DATA",
+            r"src\main.rs::$DATA",
+        ] {
             let got = f.jail.resolve(Path::new(p)).unwrap();
             assert!(got.starts_with(f.jail.root()), "{p} -> {got:?}");
         }
@@ -629,14 +649,25 @@ mod windows {
         let f = fx();
         outside(&f.jail, r"src/..\..\secret.txt");
         outside(&f.jail, r"src\../../secret.txt");
-        outside(&f.jail, format!(r"{}/ws\src/../../secret.txt", plain(&f.top)));
+        outside(
+            &f.jail,
+            format!(r"{}/ws\src/../../secret.txt", plain(&f.top)),
+        );
         inside_at(&f.jail, r"src/.\main.rs", r"src\main.rs");
     }
 
     #[test]
     fn drive_and_root_relative_paths_are_bad() {
         let f = fx();
-        for p in ["C:foo", "C:", r"C:..\secret.txt", "c:src", r"\foo", "/foo", r"\..\x"] {
+        for p in [
+            "C:foo",
+            "C:",
+            r"C:..\secret.txt",
+            "c:src",
+            r"\foo",
+            "/foo",
+            r"\..\x",
+        ] {
             bad(&f.jail, p);
         }
     }
@@ -658,6 +689,10 @@ mod windows {
             outside(&f.jail, r"\\10.255.255.1\share\x");
             outside(&f.jail, r"\\?\UNC\10.255.255.1\share\x");
         }
-        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }
