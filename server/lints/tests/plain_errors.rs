@@ -45,9 +45,15 @@ const RULES: &[(&str, &str)] = &[
         "error turned into text",
         r"map_err\(\s*\|[^|]*\|\s*[a-z_]+\.to_string\(\)\s*\)",
     ),
-    ("error replaced by text", r#"map_err\(\s*\|[^|]*\|\s*(format!|")"#),
+    (
+        "error replaced by text",
+        r#"map_err\(\s*\|[^|]*\|\s*(format!|")"#,
+    ),
     ("anyhow or eyre", r"\b(anyhow|eyre)\s*(::|!)"),
-    ("io::Error from text", r#"io::Error::(other|new)\([^)]*(format!|")"#),
+    (
+        "io::Error from text",
+        r#"io::Error::(other|new)\([^)]*(format!|")"#,
+    ),
     (
         "catch-all text variant",
         r"^\s*(Other|Message|Msg|Generic|Custom)\s*\(\s*String\s*\)",
