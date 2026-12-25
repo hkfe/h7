@@ -1,4 +1,242 @@
-//! Atomic whole-file writes (Task 2).
+//! Every file the store writes whole goes to a temporary file of this
+//! writer's own, is synced, then renamed over the old one. A reader never
+//! sees half a file, and a write that fails (a full disk above all) leaves
+//! the old file as it was and no temporary file behind.
+//!
+//! Ported from `h7-core/src/atomic.rs` without its process-global
+//! disk-full news: the caller gets the `io::Error` (see [`is_disk_full`])
+//! and the owning actor raises a coded notice. The only global state left
+//! is the counter that names temporary files.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Writes `path` whole (see the module's doc). The new file is private to
+/// its owner on Unix, whatever the one it replaces was.
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_checked(path, bytes, || Ok(()))
+}
+
+/// [`write`], calling `before_rename` once the temporary file is synced:
+/// an error from it fails the write like any other, the old file kept.
+pub fn write_checked(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    write_via(
+        path,
+        bytes,
+        Mode::Private,
+        Flush::Yes,
+        before_rename,
+        |file, bytes| file.write_all(bytes),
+    )
+}
+
+/// [`write_checked`] for a file the user may have opened to others: a new
+/// one is private, one that replaces another on Unix has its mode.
+pub fn write_keeping_mode(
+    path: &Path,
+    bytes: &[u8],
+    before_rename: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    write_via(
+        path,
+        bytes,
+        Mode::Kept,
+        Flush::Yes,
+        before_rename,
+        |file, bytes| file.write_all(bytes),
+    )
+}
+
+/// [`write_keeping_mode`] without syncing the file to the disk first: only
+/// for a file H7 makes again whenever it is not as it should be. A reader
+/// still never sees half a file, but after a crash the file may be empty
+/// or short until it is written again.
+pub fn write_unsynced_keeping_mode(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_via(
+        path,
+        bytes,
+        Mode::Kept,
+        Flush::No,
+        || Ok(()),
+        |file, bytes| file.write_all(bytes),
+    )
+}
+
+/// Whether a write syncs its temporary file before the rename.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flush {
+    Yes,
+    No,
+}
+
+/// Who may read the new file on Unix.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Its owner only.
+    Private,
+    /// As the file it replaces (if any) allowed.
+    Kept,
+}
+
+/// Whether `error` says the disk (or the user's quota on it) is full.
+pub fn is_disk_full(error: &io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    ) {
+        return true;
+    }
+    // Some wrappers keep only the OS's code. EDQUOT differs between
+    // Unixes; std already maps it to `QuotaExceeded`.
+    #[cfg(windows)]
+    const FULL: &[i32] = &[112, 39]; // ERROR_DISK_FULL, ERROR_HANDLE_DISK_FULL
+    #[cfg(not(windows))]
+    const FULL: &[i32] = &[28]; // ENOSPC
+    error
+        .raw_os_error()
+        .is_some_and(|code| FULL.contains(&code))
+}
+
+/// The write path: a temporary file next to `path`, `put` fills it, it is
+/// synced (if asked), given the old file's mode (if asked), checked by
+/// `before_rename`, then renamed over `path`. On any error the temporary
+/// file is removed and `path` is left as it was.
+fn write_via(
+    path: &Path,
+    bytes: &[u8],
+    mode: Mode,
+    sync: Flush,
+    before_rename: impl FnOnce() -> io::Result<()>,
+    put: impl FnOnce(&mut fs::File, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (temp, mut file) = new_temp(path, &NEXT)?;
+    let written = (|| {
+        put(&mut file, bytes)?;
+        if sync == Flush::Yes {
+            file.sync_all()?;
+            #[cfg(test)]
+            SYNCS.with(|n| n.set(n.get() + 1));
+        }
+        drop(file);
+        #[cfg(unix)]
+        if matches!(mode, Mode::Kept)
+            && let Ok(meta) = fs::metadata(path)
+        {
+            let _ = fs::set_permissions(&temp, meta.permissions());
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        before_rename()?;
+        replace(&temp, path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many temporary files this thread synced.
+    static SYNCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn syncs() -> u64 {
+    SYNCS.with(std::cell::Cell::get)
+}
+
+/// A new temporary file next to `path`, named `<name>.<pid>-<n>.tmp`: the
+/// process id keeps two processes apart, the counter two writers in one.
+/// One left by a killed writer with the same name is skipped, not reused.
+fn new_temp(path: &Path, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut retries = 0;
+    loop {
+        let n = next.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_file_name(format!("{name}.{}-{n}.tmp", std::process::id()));
+        match private(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if retries < 3 && e.kind() == io::ErrorKind::AlreadyExists => retries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Removes temporary files in `dir` left by killed writers, for the files
+/// `ours` says yes to (by name). Any other file is left alone, and errors
+/// are ignored: this is best effort.
+pub fn remove_temps(dir: &Path, ours: impl Fn(&str) -> bool) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if temp_of(&name).is_some_and(&ours) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The file a temporary file `<name>.<pid>-<n>.tmp` was to become, or
+/// `None` when `name` is not a temporary file of this module.
+pub fn temp_of(name: &str) -> Option<&str> {
+    let (name, rest) = name.strip_suffix(".tmp")?.rsplit_once('.')?;
+    let (pid, n) = rest.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (!name.is_empty() && digits(pid) && digits(n)).then_some(name)
+}
+
+/// Creates `path`, which must not exist yet, readable by its owner only
+/// on Unix.
+fn private(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
+}
+
+/// Syncs `dir`, so that a rename or a new file in it survives a crash
+/// (Unix). A no-op on Windows, where the file system journals the rename.
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Renames `from` over `to`. On Windows another program (an indexer, an
+/// antivirus) may hold `to` open for a moment: the rename is tried again a
+/// few times, waiting a little longer each time.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if cfg!(windows) && tries < 10 && held_open(&e) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Whether a failed rename says another program holds the file open.
+fn held_open(error: &io::Error) -> bool {
+    const HELD: &[i32] = &[5, 32, 33]; // ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+    error.kind() == io::ErrorKind::PermissionDenied
+        || error.raw_os_error().is_some_and(|code| HELD.contains(&code))
+}
 
 #[cfg(test)]
 mod tests {
