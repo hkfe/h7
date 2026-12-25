@@ -304,7 +304,8 @@ struct MProp {
 struct MNode {
     addr: Address,
     ty: &'static NodeType,
-    /// Non-null props only: `Null` is absent.
+    /// Every stored prop. A cleared prop is stored as `Null` (a scan must
+    /// carry the clearing to clients); a prop never set is absent.
     props: BTreeMap<&'static str, MProp>,
 }
 
@@ -356,7 +357,7 @@ impl Model {
                 continue;
             }
             for (p, mp) in &n.props {
-                if n.ty.prop(p).unwrap().visibility == Visibility::Replicated {
+                if n.ty.prop(p).unwrap().visibility == Visibility::Replicated && !mp.value.is_null() {
                     out.insert((k.clone(), *p), canon(&mp.value));
                 }
             }
@@ -390,6 +391,13 @@ fn rows(changes: &[Change]) -> Vec<Row> {
         .filter_map(row)
         .filter(|r| r.2 != canon(&Value::Null))
         .collect();
+    out.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
+    out
+}
+
+/// Every `Set` row, nulls included, sorted by `(addr, prop)`.
+fn all_rows(changes: &[Change]) -> Vec<Row> {
+    let mut out: Vec<Row> = changes.iter().filter_map(row).collect();
     out.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
     out
 }
@@ -453,7 +461,7 @@ fn check_tree(tree: &StateTree, m: &Model) {
         }
     }
     want.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
-    assert_eq!(rows(&tree.subtree(&all, View::Server)), want, "server view");
+    assert_eq!(all_rows(&tree.subtree(&all, View::Server)), want, "server view");
 
     let mut nodes = BTreeSet::new();
     tree.visit(&all, View::Server, &mut |n| {
@@ -657,11 +665,9 @@ fn do_set(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, prop: usize, value
         ty,
         props: BTreeMap::new(),
     });
-    if v.is_null() {
-        node.props.remove(def.name);
-    } else {
-        node.props.insert(def.name, MProp { value: v, src, ver });
-    }
+    // A cleared prop stays as a null prop at its version: that is how a
+    // scan tells clients it went.
+    node.props.insert(def.name, MProp { value: v, src, ver });
 }
 
 fn do_remove(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, src: Option<(usize, u64)>) {
@@ -710,44 +716,41 @@ fn do_remove(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, src: Option<(us
 fn do_drop_thread(tree: &mut StateTree, m: &mut Model, t: usize) {
     let th = thread(t);
     let got = tree.drop_thread(&th);
+    let is_mine = |p: &MProp| p.src.as_ref().is_some_and(|s| s.thread == th);
+    // A node the thread set something on is "touched". It goes when every
+    // other prop is already null (a rebuild from the other logs has no
+    // value there, property 6); otherwise the thread's non-null props are
+    // cleared to null at new versions.
     let mut cleared: BTreeSet<(String, &'static str)> = BTreeSet::new();
     let mut emptied: BTreeSet<String> = BTreeSet::new();
     let mut touched: BTreeSet<String> = BTreeSet::new();
-    for (k, n) in &mut m.nodes {
-        let mine: Vec<&'static str> = n
-            .props
-            .iter()
-            .filter(|(_, p)| p.src.as_ref().is_some_and(|s| s.thread == th))
-            .map(|(name, _)| *name)
-            .collect();
-        if mine.is_empty() {
+    for (k, n) in &m.nodes {
+        if !n.props.values().any(is_mine) {
             continue;
         }
         touched.insert(k.clone());
-        for p in &mine {
-            n.props.remove(p);
-        }
-        if n.props.is_empty() {
-            // Property (6): a rebuild from the other logs has no such node.
+        if n.props.values().all(|p| is_mine(p) || p.value.is_null()) {
             emptied.insert(k.clone());
         } else {
-            for p in mine {
-                cleared.insert((k.clone(), p));
+            for (name, p) in &n.props {
+                if is_mine(p) && !p.value.is_null() {
+                    cleared.insert((k.clone(), *name));
+                }
             }
         }
     }
     let mut vers = BTreeSet::new();
-    let mut got_cleared = BTreeSet::new();
+    let mut got_cleared = BTreeMap::new();
     let mut got_removed = BTreeSet::new();
     let mut tombs = Vec::new();
     for c in &got {
         assert!(vers.insert(c.ver()));
         match c {
             Change::Set {
-                addr, prop, value, ..
+                addr, prop, value, ver, src, ..
             } => {
                 assert!(value.is_null(), "drop_thread set a value: {c:?}");
-                got_cleared.insert((addr.to_string(), *prop));
+                got_cleared.insert((addr.to_string(), *prop), (*ver, src.clone()));
             }
             Change::Removed {
                 addr, ty, ver, src,
@@ -762,13 +765,20 @@ fn do_drop_thread(tree: &mut StateTree, m: &mut Model, t: usize) {
             }
         }
     }
-    assert_eq!(got_removed, emptied, "drop_thread({th}) removes the nodes left with no non-null prop");
-    assert_eq!(got_cleared, cleared, "drop_thread({th}) clears the thread's props on the other nodes");
+    assert_eq!(got_removed, emptied, "drop_thread({th}) removes the nodes left with no other value");
+    let got_keys: BTreeSet<(String, &'static str)> = got_cleared.keys().cloned().collect();
+    assert_eq!(got_keys, cleared, "drop_thread({th}) clears the thread's props on the other nodes");
     let expect: BTreeSet<u64> = (m.version + 1..=m.version + got.len() as u64).collect();
     assert_eq!(vers, expect, "each drop_thread change gets the next version");
     m.version += got.len() as u64;
     for k in &emptied {
         m.nodes.remove(k);
+    }
+    for ((k, p), (ver, src)) in got_cleared {
+        let mp = m.nodes.get_mut(&k).unwrap().props.get_mut(p).unwrap();
+        mp.value = Value::Null;
+        mp.ver = ver;
+        mp.src = src;
     }
     tombs.sort_by_key(|t| t.ver);
     for t in tombs {
@@ -875,11 +885,6 @@ fn check_pages(tree: &StateTree, m: &Model, pattern: &str, size: usize) {
             let whole: Vec<Change> = tree.subtree(&p, view).into_iter().filter(|c| keep_it(c)).collect();
             // `subtree` is oldest change first.
             assert!(whole.windows(2).all(|w| w[0].ver() < w[1].ver()), "subtree is not in version order");
-            let all_rows = |cs: &[Change]| {
-                let mut out: Vec<Row> = cs.iter().filter_map(row).collect();
-                out.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
-                out
-            };
             assert_eq!(all_rows(&joined), all_rows(&whole), "{pattern} pages of {size} ({view:?}, filtered {filtered})");
         }
     }
