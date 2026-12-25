@@ -341,15 +341,28 @@ impl ChatPort for HubChats {
         let hub = hub(&self.me)?;
         // A Claude file, else a closed thread whose chat only H7 keeps
         // (Codex, ACP).
-        let found = hub.core.chat(chat_id).or_else(|| {
+        let t0 = std::time::Instant::now();
+        let found = hub.core.chat(chat_id);
+        eprintln!("H7PROF chatget core.chat {:?}", t0.elapsed());
+        let found = found.or_else(|| {
+            let t0 = std::time::Instant::now();
             let all = h7_core::Scope::All(PathBuf::new());
-            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
+            let out =
+                (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id);
+            eprintln!("H7PROF chatget closed_chats {:?}", t0.elapsed());
+            out
         });
         let Some((summary, extras)) = found else {
             // An open thread's chat with neither (another backend's, or a
             // first turn not written yet) is what chats.json and the thread
             // know of it.
-            return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
+            let t0 = std::time::Instant::now();
+            let infos = hub.infos();
+            eprintln!("H7PROF chatget infos {:?}", t0.elapsed());
+            let t0 = std::time::Instant::now();
+            let extras = hub.core.chat_extras();
+            eprintln!("H7PROF chatget extras {:?}", t0.elapsed());
+            return live_record(chat_id, &infos, &extras);
         };
         Some(ChatRecord {
             id: summary.id,

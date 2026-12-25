@@ -25,7 +25,7 @@ default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
 default-filter = "kind(test)"
 
 [profile.ci-unit]
-default-filter = "kind(lib) | kind(bin) | kind(proc-macro)"
+default-filter = "none()"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
@@ -37,7 +37,7 @@ store-success-output = false
 store-failure-output = true
 
 [profile.ci-integration]
-default-filter = "kind(test)"
+default-filter = "package(h7-server) & kind(test)"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"

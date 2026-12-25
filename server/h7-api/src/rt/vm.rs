@@ -448,7 +448,11 @@ impl Vm {
             if oom.get() || gate.tripped() || matches!(&out, Err(err) if out_of_memory(err)) {
                 return out;
             }
+            let tf = std::time::Instant::now();
             let flushed = Vm::checked(lua, reactive::flush(lua));
+            if tf.elapsed() > std::time::Duration::from_millis(50) {
+                eprintln!("H7PROF flush {:?}", tf.elapsed());
+            }
             match (out, flushed) {
                 (Ok(value), Ok(())) => Ok(value),
                 (Err(err), _) | (Ok(_), Err(err)) => Err(err),

@@ -1428,6 +1428,19 @@ impl Hub {
         memory: &mut Memory,
         caught_up: &BTreeMap<String, Snapshot>,
     ) -> std::io::Result<()> {
+        let t0 = std::time::Instant::now();
+        let out = self.save_in_x(memory, caught_up);
+        if t0.elapsed() > std::time::Duration::from_millis(20) {
+            eprintln!("H7PROF save_in held memory {:?}", t0.elapsed());
+        }
+        out
+    }
+
+    fn save_in_x(
+        &self,
+        memory: &mut Memory,
+        caught_up: &BTreeMap<String, Snapshot>,
+    ) -> std::io::Result<()> {
         if !memory.writes()? {
             return Ok(());
         }
@@ -1927,7 +1940,9 @@ impl Hub {
         &self,
         scope: &h7_core::Scope,
     ) -> Vec<(h7_core::ChatSummary, h7_core::ChatExtras)> {
+        let t0 = std::time::Instant::now();
         let closed = self.memory().closed_threads.clone();
+        eprintln!("H7PROF closed_chats memory {:?}", t0.elapsed());
         if closed.is_empty() {
             return Vec::new();
         }

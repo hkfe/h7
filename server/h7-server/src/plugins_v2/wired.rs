@@ -598,7 +598,17 @@ pub(super) fn prop(
     name: &'static str,
     f: impl Fn(&Lua) -> mlua::Result<Value> + 'static,
 ) -> mlua::Result<(&'static str, Function)> {
-    Ok((name, lua.create_function(move |lua, ()| f(lua))?))
+    Ok((
+        name,
+        lua.create_function(move |lua, ()| {
+            let t0 = std::time::Instant::now();
+            let out = f(lua);
+            if t0.elapsed() > std::time::Duration::from_millis(20) {
+                eprintln!("H7PROF prop {name} {:?}", t0.elapsed());
+            }
+            out
+        })?,
+    ))
 }
 
 fn sessions_table(lua: &Lua, grant: &Arc<Grant>, core: &Core) -> mlua::Result<Table> {
