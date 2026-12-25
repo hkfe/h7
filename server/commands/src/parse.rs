@@ -9,6 +9,8 @@ pub enum Line {
     Help,
     Quit,
     Version,
+    /// `/plugin ...`.
+    Plugin(crate::plugin::PluginVerb),
 }
 
 /// Why a line is not a built-in command.
@@ -54,6 +56,7 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
+        "plugin" | "plugins" => crate::plugin::parse_words(&rest).map(Line::Plugin).map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }
 }

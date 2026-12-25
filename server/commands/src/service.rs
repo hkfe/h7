@@ -52,11 +52,11 @@ impl Commands {
 
     /// Runs one line; `caller` reaches other services for it.
     pub async fn run_line<C: Caller + ?Sized>(&self, req: RunRequest, caller: &C) -> Result<RunReply, CommandsError> {
-        let _ = caller; // Task 6 (/plugin) is the first command that calls a service
         match parse(&req.line).map_err(|e| e.into_error())? {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
             Line::Version => Ok(builtin::version(&self.about, req.client.as_ref(), req.thread.as_deref())),
+            Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
     }
 }
