@@ -49,10 +49,16 @@ fn thread_filter_limit_and_odd_queries() {
     assert_eq!(s.search("build", None, 1).unwrap().len(), 1);
     assert!(s.search("build", None, 0).unwrap().is_empty());
     assert!(s.search("   ", None, 10).unwrap().is_empty());
-    // Lenient parsing still finds the `build` docs (all three contain it).
-    let odd = s.search("build AND (\"unclosed", None, 10).unwrap();
-    assert!(!odd.is_empty());
-    assert!(odd.iter().all(|h| [1, 2, 3].contains(&h.seq)));
+    // Broken syntax never errors. A required clause that matches nothing
+    // finds nothing; an optional one still finds the `build` docs.
+    assert!(
+        s.search("build AND (\"unclosed", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+    for odd in ["build \"unclosed", "build )", "build ((("] {
+        assert_eq!(s.search(odd, None, 10).unwrap().len(), 3, "{odd}");
+    }
 }
 
 #[test]
