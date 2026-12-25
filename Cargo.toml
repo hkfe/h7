@@ -53,8 +53,8 @@ prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-regex = "1"
 redb = "5"
+regex = "1"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
 semver = "1"
