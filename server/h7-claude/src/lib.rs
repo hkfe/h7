@@ -10,6 +10,7 @@ pub mod launch;
 mod parse;
 mod process;
 pub mod steer;
+mod usage;
 mod wire;
 
 pub use backend::{ClaudeBackend, ClaudeOnly, catalog, program_on};

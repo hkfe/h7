@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
 
@@ -51,6 +52,8 @@ struct Reply {
 pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRow>> {
     let mut replies: HashMap<String, Reply> = HashMap::new();
     let mut anonymous: Vec<Reply> = Vec::new();
+    let since = since_ms.unwrap_or(0);
+    let usage_key = memchr::memmem::Finder::new(b"\"usage\"");
     for project in subdirs(&claude_dir.join("projects")) {
         let mut files: Vec<PathBuf> = jsonl_files(&project).collect();
         for chat in subdirs(&project).collect::<Vec<_>>() {
@@ -61,6 +64,13 @@ pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRo
             let Ok(file) = File::open(&path) else {
                 continue;
             };
+            // Chats only grow: one last written before then has no such reply.
+            let written = (file.metadata().and_then(|m| m.modified()).ok())
+                .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+                .and_then(|at| u64::try_from(at.as_millis()).ok());
+            if written.is_some_and(|at| at < since) {
+                continue;
+            }
             let mut first = true;
             for line in BufReader::new(file).split(b'\n') {
                 let Ok(line) = line else {
@@ -73,7 +83,7 @@ pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRo
                 };
                 first = false;
                 // Cheap check before parsing: only replies carry usage.
-                if !contains(line, b"\"usage\"") {
+                if usage_key.find(line).is_none() {
                     continue;
                 }
                 let Ok(text) = std::str::from_utf8(line) else {
@@ -85,7 +95,6 @@ pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRo
             }
         }
     }
-    let since = since_ms.unwrap_or(0);
     let mut rows: BTreeMap<(String, String), UsageRow> = BTreeMap::new();
     for reply in replies.into_values().chain(anonymous) {
         if reply.at < since {
@@ -106,10 +115,6 @@ pub fn usage(claude_dir: &Path, since_ms: Option<u64>) -> io::Result<Vec<UsageRo
         row.messages += 1;
     }
     Ok(rows.into_values().collect())
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 /// Folds one line into the reply it belongs to.
@@ -201,6 +206,25 @@ mod tests {
         assert_eq!(day_of(951_782_400_000), "2000-02-29");
         assert_eq!(day_of(1_797_551_999_999), "2026-12-17");
         assert_eq!(day_of(1_797_552_000_000), "2026-12-18");
+    }
+
+    /// Not read at all: with many chats that is most of the time it takes.
+    #[test]
+    fn a_chat_last_written_before_the_days_asked_for_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects").join("p");
+        fs::create_dir_all(&project).unwrap();
+        let at = "2026-12-17T10:00:00.000Z";
+        let since = rfc3339_ms("2026-12-17T00:00:00Z").unwrap();
+        for (name, id, written) in [("old", "m1", since - 1), ("new", "m2", since)] {
+            let path = project.join(format!("{name}.jsonl"));
+            fs::write(&path, reply(id, id, at, "opus", 5, 7)).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(written))
+                .unwrap();
+        }
+        assert_eq!(usage(dir.path(), Some(since)).unwrap()[0].messages, 1);
+        assert_eq!(usage(dir.path(), None).unwrap()[0].messages, 2);
     }
 
     #[test]
