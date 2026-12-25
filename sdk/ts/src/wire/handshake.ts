@@ -24,6 +24,13 @@ export const CLIENT_FEATURES: readonly string[] = ["lane.v1", "busy.v1", "dedupe
 const utf8 = (s: string) => new TextEncoder().encode(s)
 const CONTEXT = utf8("h7 ProtoWire v1 handshake transcript")
 const SAME_VERSION = "run a client and server of the same H7 version"
+/** Plan 3's next step for a peer that breaks the handshake. */
+const BROKE_NEXT = "the peer broke the handshake; update it"
+
+/** A handshake fault by the peer, with Plan 3's next step (spec 10.2: every error has one). */
+function broke(code: "h7/wire_handshake" | "h7/wire_bad_key" | "h7/wire_bad_proof", message: string): H7Error {
+  return new H7Error(code, message, { next: BROKE_NEXT })
+}
 
 export type PeerKind = "node" | "client" | "agent"
 
@@ -108,27 +115,27 @@ function kindFromPb(k: PbPeerKind): PeerKind {
   if (k === PbPeerKind.UNSPECIFIED || k === PbPeerKind.NODE) return "node"
   if (k === PbPeerKind.CLIENT) return "client"
   if (k === PbPeerKind.AGENT) return "agent"
-  throw new H7Error("h7/wire_handshake", `unknown peer kind ${k}`)
+  throw broke("h7/wire_handshake", `unknown peer kind ${k}`)
 }
 
 /** The kind, node and address a hello or welcome claims, checked for shape. */
 function claimed(kind: PbPeerKind, node: string, addr: string): [PeerKind, Address, Address] {
   const k = kindFromPb(kind)
   const n = Address.tryParse(node)
-  if (!n?.isNode()) throw new H7Error("h7/wire_handshake", `${JSON.stringify(node)} is not a node address`)
+  if (!n?.isNode()) throw broke("h7/wire_handshake", `${JSON.stringify(node)} is not a node address`)
   const a = addr === "" ? n : Address.tryParse(addr)
-  if (!a) throw new H7Error("h7/wire_handshake", `${JSON.stringify(addr)} is not an address`)
+  if (!a) throw broke("h7/wire_handshake", `${JSON.stringify(addr)} is not an address`)
   const fits = k === "node" ? a.equals(n) : !a.isNode() && a.nodeAddress().equals(n)
-  if (!fits) throw new H7Error("h7/wire_handshake", `${a} does not fit a ${k} of ${n}`)
+  if (!fits) throw broke("h7/wire_handshake", `${a} does not fit a ${k} of ${n}`)
   return [k, n, a]
 }
 
 function checkKey(key: Uint8Array): void {
-  if (key.length !== 32) throw new H7Error("h7/wire_bad_key", `a key is 32 bytes, got ${key.length}`)
+  if (key.length !== 32) throw broke("h7/wire_bad_key", `a key is 32 bytes, got ${key.length}`)
 }
 
 function checkNonce(nonce: Uint8Array): void {
-  if (nonce.length !== 32) throw new H7Error("h7/wire_handshake", `a nonce is 32 bytes, got ${nonce.length}`)
+  if (nonce.length !== 32) throw broke("h7/wire_handshake", `a nonce is 32 bytes, got ${nonce.length}`)
 }
 
 type HsInit = NonNullable<MessageInitShape<typeof HandshakeMsgSchema>["msg"]>
@@ -144,14 +151,14 @@ async function sendMsg(conn: Conn, from: Address, kind: Kind, msg: HsInit, gen: 
 async function recvMsg(conn: Conn): Promise<[HandshakeMsg["msg"], Envelope]> {
   const env = await conn.recv()
   if (!env) throw H7Error.sdk("h7/sdk_handshake", "the connection closed during the handshake")
-  if (!env.to.equals(HANDSHAKE_ADDR)) throw new H7Error("h7/wire_handshake", "an envelope outside the handshake address")
+  if (!env.to.equals(HANDSHAKE_ADDR)) throw broke("h7/wire_handshake", "an envelope outside the handshake address")
   let msg: HandshakeMsg
   try {
     msg = fromBinary(HandshakeMsgSchema, env.payload)
   } catch (e) {
     throw H7Error.sdk("h7/sdk_decode", (e as Error).message)
   }
-  if (msg.msg.case === undefined) throw new H7Error("h7/wire_handshake", "an empty handshake message")
+  if (msg.msg.case === undefined) throw broke("h7/wire_handshake", "an empty handshake message")
   return [msg.msg, env]
 }
 
@@ -173,9 +180,15 @@ function nextFor(code: string): string {
   return "check that the server runs and that this client is paired"
 }
 
-/** The error a peer's Refusal stands for, keeping its code. */
+/**
+ * The error a peer's Refusal stands for. Only an h7/wire_* code is kept: any
+ * other (an h7/sdk_* code that retry logic treats as transient, say) becomes
+ * h7/sdk_refused with the peer's code as the cause, like Rust's from_refusal.
+ */
 function refused(r: Refusal, by: string): H7Error {
-  return new H7Error(r.code || "h7/sdk_refused", `${by} refused the link: ${r.detail || r.code || "no reason given"}`, { next: nextFor(r.code), cause: r.detail })
+  const message = `${by} refused the link: ${r.detail || r.code || "no reason given"}`
+  if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail })
+  return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail })
 }
 
 /** Races the handshake against the timeout; a timeout closes the connection so nothing stays parked on it. */
@@ -216,7 +229,7 @@ function checkWelcome(local: LocalHello, w: Extract<HandshakeMsg["msg"], { case:
   checkNonce(w.nonce)
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: w.features, required: w.required })
   const [kind, node, addr] = claimed(w.kind, w.node, w.addr)
-  if (kind !== "node") throw new H7Error("h7/wire_handshake", "only a node accepts a link")
+  if (kind !== "node") throw broke("h7/wire_handshake", "only a node accepts a link")
   return { kind, node, addr, key: w.nodeKey, ver: w.ver, features }
 }
 
@@ -243,7 +256,7 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   )
   const [first, welcomeEnv] = await recvMsg(conn)
   if (first.case === "refusal") throw refused(first.value, "the server")
-  if (first.case !== "welcome") throw new H7Error("h7/wire_handshake", `expected a welcome, got a ${first.case}`)
+  if (first.case !== "welcome") throw broke("h7/wire_handshake", `expected a welcome, got a ${first.case}`)
   let peer: Peer
   try {
     peer = checkWelcome(local, first.value)
@@ -253,9 +266,9 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   const welcome = welcomeEnv.payload
   const [proofMsg] = await recvMsg(conn)
   if (proofMsg.case === "refusal") throw refused(proofMsg.value, "the server")
-  if (proofMsg.case !== "proof") throw new H7Error("h7/wire_handshake", `expected a proof, got a ${proofMsg.case}`)
+  if (proofMsg.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${proofMsg.case}`)
   if (!(await verify(peer.key, transcript("/acceptor", hello, welcome), proofMsg.value.proof))) {
-    const sent = new H7Error("h7/wire_bad_proof", "the acceptor's proof does not verify")
+    const sent = broke("h7/wire_bad_proof", "the acceptor's proof does not verify")
     return refuse(conn, local.addr, sent, gen, H7Error.sdk("h7/sdk_handshake", "the server's proof does not verify"))
   }
   const sig = await local.signer.sign(transcript("/dialer", hello, welcome))
@@ -274,7 +287,7 @@ function checkHello(local: LocalHello, h: Extract<HandshakeMsg["msg"], { case: "
   const ver = pickVersion([MIN_VER, MAX_VER], [h.minVer, h.maxVer])
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: h.features, required: h.required })
   const [kind, node, addr] = claimed(h.kind, h.node, h.addr)
-  if (kind !== "node" && !node.equals(local.node)) throw new H7Error("h7/wire_handshake", `${addr} is not a client or agent of ${local.node}`)
+  if (kind !== "node" && !node.equals(local.node)) throw broke("h7/wire_handshake", `${addr} is not a client or agent of ${local.node}`)
   const peer: Peer = { kind, node, addr, key: h.nodeKey, ver, features }
   if (!admit(peer)) {
     const err = new H7Error("h7/wire_not_admitted", `${addr} is not admitted`, { next: nextFor("h7/wire_not_admitted") })
@@ -286,7 +299,7 @@ function checkHello(local: LocalHello, h: Extract<HandshakeMsg["msg"], { case: "
 
 async function accept(conn: Conn, local: LocalHello, admit: (peer: Peer) => boolean, gen: MsgIdGen, proofSigner: Signer): Promise<Peer> {
   const [first, helloEnv] = await recvMsg(conn)
-  if (first.case !== "hello") throw new H7Error("h7/wire_handshake", `expected a hello, got a ${first.case}`)
+  if (first.case !== "hello") throw broke("h7/wire_handshake", `expected a hello, got a ${first.case}`)
   let peer: Peer
   try {
     peer = checkHello(local, first.value, admit)
@@ -318,9 +331,9 @@ async function accept(conn: Conn, local: LocalHello, admit: (peer: Peer) => bool
   await sendMsg(conn, local.addr, "event", { case: "proof", value: { proof } }, gen)
   const [last] = await recvMsg(conn)
   if (last.case === "refusal") throw refused(last.value, "the dialer")
-  if (last.case !== "proof") throw new H7Error("h7/wire_handshake", `expected a proof, got a ${last.case}`)
+  if (last.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${last.case}`)
   if (!(await verify(peer.key, transcript("/dialer", hello, welcome), last.value.proof))) {
-    return refuse(conn, local.addr, new H7Error("h7/wire_bad_proof", "the dialer's proof does not verify"), gen)
+    return refuse(conn, local.addr, broke("h7/wire_bad_proof", "the dialer's proof does not verify"), gen)
   }
   return peer
 }

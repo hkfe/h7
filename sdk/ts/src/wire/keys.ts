@@ -26,11 +26,18 @@ function fromBase64Url(s: string): Uint8Array {
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 }
 
+/**
+ * Reads the public key from an extractable import, then keeps a second,
+ * non-extractable import of the same DER for signing, so the kept key can
+ * never be exported.
+ */
 async function importSeed(der: Uint8Array<ArrayBuffer>): Promise<[CryptoKey, Uint8Array]> {
   try {
-    const key = await crypto.subtle.importKey("pkcs8", der, ED25519, true, ["sign"])
-    const jwk = await crypto.subtle.exportKey("jwk", key)
+    const probe = await crypto.subtle.importKey("pkcs8", der, ED25519, true, ["sign"])
+    const jwk = await crypto.subtle.exportKey("jwk", probe)
+    jwk.d = ""
     if (!jwk.x) throw new Error("no public key in the exported key")
+    const key = await crypto.subtle.importKey("pkcs8", der, ED25519, false, ["sign"])
     return [key, fromBase64Url(jwk.x)]
   } catch (e) {
     throw H7Error.sdk("h7/sdk_key", (e as Error).message)
