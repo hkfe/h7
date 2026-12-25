@@ -13,8 +13,9 @@ use crate::model::{Isolation, WorkspaceAccess};
 use crate::types::{FieldType, Scalar, TypeRef};
 
 const LUAU_KEYWORDS: &[&str] = &[
-    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for", "function", "if", "in",
-    "local", "nil", "not", "or", "repeat", "return", "then", "true", "type", "typeof", "until", "while",
+    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for",
+    "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
+    "type", "typeof", "until", "while",
 ];
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
@@ -27,21 +28,37 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
     for s in &ir.services {
         let body = body(ir, s);
         bundle.push_str(&body);
-        out.push(OutFile { path: format!("luau/{}.d.luau", s.name), contents: format!("{head}\n{body}") });
+        out.push(OutFile {
+            path: format!("luau/{}.d.luau", s.name),
+            contents: format!("{head}\n{body}"),
+        });
         if !s.calls.is_empty() || !plugin_events(ir, s).is_empty() {
-            let _ = writeln!(global, "\tfunction GetService(self, name: \"{0}\"): {0}", s.name);
+            let _ = writeln!(
+                global,
+                "\tfunction GetService(self, name: \"{0}\"): {0}",
+                s.name
+            );
         }
     }
     global.push_str("end\n\ndeclare h7: H7\n");
-    out.push(OutFile { path: "luau/h7-services.d.luau".to_string(), contents: bundle });
-    out.push(OutFile { path: "luau/Global.d.luau".to_string(), contents: global });
+    out.push(OutFile {
+        path: "luau/h7-services.d.luau".to_string(),
+        contents: bundle,
+    });
+    out.push(OutFile {
+        path: "luau/Global.d.luau".to_string(),
+        contents: global,
+    });
     out
 }
 
 /// Every event whose message holds no secret (validation already refuses
 /// secrets in events). Task 11's Luau bindings must use the same filter.
 pub fn plugin_events<'a>(ir: &Ir, s: &'a Service) -> Vec<&'a Event> {
-    s.events.iter().filter(|e| !ir.message_has_secret(&s.key, &e.message)).collect()
+    s.events
+        .iter()
+        .filter(|e| !ir.message_has_secret(&s.key, &e.message))
+        .collect()
 }
 
 pub fn luau_type(ir: &Ir, ft: &FieldType) -> String {
@@ -78,7 +95,11 @@ pub fn reply_type(ir: &Ir, s: &Service, reply: &Message) -> String {
 }
 
 fn param(name: &str) -> String {
-    if LUAU_KEYWORDS.contains(&name) { format!("{name}_") } else { name.to_string() }
+    if LUAU_KEYWORDS.contains(&name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
 }
 
 fn doc(o: &mut String, indent: &str, text: &str) {
@@ -108,15 +129,29 @@ fn body(ir: &Ir, s: &Service) -> String {
     let _ = writeln!(o, "-- {} {}: {}\n", s.name, s.version, first_line(&s.doc));
     for e in &s.enums {
         doc(&mut o, "", &e.doc);
-        let values = e.values.iter().map(|v| format!("\"{}\"", v.name)).collect::<Vec<_>>().join(" | ");
+        let values = e
+            .values
+            .iter()
+            .map(|v| format!("\"{}\"", v.name))
+            .collect::<Vec<_>>()
+            .join(" | ");
         let _ = writeln!(o, "export type {}{} = {values}\n", s.name, e.name);
     }
-    for m in s.messages.iter().filter(|m| m.origin == Origin::Type || (m.origin == Origin::Reply && m.fields.len() > 1)) {
+    for m in s
+        .messages
+        .iter()
+        .filter(|m| m.origin == Origin::Type || (m.origin == Origin::Reply && m.fields.len() > 1))
+    {
         doc(&mut o, "", &m.doc);
         let _ = writeln!(o, "export type {}{} = {{", s.name, m.name);
         for f in &m.fields {
             doc(&mut o, "\t", &f.doc);
-            let _ = writeln!(o, "\t{}: {},", f.name.to_upper_camel_case(), luau_type(ir, &f.ty));
+            let _ = writeln!(
+                o,
+                "\t{}: {},",
+                f.name.to_upper_camel_case(),
+                luau_type(ir, &f.ty)
+            );
         }
         o.push_str("}\n\n");
     }
@@ -126,7 +161,9 @@ fn body(ir: &Ir, s: &Service) -> String {
     }
     let _ = writeln!(o, "declare extern type {} with", s.name);
     for c in &s.calls {
-        let (Some(req), Some(rep)) = (s.message(&c.request), s.message(&c.reply)) else { continue };
+        let (Some(req), Some(rep)) = (s.message(&c.request), s.message(&c.reply)) else {
+            continue;
+        };
         doc(&mut o, "\t", &c.doc);
         let _ = writeln!(o, "\t--- @tool {}", c.requires.tool);
         match c.requires.workspace {
@@ -156,19 +193,34 @@ fn body(ir: &Ir, s: &Service) -> String {
             o.push_str("\t--- @stream\n");
         }
         let _ = writeln!(o, "\t--- @since {}", since(s));
-        let params: String = req.fields.iter().map(|f| format!(", {}: {}", param(&f.name), luau_type(ir, &f.ty))).collect();
+        let params: String = req
+            .fields
+            .iter()
+            .map(|f| format!(", {}: {}", param(&f.name), luau_type(ir, &f.ty)))
+            .collect();
         let wrap = if c.stream { "Stream" } else { "Future" };
-        let _ = writeln!(o, "\tfunction {}(self{params}): {wrap}<{}>", c.name.to_upper_camel_case(), reply_type(ir, s, rep));
+        let _ = writeln!(
+            o,
+            "\tfunction {}(self{params}): {wrap}<{}>",
+            c.name.to_upper_camel_case(),
+            reply_type(ir, s, rep)
+        );
     }
     for e in events {
-        let Some(m) = s.message(&e.message) else { continue };
+        let Some(m) = s.message(&e.message) else {
+            continue;
+        };
         doc(&mut o, "\t", &e.doc);
         o.push_str("\t--- @signal\n");
         let _ = writeln!(o, "\t--- @since {}", since(s));
         let types = if m.fields.is_empty() {
             "()".to_string()
         } else {
-            m.fields.iter().map(|f| luau_type(ir, &f.ty)).collect::<Vec<_>>().join(", ")
+            m.fields
+                .iter()
+                .map(|f| luau_type(ir, &f.ty))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         let _ = writeln!(o, "\t{}: Signal<{types}>", e.name.to_upper_camel_case());
     }

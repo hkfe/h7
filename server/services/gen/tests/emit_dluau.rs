@@ -31,10 +31,15 @@ fn methods_events_and_types() {
     assert!(sample.contains("\tfunction Watch(self, prefix: string?): Stream<SampleItem>\n"));
     assert!(sample.contains("\t--- @tool sample:write\n\t--- @workspace write\n\t--- @error h7/sample_missing\n\t--- @error h7/conflict\n"));
     assert!(sample.contains("\t--- @tokens\n\t--- @wall_clock\n\t--- @spawns\n"));
-    assert!(sample.contains("\t--- @tool sample:secrets\n\t--- @workspace read\n\t--- @isolation I1\n\t--- @vault\n"));
+    assert!(sample.contains(
+        "\t--- @tool sample:secrets\n\t--- @workspace read\n\t--- @isolation I1\n\t--- @vault\n"
+    ));
     assert!(sample.contains("\t--- @since 1.0\n"));
     assert!(sample.contains("\tRenamed: Signal<string, string>\n"));
-    assert!(sample.contains("\tKeyRotated: Signal<string>\n"), "server-only events reach plugins, which run on the server");
+    assert!(
+        sample.contains("\tKeyRotated: Signal<string>\n"),
+        "server-only events reach plugins, which run on the server"
+    );
     let other = file(&files, "luau/Other.d.luau");
     assert!(other.contains("export type OtherBlob = {\n\tHash: buffer,\n"));
     assert!(!other.contains("declare extern type"));
@@ -45,7 +50,10 @@ fn methods_events_and_types() {
     let global = file(&files, "luau/Global.d.luau");
     assert!(global.contains("declare extern type H7 with\n"));
     assert!(global.contains("\tfunction GetService(self, name: \"Sample\"): Sample\n"));
-    assert!(!global.contains("\"Other\""), "a service with no calls or events has no table");
+    assert!(
+        !global.contains("\"Other\""),
+        "a service with no calls or events has no table"
+    );
     assert!(global.ends_with("end\n\ndeclare h7: H7\n"));
 }
 
@@ -55,7 +63,10 @@ fn methods_events_and_types() {
 #[ignore = "downloads luau-lsp: run with --include-ignored on the devbox"]
 fn golden_definitions_type_check_in_luau_lsp() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/luau/check.sh");
-    let status = std::process::Command::new("bash").arg(&script).status().unwrap();
+    let status = std::process::Command::new("bash")
+        .arg(&script)
+        .status()
+        .unwrap();
     assert!(status.success(), "tests/luau/check.sh failed");
 }
 
@@ -64,7 +75,13 @@ fn luau_keywords_are_renamed() {
     let f = load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"2.3.4\"\ndoc = \"t\"\n[calls.c]\nargs = { end = { n = 1, type = \"string\" } }\nreturns = { a = { n = 1, type = \"u32\" }, b = { n = 2, type = \"bool\" } }\n").unwrap();
     let ir = ir::lower(&[f]).unwrap();
     let text = &dluau::emit(&ir)[0].contents;
-    assert!(text.contains("\tfunction C(self, end_: string): Future<TCReply>\n"), "{text}");
-    assert!(text.contains("export type TCReply = {\n\tA: number,\n\tB: boolean,\n}\n"), "{text}");
+    assert!(
+        text.contains("\tfunction C(self, end_: string): Future<TCReply>\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("export type TCReply = {\n\tA: number,\n\tB: boolean,\n}\n"),
+        "{text}"
+    );
     assert!(text.contains("\t--- @since 2.3\n"));
 }
