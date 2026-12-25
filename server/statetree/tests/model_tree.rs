@@ -1014,3 +1014,74 @@ proptest! {
         run(&patterns, &ops);
     }
 }
+
+// ------------------------------------------- shrunk failures, kept as tests
+
+const JOB1: &str = "h7://you/box/job/1";
+
+fn t0(seq: u64) -> Option<Src> {
+    Some(Src {
+        thread: thread(0),
+        seq,
+    })
+}
+
+fn t1(seq: u64) -> Option<Src> {
+    Some(Src {
+        thread: thread(1),
+        seq,
+    })
+}
+
+/// Shrunk: `[Set job/1 state = Null]`. Null is absent, so clearing a prop
+/// that is not there is a same-value set: no change, no version, and no
+/// ghost node with only null props.
+#[test]
+fn clearing_an_absent_prop_is_no_change() {
+    let mut t = StateTree::with_tombstones(types(), CAP);
+    assert_eq!(t.set(&addr(JOB1), "state", Value::Null, None).unwrap(), None);
+    assert_eq!(t.version(), 0);
+    assert!(!t.exists(&addr(JOB1)), "no ghost node");
+    t.set(&addr(JOB1), "state", "a".into(), None).unwrap().unwrap();
+    assert_eq!(t.set(&addr(JOB1), "count", Value::Null, None).unwrap(), None);
+    assert_eq!(t.version(), 1);
+}
+
+/// A float that is `NaN` is the same value as itself: setting it again is
+/// no change (with `==` every repeat bumped the version and was resent).
+/// `-0.0` and `0.0` encode differently, so one after the other is a change.
+#[test]
+fn floats_compare_by_encoding() {
+    let mut t = StateTree::with_tombstones(types(), CAP);
+    t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None).unwrap().unwrap();
+    assert_eq!(t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None).unwrap(), None);
+    assert_eq!(t.version(), 1);
+    t.set(&addr(JOB1), "ratio", Value::F64(0.0), None).unwrap().unwrap();
+    let c = t.set(&addr(JOB1), "ratio", Value::F64(-0.0), None).unwrap();
+    assert!(c.is_some(), "-0.0 after 0.0 is a change");
+    assert_eq!(canon(t.get(&addr(JOB1), "ratio").unwrap()), canon(&Value::F64(-0.0)));
+}
+
+/// `drop_thread` must not leave a node whose props are all null. Here
+/// `count` was set by t1 and then cleared (it stays as a null prop), so
+/// t0's `state` is the node's only value: dropping t0 removes the node.
+#[test]
+fn drop_thread_removes_a_node_left_with_only_null_props() {
+    let mut t = StateTree::with_tombstones(types(), CAP);
+    t.set(&addr(JOB1), "state", "a".into(), t0(1)).unwrap().unwrap();
+    t.set(&addr(JOB1), "count", Value::U64(1), t1(1)).unwrap().unwrap();
+    t.set(&addr(JOB1), "count", Value::Null, t1(2)).unwrap().unwrap();
+    let changes = t.drop_thread(&thread(0));
+    assert!(!t.exists(&addr(JOB1)), "a ghost node with only null props is left");
+    assert!(
+        matches!(changes.as_slice(), [Change::Removed { addr: a, .. }] if *a == addr(JOB1)),
+        "one removal: {changes:?}"
+    );
+    // A node that keeps another thread's value stays, with t0's prop cleared.
+    t.set(&addr(JOB1), "state", "a".into(), t0(3)).unwrap().unwrap();
+    t.set(&addr(JOB1), "count", Value::U64(7), t1(3)).unwrap().unwrap();
+    t.drop_thread(&thread(0));
+    assert!(t.exists(&addr(JOB1)));
+    assert_eq!(t.get(&addr(JOB1), "state").cloned().unwrap_or(Value::Null), Value::Null);
+    assert_eq!(t.get(&addr(JOB1), "count"), Some(&Value::U64(7)));
+}
