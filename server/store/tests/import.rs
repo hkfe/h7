@@ -238,17 +238,15 @@ async fn an_append_racing_the_import_keeps_one_valid_chain() {
             // Load the thread first, so the import's early check passes and the
             // append lands while the write runs on its blocking thread.
             assert_eq!(s.head(&a).await.unwrap().0, 0);
-            let (imported, append) = tokio::join!(
-                s.import_thread(&a, (1..=N).map(old).collect()),
-                async {
+            let (imported, append) =
+                tokio::join!(s.import_thread(&a, (1..=N).map(old).collect()), async {
                     for _ in 0..yields {
                         tokio::task::yield_now().await;
                     }
                     s.append(&a, NewEntry::new(a.clone(), "user", Bytes::from("live")))
                         .await
                         .unwrap()
-                }
-            );
+                });
             match imported {
                 Ok(last) => {
                     assert_eq!(last.seq, N);
