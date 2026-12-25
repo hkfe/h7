@@ -656,11 +656,28 @@ enum HotOff {
 enum Fault {
     Num(usize, Off),
     Hot(HotOff),
-    Unknown { isolation: bool, name: String },
-    WrongType { target: usize, pick: usize },
-    Unenforceable { key: usize, level: Level, max: Level },
-    AboveMax { key: usize, level: Level, max: Level },
-    NotATable { isolation: bool, pick: usize },
+    Unknown {
+        isolation: bool,
+        name: String,
+    },
+    WrongType {
+        target: usize,
+        pick: usize,
+    },
+    Unenforceable {
+        key: usize,
+        level: Level,
+        max: Level,
+    },
+    AboveMax {
+        key: usize,
+        level: Level,
+        max: Level,
+    },
+    NotATable {
+        isolation: bool,
+        pick: usize,
+    },
     RateKey(&'static str),
     RateValue(&'static str),
     Syntax(&'static str),
@@ -686,14 +703,7 @@ const HOT_BAD: [&str; 8] = [
     "{ a = 1 }",
 ];
 const ISO_BAD: [&str; 8] = [
-    "3",
-    "true",
-    "\"I5\"",
-    "\"i1\"",
-    "\"I1 \"",
-    "\"\"",
-    "[\"I1\"]",
-    "1.0",
+    "3", "true", "\"I5\"", "\"i1\"", "\"I1 \"", "\"\"", "[\"I1\"]", "1.0",
 ];
 const RATE_TABLE_BAD: [&str; 4] = ["5", "\"x\"", "[1]", "true"];
 const NOT_A_TABLE: [&str; 6] = ["5", "\"x\"", "[1, 2]", "true", "[]", "1979-05-27"];
@@ -894,7 +904,10 @@ fn apply(f: &Fault, m: &mut Model, ram: u64) -> (Injected, WantErr) {
             m.iso[*key] = None;
             m.iso[2] = Some(*max);
             (
-                at(Place::Isolation, format!("{} = \"{level}\"", ISO_KEYS[*key])),
+                at(
+                    Place::Isolation,
+                    format!("{} = \"{level}\"", ISO_KEYS[*key]),
+                ),
                 WantErr::Unenforceable {
                     key: ISO_KEYS[*key],
                     level: *level,
@@ -907,7 +920,10 @@ fn apply(f: &Fault, m: &mut Model, ram: u64) -> (Injected, WantErr) {
             let other = 1 - key;
             m.iso[other] = m.iso[other].map(|l| l.min(*max));
             (
-                at(Place::Isolation, format!("{} = \"{level}\"", ISO_KEYS[*key])),
+                at(
+                    Place::Isolation,
+                    format!("{} = \"{level}\"", ISO_KEYS[*key]),
+                ),
                 WantErr::AboveMax {
                     key: ISO_KEYS[*key],
                     level: *level,
@@ -997,13 +1013,7 @@ fn cased(s: &str, t: &mut Tape) -> String {
         1 => s.to_ascii_lowercase(),
         _ => s
             .chars()
-            .map(|c| {
-                if t.bit() {
-                    c.to_ascii_uppercase()
-                } else {
-                    c
-                }
-            })
+            .map(|c| if t.bit() { c.to_ascii_uppercase() } else { c })
             .collect(),
     }
 }
@@ -1043,11 +1053,7 @@ fn env_vars(m: &Model, tape: &[u8]) -> Vec<(String, String, String)> {
                 1 => format!("\"{l}\""),
                 _ => format!("'{l}'"),
             };
-            out.push((
-                format!("{p}{}", cased(k, t)),
-                v,
-                format!("isolation.{k}"),
-            ));
+            out.push((format!("{p}{}", cased(k, t)), v, format!("isolation.{k}")));
         }
     }
     out
@@ -1096,8 +1102,21 @@ fn env_name() -> impl Strategy<Value = OsString> {
 fn env_value() -> impl Strategy<Value = OsString> {
     prop_oneof![
         prop::sample::select(vec![
-            "", "0", "1", "auto", "\"auto\"", "I0", "I2", "I4", "'I1'", "2048", "-1",
-            "1\nfoo = 2", "{ per_minute = 1 }", "[1]", "18446744073709551615",
+            "",
+            "0",
+            "1",
+            "auto",
+            "\"auto\"",
+            "I0",
+            "I2",
+            "I4",
+            "'I1'",
+            "2048",
+            "-1",
+            "1\nfoo = 2",
+            "{ per_minute = 1 }",
+            "[1]",
+            "18446744073709551615",
         ])
         .prop_map(OsString::from),
         ".{0,24}".prop_map(OsString::from),
@@ -1521,14 +1540,49 @@ fn the_renderer_marks_the_fault_line() {
     };
     let (text, line) = render(&m, Some(&inj), &[]);
     let n = line.unwrap();
-    assert_eq!(text.lines().nth(n - 1).map(str::trim), Some("mailbox = 0"), "{text}");
+    assert_eq!(
+        text.lines().nth(n - 1).map(str::trim),
+        Some("mailbox = 0"),
+        "{text}"
+    );
 }
 
 #[test]
 fn a_syntax_error_names_its_line() {
     // The baseline the property relies on: the parser reports the line.
-    let e = load(FAULT, "[limits]\nmailbox = 3\nbroken = \"open\n", Host { total_ram_mb: 0 })
-        .unwrap_err();
+    let e = load(
+        FAULT,
+        "[limits]\nmailbox = 3\nbroken = \"open\n",
+        Host { total_ram_mb: 0 },
+    )
+    .unwrap_err();
     assert!(matches!(e, ConfigError::Toml { .. }), "{e:?}");
+    assert!(mentions_line(&chain(&e), 3), "{}", chain(&e));
+}
+
+/// Regression: a bad key or type in `[limits]` or `[isolation]` was found
+/// in the parsed table, which has no positions, so the error named no line
+/// (found by `one_fault_is_the_right_coded_error`).
+#[test]
+fn a_shape_error_names_its_line() {
+    let host = Host { total_ram_mb: 0 };
+    for (text, line) in [
+        ("[limits]\nmailbox = 3\nmailboxes = 3\n", 3),
+        ("# c\n[isolation]\n\ndefault = \"I9\"", 4),
+        ("[ui]\nx = 1\n[limits]\nhot_memory_mb = \"lots\"", 4),
+        ("[limits]\nrate = 5\n[isolation]\nmax = \"I1\"", 2),
+    ] {
+        let e = load(FAULT, text, host).unwrap_err();
+        assert!(matches!(e, ConfigError::Shape { .. }), "{e:?}");
+        assert!(mentions_line(&chain(&e), line), "{text:?}: {}", chain(&e));
+    }
+    let home = tempfile::tempdir().unwrap();
+    let path = h7_config::config_path(home.path());
+    std::fs::write(&path, "[limits]\n\n  warm_threads = -1\n").unwrap();
+    let e = Layer::file(&path).unwrap_err();
+    assert!(
+        matches!(&e, ConfigError::Shape { at: Source::File(p), section: "limits", .. } if *p == path),
+        "{e:?}"
+    );
     assert!(mentions_line(&chain(&e), 3), "{}", chain(&e));
 }

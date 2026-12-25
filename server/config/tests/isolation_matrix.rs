@@ -39,7 +39,9 @@ fn every_enforce() -> Vec<Enforce> {
 
 /// `None` (unset) and each level.
 fn every_setting() -> Vec<Option<Level>> {
-    std::iter::once(None).chain(L.iter().copied().map(Some)).collect()
+    std::iter::once(None)
+        .chain(L.iter().copied().map(Some))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +151,10 @@ fn check_start(
     match got {
         Ok(e) => {
             assert_eq!(e.asked, asked, "asked is what was asked for: {what}");
-            assert!(e.runs_as <= e.asked, "never runs stricter than asked: {what}");
+            assert!(
+                e.runs_as <= e.asked,
+                "never runs stricter than asked: {what}"
+            );
             if e.runs_as != e.asked {
                 assert_eq!(
                     (e.asked, e.runs_as, can.worktrees),
@@ -316,7 +321,11 @@ fn every_setting_and_split_loads_as_the_model_says() {
                             ok += 1;
                             assert_eq!(*c.isolation(), want, "{what}");
                             for i in 0..3 {
-                                assert_eq!(c.origin(&format!("isolation.{}", KEYS[i])), at[i], "{what}");
+                                assert_eq!(
+                                    c.origin(&format!("isolation.{}", KEYS[i])),
+                                    at[i],
+                                    "{what}"
+                                );
                             }
                             if s.is_none() {
                                 assert_eq!(
@@ -447,10 +456,14 @@ fn the_check_order_is_looser_then_above_max_then_unavailable() {
         max: Level::I1,
     };
     // Looser and above max: looser wins.
-    let e = iso.child(Level::I4, Some(Level::I3), Enforce::V0_6).unwrap_err();
+    let e = iso
+        .child(Level::I4, Some(Level::I3), Enforce::V0_6)
+        .unwrap_err();
     assert_eq!(e.code(), ISOLATION_LOOSER);
     // Above max and unenforceable: above max wins.
-    let e = iso.child(Level::I0, Some(Level::I3), Enforce::V0_6).unwrap_err();
+    let e = iso
+        .child(Level::I0, Some(Level::I3), Enforce::V0_6)
+        .unwrap_err();
     assert_eq!(e.code(), ISOLATION_ABOVE_MAX);
     // A parent above max asking for nothing: above max, not clamped.
     let e = iso.child(Level::I3, None, Enforce::V0_6).unwrap_err();
@@ -462,8 +475,13 @@ fn the_check_order_is_looser_then_above_max_then_unavailable() {
         }
     );
     // Within max but unenforceable.
-    let iso = Isolation { max: Level::I4, ..iso };
-    let e = iso.child(Level::I0, Some(Level::I4), Enforce::V0_6).unwrap_err();
+    let iso = Isolation {
+        max: Level::I4,
+        ..iso
+    };
+    let e = iso
+        .child(Level::I0, Some(Level::I4), Enforce::V0_6)
+        .unwrap_err();
     assert_eq!(e.code(), ISOLATION_UNAVAILABLE);
 }
 
