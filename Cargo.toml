@@ -8,6 +8,7 @@ members = [
     "server/backends/claude",
     "server/backends/contract",
     "server/config",
+    "server/identity",
     "server/kernel",
     "server/wire",
     "server/services/gen",
@@ -30,9 +31,11 @@ rust-version = "1.95"
 [workspace.dependencies]
 blake3 = "1"
 bytes = "1"
+ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.4"
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
@@ -70,6 +73,7 @@ tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+zeroize = "1.8"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
