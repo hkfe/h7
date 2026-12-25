@@ -57,7 +57,12 @@ impl<S: Eq + Hash + Clone, V> SenderCache<S, V> {
     /// use this cache.
     pub fn retain_senders(&self, mut keep: impl FnMut(&S) -> bool) {
         let mut inner = self.lock();
-        let gone: Vec<S> = inner.iter().map(|(s, _)| s).filter(|s| !keep(s)).cloned().collect();
+        let gone: Vec<S> = inner
+            .iter()
+            .map(|(s, _)| s)
+            .filter(|s| !keep(s))
+            .cloned()
+            .collect();
         for s in gone {
             inner.pop(&s);
         }

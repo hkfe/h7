@@ -19,7 +19,10 @@ fn another_sender_or_another_link_cannot_use_it() {
     let c: Cache<u32> = SenderCache::new(4, 4);
     c.insert(&(0, "a"), 1, Arc::new(10));
     assert!(c.get(&(0, "b"), 1).is_none());
-    assert!(c.get(&(1, "a"), 1).is_none(), "same address on another link");
+    assert!(
+        c.get(&(1, "a"), 1).is_none(),
+        "same address on another link"
+    );
 }
 
 #[test]

@@ -1191,6 +1191,7 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "lru",
  "tempfile",
  "thiserror",
 ]
