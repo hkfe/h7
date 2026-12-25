@@ -200,7 +200,47 @@ local function record(session: Session, result: TurnResult)
 	end
 end
 
-Sessions.TurnEnded:Connect(record)
+-- Turns of new chats that ended before the chat's id reached usage, by
+-- session id, and the connection that waits for the id.
+local early: { [string]: { results: { TurnResult }, conn: Connection } } = {}
+
+local function forget(session: Session)
+	local held = early[session.Id]
+	if held then
+		early[session.Id] = nil
+		held.conn:Disconnect()
+	end
+end
+
+Sessions.TurnEnded:Connect(function(session: Session, result: TurnResult)
+	if session.ChatId:Get() ~= nil then
+		record(session, result)
+		return
+	end
+	local held = early[session.Id]
+	if held then
+		table.insert(held.results, result)
+		return
+	end
+	early[session.Id] = {
+		results = { result },
+		conn = session.ChatId.Changed:Connect(function(id: string?)
+			local now = early[session.Id]
+			if id == nil or now == nil then
+				return
+			end
+			forget(session)
+			for _, turn in now.results do
+				record(session, turn)
+			end
+		end),
+	}
+end)
+
+-- A thread that ended before its chat had an id.
+Sessions.Ended:Connect(function(session: Session, _why: string)
+	forget(session)
+end)
 
 -- Threads with a turn since since_ms, most costly first.
 local function threads(sinceMs: number): { Group }
@@ -242,6 +282,8 @@ type View = {
 	tab: Value<string>,
 	selected: Value<string?>,
 	reading: boolean,
+	-- Whether its screen was opened: until then, a close is the one before.
+	opened: boolean,
 }
 
 -- What each window shows, by window id.
@@ -576,7 +618,11 @@ local screen = UI:Screen({
 })
 
 screen.Closed:Connect(function(win: Window)
-	views[win.Id] = nil
+	-- /usage right after esc: the close is heard once the new view is there.
+	local view = views[win.Id]
+	if view and view.opened then
+		views[win.Id] = nil
+	end
 end)
 
 Input:Command({
@@ -602,13 +648,15 @@ Input:Command({
 			tab = h7.Root:Value("day"),
 			selected = h7.Root:Value(nil :: string?),
 			reading = false,
+			opened = false,
 		}
 		views[win.Id] = view
 		-- A command's Run cannot wait: the read is awaited in a task.
 		Tasks:Spawn(function()
 			if read(win, view) then
+				view.opened = true
 				screen:Open(win)
-			else
+			elseif views[win.Id] == view then
 				views[win.Id] = nil
 			end
 		end)

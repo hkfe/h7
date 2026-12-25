@@ -37,6 +37,8 @@ use mlua::{
 
 use mlua::thread::ThreadStatus;
 
+use h7_api::rt::overran;
+
 use super::api::{Grant, TasksHost, bad_argument, thrown};
 use super::{Clock, error_value, leading_code};
 
@@ -484,7 +486,7 @@ impl TasksService {
 
     /// Drops the parked tasks past their wall cap, fires the timers due
     /// now, then runs every queued task slice (including those the slices
-    /// queue) up to a limit.
+    /// queue) up to a limit, or until one ran past the entry's deadline.
     pub fn pump(&self, lua: &Lua) -> mlua::Result<Pump> {
         let book = book(lua);
         let now = self.clock.mono_ms();
@@ -523,7 +525,9 @@ impl TasksService {
                 fire(&mut b, id, now);
             }
         }
-        while pump.ran < MAX_JOBS {
+        // Past the entry's deadline every slice is stopped at once, whatever
+        // it does: those left wait for the next pump.
+        while pump.ran < MAX_JOBS && !overran(lua) {
             let Some(job) = book.borrow_mut().ready.pop_front() else {
                 break;
             };
@@ -946,12 +950,19 @@ impl TasksHost for TasksService {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use h7_api::rt::{Budgets, Entry, Fault, Vm, VmConfig};
+
     use super::*;
     use crate::services::FakeClock;
 
     /// A VM with `Tasks` as `h7:GetService("Tasks")` gives it, and `out`.
     fn vm() -> (Lua, Arc<TasksService>, FakeClock) {
         let lua = Lua::new();
+        let (host, clock) = install(&lua);
+        (lua, host, clock)
+    }
+
+    fn install(lua: &Lua) -> (Arc<TasksService>, FakeClock) {
         let clock = FakeClock::at(1_000);
         let host = Arc::new(TasksService::new(Arc::new(clock.clone())));
         let grant = Arc::new(Grant::new("demo"));
@@ -976,7 +987,7 @@ mod tests {
         method!("Now", (), |l, h, g, ()| h.now(l, &g));
         lua.globals().set("Tasks", t).unwrap();
         lua.load("out = {}").exec().unwrap();
-        (lua, host, clock)
+        (host, clock)
     }
 
     fn run(lua: &Lua, code: &str) {
@@ -985,6 +996,38 @@ mod tests {
 
     fn out<T: mlua::FromLua>(lua: &Lua, code: &str) -> T {
         lua.load(format!("return {code}")).eval().unwrap()
+    }
+
+    /// One task that runs too long takes no other with it: those waiting,
+    /// and the `Then` that hears of it, run in the next pump.
+    #[test]
+    fn tasks_left_after_an_overrun_run_in_the_next_pump() {
+        let budgets = Budgets {
+            event: std::time::Duration::from_millis(20),
+            ..Budgets::default()
+        };
+        let mut vm = Vm::new("demo", VmConfig::new(budgets)).unwrap();
+        let host = vm
+            .run(Entry::Load, |lua| {
+                let (host, _clock) = install(lua);
+                run(
+                    lua,
+                    "Tasks:Spawn(function() while true do end end)
+                        :Then(function(_, err) out.err = err.code end)
+                     Tasks:Spawn(function() out.other = true end)",
+                );
+                Ok(host)
+            })
+            .unwrap();
+        let stopped = vm.run(Entry::Event, |lua| host.pump(lua).map(|_| ()));
+        assert!(matches!(stopped, Err(Fault::Timeout { .. })), "{stopped:?}");
+        vm.run(Entry::Event, |lua| {
+            host.pump(lua)?;
+            assert!(out::<Option<bool>>(lua, "out.other").is_some());
+            assert!(out::<Option<String>>(lua, "out.err").is_some());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[test]
