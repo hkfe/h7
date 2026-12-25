@@ -11,7 +11,6 @@ fn parse_all(fixture: &str) -> Vec<Event> {
 }
 
 const TEXT: &str = include_str!("../../tests/fixtures/text.jsonl");
-const TOOL: &str = include_str!("../../tests/fixtures/tool.jsonl");
 const PARTIAL: &str = include_str!("../../tests/fixtures/partial_thinking_tool.jsonl");
 const ALLOW: &str = include_str!("../../tests/fixtures/approval_allow.jsonl");
 const DENY: &str = include_str!("../../tests/fixtures/approval_deny.jsonl");
