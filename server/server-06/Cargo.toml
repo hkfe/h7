@@ -16,10 +16,17 @@ name = "h7-server-06"
 path = "src/main.rs"
 
 [dependencies]
+blake3.workspace = true
+bytes.workspace = true
 h7-config = { path = "../config" }
 h7-errors = { path = "../errors" }
+h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
 h7-trace = { path = "../trace" }
+h7-wire = { path = "../wire" }
+hex.workspace = true
+prost.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
