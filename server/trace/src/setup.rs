@@ -481,10 +481,16 @@ mod tests {
             Box::new(move |line| sink.lock().unwrap().push(line)),
         );
         w.write_all(b"one\n").unwrap();
-        assert!(reports.lock().unwrap().is_empty(), "no report while writes work");
+        assert!(
+            reports.lock().unwrap().is_empty(),
+            "no report while writes work"
+        );
         w.inner.fail = 3;
         for _ in 0..3 {
-            assert!(w.write_all(b"lost\n").is_err(), "the error still reaches the caller");
+            assert!(
+                w.write_all(b"lost\n").is_err(),
+                "the error still reaches the caller"
+            );
         }
         assert_eq!(
             *reports.lock().unwrap(),

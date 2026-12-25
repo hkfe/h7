@@ -38,7 +38,10 @@ fn init_installs_the_log_bridge_and_surfaces_export_failures() {
     assert!(log.contains("from the log crate"), "{log}");
     assert!(!log.contains("a log debug line under info"), "{log}");
     assert!(log.contains("after the second init"), "{log}");
-    assert!(log.contains("opentelemetry"), "the export failure is logged: {log}");
+    assert!(
+        log.contains("opentelemetry"),
+        "the export failure is logged: {log}"
+    );
     assert!(log.contains("ERROR"), "{log}");
     let other_log = std::fs::read_to_string(other.path().join("server.log")).unwrap_or_default();
     assert!(!other_log.contains("after the second init"), "{other_log}");

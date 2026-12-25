@@ -153,7 +153,10 @@ fn an_unwritable_log_is_an_error() {
 
 #[test]
 fn an_https_otlp_endpoint_is_refused() {
-    for list in ["otlp=https://collector:4318/v1/traces", "jaeger=HTTPS://box/v1"] {
+    for list in [
+        "otlp=https://collector:4318/v1/traces",
+        "jaeger=HTTPS://box/v1",
+    ] {
         match Exporter::parse_list(list) {
             Err(e @ TraceError::OtlpHttps(_)) => {
                 assert!(e.next_step().contains("collector"), "{}", e.next_step())
@@ -207,7 +210,11 @@ fn the_perfetto_file_is_the_owners_only() {
         assert_eq!(mode, 0o600, "{path:?}");
     }
     let folder = std::fs::metadata(dir.path().join("new")).unwrap();
-    assert_eq!(folder.permissions().mode() & 0o077, 0, "a new folder is the owner's");
+    assert_eq!(
+        folder.permissions().mode() & 0o077,
+        0,
+        "a new folder is the owner's"
+    );
 }
 
 #[cfg(unix)]
