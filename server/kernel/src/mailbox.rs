@@ -76,8 +76,8 @@ impl Admission {
     }
 
     /// A ticket even when full: for a letter the gate already passed, which
-    /// the router never hands back (Plan 1B decision 4). At most one extra
-    /// per sender racing a stopped incarnation.
+    /// the router never hands back (Plan 1B decision 4). Nothing here bounds
+    /// the overshoot: the router must use this only for checked letters.
     pub(crate) fn admit_over(self: &Arc<Self>, inc: &Arc<Incarnation>) -> Ticket {
         self.depth.fetch_add(1, Ordering::AcqRel);
         self.ticket(inc)
@@ -88,6 +88,7 @@ impl Admission {
             admission: Arc::clone(self),
             inc: Arc::clone(inc),
             state: State::Pending,
+            began: AtomicU64::new(0),
         }
     }
 
@@ -111,9 +112,19 @@ impl Admission {
         Duration::from_nanos(now.saturating_sub(since))
     }
 
+    /// Clears the running stamp, but only if it is still `stamp`: a parked
+    /// incarnation finishing late must not clear the next one's letter.
+    fn end_running(&self, stamp: u64) {
+        if stamp != 0 {
+            let _ = self
+                .running
+                .compare_exchange(stamp, 0, Ordering::AcqRel, Ordering::Relaxed);
+        }
+    }
+
     fn record(&self, took: Duration) {
-        self.running.store(0, Ordering::Release);
-        let sample = nanos(took);
+        // At least 1: 0 is the "no sample" sentinel.
+        let sample = nanos(took).max(1);
         // A plain compare-exchange loop: `fetch_update` is deprecated on
         // current toolchains, and this builds the same on all of them.
         let mut old = self.mean_ns.load(Ordering::Relaxed);
@@ -149,6 +160,8 @@ pub(crate) struct Ticket {
     admission: Arc<Admission>,
     inc: Arc<Incarnation>,
     state: State,
+    /// The running stamp this ticket's `begin` wrote; 0 before `begin`.
+    began: AtomicU64,
 }
 
 impl Ticket {
@@ -156,6 +169,7 @@ impl Ticket {
     pub(crate) fn begin(&self) {
         let now = nanos(self.admission.epoch.elapsed()).saturating_add(1);
         self.admission.running.store(now, Ordering::Release);
+        self.began.store(now, Ordering::Relaxed);
     }
 
     /// The letter was handled (successfully or not) in `took`.
@@ -173,6 +187,8 @@ impl Ticket {
 
 impl Drop for Ticket {
     fn drop(&mut self) {
+        // Done, released or dropped mid-letter: its letter no longer runs.
+        self.admission.end_running(*self.began.get_mut());
         self.admission.depth.fetch_sub(1, Ordering::AcqRel);
         if self.state == State::Pending {
             self.inc.lost.fetch_add(1, Ordering::Relaxed);
@@ -421,5 +437,83 @@ mod tests {
         adm.admit(&i).unwrap().done(Duration::from_nanos(8_000));
         adm.admit(&i).unwrap().done(Duration::from_nanos(16_000));
         assert_eq!(adm.mean(), Duration::from_nanos(9_000));
+    }
+
+    #[test]
+    fn a_zero_first_sample_still_counts_as_history() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(4));
+        adm.admit(&i).unwrap().done(Duration::ZERO);
+        adm.admit(&i).unwrap().done(Duration::from_nanos(8_001));
+        assert_eq!(
+            adm.mean(),
+            Duration::from_nanos(1_001),
+            "weighted, not replaced"
+        );
+    }
+
+    #[test]
+    fn a_late_finish_keeps_the_next_letters_stamp() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let adm = Arc::new(Admission::new(4));
+        let old = adm.admit(&inc(&log, &total)).unwrap();
+        let new = adm.admit(&inc(&log, &total)).unwrap();
+        old.begin();
+        std::thread::sleep(Duration::from_millis(2));
+        new.begin();
+        let stamp = adm.running.load(Ordering::Acquire);
+        old.done(Duration::from_millis(1));
+        assert_eq!(
+            adm.running.load(Ordering::Acquire),
+            stamp,
+            "the parked incarnation's finish leaves the new letter running"
+        );
+        new.done(Duration::from_millis(1));
+        assert_eq!(adm.running.load(Ordering::Acquire), 0);
+    }
+
+    #[test]
+    fn a_ticket_dropped_mid_letter_clears_the_stamp() {
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(4));
+        let t = adm.admit(&i).unwrap();
+        t.begin();
+        assert_ne!(adm.running.load(Ordering::Acquire), 0);
+        drop(t);
+        assert_eq!(adm.running.load(Ordering::Acquire), 0, "not running");
+        assert_eq!(adm.retry_after(), MIN_RETRY, "no stale floor");
+        assert_eq!(i.lost(), 1, "begun but not done: lost");
+        assert_eq!(adm.depth(), 0);
+    }
+
+    #[test]
+    fn racing_admits_never_exceed_the_cap() {
+        const CAP: usize = 4;
+        let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
+        let i = inc(&log, &total);
+        let adm = Arc::new(Admission::new(CAP));
+        let admitted = Arc::new(AtomicUsize::new(0));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let (adm, i, admitted) = (adm.clone(), i.clone(), admitted.clone());
+                std::thread::spawn(move || {
+                    for _ in 0..10_000 {
+                        if let Some(t) = adm.admit(&i) {
+                            let held = admitted.fetch_add(1, Ordering::AcqRel) + 1;
+                            assert!(held <= CAP, "{held} tickets held, cap {CAP}");
+                            admitted.fetch_sub(1, Ordering::AcqRel);
+                            t.release();
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(adm.depth(), 0);
+        assert_eq!(i.lost(), 0);
     }
 }
