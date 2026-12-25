@@ -163,11 +163,10 @@ describe("drafts", () => {
     for (const home of [false, true]) {
       const { mock, app } = await world()
       mock.slow.set("session.open", 30)
+      app.composer.type("for a")
       const opening = app.session.open(targetOf(mock.record("b")))
       mock.closeThread("a")
       await waitFor(() => app.threads.get("a") === undefined, "the word that it closed")
-      // It still shows, and takes words.
-      app.composer.type("for a")
       if (home) app.newThread()
       await opening
       await waitFor(() => app.session.info?.session_id !== "a", "the other one")
@@ -324,6 +323,46 @@ describe("sending", () => {
     expect(shown(app)).toBe("first try")
     expect(app.composer.down()).toBe(true)
     expect(shown(app)).toBe("")
+  })
+
+  test("what is typed while another thread opens goes to that thread, and the draft left behind is as it was", async () => {
+    const { mock, app } = await world()
+    app.composer.type("for a")
+    const opened = app.session.open(targetOf(mock.record("b")))
+    app.composer.type("for a and")
+    app.composer.type("for a and this")
+    await opened
+    expect(shown(app)).toBe(" and this")
+    await app.session.open(targetOf(mock.record("a")))
+    expect(shown(app)).toBe("for a")
+    // Behind what waits there already.
+    const again = app.session.open(targetOf(mock.record("b")))
+    app.composer.type("for a!")
+    await again
+    expect(shown(app)).toBe(" and this!")
+    // Into the middle of what was there.
+    const back = app.session.open(targetOf(mock.record("a")))
+    app.composer.type(" and now this!")
+    await back
+    expect(shown(app)).toBe("for a now")
+    await app.session.open(targetOf(mock.record("b")))
+    expect(shown(app)).toBe(" and this!")
+  })
+
+  test("what is typed while a thread opens stays where it is when that fails, or the draft there was changed", async () => {
+    const { mock, app } = await world()
+    app.composer.type("one two")
+    const gone = app.session.open({ cwd: "/work", title: "gone", session_id: "nobody" })
+    app.composer.type("one two three")
+    await gone
+    expect(app.session.info?.session_id).toBe("a")
+    expect(shown(app)).toBe("one two three")
+    const opened = app.session.open(targetOf(mock.record("b")))
+    app.composer.type("one")
+    await opened
+    expect(shown(app)).toBe("")
+    await app.session.open(targetOf(mock.record("a")))
+    expect(shown(app)).toBe("one")
   })
 
   test("one given back while another thread shows waits in its own box", async () => {

@@ -11,6 +11,7 @@ import { type Draft, EMPTY, isEmpty, messageOf } from "./attachments"
 import { type Place, query, routeOf } from "./complete"
 import { DraftsOnDisk, nameOf, type OnDisk } from "./drafts"
 import type { Unsent } from "./sends"
+import { same, type Target, targetOf } from "./session"
 import { label } from "./threads"
 import { Watch } from "./watch"
 
@@ -78,6 +79,8 @@ export class Composer {
   /** The home screen's message is looked at, or its thread starts. */
   private beginning = false
   private readonly drafts = new Map<string, Kept>()
+  /** What was written since another thread was asked for, which does not show yet: `key`'s draft before that, and what the box showed. */
+  private ahead: { to: Target; key: string; own: Draft; shown: Draft } | undefined
   /** Those of an earlier window whose thread is not there yet, or has another draft: they stay on disk. */
   private waiting: OnDisk[] = []
   /** What is on disk was read; and another has this one's place, and the disk with it. */
@@ -224,8 +227,30 @@ export class Composer {
     if (text === this.draft.text && chips === this.draft.chips) return
     if (!this.editing) this.picked = undefined
     this.said = undefined
+    const to = this.editing ? undefined : this.app.session.switching
+    if (!to) this.ahead = undefined
+    else if (!this.ahead || !same(this.ahead.to, to)) this.ahead = { to, key: this.key, own: this.own(), shown: this.draft }
     this.keep({ text, chips })
     this.watch.changed()
+  }
+
+  /**
+   * `session` shows, and the user wrote since they asked for it: that is for
+   * it. The draft of the thread they left is again what it was. Nothing
+   * moves if they changed that too.
+   */
+  private bring(session: SessionInfo) {
+    const { ahead } = this
+    if (!ahead || !same(ahead.to, targetOf(session))) return
+    const { text, chips } = this.own(ahead.key)
+    const typed = insertedIn(ahead.shown.text, text)
+    if (!typed) return
+    const there = this.own(session.session_id)
+    const added = chips.filter((chip) => !ahead.shown.chips.includes(chip))
+    // Two with one mark would be taken for each other.
+    if (added.some(({ mark }) => there.chips.some((chip) => chip.mark === mark))) return
+    this.keepFor(ahead.key, ahead.own)
+    this.keepFor(session.session_id, { text: there.text + typed, chips: [...there.chips, ...added] })
   }
 
   /** Puts `draft` in the box in place of what is there. */
@@ -682,6 +707,7 @@ export class Composer {
         this.move(before.session_id, session.session_id)
       }
     } else {
+      if (session) this.bring(session)
       this.keepEdit()
       this.editing = undefined
       this.picked = undefined
@@ -696,6 +722,7 @@ export class Composer {
       if (over || this.went === left) this.move(left)
     }
     this.went = undefined
+    this.ahead = undefined
     this.puts++
     this.settle()
     this.watch.changed()
@@ -763,6 +790,17 @@ export class Composer {
     this.puts++
     this.watch.changed()
   }
+}
+
+/** What was put into `before`, at its end or elsewhere in one piece, to make it `after`; none if it was changed in another way. */
+function insertedIn(before: string, after: string): string | undefined {
+  if (after.startsWith(before)) return after.slice(before.length)
+  const more = after.length - before.length
+  if (more <= 0) return undefined
+  let end = 0
+  while (end < before.length && before.at(-1 - end) === after.at(-1 - end)) end++
+  const at = before.length - end
+  return after.startsWith(before.slice(0, at)) ? after.slice(at, at + more) : undefined
 }
 
 const closed = (name: string) => `A message for a closed thread (${name}) was not sent. ${UP_BRINGS_IT}`
