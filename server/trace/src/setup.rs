@@ -18,6 +18,8 @@ use crate::{LogRotation, RotatingLog};
 pub const ENV_TRACE: &str = "H7_TRACE";
 pub const ENV_LOG: &str = "H7_LOG";
 pub const TRACE_SETUP: &str = "h7/trace_setup";
+/// The thread that writes server.log.
+pub const LOG_THREAD: &str = "h7-server-log";
 
 /// Where traces go besides server.log.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub enum TraceError {
     UnknownExporter(String),
     #[error("H7_TRACE: perfetto needs a file (perfetto=<path>)")]
     PerfettoPath,
+    #[error("H7_TRACE: the OTLP endpoint {0:?} is https, and H7 sends OTLP over plain HTTP only")]
+    OtlpHttps(String),
     #[error("the Perfetto trace file {path:?} could not be created")]
     PerfettoFile {
         path: PathBuf,
@@ -70,8 +74,14 @@ impl TraceError {
                 "set H7_TRACE to a comma list of otlp, otlp=<url>, jaeger, perfetto=<path>"
                     .to_string()
             }
+            TraceError::OtlpHttps(_) => {
+                "run a local OpenTelemetry collector that forwards over https and set \
+                 otlp=http://localhost:4318/v1/traces"
+                    .to_string()
+            }
             TraceError::PerfettoFile { path, .. } => format!(
-                "check that the folder for perfetto={} exists and H7 may write it",
+                "check that the folder for perfetto={} exists, H7 may write it, and the \
+                 path is not a symbolic link",
                 path.display()
             ),
             TraceError::Filter { .. } => {
@@ -90,7 +100,9 @@ impl TraceError {
 
 impl Exporter {
     /// `H7_TRACE`: comma-separated `otlp`, `otlp=<url>`, `jaeger` (OTLP to
-    /// Jaeger), `perfetto=<path>`. Empty: none.
+    /// Jaeger), `perfetto=<path>`. Empty: none. An `https://` OTLP endpoint
+    /// is refused: this client speaks plain HTTP only, so every export to it
+    /// would fail.
     pub fn parse_list(value: &str) -> Result<Vec<Exporter>, TraceError> {
         value
             .split(',')
@@ -102,6 +114,13 @@ impl Exporter {
                     None => (item, None),
                 };
                 match (name, arg) {
+                    ("otlp" | "jaeger", Some(url))
+                        if url
+                            .get(..8)
+                            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) =>
+                    {
+                        Err(TraceError::OtlpHttps(url.to_string()))
+                    }
                     ("otlp" | "jaeger", arg) => Ok(Exporter::Otlp {
                         endpoint: arg.filter(|a| !a.is_empty()).map(str::to_string),
                     }),
@@ -138,7 +157,9 @@ impl TraceSettings {
         }
     }
 
-    /// Applies `H7_TRACE` and `H7_LOG` values (empty or missing: unchanged).
+    /// Applies `H7_TRACE` and `H7_LOG` values. A set `H7_TRACE` replaces the
+    /// exporters (set but empty: none); missing leaves them. An empty or
+    /// missing `H7_LOG` leaves the filter.
     pub fn with_env_values(
         mut self,
         trace: Option<&str>,
@@ -164,6 +185,8 @@ impl TraceSettings {
 /// Keeps tracing running. Dropping it flushes the OTLP exporter, then
 /// server.log, then the Perfetto file. Drop it after the tokio runtime has
 /// stopped: the blocking OTLP HTTP client must not be dropped inside it.
+/// The server.log flush waits at most a second (`tracing-appender`), so
+/// lines still queued behind a very deep backlog at exit can be lost.
 pub struct TraceGuard {
     // Field order is drop order: server.log first, then the Perfetto file
     // (its writer thread closes the JSON array).
@@ -193,16 +216,113 @@ fn filter_of(settings: &TraceSettings) -> Result<EnvFilter, TraceError> {
 }
 
 /// Creates the Perfetto file (and its folder) here, so a bad path is an
-/// error: `ChromeLayerBuilder::file` would panic on it.
+/// error: `ChromeLayerBuilder::file` would panic on it. The trace holds
+/// what server.log holds, so it is the owner's only, like server.log, and
+/// a symbolic link at the path is refused rather than followed (another
+/// user could aim `/tmp/h7.json` at one of the owner's files).
 fn perfetto_file(path: &Path) -> Result<std::fs::File, TraceError> {
     let fail = |error| TraceError::PerfettoFile {
         path: path.to_path_buf(),
         error,
     };
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(fail)?;
+        let mut dirs = std::fs::DirBuilder::new();
+        dirs.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dirs.mode(0o700);
+        }
+        dirs.create(parent).map_err(fail)?;
     }
-    std::fs::File::create(path).map_err(fail)
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(fail(std::io::Error::other(
+            "it is a symbolic link, which H7 does not follow",
+        )));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW closes the gap between the check above and the open.
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).map_err(fail)?;
+    // `mode` only applies to a new file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(fail)?;
+    }
+    Ok(file)
+}
+
+/// Sits between the `tracing-appender` worker and server.log. The worker
+/// drops write errors without a word, so this reports them: one line when
+/// writes start failing (disk full, a failed rotation), and one when they
+/// work again, with how many lines were lost in between.
+struct ReportingWriter<W> {
+    inner: W,
+    report: Box<dyn FnMut(String) + Send>,
+    /// Lines lost since writes started failing; `None` while they work.
+    lost: Option<u64>,
+}
+
+impl<W: std::io::Write> ReportingWriter<W> {
+    fn new(inner: W, report: Box<dyn FnMut(String) + Send>) -> ReportingWriter<W> {
+        ReportingWriter {
+            inner,
+            report,
+            lost: None,
+        }
+    }
+
+    fn failed(&mut self, error: &std::io::Error) {
+        if error.kind() == std::io::ErrorKind::Interrupted {
+            return;
+        }
+        match &mut self.lost {
+            Some(lost) => *lost += 1,
+            None => {
+                (self.report)(format!("h7: server.log write failed: {error}"));
+                self.lost = Some(1);
+            }
+        }
+    }
+
+    fn worked(&mut self) {
+        if let Some(lost) = self.lost.take() {
+            (self.report)(format!(
+                "h7: server.log writes work again; {lost} lines were lost"
+            ));
+        }
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for ReportingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self.inner.write(buf) {
+            Ok(n) => {
+                self.worked();
+                Ok(n)
+            }
+            Err(e) => {
+                self.failed(&e);
+                Err(e)
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// server.log is the trace; when it cannot be written, stderr is left.
+fn to_stderr(line: String) {
+    eprintln!("{line}");
 }
 
 /// The subscriber for `settings`, not installed. Tests use it with
@@ -215,35 +335,39 @@ pub fn build(settings: &TraceSettings) -> Result<(Dispatch, TraceGuard), TraceEr
     // drops lines without a trace (spec 1.2).
     let (writer, log_guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .lossy(false)
-        .thread_name("h7-server-log")
-        .finish(log);
+        .thread_name(LOG_THREAD)
+        .finish(ReportingWriter::new(log, Box::new(to_stderr)));
     let mut layers: Vec<BoxedLayer> = vec![
         tracing_subscriber::fmt::layer()
             .with_writer(writer)
             .with_ansi(false)
             .boxed(),
     ];
-    let mut perfetto = None;
+    // The last entry of each kind wins. Only one Chrome layer may exist:
+    // tracing-chrome keeps each thread's sender to the first layer, so a
+    // second layer would leave both files empty.
+    let mut perfetto_path = None;
     let mut otlp: Option<Option<String>> = None;
     for exporter in &settings.exporters {
         match exporter {
-            Exporter::Perfetto { path } => {
-                let file = perfetto_file(path)?;
-                // Args are kept: the h7.msg_id / h7.cause / h7.tree ids
-                // link envelopes. Span fields never hold payload text.
-                // Async style: actors move between tokio worker threads,
-                // so spans are keyed by id, not by OS thread.
-                let (layer, guard) = tracing_chrome::ChromeLayerBuilder::new()
-                    .writer(file)
-                    .include_args(true)
-                    .trace_style(tracing_chrome::TraceStyle::Async)
-                    .build();
-                layers.push(layer.boxed());
-                perfetto = Some(guard);
-            }
-            // The last OTLP entry wins.
+            Exporter::Perfetto { path } => perfetto_path = Some(path),
             Exporter::Otlp { endpoint } => otlp = Some(endpoint.clone()),
         }
+    }
+    let mut perfetto = None;
+    if let Some(path) = perfetto_path {
+        let file = perfetto_file(path)?;
+        // Args are kept: the h7.msg_id / h7.cause / h7.tree ids link
+        // envelopes. Span fields never hold payload text. Async style:
+        // actors move between tokio worker threads, so spans are keyed by
+        // id, not by OS thread.
+        let (layer, guard) = tracing_chrome::ChromeLayerBuilder::new()
+            .writer(file)
+            .include_args(true)
+            .trace_style(tracing_chrome::TraceStyle::Async)
+            .build();
+        layers.push(layer.boxed());
+        perfetto = Some(guard);
     }
     let mut provider = None;
     if let Some(endpoint) = otlp {
@@ -296,9 +420,16 @@ pub fn init(settings: &TraceSettings) -> Result<TraceGuard, TraceError> {
 /// error event with its message and location, then runs the hook that
 /// was there before (which prints to stderr). A panic that aborts the
 /// process can still lose the line if the log writer has not flushed.
+/// A panic on the server.log thread itself is not traced: with a full
+/// queue the event would wait on the very thread that drains it, and the
+/// process would hang instead of crashing.
 pub fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().name() == Some(LOG_THREAD) {
+            previous(info);
+            return;
+        }
         let location = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()))
@@ -307,4 +438,65 @@ pub fn install_panic_hook() {
         tracing::error!(code = "h7/internal", %location, "panicked: {message}");
         previous(info);
     }));
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use super::ReportingWriter;
+
+    /// Fails while `fail` is above zero, counting down.
+    struct Flaky {
+        fail: usize,
+        written: Vec<u8>,
+    }
+
+    impl Write for Flaky {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.fail > 0 {
+                self.fail -= 1;
+                return Err(std::io::Error::other("disk full"));
+            }
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_failures_are_reported_once_and_recovery_counts_the_loss() {
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let sink = reports.clone();
+        let mut w = ReportingWriter::new(
+            Flaky {
+                fail: 0,
+                written: Vec::new(),
+            },
+            Box::new(move |line| sink.lock().unwrap().push(line)),
+        );
+        w.write_all(b"one\n").unwrap();
+        assert!(reports.lock().unwrap().is_empty(), "no report while writes work");
+        w.inner.fail = 3;
+        for _ in 0..3 {
+            assert!(w.write_all(b"lost\n").is_err(), "the error still reaches the caller");
+        }
+        assert_eq!(
+            *reports.lock().unwrap(),
+            ["h7: server.log write failed: disk full"]
+        );
+        w.write_all(b"two\n").unwrap();
+        assert_eq!(
+            reports.lock().unwrap()[1],
+            "h7: server.log writes work again; 3 lines were lost"
+        );
+        w.write_all(b"three\n").unwrap();
+        assert_eq!(reports.lock().unwrap().len(), 2);
+        assert_eq!(w.inner.written, b"one\ntwo\nthree\n");
+    }
 }

@@ -124,6 +124,11 @@ fn an_otlp_exporter_builds_without_a_collector() {
         endpoint: Some("http://127.0.0.1:9/v1/traces".into()),
     }];
     let (dispatch, guard) = build(&s).unwrap();
+    // A span runs the export path; with no collector the export fails on
+    // shutdown, which must not panic or hang.
+    tracing::dispatcher::with_default(&dispatch, || {
+        tracing::info_span!("exported").in_scope(|| tracing::info!("inside"));
+    });
     drop(dispatch);
     drop(guard);
 }
@@ -144,4 +149,81 @@ fn an_unwritable_log_is_an_error() {
         build(&settings(dir.path())),
         Err(TraceError::Log(_))
     ));
+}
+
+#[test]
+fn an_https_otlp_endpoint_is_refused() {
+    for list in ["otlp=https://collector:4318/v1/traces", "jaeger=HTTPS://box/v1"] {
+        match Exporter::parse_list(list) {
+            Err(e @ TraceError::OtlpHttps(_)) => {
+                assert!(e.next_step().contains("collector"), "{}", e.next_step())
+            }
+            other => panic!("{list}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_last_perfetto_entry_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.json");
+    let second = dir.path().join("second.json");
+    let mut s = settings(dir.path());
+    s.exporters = vec![
+        Exporter::Perfetto {
+            path: first.clone(),
+        },
+        Exporter::Perfetto {
+            path: second.clone(),
+        },
+    ];
+    let (dispatch, guard) = build(&s).unwrap();
+    tracing::dispatcher::with_default(&dispatch, || {
+        tracing::info_span!("only_once").in_scope(|| tracing::info!("woke"));
+    });
+    drop(dispatch);
+    drop(guard);
+    assert!(!first.exists(), "only one Chrome layer is built");
+    let json = std::fs::read_to_string(&second).unwrap();
+    assert!(json.contains("only_once"), "{json}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_perfetto_file_is_the_owners_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fresh = dir.path().join("new").join("trace.json");
+    let old = dir.path().join("old.json");
+    std::fs::write(&old, b"stale").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+    for path in [&fresh, &old] {
+        let mut s = settings(dir.path());
+        s.exporters = vec![Exporter::Perfetto { path: path.clone() }];
+        let (dispatch, guard) = build(&s).unwrap();
+        drop(dispatch);
+        drop(guard);
+        let mode = std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{path:?}");
+    }
+    let folder = std::fs::metadata(dir.path().join("new")).unwrap();
+    assert_eq!(folder.permissions().mode() & 0o077, 0, "a new folder is the owner's");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_at_the_perfetto_path_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("bashrc");
+    std::fs::write(&target, b"keep me").unwrap();
+    let link = dir.path().join("h7.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let mut s = settings(dir.path());
+    s.exporters = vec![Exporter::Perfetto { path: link.clone() }];
+    match build(&s) {
+        Err(TraceError::PerfettoFile { path, .. }) => assert_eq!(path, link),
+        Err(other) => panic!("wrong error: {other:?}"),
+        Ok(_) => panic!("a symlink must not be followed"),
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"keep me", "not truncated");
 }
