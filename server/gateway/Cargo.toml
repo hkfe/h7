@@ -1,0 +1,22 @@
+[package]
+name = "h7-gateway"
+description = "H7 0.6.0 gateway: client sessions, replication to read-only replicas, remotes, prompts, presence."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+governor.workspace = true
+h7-kernel = { path = "../kernel" }
+prost.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
