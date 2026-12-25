@@ -74,7 +74,7 @@ fn pick<T: Clone>(v: &[T], i: u16) -> Option<T> {
 
 fn fresh_number(used: &BTreeSet<u32>, c: u16) -> u32 {
     if c % 16 == 0
-        && let Some(n) = EDGE_NUMBERS.iter().find(|n| !used.contains(n))
+        && let Some(n) = EDGE_NUMBERS.iter().find(|n| !used.contains(*n))
     {
         return *n;
     }
@@ -223,7 +223,9 @@ impl Entry {
     }
 
     fn to_numbers(&self, typed: bool) -> Numbers {
-        let nums = |m: &FieldMap| m.iter().map(|(k, (n, _))| (k.clone(), *n)).collect();
+        let nums = |m: &FieldMap| -> BTreeMap<String, u32> {
+            m.iter().map(|(k, (n, _))| (k.clone(), *n)).collect()
+        };
         Numbers {
             live: nums(&self.live),
             retired: nums(&self.retired),
@@ -876,7 +878,7 @@ fn forbid_kind(g: &Gen, k: u8, a: u16, b: u16, c: u16) -> Option<Forbidden> {
                         g.retired_absent(m)
                             .into_iter()
                             .filter(|(_, (_, t))| !absent_ok(t))
-                            .map(|(r, (n, t))| (m.clone(), r, n, t))
+                            .map(move |(r, (n, t))| (m.clone(), r, n, t))
                     })
                     .collect();
                 if let Some((m, r, n, t)) = pick(&cands, a) {
@@ -1366,20 +1368,22 @@ fn one_message(ty: Option<&str>) -> Schema {
     s
 }
 
+/// Whether a diagnostic names field `x` of `A` and holds `phrase`.
+fn names(d: &[h7_services_gen::Diag], phrase: &str) -> bool {
+    d.iter()
+        .any(|x| x.path == "types.A.fields.x" && x.message.contains(phrase))
+}
+
 /// Every pair of field types, live and coming back from retirement: only
 /// the same type, or the same type made optional, is accepted.
 #[test]
 fn every_type_change_but_making_optional_is_refused() {
     let types = all_types();
     for old in &types {
-        let l1 = lock::check(&one_message(Some(old)).ir(), &Lock::default()).unwrap();
+        let l1 = lock::check(&one_message(Some(old.as_str())).ir(), &Lock::default()).unwrap();
         let l2 = lock::check(&one_message(None).ir(), &l1).unwrap();
         for new in &types {
-            let ir = one_message(Some(new)).ir();
-            let names = |d: &[h7_services_gen::Diag], phrase: &str| {
-                d.iter()
-                    .any(|x| x.path == "types.A.fields.x" && x.message.contains(phrase))
-            };
+            let ir = one_message(Some(new.as_str())).ir();
             let was = format!("was `{old}`");
             match lock::check(&ir, &l1) {
                 Ok(_) => assert!(change_ok(old, new), "{old} -> {new} was accepted"),
