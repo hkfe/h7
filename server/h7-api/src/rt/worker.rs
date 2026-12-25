@@ -260,10 +260,21 @@ impl VmHandle {
         F: FnOnce(&Lua) -> mlua::Result<R> + Send + 'static,
     {
         let name = name.to_string();
+        let asked = std::time::Instant::now();
         self.ask(
-            move |vm| match vm {
-                Some(vm) => vm.run_as(entry, &name, f),
-                None => Err(Fault::Dead),
+            move |vm| {
+                let waited = asked.elapsed();
+                let out = match vm {
+                    Some(vm) => vm.run_as(entry, &name, f),
+                    None => Err(Fault::Dead),
+                };
+                let total = asked.elapsed();
+                if waited > std::time::Duration::from_millis(100)
+                    || total > std::time::Duration::from_millis(150)
+                {
+                    eprintln!("H7PROF job {entry:?} {name} waited {waited:?} total {total:?}");
+                }
+                out
             },
             Err(Fault::Dead),
         )

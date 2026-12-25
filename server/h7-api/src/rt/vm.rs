@@ -456,7 +456,12 @@ impl Vm {
         }));
         let trip = armed.and_then(|armed| armed.end());
         if prof0.elapsed() > std::time::Duration::from_millis(100) || trip.is_some() {
-            eprintln!("H7PROF vm entry {entry:?} total {:?} f {:?} tripped {}", prof0.elapsed(), prof_f.get(), trip.is_some());
+            eprintln!(
+                "H7PROF vm entry {entry:?} total {:?} f {:?} tripped {}",
+                prof0.elapsed(),
+                prof_f.get(),
+                trip.is_some()
+            );
         }
         // Only a call entry runs a call task's slices.
         let excused = self.excused.replace(false) && entry == Entry::Call;

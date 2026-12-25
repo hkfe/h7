@@ -1729,7 +1729,11 @@ async fn write_all(
                 let lines = tokio::task::spawn_blocking(move || attach_lines(*attach, whole))
                     .await
                     .unwrap_or_default();
-                eprintln!("H7PROF writer attach_lines {:?} ({} lines)", t0.elapsed(), lines.len());
+                eprintln!(
+                    "H7PROF writer attach_lines {:?} ({} lines)",
+                    t0.elapsed(),
+                    lines.len()
+                );
                 backlog.queued_reply(lines.iter().map(String::len).sum());
                 backlog.written(cost);
                 for line in lines {
