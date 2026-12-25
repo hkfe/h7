@@ -818,7 +818,10 @@ async fn testkit_a_title_check_that_was_stopped_does_not_stop_the_next() {
 
     control("Second title");
     turn(&mut client, &id, "two").await;
-    when(&mut client, &id, "named again", |s| s["name"] == "Second title").await;
+    when(&mut client, &id, "named again", |s| {
+        s["name"] == "Second title"
+    })
+    .await;
 }
 
 /// What a model call of the `model-check` plugin from thread `id` answered.
