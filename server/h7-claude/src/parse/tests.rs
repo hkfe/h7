@@ -225,7 +225,7 @@ fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
 /// sent `initialize`, read `line`. Each test has a program of its own: what
 /// is learned is the process's.
 fn listed_after(program: &str, line: &str) -> Vec<ModelInfo> {
-    let mut parser = Parser::new().learning(Path::new(program));
+    let mut parser = Parser::new().learning([Some(&PathBuf::from(program)), None]);
     parser.initialize(&[]);
     assert_eq!(parser.line(line), [], "{line}");
     listed(program)
@@ -340,7 +340,7 @@ fn an_answer_without_usable_models_keeps_the_built_in_ones() {
 fn only_the_awaited_answer_of_a_parser_told_where_teaches() {
     let built_in = crate::catalog().models;
     // Never asked.
-    let mut parser = Parser::new().learning(Path::new("parse-tests/unasked"));
+    let mut parser = Parser::new().learning([Some(&PathBuf::from("parse-tests/unasked")), None]);
     parser.line(MODELS.trim());
     assert_eq!(listed("parse-tests/unasked"), built_in);
     // Another request's answer.
