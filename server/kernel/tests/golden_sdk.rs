@@ -212,8 +212,8 @@ fn check<T: Golden>(file: &str, mut cases: Vec<(&'static str, T)>) {
     }
     let on_disk = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; run with H7_BLESS=1", path.display()));
-    let found: Vec<Case<T::Fields>> = serde_json::from_str(&on_disk)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let found: Vec<Case<T::Fields>> =
+        serde_json::from_str(&on_disk).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     for case in &found {
         let name = case.name.as_str();
         let Some((_, value)) = cases.iter().find(|(n, _)| *n == name) else {
@@ -229,12 +229,23 @@ fn check<T: Golden>(file: &str, mut cases: Vec<(&'static str, T)>) {
             value.canonical().as_bytes(),
             canonical.as_bytes(),
         );
-        assert_eq!(T::from_canonical(&canonical), *value, "{name}: from_canonical_json");
+        assert_eq!(
+            T::from_canonical(&canonical),
+            *value,
+            "{name}: from_canonical_json"
+        );
         assert_eq!(value.fields(), case.fields, "{name}: fields");
     }
     let names = |v: &[Case<T::Fields>]| v.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&found), names(&expected), "{file}: case list; run with H7_BLESS=1");
-    assert!(on_disk == text, "{file}: not in blessed form (order, spacing or LF); run with H7_BLESS=1");
+    assert_eq!(
+        names(&found),
+        names(&expected),
+        "{file}: case list; run with H7_BLESS=1"
+    );
+    assert!(
+        on_disk == text,
+        "{file}: not in blessed form (order, spacing or LF); run with H7_BLESS=1"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -362,9 +373,15 @@ fn envelope_cases() -> Vec<(&'static str, Envelope)> {
     let grant = |g: Grant| Envelope { grant: g, ..base() };
     cases.extend([
         ("grant_none", grant(Grant::None)),
-        ("grant_token", grant(Grant::Token(Bytes::from_static(&[0x0b, 0x1c, 0x00, 0xff])))),
+        (
+            "grant_token",
+            grant(Grant::Token(Bytes::from_static(&[0x0b, 0x1c, 0x00, 0xff]))),
+        ),
         ("grant_token_empty", grant(Grant::Token(Bytes::new()))),
-        ("grant_token_300_bytes", grant(Grant::Token((0..300u32).map(|i| (i * 7) as u8).collect()))),
+        (
+            "grant_token_300_bytes",
+            grant(Grant::Token((0..300u32).map(|i| (i * 7) as u8).collect())),
+        ),
         ("grant_ref_0", grant(Grant::Ref(0))),
         ("grant_ref_1", grant(Grant::Ref(1))),
         ("grant_ref_127", grant(Grant::Ref(127))),
@@ -375,24 +392,92 @@ fn envelope_cases() -> Vec<(&'static str, Envelope)> {
         ("grant_ref_u64_max", grant(Grant::Ref(u64::MAX))),
     ]);
     cases.extend([
-        ("cause_absent", Envelope { cause: None, ..base() }),
-        ("cause_present", Envelope { cause: Some(id(0x0193_f5a0_1234_7abc_8def_0123_4567_89ab)), ..base() }),
-        ("cause_nil", Envelope { cause: Some(MsgId::NIL), ..base() }),
-        ("cause_max", Envelope { cause: Some(id(u128::MAX)), ..base() }),
-        ("id_nil", Envelope { id: MsgId::NIL, ..base() }),
-        ("id_max", Envelope { id: id(u128::MAX), ..base() }),
+        (
+            "cause_absent",
+            Envelope {
+                cause: None,
+                ..base()
+            },
+        ),
+        (
+            "cause_present",
+            Envelope {
+                cause: Some(id(0x0193_f5a0_1234_7abc_8def_0123_4567_89ab)),
+                ..base()
+            },
+        ),
+        (
+            "cause_nil",
+            Envelope {
+                cause: Some(MsgId::NIL),
+                ..base()
+            },
+        ),
+        (
+            "cause_max",
+            Envelope {
+                cause: Some(id(u128::MAX)),
+                ..base()
+            },
+        ),
+        (
+            "id_nil",
+            Envelope {
+                id: MsgId::NIL,
+                ..base()
+            },
+        ),
+        (
+            "id_max",
+            Envelope {
+                id: id(u128::MAX),
+                ..base()
+            },
+        ),
         ("ver_0", Envelope { ver: 0, ..base() }),
         ("ver_2", Envelope { ver: 2, ..base() }),
-        ("ver_u32_max", Envelope { ver: u32::MAX, ..base() }),
-        ("payload_empty", Envelope { payload: Bytes::new(), ..base() }),
-        ("payload_all_byte_values", Envelope { payload: (0..=255u8).collect(), ..base() }),
-        ("payload_1_mib", Envelope { payload: Bytes::from(vec![0xa5; 1 << 20]), ..base() }),
+        (
+            "ver_u32_max",
+            Envelope {
+                ver: u32::MAX,
+                ..base()
+            },
+        ),
+        (
+            "payload_empty",
+            Envelope {
+                payload: Bytes::new(),
+                ..base()
+            },
+        ),
+        (
+            "payload_all_byte_values",
+            Envelope {
+                payload: (0..=255u8).collect(),
+                ..base()
+            },
+        ),
+        (
+            "payload_1_mib",
+            Envelope {
+                payload: Bytes::from(vec![0xa5; 1 << 20]),
+                ..base()
+            },
+        ),
         (
             "payload_1_mib_plus_1",
-            Envelope { payload: Bytes::from(vec![0x00; (1 << 20) + 1]), ..base() },
+            Envelope {
+                payload: Bytes::from(vec![0x00; (1 << 20) + 1]),
+                ..base()
+            },
         ),
     ]);
-    let (o, n, k, i) = (long_segment('o'), long_segment('n'), long_segment('k'), long_segment('i'));
+    let (o, n, k, i) = (
+        long_segment('o'),
+        long_segment('n'),
+        long_segment('k'),
+        long_segment('i'),
+    );
     cases.extend([
         (
             "addr_max_segments",
@@ -420,7 +505,14 @@ fn envelope_cases() -> Vec<(&'static str, Envelope)> {
                 ..base()
             },
         ),
-        ("addr_nodes_only", Envelope { from: addr("h7://a/b"), to: addr("h7://c/d"), ..base() }),
+        (
+            "addr_nodes_only",
+            Envelope {
+                from: addr("h7://a/b"),
+                to: addr("h7://c/d"),
+                ..base()
+            },
+        ),
     ]);
     cases.push((
         "everything_set",
@@ -501,18 +593,59 @@ fn base_entry() -> LogEntry {
 fn log_entry_cases() -> Vec<(&'static str, LogEntry)> {
     let base = base_entry;
     let thread = addr("h7://you/laptop/thread/42");
-    let (o, n, k, i) = (long_segment('o'), long_segment('n'), long_segment('k'), long_segment('i'));
+    let (o, n, k, i) = (
+        long_segment('o'),
+        long_segment('n'),
+        long_segment('k'),
+        long_segment('i'),
+    );
     vec![
         ("json_rs_vector", base()),
         ("seq_0", LogEntry { seq: 0, ..base() }),
         ("seq_1", LogEntry { seq: 1, ..base() }),
         ("seq_128", LogEntry { seq: 128, ..base() }),
-        ("seq_2p53_plus_1", LogEntry { seq: (1 << 53) + 1, ..base() }),
-        ("seq_u64_max", LogEntry { seq: u64::MAX, ..base() }),
-        ("time_ms_0", LogEntry { time_ms: 0, ..base() }),
-        ("time_ms_u64_max", LogEntry { time_ms: u64::MAX, ..base() }),
-        ("taint_clean", LogEntry { taint: taint::CLEAN, ..base() }),
-        ("taint_web", LogEntry { taint: taint::WEB, ..base() }),
+        (
+            "seq_2p53_plus_1",
+            LogEntry {
+                seq: (1 << 53) + 1,
+                ..base()
+            },
+        ),
+        (
+            "seq_u64_max",
+            LogEntry {
+                seq: u64::MAX,
+                ..base()
+            },
+        ),
+        (
+            "time_ms_0",
+            LogEntry {
+                time_ms: 0,
+                ..base()
+            },
+        ),
+        (
+            "time_ms_u64_max",
+            LogEntry {
+                time_ms: u64::MAX,
+                ..base()
+            },
+        ),
+        (
+            "taint_clean",
+            LogEntry {
+                taint: taint::CLEAN,
+                ..base()
+            },
+        ),
+        (
+            "taint_web",
+            LogEntry {
+                taint: taint::WEB,
+                ..base()
+            },
+        ),
         (
             "taint_all_defined",
             LogEntry {
@@ -520,20 +653,105 @@ fn log_entry_cases() -> Vec<(&'static str, LogEntry)> {
                 ..base()
             },
         ),
-        ("taint_u32_max", LogEntry { taint: u32::MAX, ..base() }),
-        ("cause_absent", LogEntry { cause: None, ..base() }),
-        ("cause_present", LogEntry { cause: Some(id(0x0193_f5a0_1234_7abc_8def_0123_4567_89ab)), ..base() }),
-        ("cause_nil", LogEntry { cause: Some(MsgId::NIL), ..base() }),
-        ("prev_hash_genesis", LogEntry { prev_hash: genesis_hash(&thread), ..base() }),
-        ("prev_hash_max", LogEntry { prev_hash: Hash([0xff; 32]), ..base() }),
-        ("prev_hash_of_hi", LogEntry { prev_hash: Hash::of(b"hi"), seq: 2, ..base() }),
-        ("kind_empty", LogEntry { kind: String::new(), ..base() }),
-        ("kind_200_chars", LogEntry { kind: "turn_end.".repeat(23).chars().take(200).collect(), ..base() }),
-        ("payload_empty", LogEntry { payload: Bytes::new(), ..base() }),
-        ("payload_all_byte_values", LogEntry { payload: (0..=255u8).collect(), ..base() }),
-        ("payload_1_mib", LogEntry { payload: Bytes::from(vec![0x5a; 1 << 20]), ..base() }),
-        ("actor_max_segments", LogEntry { actor: addr(&format!("h7://{o}/{n}/{k}/{i}")), ..base() }),
-        ("actor_edge_chars", LogEntry { actor: addr("h7://-/_/~/.../a.b/x-y_z~"), ..base() }),
+        (
+            "taint_u32_max",
+            LogEntry {
+                taint: u32::MAX,
+                ..base()
+            },
+        ),
+        (
+            "cause_absent",
+            LogEntry {
+                cause: None,
+                ..base()
+            },
+        ),
+        (
+            "cause_present",
+            LogEntry {
+                cause: Some(id(0x0193_f5a0_1234_7abc_8def_0123_4567_89ab)),
+                ..base()
+            },
+        ),
+        (
+            "cause_nil",
+            LogEntry {
+                cause: Some(MsgId::NIL),
+                ..base()
+            },
+        ),
+        (
+            "prev_hash_genesis",
+            LogEntry {
+                prev_hash: genesis_hash(&thread),
+                ..base()
+            },
+        ),
+        (
+            "prev_hash_max",
+            LogEntry {
+                prev_hash: Hash([0xff; 32]),
+                ..base()
+            },
+        ),
+        (
+            "prev_hash_of_hi",
+            LogEntry {
+                prev_hash: Hash::of(b"hi"),
+                seq: 2,
+                ..base()
+            },
+        ),
+        (
+            "kind_empty",
+            LogEntry {
+                kind: String::new(),
+                ..base()
+            },
+        ),
+        (
+            "kind_200_chars",
+            LogEntry {
+                kind: "turn_end.".repeat(23).chars().take(200).collect(),
+                ..base()
+            },
+        ),
+        (
+            "payload_empty",
+            LogEntry {
+                payload: Bytes::new(),
+                ..base()
+            },
+        ),
+        (
+            "payload_all_byte_values",
+            LogEntry {
+                payload: (0..=255u8).collect(),
+                ..base()
+            },
+        ),
+        (
+            "payload_1_mib",
+            LogEntry {
+                payload: Bytes::from(vec![0x5a; 1 << 20]),
+                ..base()
+            },
+        ),
+        (
+            "actor_max_segments",
+            LogEntry {
+                actor: addr(&format!("h7://{o}/{n}/{k}/{i}")),
+                ..base()
+            },
+        ),
+        (
+            "actor_edge_chars",
+            LogEntry {
+                actor: addr("h7://-/_/~/.../a.b/x-y_z~"),
+                ..base()
+            },
+        ),
         (
             "all_limits",
             LogEntry {
@@ -575,7 +793,10 @@ fn run_notation_round_trips() {
         assert_eq!(expand(&compress(&s)), s);
     }
     assert_eq!(compress(&"a5".repeat(RUN_MIN)), format!("{{a5*{RUN_MIN}}}"));
-    assert_eq!(compress(&"a5".repeat(RUN_MIN - 1)), "a5".repeat(RUN_MIN - 1));
+    assert_eq!(
+        compress(&"a5".repeat(RUN_MIN - 1)),
+        "a5".repeat(RUN_MIN - 1)
+    );
 }
 
 /// The vectors pin the encoding prost produces today; these few bytes are
@@ -595,10 +816,21 @@ fn hand_written_anchors() {
             "4a026869"
         )
     );
-    let reference = Envelope { grant: Grant::Ref(u64::MAX), payload: Bytes::new(), ..base_envelope() };
+    let reference = Envelope {
+        grant: Grant::Ref(u64::MAX),
+        payload: Bytes::new(),
+        ..base_envelope()
+    };
     assert!(hex(&reference.encode_to_vec()).ends_with("38ffffffffffffffffff01"));
-    let empty_token = Envelope { grant: Grant::Token(Bytes::new()), payload: Bytes::new(), ..base_envelope() };
+    let empty_token = Envelope {
+        grant: Grant::Token(Bytes::new()),
+        payload: Bytes::new(),
+        ..base_envelope()
+    };
     assert!(hex(&empty_token.encode_to_vec()).ends_with("3200"));
-    let ver0 = Envelope { ver: 0, ..base_envelope() };
+    let ver0 = Envelope {
+        ver: 0,
+        ..base_envelope()
+    };
     assert!(hex(&ver0.encode_to_vec()).starts_with("1001"));
 }

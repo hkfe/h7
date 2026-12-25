@@ -211,8 +211,8 @@ fn check<T: Golden>(file: &str, mut cases: Vec<(String, T)>) {
     }
     let on_disk = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{}: {e}; run with H7_BLESS=1", path.display()));
-    let found: Vec<Case<T::Fields>> = serde_json::from_str(&on_disk)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let found: Vec<Case<T::Fields>> =
+        serde_json::from_str(&on_disk).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     for case in &found {
         let name = case.name.as_str();
         let Some((_, value)) = cases.iter().find(|(n, _)| n == name) else {
@@ -224,8 +224,15 @@ fn check<T: Golden>(file: &str, mut cases: Vec<(String, T)>) {
         assert_eq!(value.fields(), case.fields, "{name}: fields");
     }
     let names = |v: &[Case<T::Fields>]| v.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
-    assert_eq!(names(&found), names(&expected), "{file}: case list; run with H7_BLESS=1");
-    assert!(on_disk == text, "{file}: not in blessed form (order, spacing or LF); run with H7_BLESS=1");
+    assert_eq!(
+        names(&found),
+        names(&expected),
+        "{file}: case list; run with H7_BLESS=1"
+    );
+    assert!(
+        on_disk == text,
+        "{file}: not in blessed form (order, spacing or LF); run with H7_BLESS=1"
+    );
 }
 
 fn named<T>(cases: Vec<(&str, T)>) -> Vec<(String, T)> {
@@ -254,7 +261,10 @@ macro_rules! prost_golden {
 // Fields.
 
 fn peer_kind_name(kind: i32) -> String {
-    pb::PeerKind::try_from(kind).unwrap().as_str_name().to_owned()
+    pb::PeerKind::try_from(kind)
+        .unwrap()
+        .as_str_name()
+        .to_owned()
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -388,7 +398,9 @@ prost_golden!(pb::Busy, BusyFields, busy_fields);
 // Values.
 
 fn key(seed: u8) -> Bytes {
-    (0..32u8).map(|i| i.wrapping_mul(31).wrapping_add(seed)).collect()
+    (0..32u8)
+        .map(|i| i.wrapping_mul(31).wrapping_add(seed))
+        .collect()
 }
 
 /// A typical dialer Hello.
@@ -434,12 +446,53 @@ fn hello_cases() -> Vec<(String, pb::Hello)> {
     let mut cases = named(vec![
         ("empty", pb::Hello::default()),
         ("typical", hello()),
-        ("features_empty", pb::Hello { features: vec![], required: vec![], ..hello() }),
-        ("features_long_list", pb::Hello { features: long_features(), required: long_features(), ..hello() }),
-        ("features_long_name", pb::Hello { features: long_feature_name(), ..hello() }),
-        ("features_empty_string", pb::Hello { features: vec![String::new()], required: vec![String::new()], ..hello() }),
-        ("vers_zero", pb::Hello { min_ver: 0, max_ver: 0, ..hello() }),
-        ("vers_u32_max", pb::Hello { min_ver: u32::MAX, max_ver: u32::MAX, ..hello() }),
+        (
+            "features_empty",
+            pb::Hello {
+                features: vec![],
+                required: vec![],
+                ..hello()
+            },
+        ),
+        (
+            "features_long_list",
+            pb::Hello {
+                features: long_features(),
+                required: long_features(),
+                ..hello()
+            },
+        ),
+        (
+            "features_long_name",
+            pb::Hello {
+                features: long_feature_name(),
+                ..hello()
+            },
+        ),
+        (
+            "features_empty_string",
+            pb::Hello {
+                features: vec![String::new()],
+                required: vec![String::new()],
+                ..hello()
+            },
+        ),
+        (
+            "vers_zero",
+            pb::Hello {
+                min_ver: 0,
+                max_ver: 0,
+                ..hello()
+            },
+        ),
+        (
+            "vers_u32_max",
+            pb::Hello {
+                min_ver: u32::MAX,
+                max_ver: u32::MAX,
+                ..hello()
+            },
+        ),
         (
             "client_with_addr",
             pb::Hello {
@@ -448,12 +501,27 @@ fn hello_cases() -> Vec<(String, pb::Hello)> {
                 ..hello()
             },
         ),
-        ("key_and_nonce_empty", pb::Hello { node_key: Bytes::new(), nonce: Bytes::new(), ..hello() }),
+        (
+            "key_and_nonce_empty",
+            pb::Hello {
+                node_key: Bytes::new(),
+                nonce: Bytes::new(),
+                ..hello()
+            },
+        ),
     ]);
-    for kind in [pb::PeerKind::Unspecified, pb::PeerKind::Node, pb::PeerKind::Client, pb::PeerKind::Agent] {
+    for kind in [
+        pb::PeerKind::Unspecified,
+        pb::PeerKind::Node,
+        pb::PeerKind::Client,
+        pb::PeerKind::Agent,
+    ] {
         cases.push((
             format!("kind_{}", kind.as_str_name().to_lowercase()),
-            pb::Hello { kind: kind as i32, ..hello() },
+            pb::Hello {
+                kind: kind as i32,
+                ..hello()
+            },
         ));
     }
     cases
@@ -463,11 +531,43 @@ fn welcome_cases() -> Vec<(String, pb::Welcome)> {
     let mut cases = named(vec![
         ("empty", pb::Welcome::default()),
         ("typical", welcome()),
-        ("features_empty", pb::Welcome { features: vec![], required: vec![], ..welcome() }),
-        ("features_long_list", pb::Welcome { features: long_features(), required: long_features(), ..welcome() }),
-        ("features_long_name", pb::Welcome { features: long_feature_name(), ..welcome() }),
-        ("ver_zero", pb::Welcome { ver: 0, ..welcome() }),
-        ("ver_u32_max", pb::Welcome { ver: u32::MAX, ..welcome() }),
+        (
+            "features_empty",
+            pb::Welcome {
+                features: vec![],
+                required: vec![],
+                ..welcome()
+            },
+        ),
+        (
+            "features_long_list",
+            pb::Welcome {
+                features: long_features(),
+                required: long_features(),
+                ..welcome()
+            },
+        ),
+        (
+            "features_long_name",
+            pb::Welcome {
+                features: long_feature_name(),
+                ..welcome()
+            },
+        ),
+        (
+            "ver_zero",
+            pb::Welcome {
+                ver: 0,
+                ..welcome()
+            },
+        ),
+        (
+            "ver_u32_max",
+            pb::Welcome {
+                ver: u32::MAX,
+                ..welcome()
+            },
+        ),
         (
             "agent_with_addr",
             pb::Welcome {
@@ -477,10 +577,18 @@ fn welcome_cases() -> Vec<(String, pb::Welcome)> {
             },
         ),
     ]);
-    for kind in [pb::PeerKind::Unspecified, pb::PeerKind::Node, pb::PeerKind::Client, pb::PeerKind::Agent] {
+    for kind in [
+        pb::PeerKind::Unspecified,
+        pb::PeerKind::Node,
+        pb::PeerKind::Client,
+        pb::PeerKind::Agent,
+    ] {
         cases.push((
             format!("kind_{}", kind.as_str_name().to_lowercase()),
-            pb::Welcome { kind: kind as i32, ..welcome() },
+            pb::Welcome {
+                kind: kind as i32,
+                ..welcome()
+            },
         ));
     }
     cases
@@ -489,9 +597,24 @@ fn welcome_cases() -> Vec<(String, pb::Welcome)> {
 fn proof_cases() -> Vec<(String, pb::Proof)> {
     named(vec![
         ("empty", pb::Proof::default()),
-        ("ed25519_signature", pb::Proof { proof: (0..64u8).collect() }),
-        ("one_byte", pb::Proof { proof: Bytes::from_static(&[0x00]) }),
-        ("long_4096", pb::Proof { proof: Bytes::from(vec![0xee; 4096]) }),
+        (
+            "ed25519_signature",
+            pb::Proof {
+                proof: (0..64u8).collect(),
+            },
+        ),
+        (
+            "one_byte",
+            pb::Proof {
+                proof: Bytes::from_static(&[0x00]),
+            },
+        ),
+        (
+            "long_4096",
+            pb::Proof {
+                proof: Bytes::from(vec![0xee; 4096]),
+            },
+        ),
     ])
 }
 
@@ -507,9 +630,27 @@ fn refusal_cases() -> Vec<(String, pb::Refusal)> {
     named(vec![
         ("empty", pb::Refusal::default()),
         ("feature_missing", refusal()),
-        ("refuser_lacks", pb::Refusal { refuser_lacks: true, ..refusal() }),
-        ("code_only", pb::Refusal { code: "h7/wire_version".into(), ..pb::Refusal::default() }),
-        ("detail_300_chars", pb::Refusal { detail: "d-_.~".repeat(60), ..refusal() }),
+        (
+            "refuser_lacks",
+            pb::Refusal {
+                refuser_lacks: true,
+                ..refusal()
+            },
+        ),
+        (
+            "code_only",
+            pb::Refusal {
+                code: "h7/wire_version".into(),
+                ..pb::Refusal::default()
+            },
+        ),
+        (
+            "detail_300_chars",
+            pb::Refusal {
+                detail: "d-_.~".repeat(60),
+                ..refusal()
+            },
+        ),
     ])
 }
 
@@ -518,17 +659,37 @@ fn handshake_cases() -> Vec<(String, pb::HandshakeMsg)> {
     named(vec![
         ("none", pb::HandshakeMsg { msg: None }),
         ("hello", msg(handshake_msg::Msg::Hello(hello()))),
-        ("hello_empty", msg(handshake_msg::Msg::Hello(pb::Hello::default()))),
+        (
+            "hello_empty",
+            msg(handshake_msg::Msg::Hello(pb::Hello::default())),
+        ),
         (
             "hello_long_features",
-            msg(handshake_msg::Msg::Hello(pb::Hello { features: long_features(), ..hello() })),
+            msg(handshake_msg::Msg::Hello(pb::Hello {
+                features: long_features(),
+                ..hello()
+            })),
         ),
         ("welcome", msg(handshake_msg::Msg::Welcome(welcome()))),
-        ("welcome_empty", msg(handshake_msg::Msg::Welcome(pb::Welcome::default()))),
-        ("proof", msg(handshake_msg::Msg::Proof(pb::Proof { proof: (0..64u8).collect() }))),
-        ("proof_empty", msg(handshake_msg::Msg::Proof(pb::Proof::default()))),
+        (
+            "welcome_empty",
+            msg(handshake_msg::Msg::Welcome(pb::Welcome::default())),
+        ),
+        (
+            "proof",
+            msg(handshake_msg::Msg::Proof(pb::Proof {
+                proof: (0..64u8).collect(),
+            })),
+        ),
+        (
+            "proof_empty",
+            msg(handshake_msg::Msg::Proof(pb::Proof::default())),
+        ),
         ("refusal", msg(handshake_msg::Msg::Refusal(refusal()))),
-        ("refusal_empty", msg(handshake_msg::Msg::Refusal(pb::Refusal::default()))),
+        (
+            "refusal_empty",
+            msg(handshake_msg::Msg::Refusal(pb::Refusal::default())),
+        ),
     ])
 }
 
@@ -537,11 +698,36 @@ fn busy_cases() -> Vec<(String, pb::Busy)> {
         ("retry_0", pb::Busy { retry_after_ms: 0 }),
         ("retry_1", pb::Busy { retry_after_ms: 1 }),
         ("retry_50", pb::Busy { retry_after_ms: 50 }),
-        ("retry_127", pb::Busy { retry_after_ms: 127 }),
-        ("retry_128", pb::Busy { retry_after_ms: 128 }),
-        ("retry_60000", pb::Busy { retry_after_ms: 60_000 }),
-        ("retry_2p53_plus_1", pb::Busy { retry_after_ms: (1 << 53) + 1 }),
-        ("retry_u64_max", pb::Busy { retry_after_ms: u64::MAX }),
+        (
+            "retry_127",
+            pb::Busy {
+                retry_after_ms: 127,
+            },
+        ),
+        (
+            "retry_128",
+            pb::Busy {
+                retry_after_ms: 128,
+            },
+        ),
+        (
+            "retry_60000",
+            pb::Busy {
+                retry_after_ms: 60_000,
+            },
+        ),
+        (
+            "retry_2p53_plus_1",
+            pb::Busy {
+                retry_after_ms: (1 << 53) + 1,
+            },
+        ),
+        (
+            "retry_u64_max",
+            pb::Busy {
+                retry_after_ms: u64::MAX,
+            },
+        ),
     ])
 }
 
@@ -592,30 +778,55 @@ impl Golden for Frame {
             .unwrap();
         let mut blocking = Vec::new();
         write_frame(&mut blocking, &self.body()).unwrap();
-        assert_eq!(dst.as_ref(), blocking.as_slice(), "FrameCodec and write_frame agree");
+        assert_eq!(
+            dst.as_ref(),
+            blocking.as_slice(),
+            "FrameCodec and write_frame agree"
+        );
         dst.to_vec()
     }
 
     fn check_decode(&self, name: &str, bytes: &[u8]) {
         let (len, head) = peek_varint(bytes).unwrap().unwrap();
         assert_eq!(len, self.len as u64, "{name}: peek_varint length");
-        assert_eq!(head + self.len, bytes.len(), "{name}: prefix + body is the frame");
+        assert_eq!(
+            head + self.len,
+            bytes.len(),
+            "{name}: prefix + body is the frame"
+        );
         let mut src = BytesMut::from(bytes);
-        let got = FrameCodec::new(max_frame()).decode(&mut src).unwrap().unwrap();
+        let got = FrameCodec::new(max_frame())
+            .decode(&mut src)
+            .unwrap()
+            .unwrap();
         assert_same_bytes(name, "FrameCodec body", &got, &self.body());
         assert!(src.is_empty(), "{name}: FrameCodec left bytes behind");
         let mut reader = bytes;
         let got = read_frame(&mut reader, max_frame()).unwrap().unwrap();
         assert_same_bytes(name, "read_frame body", &got, &self.body());
-        assert!(read_frame(&mut reader, max_frame()).unwrap().is_none(), "{name}: clean end");
+        assert!(
+            read_frame(&mut reader, max_frame()).unwrap().is_none(),
+            "{name}: clean end"
+        );
     }
 }
 
 fn frame_cases() -> Vec<(String, Frame)> {
-    [0usize, 1, 127, 128, 300, 16_383, 16_384, 2_097_151, 2_097_152, 16 << 20]
-        .into_iter()
-        .map(|len| (format!("len_{len:08}"), Frame { len, fill: 0x5a }))
-        .collect()
+    [
+        0usize,
+        1,
+        127,
+        128,
+        300,
+        16_383,
+        16_384,
+        2_097_151,
+        2_097_152,
+        16 << 20,
+    ]
+    .into_iter()
+    .map(|len| (format!("len_{len:08}"), Frame { len, fill: 0x5a }))
+    .collect()
 }
 
 #[test]
@@ -671,10 +882,19 @@ fn hand_written_frame_prefixes() {
     ] {
         assert_eq!(Frame { len, fill: 0 }.fields().prefix, prefix, "len {len}");
     }
-    assert_eq!(hex(&pb::Busy { retry_after_ms: u64::MAX }.encode_to_vec()), "08ffffffffffffffffff01");
+    assert_eq!(
+        hex(&pb::Busy {
+            retry_after_ms: u64::MAX
+        }
+        .encode_to_vec()),
+        "08ffffffffffffffffff01"
+    );
     assert_eq!(hex(&pb::HandshakeMsg { msg: None }.encode_to_vec()), "");
     assert_eq!(
-        hex(&pb::HandshakeMsg { msg: Some(handshake_msg::Msg::Proof(pb::Proof::default())) }.encode_to_vec()),
+        hex(&pb::HandshakeMsg {
+            msg: Some(handshake_msg::Msg::Proof(pb::Proof::default()))
+        }
+        .encode_to_vec()),
         "1a00"
     );
 }
