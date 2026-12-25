@@ -1,9 +1,10 @@
 //! The spike's actor runtime on ractor: one actor per thread address.
 //!
 //! ractor's mailbox is unbounded, so the bound lives here: an admission
-//! counter per actor counts messages accepted and not yet finished
-//! (including the one being handled). A send past `mailbox` answers
-//! `Busy` and the queue never grows past it.
+//! counter per thread address counts messages accepted and not yet
+//! finished (including the one being handled). A parked incarnation hands
+//! its counter to the next one, so the bound holds across a park. A send
+//! past `mailbox` answers `Busy` and the queue never grows past it.
 //!
 //! Supervision has two layers. A panic while handling a message is caught
 //! in place: the actor rebuilds its state from the store and goes on with
@@ -76,6 +77,8 @@ struct Slot {
 struct Pred {
     id: ActorId,
     done: oneshot::Receiver<()>,
+    /// Still counts the parked incarnation's queue; the next one inherits it.
+    depth: Arc<AtomicUsize>,
 }
 
 /// The ractor message: an H7 message plus its admission ticket.
@@ -95,6 +98,11 @@ impl Drop for Admit {
 
 impl RactorRuntime {
     /// Must be called inside a tokio runtime (it spawns the supervisor).
+    ///
+    /// # Panics
+    ///
+    /// If ractor cannot spawn the supervisor, which only happens outside a
+    /// tokio runtime.
     pub fn new(cfg: RuntimeConfig) -> Self {
         let shared = Arc::new(Shared {
             cap: cfg.mailbox.max(1),
@@ -137,7 +145,10 @@ impl RactorRuntime {
     /// Spawns an incarnation without waiting for it to start; messages
     /// queue meanwhile. Called with the address's slot entry locked.
     fn spawn(&self, addr: &Address) -> Result<Slot, SendError> {
-        let prev = self.shared.preds.remove(addr).map(|(_, p)| p.done);
+        let (prev, depth) = match self.shared.preds.remove(addr) {
+            Some((_, p)) => (Some(p.done), p.depth),
+            None => (None, Arc::new(AtomicUsize::new(0))),
+        };
         let (done_tx, done) = oneshot::channel();
         let (started_tx, started) = oneshot::channel();
         let args = ThreadArgs {
@@ -156,7 +167,7 @@ impl RactorRuntime {
         self.shared.by_id.insert(actor.get_id(), addr.clone());
         Ok(Slot {
             actor,
-            depth: Arc::new(AtomicUsize::new(0)),
+            depth,
             started,
             done,
         })
@@ -233,17 +244,22 @@ impl Runtime for RactorRuntime {
                     Pred {
                         id,
                         done: slot.done,
+                        depth: slot.depth,
                     },
                 );
                 Some((id, slot.actor, slot.started))
             }
             Entry::Vacant(_) => None,
         };
+        let Some((id, actor, started)) = taken else {
+            return Box::pin(async { Ok(()) });
+        };
+        // The drain runs on its own task, so a caller that drops the
+        // returned future (a timeout, a lost select) still drains the old
+        // incarnation; otherwise the next one would wait for it forever.
+        let shared = self.shared.clone();
         let addr = addr.clone();
-        Box::pin(async move {
-            let Some((id, actor, started)) = taken else {
-                return Ok(());
-            };
+        let drain = tokio::spawn(async move {
             // ractor refuses to link (so to start) an actor that began
             // draining during pre_start, and drops its queue: wait until it
             // runs. An Err means it already died.
@@ -251,9 +267,13 @@ impl Runtime for RactorRuntime {
             // Handles everything already queued, then stops. An Err means it
             // had already stopped.
             let _ = actor.drain_and_wait(None).await;
-            self.shared.preds.remove_if(&addr, |_, p| p.id == id);
-            self.shared.by_id.remove(&id);
-            Ok(())
+            shared.preds.remove_if(&addr, |_, p| p.id == id);
+            shared.by_id.remove(&id);
+        });
+        Box::pin(async move {
+            drain
+                .await
+                .map_err(|err| anyhow::anyhow!("h7/park_failed: {err}"))
         })
     }
 
@@ -396,8 +416,17 @@ impl Actor for ThreadActor {
                 panic = panic_text(panic.as_ref()),
             );
             // Restart in place: forget the state, rebuild it from the store.
+            // A panic here too must not kill the actor (ractor would drop
+            // its queue): leave the seq unloaded for the next message.
             state.seq = None;
-            state.load().await;
+            if let Err(panic) = AssertUnwindSafe(state.load()).catch_unwind().await {
+                tracing::warn!(
+                    code = "h7/actor_restart_failed",
+                    thread = %state.addr,
+                    panic = panic_text(panic.as_ref()),
+                );
+                state.seq = None;
+            }
         }
         Ok(())
     }
