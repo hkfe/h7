@@ -7,7 +7,8 @@ Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 From the repo root, replace `<target>` in both places with `claude_lines`,
 `lenient_json`, `rules`, `scrub` or one of the h7-backend-contract
 targets: `contract_lines`, `contract_lenient`, `contract_rpc`,
-`contract_event_json`, `contract_agents` and `contract_parser`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
+`contract_event_json`, `contract_agents` and `contract_parser`; or a
+0.6 backend line parser: `codex_lines` and `acp_lines`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
 points at the separate workspace under `devtools/`.
 
 ```
@@ -18,6 +19,15 @@ cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> --fuzz-dir devtool
 A prebuilt cargo-fuzz (for example from `taiki-e/install-action`) is a
 musl binary and builds for musl by default, where the sanitizer cannot
 link: add `--target x86_64-unknown-linux-gnu`, as the nightly does.
+
+The backend targets read three header bytes before the stream: how to
+split it (whole, fixed pieces, single bytes, around newlines, random
+pieces), the piece size or seed, and the setup (line limit, an
+oversized first line, parser options). Each checks that the events do
+not depend on the split, that turns start and end in pairs, that
+subagent events follow their spawn, that every warning or error has a
+`h7_backend_contract::codes` code and that each bad or oversized line
+gives exactly one `h7/backend_bad_line` warning.
 
 Triage a crash privately. Keep the original input in the ignored
 `artifacts/<target>/` folder. For a security issue, follow

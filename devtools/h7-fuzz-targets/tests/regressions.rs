@@ -59,5 +59,7 @@ fn regressions() -> io::Result<()> {
     )?;
     replay("contract_agents", targets::contract::contract_agents)?;
     replay("contract_parser", targets::contract::contract_parser)?;
+    replay("codex_lines", targets::backends::codex_lines)?;
+    replay("acp_lines", targets::backends::acp_lines)?;
     replay("lua_api", targets::lua_api)
 }

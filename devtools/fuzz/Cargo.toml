@@ -83,3 +83,17 @@ path = "fuzz_targets/contract_parser.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "codex_lines"
+path = "fuzz_targets/codex_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acp_lines"
+path = "fuzz_targets/acp_lines.rs"
+test = false
+doc = false
+bench = false
