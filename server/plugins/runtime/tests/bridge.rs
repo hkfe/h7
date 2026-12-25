@@ -1,0 +1,209 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use h7_plugins_runtime::bridge::{self, LocalFn};
+use h7_plugins_runtime::future::{self, Failure};
+use h7_plugins_runtime::outbox::{Outbox, Outgoing};
+use h7_plugins_runtime::rt::{Budgets, Entry, Vm, VmConfig};
+use h7_plugins_runtime::stream;
+use h7_services_api::pb::common::{Reply, ServiceError, StreamClose, reply};
+use prost::Message;
+
+fn vm_with(allowed: &[&str], locals: Vec<(&'static str, LocalFn)>) -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
+    let allowed: BTreeSet<String> = allowed.iter().map(|s| s.to_string()).collect();
+    let config = VmConfig::new(Budgets::default()).with_get_service(bridge::get_service(allowed, locals));
+    let mut vm = Vm::new("p", config).unwrap();
+    let (outbox, rx) = Outbox::channel(16);
+    vm.run(Entry::Load, |lua| {
+        outbox.install(lua);
+        future::install(lua)
+    })
+    .unwrap();
+    (vm, rx)
+}
+
+/// The next item that is not an event subscription (a declared service's
+/// table subscribes to its events when it is built, decision 10).
+fn next_call(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Outgoing {
+    loop {
+        match rx.try_recv().unwrap() {
+            Outgoing::Subscribe { .. } => continue,
+            other => return other,
+        }
+    }
+}
+
+fn echo_local() -> LocalFn {
+    Arc::new(|lua: &mlua::Lua, generated: Option<mlua::Table>| {
+        let t = lua.create_table()?;
+        t.set("HasGenerated", generated.is_some())?;
+        Ok(t)
+    })
+}
+
+#[test]
+fn a_local_table_is_cached_and_an_unknown_name_is_nil() {
+    let (mut vm, _rx) = vm_with(&[], vec![("UI", echo_local())]);
+    let same: bool = vm.run(Entry::Event, |lua| lua.load("return h7:GetService('UI') == h7:GetService('UI')").eval()).unwrap();
+    assert!(same);
+    let nil: bool = vm.run(Entry::Event, |lua| lua.load("return h7:GetService('NoSuchThing') == nil").eval()).unwrap();
+    assert!(nil);
+    let has: bool = vm.run(Entry::Event, |lua| lua.load("return h7:GetService('UI').HasGenerated").eval()).unwrap();
+    assert!(!has);
+}
+
+#[test]
+fn a_schema_service_not_declared_throws_service_undeclared() {
+    // `Plugins` is a schema service (Task 9); the plugin did not declare it.
+    let (mut vm, _rx) = vm_with(&[], vec![]);
+    let err = vm.run(Entry::Event, |lua| lua.load("return h7:GetService('Plugins')").eval::<mlua::Value>()).unwrap_err();
+    assert!(err.to_string().contains("h7/service_undeclared"), "{err}");
+}
+
+#[test]
+fn a_declared_schema_service_is_its_generated_table() {
+    let (mut vm, _rx) = vm_with(&["Plugins"], vec![]);
+    let kind: String = vm.run(Entry::Event, |lua| lua.load("return type(h7:GetService('Plugins').List)").eval()).unwrap();
+    assert_eq!(kind, "function");
+}
+
+#[test]
+fn plugin_is_never_handed_out() {
+    let (mut vm, _rx) = vm_with(&["Plugin"], vec![]);
+    let err = vm.run(Entry::Event, |lua| lua.load("return h7:GetService('Plugin')").eval::<mlua::Value>()).unwrap_err();
+    assert!(err.to_string().contains("h7/service_undeclared"), "{err}");
+}
+
+#[test]
+fn a_call_posts_the_request_and_its_reply_settles_the_future() {
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Plugins'):List(); S = F:State()").exec()
+    })
+    .unwrap();
+    let Outgoing::Call { id, service, method, .. } = next_call(&mut rx) else { panic!("not a call") };
+    assert_eq!((service, method), ("plugins", "list"));
+    let state: String = vm.run(Entry::Event, |lua| lua.load("return S").eval()).unwrap();
+    assert_eq!(state, "pending");
+    let ok = Reply { result: Some(reply::Result::Ok(Vec::new())) }.encode_to_vec();
+    vm.run(Entry::Event, |lua| bridge::reply(lua, id, &ok)).unwrap();
+    let state: String = vm.run(Entry::Event, |lua| lua.load("return F:State()").eval()).unwrap();
+    assert_eq!(state, "done");
+}
+
+#[test]
+fn a_failed_reply_fails_the_future_with_code_message_and_next() {
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| lua.load("F = h7:GetService('Plugins'):Reload('x')").exec()).unwrap();
+    let Outgoing::Call { id, .. } = next_call(&mut rx) else { panic!() };
+    let err = ServiceError { code: "h7/plugin_unknown".into(), message: "no plugin is named x".into(), next: "/plugin list".into(), cause: String::new(), details: Vec::new() };
+    let bytes = Reply { result: Some(reply::Result::Error(err)) }.encode_to_vec();
+    vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes)).unwrap();
+    let state: String = vm.run(Entry::Event, |lua| lua.load("return F:State()").eval()).unwrap();
+    assert_eq!(state, "failed");
+    // The error a waiting task gets is { code, message, next }.
+    vm.run(Entry::Event, |lua| lua.load("E = nil; F:Then(function(_, err) E = err end)").exec()).unwrap();
+    vm.deliver();
+    let got: (String, String) = vm.run(Entry::Event, |lua| lua.load("return E.code, E.next").eval()).unwrap();
+    assert_eq!(got, ("h7/plugin_unknown".to_string(), "/plugin list".to_string()));
+}
+
+#[test]
+fn awaiting_outside_a_task_says_not_async() {
+    let (mut vm, _rx) = vm_with(&[], vec![]);
+    vm.run(Entry::Event, |lua| {
+        let f = future::pending(lua, 99)?;
+        lua.globals().set("F", f)
+    })
+    .unwrap();
+    let err = vm.run(Entry::Event, |lua| lua.load("return F:Await()").eval::<mlua::Value>()).unwrap_err();
+    assert!(err.to_string().contains("h7/not_async"), "{err}");
+}
+
+#[test]
+fn a_full_outbox_makes_calls_wait_not_fail() {
+    // vm_with's outbox holds 16 items: 2 event subscriptions and 14 calls;
+    // the other 6 calls wait in the backlog.
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| lua.load("FS = {} for i = 1, 20 do FS[i] = h7:GetService('Plugins'):List() end").exec()).unwrap();
+    let mut sent = 0;
+    while rx.try_recv().is_ok() {
+        sent += 1;
+    }
+    assert_eq!(sent, 16);
+    assert_eq!(vm.run(Entry::Event, |lua| Ok(future::in_flight(lua))).unwrap(), 20, "every call has its Future");
+    assert_eq!(vm.run(Entry::Event, |lua| Outbox::drain(lua)).unwrap(), 0);
+    let mut late = 0;
+    while rx.try_recv().is_ok() {
+        late += 1;
+    }
+    assert_eq!(late, 6);
+    vm.run(Entry::Event, |lua| future::settle(lua, 1, Err(Failure { code: "h7/cancelled".into(), message: "x".into(), next: String::new() }))).unwrap();
+    assert_eq!(vm.run(Entry::Event, |lua| Ok(future::in_flight(lua))).unwrap(), 19);
+}
+
+#[test]
+fn a_stream_queues_items_then_ends() {
+    let (mut vm, _rx) = vm_with(&[], vec![]);
+    fn decode(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
+        Ok(mlua::MultiValue::from_vec(vec![mlua::Value::String(lua.create_string(b)?)]))
+    }
+    vm.run(Entry::Event, |lua| {
+        let s = stream::open(lua, 5, decode)?;
+        lua.globals().set("S", s)?;
+        let chunk = Reply { result: Some(reply::Result::Ok(b"a".to_vec())) }.encode_to_vec();
+        bridge::chunk(lua, 5, &chunk)?;
+        bridge::close(lua, 5, &StreamClose { error: None }.encode_to_vec())
+    })
+    .unwrap();
+    let (first, done): (String, bool) = vm
+        .run(Entry::Event, |lua| lua.load("local a = S:Next(); local b, e = S:Next(); return a, b == nil and e == nil").eval())
+        .unwrap();
+    assert_eq!((first.as_str(), done), ("a", true));
+}
+
+#[test]
+fn a_stream_nobody_reads_ends_with_busy_and_closes_instead_of_dropping() {
+    let (mut vm, mut rx) = vm_with(&[], vec![]);
+    fn decode(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
+        Ok(mlua::MultiValue::from_vec(vec![mlua::Value::String(lua.create_string(b)?)]))
+    }
+    vm.run(Entry::Event, |lua| {
+        lua.globals().set("S", stream::open(lua, 5, decode)?)?;
+        let chunk = Reply { result: Some(reply::Result::Ok(b"a".to_vec())) }.encode_to_vec();
+        for _ in 0..=stream::STREAM_QUEUE {
+            bridge::chunk(lua, 5, &chunk)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), Outgoing::Close { id: 5 });
+    let (items, code): (i64, String) = vm
+        .run(Entry::Event, |lua| lua.load("local n = 0 while true do local v, e = S:Next() if v == nil then return n, e.code end n += 1 end").eval())
+        .unwrap();
+    assert_eq!((items, code.as_str()), (stream::STREAM_QUEUE as i64, "h7/busy"));
+}
+
+#[test]
+fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| lua.load(
+        "N = nil; h7:GetService('Plugins').Started:Connect(function(name) N = name end); local _ = h7:GetService('Plugins')"
+    ).exec()).unwrap();
+    let mut subs = Vec::new();
+    while let Ok(out) = rx.try_recv() {
+        subs.push(out);
+    }
+    assert_eq!(subs, [
+        Outgoing::Subscribe { service: "plugins", event: "started" },
+        Outgoing::Subscribe { service: "plugins", event: "stopped" },
+    ], "one subscription per event, and the cached table does not subscribe again");
+    let started = h7_services_api::pb::plugins::StartedEvent { name: "git".into(), version: "1.0.0".into(), runs: "home".into() };
+    vm.run(Entry::Event, |lua| bridge::event(lua, "plugins", "stopped", b"")).unwrap();
+    vm.run(Entry::Event, |lua| bridge::event(lua, "plugins", "started", &started.encode_to_vec())).unwrap();
+    vm.deliver();
+    let n: String = vm.run(Entry::Event, |lua| lua.load("return N").eval()).unwrap();
+    assert_eq!(n, "git", "only the subscribed event fired");
+}
