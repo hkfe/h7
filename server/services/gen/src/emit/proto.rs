@@ -11,9 +11,15 @@ use crate::ir::{Enum, Ir, Message, Service, package};
 use crate::types::{Scalar, TypeRef};
 
 pub fn emit(ir: &Ir) -> Vec<OutFile> {
-    let mut out = vec![OutFile { path: "proto/h7/svc/common.proto".to_string(), contents: common() }];
+    let mut out = vec![OutFile {
+        path: "proto/h7/svc/common.proto".to_string(),
+        contents: common(),
+    }];
     for s in &ir.services {
-        out.push(OutFile { path: format!("proto/h7/svc/{}.proto", s.key), contents: service(ir, s) });
+        out.push(OutFile {
+            path: format!("proto/h7/svc/{}.proto", s.key),
+            contents: service(ir, s),
+        });
     }
     out
 }
@@ -75,7 +81,13 @@ pub fn common() -> String {
 pub fn service(ir: &Ir, s: &Service) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "// {HEADER_LINE}");
-    let _ = writeln!(o, "// {} {}: {}", s.name, s.version, crate::emit::first_line(&s.doc));
+    let _ = writeln!(
+        o,
+        "// {} {}: {}",
+        s.name,
+        s.version,
+        crate::emit::first_line(&s.doc)
+    );
     o.push_str("syntax = \"proto3\";\n");
     let _ = writeln!(o, "package {};\n", package(&s.key));
     let imports = imports(s);
@@ -97,7 +109,13 @@ pub fn service(ir: &Ir, s: &Service) -> String {
         for c in &s.calls {
             doc(&mut o, "  ", &c.doc);
             let stream = if c.stream { "stream " } else { "" };
-            let _ = writeln!(o, "  rpc {}({}) returns ({stream}{});", c.name.to_upper_camel_case(), c.request, c.reply);
+            let _ = writeln!(
+                o,
+                "  rpc {}({}) returns ({stream}{});",
+                c.name.to_upper_camel_case(),
+                c.request,
+                c.reply
+            );
         }
         o.push_str("}\n");
     }
@@ -107,7 +125,9 @@ pub fn service(ir: &Ir, s: &Service) -> String {
 fn imports(s: &Service) -> BTreeSet<String> {
     fn collect(t: &TypeRef, own: &str, out: &mut BTreeSet<String>) {
         match t {
-            TypeRef::Named { service: Some(k), .. } if k != own => {
+            TypeRef::Named {
+                service: Some(k), ..
+            } if k != own => {
                 out.insert(k.clone());
             }
             TypeRef::List(i) | TypeRef::Map(i) => collect(i, own, out),
@@ -156,9 +176,19 @@ fn message(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
     let _ = writeln!(o, "message {} {{", m.name);
     for f in &m.fields {
         doc(o, "  ", &f.doc);
-        let label = if f.ty.optional && !is_message(ir, &f.ty.ty) { "optional " } else { "" };
+        let label = if f.ty.optional && !is_message(ir, &f.ty.ty) {
+            "optional "
+        } else {
+            ""
+        };
         let secret = if f.secret { " // secret" } else { "" };
-        let _ = writeln!(o, "  {label}{} {} = {};{secret}", proto_type(ir, s, &f.ty.ty), f.name, f.n);
+        let _ = writeln!(
+            o,
+            "  {label}{} {} = {};{secret}",
+            proto_type(ir, s, &f.ty.ty),
+            f.name,
+            f.n
+        );
     }
     if !m.reserved.is_empty() {
         let _ = writeln!(o, "  reserved {};", join(&m.reserved));

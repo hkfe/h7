@@ -23,17 +23,44 @@ fn sample_protos_compile_with_protox() {
         names.push(rel);
     }
     let fds = protox::compile(&names, [dir.path()]).unwrap();
-    let sample = fds.file.iter().find(|f| f.package() == "h7.svc.sample").unwrap();
-    let item = sample.message_type.iter().find(|m| m.name() == "Item").unwrap();
+    let sample = fds
+        .file
+        .iter()
+        .find(|f| f.package() == "h7.svc.sample")
+        .unwrap();
+    let item = sample
+        .message_type
+        .iter()
+        .find(|m| m.name() == "Item")
+        .unwrap();
     assert_eq!(item.field.len(), 16);
-    assert!(item.field.iter().find(|f| f.name() == "note").unwrap().proto3_optional());
+    assert!(
+        item.field
+            .iter()
+            .find(|f| f.name() == "note")
+            .unwrap()
+            .proto3_optional()
+    );
     let svc = &sample.service[0];
     assert_eq!(svc.name(), "Sample");
     assert_eq!(svc.method.len(), 4);
-    assert!(svc.method.iter().find(|m| m.name() == "Watch").unwrap().server_streaming());
-    let common = fds.file.iter().find(|f| f.package() == "h7.svc.common").unwrap();
+    assert!(
+        svc.method
+            .iter()
+            .find(|m| m.name() == "Watch")
+            .unwrap()
+            .server_streaming()
+    );
+    let common = fds
+        .file
+        .iter()
+        .find(|f| f.package() == "h7.svc.common")
+        .unwrap();
     let names: Vec<_> = common.message_type.iter().map(|m| m.name()).collect();
-    assert_eq!(names, ["ServiceError", "Call", "Reply", "StreamClose", "Event"]);
+    assert_eq!(
+        names,
+        ["ServiceError", "Call", "Reply", "StreamClose", "Event"]
+    );
 }
 
 #[test]
@@ -44,7 +71,9 @@ fn the_payload_framing_is_numbered_as_frozen() {
     assert!(text.contains("    string remote = 3;\n"));
     assert!(text.contains("  bytes args = 2;\n"));
     assert!(text.contains("message Reply {\n  oneof result {\n"));
-    assert!(text.contains("    bytes ok = 1;\n    // The call failed.\n    ServiceError error = 2;\n"));
+    assert!(
+        text.contains("    bytes ok = 1;\n    // The call failed.\n    ServiceError error = 2;\n")
+    );
     assert!(text.contains("message StreamClose {\n  // Unset when the stream ended cleanly.\n  ServiceError error = 1;\n}\n"));
     assert!(text.contains("message Event {\n  oneof name {\n"));
     assert!(text.contains("    string event = 1;\n"));
