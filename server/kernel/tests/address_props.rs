@@ -5,7 +5,8 @@
 use h7_kernel::{AddrPattern, Address, PatternError, WorkspaceRef};
 use proptest::prelude::*;
 
-const SEG: &str = "[A-Za-z0-9._~-]{1,12}";
+/// A valid segment: the first byte is not `.`, so never `.` or `..`.
+const SEG: &str = "[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,11}";
 
 /// A path kind: any segment except the reserved `node`.
 fn kind() -> impl Strategy<Value = String> {
@@ -60,9 +61,52 @@ proptest! {
     }
 
     #[test]
+    fn subtree_skips_ancestors_and_siblings(a in address(), k in kind(), i in SEG, j in SEG) {
+        prop_assume!(i != j);
+        let child = a.child(&k, &i).unwrap();
+        let sibling = a.child(&k, &j).unwrap();
+        let sub = AddrPattern::subtree(&child);
+        prop_assert!(!sub.matches(&a), "the parent is outside");
+        prop_assert!(!sub.matches(&sibling));
+        prop_assert!(!sub.matches(&sibling.child(&k, &i).unwrap()));
+    }
+
+    #[test]
     fn exact_matches_only_itself(a in address(), b in address()) {
         prop_assert_eq!(AddrPattern::exact(&a).matches(&b), a == b);
         prop_assert!(AddrPattern::exact(&a).matches(&a));
+    }
+
+    #[test]
+    fn exact_skips_near_neighbours(a in address(), k in kind(), i in SEG, other in SEG) {
+        let exact = AddrPattern::exact(&a);
+        prop_assert!(!exact.matches(&a.child(&k, &i).unwrap()), "a child");
+        if let Some(parent) = a.parent() {
+            prop_assert!(!exact.matches(&parent), "the parent");
+        }
+        let mut path = a.pairs().map(|(k, i)| (k.to_owned(), i.to_owned())).collect::<Vec<_>>();
+        if other != a.owner() {
+            let moved = path.iter().fold(Address::new(&other, a.node()).unwrap(), |x, (k, i)| x.child(k, i).unwrap());
+            prop_assert!(!exact.matches(&moved), "another owner");
+        }
+        if other != a.node() {
+            let moved = path.iter().fold(Address::new(a.owner(), &other).unwrap(), |x, (k, i)| x.child(k, i).unwrap());
+            prop_assert!(!exact.matches(&moved), "another node");
+        }
+        if let Some(last) = path.last_mut()
+            && last.1 != other
+        {
+            last.1 = other.clone();
+            let moved = path.iter().fold(a.node_address(), |x, (k, i)| x.child(k, i).unwrap());
+            prop_assert!(!exact.matches(&moved), "another last id");
+        }
+    }
+
+    #[test]
+    fn dot_segments_never_parse(a in address(), dots in prop_oneof![Just("."), Just("..")]) {
+        let s = format!("{a}/thread/{dots}");
+        prop_assert!(s.parse::<Address>().is_err());
+        prop_assert!(AddrPattern::parse(&format!("{a}/{dots}/**"), &a).is_err());
     }
 
     #[test]
@@ -102,12 +146,12 @@ proptest! {
         let tail: String = segs.iter().map(|s| format!("/{s}")).collect();
         let s = format!("h7://{owner}/{node}{tail}");
         let has_many = segs.iter().any(|x| x == "**");
+        let node_kind = segs.iter().step_by(2).any(|x| x == "node");
         match s.parse::<AddrPattern>() {
             Ok(parsed) => prop_assert_eq!(parsed.to_string(), s),
-            Err(e) => {
-                prop_assert_eq!(e, PatternError::OddPath);
-                prop_assert!(!has_many && segs.len() % 2 == 1);
-            }
+            Err(PatternError::OddPath) => prop_assert!(!has_many && segs.len() % 2 == 1),
+            Err(PatternError::NodeKind) => prop_assert!(!has_many && node_kind),
+            Err(e) => return Err(TestCaseError::fail(format!("unexpected {e:?}"))),
         }
     }
 

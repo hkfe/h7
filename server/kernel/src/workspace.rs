@@ -23,7 +23,7 @@ pub enum WorkspaceError {
     Scheme,
     #[error("a workspace handle is ws://owner/node/name[@rev]")]
     Shape,
-    #[error("bad workspace segment {0:?}: use 1 to 128 of A-Z a-z 0-9 - _ . ~")]
+    #[error("bad workspace segment {0:?}: use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
     Segment(String),
 }
 

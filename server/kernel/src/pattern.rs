@@ -41,7 +41,9 @@ pub enum PatternError {
     ManyInHead,
     #[error("this pattern can never match: a path is kind/id pairs")]
     OddPath,
-    #[error("bad pattern segment {0:?}: use *, ** or 1 to 128 of A-Z a-z 0-9 - _ . ~")]
+    #[error("this pattern can never match: the path kind \"node\" is reserved")]
+    NodeKind,
+    #[error("bad pattern segment {0:?}: use *, ** or 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
     Segment(String),
 }
 
@@ -118,8 +120,16 @@ impl AddrPattern {
             .iter()
             .map(|seg| PatternSegment::parse(seg))
             .collect::<Result<_, _>>()?;
-        if !path.contains(&PatternSegment::Many) && !path.len().is_multiple_of(2) {
-            return Err(PatternError::OddPath);
+        if !path.contains(&PatternSegment::Many) {
+            if !path.len().is_multiple_of(2) {
+                return Err(PatternError::OddPath);
+            }
+            // Without `**` the kind positions are fixed, and no address has
+            // the kind `node`.
+            let reserved = PatternSegment::literal(NODE_KIND);
+            if path.iter().step_by(2).any(|seg| *seg == reserved) {
+                return Err(PatternError::NodeKind);
+            }
         }
         Ok(AddrPattern { owner, node, path })
     }

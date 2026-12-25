@@ -34,13 +34,17 @@ pub enum AddressError {
     OddPath,
     #[error("the path kind \"node\" is reserved")]
     NodeKind,
-    #[error("bad address segment {0:?}: use 1 to 128 of A-Z a-z 0-9 - _ . ~")]
+    #[error("bad address segment {0:?}: use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
     Segment(String),
 }
 
-/// One owner, node, kind or id: 1 to 128 of `A-Z a-z 0-9 - _ . ~`.
+/// One owner, node, kind or id: 1 to 128 of `A-Z a-z 0-9 - _ . ~`, and
+/// not `.` or `..`, so a segment used as a file or store path name
+/// cannot traverse.
 pub(crate) fn check_segment(seg: &str) -> Result<(), AddressError> {
     let ok = !seg.is_empty()
+        && seg != "."
+        && seg != ".."
         && seg.len() <= MAX_SEGMENT
         && seg
             .bytes()

@@ -45,6 +45,10 @@ fn rejects_bad() {
             WorkspaceError::Segment("1@2".into()),
         ),
         ("ws://you//h7", WorkspaceError::Segment(String::new())),
+        ("ws://you/laptop/..", WorkspaceError::Segment("..".into())),
+        ("ws://you/laptop/.", WorkspaceError::Segment(".".into())),
+        ("ws://you/laptop/h7@..", WorkspaceError::Segment("..".into())),
+        ("ws://../laptop/h7", WorkspaceError::Segment("..".into())),
     ];
     for (s, err) in cases {
         assert_eq!(s.parse::<WorkspaceRef>(), Err(err), "{s}");

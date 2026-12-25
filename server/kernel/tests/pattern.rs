@@ -98,6 +98,15 @@ fn exact_and_subtree() {
 }
 
 #[test]
+fn node_literal_with_many_still_parses() {
+    // With `**` the kind positions are not fixed, so `node` can be an id.
+    let p = abs("h7://you/laptop/**/node");
+    assert!(p.matches(&a("h7://you/laptop/host/node")));
+    assert!(!p.matches(&a("h7://you/laptop/host/x")));
+    assert!(rel("thread/node").matches(&a("h7://you/laptop/thread/node")));
+}
+
+#[test]
 fn display_round_trips() {
     for s in [
         "h7://*/laptop/**",
@@ -143,6 +152,10 @@ fn rejects_bad() {
             PatternError::Segment("4*".into()),
         ),
         ("h7://you/laptop/***", PatternError::Segment("***".into())),
+        ("h7://you/laptop/..", PatternError::Segment("..".into())),
+        ("h7://you/../**", PatternError::Segment("..".into())),
+        ("h7://you/laptop/node/x", PatternError::NodeKind),
+        ("h7://*/*/thread/*/node/*", PatternError::NodeKind),
     ];
     for (s, err) in absolute {
         assert_eq!(s.parse::<AddrPattern>(), Err(err), "{s:?}");
@@ -156,6 +169,10 @@ fn rejects_bad() {
         ("thread", PatternError::OddPath),
         ("node", PatternError::MissingNode),
         ("node/**/x", PatternError::ManyInHead),
+        ("../x", PatternError::Segment("..".into())),
+        ("node/..", PatternError::Segment("..".into())),
+        ("node/laptop/node/x/**", PatternError::NodeKind),
+        ("thread/1/node/x", PatternError::NodeKind),
     ];
     for (s, err) in short {
         assert_eq!(AddrPattern::parse(s, &base()), Err(err), "{s:?}");
