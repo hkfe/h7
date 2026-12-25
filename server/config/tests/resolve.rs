@@ -1,0 +1,277 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use h7_config::rate::RateLimit;
+use h7_config::{
+    ConfigError, Effective, Enforce, Host, HotMemory, Isolation, Level, Limits, Origins, Partial,
+    Source,
+};
+
+const HOST: Host = Host { total_ram_mb: 16_384 };
+
+const SPEC_TOML: &str = r#"
+[limits]
+hot_memory_mb      = "auto"   # 40% of RAM; hot set is kept under it
+warm_threads       = 500      # beyond this, least recently active go cold
+mailbox            = 1024     # default bound per actor
+helper_queue       = 32       # helper calls waiting
+helper_timeout_s   = 30
+plugin_agents      = 3        # background agents per plugin
+sync_window_ms     = 50       # log durability window
+log_size_mb        = 10       # server.log rotation
+log_files          = 5
+
+[isolation]
+default       = "I0"   # your own threads
+swarm_workers = "I2"   # parked until worktrees ship; falls back to I1
+max           = "I3"
+"#;
+
+fn layer(text: &str) -> Result<Partial, ConfigError> {
+    let root: toml::Table = toml::from_str(text).unwrap();
+    Partial::from_root(&root, &Source::Inline("test"))
+}
+
+fn resolve_with(text: &str, host: Host) -> Result<(Limits, Isolation), ConfigError> {
+    let mut base = Partial::default();
+    let mut origins = Origins::default();
+    base.merge(layer(text)?, &Source::Inline("test"), &mut origins);
+    base.resolve(&origins, host)
+}
+
+fn resolve(text: &str) -> Result<(Limits, Isolation), ConfigError> {
+    resolve_with(text, HOST)
+}
+
+#[test]
+fn defaults_match_the_spec() {
+    let (l, i) = resolve("").unwrap();
+    assert_eq!(l.hot_memory, HotMemory::Auto);
+    assert_eq!(l.hot_memory_mb, 6_553); // 40% of 16 384
+    assert_eq!(
+        (l.warm_threads, l.mailbox, l.helper_queue, l.helper_timeout_s),
+        (500, 1024, 32, 30)
+    );
+    assert_eq!(
+        (l.plugin_agents, l.sync_window_ms, l.log_size_mb, l.log_files),
+        (3, 50, 10, 5)
+    );
+    assert_eq!((i.default, i.swarm_workers, i.max), (Level::I0, Level::I2, Level::I3));
+}
+
+#[test]
+fn the_spec_block_is_the_defaults() {
+    assert_eq!(resolve(SPEC_TOML).unwrap(), resolve("").unwrap());
+}
+
+#[test]
+fn durations_and_bytes() {
+    let (l, _) = resolve("").unwrap();
+    assert_eq!(l.helper_timeout(), std::time::Duration::from_secs(30));
+    assert_eq!(l.sync_window(), std::time::Duration::from_millis(50));
+    assert_eq!(l.log_size_bytes(), 10 * 1024 * 1024);
+    assert_eq!(l.hot_memory_bytes(), 6_553 * 1024 * 1024);
+}
+
+#[test]
+fn hot_memory_takes_a_number_of_mb() {
+    let (l, _) = resolve("[limits]\nhot_memory_mb = 4096").unwrap();
+    assert_eq!((l.hot_memory, l.hot_memory_mb), (HotMemory::Mb(4096), 4096));
+}
+
+#[test]
+fn auto_without_a_known_ram_size_uses_the_fallback() {
+    let (l, _) = resolve_with("", Host { total_ram_mb: 0 }).unwrap();
+    assert_eq!(l.hot_memory_mb, 2048);
+}
+
+#[test]
+fn detected_ram_gives_a_usable_auto_budget() {
+    // Depends on the machine, so only the floor is checked.
+    assert!(Host::detect().auto_hot_memory_mb() >= 256);
+}
+
+#[test]
+fn auto_never_goes_below_the_minimum() {
+    let (l, _) = resolve_with("", Host { total_ram_mb: 300 }).unwrap();
+    assert_eq!(l.hot_memory_mb, 256);
+}
+
+#[test]
+fn hot_memory_out_of_range_is_refused() {
+    for text in ["[limits]\nhot_memory_mb = 100", "[limits]\nhot_memory_mb = 20000"] {
+        let e = resolve(text).unwrap_err();
+        assert!(matches!(e, ConfigError::Range { key: "hot_memory_mb", .. }), "{text}: {e}");
+    }
+}
+
+#[test]
+fn hot_memory_text_other_than_auto_is_refused() {
+    let e = resolve("[limits]\nhot_memory_mb = \"lots\"").unwrap_err();
+    assert!(matches!(e, ConfigError::Shape { section: "limits", .. }), "{e}");
+    let why = std::error::Error::source(&e).unwrap().to_string();
+    assert!(why.contains("want \"auto\""), "{why}");
+}
+
+#[test]
+fn a_number_out_of_range_names_key_value_and_bounds() {
+    let e = resolve("[limits]\nmailbox = 0").unwrap_err();
+    assert!(matches!(e, ConfigError::Range { key: "mailbox", value: 0, min: 1, .. }));
+    assert_eq!(e.to_string(), "test: limits.mailbox = 0 must be between 1 and 1048576");
+    assert_eq!(e.code(), "h7/config_invalid");
+    assert_eq!(
+        e.next_step(),
+        "set limits.mailbox between 1 and 1048576, or remove it to use the default"
+    );
+}
+
+#[test]
+fn every_range_is_checked() {
+    for (text, key) in [
+        ("warm_threads = 1000001", "warm_threads"),
+        ("helper_queue = 0", "helper_queue"),
+        ("helper_timeout_s = 0", "helper_timeout_s"),
+        ("plugin_agents = 65", "plugin_agents"),
+        ("sync_window_ms = 0", "sync_window_ms"),
+        ("log_size_mb = 0", "log_size_mb"),
+        ("log_files = 101", "log_files"),
+    ] {
+        let e = resolve(&format!("[limits]\n{text}")).unwrap_err();
+        assert!(matches!(e, ConfigError::Range { key: k, .. } if k == key), "{text}: {e}");
+    }
+}
+
+#[test]
+fn unknown_keys_and_wrong_types_are_refused() {
+    for text in ["[limits]\nmailbx = 3", "[limits]\nmailbox = \"big\"", "[limits]\nmailbox = -1"] {
+        let e = resolve(text).unwrap_err();
+        assert!(matches!(e, ConfigError::Shape { section: "limits", .. }), "{text}: {e}");
+    }
+    let e = resolve("[isolation]\ndefault = \"I9\"").unwrap_err();
+    assert!(matches!(e, ConfigError::Shape { section: "isolation", .. }), "{e}");
+}
+
+#[test]
+fn a_section_that_is_not_a_table_is_refused() {
+    let e = resolve("limits = 3").unwrap_err();
+    assert!(matches!(e, ConfigError::NotATable { section: "limits", .. }), "{e}");
+}
+
+#[test]
+fn other_tables_are_left_alone() {
+    assert!(resolve("[plugins.allowed]\nx = 1\n[model]\nname = \"opus\"").is_ok());
+}
+
+#[test]
+fn rate_limits_are_typed_per_account_and_model() {
+    let (l, _) = resolve(
+        "[limits.rate]\n\"work/opus\" = 50\n\"home/sonnet\" = { per_minute = 100, burst = 10 }",
+    )
+    .unwrap();
+    assert_eq!(l.rate().get("work", "opus"), Some(RateLimit { per_minute: 50, burst: 50 }));
+    assert_eq!(l.rate().get("home", "sonnet"), Some(RateLimit { per_minute: 100, burst: 10 }));
+    assert_eq!(l.rate().get("work", "sonnet"), None);
+    assert_eq!(l.rate().len(), 2);
+    assert!(resolve("").unwrap().0.rate().is_empty());
+}
+
+#[test]
+fn bad_rate_limits_are_refused() {
+    for text in [
+        "\"opus\" = 5",
+        "\"/opus\" = 5",
+        "\"work/opus\" = 0",
+        "\"work/opus\" = 1000001",
+        "\"work/opus\" = \"fast\"",
+        "\"work/opus\" = { burst = 3 }",
+        "\"work/opus\" = { per_minute = 5, speed = 1 }",
+    ] {
+        let e = resolve(&format!("[limits.rate]\n{text}")).unwrap_err();
+        assert!(matches!(e, ConfigError::Rate { .. }), "{text}: {e}");
+    }
+}
+
+#[test]
+fn limits_serialize() {
+    // Plan 9 sends live queue depths ("3 waiting"); this is the config side.
+    let (l, _) = resolve("[limits.rate]\n\"work/opus\" = 1").unwrap();
+    let json = serde_json::to_value(&l).unwrap();
+    assert_eq!(json["hot_memory"], "auto");
+    assert_eq!(json["mailbox"], 1024);
+    assert!(json.get("rate").is_none());
+}
+
+#[test]
+fn a_level_the_build_cannot_enforce_is_refused() {
+    let e = resolve("[isolation]\ndefault = \"I3\"").unwrap_err();
+    assert!(matches!(e, ConfigError::Unenforceable { key: "default", level: Level::I3, .. }));
+}
+
+#[test]
+fn a_level_above_max_is_refused() {
+    let e = resolve("[isolation]\ndefault = \"I4\"").unwrap_err();
+    assert!(matches!(e, ConfigError::AboveMax { key: "default", level: Level::I4, max: Level::I3, .. }));
+    let e = resolve("[isolation]\nmax = \"I1\"\nswarm_workers = \"I2\"").unwrap_err();
+    assert!(matches!(e, ConfigError::AboveMax { key: "swarm_workers", .. }));
+}
+
+#[test]
+fn an_above_max_error_names_both_layers() {
+    let mut base = Partial::default();
+    let mut origins = Origins::default();
+    base.merge(layer("[isolation]\nswarm_workers = \"I2\"").unwrap(), &Source::Inline("a"), &mut origins);
+    base.merge(layer("[isolation]\nmax = \"I1\"").unwrap(), &Source::Inline("b"), &mut origins);
+    let e = base.resolve(&origins, HOST).unwrap_err();
+    assert_eq!(e.to_string(), "a: isolation.swarm_workers = I2 is stricter than isolation.max = I1 (set by b)");
+}
+
+#[test]
+fn the_default_swarm_level_follows_a_lower_max() {
+    let (_, i) = resolve("[isolation]\nmax = \"I1\"").unwrap();
+    assert_eq!((i.default, i.swarm_workers, i.max), (Level::I0, Level::I1, Level::I1));
+}
+
+#[test]
+fn a_later_layer_wins_and_origins_say_who_set_what() {
+    let mut base = Partial::default();
+    let mut origins = Origins::default();
+    base.merge(layer("[limits]\nmailbox = 10\nwarm_threads = 7").unwrap(), &Source::Inline("a"), &mut origins);
+    base.merge(layer("[limits]\nmailbox = 20").unwrap(), &Source::Inline("b"), &mut origins);
+    let (l, _) = base.resolve(&origins, HOST).unwrap();
+    assert_eq!((l.mailbox, l.warm_threads), (20, 7));
+    assert_eq!(origins.of("limits.mailbox"), Source::Inline("b"));
+    assert_eq!(origins.of("limits.warm_threads"), Source::Inline("a"));
+    assert!(origins.is_default("limits.helper_queue"));
+}
+
+#[test]
+fn levels_order_by_strictness_and_parse() {
+    assert!(Level::I0 < Level::I1 && Level::I1 < Level::I2 && Level::I3 < Level::I4);
+    assert_eq!("I2".parse::<Level>().unwrap(), Level::I2);
+    assert_eq!(Level::I3.to_string(), "I3");
+    assert!("i2".parse::<Level>().is_err());
+    for level in Level::ALL {
+        assert_eq!(Level::from_level(level.level()), Some(level));
+    }
+    assert_eq!(Level::I3.level(), 3);
+    assert_eq!(Level::from_level(5), None);
+}
+
+#[test]
+fn what_0_6_enforces() {
+    let v = Enforce::V0_6;
+    assert_eq!(Level::I0.enforce(v), Some(Effective { asked: Level::I0, runs_as: Level::I0 }));
+    assert_eq!(Level::I1.enforce(v), Some(Effective { asked: Level::I1, runs_as: Level::I1 }));
+    let i2 = Level::I2.enforce(v).unwrap();
+    assert_eq!(i2.runs_as, Level::I1);
+    assert!(i2.fell_back());
+    assert_eq!(Level::I3.enforce(v), None);
+    assert_eq!(Level::I4.enforce(v), None);
+    let all = Enforce { worktrees: true, os_sandbox: true, remote: true };
+    assert_eq!(Level::I4.enforce(all).map(|e| e.runs_as), Some(Level::I4));
+}
+
+#[test]
+fn source_names_read_well() {
+    assert_eq!(Source::Default.to_string(), "the built-in default");
+    assert_eq!(Source::Env("H7_LIMITS_MAILBOX".into()).to_string(), "environment variable H7_LIMITS_MAILBOX");
+}
