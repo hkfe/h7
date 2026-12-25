@@ -12,10 +12,14 @@
 
 use std::fmt;
 use std::str::FromStr;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::{ContextV7, Timestamp, Uuid};
 
 const TAIL_BITS: u32 = 80;
+
+/// The largest unix ms a UUIDv7 can hold (48 bits).
+const MAX_UNIX_MS: u64 = (1 << 48) - 1;
 
 /// A UUIDv7: 48-bit unix ms | ver 7 | 74 bits counter + random. Ord, bytes
 /// and hex sort alike.
@@ -116,15 +120,21 @@ impl MsgIdGen {
         }
     }
 
-    /// The next id at the current time.
+    /// The next id at the current time. Reads the clock itself (never
+    /// panics): a clock before 1970 counts as 0, and the context keeps the
+    /// ids increasing.
     pub fn next(&self) -> MsgId {
-        MsgId(Uuid::new_v7(Timestamp::now(&self.context)).as_u128())
+        let unix_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        self.next_at(unix_ms)
     }
 
-    /// The next id as if the clock read `unix_ms`. `unix_ms` must be below
-    /// 2^48: a UUIDv7 keeps only 48 bits of milliseconds, so larger values
-    /// wrap and break the ordering.
+    /// The next id as if the clock read `unix_ms`. A UUIDv7 keeps only 48
+    /// bits of milliseconds, so values at or above 2^48 are clamped to
+    /// 2^48 - 1 (wrapping would poison the generator's later ids).
     pub fn next_at(&self, unix_ms: u64) -> MsgId {
+        let unix_ms = unix_ms.min(MAX_UNIX_MS);
         let nanos = (unix_ms % 1_000) as u32 * 1_000_000;
         let ts = Timestamp::from_unix(&self.context, unix_ms / 1_000, nanos);
         MsgId(Uuid::new_v7(ts).as_u128())

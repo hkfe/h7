@@ -9,6 +9,13 @@ use proptest::prelude::*;
 
 const MS_MAX: u64 = 1 << 48;
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
 #[test]
 fn layout_is_uuid_v7() {
     let id = MsgIdGen::new().next_at(0x0123_4567_89ab);
@@ -63,10 +70,7 @@ fn rejects_bad() {
 
 #[test]
 fn generate_uses_the_clock() {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
+    let now = now_ms();
     let ms = MsgId::generate().unix_ms();
     assert!(ms.abs_diff(now) < 60_000, "{ms} vs {now}");
 }
@@ -121,6 +125,42 @@ fn two_generators_differ() {
     let a = MsgIdGen::new().next_at(7);
     let b = MsgIdGen::new().next_at(7);
     assert_ne!(a, b, "random counter seed and tail");
+}
+
+#[test]
+fn next_at_clamps_past_48_bits() {
+    let generator = MsgIdGen::new();
+    let top = generator.next_at(u64::MAX);
+    assert_eq!(top.unix_ms(), MS_MAX - 1, "clamped, not wrapped");
+    // A wrapped ms would poison later ids; clamped ones stay at the top.
+    let after = generator.next_at(5);
+    assert!(after > top);
+    assert_eq!(after.unix_ms(), MS_MAX - 1);
+}
+
+#[test]
+fn next_goes_through_the_same_context() {
+    let generator = MsgIdGen::new();
+    let ahead = now_ms() + 3_600_000;
+    let first = generator.next_at(ahead);
+    let second = generator.next();
+    assert!(second > first);
+    assert_eq!(second.unix_ms(), ahead, "the clock lags, the context holds");
+}
+
+#[test]
+fn generator_is_send_not_sync() {
+    fn assert_send<T: Send>() {}
+    assert_send::<MsgIdGen>();
+
+    // Ambiguous-impl trick: `some_item` resolves only if `T: !Sync`.
+    trait AmbiguousIfSync<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    struct Invalid;
+    impl<T: ?Sized + Sync> AmbiguousIfSync<Invalid> for T {}
+    <MsgIdGen as AmbiguousIfSync<_>>::some_item();
 }
 
 proptest! {
