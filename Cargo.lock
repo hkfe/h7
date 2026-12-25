@@ -1062,6 +1062,7 @@ name = "h7-backend-api"
 version = "0.5.0"
 dependencies = [
  "anthropic",
+ "h7-backend-contract",
  "serde_json",
  "thiserror",
  "tokio",
