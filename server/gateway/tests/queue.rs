@@ -54,7 +54,9 @@ fn busy_stalls_and_resumes_from_the_refused_envelope() {
         "never shorter than min_pause"
     );
     assert_eq!(
-        q.flush(t0 + Duration::from_millis(1), &mut |_| panic!("still stalled")),
+        q.flush(t0 + Duration::from_millis(1), &mut |_| panic!(
+            "still stalled"
+        )),
         Flush::Stalled(t0 + Duration::from_millis(5))
     );
     assert_eq!(
