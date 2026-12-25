@@ -88,7 +88,10 @@ async fn no_faults_is_transparent_for_10k_envelopes_both_ways() {
     assert_eq!(got, (0..10_000).collect::<Vec<_>>());
     let stats = ctl.stats();
     assert_eq!(stats.envelopes, 20_000);
-    assert_eq!(stats.drop + stats.dup + stats.reorder + stats.kill + stats.truncate, 0);
+    assert_eq!(
+        stats.drop + stats.dup + stats.reorder + stats.kill + stats.truncate,
+        0
+    );
 }
 
 #[tokio::test]
@@ -104,14 +107,20 @@ async fn trace(seed: u64) -> Vec<(Dir, MsgId, Option<Fault>)> {
     let ctl = ChaosCtl::new(seed);
     let (a, b) = pair(Faults::raw(), seed, &ctl);
     let _ = pump_a_to_b(a, b, 2000).await;
-    ctl.events().into_iter().map(|e| (e.dir, e.id, e.fault)).collect()
+    ctl.events()
+        .into_iter()
+        .map(|e| (e.dir, e.id, e.fault))
+        .collect()
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_same_seed_gives_the_same_fault_sequence() {
     let one = trace(4242).await;
     let two = trace(4242).await;
-    assert!(one.iter().any(|(_, _, f)| f.is_some()), "raw faults never fired");
+    assert!(
+        one.iter().any(|(_, _, f)| f.is_some()),
+        "raw faults never fired"
+    );
     assert_eq!(one, two);
     assert_ne!(one, trace(4243).await);
 }
@@ -158,7 +167,10 @@ async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
     let parked = tokio::spawn(async move { a.rx.recv().await.map(|o| o.is_some()) });
     tokio::task::yield_now().await;
     ctl.kill_all();
-    let got = tokio::time::timeout(Duration::from_secs(5), parked).await.unwrap().unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), parked)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(matches!(got, Err(WireError::Closed)));
     assert!(b.rx.recv().await.unwrap().is_none());
 }
@@ -172,7 +184,10 @@ async fn kill_wakes_a_sender_blocked_on_a_full_queue() {
     let blocked = tokio::spawn(async move { a.tx.send(env(1)).await });
     tokio::task::yield_now().await;
     ctl.kill_all();
-    let got = tokio::time::timeout(Duration::from_secs(5), blocked).await.unwrap().unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), blocked)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(matches!(got, Err(WireError::Closed)));
     drop(b);
 }
@@ -441,7 +456,10 @@ async fn delay_keeps_order_and_takes_time() {
     assert_eq!(got, (0..100).collect::<Vec<_>>());
     let took = start.elapsed();
     // 100 uniform waits in 0..=100 ms: about 5 s, surely between 2 and 8.
-    assert!(took > Duration::from_secs(2) && took < Duration::from_secs(8), "{took:?}");
+    assert!(
+        took > Duration::from_secs(2) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -523,7 +541,11 @@ async fn faults_fire_at_their_rates_through_a_conn() {
     assert_eq!(got.len() as u64, n + stats.dup);
 
     let (stats, got, errors) = observed(only(|f| f.truncate = p), 103).await;
-    assert!(within_3_sigma(stats.truncate, n, p), "truncate {}", stats.truncate);
+    assert!(
+        within_3_sigma(stats.truncate, n, p),
+        "truncate {}",
+        stats.truncate
+    );
     assert_eq!(errors, stats.truncate);
     assert_eq!(got.len() as u64, n - errors);
 
@@ -535,7 +557,11 @@ async fn faults_fire_at_their_rates_through_a_conn() {
         104,
     )
     .await;
-    assert!(within_3_sigma(stats.reorder, n, p), "reorder {}", stats.reorder);
+    assert!(
+        within_3_sigma(stats.reorder, n, p),
+        "reorder {}",
+        stats.reorder
+    );
     assert_eq!(got.len() as u64, n);
 }
 

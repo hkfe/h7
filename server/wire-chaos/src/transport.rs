@@ -38,7 +38,10 @@ impl ChaosTransport {
     }
 
     fn fork(&self) -> Rng {
-        self.rng.lock().unwrap_or_else(PoisonError::into_inner).fork()
+        self.rng
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .fork()
     }
 }
 

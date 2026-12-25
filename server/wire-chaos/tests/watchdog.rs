@@ -36,20 +36,23 @@ async fn the_watchdog_report_has_the_replay_line_and_the_last_events() {
         watchdog(Duration::from_secs(5), &ctl2, std::future::pending::<()>()).await;
     });
     let panic = hung.await.unwrap_err().into_panic();
-    let msg = panic
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default();
+    let msg = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert!(msg.contains("no result within 5s"), "{msg}");
     assert!(msg.contains("h7-chaos seed=777"), "{msg}");
     assert!(msg.contains("H7_CHAOS_SEED=777"), "{msg}");
-    assert!(msg.contains(&format!("last {REPORT_EVENTS} of 500")), "{msg}");
+    assert!(
+        msg.contains(&format!("last {REPORT_EVENTS} of 500")),
+        "{msg}"
+    );
     // The newest event (envelope 499, id 500) is in, the oldest is not.
     let last_id = h7_kernel::MsgId::from_u128(500).to_string();
     let first_id = h7_kernel::MsgId::from_u128(1).to_string();
     assert!(msg.contains(&last_id), "{msg}");
     assert!(!msg.contains(&first_id), "{msg}");
-    assert_eq!(msg.lines().filter(|l| l.starts_with("  conn ")).count(), REPORT_EVENTS);
+    assert_eq!(
+        msg.lines().filter(|l| l.starts_with("  conn ")).count(),
+        REPORT_EVENTS
+    );
 }
 
 #[test]

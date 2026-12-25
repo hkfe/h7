@@ -196,7 +196,13 @@ impl<T: AsyncRead + Unpin> AsyncRead for ChaosIo<T> {
             return Poll::Ready(Ok(()));
         }
         if this.read_op.is_none() {
-            let started = start(&this.shared, &mut this.read_rng, Dir::Rx, buf.remaining(), false);
+            let started = start(
+                &this.shared,
+                &mut this.read_rng,
+                Dir::Rx,
+                buf.remaining(),
+                false,
+            );
             match started {
                 Ok(op) => this.read_op = Some(op),
                 Err(e) => return Poll::Ready(Err(e)),

@@ -125,7 +125,10 @@ async fn kill_wakes_a_parked_reader() {
     });
     tokio::task::yield_now().await;
     ctl.kill_all();
-    let got = tokio::time::timeout(Duration::from_secs(5), reader).await.unwrap().unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), reader)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(got.is_err());
 }
 
@@ -137,7 +140,10 @@ async fn kill_wakes_a_writer_blocked_on_a_full_pipe() {
     let writer = tokio::spawn(async move { a.write_all(&data(1000)).await });
     tokio::task::yield_now().await;
     ctl.kill_all();
-    let got = tokio::time::timeout(Duration::from_secs(5), writer).await.unwrap().unwrap();
+    let got = tokio::time::timeout(Duration::from_secs(5), writer)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(got.is_err());
 }
 
@@ -167,7 +173,10 @@ async fn stalls_take_virtual_time() {
         a.write_all(b"0123456789").await.unwrap();
     }
     let took = start.elapsed();
-    assert!(took > Duration::from_secs(2) && took < Duration::from_secs(8), "{took:?}");
+    assert!(
+        took > Duration::from_secs(2) && took < Duration::from_secs(8),
+        "{took:?}"
+    );
     let mut buf = vec![0u8; 1000];
     b.read_exact(&mut buf).await.unwrap();
 }

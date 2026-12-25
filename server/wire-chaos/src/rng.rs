@@ -98,6 +98,7 @@ fn fresh_seed() -> u64 {
     // started in the same nanosecond still get different seeds.
     let local = 0u8;
     let addr = std::ptr::addr_of!(local) as usize as u64;
-    let mixed = (nanos as u64) ^ ((nanos >> 64) as u64) ^ (u64::from(std::process::id()) << 32) ^ addr;
+    let mixed =
+        (nanos as u64) ^ ((nanos >> 64) as u64) ^ (u64::from(std::process::id()) << 32) ^ addr;
     Rng::new(mixed).next_u64()
 }

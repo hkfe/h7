@@ -174,7 +174,8 @@ async fn the_same_seed_gives_each_conn_the_same_faults() {
                 }
                 while let Ok(Ok(Some(_))) =
                     tokio::time::timeout(std::time::Duration::ZERO, a.rx.recv()).await
-                {}
+                {
+                }
             }
         }
         ctl.events()
