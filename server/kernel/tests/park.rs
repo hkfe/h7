@@ -22,11 +22,18 @@ async fn park_then_send_wakes_with_the_seq_restored() {
     let t = thread(1);
     assert_eq!(append_ok(&fx.kernel, &t, "a").await, 1);
     assert_eq!(append_ok(&fx.kernel, &t, "b").await, 2);
-    assert_eq!(fx.kernel.park(&t).await.unwrap(), Parked::Parked { evicted: true });
+    assert_eq!(
+        fx.kernel.park(&t).await.unwrap(),
+        Parked::Parked { evicted: true }
+    );
     assert_eq!(fx.kernel.presence(&t), Presence::Parked);
     assert_eq!(store.loaded(), 0, "park evicted the log");
     assert_eq!(store.evicted(), vec![t.clone()]);
-    assert_eq!(append_ok(&fx.kernel, &t, "c").await, 3, "the woken incarnation rebuilt from the store");
+    assert_eq!(
+        append_ok(&fx.kernel, &t, "c").await,
+        3,
+        "the woken incarnation rebuilt from the store"
+    );
     assert_eq!(fx.starts.load(Ordering::SeqCst), 2);
     let s = fx.kernel.stats();
     assert_eq!((s.parks, s.evictions), (1, 1));
@@ -44,10 +51,17 @@ async fn queued_letters_finish_before_the_park() {
     let (fx, store) = start(64);
     let t = thread(1);
     let sem = hold(&fx.kernel, &t);
-    let replies: Vec<_> = (0..5).map(|i| append(&fx.kernel, &t, &format!("{i}")).unwrap()).collect();
+    let replies: Vec<_> = (0..5)
+        .map(|i| append(&fx.kernel, &t, &format!("{i}")).unwrap())
+        .collect();
     let parking = fx.kernel.park(&t);
     tokio::pin!(parking);
-    assert!(tokio::time::timeout(Duration::from_millis(30), &mut parking).await.is_err(), "held: still draining");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(30), &mut parking)
+            .await
+            .is_err(),
+        "held: still draining"
+    );
     assert_eq!(fx.kernel.presence(&t), Presence::Parking);
     sem.add_permits(1);
     assert_eq!(parking.await.unwrap(), Parked::Parked { evicted: true });
@@ -80,7 +94,10 @@ async fn a_dropped_park_future_does_not_wedge_the_address() {
     // Start a park and drop it at once (a timeout or a lost select).
     let _ = tokio::time::timeout(Duration::ZERO, fx.kernel.park(&t)).await;
     sem.add_permits(1);
-    until("the drain finishes", || fx.kernel.presence(&t) == Presence::Parked).await;
+    until("the drain finishes", || {
+        fx.kernel.presence(&t) == Presence::Parked
+    })
+    .await;
     assert_eq!(append_ok(&fx.kernel, &t, "after").await, 1);
 }
 
@@ -104,7 +121,10 @@ async fn the_mailbox_bound_holds_across_a_park() {
     assert_eq!(queued.await.unwrap(), 1);
     // The busy send started nothing (busy answers come before the gate and
     // only an admitted letter wakes an incarnation), so the drain evicts.
-    assert_eq!(parking.await.unwrap().unwrap(), Parked::Parked { evicted: true });
+    assert_eq!(
+        parking.await.unwrap().unwrap(),
+        Parked::Parked { evicted: true }
+    );
     assert_eq!(append_ok(&kernel, &t, "room").await, 2);
 }
 
@@ -122,11 +142,23 @@ async fn a_send_during_the_drain_waits_for_the_old_incarnation() {
     });
     until("parking", || kernel.presence(&t) == Presence::Parking).await;
     let second = append(&kernel, &t, "second").unwrap();
-    assert_eq!(kernel.presence(&t), Presence::Live, "a new incarnation queued the letter");
+    assert_eq!(
+        kernel.presence(&t),
+        Presence::Live,
+        "a new incarnation queued the letter"
+    );
     sem.add_permits(1);
     assert_eq!(first.await.unwrap(), 1);
-    assert_eq!(second.await.unwrap(), 2, "it ran only after the old one stopped");
-    assert_eq!(parking.await.unwrap().unwrap(), Parked::Parked { evicted: false }, "the log is in use again");
+    assert_eq!(
+        second.await.unwrap(),
+        2,
+        "it ran only after the old one stopped"
+    );
+    assert_eq!(
+        parking.await.unwrap().unwrap(),
+        Parked::Parked { evicted: false },
+        "the log is in use again"
+    );
     assert_eq!(store.kinds(&t).len(), 2);
 }
 
@@ -141,8 +173,14 @@ async fn the_restart_budget_survives_park_and_wake() {
         fx.kernel.park(&t).await.unwrap();
     }
     send(&fx.kernel, &t, TestMsg::Panic).unwrap();
-    assert!(fx.notices.wait_for(codes::ACTOR_COLD, 1).await, "the third failure across incarnations goes cold");
-    until("held", || matches!(fx.kernel.presence(&t), Presence::Cold { .. })).await;
+    assert!(
+        fx.notices.wait_for(codes::ACTOR_COLD, 1).await,
+        "the third failure across incarnations goes cold"
+    );
+    until("held", || {
+        matches!(fx.kernel.presence(&t), Presence::Cold { .. })
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -152,10 +190,21 @@ async fn a_failed_flush_keeps_the_log_and_says_so() {
     let t = thread(1);
     append_ok(&fx.kernel, &t, "a").await;
     store.fail_flushes(1);
-    assert_eq!(fx.kernel.park(&t).await.unwrap(), Parked::Parked { evicted: false });
-    assert_eq!(store.inner.loaded(), 1, "not evicted: the log may hold unsynced entries");
+    assert_eq!(
+        fx.kernel.park(&t).await.unwrap(),
+        Parked::Parked { evicted: false }
+    );
+    assert_eq!(
+        store.inner.loaded(),
+        1,
+        "not evicted: the log may hold unsynced entries"
+    );
     assert_eq!(fx.kernel.stats().park_flush_failures, 1);
-    assert_eq!(fx.notices.count("h7/internal"), 1, "the store's own code, with the address");
+    assert_eq!(
+        fx.notices.count("h7/internal"),
+        1,
+        "the store's own code, with the address"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -211,12 +260,23 @@ async fn concurrent_parks_and_sends_lose_nothing() {
         .collect();
     for s in senders {
         let seqs = s.await.unwrap();
-        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "a sender's seqs only grow: {seqs:?}");
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "a sender's seqs only grow: {seqs:?}"
+        );
     }
     stop.store(true, Ordering::Relaxed);
     assert!(parker.await.unwrap() > 0, "the parker ran");
-    assert_eq!(census.peak(), 1, "never two incarnations of one address at once (decision 10)");
+    assert_eq!(
+        census.peak(),
+        1,
+        "never two incarnations of one address at once (decision 10)"
+    );
     let raw = store.raw(&t);
     assert_eq!(raw.len(), 2_000, "every accepted append landed once");
-    assert_eq!(verify_chain(ChainHead::genesis(&t), &raw).unwrap().seq, 2_000, "one unbroken chain");
+    assert_eq!(
+        verify_chain(ChainHead::genesis(&t), &raw).unwrap().seq,
+        2_000,
+        "one unbroken chain"
+    );
 }
