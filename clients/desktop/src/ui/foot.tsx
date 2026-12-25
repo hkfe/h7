@@ -109,6 +109,8 @@ export function Foot(props: { app: App; start: Start }) {
   const started = read(session.watch, () => session.turn.started)
   const views = tick(app.viewsWatch)
   const bare = () => (views(), app.views.segments("status").length === 0)
+  /** A plugin's screen has the thread's place: nothing can be written, and only what waits for an answer shows under it, as in the TUI. */
+  const covered = read(app.viewsWatch, () => app.surfaces.top?.surface.kind === "screen")
   const inChat = () => info() !== undefined && viewing() === undefined
   /** That the link is down stands in the composer's foot, where there is one: the box over it still takes words. */
   const offline = createMemo((): Say | undefined => {
@@ -126,7 +128,7 @@ export function Foot(props: { app: App; start: Start }) {
   /** When the turn began, if its work is what the line says. */
   const working = () => (say() === undefined && link() === undefined && inChat() && cards().length === 0 && pick() === undefined ? started() : undefined)
   return (
-    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined}>
+    <footer class="foot" data-writes={viewing() === undefined ? "" : undefined} data-offline={offline() ? "" : undefined} data-covered={covered() ? "" : undefined}>
       {/* Always there, or a screen reader would not hear it change; on a subagent's page too, where no card shows. */}
       <p class="said" role="status">
         {waitSays(cards(), folder())}

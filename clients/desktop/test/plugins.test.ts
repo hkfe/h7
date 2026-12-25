@@ -154,6 +154,8 @@ test("/usage: the tabs, the table, a thread's turns over it, and back", async ()
   const w = await world()
   await w.opens("usage", "usage/usage")
   expect(w.get(".surface").attributes.get("class")).toContain("screen")
+  // No box one cannot write in; its words come back with it.
+  expect(w.get(".foot").attributes.has("data-covered")).toBe(true)
   // The table, not the tabs: there the arrows do most.
   expect(w.focused().attributes.get("role")).toBe("grid")
   const tab = () => w.get('.surface [role="tab"][aria-selected="true"]').textContent
@@ -182,6 +184,7 @@ test("/usage: the tabs, the table, a thread's turns over it, and back", async ()
   expect(w.all(".surface").length).toBe(1)
   expect(w.get(".surface").contains(w.focused())).toBe(true)
   w.press("Escape")
+  expect(w.get(".foot").attributes.has("data-covered")).toBe(false)
   expect(w.focused()).toBe(w.box)
   await w.settle()
   expect(w.mock.opened()).toEqual([])

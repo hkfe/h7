@@ -441,6 +441,16 @@ button.key:disabled {
   padding: 8px calc(24px + var(--beside)) 14px;
 }
 
+/* Not taken out: the box keeps its words, and where one was in them. */
+.foot[data-covered] > .composer,
+.foot[data-covered]:not([data-offline]) > .meta {
+  display: none;
+}
+
+.foot[data-covered]:not([data-offline]):not(:has(> .card, > .foot-problem, > .say)) {
+  padding-block: 0;
+}
+
 .foot-problem {
   display: flex;
   flex: none;
