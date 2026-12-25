@@ -74,12 +74,18 @@ impl H7Error {
         // The explicit cast drops `Send + Sync` for `chain`; without it
         // clippy::redundant_closure may suggest `map(chain)`, which does
         // not compile.
-        self.source.as_deref().map(|s| chain(s as &(dyn StdError + 'static)))
+        self.source
+            .as_deref()
+            .map(|s| chain(s as &(dyn StdError + 'static)))
     }
 
     /// The full rendered form (spec 10.2).
     pub fn render(&self) -> String {
-        render_parts(&self.to_string(), self.cause_text().as_deref(), self.next_step())
+        render_parts(
+            &self.to_string(),
+            self.cause_text().as_deref(),
+            self.next_step(),
+        )
     }
 }
 
@@ -103,7 +109,9 @@ impl fmt::Display for H7Error {
 
 impl StdError for H7Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        self.source.as_deref().map(|s| s as &(dyn StdError + 'static))
+        self.source
+            .as_deref()
+            .map(|s| s as &(dyn StdError + 'static))
     }
 }
 
@@ -113,7 +121,9 @@ impl miette::Diagnostic for H7Error {
     }
 
     fn help<'a>(&'a self) -> Option<Box<dyn fmt::Display + 'a>> {
-        self.next.as_deref().map(|n| Box::new(n) as Box<dyn fmt::Display + 'a>)
+        self.next
+            .as_deref()
+            .map(|n| Box::new(n) as Box<dyn fmt::Display + 'a>)
     }
 }
 

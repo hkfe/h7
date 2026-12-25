@@ -22,7 +22,10 @@ fn renders_the_spec_example_exactly() {
 
 #[test]
 fn display_is_the_first_line() {
-    assert_eq!(spec_example().to_string(), "manager stopped: h7/plugin_error");
+    assert_eq!(
+        spec_example().to_string(),
+        "manager stopped: h7/plugin_error"
+    );
 }
 
 #[test]
@@ -43,13 +46,23 @@ fn the_cause_is_the_source_chain() {
 
 #[test]
 fn long_causes_keep_their_lines_aligned() {
-    let text = render_parts("x: h7/internal", Some("line one\nline two"), Some("do this"));
-    assert_eq!(text, "x: h7/internal\n  cause:  line one\n          line two\n  next:   do this");
+    let text = render_parts(
+        "x: h7/internal",
+        Some("line one\nline two"),
+        Some("do this"),
+    );
+    assert_eq!(
+        text,
+        "x: h7/internal\n  cause:  line one\n          line two\n  next:   do this"
+    );
 }
 
 #[test]
 fn blank_parts_are_left_out() {
-    assert_eq!(render_parts("x: h7/internal", Some("  "), Some("")), "x: h7/internal");
+    assert_eq!(
+        render_parts("x: h7/internal", Some("  "), Some("")),
+        "x: h7/internal"
+    );
 }
 
 #[derive(Debug, thiserror::Error)]
