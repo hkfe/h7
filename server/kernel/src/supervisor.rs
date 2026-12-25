@@ -83,6 +83,10 @@ impl Shared {
         }
         let policy = self.policy_for(addr);
         let now = Instant::now();
+        // `charge` also answers `Cold` for a hold already in place. That
+        // cannot reach here: wake checks the hold first, so no incarnation
+        // of a held address runs to escape. A wake path that skips that
+        // check would announce the same hold twice.
         if let Charge::Cold { until } = self.budgets.charge(addr, &policy, now) {
             let held = match until {
                 Some(until) => format!("held for {:?}", until.saturating_duration_since(now)),

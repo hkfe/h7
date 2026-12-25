@@ -140,16 +140,62 @@ async fn repeated_escapes_hold_the_address() {
         assert!(rx.await.is_err());
         assert!(fx.notices.wait_for(codes::ACTOR_FAILED, n).await);
         until("forgotten", || fx.kernel.presence(&t) != Presence::Live).await;
+        if n == 1 {
+            // The cold notice goes out with the failed one, so none yet
+            // means the first escape was charged once and left in budget.
+            assert_eq!(
+                fx.notices.count(codes::ACTOR_COLD),
+                0,
+                "one escape is within a budget of 1"
+            );
+        }
     }
     assert!(
         fx.notices.wait_for(codes::ACTOR_COLD, 1).await,
         "the second escape is past a budget of 1"
     );
+    let cold = fx.notices.of(codes::ACTOR_COLD);
+    assert_eq!(cold.len(), 1, "one hold, one notice: {cold:?}");
+    assert_eq!(cold[0].addr, t);
+    assert!(cold[0].detail.contains("failed more than 1 times"), "{}", cold[0].detail);
+    assert!(cold[0].detail.contains("held for"), "{}", cold[0].detail);
     assert!(matches!(fx.kernel.presence(&t), Presence::Cold { .. }));
     let err = append(&fx.kernel, &t, "held").unwrap_err();
     assert!(matches!(err, SendError::Busy { retry_after, .. } if retry_after <= MIN_HOLD));
     tokio::time::sleep(MIN_HOLD + Duration::from_millis(100)).await;
     assert_eq!(append_ok(&fx.kernel, &t, "after").await, 1);
+}
+
+#[tokio::test]
+async fn an_escape_can_hold_until_revived() {
+    // Spec 7.4 "then park": limit 0 and no timed holds, so the first
+    // escape parks the address until `Kernel::revive`.
+    let store = Arc::new(FaultStore::new());
+    let park = RestartPolicy {
+        limit: 0,
+        window: Duration::from_secs(600),
+        holds: vec![],
+        then_revive: true,
+    };
+    let fx = start_with(64, park, store.clone());
+    let t = thread(1);
+    store.fail_heads(1);
+    let rx = append(&fx.kernel, &t, "x").unwrap();
+    assert!(rx.await.is_err());
+    assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
+    assert!(fx.notices.wait_for(codes::ACTOR_COLD, 1).await);
+    let cold = &fx.notices.of(codes::ACTOR_COLD)[0];
+    assert_eq!(cold.addr, t);
+    assert!(cold.detail.contains("held until revived"), "{}", cold.detail);
+    until("held", || {
+        fx.kernel.presence(&t) == Presence::Cold { retry_after: None }
+    })
+    .await;
+    assert!(append(&fx.kernel, &t, "waits").is_err(), "still held");
+    assert!(fx.kernel.revive(&t));
+    assert_eq!(fx.kernel.presence(&t), Presence::Parked);
+    assert_eq!(append_ok(&fx.kernel, &t, "back").await, 1);
+    assert_eq!(fx.notices.count(codes::ACTOR_COLD), 1);
 }
 
 #[tokio::test]
