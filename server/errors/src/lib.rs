@@ -4,8 +4,12 @@
 
 mod code;
 mod error;
+mod registry;
 mod render;
 
 pub use code::{Code, CodeError};
 pub use error::{Coded, H7Error};
+pub use registry::{
+    BUILTIN, ErrorSpec, REGISTRY_INVALID, Registry, RegistryError, global, install,
+};
 pub use render::{H7Handler, install_hook, render_diagnostic, render_parts};
