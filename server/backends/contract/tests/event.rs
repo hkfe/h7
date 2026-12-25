@@ -199,6 +199,9 @@ fn an_image_debug_shows_its_length_not_its_data() {
         data: "QUJDRA==".repeat(4),
     };
     let shown = format!("{image:?}");
-    assert!(shown.contains("image/png") && shown.contains("32"), "{shown}");
+    assert!(
+        shown.contains("image/png") && shown.contains("32"),
+        "{shown}"
+    );
     assert!(!shown.contains("QUJD"), "{shown}");
 }
