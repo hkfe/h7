@@ -153,6 +153,7 @@ impl Server {
 
     /// Ends the server at once, as a crash or a kill would.
     pub fn kill(&mut self) {
+        left_behind(&self.endpoint);
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -160,8 +161,7 @@ impl Server {
     /// Starts the server again on the same home, once the last one is
     /// gone (it is killed if it still runs, as a crash would end it).
     pub fn restart(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.kill();
         self.child = self.spawn_again();
     }
 
@@ -374,12 +374,73 @@ pub struct Client {
     update_notice: bool,
 }
 
+/// The socket file a killed server left at its endpoint (Unix): who to
+/// never connect to again. A killed server is gone once reaped, but its
+/// listening socket is not always: a process it was starting just then
+/// holds a copy of every one of its files from fork until exec (Rust sets
+/// close-on-exec, which acts only at exec). Meanwhile that socket takes
+/// connections nobody will accept and resets them when it closes, and the
+/// copy of `server.lock` keeps the next server waiting, so it has not
+/// bound its own socket yet. A client that connects then reaches the dead
+/// server and hears "the server closed the connection".
+#[cfg(unix)]
+static LEFT: std::sync::Mutex<Vec<(PathBuf, SocketFile)>> = std::sync::Mutex::new(Vec::new());
+
+/// A socket file's device, inode and change time (an inode number is often
+/// reused at once for the next file).
+#[cfg(unix)]
+type SocketFile = (u64, u64, i64, i64);
+
+#[cfg(unix)]
+fn socket_file(endpoint: &Path) -> Option<SocketFile> {
+    use std::os::unix::fs::MetadataExt;
+    (fs::symlink_metadata(endpoint).ok()).map(|m| (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
+}
+
+/// Notes the socket file of `endpoint`'s server, which is about to be
+/// killed: [`Client::connect`] waits for the next server's own.
+pub fn left_behind(endpoint: &Path) {
+    #[cfg(unix)]
+    if let Some(file) = socket_file(endpoint) {
+        let mut left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+        left.retain(|(path, _)| path != endpoint);
+        left.push((endpoint.to_path_buf(), file));
+    }
+    #[cfg(not(unix))]
+    let _ = endpoint;
+}
+
+/// Whether `endpoint` still names the socket a killed server left (see
+/// [`LEFT`]): the next server has not bound its own yet. Named pipes on
+/// Windows end with the server: none is ever left.
+fn still_left(endpoint: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        let left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
+        (left.iter()).any(|(path, file)| path == endpoint && socket_file(endpoint) == Some(*file))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = endpoint;
+        false
+    }
+}
+
 impl Client {
     /// Connects, retrying for a while: the server may still be starting.
+    /// Never to the socket a killed server left (see [`LEFT`]): that is
+    /// waited out as one that does not listen yet.
     pub async fn connect(endpoint: &Path) -> Client {
         let deadline = Instant::now() + CONNECT;
         loop {
-            match open(endpoint).await {
+            let opened = if still_left(endpoint) {
+                Err(std::io::Error::other(
+                    "the endpoint is still the killed server's socket",
+                ))
+            } else {
+                open(endpoint).await
+            };
+            match opened {
                 Ok(io) => {
                     let (read, writer) = tokio::io::split(io);
                     return Client {

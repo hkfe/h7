@@ -229,42 +229,58 @@ async fn a_session_waiting_for_an_approval_is_kept_without_clients() {
 // `claude` after another.
 #[tokio::test]
 async fn idle_sessions_resting_together_stop_side_by_side() {
-    const LINGER_MS: u64 = 800;
+    // A moment, well inside the second the server gives a `claude` to
+    // exit before it is killed (a killed one never logs "exit").
+    const LINGER_MS: u64 = 400;
     let server = idle_server();
-    let mut a = server.client().await;
+    // A window each: a window is on one thread at a time, and one that
+    // opened the next thread left the last, which then went idle alone
+    // (it slept by itself, a sweep or more before the others).
+    let mut windows = Vec::new();
     let mut dirs = Vec::new();
     for i in 0..4 {
+        let mut window = server.client().await;
         let dir = server.folder(&format!("chat{i}"), "text.jsonl");
         fs::write(dir.join("fake-claude.linger"), LINGER_MS.to_string()).unwrap();
-        let opened = a
+        let opened = window
             .request(json!({"type":"session.open","cwd":dir}))
             .await
             .unwrap();
         let id = opened["session"]["session_id"].clone();
-        a.request(json!({"type":"session.send","session_id":id,"text":"hi"}))
+        window
+            .request(json!({"type":"session.send","session_id":id,"text":"hi"}))
             .await
             .unwrap();
-        finish_turn(&mut a).await;
+        finish_turn(&mut window).await;
+        windows.push(window);
         dirs.push(dir);
     }
-    // All four go idle at once when the window goes.
+    // All four go idle at once when their windows go.
     let left = Instant::now();
-    drop(a);
+    drop(windows);
     let mut b = server.client().await;
     let deadline = Instant::now() + Duration::from_secs(10);
+    // Each goes dormant, and its claude exits on its own: the list can say
+    // dormant while it still finishes (the thread is already asleep then:
+    // nothing wakes or attaches to it until its claude is gone).
+    let exited = |dir: &Path| {
+        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
+        log.contains("\"exit\"")
+    };
     loop {
         let listed = b.request(json!({"type":"sessions.list"})).await.unwrap();
         let all = listed["sessions"].as_array().unwrap();
-        if all.len() == 4 && all.iter().all(|s| s["dormant"] == true) {
+        let dormant = all.len() == 4 && all.iter().all(|s| s["dormant"] == true);
+        if dormant && dirs.iter().all(|dir| exited(dir)) {
             break;
         }
-        assert!(Instant::now() < deadline, "the sessions did not go dormant");
+        if Instant::now() >= deadline {
+            let logs: Vec<String> = (dirs.iter())
+                .map(|dir| fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default())
+                .collect();
+            panic!("the sessions did not go dormant, their claudes exited: {all:?} {logs:?}");
+        }
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    // Each went dormant once its claude exited.
-    for dir in &dirs {
-        let log = fs::read_to_string(dir.join("fake-claude.log")).unwrap_or_default();
-        assert!(log.contains("\"exit\""), "{log}");
     }
     // One after another would take four lingers after the idle time.
     let took = left.elapsed();

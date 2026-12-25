@@ -858,3 +858,37 @@ async fn the_first_start_deletes_the_old_search_index() {
     let _ = server.client().await;
     assert_eq!(count(&log), 1);
 }
+
+// A killed server's socket can outlive it: a process it was starting holds
+// a copy until exec. A client that connected right after a restart reached
+// that socket, which nobody accepts on, and heard "the server closed the
+// connection" when it closed (the next server, kept waiting by the copy
+// of the home's lock, had not bound its own yet). It waits for the next
+// server's socket instead.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_client_never_connects_to_the_socket_a_killed_server_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = dir.path().join("h7.sock");
+    // The dead server's socket, still open in a process it was starting.
+    let left = std::os::unix::net::UnixListener::bind(&endpoint).unwrap();
+    left.set_nonblocking(true).unwrap();
+    support::left_behind(&endpoint);
+    let next = async {
+        // The next server replaces the socket file, as Listener::bind does.
+        fs::remove_file(&endpoint).unwrap();
+        let next = tokio::net::UnixListener::bind(&endpoint).unwrap();
+        next.accept().await.unwrap()
+    };
+    // The client tries first: the left socket is all there is.
+    // (Had it connected there, the next server would wait for it in vain.)
+    let both = async { tokio::join!(support::Client::connect(&endpoint), next) };
+    let met = tokio::time::timeout(std::time::Duration::from_secs(40), both).await;
+    let reached_left = left.accept().map(|_| ()).map_err(|e| e.kind());
+    assert_eq!(
+        reached_left,
+        Err(std::io::ErrorKind::WouldBlock),
+        "it reached the left socket"
+    );
+    assert!(met.is_ok(), "the client never reached the next server");
+}
