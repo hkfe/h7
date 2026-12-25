@@ -393,10 +393,10 @@ impl Parser {
         let is_error = value["is_error"].as_bool().unwrap_or(false);
         let mut events = Vec::new();
         if is_error {
-            events.push(Event::error(codes::TURN_FAILED, format!(
-                "the turn failed: {}",
-                error_reason(value)
-            )));
+            events.push(Event::error(
+                codes::TURN_FAILED,
+                format!("the turn failed: {}", error_reason(value)),
+            ));
         }
         let context_window = value["modelUsage"]
             .as_object()
@@ -418,7 +418,11 @@ impl Parser {
             });
         }
         events.push(Event::TurnEnded {
-            status: if is_error { TurnStatus::Failed } else { TurnStatus::Completed },
+            status: if is_error {
+                TurnStatus::Failed
+            } else {
+                TurnStatus::Completed
+            },
             usage: Usage::from_anthropic(&value["usage"]),
             context_tokens: self.context_tokens,
             context_window,
@@ -456,9 +460,10 @@ impl Parser {
         let why = format!("H7 does not support the {subtype} request");
         self.replies
             .push(crate::wire::control_error(&request_id, &why));
-        vec![Event::warn(codes::UNSUPPORTED, format!(
-            "claude asked for something H7 cannot answer: {subtype}"
-        ))]
+        vec![Event::warn(
+            codes::UNSUPPORTED,
+            format!("claude asked for something H7 cannot answer: {subtype}"),
+        )]
     }
 }
 
@@ -658,7 +663,10 @@ fn tool_results(value: &Value) -> Vec<Event> {
 /// A line's events as a subagent's when it has a `parent_tool_use_id`.
 fn nest(value: &Value, events: Vec<Event>) -> Vec<BackendEvent> {
     let agent = value["parent_tool_use_id"].as_str().map(AgentId::new);
-    events.into_iter().map(|body| BackendEvent::of(agent.clone(), body)).collect()
+    events
+        .into_iter()
+        .map(|body| BackendEvent::of(agent.clone(), body))
+        .collect()
 }
 
 /// The main agent's events.
@@ -732,10 +740,10 @@ fn question(value: &Value) -> Question {
 
 fn control_response(response: &Value) -> Vec<Event> {
     if response["subtype"] == "error" {
-        return vec![Event::error(codes::REFUSED, format!(
-            "claude refused: {}",
-            string(&response["error"])
-        ))];
+        return vec![Event::error(
+            codes::REFUSED,
+            format!("claude refused: {}", string(&response["error"])),
+        )];
     }
     let answer = &response["response"];
     if let Some(model) = answer["model"].as_str() {

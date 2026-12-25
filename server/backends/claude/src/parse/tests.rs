@@ -4,7 +4,10 @@ use super::*;
 
 fn parse_all(fixture: &str) -> Vec<Event> {
     let mut parser = Parser::new();
-    fixture.lines().flat_map(|line| parser.bodies(line)).collect()
+    fixture
+        .lines()
+        .flat_map(|line| parser.bodies(line))
+        .collect()
 }
 
 const TEXT: &str = include_str!("../../tests/fixtures/text.jsonl");
@@ -208,7 +211,10 @@ fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
     for line in [truncated, "other malformed line"] {
         assert_eq!(
             parser.bodies(line),
-            [Event::warn(codes::BAD_LINE, "skipped a line from claude that is not JSON".into())]
+            [Event::warn(
+                codes::BAD_LINE,
+                "skipped a line from claude that is not JSON".into()
+            )]
         );
     }
     let reply = r#"{"type":"control_response","response":{"request_id":"h7-initialize","subtype":"success"}}"#;
@@ -257,10 +263,23 @@ fn the_initialize_answer_gives_the_models_and_hides_default() {
     assert_eq!(
         listed_after("parse-tests/fixture", MODELS.trim()),
         [
-            ModelInfo { hidden: true, ..model("default", "Default", "The recommended model", &["low", "max"]) },
+            ModelInfo {
+                hidden: true,
+                ..model(
+                    "default",
+                    "Default",
+                    "The recommended model",
+                    &["low", "max"]
+                )
+            },
             model("model-large", "Large", "For complex work", &["low", "high"]),
             // It says it takes an effort, not which.
-            model("model-medium", "Medium", "For everyday tasks", &crate::EFFORTS),
+            model(
+                "model-medium",
+                "Medium",
+                "For everyday tasks",
+                &crate::EFFORTS
+            ),
             model("model-small", "Small", "For quick answers", &[]),
         ]
     );
@@ -306,13 +325,19 @@ fn an_answer_without_usable_models_offers_none() {
         json!([]),
         Value::Null,
     ] {
-        assert_eq!(listed_after("parse-tests/odd", &initialize_answer(models)), []);
+        assert_eq!(
+            listed_after("parse-tests/odd", &initialize_answer(models)),
+            []
+        );
     }
     // Refused, as by an older CLI, whatever else it says.
     let refused = json!({"type": "control_response", "response": {
         "subtype": "error", "request_id": "h7-initialize", "error": "unsupported",
         "response": {"models": [{"value": "ghost"}]}}});
-    assert_eq!(listed_after("parse-tests/refused", &refused.to_string()), []);
+    assert_eq!(
+        listed_after("parse-tests/refused", &refused.to_string()),
+        []
+    );
 }
 
 #[test]
@@ -323,7 +348,10 @@ fn only_the_awaited_answer_offers_models() {
     // Another request's answer.
     let mut parser = Parser::new();
     parser.initialize(&[]);
-    assert_eq!(offered(parser.bodies(&MODELS.trim().replace("h7-initialize", "h7-1"))), []);
+    assert_eq!(
+        offered(parser.bodies(&MODELS.trim().replace("h7-initialize", "h7-1"))),
+        []
+    );
 }
 
 #[test]
@@ -348,8 +376,6 @@ fn account_details_in_the_initialize_answer_go_nowhere() {
     assert!(!parser.may_hold_account(r#"{"type":"system","subtype":"init"}"#));
     parser.bodies(&answer);
     assert!(!parser.may_hold_account("not JSON"));
-}
-
 }
 
 #[test]
@@ -518,9 +544,15 @@ fn parse_events(fixture: &str) -> Vec<BackendEvent> {
 fn subagent_lines_carry_their_task_as_agent() {
     let events = parse_events(SUBAGENTS);
     let task = Some(AgentId::new("toolu_task1"));
-    let nested: Vec<&Event> = events.iter().filter(|e| e.agent == task).map(|e| &e.body).collect();
+    let nested: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.agent == task)
+        .map(|e| &e.body)
+        .collect();
     assert!(matches!(nested[0], Event::ToolCall { name, .. } if name == "TodoWrite"));
-    assert!(nested.contains(&&Event::Text { text: "The auth module is fine.".into() }));
+    assert!(nested.contains(&&Event::Text {
+        text: "The auth module is fine.".into()
+    }));
     // Counted from each message's `message_delta`, not the early snapshot
     // its assistant lines carry.
     let usage: Vec<u64> = nested
@@ -531,9 +563,15 @@ fn subagent_lines_carry_their_task_as_agent() {
         })
         .collect();
     assert_eq!(usage, [12, 40, 8]);
-    assert!(nested.iter().any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_n2")));
+    assert!(
+        nested
+            .iter()
+            .any(|e| matches!(e, Event::ToolResult { id, .. } if id == "toolu_n2"))
+    );
     // The main chat's own events stay the main agent's.
-    assert!(events.contains(&BackendEvent::main(Event::Text { text: "Done.".into() })));
+    assert!(events.contains(&BackendEvent::main(Event::Text {
+        text: "Done.".into()
+    })));
     let approval = events
         .iter()
         .find_map(|e| match &e.body {
@@ -568,7 +606,13 @@ fn a_streamed_subagent_message_counts_its_final_tokens_not_the_snapshot() {
         .flat_map(|l| parser.line(l))
         .filter(|e| matches!(e.body, Event::Usage { .. }))
         .collect();
-    assert_eq!(usage, [BackendEvent::sub(AgentId::new("p"), Event::Usage { output_tokens: 337 })]);
+    assert_eq!(
+        usage,
+        [BackendEvent::sub(
+            AgentId::new("p"),
+            Event::Usage { output_tokens: 337 }
+        )]
+    );
 }
 
 #[test]
@@ -639,7 +683,10 @@ fn a_failed_turn_says_why_before_it_ends() {
         match &Parser::new().bodies(line)[..] {
             [
                 Event::Notice { text, .. },
-                Event::TurnEnded { status: TurnStatus::Failed, .. },
+                Event::TurnEnded {
+                    status: TurnStatus::Failed,
+                    ..
+                },
             ] => text.clone(),
             other => panic!("{other:?}"),
         }
@@ -663,7 +710,10 @@ fn a_failed_turn_says_why_before_it_ends() {
     // A turn that did not fail has no notice.
     assert!(matches!(
         &parser.bodies(r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#)[..],
-        [Event::TurnEnded { status: TurnStatus::Completed, .. }]
+        [Event::TurnEnded {
+            status: TurnStatus::Completed,
+            ..
+        }]
     ));
 }
 
