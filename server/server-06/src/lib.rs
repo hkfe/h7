@@ -52,8 +52,8 @@ fn wire_dump(
     let out = std::io::BufWriter::new(std::io::stdout().lock());
     let written = match input {
         Some(path) => {
-            let file = std::fs::File::open(path)
-                .map_err(|e| ServerError::Usage(format!("cannot read {}: {e}", path.display())))?;
+            let file =
+                std::fs::File::open(path).map_err(|e| wiredump::open_error(path, e))?;
             wiredump::dump(std::io::BufReader::new(file), out, opts)
         }
         None => wiredump::dump(std::io::stdin().lock(), out, opts),
@@ -61,6 +61,6 @@ fn wire_dump(
     match written {
         Ok(_) => Ok(()),
         Err(h7_wire::WireError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Err(e) => Err(ServerError::start("wire dump", e)),
+        Err(e) => Err(wiredump::dump_error(e)),
     }
 }
