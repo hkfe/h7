@@ -6,10 +6,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use ractor::{Actor, ActorProcessingErr, ActorRef, SupervisionEvent};
 
 use crate::Address;
+use crate::budget::Charge;
+use crate::notice::{Notice, codes};
 use crate::router::{Charged, Shared};
 
 /// Never receives messages; it only hears from its children.
@@ -65,11 +68,34 @@ impl Actor for Supervisor {
 }
 
 impl Shared {
-    /// An incarnation failed outside its handler; `charge` is false when the
-    /// cell already charged this failure. Task 8 adds the coded notice and
-    /// the budget charge.
+    /// An incarnation failed outside its handler (wake or rebuild): count
+    /// it, say so, and (unless the cell already did) charge the address's
+    /// budget once, under its route's policy.
     pub(crate) fn escaped(&self, addr: &Address, what: &str, charge: bool) {
         self.counters.failures.fetch_add(1, Ordering::Relaxed);
-        tracing::warn!(addr = %addr, what, charge, "actor failed outside its handler");
+        self.notify(Notice::kernel(
+            codes::ACTOR_FAILED,
+            addr.clone(),
+            what.to_owned(),
+        ));
+        if !charge {
+            return;
+        }
+        let policy = self.policy_for(addr);
+        let now = Instant::now();
+        if let Charge::Cold { until } = self.budgets.charge(addr, &policy, now) {
+            let held = match until {
+                Some(until) => format!("held for {:?}", until.saturating_duration_since(now)),
+                None => String::from("held until revived"),
+            };
+            self.notify(Notice::kernel(
+                codes::ACTOR_COLD,
+                addr.clone(),
+                format!(
+                    "failed more than {} times in {:?}; {held}",
+                    policy.limit, policy.window
+                ),
+            ));
+        }
     }
 }
