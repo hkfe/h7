@@ -3,9 +3,10 @@
 //! Lint (spec 10.2 "one registry", plan 11a Decision 8): every `h7/<name>`
 //! code is defined once.
 //!
-//! - A named definition (`const`/`static` of type `&str`, `Code`, or an
-//!   array of them, set to a code literal or `Code::new("h7/..")`) lives
-//!   in exactly one crate.
+//! - A named definition (`const`/`static` of type `&str` or `Code`, set
+//!   to a code literal or `Code::new("h7/..")`) lives in exactly one
+//!   crate. An array of codes (`Refusal::CODES`, `TreeError::CODES`) pins
+//!   the codes an enum returns; it is a use, not a definition.
 //! - A code has at most one `ErrorSpec` entry in the core. `BUILTIN` in
 //!   h7-errors registers codes other crates define, so a named definition
 //!   in one crate plus its one `ErrorSpec` entry in h7-errors is the
@@ -330,7 +331,6 @@ fn scan(src: &Source) -> Found {
     )
     .unwrap();
     let single = ["&str", "&'staticstr", "Code", "h7_errors::Code"];
-    let list = Regex::new(r"^&?\[(?:&str|&'staticstr|Code|h7_errors::Code)(?:;.*)?\]$").unwrap();
     for m in item.captures_iter(&text) {
         let whole = m.get(0).unwrap();
         let kw = whole.start() + whole.as_str().len() - whole.as_str().trim_start().len();
@@ -347,7 +347,7 @@ fn scan(src: &Source) -> Found {
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if !(single.contains(&ty.as_str()) || list.is_match(&ty)) {
+        if !single.contains(&ty.as_str()) {
             continue;
         }
         let end = find_at_depth0(&text, &lx, eq + 1, b";").unwrap_or(text.len());
@@ -741,7 +741,6 @@ fn a_planted_duplicate_definition_is_reported() {
         "const X: &str = \"h7/config_invalid\";\n",
         "pub(crate) const X: Code =\n    Code::new(\n        \"h7/config_invalid\",\n    );\n",
         "pub static X: &'static str = \"h7/config_invalid\";\n",
-        "    pub const CODES: [&'static str; 2] = [\"h7/store_a\", \"h7/config_invalid\"];\n",
     ] {
         let sources = plant(&real, STORE_LIB, |t| format!("{planted}{t}"));
         let report = duplicate_report(&sources);
@@ -781,7 +780,8 @@ fn uses_comments_strings_and_test_modules_are_not_definitions() {
                    const R: &str = r#\"const X: &str = \"h7/config_invalid\";\"#;\n\
                    const C: char = '\"';\n\
                    fn f(c: &str) -> u8 { match c { \"h7/config_invalid\" => 1, _ => 0 } }\n\
-                   const V: &[(&str, &str)] = &[(\"h7/config_invalid\", \"x\")];\n";
+                   const V: &[(&str, &str)] = &[(\"h7/config_invalid\", \"x\")];\n\
+                   pub const CODES: [&'static str; 2] = [\"h7/store_a\", \"h7/config_invalid\"];\n";
     let test_mod = "#[cfg(test)]\nmod tests { const X: &str = \"h7/config_invalid\"; }\n";
     let sources = plant(&real, STORE_LIB, |t| format!("{planted}{t}\n{test_mod}"));
     assert_eq!(duplicate_report(&sources), duplicate_report(&real));
