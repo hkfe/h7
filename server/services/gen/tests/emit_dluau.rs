@@ -35,6 +35,12 @@ fn methods_events_and_types() {
         "\t--- @tool sample:secrets\n\t--- @workspace read\n\t--- @isolation I1\n\t--- @vault\n"
     ));
     assert!(sample.contains("\t--- @since 1.0\n"));
+    assert!(sample.contains("\t--- @spawns\n\t--- @stream\n\t--- @since 1.0\n\tfunction Watch("));
+    assert_eq!(
+        sample.matches("@isolation").count(),
+        1,
+        "only the I1 call names its isolation; I4 is the default and is left out"
+    );
     assert!(sample.contains("\tRenamed: Signal<string, string>\n"));
     assert!(
         sample.contains("\tKeyRotated: Signal<string>\n"),
@@ -84,4 +90,37 @@ fn luau_keywords_are_renamed() {
         "{text}"
     );
     assert!(text.contains("\t--- @since 2.3\n"));
+}
+
+#[test]
+fn blank_doc_lines_have_no_trailing_space() {
+    let f = load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.c]\ndoc = \"First.\\n\\nSecond.\"\nargs = { a = { n = 1, type = \"string\" } }\n").unwrap();
+    let ir = ir::lower(&[f]).unwrap();
+    for file in dluau::emit(&ir) {
+        assert!(
+            file.contents.lines().all(|l| l == l.trim_end()),
+            "{}:\n{}",
+            file.path,
+            file.contents
+        );
+        if file.path == "luau/T.d.luau" {
+            assert!(
+                file.contents
+                    .contains("\t--- First.\n\t---\n\t--- Second.\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn global_has_no_dangling_doc_without_overloads() {
+    let f = load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[types.X]\ndoc = \"x\"\nfields = { a = { n = 1, type = \"string\" } }\n").unwrap();
+    let ir = ir::lower(&[f]).unwrap();
+    let files = dluau::emit(&ir);
+    let global = file(&files, "luau/Global.d.luau");
+    assert!(!global.contains("The service named."), "{global}");
+    assert!(
+        global.contains("declare extern type H7 with\nend\n"),
+        "{global}"
+    );
 }

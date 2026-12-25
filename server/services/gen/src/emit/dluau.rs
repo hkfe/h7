@@ -23,8 +23,9 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
     let mut bundle = format!("{head}-- Every service, for luau-lsp --definitions.\n\n");
     let mut out = Vec::new();
     let mut global = format!(
-        "{head}-- The h7:GetService overloads for the generated services. Plan 10 merges\n-- these lines into the plugin API's hand-written Global.d.luau.\n\ndeclare extern type H7 with\n\t--- The service named.\n"
+        "{head}-- The h7:GetService overloads for the generated services. Plan 10 merges\n-- these lines into the plugin API's hand-written Global.d.luau.\n\ndeclare extern type H7 with\n"
     );
+    let mut overloads = 0;
     for s in &ir.services {
         let body = body(ir, s);
         bundle.push_str(&body);
@@ -33,6 +34,10 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
             contents: format!("{head}\n{body}"),
         });
         if !s.calls.is_empty() || !plugin_events(ir, s).is_empty() {
+            if overloads == 0 {
+                global.push_str("\t--- The service named.\n");
+            }
+            overloads += 1;
             let _ = writeln!(
                 global,
                 "\tfunction GetService(self, name: \"{0}\"): {0}",
@@ -104,7 +109,8 @@ fn param(name: &str) -> String {
 
 fn doc(o: &mut String, indent: &str, text: &str) {
     for line in text.lines() {
-        let _ = writeln!(o, "{indent}--- {line}");
+        let line = format!("{indent}--- {line}");
+        let _ = writeln!(o, "{}", line.trim_end());
     }
 }
 
