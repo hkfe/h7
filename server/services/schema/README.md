@@ -98,7 +98,7 @@ next = "reload it and try again"
 | Key | Meaning |
 |---|---|
 | `name` | PascalCase. The Luau `h7:GetService` name, the Rust trait `<Name>Service`, the TS class `<Name>Client`. |
-| `key` | snake_case, not `common`. The Protobuf package `h7.svc.<key>` and the default tool area. |
+| `key` | snake_case; not `common`, a Rust keyword, or `pb`, `rt`, `registry`, `errors` or `luau` (modules of the generated Rust). The Protobuf package `h7.svc.<key>` and the default tool area. |
 | `version` | semver of this service's surface. `.d.luau` shows `@since <major>.<minor>`. |
 | `doc` | One or more lines; the first line is the summary. |
 
@@ -185,4 +185,6 @@ and commit the schema and the lock together. `--check` compares `<dir>` with fre
 
 ## Generated names
 
-A type `Item` is message `Item`; call `get` makes `GetRequest`/`GetReply`; event `renamed` makes `RenamedEvent`; remote `typing` makes `TypingRemote` (and `TypingRemoteReply` for a function); node `Board` makes `BoardNode` and `BoardView`; error `missing` with fields makes `MissingDetails`. Two of these may not collide.
+A type `Item` is message `Item`; call `get` makes `GetRequest`/`GetReply`; event `renamed` makes `RenamedEvent`; remote `typing` makes `TypingRemote` (and `TypingRemoteReply` for a function); node `Board` makes `BoardNode` and `BoardView`; error `missing` with fields makes `MissingDetails`. Two of these may not collide. None of them, and no enum, may take the service's own name (the Protobuf service uses it), and no enum value may be named `unspecified` (the generated value 0).
+
+Other generated names must be unique too, so the generator refuses a schema where two of these collide: the PascalCase names of a service's calls and events (members of its Luau table); the TS client members of a service (`transport`, `constructor`, each call in lowerCamelCase, `on<Event>` for replicated events, `invoke<Remote>`, `fire<Remote>`, `listen<Remote>`); the registry statics `<KEY>_<CALL>`, `<KEY>_EVENT_<EVENT>`, `<KEY>_REMOTE_<REMOTE>` and `<KEY>_NODE_<NODE>` across all services; and the flat Luau type names `<Service><Name>` across all services.
