@@ -1,0 +1,132 @@
+# The sample schema: every construct of the format, once. Test-only: real
+# service schemas live in server/services/schema/ (Plan 7).
+[service]
+name = "Sample"
+key = "sample"
+version = "1.0.0"
+doc = "A sample service that uses every schema construct."
+
+[enums.Phase]
+doc = "Where an item is."
+values = { idle = 1, running = 2, done = 3 }
+
+[types.Item]
+doc = "One item, with every kind of field."
+
+[types.Item.fields]
+id = { n = 1, type = "string", doc = "Its id." }
+flag = { n = 2, type = "bool" }
+small = { n = 3, type = "i32" }
+big = { n = 4, type = "i64" }
+count = { n = 5, type = "u32" }
+total = { n = 6, type = "u64" }
+ratio = { n = 7, type = "f64" }
+data = { n = 8, type = "bytes" }
+owner = { n = 9, type = "address" }
+at = { n = 10, type = "time" }
+phase = { n = 11, type = "Phase" }
+note = { n = 12, type = "string?" }
+tags = { n = 13, type = "list<string>" }
+labels = { n = 14, type = "map<string, string>" }
+blob = { n = 15, type = "other.Blob?" }
+children = { n = 16, type = "list<Item>" }
+
+[calls.get]
+doc = "Gets one item."
+args = { id = { n = 1, type = "string" } }
+returns = { item = { n = 1, type = "Item" } }
+errors = ["h7/sample_missing"]
+
+[calls.rename]
+doc = "Renames an item."
+args = { id = { n = 1, type = "string" }, title = { n = 2, type = "string" } }
+requires = { tool = "sample:write", workspace = "write" }
+errors = ["h7/sample_missing", "h7/conflict"]
+
+[calls.set_key]
+doc = "Stores an API key in the vault. The key never leaves the server."
+args = { key = { n = 1, type = "string", secret = true } }
+requires = { tool = "sample:secrets", workspace = "read", isolation = "I1" }
+vault = true
+
+[calls.watch]
+doc = "Streams items as they change."
+args = { prefix = { n = 1, type = "string?" } }
+returns = { item = { n = 1, type = "Item" } }
+stream = true
+requires = { tokens = true, wall_clock = true, spawns = true }
+
+[events.key_rotated]
+doc = "The stored key changed. Server-only; it names the key by fingerprint, never the key."
+visibility = "server-only"
+fields = { fingerprint = { n = 1, type = "string" } }
+
+[events.renamed]
+doc = "An item was renamed."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, title = { n = 2, type = "string" } }
+
+[errors.sample_missing]
+doc = "The item does not exist."
+message = "no item {id}"
+next = "list items with Sample:Watch"
+fields = { id = { n = 1, type = "string" } }
+
+[remotes.flash]
+doc = "The server asks every client to flash a thread."
+kind = "event"
+direction = "server-to-client"
+args = { thread = { n = 1, type = "address" } }
+rate = "5/s"
+
+[remotes.measure]
+doc = "A client asks the server to measure a text."
+kind = "function"
+args = { text = { n = 1, type = "string" } }
+returns = { width = { n = 1, type = "u32" } }
+requires = { tool = "sample:measure" }
+rate = "100/m"
+
+[remotes.ping]
+doc = "Either side checks the other is there."
+kind = "event"
+direction = "both"
+args = { nonce = { n = 1, type = "u64" } }
+rate = "60/m"
+
+[remotes.typing]
+doc = "A client is typing. May drop or coalesce."
+kind = "unreliable"
+direction = "client-to-server"
+args = { thread = { n = 1, type = "address" } }
+rate = "20/s"
+coalesce = "latest"
+
+[nodes.Board]
+doc = "A board of cards."
+path = "sample/{id}"
+visibility = "replicated"
+children = ["Card"]
+
+[nodes.Board.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+phase = { n = 2, type = "Phase", visibility = "replicated" }
+tokens = { n = 3, type = "u64", visibility = "replicated", coalesce = true }
+grant = { n = 4, type = "bytes", visibility = "server-only" }
+
+[nodes.Card]
+doc = "One card on a board."
+path = "sample/{board}/card/{id}"
+visibility = "replicated"
+
+[nodes.Card.props]
+item = { n = 1, type = "Item", visibility = "replicated" }
+
+[nodes.Vault]
+doc = "Which key the vault holds, by fingerprint. Server-only."
+path = "sample/vault"
+visibility = "server-only"
+
+[nodes.Vault.props]
+fingerprint = { n = 1, type = "string", visibility = "server-only" }
