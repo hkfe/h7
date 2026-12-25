@@ -22,11 +22,11 @@ fn generated_types_are_send_and_sync() {
     send_sync::<pb::sample::GetRequest>();
     send_sync::<pb::sample::GetReply>();
     send_sync::<pb::common::ServiceError>();
-    send_sync::<registry::MethodInfo>();
-    send_sync::<registry::RemoteInfo>();
-    send_sync::<registry::EventInfo>();
-    send_sync::<registry::NodeInfo>();
-    send_sync::<registry::ErrorInfo>();
+    send_sync::<rt::MethodInfo>();
+    send_sync::<rt::RemoteInfo>();
+    send_sync::<rt::EventInfo>();
+    send_sync::<rt::NodeInfo>();
+    send_sync::<rt::ErrorInfo>();
     send::<rt::Dispatched<'static>>();
     send::<rt::BoxFuture<'static, ()>>();
 }
@@ -151,7 +151,10 @@ async fn one_service_dispatches_from_many_threads_at_once() {
 
 #[test]
 fn the_registry_reads_the_same_from_every_thread() {
-    let expected: Vec<_> = registry::METHODS.iter().map(|m| (m.service, m.method)).collect();
+    let expected: Vec<_> = registry::METHODS
+        .iter()
+        .map(|m| (m.service, m.method))
+        .collect();
     std::thread::scope(|s| {
         for _ in 0..16 {
             s.spawn(|| {

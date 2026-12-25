@@ -159,8 +159,9 @@ fn generating_on_many_threads_at_once_is_deterministic() {
             .map(|i| {
                 let schema = &schema;
                 s.spawn(move || {
-                    let ir = h7_services_gen::build::load_checked(schema, &schema.join("fields.lock"))
-                        .unwrap();
+                    let ir =
+                        h7_services_gen::build::load_checked(schema, &schema.join("fields.lock"))
+                            .unwrap();
                     generate::outputs(&ir, &RustOptions { luau: i % 2 == 0 })
                         .unwrap()
                         .into_iter()
@@ -175,7 +176,10 @@ fn generating_on_many_threads_at_once_is_deterministic() {
         assert_eq!(files.len(), 17);
         assert_eq!(files, &all[i % 2], "thread {i} generated different output");
     }
-    let rust = all[0].iter().find(|(p, _)| p == "rust/services.rs").unwrap();
+    let rust = all[0]
+        .iter()
+        .find(|(p, _)| p == "rust/services.rs")
+        .unwrap();
     assert_eq!(rust.1, expected);
 }
 
