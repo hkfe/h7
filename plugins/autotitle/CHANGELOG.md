@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+
+- A title check that H7 stops for running too long, as it can on a busy computer, is made again a second later. Before, no
+  chat got a title again until H7 restarted.
+
 ## 0.5.3
 
 - One title call at a time for all chats together. On load it caught up every open chat at once, and H7 refused the calls
