@@ -1,6 +1,6 @@
 schema = 3
 name = "usage"
-version = "0.5.2"
+version = "0.5.3"
 description = "/usage [days]: tokens and costs by day, model, thread and plugin, and your plan's limits"
 authors = ["h7"]
 license = "MIT"
@@ -20,7 +20,9 @@ storage = "^2.0"
 tasks = "^2.0"
 
 [load]
-on = ["command:usage", "event:Sessions.TurnEnded"]
+# H7 does not give a plugin the signal that loaded it: so it loads as a
+# turn starts, to hear of its end.
+on = ["command:usage", "event:Sessions.UserSent", "event:Sessions.TurnEnded"]
 
 [commands.usage]
 description = "Tokens and costs by day, model, thread and plugin, and your plan's limits: /usage [days]"

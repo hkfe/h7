@@ -151,6 +151,13 @@ pub(crate) struct Trip {
     pub file: Option<String>,
 }
 
+/// Whether the entry in progress on `lua` ran past its deadline: all Lua
+/// code it still runs is stopped at once. For host code that runs several
+/// pieces of a plugin's work in one entry.
+pub fn overran(lua: &mlua::Lua) -> bool {
+    Gate::tripped_on(lua)
+}
+
 impl Gate {
     /// Installs the interrupt on `lua`.
     pub fn install(gate: &Rc<Gate>, lua: &mlua::Lua) {
