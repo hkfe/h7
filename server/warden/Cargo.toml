@@ -1,0 +1,16 @@
+[package]
+name = "h7-warden"
+description = "H7 0.6.0 Warden: grant checks on every envelope, isolation I0/I1, taint marks, secrets vault, audit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
