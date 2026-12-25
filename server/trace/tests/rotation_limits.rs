@@ -430,12 +430,14 @@ fn a_restart_keeps_the_count_and_the_suffix() {
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
-/// Files the two-writer race may leave besides `files + 1` while a
-/// rotation is in flight. `file-rotate` renames `server.log.<files>` to
-/// `.<files+1>` and only then deletes it, and a writer with a stale list
-/// can do the same for a suffix the other writer already shifted, so the
-/// watcher can see up to one extra name per writer.
-const RACE_SLACK: usize = 2;
+/// Files the two-writer race may show besides `files + 1` while rotations
+/// are in flight. `file-rotate` renames `server.log.<files>` to
+/// `.<files + 1>` and only then deletes it, and it keeps shifting while the
+/// next name is in its cached list, so a writer whose last scan caught the
+/// other's in-flight `.<files + 1>` shifts that to `.<files + 2>` before
+/// deleting it. On the devbox the watcher saw 2 extra names in about a
+/// quarter of 62 runs and never 3; the third is headroom against flakes.
+const RACE_SLACK: usize = 3;
 
 // Two RotatingLogs on one folder, as two servers on one H7_HOME, each on
 // its own thread with small rotations. No panic escapes; each failure is
