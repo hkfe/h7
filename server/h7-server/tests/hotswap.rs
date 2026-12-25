@@ -1022,8 +1022,8 @@ async fn about_trust(client: &mut Client) -> Value {
 }
 
 /// The refusal in a folder that is not trusted comes with the question
-/// whether to trust it: an ordinary folder brings no other one. Once
-/// trusted, the same thread changes its agent.
+/// whether to trust it: an ordinary folder brings no other one. A no leaves
+/// the thread on its agent; a yes changes it, with nothing more to do.
 #[tokio::test]
 async fn testkit_a_swap_asks_to_trust_the_folder() {
     let server = Server::start();
@@ -1034,7 +1034,7 @@ async fn testkit_a_swap_asks_to_trust_the_folder() {
     let id = open(&mut client, &dir).await;
     turn(&mut client, &id, "one").await;
     on_chat(&mut client, &id, CLAUDE).await;
-    for (answer, says) in [(1, "until you trust it"), (0, "change the agent again")] {
+    for (answer, says) in [(1, "until you trust it"), (0, "takes over the thread")] {
         refused(&mut client, &id, "codex", "trust the folder").await;
         let pick = about_trust(&mut client).await;
         let title = pick["piece"]["title"].as_str().unwrap();
@@ -1043,14 +1043,17 @@ async fn testkit_a_swap_asks_to_trust_the_folder() {
         assert_eq!(pick["piece"]["options"][1]["current"], true, "{pick}");
         let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":answer});
         client.request(reply).await.unwrap();
-        let notice = about_trust(&mut client).await;
-        assert!(
-            notice["piece"]["text"].as_str().unwrap().contains(says),
-            "{notice}"
-        );
+        // A yes also brings the thread's own notice of the change.
+        let (mut said, mut changed) = (false, answer == 1);
+        while !(said && changed) {
+            let message = client.next().await.expect("connection closed");
+            let text = message["piece"]["text"].as_str().unwrap_or_default();
+            said |= message["type"] == "ui" && text.contains(says);
+            changed |= message["event"]["kind"] == "notice";
+        }
     }
-    try_swap(&mut client, &id, "codex").await.unwrap();
     turn(&mut client, &id, "two").await;
+    on_chat(&mut client, &id, CODEX).await;
     assert_eq!(to_claude(&dir), ["one"]);
 }
 
