@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The robot on Linux: builds the app, its server and the stand-ins once,
+# then runs the scenarios in the real window on a screen of its own, over
+# and over until MINUTES have gone (once, without it). Prints what failed.
+#
+#   test/robot/box.sh [file ...]     from clients/desktop; SHARD=2/6 takes a part
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+desktop=$PWD
+target=${CARGO_TARGET_DIR:-$desktop/../../target}
+(cd ../.. && cargo build --locked -q -p h7-server -p fake-claude) || exit 1
+bun install --frozen-lockfile >/dev/null 2>&1 || bun install >/dev/null || exit 1
+bun run build --debug --config '{"build":{"beforeBuildCommand":"bun run build:page"}}' 2>&1 | tail -3
+export H7_SERVER=$target/debug/h7-server
+export H7_APP=${CARGO_TARGET_DIR:-$desktop/src-tauri/target}/debug/h7-desktop
+if [ -z "${WEBKIT_DRIVER:-}" ]; then
+  WEBKIT_DRIVER=$(command -v WebKitWebDriver)
+  for lib in $(pkg-config --libs-only-L webkit2gtk-4.1 | sed 's/-L//g'); do
+    for at in "$lib/../bin/WebKitWebDriver" "$lib/webkit2gtk-4.1/WebKitWebDriver" "$lib/../libexec/webkit2gtk-4.1/WebKitWebDriver"; do
+      [ -x "$at" ] && WEBKIT_DRIVER=$at
+    done
+  done
+fi
+export WEBKIT_DRIVER
+echo "app: $(ls -la "$H7_APP"); driver: ${WEBKIT_DRIVER:-none}; xdotool: $(command -v xdotool || echo none)"
+if ! command -v xdotool >/dev/null && command -v nix >/dev/null; then
+  tool=$(nix build --no-link --print-out-paths nixpkgs#xdotool 2>/dev/null | head -1)
+  [ -n "$tool" ] && export PATH=$tool/bin:$PATH
+fi
+[ -x "${WEBKIT_DRIVER:-}" ] || { echo "no WebKitWebDriver here"; exit 1; }
+out=$(mktemp -d)
+export ROBOT_PICTURES=$out
+end=$((SECONDS + ${MINUTES:-0} * 60)) round=0 bad=0
+while :; do
+  round=$((round + 1))
+  xvfb-run -a -s "-screen 0 1400x1000x24" bun test --timeout 60000 "${@:-./test/robot}" >"$out/$round.log" 2>&1 || bad=$((bad + 1))
+  echo "round $round: $(grep -E '^ *[0-9]+ (pass|fail|skip)' "$out/$round.log" | tr -s ' \n' ' ')"
+  grep -aE "^\(fail\)" "$out/$round.log" | sed 's/ \[.*//' | tee -a "$out/failed"
+  [ $round = 1 ] && grep -aE "error:|says:" -A25 "$out/$round.log" | head -${LINES_SAID:-400}
+  [ $SECONDS -lt $end ] || break
+done
+echo "== over $round rounds, $bad with a failure"
+[ -f "$out/failed" ] && sort "$out/failed" | uniq -c | sort -rn
+exit $((bad > 0))
