@@ -113,7 +113,7 @@ fn a_child_still_open_ends_with_the_main_turn() {
         .position(|(a, b)| a.is_none() && matches!(b, EventBody::TurnEnded { .. }))
         .unwrap();
     assert!(
-        matches!(&events[end - 1], (None, EventBody::SubagentFinished { status: SubagentStatus::Completed, result, .. }) if result.is_empty())
+        matches!(&events[end - 1], (None, EventBody::SubagentFinished { status: SubagentStatus::Completed, result, .. }) if result == "Tests cover the parser.")
     );
 }
 
@@ -121,6 +121,13 @@ fn a_child_still_open_ends_with_the_main_turn() {
 fn an_unknown_threads_lines_are_still_dropped() {
     let mut parser = Lines::new(CodexParser::new(Some("t".into()), 0));
     assert!(parser.feed(b"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"zz\",\"itemId\":\"m\",\"delta\":\"x\"}}\n").is_empty());
+    // Nor does an unknown thread's spawn make children, or its resolution
+    // of a request nobody asked cancel anything.
+    let spawn = br#"{"method":"item/completed","params":{"threadId":"zz","item":{"id":"s9","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","receiverThreadIds":["c9"],"prompt":"x"}}}
+{"method":"serverRequest/resolved","params":{"threadId":"zz","requestId":42}}
+{"method":"item/agentMessage/delta","params":{"threadId":"c9","itemId":"m","delta":"x"}}
+"#;
+    assert!(parser.feed(spawn).is_empty());
 }
 
 #[test]
@@ -207,4 +214,197 @@ fn closing_an_agent_ends_and_forgets_the_agents_it_spawned() {
     let late = br#"{"method":"item/agentMessage/delta","params":{"threadId":"c2","itemId":"m","delta":"x"}}
 "#;
     assert!(parser.feed(late).is_empty());
+}
+
+/// A parser that has read the fixture's spawn of `c1` (its first four lines).
+fn spawned() -> Lines<CodexParser> {
+    let spawn: Vec<u8> = COLLAB
+        .split(|b| *b == b'\n')
+        .take(4)
+        .flat_map(|l| [l, b"\n"].concat())
+        .collect();
+    let mut parser = Lines::new(CodexParser::new(None, 0));
+    let _ = parser.feed(&spawn);
+    parser
+}
+
+fn finished(events: Vec<BackendEvent>) -> Vec<(Option<String>, String, SubagentStatus, String)> {
+    tagged(events)
+        .into_iter()
+        .filter_map(|(a, b)| match b {
+            EventBody::SubagentFinished { id, status, result } => Some((a, id.0, status, result)),
+            _ => None,
+        })
+        .collect()
+}
+
+const CLOSE: &[u8] = br#"{"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"id":"w1","type":"collabAgentToolCall","tool":"closeAgent","status":"completed","senderThreadId":"t","receiverThreadIds":["c1"]}}}
+"#;
+const MAIN_END: &[u8] = br#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","items":[],"status":"completed","durationMs":9}}}
+"#;
+
+#[test]
+fn a_childs_file_approval_shows_the_changes_its_agent_made() {
+    let mut parser = spawned();
+    let started = br#"{"method":"item/started","params":{"threadId":"c1","turnId":"b","item":{"id":"f1","type":"fileChange","status":"inProgress","changes":[{"path":"a.rs","kind":{"type":"add"},"diff":"+x"}]}}}
+"#;
+    let _ = parser.feed(started);
+    let request = br#"{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"c1","turnId":"b","itemId":"f1","reason":"write a.rs"}}
+"#;
+    assert_eq!(
+        tagged(parser.feed(request)),
+        [(
+            Some("c1".to_string()),
+            EventBody::ApprovalNeeded {
+                request_id: "codex-n7".into(),
+                tool: "Patch".into(),
+                input: json!({
+                    "changes": [{"path": "a.rs", "kind": {"type": "add"}, "diff": "+x"}],
+                    "reason": "write a.rs"
+                }),
+                tool_use_id: Some("f1".into()),
+            }
+        )]
+    );
+    assert!(parser.handler().mapper().pending("codex-n7").is_some());
+    assert!(parser.handler_mut().take_replies().is_empty());
+}
+
+#[test]
+fn a_childs_file_approval_with_unseen_changes_is_declined() {
+    let mut parser = spawned();
+    let request = br#"{"id":8,"method":"item/fileChange/requestApproval","params":{"threadId":"c1","turnId":"b","itemId":"f9"}}
+"#;
+    let events = tagged(parser.feed(request));
+    assert!(
+        matches!(&events[..], [(Some(a), EventBody::Notice { .. })] if a == "c1"),
+        "{events:?}"
+    );
+    assert!(parser.handler().mapper().pending("codex-n8").is_none());
+    let replies = parser.handler_mut().take_replies();
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].contains("decline"), "{replies:?}");
+}
+
+#[test]
+fn a_closed_agents_request_is_still_cancelled_when_codex_resolves_it() {
+    let request = br#"{"id":5,"method":"item/commandExecution/requestApproval","params":{"threadId":"c1","itemId":"x","command":"ls","cwd":"/work"}}
+"#;
+    let resolved = br#"{"method":"serverRequest/resolved","params":{"threadId":"c1","requestId":5}}
+"#;
+    let cancelled = [(
+        Some("c1".to_string()),
+        EventBody::ApprovalCancelled {
+            request_id: "codex-n5".into(),
+        },
+    )];
+    // The agent closed, or the main turn ended, before Codex resolved it.
+    for end in [CLOSE, MAIN_END] {
+        let mut parser = spawned();
+        let _ = parser.feed(request);
+        assert_eq!(finished(parser.feed(end)).len(), 1);
+        assert_eq!(tagged(parser.feed(resolved)), cancelled);
+        assert!(parser.handler().mapper().pending("codex-n5").is_none());
+    }
+}
+
+/// `c1`'s turn ends with `status` after saying `text`.
+fn child_turn(status: &str, text: &str) -> Vec<u8> {
+    format!(
+        "{}\n{}\n{}\n",
+        json!({"method": "turn/started", "params": {"threadId": "c1", "turn": {"id": "b", "items": [], "status": "inProgress"}}}),
+        json!({"method": "item/completed", "params": {"threadId": "c1", "turnId": "b", "item": {"id": "m1", "type": "agentMessage", "text": text}}}),
+        json!({"method": "turn/completed", "params": {"threadId": "c1", "turn": {"id": "b", "items": [], "status": status, "durationMs": 1}}}),
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_child_ends_the_way_its_last_turn_ended() {
+    for (turn, status) in [
+        ("completed", SubagentStatus::Completed),
+        ("failed", SubagentStatus::Failed),
+        ("interrupted", SubagentStatus::Stopped),
+    ] {
+        // Closed by its sender, or still open when the main turn ends.
+        for end in [CLOSE, MAIN_END] {
+            let mut parser = spawned();
+            let _ = parser.feed(&child_turn(turn, "said"));
+            assert_eq!(
+                finished(parser.feed(end)),
+                [(None, "c1".to_string(), status, "said".to_string())],
+                "{turn}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_spawn_that_names_the_main_thread_is_ignored() {
+    let mut parser = spawned();
+    let spawn = br#"{"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"id":"s2","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","senderThreadId":"t","receiverThreadIds":["t"],"prompt":"Me."}}}
+"#;
+    let events = tagged(parser.feed(spawn));
+    assert!(
+        !events
+            .iter()
+            .any(|(_, b)| matches!(b, EventBody::SubagentSpawned { .. })),
+        "{events:?}"
+    );
+    let events = tagged(parser.feed(MAIN_END));
+    assert!(
+        matches!(events.last(), Some((None, EventBody::TurnEnded { .. }))),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn a_closed_agent_spawned_again_is_not_reopened() {
+    let mut parser = spawned();
+    let _ = parser.feed(CLOSE);
+    let again = br#"{"method":"item/completed","params":{"threadId":"t","turnId":"a","item":{"id":"s3","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","senderThreadId":"t","receiverThreadIds":["c1"],"prompt":"Again."}}}
+"#;
+    let events = tagged(parser.feed(again));
+    assert!(
+        !events
+            .iter()
+            .any(|(_, b)| matches!(b, EventBody::SubagentSpawned { .. })),
+        "{events:?}"
+    );
+    let late = br#"{"method":"item/agentMessage/delta","params":{"threadId":"c1","itemId":"m","delta":"x"}}
+"#;
+    assert!(parser.feed(late).is_empty());
+}
+
+#[test]
+fn a_childs_own_spawn_call_is_its_tool_call_and_cuts_the_description() {
+    let mut parser = spawned();
+    let long = "é".repeat(100);
+    let started = json!({"method": "item/started", "params": {"threadId": "c1", "turnId": "b", "item": {"id": "s2", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "inProgress", "receiverThreadIds": [], "prompt": long}}});
+    let done = json!({"method": "item/completed", "params": {"threadId": "c1", "turnId": "b", "item": {"id": "s2", "type": "collabAgentToolCall", "tool": "spawnAgent", "status": "completed", "receiverThreadIds": ["c2"], "prompt": long}}});
+    let events = tagged(parser.feed(format!("{started}\n{done}\n").as_bytes()));
+    let child = |body: EventBody| (Some("c1".to_string()), body);
+    assert_eq!(
+        events,
+        [
+            child(EventBody::ToolCall {
+                id: "s2".into(),
+                name: "Agent".into(),
+                input: json!({"tool": "spawnAgent", "prompt": long, "receivers": []})
+            }),
+            child(EventBody::ToolResult {
+                id: "s2".into(),
+                output: "c2".into(),
+                is_error: false
+            }),
+            child(EventBody::SubagentSpawned {
+                id: AgentId::new("c2"),
+                kind: SubagentKind::Peer,
+                description: "é".repeat(80),
+                subagent_type: None,
+                background: false,
+                implicit: false
+            }),
+        ]
+    );
 }

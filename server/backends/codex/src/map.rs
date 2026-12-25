@@ -315,6 +315,24 @@ impl Mapper {
         }
     }
 
+    /// The changes file-change item `item` showed, if this mapper saw it.
+    pub(crate) fn change(&self, item: &str) -> Option<&Value> {
+        self.changes.get(item)
+    }
+
+    /// A file-change approval whose changes another thread's mapper saw
+    /// (a child agent's): mapped and kept here like one of this thread's.
+    pub(crate) fn request_with_change(&mut self, id: &Id, params: &Value, change: Value) -> Event {
+        let item = string(&params["itemId"]);
+        let own = self.changes.insert(item.clone(), change);
+        let event = self.request(id, FILE_APPROVAL, params);
+        match own {
+            Some(own) => self.changes.insert(item, own),
+            None => self.changes.remove(&item),
+        };
+        event
+    }
+
     pub fn pending(&self, request_id: &str) -> Option<&(Id, Prompt)> {
         self.pending.get(request_id)
     }
@@ -326,7 +344,7 @@ impl Mapper {
     }
 }
 
-fn declined(what: &str, why: &str) -> Event {
+pub(crate) fn declined(what: &str, why: &str) -> Event {
     Event::warn(
         codes::DECLINED,
         format!("codex: declined {what} because {why}."),

@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 
-use h7_backend_contract::rpc::{self, RpcMessage, RpcResponse};
+use h7_backend_contract::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
     AgentId, AgentTree, BackendEvent, EventBody, LineHandler, SpawnRequest, SubagentKind,
     SubagentStatus, TurnStatus, codes,
 };
 use serde_json::{Value, json};
 
-use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Mapper};
+use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Mapper, declined};
 
 /// The most of a collaboration prompt a child's description keeps.
 const DESCRIPTION: usize = 80;
@@ -19,7 +19,10 @@ const DESCRIPTION: usize = 80;
 #[derive(Debug, Default)]
 struct Child {
     mapper: Mapper,
+    /// The agent whose stream spawned it; `None` for the main agent.
+    parent: Option<AgentId>,
     last_text: String,
+    /// How its last turn ended; `None` while one runs.
     last_status: Option<TurnStatus>,
 }
 
@@ -30,6 +33,9 @@ pub struct CodexParser {
     thread: Option<String>,
     children: HashMap<String, Child>,
     agents: AgentTree,
+    /// The child agent each pending child request came from, by request
+    /// id: its resolution is tagged with it even after the agent ended.
+    requests: HashMap<String, AgentId>,
     replies: Vec<String>,
     /// Replies to H7's own requests, for Plan 6B.
     responses: Vec<RpcResponse>,
@@ -68,7 +74,13 @@ impl CodexParser {
     fn message(&mut self, message: RpcMessage) -> Vec<BackendEvent> {
         match message {
             RpcMessage::Request { id, method, params } => {
-                let event = self.mapper.request(&id, &method, &params);
+                let agent = self.child_of(&params);
+                let event = match &agent {
+                    Some(child) if method == FILE_APPROVAL => {
+                        self.child_file_approval(child, &id, &params)
+                    }
+                    _ => self.mapper.request(&id, &method, &params),
+                };
                 // `request` returns a notice only when H7 declines an
                 // approval or does not support the method.
                 if let EventBody::Notice { text, .. } = &event {
@@ -81,19 +93,21 @@ impl CodexParser {
                 }
                 // A child's requests are kept by the main mapper (Plan 6B
                 // answers them through it), tagged with that child.
-                vec![BackendEvent::of(self.child_of(&params), event)]
+                if let (
+                    Some(child),
+                    EventBody::ApprovalNeeded { request_id, .. }
+                    | EventBody::Question { request_id, .. },
+                ) = (&agent, &event)
+                {
+                    self.requests.insert(request_id.clone(), child.clone());
+                }
+                vec![BackendEvent::of(agent, event)]
             }
             RpcMessage::Notification { method, params } => {
+                if method == "serverRequest/resolved" {
+                    return self.resolved(&params);
+                }
                 if let Some(agent) = self.child_of(&params) {
-                    if method == "serverRequest/resolved" {
-                        // The request is pending in the main mapper.
-                        return self
-                            .mapper
-                            .notification(&method, &params)
-                            .into_iter()
-                            .map(|body| BackendEvent::sub(agent.clone(), body))
-                            .collect();
-                    }
                     return self.child(agent, &method, &params);
                 }
                 if !self.ours(&method, &params) {
@@ -116,6 +130,39 @@ impl CodexParser {
         }
     }
 
+    /// A child's file-change approval, asked of the main mapper with the
+    /// changes the child's own mapper saw. Declined when it saw none: H7
+    /// never asks to approve a change it cannot show.
+    fn child_file_approval(&mut self, child: &AgentId, id: &RpcId, params: &Value) -> EventBody {
+        let item = params["itemId"].as_str().unwrap_or_default();
+        let change = self
+            .children
+            .get(child.as_str())
+            .and_then(|c| c.mapper.change(item))
+            .cloned();
+        match change {
+            Some(change) => self.mapper.request_with_change(id, params, change),
+            None => declined(
+                "a file change",
+                "H7 never saw the changes this agent asks to make",
+            ),
+        }
+    }
+
+    /// Every request is pending in the main mapper, whichever thread asked
+    /// and even when its agent has ended (Codex clears a closed agent's
+    /// requests): the resolution goes there, tagged with the asking agent.
+    fn resolved(&mut self, params: &Value) -> Vec<BackendEvent> {
+        let agent = serde_json::from_value::<RpcId>(params["requestId"].clone())
+            .ok()
+            .and_then(|id| self.requests.remove(&rpc::key("codex", &id)));
+        self.mapper
+            .notification("serverRequest/resolved", params)
+            .into_iter()
+            .map(|body| BackendEvent::of(agent.clone(), body))
+            .collect()
+    }
+
     /// This thread's events; its turn's end also ends the children that
     /// end with it.
     fn main_events(
@@ -129,8 +176,11 @@ impl CodexParser {
             if method == "turn/completed"
                 && let EventBody::TurnEnded { status, .. } = &body
             {
+                out.extend(self.end_children());
                 out.extend(self.agents.turn_ended(*status == TurnStatus::Failed));
                 self.prune();
+                let mapper = &self.mapper;
+                self.requests.retain(|id, _| mapper.pending(id).is_some());
             }
             out.push(BackendEvent::main(body));
         }
@@ -149,6 +199,7 @@ impl CodexParser {
         for body in &bodies {
             match body {
                 EventBody::Text { text } => child.last_text = text.clone(),
+                EventBody::TurnStarted => child.last_status = None,
                 EventBody::TurnEnded { status, .. } => child.last_status = Some(*status),
                 _ => {}
             }
@@ -178,10 +229,22 @@ impl CodexParser {
         match item["tool"].as_str() {
             Some("spawnAgent") => {
                 for id in receivers {
-                    if self.children.contains_key(&id) {
+                    // Never this parser's own thread (it would take over
+                    // the main stream), and never an agent already seen:
+                    // a closed one is not reopened, so its lines are
+                    // dropped rather than mapped under a finished agent.
+                    if self.thread.as_deref() == Some(id.as_str())
+                        || self.agents.resolve(&id).is_some()
+                    {
                         continue;
                     }
-                    self.children.insert(id.clone(), Child::default());
+                    self.children.insert(
+                        id.clone(),
+                        Child {
+                            parent: parent.clone(),
+                            ..Child::default()
+                        },
+                    );
                     out.extend(self.agents.spawn(SpawnRequest {
                         id: AgentId::new(id),
                         parent: parent.clone(),
@@ -195,18 +258,8 @@ impl CodexParser {
             }
             Some("closeAgent") => {
                 for id in receivers {
-                    let Some(child) = self.children.remove(&id) else {
-                        continue;
-                    };
-                    let status = match child.last_status {
-                        Some(TurnStatus::Failed) => SubagentStatus::Failed,
-                        Some(TurnStatus::Interrupted) => SubagentStatus::Stopped,
-                        _ => SubagentStatus::Completed,
-                    };
-                    out.extend(
-                        self.agents
-                            .task_ended(&AgentId::new(id), status, &child.last_text),
-                    );
+                    out.extend(self.end_child(&id));
+                    self.children.remove(&id);
                 }
                 // Its own agents ended with it.
                 self.prune();
@@ -214,6 +267,50 @@ impl CodexParser {
             _ => {}
         }
         out
+    }
+
+    /// Ends child `id`'s agent the way its last turn ended, with its last
+    /// text as the result; its own open agents end first, interrupted.
+    fn end_child(&mut self, id: &str) -> Vec<BackendEvent> {
+        let Some(child) = self.children.get(id) else {
+            return Vec::new();
+        };
+        let status = match child.last_status {
+            Some(TurnStatus::Failed) => SubagentStatus::Failed,
+            Some(TurnStatus::Interrupted) => SubagentStatus::Stopped,
+            _ => SubagentStatus::Completed,
+        };
+        self.agents
+            .task_ended(&AgentId::new(id), status, &child.last_text)
+    }
+
+    /// The main turn ended: every child still open ends as its last turn
+    /// did, deepest first, then in id order, like `AgentTree::turn_ended`.
+    fn end_children(&mut self) -> Vec<BackendEvent> {
+        let mut ending: Vec<(usize, String)> = self
+            .children
+            .keys()
+            .map(|id| (self.depth(id), id.clone()))
+            .collect();
+        ending.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        ending
+            .into_iter()
+            .flat_map(|(_, id)| self.end_child(&id))
+            .collect()
+    }
+
+    /// How many child agents a child sits under.
+    fn depth(&self, id: &str) -> usize {
+        let mut depth = 0;
+        let mut parent = self.children.get(id).and_then(|c| c.parent.as_ref());
+        // Bounded: spawn never makes a loop, but never trust it to.
+        while let Some(up) = parent
+            && depth < self.children.len()
+        {
+            depth += 1;
+            parent = self.children.get(up.as_str()).and_then(|c| c.parent.as_ref());
+        }
+        depth
     }
 
     /// Forgets the children whose agents have ended.
