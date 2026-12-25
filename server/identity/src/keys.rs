@@ -68,8 +68,8 @@ pub struct PublicKey(VerifyingKey);
 impl PublicKey {
     pub fn from_bytes(bytes: &[u8; 32]) -> Result<PublicKey, IdentityError> {
         VerifyingKey::from_bytes(bytes)
-            .map(PublicKey)
             .map_err(|_| IdentityError::BadPublicKey)
+            .and_then(PublicKey::checked)
     }
 
     pub fn to_bytes(&self) -> [u8; 32] {
@@ -99,8 +99,18 @@ impl PublicKey {
 
     pub fn from_spki_der(der: &[u8]) -> Result<PublicKey, IdentityError> {
         VerifyingKey::from_public_key_der(der)
-            .map(PublicKey)
             .map_err(|_| IdentityError::BadPublicKey)
+            .and_then(PublicKey::checked)
+    }
+
+    /// Refuses small-order ("weak") points: no signature verifies under
+    /// them, so they must never be stored as anyone's identity.
+    fn checked(vk: VerifyingKey) -> Result<PublicKey, IdentityError> {
+        if vk.is_weak() {
+            Err(IdentityError::BadPublicKey)
+        } else {
+            Ok(PublicKey(vk))
+        }
     }
 
     pub fn verify(&self, msg: &[u8], sig: &[u8]) -> Result<(), IdentityError> {

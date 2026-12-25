@@ -78,3 +78,31 @@ fn kinds_parse_their_names() {
     }
     assert_eq!(KeyKind::parse("robot"), None);
 }
+
+#[test]
+fn a_signature_does_not_verify_under_another_key() {
+    let sig = node().sign(b"hello");
+    let other = Keypair::from_seed(KeyKind::Node, &[8u8; 32]);
+    assert!(other.public().verify(b"hello", &sig).is_err());
+}
+
+#[test]
+fn weak_public_keys_are_refused() {
+    // The identity point: small order, so no signature verifies under it.
+    let mut weak = [0u8; 32];
+    weak[0] = 1;
+    assert!(PublicKey::from_bytes(&weak).is_err());
+    let mut hex = String::from("01");
+    hex.push_str(&"00".repeat(31));
+    assert!(PublicKey::from_hex(&hex).is_err());
+    // Ed25519 SubjectPublicKeyInfo prefix, then the 32 key bytes.
+    let mut der = vec![
+        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+    ];
+    der.extend_from_slice(&weak);
+    assert!(PublicKey::from_spki_der(&der).is_err());
+    // The same prefix with a real key still parses.
+    let mut good = der[..12].to_vec();
+    good.extend_from_slice(&node().public().to_bytes());
+    assert_eq!(PublicKey::from_spki_der(&good).unwrap(), node().public());
+}

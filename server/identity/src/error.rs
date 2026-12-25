@@ -12,7 +12,7 @@ pub enum IdentityError {
     },
     #[error("h7/identity_bad_key: {path} is not a 32-byte ed25519 key")]
     BadKeyFile { path: PathBuf },
-    #[error("h7/identity_bad_name: {0:?} must be 1 to 64 of a-z 0-9 - _")]
+    #[error("h7/identity_bad_name: {0:?} must be 1 to 64 of a-z 0-9 - _, not a Windows device name")]
     BadName(String),
     #[error("h7/identity_bad_public_key: not an ed25519 public key")]
     BadPublicKey,
