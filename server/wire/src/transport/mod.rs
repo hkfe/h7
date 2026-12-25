@@ -76,11 +76,25 @@ impl Conn {
     pub fn pair(buffer: usize) -> (Conn, Conn) {
         let (a_tx, b_rx) = mpsc::channel(buffer.max(1));
         let (b_tx, a_rx) = mpsc::channel(buffer.max(1));
-        let info =
-            |remote: &str| ConnInfo { transport: "mem", remote: remote.into(), tls_peer_key: None, channel_binding: None };
+        let info = |remote: &str| ConnInfo {
+            transport: "mem",
+            remote: remote.into(),
+            tls_peer_key: None,
+            channel_binding: None,
+        };
         (
-            Conn { tx: Box::new(ChanTx(Some(a_tx))), rx: Box::new(ChanRx(a_rx)), info: info("pair:b"), guard: None },
-            Conn { tx: Box::new(ChanTx(Some(b_tx))), rx: Box::new(ChanRx(b_rx)), info: info("pair:a"), guard: None },
+            Conn {
+                tx: Box::new(ChanTx(Some(a_tx))),
+                rx: Box::new(ChanRx(a_rx)),
+                info: info("pair:b"),
+                guard: None,
+            },
+            Conn {
+                tx: Box::new(ChanTx(Some(b_tx))),
+                rx: Box::new(ChanRx(b_rx)),
+                info: info("pair:a"),
+                guard: None,
+            },
         )
     }
 }
@@ -104,7 +118,9 @@ pub fn split_endpoint(endpoint: &str) -> Result<(&str, &str), WireError> {
     endpoint
         .split_once(':')
         .filter(|(s, a)| !s.is_empty() && !a.is_empty())
-        .ok_or_else(|| WireError::BadEndpoint { endpoint: endpoint.to_owned() })
+        .ok_or_else(|| WireError::BadEndpoint {
+            endpoint: endpoint.to_owned(),
+        })
 }
 
 type FrameSink = Pin<Box<dyn Sink<Bytes, Error = WireError> + Send>>;

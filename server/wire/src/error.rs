@@ -23,7 +23,10 @@ pub enum WireError {
     #[error("a WebSocket text message arrived; ProtoWire uses binary messages")]
     TextFrame,
     #[error("no common ProtoWire version: ours {ours:?}, theirs {theirs:?}")]
-    Version { ours: (u32, u32), theirs: (u32, u32) },
+    Version {
+        ours: (u32, u32),
+        theirs: (u32, u32),
+    },
     #[error("feature `{feature}` is required but missing on the {missing_on:?} side")]
     MissingFeature { feature: String, missing_on: Side },
     #[error("the peer refused the link: {code} ({detail})")]
@@ -37,7 +40,10 @@ pub enum WireError {
     #[error("unexpected handshake message, wanted {expected}")]
     Unexpected { expected: &'static str },
     #[error("timed out after {after:?} during {during}")]
-    Timeout { after: Duration, during: &'static str },
+    Timeout {
+        after: Duration,
+        during: &'static str,
+    },
     #[error("the connection is closed")]
     Closed,
     #[error("busy, retry after {retry_after:?}")]
@@ -126,7 +132,9 @@ impl WireError {
             WireError::BadVarint
             | WireError::Decode(_)
             | WireError::Envelope(_)
-            | WireError::TextFrame => "the peer speaks another protocol or version; check `h7 wire dump`",
+            | WireError::TextFrame => {
+                "the peer speaks another protocol or version; check `h7 wire dump`"
+            }
             WireError::Version { .. } => "update the older side so both share a ProtoWire version",
             WireError::MissingFeature { .. } => "update the side that lacks the feature",
             WireError::Refused { .. } => "read the code; the peer said why",
@@ -142,16 +150,21 @@ impl WireError {
             WireError::BadEndpoint { .. } => "use scheme:address, e.g. quic:127.0.0.1:4433",
             WireError::Entropy => "the OS random source is broken; restart the machine",
             WireError::Io(_) => "check the address and that the peer is listening",
-            WireError::Tls(_) | WireError::QuicConnect(_) | WireError::QuicConnection(_) | WireError::QuicCrypto => {
-                "check both node keys and that UDP is allowed"
-            }
+            WireError::Tls(_)
+            | WireError::QuicConnect(_)
+            | WireError::QuicConnection(_)
+            | WireError::QuicCrypto => "check both node keys and that UDP is allowed",
             WireError::Ws(_) => "check the WebSocket URL and that the gateway is listening",
             WireError::Spoofed { .. } | WireError::Protocol { .. } | WireError::CreditExceeded => {
                 "the peer is buggy or hostile; update it or revoke its key"
             }
             WireError::DuplicateLink => "nothing to do; the other connection carries the link",
-            WireError::PeerDown { .. } => "wait for the link to come back; the node keeps redialing",
-            WireError::PublicListen { .. } => "listen on 127.0.0.1 or ::1 and put the gateway's TLS in front",
+            WireError::PeerDown { .. } => {
+                "wait for the link to come back; the node keeps redialing"
+            }
+            WireError::PublicListen { .. } => {
+                "listen on 127.0.0.1 or ::1 and put the gateway's TLS in front"
+            }
         }
     }
 }

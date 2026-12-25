@@ -67,7 +67,10 @@ impl Encoder<Bytes> for FrameCodec {
 
     fn encode(&mut self, item: Bytes, dst: &mut BytesMut) -> Result<(), WireError> {
         if item.len() > self.max {
-            return Err(WireError::FrameTooLarge { len: item.len() as u64, max: self.max });
+            return Err(WireError::FrameTooLarge {
+                len: item.len() as u64,
+                max: self.max,
+            });
         }
         prost::encoding::encode_varint(item.len() as u64, dst);
         dst.extend_from_slice(&item);

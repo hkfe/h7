@@ -33,8 +33,15 @@ fn varint_peek_handles_partial_and_full() {
     assert_eq!(peek_varint(&[]).unwrap(), None);
     assert_eq!(peek_varint(&[0x05]).unwrap(), Some((5, 1)));
     assert_eq!(peek_varint(&[0xac, 0x02]).unwrap(), Some((300, 2)));
-    assert_eq!(peek_varint(&[0xac]).unwrap(), None, "continuation bit set, need more");
-    assert!(matches!(peek_varint(&[0xff; 10]), Err(WireError::BadVarint)));
+    assert_eq!(
+        peek_varint(&[0xac]).unwrap(),
+        None,
+        "continuation bit set, need more"
+    );
+    assert!(matches!(
+        peek_varint(&[0xff; 10]),
+        Err(WireError::BadVarint)
+    ));
     let mut over = [0xffu8; 10];
     over[9] = 0x02; // a 10th byte above 1 would overflow u64
     assert!(matches!(peek_varint(&over), Err(WireError::BadVarint)));
@@ -47,8 +54,12 @@ fn varint_peek_handles_partial_and_full() {
 fn codec_reassembles_split_frames() {
     let mut codec = FrameCodec::new(1024);
     let mut out = BytesMut::new();
-    codec.encode(Bytes::from_static(b"hello"), &mut out).unwrap();
-    codec.encode(Bytes::from_static(b"world!"), &mut out).unwrap();
+    codec
+        .encode(Bytes::from_static(b"hello"), &mut out)
+        .unwrap();
+    codec
+        .encode(Bytes::from_static(b"world!"), &mut out)
+        .unwrap();
     let all = out.freeze();
     let mut src = BytesMut::new();
     let mut got = Vec::new();
@@ -58,14 +69,19 @@ fn codec_reassembles_split_frames() {
             got.push(frame);
         }
     }
-    assert_eq!(got, vec![Bytes::from_static(b"hello"), Bytes::from_static(b"world!")]);
+    assert_eq!(
+        got,
+        vec![Bytes::from_static(b"hello"), Bytes::from_static(b"world!")]
+    );
 }
 
 #[test]
 fn codec_refuses_oversized_frames_both_ways() {
     let mut codec = FrameCodec::new(4);
     let mut out = BytesMut::new();
-    let err = codec.encode(Bytes::from_static(b"12345"), &mut out).unwrap_err();
+    let err = codec
+        .encode(Bytes::from_static(b"12345"), &mut out)
+        .unwrap_err();
     assert_eq!(err.code(), "h7/wire_frame_too_large");
     let mut src = BytesMut::from(&[0x05u8, 1, 2, 3, 4, 5][..]);
     let err = codec.decode(&mut src).unwrap_err();
@@ -84,7 +100,10 @@ fn sync_frames_round_trip() {
     assert_eq!(read_frame(&mut r, 64).unwrap().unwrap(), b"three");
     assert_eq!(read_frame(&mut r, 64).unwrap(), None);
     let mut truncated = &buf[..2];
-    assert!(matches!(read_frame(&mut truncated, 64), Err(WireError::Io(_))));
+    assert!(matches!(
+        read_frame(&mut truncated, 64),
+        Err(WireError::Io(_))
+    ));
 }
 
 #[test]
@@ -110,7 +129,10 @@ fn ack_and_busy_reply_to_the_sender() {
     let ack = ack_for(&e);
     assert_eq!(ack.kind, Kind::Ack);
     assert_eq!(ack.cause, Some(e.id));
-    assert_eq!((ack.from.clone(), ack.to.clone()), (e.to.clone(), e.from.clone()));
+    assert_eq!(
+        (ack.from.clone(), ack.to.clone()),
+        (e.to.clone(), e.from.clone())
+    );
     assert!(ack.payload.is_empty());
     let busy = busy_for(&e, Duration::from_millis(250));
     assert_eq!(busy.kind, Kind::Busy);
@@ -121,9 +143,15 @@ fn ack_and_busy_reply_to_the_sender() {
 
 #[test]
 fn endpoints_split_on_the_first_colon() {
-    assert_eq!(split_endpoint("quic:127.0.0.1:4433").unwrap(), ("quic", "127.0.0.1:4433"));
+    assert_eq!(
+        split_endpoint("quic:127.0.0.1:4433").unwrap(),
+        ("quic", "127.0.0.1:4433")
+    );
     assert_eq!(split_endpoint("mem:a").unwrap(), ("mem", "a"));
-    assert_eq!(split_endpoint("nocolon").unwrap_err().code(), "h7/wire_endpoint");
+    assert_eq!(
+        split_endpoint("nocolon").unwrap_err().code(),
+        "h7/wire_endpoint"
+    );
 }
 
 #[tokio::test]
@@ -134,13 +162,21 @@ async fn conn_pair_moves_values_and_closes() {
     assert_eq!(b.rx.recv().await.unwrap(), Some(e));
     a.tx.close().await.unwrap();
     assert_eq!(b.rx.recv().await.unwrap(), None);
-    assert!(matches!(a.tx.send(env(Kind::Event, b"late")).await, Err(WireError::Closed)));
+    assert!(matches!(
+        a.tx.send(env(Kind::Event, b"late")).await,
+        Err(WireError::Closed)
+    ));
 }
 
 #[tokio::test]
 async fn byte_conn_over_framed_duplex() {
     let (x, y) = tokio::io::duplex(1 << 16);
-    let info = |r: &str| ConnInfo { transport: "test", remote: r.into(), tls_peer_key: None, channel_binding: None };
+    let info = |r: &str| ConnInfo {
+        transport: "test",
+        remote: r.into(),
+        tls_peer_key: None,
+        channel_binding: None,
+    };
     let (sx, rx) = Framed::new(x, FrameCodec::new(1 << 20)).split();
     let (sy, ry) = Framed::new(y, FrameCodec::new(1 << 20)).split();
     let mut a = byte_conn(sx, rx, info("y"));
