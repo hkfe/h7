@@ -170,12 +170,17 @@ fn verify_chain_stops_at_the_last_seq() {
         seq: u64::MAX - 1,
         hash: genesis_hash(&thread()),
     };
-    let last = entry(u64::MAX, start.hash).encode_to_vec();
+    // `entry` adds seq to time_ms, so build these at seq 1 and move them.
+    let at_max = |prev_hash| LogEntry {
+        seq: u64::MAX,
+        ..entry(1, prev_hash)
+    };
+    let last = at_max(start.hash).encode_to_vec();
     let head = verify_chain(start, &[&last]).unwrap();
     assert_eq!(head.seq, u64::MAX);
     // A second entry at u64::MAX that links to the first must not verify:
     // seqs strictly increase, so nothing can follow u64::MAX.
-    let again = entry(u64::MAX, entry_hash(&last)).encode_to_vec();
+    let again = at_max(entry_hash(&last)).encode_to_vec();
     assert!(matches!(
         verify_chain(start, &[&last, &again]),
         Err(ChainError::Seq {
