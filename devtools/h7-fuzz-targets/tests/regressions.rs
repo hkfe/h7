@@ -50,5 +50,11 @@ fn regressions() -> io::Result<()> {
     replay("lenient_json", targets::lenient_json)?;
     replay("rules", targets::rules)?;
     replay("scrub", targets::scrub)?;
+    replay("contract_lines", targets::contract::contract_lines)?;
+    replay("contract_lenient", targets::contract::contract_lenient)?;
+    replay("contract_rpc", targets::contract::contract_rpc)?;
+    replay("contract_event_json", targets::contract::contract_event_json)?;
+    replay("contract_agents", targets::contract::contract_agents)?;
+    replay("contract_parser", targets::contract::contract_parser)?;
     replay("lua_api", targets::lua_api)
 }
