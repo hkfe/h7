@@ -1,5 +1,5 @@
-//! History import (moved from h7-history, spec 16). Reads Claude Code's own files under `~/.claude`: the chats it keeps, a
-//! chat's transcript, and the user's slash commands and skills.
+//! History import (moved from h7-history, spec 16). Reads Claude Code's own files under
+//! `~/.claude`: the chats it keeps, a chat's transcript, and the user's slash commands and skills.
 //! [`scan()`] reads new messages across all chats in batches.
 //!
 //! Read only: nothing here writes to Claude's folder.
