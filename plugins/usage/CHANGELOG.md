@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- `/usage` opens at once and fills in as your chats are read; opened again, it starts with what it showed last. Before, it opened only after the read.
+- Limits: asks each agent how much of its plan is used, with no message needed first. Before, it showed only what a thread had reported since H7 started, which for Claude was often nothing.
+- Limits: with more than one agent on, each has its name, and one agent's limits are never shown as another's.
+
 ## 0.5.3
 
 - The first turn after H7 starts counts, and so does a new chat's first turn that ends before the chat has an id.
