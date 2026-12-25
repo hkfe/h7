@@ -1,0 +1,26 @@
+// One entry of a thread's append-only, hash-chained event log (spec
+// section 6). Frozen in 0.6.0: field numbers are never reused; new fields
+// are optional.
+syntax = "proto3";
+package h7.protowire.v1;
+
+message LogEntry {
+  // 1 for the first entry, then +1 per entry.
+  uint64 seq = 1;
+  // blake3 of the previous entry's exact stored bytes (32 bytes), never of
+  // a re-encoding. For seq 1: the thread's genesis hash,
+  // blake3::derive_key("h7 2026-12-25 log genesis v1", <thread address>).
+  bytes prev_hash = 2;
+  // Unix time in milliseconds.
+  uint64 time_ms = 3;
+  // Id of the message that caused this entry (16 bytes), empty for none.
+  bytes cause = 4;
+  // h7:// address of the actor that wrote it.
+  string actor = 5;
+  // Entry kind, for example "user_message" or "turn_end".
+  string kind = 6;
+  // Taint bit set, 0 = clean. Set but not enforced in 0.6.0.
+  uint32 taint = 7;
+  // Protobuf message generated from the schema.
+  bytes payload = 8;
+}
