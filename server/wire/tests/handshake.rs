@@ -472,8 +472,12 @@ async fn a_client_refuses_an_acceptor_that_is_not_its_node() {
 async fn a_welcome_from_another_address_is_refused() {
     let d = local("h7://o/laptop");
     let k = Keypair::generate(KeyKind::Node).unwrap();
-    let (pd, sent) =
-        against_fake_acceptor(&d, hand_welcome(&k, "h7://o/desk"), "h7://o/desk/svc/warden").await;
+    let (pd, sent) = against_fake_acceptor(
+        &d,
+        hand_welcome(&k, "h7://o/desk"),
+        "h7://o/desk/svc/warden",
+    )
+    .await;
     assert_eq!(pd.unwrap_err().code(), "h7/wire_handshake");
     assert_eq!(refusal_code(&sent), "h7/wire_handshake");
 }
@@ -500,7 +504,12 @@ async fn a_client_may_claim_only_its_own_client_slot() {
 #[tokio::test]
 async fn a_client_claiming_a_node_address_is_refused() {
     let k = Keypair::generate(KeyKind::Client).unwrap();
-    let h = hand_hello(&k, pb::PeerKind::Client as i32, "h7://o/desk", "h7://o/desk");
+    let h = hand_hello(
+        &k,
+        pb::PeerKind::Client as i32,
+        "h7://o/desk",
+        "h7://o/desk",
+    );
     let (reply, pa) = first_message(raw(Msg::Hello(h), "h7://o/desk")).await;
     assert_eq!(pa.unwrap_err().code(), "h7/wire_handshake");
     assert_eq!(refusal_code(&reply), "h7/wire_handshake");
