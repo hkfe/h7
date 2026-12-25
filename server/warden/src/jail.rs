@@ -37,6 +37,17 @@ pub enum JailError {
     BadPath(String),
 }
 
+impl JailError {
+    /// The stable `h7/` code for this refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            JailError::Root(_) => "h7/jail_root",
+            JailError::Outside(_) => "h7/path_outside_workspace",
+            JailError::BadPath(_) => "h7/bad_path",
+        }
+    }
+}
+
 /// A folder that paths must stay inside. Holds the canonical root.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Jail {

@@ -17,6 +17,7 @@ zeroize.workspace = true
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]
