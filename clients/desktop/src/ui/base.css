@@ -278,13 +278,6 @@ button.key:disabled {
   text-overflow: ellipsis;
 }
 
-.path {
-  overflow: hidden;
-  color: var(--color-t2);
-  font: var(--text-xs) / 1.5 var(--font-mono);
-  text-overflow: ellipsis;
-}
-
 .topbar[data-inside] {
   gap: 10px;
   padding-left: 18px;
@@ -421,9 +414,6 @@ button.key:disabled {
     padding: 0 16px;
   }
 
-  .topbar .path {
-    display: none;
-  }
 }
 
 /* Foot */
@@ -433,7 +423,8 @@ button.key:disabled {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
+  --foot-gap: 8px;
+  gap: var(--foot-gap);
   width: 100%;
   max-width: calc(768px + 2 * (24px + var(--beside)));
   min-height: 0;
@@ -443,6 +434,7 @@ button.key:disabled {
 
 /* Not taken out: the box keeps its words, and where one was in them. */
 .foot[data-covered] > .composer,
+.foot[data-covered] > .under,
 .foot[data-covered]:not([data-offline]) > .meta {
   display: none;
 }
@@ -535,10 +527,41 @@ button.key:disabled {
   flex: 0 1 auto;
 }
 
-.meta .segments[data-bar="status"],
-.own {
-  justify-content: flex-end;
+/* Under the box: where the work is done, and what it took. */
+.under {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 10px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.under-end {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
   margin-left: auto;
+}
+
+.under .segments {
+  flex: 0 1 auto;
+}
+
+.under .segments[data-bar="top"] {
+  flex: none;
+  max-width: 50%;
+}
+
+.branch-mark {
+  flex: none;
+  margin-left: 8px;
 }
 
 .mode {
@@ -572,7 +595,7 @@ button.key:disabled {
 /* A low window: the chat keeps the room. */
 @media (max-height: 520px) {
   .foot {
-    gap: 6px;
+    --foot-gap: 6px;
     padding-bottom: 8px;
   }
 

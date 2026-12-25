@@ -111,8 +111,8 @@ untrusted.
 ## Writing
 
 **A new thread** starts with its first message, written on the home screen, in
-the folder named there. A click on the name offers the known folders and the
-system's folder picker. `New thread` and `/clear` go to the home screen; the
+the folder named under the box. A click on the name offers the known folders
+and the system's folder picker, until that message; then the folder stays. `New thread` and `/clear` go to the home screen; the
 TUI makes the thread at once. If the user's own `config.toml` starts threads in
 bypass mode, the page says so and sends the first message only on a second
 `enter`; the core does not hold it back.
@@ -159,8 +159,9 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
-The model's button in the top bar opens the models plugin's own list, first
-the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). The
+The model's button in the box opens the models plugin's own list, first the
+models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). Only a
+thread has models to list, so on the home screen it starts the thread first. The
 button runs `/model`, and so does `/model` alone in the text box. The other
 views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
 other float, split or screen is closed as it comes, and the window says to open

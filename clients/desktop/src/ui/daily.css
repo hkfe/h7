@@ -183,16 +183,39 @@
 
 /* The model */
 
-.model {
-  flex: none;
-  height: 24px;
+/* Its room is the thread's: the mode and Send stay. */
+.meta > .model {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 26px;
+  margin-left: -4px;
   padding: 0 8px;
   border-radius: var(--radius-sm);
   color: var(--color-t1);
-  font-size: var(--text-xs);
 }
 
-.model:hover {
+.model > * {
+  flex: none;
+}
+
+.model > .model-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model > :is(.model-effort, svg) {
+  color: var(--color-t2);
+}
+
+.model:disabled {
+  color: var(--color-t2);
+}
+
+.model:hover:enabled {
   background: var(--color-faint);
 }
 
@@ -444,6 +467,13 @@
   flex: none;
 }
 
+/* Over the button that opens it. */
+.model-room {
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding-inline: max(24px, calc((100% - 768px) / 2));
+}
+
 /* Large text and narrow windows */
 
 /* Text enlarged to twice its size leaves half the window's width: 400px, or
@@ -503,16 +533,7 @@
   }
 }
 
-/* The foot says it too. */
 @media (max-width: 380px) {
-  /* Beside an agent's name there may be no room for a long model. */
-  .topbar > .backend + .model {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
   .topbar[data-inside] {
     gap: 6px;
   }
@@ -547,6 +568,7 @@
    size: the foot scrolls, the chat keeps some lines, and a list has all the height. */
 @media (max-height: 300px) {
   .foot {
+    --foot-gap: 0px;
     display: block;
     flex: none;
     max-height: calc(100% - 96px);

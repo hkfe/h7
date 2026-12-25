@@ -314,7 +314,6 @@ export class Robot {
   /** Starts a thread in `folder`, picked in the system's box. */
   async newThread(folder: string): Promise<void> {
     await this.click("New thread")
-    await this.sees("Working in")
     await this.click("", ".folder-name")
     await this.click("Another folder…")
     await this.answers(folder)

@@ -1,11 +1,11 @@
 /* What is written: the composer and its foot, the queue, the menus, chips,
-   and the folder of a new thread.
+   and the folder.
 
    composer    .foot[data-writes][data-offline] .composer .composer-said[data-level] .composer-text[data-editing] .composer-measure .offline .send
    queue       .queue[data-picked](-head -waits -keys -list) .queue-row[data-current][data-editing](-n -text -more -acts)
    menus       .complete > .complete-box > .complete-list(-group -row[data-current] -name[data-file] -folder -base -does -source) .complete-note .complete-foot(-count)
    attachments .attach(-drop -add) .chips .chip[data-kind=image|text](-name -words) .pictures .user[data-sending]
-   home        .folder .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
+   folder      .folder .folder-is .folder-mark .folder-says .folder-starts .folder-name .folder-menu .folder-base .folder-path .folder-other .folder-problem */
 
 /* The text box and the row under it look like one box. */
 .composer {
@@ -43,7 +43,7 @@
   padding: 14px 16px 8px;
   border: 1px solid var(--color-t4);
   border-bottom: 0;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--color-raised);
   color: var(--color-t0);
   font: inherit;
@@ -101,11 +101,11 @@
 
 .foot[data-writes] .meta {
   min-height: 45px;
-  margin-top: -8px;
-  padding: 0 8px 4px 16px;
+  margin-top: calc(-1 * var(--foot-gap));
+  padding: 0 8px 4px 46px;
   border: 1px solid var(--color-t4);
   border-top: 0;
-  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   background: var(--color-raised);
 }
 
@@ -123,7 +123,6 @@
 /* The link is down: it says so in place of the mode and the model. */
 .foot[data-offline] .meta {
   gap: 8px;
-  padding-left: 13px;
 }
 
 .meta > .offline {
@@ -146,7 +145,7 @@
   white-space: nowrap;
 }
 
-.foot[data-offline] :is(.mode, .own > :first-child) {
+.foot[data-offline] :is(.mode, .model, .own > :first-child) {
   display: none;
 }
 
@@ -157,7 +156,7 @@
   width: 30px;
   height: 30px;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   background: var(--color-accent);
   color: var(--color-on-accent);
 }
@@ -180,13 +179,8 @@
   color: var(--color-t2);
 }
 
-/* With no plugin and no thread nothing else pushes it to the end. */
 .meta > .send {
   margin-left: auto;
-}
-
-.meta :is(.segments[data-bar="status"]:not(:empty), .own) ~ .send {
-  margin-left: 0;
 }
 
 /* The queue */
@@ -348,19 +342,38 @@
   }
 }
 
-/* Home: the folder of a new thread */
+/* Under the box: the folder */
 
 .folder {
-  margin-top: 32px;
-  font-size: var(--text-base);
-  line-height: 24px;
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  min-width: 96px;
 }
 
-.problem + .folder {
-  margin-top: 8px;
+.folder > p {
+  margin: 0;
 }
 
-.folder > p > .mark {
+.folder-is {
+  gap: 6px;
+}
+
+.folder-mark {
+  flex: none;
+}
+
+.folder-says {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-starts {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.folder-starts > .mark {
   display: inline-block;
   margin-right: 8px;
   vertical-align: -4px;
@@ -368,19 +381,23 @@
 
 .folder-at {
   position: relative;
+  min-width: 0;
 }
 
 .folder-name {
-  margin: 0 -4px;
-  padding: 1px 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% + 6px);
+  height: 24px;
+  margin-left: -6px;
+  padding: 0 6px;
   border-radius: var(--radius-sm);
-  color: var(--color-t0);
-  font: var(--text-sm) / 20px var(--font-mono);
-  overflow-wrap: anywhere;
+  color: var(--color-t1);
 }
 
 .folder-name svg {
-  margin-left: 6px;
+  flex: none;
   color: var(--color-t2);
 }
 
@@ -395,12 +412,12 @@
 
 .folder-menu {
   position: absolute;
-  z-index: 1;
-  top: calc(100% + 6px);
-  left: -4px;
+  z-index: 3;
+  bottom: calc(100% + 6px);
+  left: -6px;
   width: 400px;
-  max-width: calc(100vw - 160px);
-  max-height: 300px;
+  max-width: calc(100vw - 48px);
+  max-height: min(300px, calc(100vh - 120px));
   padding: 7px;
   overflow: hidden auto;
   border: 1px solid var(--color-t4);
@@ -444,16 +461,16 @@
   color: var(--color-t2);
 }
 
+.folder-problem:not(:empty) {
+  margin-left: 12px;
+}
+
 .folder-problem {
-  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* Attachments: the chips over the text box, the button in its corner, and a message's pictures */
-
-/* No room of its own but for the chips: the button stands over the box under it. */
-.attach {
-  position: relative;
-}
+/* Attachments: the chips over the text box, the button at the box's foot, and a message's pictures */
 
 .attach-drop {
   margin-bottom: 8px;
@@ -468,13 +485,14 @@
 .attach-add {
   display: flex;
   position: absolute;
-  top: calc(100% + 9px);
-  right: 9px;
+  z-index: 1;
+  bottom: -35px;
+  left: 9px;
   align-items: center;
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
   color: var(--color-t2);
 }
 
@@ -485,12 +503,6 @@
 
 .attach-add:disabled {
   visibility: hidden;
-}
-
-/* Clear of that button. */
-.attach ~ .composer-text,
-.attach ~ * .composer-text {
-  padding-right: 48px;
 }
 
 .chips {

@@ -1,6 +1,7 @@
-// The home screen's line that says where the next thread starts. The
-// folder's name opens a menu of the known ones, with the system's dialog
-// as its last row. The state is ../state/folders.ts.
+// Under the box where the user writes: the folder the thread works in. Until
+// its first message it is a button that opens a menu of the known folders,
+// with the system's dialog as its last row; then it only says it. The state
+// is ../state/folders.ts.
 
 import { createEffect, createSignal, For, onCleanup, Show } from "solid-js"
 
@@ -11,7 +12,32 @@ import { stepped } from "./keys"
 import { shortPath } from "./says"
 import { read } from "./watch"
 
-export function FolderChoice(props: { app: App }) {
+/** Drawn before the folder's name. */
+function FolderMark() {
+  return (
+    <svg class="folder-mark" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true">
+      <path d="M1.5 11.5v-9h4l1.3 1.7h5.7v7.3z" />
+    </svg>
+  )
+}
+
+/** The folder of the thread shown, or of the next one. */
+export function Folder(props: { app: App }) {
+  const { session } = props.app
+  const cwd = read(session.watch, () => (session.unsaid ? undefined : session.info?.cwd))
+  return (
+    <Show when={cwd()} fallback={<FolderChoice app={props.app} />}>
+      {(at) => (
+        <span class="folder folder-is" title={oneLine(at())}>
+          <FolderMark />
+          <span class="folder-says">{shortPath(at())}</span>
+        </span>
+      )}
+    </Show>
+  )
+}
+
+function FolderChoice(props: { app: App }) {
   const { composer, folders, session, threads } = props.app
   let place!: HTMLSpanElement
   let opener!: HTMLButtonElement
@@ -33,9 +59,17 @@ export function FolderChoice(props: { app: App }) {
   }
   const pick = async () => {
     close(false)
+    const was = folder()
     await folders.pick()
-    // Whatever came of it, the words are next; not if a thread shows by now.
-    if (!session.info) composer.focus()
+    // Whatever came of it, the words are next; not if a chat shows by now.
+    if (session.info && !session.unsaid) return
+    if (folder() !== was) moved()
+    composer.focus()
+  }
+  /** A thread is in one folder for good: one in which nothing was said gives way to another. */
+  const moved = () => {
+    const to = folders.current()
+    if (session.info && to !== undefined && to !== session.info.cwd) void composer.startEarly(to)
   }
   const toggle = () => {
     if (rows()) return close(true)
@@ -49,6 +83,7 @@ export function FolderChoice(props: { app: App }) {
     folders.choose(cwd)
     // Why the last thread did not start was about another folder.
     if (session.problem !== undefined) session.dismiss()
+    moved()
     composer.focus()
   }
 
@@ -83,7 +118,7 @@ export function FolderChoice(props: { app: App }) {
 
   return (
     <div class="folder">
-      <p class="quiet" role="status">
+      <p class="folder-starts" role="status">
         <Show when={starting()}>
           {(cwd) => (
             <>
@@ -93,10 +128,7 @@ export function FolderChoice(props: { app: App }) {
           )}
         </Show>
       </p>
-      <div class="quiet" hidden={starting() !== undefined}>
-        <Show when={folder()} fallback="No folder yet: ">
-          Working in{" "}
-        </Show>
+      <Show when={starting() === undefined}>
         <span class="folder-at" ref={place} onKeyDown={onKey}>
           <button
             type="button"
@@ -109,7 +141,8 @@ export function FolderChoice(props: { app: App }) {
             disabled={picking() || busy()}
             onClick={toggle}
           >
-            {folder() === undefined ? "choose one to work in" : shortPath(folder()!)}
+            <FolderMark />
+            <span class="folder-says">{folder() === undefined ? "Choose a folder" : shortPath(folder()!)}</span>
             <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
               <path d="M2 3.5 5 6.5l3-3" />
             </svg>
@@ -132,10 +165,9 @@ export function FolderChoice(props: { app: App }) {
             )}
           </Show>
         </span>
-        <Show when={folder()}>. Close this window whenever you like; the turn keeps going.</Show>
-      </div>
+      </Show>
       {/* The core's words, as after too many dialogs were declined. */}
-      <p class="quiet folder-problem" role="status">
+      <p class="folder-problem" role="status">
         {problem()}
       </p>
     </div>
