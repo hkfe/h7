@@ -1,0 +1,275 @@
+//! The session vocabulary shared by every backend: how a session starts,
+//! what H7 sends it, what it reports, and the traits backends implement.
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use h7_backend_contract::rpc::RpcResponse;
+use h7_backend_contract::{Approval, Backend, BackendEvent, EventBody, Image, Limits};
+use serde::{Deserialize, Serialize};
+
+use crate::codes;
+use crate::launch::LaunchSpec;
+use crate::rpc::{RpcOutbox, Sent};
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// A secret the child gets in its environment: the variable and the vault
+/// name. Never the value (spec 8).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretEnv {
+    pub env: String,
+    pub secret: String,
+}
+
+/// Everything needed to start (or resume) one backend session. Holds no
+/// secret value: `env` is for plain settings, `secrets` names vault entries.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionStart {
+    pub backend: String,
+    pub cwd: PathBuf,
+    #[serde(default)]
+    pub program: Option<PathBuf>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// The backend's own session id to resume.
+    #[serde(default)]
+    pub resume: Option<String>,
+    /// Resume as a new session that starts from `resume` (a fork).
+    #[serde(default)]
+    pub fork: bool,
+    /// How full the resumed chat's context was.
+    #[serde(default)]
+    pub context_tokens: u64,
+    /// Extra arguments (an ACP agent's own command line).
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Variables to set (`Some`) or remove (`None`) in the child.
+    #[serde(default)]
+    pub env: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    pub secrets: Vec<SecretEnv>,
+}
+
+impl SessionStart {
+    pub fn new(backend: impl Into<String>, cwd: impl Into<PathBuf>) -> SessionStart {
+        SessionStart {
+            backend: backend.into(),
+            cwd: cwd.into(),
+            program: None,
+            model: None,
+            mode: None,
+            effort: None,
+            resume: None,
+            fork: false,
+            context_tokens: 0,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            secrets: Vec::new(),
+        }
+    }
+}
+
+/// What the thread sends its backend session.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    User { text: String, images: Vec<Image> },
+    /// The answer to an `ApprovalNeeded`; `mode` switches the session's mode
+    /// when it allows (leaving plan mode).
+    Approval { request_id: String, approval: Approval, mode: Option<String> },
+    /// The answers to a `Question`: question text to the chosen label.
+    Answer { request_id: String, answers: BTreeMap<String, String> },
+    /// The result of a tool H7 ran for the agent (API backend only).
+    ToolResult { id: String, output: String, is_error: bool },
+    Interrupt,
+    SetModel { model: String },
+    SetMode { mode: String },
+    SetEffort { effort: String },
+}
+
+/// What a running session reports.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionEvent {
+    Backend(BackendEvent),
+    /// The engine ended; `expected` when H7 stopped it.
+    Exited { code: Option<i32>, expected: bool, stderr_tail: String },
+}
+
+/// What a driver wants done: events to report, lines to write to stdin.
+#[derive(Debug, Default, PartialEq)]
+pub struct Reaction {
+    pub events: Vec<BackendEvent>,
+    pub lines: Vec<String>,
+}
+
+impl Reaction {
+    pub fn lines(lines: Vec<String>) -> Reaction {
+        Reaction { events: Vec::new(), lines }
+    }
+
+    pub fn events(events: Vec<BackendEvent>) -> Reaction {
+        Reaction { events, lines: Vec::new() }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DriverError {
+    #[error("{backend} has no mode {mode}")]
+    UnknownMode { backend: String, mode: String },
+    #[error("{0} is not supported by this backend")]
+    Unsupported(&'static str),
+    #[error("there is no open request {0}")]
+    NoRequest(String),
+    #[error("setting {name}: {why}")]
+    Setting { name: String, why: String },
+}
+
+impl DriverError {
+    pub fn code(&self) -> &'static str {
+        codes::INPUT_REFUSED
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("the backend session has ended")]
+    Gone,
+    #[error(transparent)]
+    Driver(#[from] DriverError),
+}
+
+impl EngineError {
+    pub fn code(&self) -> &'static str {
+        codes::INPUT_REFUSED
+    }
+}
+
+/// Which taint bits a tool's result carries (spec 8), by tool name. The
+/// backend crate knows its tools; the runtime does not.
+pub trait TaintPolicy: Send + Sync {
+    fn tool_result(&self, tool: &str) -> u32;
+}
+
+/// Taints nothing.
+pub struct NoTaint;
+
+impl TaintPolicy for NoTaint {
+    fn tool_result(&self, _tool: &str) -> u32 {
+        h7_kernel::taint::CLEAN
+    }
+}
+
+/// One CLI backend session's protocol: launch, handshake, parsing and inputs.
+/// Owned by one process engine task; it never does I/O itself.
+pub trait CliDriver: Send + 'static {
+    /// The process to start.
+    fn launch(&self) -> Result<LaunchSpec, DriverError>;
+    /// Whether H7's JSON-RPC lines carry `"jsonrpc":"2.0"`.
+    fn jsonrpc_version(&self) -> bool {
+        false
+    }
+    /// The first stdin lines.
+    fn hello(&mut self, rpc: &mut RpcOutbox) -> Vec<String>;
+    /// Stdout bytes in, events out.
+    fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent>;
+    /// Stdout ended.
+    fn finish(&mut self) -> Vec<BackendEvent>;
+    /// The parser's own answers to the CLI's requests, to write to stdin.
+    fn take_lines(&mut self) -> Vec<String>;
+    /// Replies to H7's own requests, for [`RpcOutbox::resolve`].
+    fn take_responses(&mut self) -> Vec<RpcResponse>;
+    /// A reply to the request `sent`.
+    fn on_response(&mut self, sent: Sent, response: RpcResponse, rpc: &mut RpcOutbox) -> Reaction;
+    /// An input from the thread.
+    fn input(&mut self, input: Input, rpc: &mut RpcOutbox) -> Result<Reaction, DriverError>;
+}
+
+/// A CLI backend: a driver per session. Its manifest is `Backend::manifest`
+/// (Plan 6A), so a backend has exactly one.
+pub trait CliBackend: Backend + Send + Sync {
+    fn driver(&self, start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError>;
+    fn taint(&self) -> Arc<dyn TaintPolicy> {
+        Arc::new(NoTaint)
+    }
+}
+
+/// What a stopped engine leaves for the warm tier.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunEnd {
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub limits: Option<Limits>,
+    /// Engine-specific state (the API backend's conversation). No secret.
+    pub engine_state: Option<serde_json::Value>,
+}
+
+/// A running session: a CLI process (Task 12) or an API conversation (Task 14).
+pub trait Engine: Send + Sync {
+    fn send(&self, input: Input) -> BoxFuture<'_, Result<(), EngineError>>;
+    /// Stops it: waits up to `grace`, then ends it by force.
+    fn stop(self: Box<Self>, grace: Duration) -> BoxFuture<'static, RunEnd>;
+}
+
+/// The session facts the main agent's events report.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Observed {
+    pub session_id: Option<String>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub limits: Option<Limits>,
+    pub turn_open: bool,
+}
+
+impl Observed {
+    pub fn new(start: &SessionStart) -> Observed {
+        Observed {
+            session_id: start.resume.clone(),
+            model: start.model.clone(),
+            mode: start.mode.clone(),
+            limits: None,
+            turn_open: false,
+        }
+    }
+
+    pub fn observe(&mut self, event: &BackendEvent) {
+        if event.agent.is_some() {
+            return;
+        }
+        match &event.body {
+            EventBody::Started { session_id, model, mode, .. } => {
+                self.session_id = Some(session_id.clone());
+                if !model.is_empty() {
+                    self.model = Some(model.clone());
+                }
+                if !mode.is_empty() {
+                    self.mode = Some(mode.clone());
+                }
+            }
+            EventBody::ModelChanged { model } => self.model = Some(model.clone()),
+            EventBody::ModeChanged { mode } => self.mode = Some(mode.clone()),
+            EventBody::Limits(limits) => self.limits = Some(limits.clone()),
+            EventBody::TurnStarted => self.turn_open = true,
+            EventBody::TurnEnded { .. } => self.turn_open = false,
+            _ => {}
+        }
+    }
+
+    pub fn run_end(&self, engine_state: Option<serde_json::Value>) -> RunEnd {
+        RunEnd {
+            session_id: self.session_id.clone(),
+            model: self.model.clone(),
+            mode: self.mode.clone(),
+            limits: self.limits.clone(),
+            engine_state,
+        }
+    }
+}
