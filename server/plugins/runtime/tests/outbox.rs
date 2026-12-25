@@ -109,5 +109,9 @@ fn drain_drops_the_backlog_once_the_outbox_closes() {
         Outbox::post(&lua, Outgoing::Close { id }).unwrap();
     }
     drop(rx);
-    assert_eq!(Outbox::drain(&lua).unwrap(), 0, "nothing waits for a closed outbox");
+    assert_eq!(
+        Outbox::drain(&lua).unwrap(),
+        0,
+        "nothing waits for a closed outbox"
+    );
 }
