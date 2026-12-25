@@ -2,8 +2,8 @@
 //! the checks the cargo-fuzz targets run (`fuzz/checks.rs`). Raw random
 //! bytes, mutations of valid encodings and grammar-shaped text, so the
 //! checks reach the accepting paths as well as the error ones. The nightly
-//! runs `*_props` binaries with many more cases; `fuzz/README.md` says
-//! how to run the cargo-fuzz targets.
+//! runs `*_props` binaries with many more cases. The cargo-fuzz targets
+//! are `kernel_<check>` in devtools/fuzz (see its README).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,7 +18,7 @@ use proptest::prelude::*;
 
 type Check = fn(&[u8]);
 
-/// Every fuzz target, by its cargo-fuzz name.
+/// Every check; its cargo-fuzz target is `kernel_<name>`.
 const TARGETS: [(&str, Check); 9] = [
     ("envelope_proto", checks::envelope_proto),
     ("log_entry_proto", checks::log_entry_proto),
@@ -286,15 +286,19 @@ proptest! {
 
 // ---- seeds and regressions ---------------------------------------------
 
+/// devtools/fuzz, the repo's cargo-fuzz workspace.
 fn fuzz_dir() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/fuzz"))
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devtools/fuzz"))
 }
 
-/// Replays every committed crash reproducer in `fuzz/regressions/<target>/`.
+/// Replays every committed crash reproducer in
+/// `devtools/fuzz/regressions/kernel_<name>/`.
 #[test]
 fn regressions_replay() {
     for (name, check) in TARGETS {
-        let dir = fuzz_dir().join("regressions").join(name);
+        let dir = fuzz_dir()
+            .join("regressions")
+            .join(format!("kernel_{name}"));
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -305,8 +309,9 @@ fn regressions_replay() {
     }
 }
 
-/// Writes a seed corpus to `fuzz/seeds/<target>/` (ignored by git) for a
-/// cargo-fuzz run: `cargo test -p h7-kernel --test fuzz_props -- --ignored`.
+/// Writes a seed corpus to `devtools/fuzz/seeds/kernel_<name>/` (ignored
+/// by git) for a cargo-fuzz run:
+/// `cargo test -p h7-kernel --test fuzz_props -- --ignored write_fuzz_seeds`.
 #[test]
 #[ignore = "writes the cargo-fuzz seed corpus"]
 fn write_fuzz_seeds() {
@@ -382,7 +387,7 @@ fn write_fuzz_seeds() {
         vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
     ));
     for (n, (target, bytes)) in seeds.iter().enumerate() {
-        let dir = fuzz_dir().join("seeds").join(target);
+        let dir = fuzz_dir().join("seeds").join(format!("kernel_{target}"));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("seed-{n}")), bytes).unwrap();
     }

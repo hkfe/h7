@@ -1,6 +1,6 @@
 //! Fuzz checks for every h7-kernel decoder, parser and validator, shared
-//! by the cargo-fuzz targets (`fuzz/fuzz_targets/`) and the proptest
-//! fuzz tests (`tests/fuzz_props.rs`). Each check takes untrusted bytes,
+//! by the cargo-fuzz targets (`devtools/fuzz/fuzz_targets/kernel_*.rs`)
+//! and the proptest fuzz tests (`tests/fuzz_props.rs`). Each check takes untrusted bytes,
 //! must never panic on them, and asserts the decoder's contract on
 //! whatever it accepts: re-encoding round-trips, text forms are canonical
 //! and the accepted set matches an independent reference.
@@ -323,13 +323,7 @@ fn reference_matches(pattern: &str, addr: &Address) -> bool {
 fn glob_ref(pattern: &[&str], segs: &[&str]) -> bool {
     // Plain recursion over (pattern, segments) suffixes, memoized so many
     // `**` against a deep address stay polynomial.
-    fn go(
-        pattern: &[&str],
-        segs: &[&str],
-        i: usize,
-        j: usize,
-        memo: &mut [Option<bool>],
-    ) -> bool {
+    fn go(pattern: &[&str], segs: &[&str], i: usize, j: usize, memo: &mut [Option<bool>]) -> bool {
         let key = i * (segs.len() + 1) + j;
         if let Some(known) = memo[key] {
             return known;

@@ -37,3 +37,21 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## Kernel targets
+
+The `kernel_*` targets fuzz every h7-kernel decoder, parser and
+validator: `kernel_envelope_proto`, `kernel_log_entry_proto`,
+`kernel_envelope_json`, `kernel_log_entry_json`, `kernel_address_text`,
+`kernel_pattern_text`, `kernel_workspace_text`, `kernel_id_text` and
+`kernel_msgid_gen`. Their checks live in
+[server/kernel/fuzz/checks.rs](../../server/kernel/fuzz/checks.rs), which
+the kernel's `tests/fuzz_props.rs` also runs under proptest; that test
+replays `regressions/kernel_<name>/` and writes the seeds:
+
+```
+cargo test -p h7-kernel --test fuzz_props -- --ignored write_fuzz_seeds
+cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-dir devtools/fuzz
+```
+
+They are not in the nightly matrix yet.
