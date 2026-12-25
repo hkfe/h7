@@ -3,6 +3,20 @@
 version = 4
 
 [[package]]
+name = "actors-kameo"
+version = "0.0.0"
+dependencies = [
+ "actors-kameo",
+ "anyhow",
+ "dashmap",
+ "futures",
+ "kameo",
+ "spike-core",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "actors-ractor"
 version = "0.0.0"
 dependencies = [
@@ -183,6 +197,18 @@ dependencies = [
  "once_cell",
  "parking_lot_core",
 ]
+
+[[package]]
+name = "downcast-rs"
+version = "2.0.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+
+[[package]]
+name = "dyn-clone"
+version = "1.0.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
 name = "either"
@@ -422,6 +448,19 @@ dependencies = [
  "futures-util",
  "tokio",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "kameo"
+version = "0.22.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7cbab7323ed30490812f43ef6416a9e21bb150e9633e451ed124ca276b1ca82a"
+dependencies = [
+ "downcast-rs",
+ "dyn-clone",
+ "futures",
+ "serde",
+ "tokio",
 ]
 
 [[package]]
