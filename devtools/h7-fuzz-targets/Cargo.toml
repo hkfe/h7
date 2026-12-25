@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-backend-contract = { path = "../../server/backends/contract" }
 h7-claude = { path = "../../server/h7-claude" }
 h7-core = { path = "../../server/h7-core" }
 h7-lua = { path = "../../server/h7-lua" }
