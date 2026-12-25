@@ -1,6 +1,6 @@
 schema = 3
 name = "autotitle"
-version = "0.5.2"
+version = "0.5.3"
 description = "Names each chat from what it is about, and renames it as the topic moves"
 authors = ["h7"]
 license = "MIT"
@@ -58,7 +58,7 @@ schema = { title = "string", by_prompt = "number", at_ms = "number", prompts = "
 [errors.no_answer]
 level = "info"
 message = "The model gave no title: {why}"
-help = "autotitle tries again after your next message."
+help = "autotitle tried again a minute later; it tries again after your next message. Shown once per run: the rest are in its log."
 
 [errors.no_excerpt]
 level = "info"

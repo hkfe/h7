@@ -1,6 +1,6 @@
 name = "Backends"
 key = "backends"
-version = "2.0.0"
+version = "2.1.0"
 stability = "preview"
 set = "extra"
 sensitivity = "basic"
