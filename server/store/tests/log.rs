@@ -451,7 +451,10 @@ async fn one_damaged_log_does_not_hide_the_others() {
         // A bit flip in the first frame of #31, a good frame after it.
         let p = s.path_for(&addr(31));
         let mut bytes = std::fs::read(&p).unwrap();
-        let at = bytes.windows(12).position(|w| w == b"PAYLOAD-AAAA").unwrap();
+        let at = bytes
+            .windows(12)
+            .position(|w| w == b"PAYLOAD-AAAA")
+            .unwrap();
         bytes[at] ^= 1;
         std::fs::write(&p, bytes).unwrap();
         // A copy under a name that is not its thread's file id.
@@ -557,7 +560,11 @@ async fn failed_sidecar_writes_count_as_idx_errors() {
     s.append(&a, ne("x")).await.unwrap();
     s.flush(&a).await.unwrap();
     assert!(s.idx_errors() >= 1);
-    assert_eq!(s.durable_head(&a).await.unwrap().0, 1, "a sidecar is only a cache");
+    assert_eq!(
+        s.durable_head(&a).await.unwrap().0,
+        1,
+        "a sidecar is only a cache"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -353,7 +353,7 @@ fn head_of_file(path: &Path) -> Result<Option<SyncedHead>, StoreError> {
         return Err(corrupt());
     }
     let got = load_scan(path, &path.with_extension("idx"), &address)?;
-    Ok((got.scan.head.seq > 0).then(|| SyncedHead {
+    Ok((got.scan.head.seq > 0).then_some(SyncedHead {
         address,
         seq: got.scan.head.seq,
         hash: got.scan.head.hash,
@@ -819,8 +819,7 @@ impl Inner {
 
     fn note_bad_logs(&self, bad: Vec<String>) {
         if let Some(last) = bad.last() {
-            self.bad_logs
-                .fetch_add(bad.len() as u64, Ordering::Relaxed);
+            self.bad_logs.fetch_add(bad.len() as u64, Ordering::Relaxed);
             *lock(&self.last_bad_log) = Some(last.clone());
         }
     }
@@ -829,7 +828,10 @@ impl Inner {
     /// after each further failure, up to `MAX_BACKOFF`.
     fn backoff_failed(&self, t: &ThreadLog) {
         let mut b = lock(&t.retry);
-        b.delay = (b.delay * 2).clamp(self.opts.sync_window, MAX_BACKOFF.max(self.opts.sync_window));
+        b.delay = (b.delay * 2).clamp(
+            self.opts.sync_window,
+            MAX_BACKOFF.max(self.opts.sync_window),
+        );
         b.until = Some(Instant::now() + b.delay);
     }
 
