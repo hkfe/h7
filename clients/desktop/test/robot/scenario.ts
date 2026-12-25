@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 
-import { RUNS, World } from "./robot"
+import { PATIENCE, RUNS, World } from "./robot"
 
 interface Options {
   codex?: boolean
@@ -26,5 +26,5 @@ export function scenario(name: string, act: (world: World) => Promise<void>, opt
     } finally {
       await world.end()
     }
-  }, 60_000)
+  }, 60_000 * PATIENCE)
 }

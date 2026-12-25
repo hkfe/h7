@@ -7,7 +7,7 @@ import { expect, test } from "bun:test"
 
 import { join } from "node:path"
 
-import { asksToRun, asksUser, type Robot, RUNS, says, turn, until, World } from "./robot"
+import { asksToRun, asksUser, PATIENCE, type Robot, RUNS, says, turn, until, World } from "./robot"
 
 const STEPS = Number(process.env.STEPS ?? 120)
 const seeds = process.env.SEED ? [Number(process.env.SEED)] : Array.from({ length: Number(process.env.SEEDS ?? 1) }, () => Math.floor(Math.random() * 1e9))
@@ -120,5 +120,5 @@ for (const seed of seeds) {
     } finally {
       await world.end()
     }
-  }, 180_000)
+  }, 180_000 * PATIENCE)
 }

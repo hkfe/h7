@@ -37,7 +37,8 @@ out=$(mktemp -d)
 files=("$@")
 # Not named .test.ts: `bun test` alone does not run them.
 [ $# -gt 0 ] || files=(./test/robot/{chat,agents,window,everyday}.robot.ts)
-export ROBOT_PICTURES=$out
+export ROBOT_PICTURES=$out ROBOT_PATIENCE=${ROBOT_PATIENCE:-6}
+echo "disk: 50 small files take $( { TIMEFORMAT=%Rs; time for i in $(seq 50); do dd if=/dev/zero of="$out/probe" bs=4k count=1 conv=fsync 2>/dev/null; done; } 2>&1 ); load $(cut -d" " -f1-3 /proc/loadavg 2>/dev/null)"
 end=$((SECONDS + ${MINUTES:-0} * 60)) round=0 bad=0
 while :; do
   round=$((round + 1))

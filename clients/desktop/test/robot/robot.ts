@@ -13,6 +13,8 @@ import { dirname, join } from "node:path"
 import { Client } from "../../src/connection/client"
 import { socketTransport } from "../socket"
 
+/** How much longer than here everything may take: a machine with many jobs needs it. */
+export const PATIENCE = Number(process.env.ROBOT_PATIENCE ?? 1)
 const WAIT = 10_000
 
 /** Built programs: the server with fake-claude beside it, and the app with its driver, or the core alone. */
@@ -33,11 +35,11 @@ export interface Box {
 }
 
 export async function until<T>(what: string, look: () => T | undefined | false | Promise<T | undefined | false>, ms = WAIT): Promise<T> {
-  const end = Date.now() + ms
+  const end = Date.now() + ms * PATIENCE
   for (;;) {
     const got = await look()
     if (got !== undefined && got !== false) return got
-    if (Date.now() > end) throw new Error(`not after ${ms / 1000} s: ${what}`)
+    if (Date.now() > end) throw new Error(`not after ${(ms * PATIENCE) / 1000} s: ${what}`)
     await Bun.sleep(25)
   }
 }
