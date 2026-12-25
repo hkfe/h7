@@ -127,15 +127,48 @@ fn walk(dir: &Path, rel: &str) -> Result<Vec<String>, GenError> {
     Ok(found)
 }
 
-fn write(path: &Path, text: &str) -> Result<(), GenError> {
+/// Writes `text` to `path` through a temporary file in the same folder and a
+/// rename, so neither a concurrent reader (`--check`, an IDE, `include!`) nor
+/// a crash ever sees a half-written file. That matters most for
+/// `fields.lock`: cut off at a line break it still parses, and the numbers it
+/// lost would be handed out again. An existing file keeps its permissions.
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), GenError> {
+    use std::io::Write as _;
     let io = |source| GenError::Io {
         path: path.display().to_string(),
         source,
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(io)?;
+    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".h7-gen-")
+        .tempfile_in(parent)
+        .map_err(io)?;
+    tmp.write_all(text.as_bytes()).map_err(io)?;
+    match perms {
+        Some(p) => tmp.as_file().set_permissions(p).map_err(io)?,
+        None => default_permissions(tmp.as_file()).map_err(io)?,
     }
-    std::fs::write(path, text).map_err(io)
+    tmp.as_file().sync_all().map_err(io)?;
+    tmp.persist(path).map_err(|e| io(e.error))?;
+    Ok(())
+}
+
+/// A new file is `rw-r--r--` like one `std::fs::write` makes under the usual
+/// umask, not the temporary file's private `rw-------`.
+#[cfg(unix)]
+fn default_permissions(f: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    f.set_permissions(std::fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn default_permissions(_f: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Renders an error for the terminal: `error[<code>]: <message>`, then
