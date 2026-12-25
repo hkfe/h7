@@ -724,7 +724,7 @@ fn listed(chats: &Value, id: &str) -> Vec<Value> {
 async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.trusted_folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex.app", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -764,6 +764,14 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
         .await
         .unwrap();
     assert_eq!(listed(&all, &chat_id).len(), 1);
+    // The folder written otherwise, as Claude's own chats are found: one
+    // key stands for `codex.app` and `codex-app`.
+    let otherwise = dir.with_file_name("codex-app");
+    let here = client
+        .request(json!({"type":"chats.list", "cwd":otherwise, "scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&here, &chat_id).len(), 1, "{here}");
 
     client.request(json!({"type":"server.stop"})).await.unwrap();
     drop(client);

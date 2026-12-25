@@ -1940,11 +1940,17 @@ impl Hub {
             h7_core::Scope::Here(dir) => (dir, true),
             h7_core::Scope::All(dir) => (dir, false),
         };
+        // As Claude's chats are told apart: by the folder's key.
+        let key = h7_history::project_key(dir);
+        let is_here = |cwd: &Path| {
+            cwd == dir || h7_history::is_project_folder(&h7_history::project_key(cwd), &key)
+        };
         let extras = self.core.chat_extras();
         let known = self.core.resolved_backends().registry;
         (own.into_iter())
-            .filter(|chat| !only_here || chat.cwd == *dir)
-            .map(|chat| {
+            .map(|chat| (is_here(&chat.cwd), chat))
+            .filter(|(here, _)| !only_here || *here)
+            .map(|(here, chat)| {
                 let extra = chat.extras(&extras);
                 // A closed thread's record has only the id. A backend that
                 // is disabled has its name all the same; one that is no
@@ -1961,7 +1967,7 @@ impl Hub {
                         .unwrap_or_default(),
                     id: chat.chat_id,
                     title: h7_core::one_line(&title),
-                    here: chat.cwd == *dir,
+                    here,
                     cwd: Some(chat.cwd),
                     modified: std::time::UNIX_EPOCH + Duration::from_millis(chat.since_ms),
                 };

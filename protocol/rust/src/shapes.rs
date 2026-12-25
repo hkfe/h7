@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct BackendTag {
     /// Its id, as in `backends.list`: `codex`.
     pub id: String,
-    /// The name to show: `Codex`.
+    /// The name to show: `Codex CLI`.
     pub name: String,
 }
 
