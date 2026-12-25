@@ -148,7 +148,11 @@ fn handle_meet(a: &WorkspaceRef, b: &WorkspaceRef) -> Option<WorkspaceRef> {
 }
 
 /// The frozen 0.6.0 grant facts. The JSON form (attenuation block
-/// context) is frozen wire form: unknown fields are refused.
+/// context) is frozen wire form: unknown fields are refused. A missing
+/// `Option` field reads as `None` (unlimited); that is safe because a
+/// block is always met with its parent's limits, never trusted alone.
+/// Call `validate` on anything deserialized: serde alone does not check
+/// owner, tool or folder names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
@@ -214,7 +218,11 @@ impl Limits {
         }
         if let Tools::Only(names) = &self.tools
             && let Some(bad) = names.iter().find(|n| {
-                n.is_empty() || n.as_str() == ALL_TOOLS || n.chars().any(char::is_control)
+                n.is_empty()
+                    || n.len() > MAX_TOOL_NAME
+                    || n.as_str() == ALL_TOOLS
+                    || n.trim() != n.as_str()
+                    || n.chars().any(char::is_control)
             })
         {
             return Err(LimitsError::BadTool(bad.clone()));
@@ -285,12 +293,26 @@ fn is_segment(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
 }
 
+/// Longest folder name a subdir segment may have, in bytes.
+const MAX_SUBDIR_SEGMENT: usize = 255;
+
+/// Longest tool name a grant may list, in bytes.
+const MAX_TOOL_NAME: usize = 128;
+
+/// One plain folder name. Refuses separators (`/`, `\`), drive and stream
+/// markers (`:`), `.` and `..`, control characters, and names Windows
+/// would alias to another (trailing `.` or space, leading space). The
+/// serde form reaches here without `WorkspaceScope::new`'s split, so `/`
+/// must be refused here too or a block could name `../..` as one segment.
 fn check_segment(seg: &str, whole: &str) -> Result<(), LimitsError> {
     let ok = !seg.is_empty()
+        && seg.len() <= MAX_SUBDIR_SEGMENT
         && seg != "."
         && seg != ".."
-        && !seg.contains(['\\', ':'])
-        && !seg.chars().any(char::is_control);
+        && !seg.contains(['/', '\\', ':'])
+        && !seg.chars().any(char::is_control)
+        && !seg.ends_with(['.', ' '])
+        && !seg.starts_with(' ');
     if ok {
         Ok(())
     } else {

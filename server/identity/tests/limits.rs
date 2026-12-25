@@ -52,6 +52,39 @@ proptest! {
     fn generated_limits_validate(a in arb_limits()) {
         prop_assert!(a.validate().is_ok());
     }
+
+    /// Whatever folder names a (possibly hostile) block carries, a scope
+    /// that validates names plain segments: no separators, no `.`/`..`,
+    /// and its path splits back into exactly those segments.
+    #[test]
+    fn a_validated_subdir_is_plain_segments(
+        subdir in prop::collection::vec(
+            prop_oneof![
+                Just("..".to_owned()),
+                Just(".".to_owned()),
+                Just("../..".to_owned()),
+                Just("/etc".to_owned()),
+                Just("a".to_owned()),
+                "[a-z./\\\\: ]{0,6}",
+                any::<String>(),
+            ],
+            0..4,
+        )
+    ) {
+        let mut l = base();
+        l.workspace.as_mut().unwrap().subdir = subdir.clone();
+        if l.validate().is_ok() {
+            let ws = l.workspace.as_ref().unwrap();
+            let path = ws.subdir_path();
+            if !subdir.is_empty() {
+                prop_assert_eq!(path.split('/').collect::<Vec<_>>(), subdir.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+            for seg in &subdir {
+                prop_assert!(seg != "." && seg != "..");
+                prop_assert!(!seg.contains(['/', '\\', ':']));
+            }
+        }
+    }
 }
 
 fn base() -> Limits {
@@ -222,6 +255,72 @@ fn bad_handles_and_subdirs_are_refused() {
             "{subdir}"
         );
     }
+}
+
+/// Review C1: serde skips `WorkspaceScope::new`'s split on `/`, so a
+/// deserialized block could carry `../..` as one segment, pass `validate`
+/// and look narrower than its parent while the jail escapes the workspace.
+#[test]
+fn a_block_cannot_smuggle_slashes_into_a_subdir_segment() {
+    let mut parent = base();
+    parent.workspace = Some(WorkspaceScope::new("ws://you/laptop/h7", "src", false).unwrap());
+    for seg in ["../..", "/etc", "a/b", "x/../../y", "a\\b", "C:", "..", "."] {
+        let mut child = parent.clone();
+        child.workspace.as_mut().unwrap().subdir = vec!["src".into(), seg.into()];
+        assert!(
+            matches!(child.validate(), Err(LimitsError::BadSubdir(_))),
+            "{seg:?}"
+        );
+        // The same block arriving as JSON is refused after decoding too.
+        let json = serde_json::to_string(&child).unwrap();
+        let decoded: Limits = serde_json::from_str(&json).unwrap();
+        assert!(
+            matches!(decoded.validate(), Err(LimitsError::BadSubdir(_))),
+            "json {seg:?}"
+        );
+    }
+    let json = serde_json::to_value(&parent).unwrap();
+    let mut hostile = json.clone();
+    hostile["workspace"]["subdir"] = serde_json::json!(["src", "../.."]);
+    let decoded: Limits = serde_json::from_value(hostile).unwrap();
+    assert!(matches!(decoded.validate(), Err(LimitsError::BadSubdir(_))));
+}
+
+#[test]
+fn windows_alias_and_overlong_segments_are_refused() {
+    for subdir in ["a.", "a ", " a", "src/b.", "src/b "] {
+        assert!(
+            matches!(
+                WorkspaceScope::new("ws://you/laptop/h7", subdir, false),
+                Err(LimitsError::BadSubdir(_))
+            ),
+            "{subdir:?}"
+        );
+    }
+    let long = "a".repeat(256);
+    assert!(matches!(
+        WorkspaceScope::new("ws://you/laptop/h7", &long, false),
+        Err(LimitsError::BadSubdir(_))
+    ));
+    assert!(WorkspaceScope::new("ws://you/laptop/h7", &"a".repeat(255), false).is_ok());
+    assert!(WorkspaceScope::new("ws://you/laptop/h7", "my dir/.config/a.b", false).is_ok());
+}
+
+#[test]
+fn padded_or_overlong_tool_names_are_refused() {
+    let long = "x".repeat(129);
+    for bad in [" Read", "Read ", "\tBash", long.as_str()] {
+        let mut l = base();
+        l.tools = Tools::only([bad]);
+        assert!(
+            matches!(l.validate(), Err(LimitsError::BadTool(_))),
+            "{bad:?}"
+        );
+    }
+    let mut l = base();
+    let max = "x".repeat(128);
+    l.tools = Tools::only(["mcp__server__tool", max.as_str()]);
+    assert!(l.validate().is_ok());
 }
 
 #[test]
