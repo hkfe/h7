@@ -71,7 +71,7 @@ export class World {
   readonly temp = realpathSync.native(mkdtempSync(join(tmpdir(), "h7r-")))
   readonly home = join(this.temp, "h7")
   readonly env: Record<string, string | undefined>
-  private apps: Robot[] = []
+  readonly apps: Robot[] = []
 
   constructor({ codex = false, defaultBackend = "" } = {}) {
     const fake = join(dirname(SERVER!), "fake-claude")
@@ -96,9 +96,17 @@ export class World {
     const project = join(this.temp, "claude", "projects", folder.replace(/[^A-Za-z0-9]/g, "-"))
     mkdirSync(project, { recursive: true })
     const at = new Date().toISOString()
+    // Each names the one before it: a chat is read back along these.
+    let parentUuid: string | null = null
+    const next = (of: Json): Json => {
+      const uuid = crypto.randomUUID()
+      const whole = { parentUuid, isSidechain: false, cwd: folder, sessionId: id, timestamp: at, uuid, ...of }
+      parentUuid = uuid
+      return whole
+    }
     const lines = said.flatMap(([user, claude]) => [
-      { type: "user", message: { role: "user", content: user }, cwd: folder, sessionId: id, timestamp: at, uuid: crypto.randomUUID() },
-      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: claude }] }, sessionId: id, timestamp: at, uuid: crypto.randomUUID() },
+      next({ type: "user", message: { role: "user", content: user } }),
+      next({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: claude }] } }),
     ])
     writeFileSync(join(project, `${id}.jsonl`), lines.map(line).join(""))
     return id
@@ -125,6 +133,11 @@ export class World {
     return found && ((found.response as Json).response as Json)
   }
 
+  has(folder: string, name: string): boolean {
+    return existsSync(join(folder, name))
+  }
+
+  /** A file of the home; empty if it is not there. */
   read(name: string): string {
     const file = join(this.home, name)
     return existsSync(file) ? readFileSync(file, "utf8") : ""
@@ -207,7 +220,7 @@ export interface Body {
 export type Modifier = "Control" | "Shift" | "Alt" | "Meta"
 
 export class Robot {
-  private closed = false
+  closed = false
 
   private constructor(readonly world: World, readonly body: Body) {}
 
@@ -238,6 +251,10 @@ export class Robot {
   /** What is written in the message box. */
   written(): Promise<string> {
     return this.body.evaluate<string>(`document.querySelector('textarea[aria-label="Message"]')?.value ?? ""`)
+  }
+
+  count(selector: string): Promise<number> {
+    return this.body.evaluate<number>(`document.querySelectorAll(${JSON.stringify(selector)}).length`)
   }
 
   /** What broke in the page. */
@@ -273,10 +290,25 @@ export class Robot {
     return this.body.press(key, modifiers)
   }
 
-  /** Writes `text` in the message box and sends it. */
-  async sends(text: string): Promise<void> {
+  /** Starts a thread in `folder`, picked in the system's box. */
+  async newThread(folder: string): Promise<void> {
+    await this.click("New thread")
+    await this.sees("Working in")
+    await this.click("", ".folder-name")
+    await this.click("Another folder…")
+    await this.answers(folder)
+    await until("the folder to be the new thread's", async () => (await this.screen()).includes(folder.split("/").at(-1)!))
+  }
+
+  /** Writes `text` in the message box. */
+  async write(text: string): Promise<void> {
     await this.click("", 'textarea[aria-label="Message"]')
     await this.types(text)
+  }
+
+  /** Writes `text` in the message box and sends it. */
+  async sends(text: string): Promise<void> {
+    await this.write(text)
     await this.press("Enter")
   }
 

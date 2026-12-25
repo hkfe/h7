@@ -62,7 +62,7 @@ export async function viewBody(world: World, core: string, { width, height }: Si
     fetch(request, server) {
       const { pathname } = new URL(request.url)
       if (pathname === "/core") return server.upgrade(request) ? undefined : new Response("no", { status: 400 })
-      if (pathname === "/robot.js") return new Response(`${SHIM}\n${EYES}`, { headers: { "content-type": "text/javascript" } })
+      if (pathname === "/robot.js") return new Response(`${SHIM};\n${EYES}`, { headers: { "content-type": "text/javascript" } })
       if (pathname !== "/") return new Response(Bun.file(join(DIST, decodeURIComponent(pathname))))
       // The app's own policy, and the robot's socket.
       const csp = conf.app.security.csp.replace("connect-src", `connect-src ws://127.0.0.1:${server.port}`)
