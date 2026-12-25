@@ -1,13 +1,17 @@
 //! Edge cases the sample schema does not reach, found by mutation testing
-//! (cargo-mutants): emitter branches that only one-service or
-//! everything-at-once schemas leave untested.
+//! (cargo-mutants): emitter branches that a one-schema-has-everything
+//! fixture leaves untested, name-rule boundaries, the error text and the CLI.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::ffi::OsStr;
 
 use h7_services_gen::emit::rust::{self, RustOptions};
 use h7_services_gen::emit::{OutFile, dluau, ts};
+use h7_services_gen::error::{Diag, GenError};
 use h7_services_gen::ir::{self, Ir};
-use h7_services_gen::load;
-use h7_services_gen::validate::validate;
+use h7_services_gen::types::parse_type;
+use h7_services_gen::validate::{is_pascal, is_snake, validate};
+use h7_services_gen::{load, lock};
 
 fn head(name: &str, key: &str) -> String {
     format!(
@@ -144,4 +148,166 @@ fn a_service_without_messages_gets_an_empty_prost_module() {
     let src = rust::emit(&ir, &RustOptions { luau: true }).unwrap();
     assert!(src.contains("pub mod alpha {}"), "{src}");
     assert!(src.contains("pub mod beta {"), "{src}");
+}
+
+/// Every problem the lowering or validation reports for one file.
+fn problems(text: &str) -> Vec<String> {
+    let parsed = load::parse_str("t.toml", text).unwrap();
+    match ir::lower(&[parsed]) {
+        Err(d) => d.iter().map(ToString::to_string).collect(),
+        Ok(ir) => validate(&ir).iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn tee(body: &str) -> Vec<String> {
+    problems(&format!("{}{body}", head("Tee", "tee")))
+}
+
+#[test]
+fn pascal_and_snake_case_need_every_part_of_the_rule() {
+    assert!(is_pascal("FooBar") && is_pascal("Foo2"));
+    for bad in ["", "Foo_bar", "fooBar", "FOO"] {
+        assert!(!is_pascal(bad), "{bad:?} is not PascalCase");
+    }
+    assert!(is_snake("foo_bar") && is_snake("foo2"));
+    for bad in ["", "fooBar", "foo-bar", "foo__bar", "foo_", "Foo", "2foo"] {
+        assert!(!is_snake(bad), "{bad:?} is not snake_case");
+    }
+    let p = problems(&head("", "tee"));
+    assert!(
+        p.iter()
+            .any(|p| p.contains("service.name") && p.contains("PascalCase")),
+        "an empty service name is refused: {p:?}"
+    );
+}
+
+#[test]
+fn field_numbers_reach_the_protobuf_maximum() {
+    let ok = tee("[types.A.fields]\nx = { n = 536870911, type = \"string\" }\n");
+    assert_eq!(ok, Vec::<String>::new());
+    let p = tee("[types.A.fields]\nx = { n = 536870912, type = \"string\" }\n");
+    assert!(p.iter().any(|p| p.contains("outside 1..=536870911")), "{p:?}");
+}
+
+#[test]
+fn both_halves_of_a_tool_are_checked() {
+    for bad in ["Bad:name", "area:Bad", "area:ok.Bad"] {
+        let p = tee(&format!("[calls.c]\nrequires = {{ tool = \"{bad}\" }}\n"));
+        assert!(
+            p.iter().any(|p| p.contains("calls.c.requires.tool")),
+            "{bad}: {p:?}"
+        );
+    }
+    assert_eq!(
+        tee("[calls.c]\nrequires = { tool = \"area:ok.fine\" }\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_node_id_may_be_a_number() {
+    let body = "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/42\"\nvisibility = \"server-only\"\n";
+    assert_eq!(tee(body), Vec::<String>::new());
+}
+
+#[test]
+fn half_braced_node_ids_are_not_placeholders() {
+    let body = "[nodes.A]\npath = \"x/{a\"\nvisibility = \"server-only\"\n[nodes.B]\npath = \"x/{b\"\nvisibility = \"server-only\"\n";
+    let p = tee(body);
+    assert!(p.iter().any(|p| p.contains("kind/id pairs")), "{p:?}");
+    assert!(
+        !p.iter().any(|p| p.contains("matches the same addresses")),
+        "`{{a` and `{{b` are different ids, not placeholders: {p:?}"
+    );
+}
+
+#[test]
+fn a_name_repeated_inside_one_service_is_reported_once() {
+    let body = "[types.Foo]\nfields = { a = { n = 1, type = \"string\" } }\n[enums.Foo]\nvalues = { a = 1 }\n";
+    let p = tee(body);
+    assert!(
+        p.iter()
+            .any(|p| p.contains("an enum and a message share this name")),
+        "{p:?}"
+    );
+    assert!(
+        !p.iter().any(|p| p.contains("Luau type")),
+        "the Luau rule is only for names across services: {p:?}"
+    );
+}
+
+#[test]
+fn qualified_type_names_need_two_identifiers_and_a_capital() {
+    for bad in ["other.Foo-x", "9x.Foo", "other.foo", "other.", ".Foo"] {
+        assert!(parse_type(bad).is_err(), "{bad:?} is not a type");
+    }
+    assert!(parse_type("other.Foo").is_ok());
+}
+
+#[test]
+fn schema_errors_list_every_problem() {
+    let e = GenError::Schema(vec![
+        Diag::new("a.toml", "types.A", "first"),
+        Diag::new("b.toml", "calls.c", "second"),
+    ]);
+    assert_eq!(
+        e.to_string(),
+        "the schema has 2 problem(s):\n  a.toml: types.A: first\n  b.toml: calls.c: second"
+    );
+}
+
+#[test]
+fn only_a_missing_lock_reads_as_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = lock::read(&dir.path().join("fields.lock")).unwrap();
+    assert_eq!(missing, lock::Lock::default());
+    // A folder cannot be read as a file: that is an error, not an empty lock.
+    let e = lock::read(dir.path()).unwrap_err();
+    assert!(matches!(e, GenError::Io { .. }), "{e:?}");
+}
+
+fn cli(args: &[&OsStr]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_h7-services-gen"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_cli_exit_codes() {
+    let usage = cli(&["--help".as_ref()]);
+    assert_eq!(usage.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&usage.stderr).contains("usage: h7-services-gen"));
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample");
+    let lock = fixtures.join("fields.lock");
+    let out = tempfile::tempdir().unwrap();
+    let args: [&OsStr; 6] = [
+        "--schema".as_ref(),
+        fixtures.as_os_str(),
+        "--lock".as_ref(),
+        lock.as_os_str(),
+        "--out".as_ref(),
+        out.path().as_os_str(),
+    ];
+    let wrote = cli(&args);
+    assert_eq!(wrote.status.code(), Some(0), "{wrote:?}");
+    assert!(String::from_utf8_lossy(&wrote.stdout).starts_with("wrote "));
+    let mut check = args.to_vec();
+    check.push("--check".as_ref());
+    let current = cli(&check);
+    assert_eq!(current.status.code(), Some(0), "{current:?}");
+    assert!(String::from_utf8_lossy(&current.stdout).contains("generated files are current"));
+
+    let missing = out.path().join("no-such-schema");
+    let failed = cli(&[
+        "--schema".as_ref(),
+        missing.as_os_str(),
+        "--lock".as_ref(),
+        lock.as_os_str(),
+        "--out".as_ref(),
+        out.path().as_os_str(),
+    ]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).starts_with("error[h7::gen::io]"));
 }
