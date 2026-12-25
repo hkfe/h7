@@ -81,13 +81,12 @@ pub fn common() -> String {
 pub fn service(ir: &Ir, s: &Service) -> String {
     let mut o = String::new();
     let _ = writeln!(o, "// {HEADER_LINE}");
-    let _ = writeln!(
-        o,
-        "// {} {}: {}",
-        s.name,
-        s.version,
-        crate::emit::first_line(&s.doc)
-    );
+    let summary = crate::emit::first_line(&s.doc);
+    if summary.is_empty() {
+        let _ = writeln!(o, "// {} {}", s.name, s.version);
+    } else {
+        let _ = writeln!(o, "// {} {}: {summary}", s.name, s.version);
+    }
     o.push_str("syntax = \"proto3\";\n");
     let _ = writeln!(o, "package {};\n", package(&s.key));
     let imports = imports(s);
@@ -145,7 +144,11 @@ fn imports(s: &Service) -> BTreeSet<String> {
 
 fn doc(o: &mut String, indent: &str, text: &str) {
     for line in text.lines() {
-        let _ = writeln!(o, "{indent}// {line}");
+        if line.is_empty() {
+            let _ = writeln!(o, "{indent}//");
+        } else {
+            let _ = writeln!(o, "{indent}// {line}");
+        }
     }
 }
 
@@ -197,7 +200,7 @@ fn message(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
 }
 
 // `ir` stays for the shared emitter signature (later tasks resolve names through it).
-#[allow(clippy::only_used_in_recursion)]
+#[expect(clippy::only_used_in_recursion)]
 pub fn proto_type(ir: &Ir, s: &Service, t: &TypeRef) -> String {
     match t {
         TypeRef::Scalar(sc) => scalar(*sc).to_string(),

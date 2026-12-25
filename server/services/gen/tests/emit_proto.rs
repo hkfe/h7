@@ -104,3 +104,30 @@ fn retired_numbers_are_reserved() {
     assert!(text.contains("  reserved 17, 20;\n"));
     assert!(text.contains("  reserved 4;\n"));
 }
+
+#[test]
+fn reserved_lines_land_inside_their_message_and_enum() {
+    let mut ir = common::sample_ir();
+    let i = ir.services.iter().position(|s| s.key == "sample").unwrap();
+    ir.services[i].messages[0].reserved = vec![17, 20];
+    ir.services[i].enums[0].reserved = vec![4];
+    let text = proto::service(&ir, &ir.services[i]);
+    assert!(text.contains("  repeated Item children = 16;\n  reserved 17, 20;\n}\n"));
+    assert!(text.contains("  PHASE_DONE = 3;\n  reserved 4;\n}\n"));
+}
+
+#[test]
+fn blank_doc_lines_and_empty_service_docs_leave_no_trailing_space() {
+    let mut ir = common::sample_ir();
+    let i = ir.services.iter().position(|s| s.key == "sample").unwrap();
+    ir.services[i].doc = String::new();
+    ir.services[i].messages[0].doc = "First paragraph.\n\nSecond paragraph.".to_string();
+    let text = proto::service(&ir, &ir.services[i]);
+    assert!(text.contains("// First paragraph.\n//\n// Second paragraph.\n"));
+    let name = &ir.services[i].name;
+    let version = &ir.services[i].version;
+    assert!(text.contains(&format!("// {name} {version}\n")));
+    for line in text.lines() {
+        assert!(!line.ends_with(' '), "trailing space in {line:?}");
+    }
+}
