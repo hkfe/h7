@@ -1,0 +1,1137 @@
+//! Transport faults (test track wire-chaos). Every transport is ordered and
+//! reliable (Decision 9), so a broken byte stream must end the connection
+//! with `Ok(None)` or a coded `h7/wire_*` error, never deliver a wrong or
+//! partial envelope, and never hang.
+//!
+//! A byte proxy sits between a real dialer and a real listener of the same
+//! transport (`PipeTransport` on a Unix socket in a temp dir, `WsTransport`
+//! on 127.0.0.1:0) and breaks one connection at an exact byte: inside a
+//! length prefix, inside a body, at a frame boundary (half-close), a stall
+//! longer than the reader waits, one byte per write, a kill in the middle of
+//! an 8 MiB frame, or a listener that dies while accepting. Only `Conn` send
+//! and recv are used, no link driver.
+//!
+//! Every case checks: no panic; the reader gets exactly the envelopes sent
+//! before the fault, then `Ok(None)` or a coded error; nothing runs past the
+//! 10 s watchdog; and afterwards a new dial on the same transport moves 1000
+//! envelopes each way, in order.
+//!
+//! The pipe cases need Unix sockets (the proxy is a `tokio` Unix listener);
+//! Windows named pipes are covered by `tests/pipe.rs` only.
+//!
+//! `random_faults_soak` (ignored) picks faults at random for
+//! `H7_CHAOS_SECS` seconds (default 30) on several connections at once;
+//! `H7_CHAOS_SEED` replays a run.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::VecDeque;
+use std::future::Future;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use h7_kernel::{Address, Envelope, Kind};
+use h7_wire::transport::split_endpoint;
+use h7_wire::transport::ws::WsTransport;
+use h7_wire::{Conn, EnvelopeRx, EnvelopeTx, Listener, Transport, WireError, codec};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+const WATCHDOG: Duration = Duration::from_secs(10);
+const MAX_FRAME: usize = 16 << 20;
+const BIG: usize = 8 << 20;
+
+/// Fails the test, naming `what`, if `f` runs past the watchdog.
+async fn watchdog<T>(what: &str, f: impl Future<Output = T>) -> T {
+    match tokio::time::timeout(WATCHDOG, f).await {
+        Ok(v) => v,
+        Err(_) => panic!("{what}: still running after {WATCHDOG:?}"),
+    }
+}
+
+// ---------------------------------------------------------------- envelopes
+
+fn addr(s: &str) -> Address {
+    s.parse().unwrap()
+}
+
+/// Envelope number `seq`, with a payload of `size` bytes (at least 8) that
+/// starts with `seq`.
+fn numbered(seq: u64, size: usize) -> Envelope {
+    let mut p = Vec::with_capacity(size.max(8));
+    p.extend_from_slice(&seq.to_le_bytes());
+    p.resize(size.max(8), (seq % 251) as u8);
+    Envelope::new(
+        Kind::Event,
+        addr("h7://o/a/thread/1"),
+        addr("h7://o/b/thread/1"),
+        Bytes::from(p),
+    )
+}
+
+fn batch(sizes: &[usize]) -> Vec<Envelope> {
+    sizes
+        .iter()
+        .enumerate()
+        .map(|(i, s)| numbered(i as u64, *s))
+        .collect()
+}
+
+/// The checked code of a wire error: present, `h7/wire_*`, and the same
+/// through `miette::Diagnostic` as through `WireError::code`.
+fn coded(e: &WireError) -> String {
+    let code = miette::Diagnostic::code(e)
+        .map(|c| c.to_string())
+        .unwrap_or_default();
+    assert!(code.starts_with("h7/wire_"), "uncoded error: {e:?}");
+    assert_eq!(code, e.code(), "miette code differs from WireError::code");
+    code
+}
+
+fn same(got: &Envelope, want: &Envelope) -> bool {
+    got.id == want.id && got == want
+}
+
+/// How a reader's stream ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
+    /// `Ok(None)`.
+    Clean,
+    /// A coded error.
+    Failed(String),
+}
+
+/// Reads until the stream ends. Every envelope must be the next one of
+/// `want`, whole; returns how many arrived and how the stream ended.
+async fn read_to_end(rx: &mut Box<dyn EnvelopeRx>, want: &[Envelope]) -> (usize, End) {
+    let mut got = 0;
+    loop {
+        match rx.recv().await {
+            Ok(Some(e)) => {
+                assert!(
+                    got < want.len(),
+                    "an extra envelope arrived ({} bytes) after all {} sent",
+                    e.payload.len(),
+                    want.len()
+                );
+                assert!(
+                    same(&e, &want[got]),
+                    "envelope {got} is wrong: got {} payload bytes, wanted {}",
+                    e.payload.len(),
+                    want[got].payload.len()
+                );
+                got += 1;
+            }
+            Ok(None) => return (got, End::Clean),
+            Err(e) => return (got, End::Failed(coded(&e))),
+        }
+    }
+}
+
+/// Reads exactly `want`, in order, with `recv` timing out every `patience`
+/// (a reader that gives up and asks again). Returns how often it timed out.
+async fn read_all_patiently(
+    rx: &mut Box<dyn EnvelopeRx>,
+    want: &[Envelope],
+    patience: Duration,
+) -> usize {
+    let mut timeouts = 0;
+    for (i, w) in want.iter().enumerate() {
+        let e = loop {
+            match tokio::time::timeout(patience, rx.recv()).await {
+                Err(_) => timeouts += 1,
+                Ok(Ok(Some(e))) => break e,
+                Ok(other) => panic!("envelope {i}: wanted it, got {other:?}"),
+            }
+        };
+        assert!(
+            same(&e, w),
+            "envelope {i} is wrong after {timeouts} timeouts: got {} payload bytes, wanted {}",
+            e.payload.len(),
+            w.payload.len()
+        );
+    }
+    timeouts
+}
+
+async fn read_all(rx: &mut Box<dyn EnvelopeRx>, want: &[Envelope]) {
+    for (i, w) in want.iter().enumerate() {
+        match rx.recv().await {
+            Ok(Some(e)) => assert!(
+                same(&e, w),
+                "envelope {i} is wrong: got {} payload bytes, wanted {}",
+                e.payload.len(),
+                w.payload.len()
+            ),
+            other => panic!("envelope {i}: wanted it, got {other:?}"),
+        }
+    }
+}
+
+/// Sends `envs` in order and stops at the first error, which must be
+/// coded. Returns how many sends succeeded.
+async fn send_until_error(tx: &mut Box<dyn EnvelopeTx>, envs: &[Envelope]) -> usize {
+    for (i, e) in envs.iter().enumerate() {
+        if let Err(err) = tx.send(e.clone()).await {
+            coded(&err);
+            return i;
+        }
+    }
+    envs.len()
+}
+
+async fn send_all(tx: &mut Box<dyn EnvelopeTx>, envs: &[Envelope]) {
+    for (i, e) in envs.iter().enumerate() {
+        if let Err(err) = tx.send(e.clone()).await {
+            panic!("send {i} failed: {err:?}");
+        }
+    }
+}
+
+// --------------------------------------------------------------- transports
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Via {
+    #[cfg(unix)]
+    Pipe,
+    Ws,
+}
+
+/// Which way the faulted bytes flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dir {
+    /// Dialer to acceptor.
+    Up,
+    /// Acceptor to dialer.
+    Down,
+}
+
+fn is_pipe(via: Via) -> bool {
+    #[cfg(unix)]
+    {
+        via == Via::Pipe
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = via;
+        false
+    }
+}
+
+/// Bytes on the wire for one envelope sent `dir` over `via`.
+fn wire_len(via: Via, dir: Dir, env: &Envelope) -> usize {
+    let n = codec::encode(env).len();
+    match via {
+        #[cfg(unix)]
+        Via::Pipe => prost::encoding::encoded_len_varint(n as u64) + n,
+        Via::Ws => {
+            let ext = if n < 126 {
+                0
+            } else if n <= 0xFFFF {
+                2
+            } else {
+                8
+            };
+            // Clients mask every frame (4 key bytes); servers never do.
+            let mask = if dir == Dir::Up { 4 } else { 0 };
+            2 + ext + mask + n
+        }
+    }
+}
+
+/// Where each frame of `envs` ends on the wire (cumulative byte counts).
+fn frame_ends(via: Via, dir: Dir, envs: &[Envelope]) -> Vec<usize> {
+    let mut at = 0;
+    envs.iter()
+        .map(|e| {
+            at += wire_len(via, dir, e);
+            at
+        })
+        .collect()
+}
+
+// -------------------------------------------------------------------- proxy
+
+/// What the proxy does to one direction of one connection. Byte offsets
+/// count from the first frame byte (after the HTTP upgrade on ws).
+#[derive(Clone, Copy, Debug)]
+enum Act {
+    Pass,
+    /// Forward `at` bytes, then end this direction (the reader sees end of
+    /// file). Later bytes are read and dropped; the other direction goes on.
+    Eof { at: usize },
+    /// Forward `at` bytes, then close both sockets of the connection.
+    Kill { at: usize },
+    /// Forward `at` bytes, wait `pause`, then go on.
+    Stall { at: usize, pause: Duration },
+    /// Forward every byte as its own write.
+    Bytewise,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Plan {
+    /// Connect to the real listener and forward, applying `up` (dialer to
+    /// acceptor) and `down`. With `raw`, ws offsets count from byte 0 (the
+    /// HTTP upgrade), so a fault can land inside the upgrade.
+    Through { up: Act, down: Act, raw: bool },
+    /// Accept, read up to `read` bytes of what the dialer sends, then close,
+    /// never reaching the real listener: a listener dying mid-accept.
+    DieMidAccept { read: usize },
+    /// Accept and never answer (an accept loop that is gone while its
+    /// socket stays open).
+    Hang,
+}
+
+const CLEAN: Plan = Plan::Through {
+    up: Act::Pass,
+    down: Act::Pass,
+    raw: false,
+};
+
+impl Plan {
+    fn reaches_listener(self) -> bool {
+        matches!(self, Plan::Through { .. })
+    }
+}
+
+type Rd = Box<dyn AsyncRead + Send + Unpin>;
+type Wr = Box<dyn AsyncWrite + Send + Unpin>;
+
+fn tcp_halves(s: TcpStream) -> (Rd, Wr) {
+    let _ = s.set_nodelay(true);
+    let (r, w) = s.into_split();
+    (Box::new(r), Box::new(w))
+}
+
+#[cfg(unix)]
+fn unix_halves(s: tokio::net::UnixStream) -> (Rd, Wr) {
+    let (r, w) = s.into_split();
+    (Box::new(r), Box::new(w))
+}
+
+enum Front {
+    Tcp(TcpListener),
+    #[cfg(unix)]
+    Unix(tokio::net::UnixListener),
+}
+
+impl Front {
+    async fn accept(&self) -> std::io::Result<(Rd, Wr)> {
+        match self {
+            Front::Tcp(l) => Ok(tcp_halves(l.accept().await?.0)),
+            #[cfg(unix)]
+            Front::Unix(l) => Ok(unix_halves(l.accept().await?.0)),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Back {
+    Tcp(String),
+    #[cfg(unix)]
+    Unix(std::path::PathBuf),
+}
+
+impl Back {
+    async fn connect(&self) -> std::io::Result<(Rd, Wr)> {
+        match self {
+            Back::Tcp(a) => Ok(tcp_halves(TcpStream::connect(a).await?)),
+            #[cfg(unix)]
+            Back::Unix(p) => Ok(unix_halves(tokio::net::UnixStream::connect(p).await?)),
+        }
+    }
+}
+
+/// A byte proxy in front of a real listener. Each accepted connection
+/// takes the next queued `Plan` (or passes bytes through untouched).
+struct Proxy {
+    plans: Arc<Mutex<VecDeque<Plan>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        // Aborting the accept loop drops its JoinSet, which aborts every
+        // connection it still forwards.
+        self.task.abort();
+    }
+}
+
+impl Proxy {
+    fn start(front: Front, back: Back, http: bool) -> Proxy {
+        let plans = Arc::new(Mutex::new(VecDeque::new()));
+        let task = tokio::spawn(serve(front, back, http, plans.clone()));
+        Proxy { plans, task }
+    }
+
+    fn next(&self, plan: Plan) {
+        self.plans
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(plan);
+    }
+}
+
+async fn serve(front: Front, back: Back, http: bool, plans: Arc<Mutex<VecDeque<Plan>>>) {
+    let mut conns = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = front.accept() => {
+                let Ok(client) = accepted else { continue };
+                let plan = plans
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pop_front()
+                    .unwrap_or(CLEAN);
+                conns.spawn(handle(client, plan, back.clone(), http));
+            }
+            Some(_) = conns.join_next(), if !conns.is_empty() => {}
+        }
+    }
+}
+
+async fn handle(client: (Rd, Wr), plan: Plan, back: Back, http: bool) {
+    let (mut cr, cw) = client;
+    match plan {
+        Plan::DieMidAccept { read } => {
+            let mut buf = vec![0u8; read];
+            let _ = tokio::time::timeout(Duration::from_secs(2), cr.read_exact(&mut buf)).await;
+            drop((cr, cw));
+        }
+        Plan::Hang => {
+            let _hold = (cr, cw);
+            std::future::pending::<()>().await;
+        }
+        Plan::Through { up, down, raw } => {
+            let Ok((sr, sw)) = back.connect().await else {
+                return;
+            };
+            let (kill, _) = watch::channel(false);
+            let kill = Arc::new(kill);
+            let skip = http && !raw;
+            tokio::join!(
+                pump(cr, sw, up, skip, kill.clone()),
+                pump(sr, cw, down, skip, kill),
+            );
+        }
+    }
+}
+
+/// One direction; it stops when the connection is killed (either way).
+async fn pump(r: Rd, w: Wr, act: Act, skip_http: bool, kill: Arc<watch::Sender<bool>>) {
+    let mut killed = kill.subscribe();
+    tokio::select! {
+        () = forward(r, w, act, skip_http, &kill) => {}
+        _ = killed.wait_for(|k| *k) => {}
+    }
+}
+
+/// Where an HTTP head (ending `\r\n\r\n`) ends inside `data`, given the
+/// last bytes of the head seen so far in `tail`.
+fn head_end(tail: &mut Vec<u8>, data: &[u8]) -> Option<usize> {
+    let keep = tail.len();
+    let mut joined = std::mem::take(tail);
+    joined.extend_from_slice(data);
+    match joined.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(p) => Some(p + 4 - keep),
+        None => {
+            let from = joined.len().saturating_sub(3);
+            *tail = joined[from..].to_vec();
+            None
+        }
+    }
+}
+
+async fn forward(mut r: Rd, mut w: Wr, act: Act, mut skip_http: bool, kill: &watch::Sender<bool>) {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut tail = Vec::new();
+    let mut counted = 0usize;
+    let mut fired = false;
+    loop {
+        let n = match r.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let mut data = &buf[..n];
+        if skip_http {
+            match head_end(&mut tail, data) {
+                None => {
+                    if w.write_all(data).await.is_err() {
+                        return;
+                    }
+                    continue;
+                }
+                Some(end) => {
+                    if w.write_all(&data[..end]).await.is_err() {
+                        return;
+                    }
+                    skip_http = false;
+                    data = &data[end..];
+                }
+            }
+        }
+        if !apply(&mut w, data, act, &mut counted, &mut fired, kill).await {
+            return;
+        }
+    }
+    let _ = w.shutdown().await;
+}
+
+/// Forwards `data` under `act`; false when this direction must stop.
+async fn apply(
+    w: &mut Wr,
+    data: &[u8],
+    act: Act,
+    counted: &mut usize,
+    fired: &mut bool,
+    kill: &watch::Sender<bool>,
+) -> bool {
+    let at = match act {
+        Act::Pass => return w.write_all(data).await.is_ok(),
+        Act::Bytewise => {
+            for b in data {
+                if w.write_all(std::slice::from_ref(b)).await.is_err() || w.flush().await.is_err()
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+        Act::Eof { at } | Act::Kill { at } | Act::Stall { at, .. } => at,
+    };
+    if *fired {
+        // After an Eof, the rest is dropped; after a stall, it flows.
+        return matches!(act, Act::Eof { .. }) || w.write_all(data).await.is_ok();
+    }
+    let room = at.saturating_sub(*counted);
+    if data.len() < room {
+        *counted += data.len();
+        return w.write_all(data).await.is_ok();
+    }
+    let (now, rest) = data.split_at(room);
+    if w.write_all(now).await.is_err() || w.flush().await.is_err() {
+        return false;
+    }
+    *counted += room;
+    *fired = true;
+    match act {
+        Act::Eof { .. } => {
+            let _ = w.shutdown().await;
+            true
+        }
+        Act::Kill { .. } => {
+            kill.send_replace(true);
+            false
+        }
+        Act::Stall { pause, .. } => {
+            tokio::time::sleep(pause).await;
+            w.write_all(rest).await.is_ok()
+        }
+        Act::Pass | Act::Bytewise => true,
+    }
+}
+
+// ---------------------------------------------------------------------- rig
+
+/// A real transport and listener with a proxy in front; dials go through
+/// the proxy.
+struct Rig {
+    via: Via,
+    transport: Box<dyn Transport>,
+    listener: Option<Box<dyn Listener>>,
+    /// The real listener's address (no scheme).
+    real: String,
+    /// The proxy's address (no scheme), where dials go.
+    front: String,
+    proxy: Proxy,
+    _tmp: Option<tempfile::TempDir>,
+}
+
+impl Rig {
+    async fn new(via: Via) -> Rig {
+        match via {
+            Via::Ws => {
+                let transport: Box<dyn Transport> = Box::new(WsTransport::new(MAX_FRAME));
+                let listener = transport.listen("127.0.0.1:0").await.unwrap();
+                let real = split_endpoint(&listener.local_endpoint())
+                    .unwrap()
+                    .1
+                    .to_owned();
+                let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let front_addr = front.local_addr().unwrap().to_string();
+                let proxy = Proxy::start(Front::Tcp(front), Back::Tcp(real.clone()), true);
+                Rig {
+                    via,
+                    transport,
+                    listener: Some(listener),
+                    real,
+                    front: front_addr,
+                    proxy,
+                    _tmp: None,
+                }
+            }
+            #[cfg(unix)]
+            Via::Pipe => {
+                use h7_wire::transport::pipe::PipeTransport;
+                let tmp = tempfile::tempdir().unwrap();
+                // `listen` creates the missing directory with mode 0700.
+                let run = tmp.path().join("run");
+                let real_path = run.join("real.sock");
+                let real = real_path.to_string_lossy().into_owned();
+                let transport: Box<dyn Transport> = Box::new(PipeTransport::new(MAX_FRAME));
+                let listener = transport.listen(&real).await.unwrap();
+                let front_path = run.join("front.sock");
+                let front = tokio::net::UnixListener::bind(&front_path).unwrap();
+                let proxy = Proxy::start(Front::Unix(front), Back::Unix(real_path), false);
+                Rig {
+                    via,
+                    transport,
+                    listener: Some(listener),
+                    real,
+                    front: front_path.to_string_lossy().into_owned(),
+                    proxy,
+                    _tmp: Some(tmp),
+                }
+            }
+        }
+    }
+
+    fn listener(&mut self) -> &mut Box<dyn Listener> {
+        self.listener.as_mut().expect("the rig has a listener")
+    }
+
+    /// Dials through the proxy with `plan` for this connection. The accept
+    /// side runs only when the plan reaches the real listener.
+    async fn open(&mut self, plan: Plan) -> (Result<Conn, WireError>, Option<Result<Conn, WireError>>) {
+        self.proxy.next(plan);
+        if plan.reaches_listener() {
+            let listener = self.listener.as_mut().expect("the rig has a listener");
+            let (d, a) = tokio::join!(self.transport.dial(&self.front), listener.accept());
+            (d, Some(a))
+        } else {
+            (self.transport.dial(&self.front).await, None)
+        }
+    }
+
+    /// A clean connection, both ends up.
+    async fn pair(&mut self, plan: Plan) -> (Conn, Conn) {
+        let (d, a) = self.open(plan).await;
+        let d = d.unwrap_or_else(|e| panic!("dial failed: {e:?}"));
+        let a = a
+            .expect("the plan reaches the listener")
+            .unwrap_or_else(|e| panic!("accept failed: {e:?}"));
+        (d, a)
+    }
+
+    /// After a fault: a new dial on the same transport moves `n` envelopes
+    /// each way, in order, and a close reads as the end.
+    async fn clean_exchange(&mut self, n: usize) {
+        let (mut d, mut a) = self.pair(CLEAN).await;
+        let sizes: Vec<usize> = (0..n).map(|i| 8 + (i * 37) % 700).collect();
+        let up = batch(&sizes);
+        let down = batch(&sizes);
+        tokio::join!(
+            send_all(&mut d.tx, &up),
+            read_all(&mut a.rx, &up),
+            send_all(&mut a.tx, &down),
+            read_all(&mut d.rx, &down),
+        );
+        d.tx.close().await.unwrap();
+        assert_eq!(read_to_end(&mut a.rx, &[]).await, (0, End::Clean));
+    }
+}
+
+/// Splits a pair into (sender, reader) for `dir`.
+fn sender_reader(dir: Dir, d: Conn, a: Conn) -> (Conn, Conn) {
+    match dir {
+        Dir::Up => (d, a),
+        Dir::Down => (a, d),
+    }
+}
+
+fn through(dir: Dir, act: Act) -> Plan {
+    match dir {
+        Dir::Up => Plan::Through {
+            up: act,
+            down: Act::Pass,
+            raw: false,
+        },
+        Dir::Down => Plan::Through {
+            up: Act::Pass,
+            down: act,
+            raw: false,
+        },
+    }
+}
+
+/// What the reader of a faulted connection must see.
+#[derive(Clone, Copy, Debug)]
+enum Want {
+    /// Exactly the first `n` envelopes, then the end (`Ok(None)` or coded).
+    Exactly(usize),
+    /// Exactly the first `n`, then `Ok(None)`.
+    ExactlyThenClean(usize),
+    /// A prefix of at most `n`, then the end.
+    AtMost(usize),
+}
+
+/// Sends `sizes` one way through `act`, checks the reader against `want`,
+/// and returns the (sender, reader) connections, still open.
+async fn cut(rig: &mut Rig, dir: Dir, sizes: &[usize], act: Act, want: Want) -> (Conn, Conn) {
+    let (d, a) = rig.pair(through(dir, act)).await;
+    let (mut s, mut r) = sender_reader(dir, d, a);
+    let envs = batch(sizes);
+    let (_sent, (got, end)) = tokio::join!(
+        send_until_error(&mut s.tx, &envs),
+        read_to_end(&mut r.rx, &envs)
+    );
+    match want {
+        Want::Exactly(n) => assert_eq!(got, n, "ended with {end:?}"),
+        Want::ExactlyThenClean(n) => assert_eq!((got, end), (n, End::Clean)),
+        Want::AtMost(n) => assert!(got <= n, "{got} arrived, at most {n} were whole"),
+    }
+    (s, r)
+}
+
+/// Sends `sizes` one way, stalled by `pause` at byte `at`, read with a
+/// `patience` timeout per recv: all must arrive, whole and in order.
+async fn stall(rig: &mut Rig, dir: Dir, sizes: &[usize], at: usize, pause: Duration, patience: Duration) -> usize {
+    let (d, a) = rig.pair(through(dir, Act::Stall { at, pause })).await;
+    let (mut s, mut r) = sender_reader(dir, d, a);
+    let envs = batch(sizes);
+    let ((), timeouts) = tokio::join!(
+        send_all(&mut s.tx, &envs),
+        read_all_patiently(&mut r.rx, &envs, patience)
+    );
+    timeouts
+}
+
+/// Sends `sizes` one way, one byte per write: all arrive whole.
+async fn bytewise(rig: &mut Rig, dir: Dir, sizes: &[usize]) {
+    let (d, a) = rig.pair(through(dir, Act::Bytewise)).await;
+    let (mut s, mut r) = sender_reader(dir, d, a);
+    let envs = batch(sizes);
+    tokio::join!(send_all(&mut s.tx, &envs), read_all(&mut r.rx, &envs));
+}
+
+/// A dial whose listener dies mid-accept fails with a coded error, or (pipe:
+/// the connect itself has no handshake) gives a connection that reads as
+/// ended and whose sends are coded failures at worst.
+async fn dial_dies(rig: &mut Rig, plan: Plan) {
+    let (d, a) = rig.open(plan).await;
+    if let Some(Err(e)) = &a {
+        coded(e);
+    }
+    match d {
+        Err(e) => {
+            coded(&e);
+        }
+        Ok(mut c) => {
+            assert!(is_pipe(rig.via), "a ws dial must not survive a dead upgrade");
+            let _ = send_until_error(&mut c.tx, &batch(&[16])).await;
+            let (got, _end) = read_to_end(&mut c.rx, &[]).await;
+            assert_eq!(got, 0);
+        }
+    }
+}
+
+/// The real listener goes away while a dial waits in its backlog (never
+/// accepted); a new listener on the same endpoint then serves new dials.
+async fn listener_dies_with_a_dial_queued(rig: &mut Rig) {
+    let listener = rig.listener.take().expect("the rig has a listener");
+    let (dialed, ()) = tokio::join!(rig.transport.dial(&rig.real), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(listener);
+    });
+    match dialed {
+        Err(e) => {
+            coded(&e);
+        }
+        Ok(mut c) => {
+            let (got, _end) = read_to_end(&mut c.rx, &[]).await;
+            assert_eq!(got, 0);
+        }
+    }
+    rig.listener = Some(rig.transport.listen(&rig.real).await.unwrap());
+}
+
+/// Offsets inside the last frame of `ends`: (its first byte, its end).
+fn last_frame(ends: &[usize]) -> (usize, usize) {
+    let end = *ends.last().unwrap();
+    let start = if ends.len() > 1 { ends[ends.len() - 2] } else { 0 };
+    (start, end)
+}
+
+// -------------------------------------------------------------- fixed cases
+
+fn vias() -> Vec<Via> {
+    vec![
+        #[cfg(unix)]
+        Via::Pipe,
+        Via::Ws,
+    ]
+}
+
+/// Runs `case` on every transport in both directions, each under the
+/// watchdog and followed by a clean 1000-envelope exchange on a new dial.
+async fn every_way<F>(name: &str, case: F)
+where
+    F: for<'a> Fn(&'a mut Rig, Dir) -> std::pin::Pin<Box<dyn Future<Output = ()> + 'a>>,
+{
+    for via in vias() {
+        for dir in [Dir::Up, Dir::Down] {
+            let what = format!("{name} via {via:?} {dir:?}");
+            let mut rig = Rig::new(via).await;
+            watchdog(&what, case(&mut rig, dir)).await;
+            watchdog(&format!("{what}: clean exchange"), rig.clean_exchange(1000)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncated_inside_the_length_prefix_then_eof() {
+    every_way("truncated prefix", |rig, dir| {
+        Box::pin(async move {
+            // 300 and 20000 byte bodies have 2 and 3 byte varint prefixes
+            // (ws: 2 + 2 byte headers); cut one byte into the prefix.
+            for big in [300, 20_000] {
+                let sizes = [40, 1000, big];
+                let ends = frame_ends(rig.via, dir, &batch(&sizes));
+                let (start, _) = last_frame(&ends);
+                for at in [start + 1, start + 2] {
+                    cut(rig, dir, &sizes, Act::Eof { at }, Want::Exactly(2)).await;
+                }
+            }
+            // Before the very first byte of a frame: a clean end.
+            cut(rig, dir, &[40], Act::Eof { at: 0 }, Want::ExactlyThenClean(0)).await;
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn truncated_inside_a_body_then_eof() {
+    every_way("truncated body", |rig, dir| {
+        Box::pin(async move {
+            let sizes = [40, 70_000, 5000];
+            let ends = frame_ends(rig.via, dir, &batch(&sizes));
+            let (start, end) = last_frame(&ends);
+            for at in [start + 8, (start + end) / 2, end - 1] {
+                cut(rig, dir, &sizes, Act::Eof { at }, Want::Exactly(2)).await;
+            }
+            // Inside the middle frame: only the first arrives.
+            cut(rig, dir, &sizes, Act::Eof { at: ends[0] + 35_000 }, Want::Exactly(1)).await;
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_half_close_at_a_frame_boundary_reads_as_the_end_and_the_other_way_lives() {
+    every_way("half-close", |rig, dir| {
+        Box::pin(async move {
+            let sizes = [40, 3000, 100];
+            let ends = frame_ends(rig.via, dir, &batch(&sizes));
+            let (mut s, mut r) = cut(rig, dir, &sizes, Act::Eof { at: ends[1] }, Want::ExactlyThenClean(2)).await;
+            // The reverse direction is untouched: the reader can still talk.
+            let back = batch(&[10, 2000, 30]);
+            let (sent, (got, end)) = tokio::join!(
+                send_until_error(&mut r.tx, &back),
+                async {
+                    let mut got = 0;
+                    for w in &back {
+                        match s.rx.recv().await {
+                            Ok(Some(e)) => {
+                                assert!(same(&e, w), "reverse envelope {got} is wrong");
+                                got += 1;
+                            }
+                            Ok(None) => return (got, End::Clean),
+                            Err(e) => return (got, End::Failed(coded(&e))),
+                        }
+                    }
+                    (got, End::Clean)
+                }
+            );
+            assert_eq!(
+                (sent, got),
+                (back.len(), back.len()),
+                "the other direction broke after a half-close ({end:?})"
+            );
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_killed_during_an_8_mib_frame() {
+    every_way("kill in 8 MiB", |rig, dir| {
+        Box::pin(async move {
+            let sizes = [1000, BIG, 50];
+            let ends = frame_ends(rig.via, dir, &batch(&sizes));
+            for at in [ends[0] + 3, ends[0] + BIG / 2, ends[1] - 1] {
+                cut(rig, dir, &sizes, Act::Kill { at }, Want::AtMost(1)).await;
+            }
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_stall_longer_than_the_reader_waits_loses_nothing() {
+    every_way("stall", |rig, dir| {
+        Box::pin(async move {
+            let sizes = [40, 300, 200_000, 10];
+            let ends = frame_ends(rig.via, dir, &batch(&sizes));
+            let patience = Duration::from_millis(100);
+            let pause = Duration::from_millis(700);
+            // Inside a prefix, inside a large body, at a boundary.
+            for at in [ends[0] + 1, ends[1] + 100_000, ends[1]] {
+                let timeouts = stall(rig, dir, &sizes, at, pause, patience).await;
+                assert!(timeouts >= 1, "the reader never waited (stall at {at})");
+            }
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_frame_split_into_one_byte_writes_arrives_whole() {
+    every_way("bytewise", |rig, dir| {
+        Box::pin(async move {
+            bytewise(rig, dir, &[8, 127, 128, 300, 16_383, 16_384, 20_000, 9]).await;
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_to_a_listener_that_dies_mid_accept() {
+    every_way("dies mid-accept", |rig, _dir| {
+        Box::pin(async move {
+            for read in [0, 1, 40] {
+                dial_dies(rig, Plan::DieMidAccept { read }).await;
+                rig.clean_exchange(10).await;
+            }
+            if rig.via == Via::Ws {
+                // Killed inside the upgrade: in the request, in the response.
+                for (up, down) in [
+                    (Act::Kill { at: 30 }, Act::Pass),
+                    (Act::Pass, Act::Kill { at: 1 }),
+                    (Act::Pass, Act::Kill { at: 60 }),
+                    (Act::Eof { at: 30 }, Act::Pass),
+                ] {
+                    dial_dies(rig, Plan::Through { up, down, raw: true }).await;
+                    rig.clean_exchange(10).await;
+                }
+            }
+            listener_dies_with_a_dial_queued(rig).await;
+        })
+    })
+    .await;
+}
+
+/// The accept loop is gone but its socket stays open: the TCP connect
+/// succeeds and nobody ever answers the upgrade. The dial must give up with
+/// `h7/wire_timeout`, as `accept` does for a silent client, not hang (the
+/// node's redial loop awaits it).
+#[tokio::test(start_paused = true)]
+async fn a_ws_dial_to_a_listener_that_never_upgrades_times_out() {
+    let mut rig = Rig::new(Via::Ws).await;
+    // Paused time: this long guard costs nothing, and stays clear of the
+    // 10 s upgrade timeout.
+    let (d, a) = tokio::time::timeout(Duration::from_secs(600), rig.open(Plan::Hang))
+        .await
+        .expect("the dial hangs");
+    assert!(a.is_none());
+    let err = d.err().expect("a dial nobody answers fails");
+    assert_eq!(coded(&err), "h7/wire_timeout");
+}
+
+// ------------------------------------------------------------ random soak
+
+/// SplitMix64.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in `0..n` (`n > 0`).
+    fn below(&mut self, n: usize) -> usize {
+        (self.next_u64() % n as u64) as usize
+    }
+
+    fn range(&mut self, lo: usize, hi: usize) -> usize {
+        lo + self.below(hi - lo)
+    }
+}
+
+fn seed() -> u64 {
+    let seed = std::env::var("H7_CHAOS_SEED")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(7)
+        });
+    eprintln!("h7-chaos seed={seed}");
+    seed
+}
+
+/// Prints the case being run when a test panics inside it.
+struct Trail(String);
+
+impl Drop for Trail {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("h7-chaos failing case: {}", self.0);
+        }
+    }
+}
+
+fn random_size(rng: &mut Rng) -> usize {
+    match rng.below(100) {
+        0..70 => rng.range(1, 2048),
+        70..95 => rng.range(2048, 256 << 10),
+        _ => rng.range(1 << 20, BIG + 1),
+    }
+}
+
+/// One random fault.
+#[derive(Debug)]
+enum Pick {
+    Truncate { at: usize },
+    HalfClose,
+    Kill { at: usize },
+    Stall { at: usize, pause: Duration, patience: Duration },
+    Bytewise { sizes: Vec<usize> },
+    DiesMidAccept(Plan),
+    ListenerDies,
+}
+
+/// One random fault on `rig`, then a clean exchange on a new dial.
+async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
+    let dir = if rng.below(2) == 0 { Dir::Up } else { Dir::Down };
+    let n = rng.range(1, 5);
+    let sizes: Vec<usize> = (0..n).map(|_| random_size(rng)).collect();
+    let ends = frame_ends(rig.via, dir, &batch(&sizes));
+    let total = *ends.last().unwrap();
+    let (start, end) = last_frame(&ends);
+    let pick = match rng.below(100) {
+        0..20 => Pick::Truncate {
+            at: rng.range(start + 1, end),
+        },
+        20..30 => Pick::HalfClose,
+        30..55 => Pick::Kill {
+            at: rng.below(total),
+        },
+        55..70 => Pick::Stall {
+            at: rng.below(total),
+            pause: Duration::from_millis(rng.range(50, 1500) as u64),
+            patience: Duration::from_millis(rng.range(10, 300) as u64),
+        },
+        70..80 => Pick::Bytewise {
+            sizes: (0..rng.range(1, 8)).map(|_| rng.range(1, 4096)).collect(),
+        },
+        80..95 => Pick::DiesMidAccept(if rig.via == Via::Ws && rng.below(2) == 0 {
+            let at = rng.below(200);
+            match rng.below(3) {
+                0 => Plan::Through {
+                    up: Act::Kill { at },
+                    down: Act::Pass,
+                    raw: true,
+                },
+                1 => Plan::Through {
+                    up: Act::Pass,
+                    down: Act::Kill { at },
+                    raw: true,
+                },
+                _ => Plan::Through {
+                    up: Act::Eof { at },
+                    down: Act::Pass,
+                    raw: true,
+                },
+            }
+        } else {
+            Plan::DieMidAccept {
+                read: rng.below(80),
+            }
+        }),
+        _ => Pick::ListenerDies,
+    };
+    let _trail = Trail(format!(
+        "iteration {iteration}: {:?} {dir:?} sizes {sizes:?} {pick:?}",
+        rig.via
+    ));
+    match pick {
+        Pick::Truncate { at } => {
+            cut(rig, dir, &sizes, Act::Eof { at }, Want::Exactly(n - 1)).await;
+        }
+        Pick::HalfClose => {
+            let want = Want::ExactlyThenClean(n - 1);
+            cut(rig, dir, &sizes, Act::Eof { at: start }, want).await;
+        }
+        Pick::Kill { at } => {
+            let whole = ends.iter().filter(|e| **e <= at).count();
+            cut(rig, dir, &sizes, Act::Kill { at }, Want::AtMost(whole)).await;
+        }
+        Pick::Stall {
+            at,
+            pause,
+            patience,
+        } => {
+            stall(rig, dir, &sizes, at, pause, patience).await;
+        }
+        Pick::Bytewise { sizes } => bytewise(rig, dir, &sizes).await,
+        Pick::DiesMidAccept(plan) => dial_dies(rig, plan).await,
+        Pick::ListenerDies => listener_dies_with_a_dial_queued(rig).await,
+    }
+    let exchange = if iteration % 25 == 0 { 1000 } else { 100 };
+    rig.clean_exchange(exchange).await;
+}
+
+/// Random faults for `H7_CHAOS_SECS` (default 30) on four rigs at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "soak: run with H7_CHAOS_SECS=<secs> cargo test -p h7-wire --test chaos_transports -- --ignored"]
+async fn random_faults_soak() {
+    let secs: u64 = std::env::var("H7_CHAOS_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(30);
+    let seed = seed();
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    let mut workers = JoinSet::new();
+    for w in 0..4u64 {
+        let via = vias()[w as usize % vias().len()];
+        workers.spawn(async move {
+            let mut rng = Rng(seed ^ w.wrapping_mul(0xA076_1D64_78BD_642F));
+            let mut rig = Rig::new(via).await;
+            let mut i = 0;
+            while Instant::now() < deadline {
+                let what = format!("seed {seed} worker {w} iteration {i}");
+                // The watchdog covers the fault and the clean exchange.
+                let fut = random_case(&mut rig, &mut rng, i);
+                if tokio::time::timeout(WATCHDOG * 3, fut).await.is_err() {
+                    panic!("{what}: hung");
+                }
+                i += 1;
+            }
+            i
+        });
+    }
+    let mut total = 0;
+    while let Some(done) = workers.join_next().await {
+        total += done.unwrap_or_else(|e| panic!("seed {seed}: a worker failed: {e}"));
+    }
+    eprintln!("h7-chaos seed={seed}: {total} faults, all clean");
+}
