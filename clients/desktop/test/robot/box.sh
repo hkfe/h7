@@ -5,6 +5,11 @@
 #
 #   test/robot/box.sh [file ...]     from clients/desktop
 set -uo pipefail
+# The devbox's jobs keep the PATH it started with: a tool added since is only here.
+for at in /run/current-system/sw/bin "$HOME/.nix-profile/bin" /nix/var/nix/profiles/default/bin; do
+  [ -d "$at" ] && PATH=$PATH:$at
+done
+export PATH
 for tool in xvfb-run xdotool; do
   # Before anything is built.
   command -v $tool >/dev/null || { echo "no $tool here: the robot needs a screen and hands"; exit 1; }
@@ -40,6 +45,12 @@ while :; do
   echo "round $round: $(grep -E '^ *[0-9]+ (pass|fail|skip)' "$out/$round.log" | tr -s ' \n' ' ')"
   grep -aE "^\(fail\)" "$out/$round.log" | sed 's/ \[.*//' | tee -a "$out/failed"
   [ $round = 1 ] && grep -aE "error:|says:" -A25 "$out/$round.log" | head -${LINES_SAID:-400}
+  # Nothing works here: more rounds would say no more.
+  if [ $round = 1 ] && ! grep -qE '^ *[1-9][0-9]* pass' "$out/1.log"; then
+    echo "nothing passed in the first round"
+    tail -40 "$out/1.log"
+    break
+  fi
   [ $SECONDS -lt $end ] || break
 done
 echo "== over $round rounds, $bad with a failure"
