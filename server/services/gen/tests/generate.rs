@@ -52,8 +52,14 @@ fn check_mode_names_stale_missing_and_extra_files() {
     let GenError::Stale(list) = err else {
         panic!("{err}")
     };
-    assert!(list.contains(&"docs/sample.md differs".to_string()), "{list:?}");
-    assert!(list.contains(&"ts/index.ts is missing".to_string()), "{list:?}");
+    assert!(
+        list.contains(&"docs/sample.md differs".to_string()),
+        "{list:?}"
+    );
+    assert!(
+        list.contains(&"ts/index.ts is missing".to_string()),
+        "{list:?}"
+    );
     assert!(
         list.contains(&"luau/Gone.d.luau is not generated any more".to_string()),
         "{list:?}"
@@ -133,7 +139,17 @@ fn the_readme_examples_are_valid() {
 #[test]
 fn arguments() {
     let o = parse_args(
-        ["--schema", "s", "--lock", "l", "--out", "o", "--check", "--no-luau"].map(String::from),
+        [
+            "--schema",
+            "s",
+            "--lock",
+            "l",
+            "--out",
+            "o",
+            "--check",
+            "--no-luau",
+        ]
+        .map(String::from),
     )
     .unwrap();
     assert_eq!(
@@ -146,5 +162,9 @@ fn arguments() {
             .unwrap_err()
             .contains("unknown argument")
     );
-    assert!(parse_args(Vec::<String>::new()).unwrap_err().contains("usage"));
+    assert!(
+        parse_args(Vec::<String>::new())
+            .unwrap_err()
+            .contains("usage")
+    );
 }
