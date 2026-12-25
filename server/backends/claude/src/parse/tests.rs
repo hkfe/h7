@@ -11,7 +11,6 @@ fn parse_all(fixture: &str) -> Vec<Event> {
 }
 
 const TEXT: &str = include_str!("../../tests/fixtures/text.jsonl");
-const TOOL: &str = include_str!("../../tests/fixtures/tool.jsonl");
 const PARTIAL: &str = include_str!("../../tests/fixtures/partial_thinking_tool.jsonl");
 const ALLOW: &str = include_str!("../../tests/fixtures/approval_allow.jsonl");
 const DENY: &str = include_str!("../../tests/fixtures/approval_deny.jsonl");
@@ -504,12 +503,14 @@ fn an_expanded_slash_command_replies_like_any_turn() {
     assert!(events.contains(&Event::Text {
         text: "PROBE-OK alpha".into()
     }));
-    // The CLI's synthetic user text (the command body) is not a user message.
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, Event::UserMessage { .. }))
-    );
+    // The CLI's synthetic user text (the command body) is not a user
+    // message. 0.6 parsers make no `UserMessage` (H7 makes it), so the line
+    // gives no event at all.
+    let synthetic = SLASH
+        .lines()
+        .find(|line| line.contains("is already loaded above"))
+        .unwrap();
+    assert_eq!(Parser::new().bodies(synthetic), []);
 }
 
 #[test]
