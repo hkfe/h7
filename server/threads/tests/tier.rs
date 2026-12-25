@@ -212,3 +212,92 @@ fn late_events_after_park_are_ignored() {
         "nothing left to park"
     );
 }
+
+#[test]
+fn woke_after_a_restart_drops_the_lost_session() {
+    let mut book = TierBook::new();
+    heat(&mut book, "h7://o/n/thread/1", true, 1, 300);
+    book.apply(
+        &TierEvent::Busy {
+            thread: a("h7://o/n/thread/1"),
+            busy: true,
+        },
+        2,
+    );
+    book.apply(
+        &TierEvent::Woke {
+            thread: a("h7://o/n/thread/1/agent/7"),
+            user_facing: false,
+        },
+        3,
+    );
+    book.apply(
+        &TierEvent::Woke {
+            thread: a("h7://o/n/thread/1"),
+            user_facing: true,
+        },
+        4,
+    );
+    let c = book.counts();
+    assert_eq!((c.hot, c.warm, c.hot_bytes), (0, 2, 0), "restarted warm");
+    assert!(book.hot().is_empty());
+    let e = book.get(&a("h7://o/n/thread/1")).unwrap();
+    assert!(!e.busy && !e.cooling && e.pid.is_none());
+    assert_eq!(
+        book.plan(0, 1).actions,
+        vec![TierAction::Park(a("h7://o/n/thread/1/agent/7"))],
+        "no hot parent any more, nothing to cool"
+    );
+}
+
+#[test]
+fn cooling_entry_not_chosen_twice_while_still_over() {
+    let mut book = TierBook::new();
+    heat(&mut book, "h7://o/n/thread/1", false, 1, 500);
+    book.apply(
+        &TierEvent::Busy {
+            thread: a("h7://o/n/thread/1"),
+            busy: true,
+        },
+        2,
+    );
+    heat(&mut book, "h7://o/n/thread/2", false, 3, 300);
+    let plan = book.plan(100 * MB, 100);
+    assert_eq!(plan.actions, vec![TierAction::Cool(a("h7://o/n/thread/2"))]);
+    assert!(plan.over_budget);
+    let again = book.plan(100 * MB, 100);
+    assert!(
+        again.actions.is_empty(),
+        "already cooling: not chosen twice"
+    );
+    assert!(again.over_budget);
+}
+
+#[test]
+fn heated_on_parked_thread_unparks() {
+    let mut book = TierBook::new();
+    book.apply(
+        &TierEvent::Woke {
+            thread: a("h7://o/n/thread/1"),
+            user_facing: false,
+        },
+        1,
+    );
+    book.apply(
+        &TierEvent::Parked {
+            thread: a("h7://o/n/thread/1"),
+        },
+        2,
+    );
+    book.apply(
+        &TierEvent::Heated {
+            thread: a("h7://o/n/thread/1"),
+            user_facing: true,
+            pid: Some(9),
+        },
+        3,
+    );
+    let c = book.counts();
+    assert_eq!((c.hot, c.warm, c.parked), (1, 0, 0));
+    assert_eq!(book.hot(), vec![(a("h7://o/n/thread/1"), Some(9))]);
+}

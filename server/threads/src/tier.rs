@@ -85,10 +85,18 @@ impl TierBook {
                 thread,
                 user_facing,
             } => {
+                // `Woke` always means "live without a session" (create,
+                // restart, refused park): a session the book still holds
+                // was lost with the old actor, so drop it.
                 self.parked.remove(thread);
                 let e = self.entry(thread, now_ms);
                 e.user_facing = *user_facing;
+                e.hot = false;
+                e.busy = false;
+                e.cooling = false;
                 e.parking = false;
+                e.pid = None;
+                e.mem_bytes = 0;
                 e.last_active_ms = now_ms;
             }
             TierEvent::Heated {
