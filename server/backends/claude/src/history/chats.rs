@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use crate::history::cache::{Stamp, StampCache};
+use crate::history::cache::StampCache;
 use crate::history::transcript::{each_line, user_text};
 use crate::history::{is_project_folder, project_key};
 

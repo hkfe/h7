@@ -98,9 +98,18 @@ mod tests {
             v
         };
         assert_eq!(cache.get_or_read(path, stamp(1, 1), || read(None)), None);
-        assert_eq!(cache.get_or_read(path, stamp(1, 1), || read(Some(7))), Some(7));
-        assert_eq!(cache.get_or_read(path, stamp(1, 1), || read(Some(8))), Some(7));
-        assert_eq!(cache.get_or_read(path, stamp(1, 2), || read(Some(9))), Some(9));
+        assert_eq!(
+            cache.get_or_read(path, stamp(1, 1), || read(Some(7))),
+            Some(7)
+        );
+        assert_eq!(
+            cache.get_or_read(path, stamp(1, 1), || read(Some(8))),
+            Some(7)
+        );
+        assert_eq!(
+            cache.get_or_read(path, stamp(1, 2), || read(Some(9))),
+            Some(9)
+        );
         assert_eq!(reads, 3);
     }
 
