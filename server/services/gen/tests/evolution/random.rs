@@ -218,7 +218,11 @@ impl Schema {
                 let i = rng.below(self.enums.len() as u64) as usize;
                 let e = &mut self.enums[i];
                 let v = (1..=20).find(|v| !e.used.contains(v)).unwrap_or(21);
-                let v = if rng.chance(30) { v + rng.below(5) as u32 } else { v };
+                let v = if rng.chance(30) {
+                    v + rng.below(5) as u32
+                } else {
+                    v
+                };
                 if e.used.contains(&v) {
                     return false;
                 }

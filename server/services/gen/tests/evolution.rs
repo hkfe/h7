@@ -87,8 +87,11 @@ fn config() -> ProptestConfig {
 fn hand_v2_passes_the_lock_of_v1() {
     let (v1, v2) = hand();
     let record = &v2.lock.messages["h7.svc.evo.Record"];
-    let retired: BTreeMap<&str, u32> =
-        record.retired.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let retired: BTreeMap<&str, u32> = record
+        .retired
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
     assert_eq!(
         retired,
         BTreeMap::from([
@@ -177,7 +180,10 @@ fn random_case(seed: u64) -> Result<(), String> {
 #[test]
 fn new_fields_read_as_null_empty_list_or_empty_map() {
     let (v1, v2) = hand();
-    let (d1, d2) = (v1.message("h7.svc.evo.Record"), v2.message("h7.svc.evo.Record"));
+    let (d1, d2) = (
+        v1.message("h7.svc.evo.Record"),
+        v2.message("h7.svc.evo.Record"),
+    );
     let mut w = random_message(&mut Rng::new(7), &d1, 0);
     // Every removed field set, so each must come through as an unknown field.
     w.set_field_by_name("dropped_str", Value::String("old".into()));
@@ -186,7 +192,10 @@ fn new_fields_read_as_null_empty_list_or_empty_map() {
     let inner = DynamicMessage::new(v1.message("h7.svc.evo.Inner"));
     w.set_field_by_name("dropped_msg", Value::Message(inner.clone()));
     let mut map = std::collections::HashMap::new();
-    map.insert(prost_reflect::MapKey::String("k".into()), Value::Message(inner));
+    map.insert(
+        prost_reflect::MapKey::String("k".into()),
+        Value::Message(inner),
+    );
     w.set_field_by_name("dropped_map", Value::Map(map));
     let r = DynamicMessage::decode(d2.clone(), w.encode_to_vec().as_slice()).unwrap();
     let mut shapes = BTreeMap::new();
@@ -202,8 +211,16 @@ fn new_fields_read_as_null_empty_list_or_empty_map() {
         assert_eq!(json, want, "{}", f.name());
         *shapes.entry(want).or_insert(0) += 1;
     }
-    assert_eq!(shapes, BTreeMap::from([("null", 16), ("[]", 16), ("{}", 16)]));
-    let unknown: Vec<u32> = r.unknown_fields().map(|u| u.number()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+    assert_eq!(
+        shapes,
+        BTreeMap::from([("null", 16), ("[]", 16), ("{}", 16)])
+    );
+    let unknown: Vec<u32> = r
+        .unknown_fields()
+        .map(|u| u.number())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
     assert_eq!(unknown, vec![6, 7, 8, 9, 10]);
     check_view(&wire(&w), &r, Unknown::Kept, "").unwrap();
 }
@@ -219,17 +236,31 @@ fn enum_numbers_unknown_to_the_reader_are_kept() {
     w.set_field_by_name("phase", Value::EnumNumber(5));
     w.set_field_by_name("phases", phase_values(&[5, 99, -3, 1]));
     let mut map = std::collections::HashMap::new();
-    map.insert(prost_reflect::MapKey::String("a".into()), Value::EnumNumber(5));
+    map.insert(
+        prost_reflect::MapKey::String("a".into()),
+        Value::EnumNumber(5),
+    );
     w.set_field_by_name("by_phase", Value::Map(map));
-    let r = DynamicMessage::decode(v1.message("h7.svc.evo.Record"), w.encode_to_vec().as_slice()).unwrap();
+    let r = DynamicMessage::decode(
+        v1.message("h7.svc.evo.Record"),
+        w.encode_to_vec().as_slice(),
+    )
+    .unwrap();
     assert_eq!(*r.get_field_by_name("phase").unwrap(), Value::EnumNumber(5));
-    assert_eq!(*r.get_field_by_name("phases").unwrap(), phase_values(&[5, 99, -3, 1]));
+    assert_eq!(
+        *r.get_field_by_name("phases").unwrap(),
+        phase_values(&[5, 99, -3, 1])
+    );
     assert!(render(&r, false).contains("\"by_phase\":{\"a\":5}"));
     round_trip(&w, &v1.message("h7.svc.evo.Record")).unwrap();
     // v2 removes gone = 4: an old writer's 4 reaches the new reader as 4.
     let mut w = DynamicMessage::new(v1.message("h7.svc.evo.Record"));
     w.set_field_by_name("phase", Value::EnumNumber(4));
-    let r = DynamicMessage::decode(v2.message("h7.svc.evo.Record"), w.encode_to_vec().as_slice()).unwrap();
+    let r = DynamicMessage::decode(
+        v2.message("h7.svc.evo.Record"),
+        w.encode_to_vec().as_slice(),
+    )
+    .unwrap();
     assert_eq!(*r.get_field_by_name("phase").unwrap(), Value::EnumNumber(4));
     round_trip(&w, &v2.message("h7.svc.evo.Record")).unwrap();
 }
@@ -241,7 +272,10 @@ fn enum_numbers_unknown_to_the_reader_are_kept() {
 #[test]
 fn widening_to_optional_turns_zero_into_unset() {
     let (v1, v2) = hand();
-    let (d1, d2) = (v1.message("h7.svc.evo.Widen"), v2.message("h7.svc.evo.Widen"));
+    let (d1, d2) = (
+        v1.message("h7.svc.evo.Widen"),
+        v2.message("h7.svc.evo.Widen"),
+    );
     let mut w = DynamicMessage::new(d2.clone());
     w.set_field_by_name("count", Value::U32(0));
     w.set_field_by_name("text", Value::String(String::new()));
@@ -249,7 +283,10 @@ fn widening_to_optional_turns_zero_into_unset() {
     assert_eq!(render(&w, false), r#"{"count":0,"text":"","phase":0}"#);
     let old = DynamicMessage::decode(d1.clone(), w.encode_to_vec().as_slice()).unwrap();
     let back = DynamicMessage::decode(d2.clone(), old.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(render(&back, false), r#"{"count":null,"text":null,"phase":null}"#);
+    assert_eq!(
+        render(&back, false),
+        r#"{"count":null,"text":null,"phase":null}"#
+    );
     assert!(round_trip(&w, &d1).is_err());
     // Values other than zero come through.
     w.set_field_by_name("count", Value::U32(3));
@@ -260,7 +297,10 @@ fn widening_to_optional_turns_zero_into_unset() {
     let mut w = DynamicMessage::new(d1);
     w.set_field_by_name("count", Value::U32(0));
     let r = DynamicMessage::decode(d2, w.encode_to_vec().as_slice()).unwrap();
-    assert_eq!(render(&r, false), r#"{"count":null,"text":null,"phase":null}"#);
+    assert_eq!(
+        render(&r, false),
+        r#"{"count":null,"text":null,"phase":null}"#
+    );
 }
 
 /// Finding: a plain `f64` holding -0.0 equals the zero default, so prost and
@@ -328,7 +368,8 @@ fn generated_types_drop_unknown_fields_and_dynamic_ones_keep_them() {
     assert!(back_inner.more.is_empty());
     // The same old reader through prost-reflect gives the message back.
     let (v1, _) = hand();
-    let dynamic = DynamicMessage::decode(v1.message("h7.svc.evo.Record"), bytes.as_slice()).unwrap();
+    let dynamic =
+        DynamicMessage::decode(v1.message("h7.svc.evo.Record"), bytes.as_slice()).unwrap();
     assert!(has_unknown(&dynamic));
     let back = gen_v2::evo::Record::decode(dynamic.encode_to_vec().as_slice()).unwrap();
     assert_eq!(back, new);
@@ -514,7 +555,11 @@ fn ts_job(cases: &[TsCase]) -> serde_json::Value {
 /// Rust writer's bytes, by the other version, decodes in Rust to what the
 /// writer sent. NaN payload bits are compared as "NaN" (JS may not keep
 /// them); counted, not failed.
-fn ts_check(cases: &[TsCase], out: &serde_json::Value, nan_bits_changed: &mut usize) -> Vec<String> {
+fn ts_check(
+    cases: &[TsCase],
+    out: &serde_json::Value,
+    nan_bits_changed: &mut usize,
+) -> Vec<String> {
     let mut failures = Vec::new();
     let results = out["cases"].as_array().unwrap();
     assert_eq!(results.len(), cases.len());
@@ -522,7 +567,11 @@ fn ts_check(cases: &[TsCase], out: &serde_json::Value, nan_bits_changed: &mut us
         for ((name, new, old), mres) in c.messages.iter().zip(res["messages"].as_array().unwrap()) {
             let sides = [(new, "new", &c.v2), (old, "old", &c.v1)];
             for (writers, key, own) in sides {
-                for (i, (w, r)) in writers.iter().zip(mres[key].as_array().unwrap()).enumerate() {
+                for (i, (w, r)) in writers
+                    .iter()
+                    .zip(mres[key].as_array().unwrap())
+                    .enumerate()
+                {
                     if let Some(e) = r["err"].as_str() {
                         failures.push(format!("{} {name} {key}[{i}]: TS: {e}", c.id));
                         continue;
@@ -532,7 +581,10 @@ fn ts_check(cases: &[TsCase], out: &serde_json::Value, nan_bits_changed: &mut us
                     let back = match DynamicMessage::decode(own.message(name), bytes.as_slice()) {
                         Ok(m) => m,
                         Err(e) => {
-                            failures.push(format!("{} {name} {key}[{i}]: Rust cannot decode TS bytes: {e}", c.id));
+                            failures.push(format!(
+                                "{} {name} {key}[{i}]: Rust cannot decode TS bytes: {e}",
+                                c.id
+                            ));
                             continue;
                         }
                     };
@@ -596,11 +648,20 @@ fn ts_evolution_round_trips() {
     let (v1, v2) = evolve(&read_dir(&hand_dir("v1")), &read_dir(&hand_dir("v2"))).unwrap();
     let mut messages = Vec::new();
     for name in SHARED {
-        let new = (0..8).map(|_| random_message(&mut rng, &v2.message(name), 0)).collect();
-        let old = (0..8).map(|_| random_message(&mut rng, &v1.message(name), 0)).collect();
+        let new: Vec<DynamicMessage> = (0..8)
+            .map(|_| random_message(&mut rng, &v2.message(name), 0))
+            .collect();
+        let old: Vec<DynamicMessage> = (0..8)
+            .map(|_| random_message(&mut rng, &v1.message(name), 0))
+            .collect();
         messages.push((name.to_string(), new, old));
     }
-    let hand_case = TsCase { id: "hand".into(), v1, v2, messages };
+    let hand_case = TsCase {
+        id: "hand".into(),
+        v1,
+        v2,
+        messages,
+    };
     failures.extend(ts_run(&work, std::slice::from_ref(&hand_case), 0, &mut nan));
     let mut batch = Vec::new();
     let mut n = 0;
@@ -614,12 +675,21 @@ fn ts_evolution_round_trips() {
             .messages()
             .into_iter()
             .map(|name| {
-                let new = (0..2).map(|_| random_message(&mut crng, &v2.message(&name), 0)).collect();
-                let old = (0..2).map(|_| random_message(&mut crng, &v1.message(&name), 0)).collect();
+                let new: Vec<DynamicMessage> = (0..2)
+                    .map(|_| random_message(&mut crng, &v2.message(&name), 0))
+                    .collect();
+                let old: Vec<DynamicMessage> = (0..2)
+                    .map(|_| random_message(&mut crng, &v1.message(&name), 0))
+                    .collect();
                 (name, new, old)
             })
             .collect();
-        batch.push(TsCase { id: format!("case {i} seed {case_seed} {edits:?}"), v1, v2, messages });
+        batch.push(TsCase {
+            id: format!("case {i} seed {case_seed} {edits:?}"),
+            v1,
+            v2,
+            messages,
+        });
         if batch.len() == 500 || i + 1 == count {
             n += 1;
             failures.extend(ts_run(&work, &batch, n, &mut nan));
@@ -627,5 +697,10 @@ fn ts_evolution_round_trips() {
         }
     }
     println!("ts evolution: NaN payload bits changed in {nan} payloads (compared as NaN)");
-    assert!(failures.is_empty(), "{} failures:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }

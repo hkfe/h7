@@ -104,12 +104,15 @@ pub fn evolve(
     v2: &[(String, String)],
 ) -> Result<(Version, Version), String> {
     let mut ir1 = lower(v1).map_err(|e| format!("v1 {e}"))?;
-    let l1 =
-        lock::check(&ir1, &Lock::default()).map_err(|d| format!("lock(v1): {}", diags(&d)))?;
+    let l1 = lock::check(&ir1, &Lock::default()).map_err(|d| format!("lock(v1): {}", diags(&d)))?;
     lock::apply(&mut ir1, &l1);
     let mut ir2 = lower(v2).map_err(|e| format!("v2 {e}"))?;
-    let l2 = lock::check(&ir2, &l1)
-        .map_err(|d| format!("lock::check(v2, lock(v1)) refused an allowed change: {}", diags(&d)))?;
+    let l2 = lock::check(&ir2, &l1).map_err(|d| {
+        format!(
+            "lock::check(v2, lock(v1)) refused an allowed change: {}",
+            diags(&d)
+        )
+    })?;
     // The lock reached a fixpoint: checking v2 again changes nothing.
     let again = lock::check(&ir2, &l2).map_err(|d| format!("lock(v2) again: {}", diags(&d)))?;
     if again != l2 {
@@ -171,7 +174,9 @@ pub fn random_f64(rng: &mut Rng) -> f64 {
 }
 
 pub fn random_string(rng: &mut Rng) -> String {
-    const PIECES: &[&str] = &["", "a", "é", "日本", "\u{0}", "😀", "\u{ffff}", "\"\\", " ", "Z9"];
+    const PIECES: &[&str] = &[
+        "", "a", "é", "日本", "\u{0}", "😀", "\u{ffff}", "\"\\", " ", "Z9",
+    ];
     let n = rng.below(4);
     (0..n).map(|_| rng.pick(PIECES)).collect()
 }
@@ -230,20 +235,26 @@ pub fn random_single(rng: &mut Rng, kind: &Kind, depth: usize) -> Value {
     }
 }
 
+/// Skips a field: fields that nest messages get rarer with depth, so a
+/// payload stays small however recursive the schema is.
+fn skip(rng: &mut Rng, base: u64, nests: bool, depth: usize) -> bool {
+    if !nests {
+        return rng.chance(base);
+    }
+    depth >= MAX_DEPTH || rng.chance((base + 25 * depth as u64).min(95))
+}
+
 /// A random message of `desc`: every field shape, set or unset, defaults
 /// included (an optional field set to its zero value is present).
 pub fn random_message(rng: &mut Rng, desc: &MessageDescriptor, depth: usize) -> DynamicMessage {
     let mut m = DynamicMessage::new(desc.clone());
     for f in desc.fields() {
-        let nests = matches!(f.kind(), Kind::Message(ref d) if !d.is_map_entry());
-        let deep = depth >= MAX_DEPTH;
         if f.is_map() {
             let Kind::Message(entry) = f.kind() else {
-                unreachable!()
+                unreachable!("a map field's kind is its entry message")
             };
             let vk = entry.map_entry_value_field().kind();
-            let nests = matches!(vk, Kind::Message(_));
-            if rng.chance(35) || (deep && nests) {
+            if skip(rng, 35, matches!(vk, Kind::Message(_)), depth) {
                 continue;
             }
             let mut map = HashMap::new();
@@ -254,15 +265,20 @@ pub fn random_message(rng: &mut Rng, desc: &MessageDescriptor, depth: usize) -> 
                 );
             }
             m.set_field(&f, Value::Map(map));
-        } else if f.is_list() {
-            if rng.chance(35) || (deep && nests) {
+            continue;
+        }
+        let nests = matches!(f.kind(), Kind::Message(_));
+        if f.is_list() {
+            if skip(rng, 35, nests, depth) {
                 continue;
             }
             let n = rng.below(4);
-            let xs = (0..n).map(|_| random_single(rng, &f.kind(), depth)).collect();
+            let xs = (0..n)
+                .map(|_| random_single(rng, &f.kind(), depth))
+                .collect();
             m.set_field(&f, Value::List(xs));
         } else if f.supports_presence() {
-            if rng.chance(45) || (deep && nests) {
+            if skip(rng, 45, nests, depth) {
                 continue;
             }
             m.set_field(&f, random_single(rng, &f.kind(), depth));
@@ -382,9 +398,11 @@ fn write_single(o: &mut String, v: &Value, exact: bool) {
             let _ = write!(o, "\"f64:{:016x}\"", x.to_bits());
         }
         Value::F64(x) if x.is_nan() => o.push_str("\"NaN\""),
-        Value::F64(x) if x.is_infinite() => {
-            o.push_str(if *x > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" })
-        }
+        Value::F64(x) if x.is_infinite() => o.push_str(if *x > 0.0 {
+            "\"Infinity\""
+        } else {
+            "\"-Infinity\""
+        }),
         Value::F64(x) => {
             let _ = write!(o, "{x}");
         }
@@ -475,7 +493,9 @@ pub fn check_view(
             } else {
                 // A non-optional field the writer removed: the zero value.
                 if r.has_field(&rf) {
-                    return Err(format!("{here}: the writer does not have it, yet it is set"));
+                    return Err(format!(
+                        "{here}: the writer does not have it, yet it is set"
+                    ));
                 }
                 continue;
             };
