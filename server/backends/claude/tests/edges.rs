@@ -7,8 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use h7_backend_claude::history::{
-    Entry, KEY_CUT, find_chat, find_commands, is_project_folder, list_chats, load_transcript,
-    project_key, rfc3339_ms, scan, split_context, usage,
+    Entry, KEY_CUT, find_chat, find_commands, has_chat, is_project_folder, last_context,
+    list_chats, load_transcript, project_key, rfc3339_ms, scan, split_context, usage,
 };
 use serde_json::json;
 
@@ -264,7 +264,11 @@ fn a_command_s_description_falls_back_to_its_first_body_line() {
         b"---\nallowed-tools: Bash\n---\n\n# Deploy it\n\nmore\n",
     );
     command_file(&claude, "b", b"Title line\n\nmore\n");
-    command_file(&claude, "c", b"\xEF\xBB\xBF---\ndescription: 5\n---\nbody\n");
+    command_file(
+        &claude,
+        "c",
+        b"\xEF\xBB\xBF---\ndescription: 5\n---\nbody\n",
+    );
     command_file(&claude, "d", b"---\ndescription: >x\n---\nbody\n");
     let mut be = vec![0xFE, 0xFF];
     for unit in "---\ndescription: Big end\n---\n".encode_utf16() {
@@ -308,7 +312,14 @@ fn a_later_line_with_an_earlier_time_moves_the_reply_back() {
     );
     let rows = usage(temp.path(), None).unwrap();
     let rows: Vec<_> = (rows.iter())
-        .map(|r| (r.day.as_str(), r.model.as_str(), r.output_tokens, r.messages))
+        .map(|r| {
+            (
+                r.day.as_str(),
+                r.model.as_str(),
+                r.output_tokens,
+                r.messages,
+            )
+        })
         .collect();
     assert_eq!(rows, [("2026-12-17", "opus", 3, 1)]);
 }
@@ -355,4 +366,168 @@ fn a_budget_that_ends_at_a_newline_reads_just_that_line() {
     let texts: Vec<_> = next.items.iter().map(|i| i.text.as_str()).collect();
     assert_eq!(texts, ["two"]);
     assert!(next.done);
+}
+
+#[test]
+fn has_chat_looks_for_a_plain_id_in_every_project() {
+    let temp = tempfile::tempdir().unwrap();
+    write_chat(temp.path(), Path::new("/w/one"), "c1", &[user("hi")]);
+    write_chat(temp.path(), Path::new("/w/two"), "c2", &[]);
+    assert!(has_chat(temp.path(), "c1"));
+    assert!(has_chat(temp.path(), "c2"));
+    for id in ["nope", "", "../c1", "a/c1", "a\\c1", "c:1"] {
+        assert!(!has_chat(temp.path(), id), "{id:?}");
+    }
+}
+
+// Only `.jsonl` files are chats.
+#[test]
+fn other_files_in_a_project_folder_are_not_chats() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = Path::new("/work/demo");
+    let path = write_chat(temp.path(), dir, "real", &[user("hi")]);
+    fs::copy(&path, path.with_file_name("notes.txt")).unwrap();
+    let ids: Vec<_> = (list_chats(temp.path(), dir).into_iter())
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, ["real"]);
+}
+
+// With no message to show, the folder is the first user line's.
+#[test]
+fn an_untitled_chat_keeps_its_first_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = |cwd: &str| {
+        json!({"type":"user","cwd":cwd,"message":{"role":"user",
+            "content":"<local-command-stdout>done</local-command-stdout>"}})
+    };
+    write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "out",
+        &[output("/first"), output("/later")],
+    );
+    let chat = find_chat(temp.path(), "out").unwrap();
+    assert_eq!(chat.cwd, Some(PathBuf::from("/first")));
+}
+
+// A parent chain that loops ends; it does not spin forever.
+#[test]
+fn a_parent_loop_ends_the_walk() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "loop",
+        &[
+            json!({"type":"user","uuid":"u1","parentUuid":"u2",
+                   "message":{"role":"user","content":"one"}}),
+            json!({"type":"assistant","uuid":"u2","parentUuid":"u1",
+                   "message":{"content":[{"type":"text","text":"two"}]}}),
+        ],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        [Entry::User("one".into()), Entry::Text("two".into())]
+    );
+}
+
+// Lone surrogate escapes are replaced; every other escape, paired
+// surrogates and an escaped backslash before hex digits are kept.
+#[test]
+fn only_lone_surrogate_escapes_are_replaced() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let line = r#"{"type":"user","message":{"role":"user","content":"a\"b\\c\n \u00e9 \ud83d\ude00 \\d800 \ud83dxudc00 \ud83d end"}}"#;
+    fs::write(&path, format!("{line}\n")).unwrap();
+    let want = "a\"b\\c\n \u{e9} \u{1F600} \\d800 \u{fffd}xudc00 \u{fffd} end";
+    assert_eq!(load_transcript(&path).unwrap(), [Entry::User(want.into())]);
+}
+
+#[test]
+fn the_context_ignores_subagents_and_empty_usage() {
+    let temp = tempfile::tempdir().unwrap();
+    let answer = |tokens: u64, side: bool| {
+        json!({"type":"assistant","isSidechain":side,"message":{"content":[],
+               "usage":{"input_tokens":tokens}}})
+    };
+    let empty = json!({"type":"assistant","message":{"content":[],"usage":{}}});
+    let path = write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "c",
+        &[user("hi"), answer(100, false), answer(999, true), empty],
+    );
+    assert_eq!(last_context(&path), Some(100));
+}
+
+fn note(task: &str) -> String {
+    format!(
+        "<task-notification>\n<task-id>{task}</task-id>\n<status>completed</status>\n\
+         <summary>s</summary>\n</task-notification>"
+    )
+}
+
+// A tool result's line is a tool result, even with a note beside it.
+#[test]
+fn a_tool_result_line_is_not_read_for_task_notes() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "t",
+        &[json!({"type":"user","message":{"role":"user","content":[
+            {"type":"text","text":note("a")},
+            {"type":"tool_result","tool_use_id":"t1","content":"out"}
+        ]}})],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        [Entry::ToolResult {
+            id: "t1".into(),
+            output: "out".into(),
+            is_error: false,
+        }]
+    );
+}
+
+#[test]
+fn wrapped_text_alone_is_nothing_and_images_alone_are_an_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let blocks = |content: serde_json::Value| {
+        json!({"type":"user","message":{"role":"user","content":content}})
+    };
+    let path = write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "w",
+        &[
+            blocks(json!([{"type":"text","text":"<system-reminder>x</system-reminder>"}])),
+            blocks(json!([{"type":"image","source":{}}])),
+            // Command tags with more after them are the user's text.
+            blocks(json!("<command-name>/x</command-name> and more words")),
+        ],
+    );
+    assert_eq!(
+        load_transcript(&path).unwrap(),
+        [
+            Entry::User("[image]".into()),
+            Entry::User("and more words".into())
+        ]
+    );
+}
+
+// `since` is inclusive: a reply at that very millisecond counts.
+#[test]
+fn a_reply_at_the_since_time_counts() {
+    let temp = tempfile::tempdir().unwrap();
+    let at = "2026-12-18T00:00:00Z";
+    write_chat(
+        temp.path(),
+        Path::new("/w"),
+        "a",
+        &[reply("m1", at, "opus", 1)],
+    );
+    let rows = usage(temp.path(), rfc3339_ms(at)).unwrap();
+    assert_eq!(rows.len(), 1);
 }
