@@ -1,1 +1,665 @@
-//! Every schema rule the lowering does not already enforce (Task 2).
+//! Every schema rule the lowering does not already enforce. Each problem
+//! names its file and key path, so `h7-services-gen` can list them all.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use heck::ToUpperCamelCase;
+
+use crate::emit::rust_ident;
+use crate::error::Diag;
+use crate::ir::{BUILTIN_ERRORS, Ir, Message, Node, Origin, Service};
+use crate::model::{RemoteKind, Visibility};
+use crate::types::{Scalar, TypeRef};
+
+const MAX_FIELD: u32 = 536_870_911;
+const PROTOBUF_RESERVED: std::ops::RangeInclusive<u32> = 19_000..=19_999;
+const RESERVED_FIELD_NAMES: &[&str] = &["self", "super", "crate", "Self"];
+const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
+
+pub fn validate(ir: &Ir) -> Vec<Diag> {
+    let mut d = Vec::new();
+    services(ir, &mut d);
+    errors(ir, &mut d);
+    for s in &ir.services {
+        service(ir, s, &mut d);
+    }
+    cycles(ir, &mut d);
+    node_paths_unique(ir, &mut d);
+    d
+}
+
+/// Names that differ only where heck drops an underscore (`foo_1`, `foo1`)
+/// become one generated name (`Foo1`): a Luau key, a prost variant, an error
+/// variant. Report each later one against the first.
+fn pascal_unique<'a>(
+    file: &str,
+    names: impl IntoIterator<Item = (&'a str, String)>,
+    d: &mut Vec<Diag>,
+) {
+    let mut made: BTreeMap<String, &str> = BTreeMap::new();
+    for (name, at) in names {
+        let pascal = name.to_upper_camel_case();
+        match made.get(pascal.as_str()) {
+            Some(prev) => d.push(Diag::new(
+                file,
+                at,
+                format!(
+                    "`{name}` and `{prev}` both become `{pascal}` in generated code; rename one"
+                ),
+            )),
+            None => {
+                made.insert(pascal, name);
+            }
+        }
+    }
+}
+
+pub fn is_pascal(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_uppercase())
+        && s.chars().all(|c| c.is_ascii_alphanumeric())
+        && s.to_upper_camel_case() == s
+}
+
+pub fn is_snake(s: &str) -> bool {
+    s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !s.contains("__")
+        && !s.ends_with('_')
+}
+
+fn is_builtin(code: &str) -> bool {
+    BUILTIN_ERRORS.iter().any(|(c, _, _)| *c == code)
+}
+
+fn services(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut names = BTreeSet::new();
+    for s in &ir.services {
+        let f = s.file.as_str();
+        if !is_pascal(&s.name) {
+            d.push(Diag::new(
+                f,
+                "service.name",
+                format!("`{}` is not PascalCase", s.name),
+            ));
+        }
+        if !is_snake(&s.key) {
+            d.push(Diag::new(
+                f,
+                "service.key",
+                format!("`{}` is not snake_case", s.key),
+            ));
+        }
+        if s.key == "common" {
+            d.push(Diag::new(
+                f,
+                "service.key",
+                "`common` is the package of the shared ServiceError",
+            ));
+        }
+        if !names.insert(s.name.as_str()) {
+            d.push(Diag::new(
+                f,
+                "service.name",
+                format!("`{}` is already another service's name", s.name),
+            ));
+        }
+        if semver::Version::parse(&s.version).is_err() {
+            d.push(Diag::new(
+                f,
+                "service.version",
+                format!("`{}` is not a semver version such as 1.0.0", s.version),
+            ));
+        }
+    }
+}
+
+/// The `{name}` placeholders of an error message; any other brace is an error.
+pub fn placeholders(message: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut rest = message;
+    while let Some(i) = rest.find(['{', '}']) {
+        if rest[i..].starts_with('}') {
+            return Err("a `}` without `{`; braces only wrap a field name".to_string());
+        }
+        let after = &rest[i + 1..];
+        let end = after
+            .find('}')
+            .ok_or_else(|| "a `{` without `}`".to_string())?;
+        let name = &after[..end];
+        if !is_snake(name) {
+            return Err(format!(
+                "`{{{name}}}`: braces only wrap a snake_case field name"
+            ));
+        }
+        out.push(name.to_string());
+        rest = &after[end + 1..];
+    }
+    Ok(out)
+}
+
+fn errors(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen = BTreeSet::new();
+    for e in &ir.errors {
+        let f = e.file.as_str();
+        let at = |what: &str| format!("errors.{}.{what}", e.name);
+        if !is_snake(&e.name) {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "error names are snake_case",
+            ));
+        }
+        if e.name.to_upper_camel_case() == "Other" {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "`other` is the generated catch-all error variant; pick another name",
+            ));
+        }
+        if !e.code.strip_prefix("h7/").is_some_and(is_snake) {
+            d.push(Diag::new(
+                f,
+                at("code"),
+                format!("`{}` is not h7/snake_case", e.code),
+            ));
+        }
+        if is_builtin(&e.code) {
+            d.push(Diag::new(
+                f,
+                at("code"),
+                format!(
+                    "`{}` is built in; name it in a call's errors without declaring it",
+                    e.code
+                ),
+            ));
+        }
+        if !seen.insert(e.code.as_str()) {
+            d.push(Diag::new(
+                f,
+                at("code"),
+                format!("`{}` is declared twice", e.code),
+            ));
+        }
+        if e.message.trim().is_empty() || e.next.trim().is_empty() {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "an error needs a message and a next step",
+            ));
+        }
+        let fields = e
+            .details
+            .as_deref()
+            .and_then(|m| ir.message(e.service.as_deref().unwrap_or_default(), m))
+            .map(|m| m.fields.as_slice())
+            .unwrap_or_default();
+        for fl in fields {
+            let fat = format!("errors.{}.fields.{}", e.name, fl.name);
+            if !matches!(fl.ty.ty, TypeRef::Scalar(_)) {
+                d.push(Diag::new(f, fat.clone(), "error details are scalars"));
+            }
+            if ERROR_FIELD_BANNED.contains(&fl.name.as_str()) || rust_ident(&fl.name) != fl.name {
+                d.push(Diag::new(f, fat, format!("`{}` cannot name an error field (a Rust keyword, or thiserror's source/backtrace)", fl.name)));
+            }
+        }
+        match placeholders(&e.message) {
+            Err(why) => d.push(Diag::new(f, at("message"), why)),
+            Ok(names) => {
+                for p in names {
+                    match fields.iter().find(|fl| fl.name == p) {
+                        None => d.push(Diag::new(
+                            f,
+                            at("message"),
+                            format!("`{{{p}}}` names no field of this error"),
+                        )),
+                        Some(fl)
+                            if fl.ty.optional || fl.ty.ty == TypeRef::Scalar(Scalar::Bytes) =>
+                        {
+                            d.push(Diag::new(
+                                f,
+                                at("message"),
+                                format!("`{{{p}}}` must name a required field that is not bytes"),
+                            ))
+                        }
+                        Some(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
+    let f = s.file.as_str();
+    for m in s.messages.iter().filter(|m| m.origin == Origin::Type) {
+        if !is_pascal(&m.name) {
+            d.push(Diag::new(
+                f,
+                format!("types.{}", m.name),
+                "type names are PascalCase",
+            ));
+        }
+    }
+    for e in &s.enums {
+        if !is_pascal(&e.name) {
+            d.push(Diag::new(
+                f,
+                format!("enums.{}", e.name),
+                "enum names are PascalCase",
+            ));
+        }
+        let mut numbers = BTreeSet::new();
+        for v in &e.values {
+            let at = format!("enums.{}.values.{}", e.name, v.name);
+            if !is_snake(&v.name) {
+                d.push(Diag::new(f, at.clone(), "enum values are snake_case"));
+            }
+            if v.n == 0 {
+                d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    "0 is reserved for unspecified; start at 1",
+                ));
+            }
+            if !numbers.insert(v.n) {
+                d.push(Diag::new(f, at, format!("number {} is used twice", v.n)));
+            }
+        }
+        pascal_unique(
+            f,
+            e.values.iter().map(|v| {
+                (
+                    v.name.as_str(),
+                    format!("enums.{}.values.{}", e.name, v.name),
+                )
+            }),
+            d,
+        );
+    }
+    for n in &s.nodes {
+        if !is_pascal(&n.name) {
+            d.push(Diag::new(
+                f,
+                format!("nodes.{}", n.name),
+                "node names are PascalCase",
+            ));
+        }
+    }
+    let snake_tables = [
+        (
+            "calls",
+            s.calls.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ),
+        ("events", s.events.iter().map(|e| e.name.as_str()).collect()),
+        (
+            "remotes",
+            s.remotes.iter().map(|r| r.name.as_str()).collect(),
+        ),
+    ];
+    for (table, names) in snake_tables {
+        for name in names {
+            if !is_snake(name) {
+                d.push(Diag::new(
+                    f,
+                    format!("{table}.{name}"),
+                    format!("{table} names are snake_case"),
+                ));
+            }
+        }
+    }
+    let mut made: BTreeMap<&str, &str> = BTreeMap::new();
+    for m in &s.messages {
+        if let Some(prev) = made.insert(m.name.as_str(), m.owner.as_str()) {
+            d.push(Diag::new(
+                f,
+                m.schema_path(),
+                format!(
+                    "makes message `{}`, which `{prev}` already makes; rename one",
+                    m.name
+                ),
+            ));
+        }
+    }
+    for e in &s.enums {
+        if made.contains_key(e.name.as_str()) {
+            d.push(Diag::new(
+                f,
+                format!("enums.{}", e.name),
+                "an enum and a message share this name",
+            ));
+        }
+    }
+    for m in s.messages.iter().filter(|m| m.origin != Origin::NodeView) {
+        fields(ir, f, m, d);
+    }
+    for c in &s.calls {
+        tool(
+            f,
+            &format!("calls.{}.requires.tool", c.name),
+            &c.requires.tool,
+            d,
+        );
+        let mut seen = BTreeSet::new();
+        for code in &c.errors {
+            let at = format!("calls.{}.errors", c.name);
+            if !seen.insert(code.as_str()) {
+                d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    format!("`{code}` is listed twice"),
+                ));
+            }
+            if ir.error(code).is_none() && !is_builtin(code) {
+                d.push(Diag::new(
+                    f,
+                    at,
+                    format!("`{code}` is not declared in any schema file"),
+                ));
+            }
+        }
+    }
+    pascal_unique(
+        f,
+        s.errors(ir)
+            .into_iter()
+            .map(|e| (e.name.as_str(), format!("errors.{}", e.name))),
+        d,
+    );
+    for c in &s.calls {
+        if let Some(r) = s.remotes.iter().find(|r| r.name == c.name)
+            && c.requires.tool == r.requires.tool
+        {
+            d.push(Diag::new(
+                f,
+                format!("remotes.{}.requires.tool", r.name),
+                format!(
+                    "call `{}` has the same tool `{}`, so a grant for one allows the other; set a tool on one",
+                    c.name, r.requires.tool
+                ),
+            ));
+        }
+    }
+    for m in &s.messages {
+        if let Some(why) = secret_rule(s, m) {
+            secrets_out(ir, f, m, why, d);
+        }
+    }
+    for r in &s.remotes {
+        tool(
+            f,
+            &format!("remotes.{}.requires.tool", r.name),
+            &r.requires.tool,
+            d,
+        );
+        let at = format!("remotes.{}.coalesce", r.name);
+        match (r.kind, r.coalesce) {
+            (RemoteKind::Unreliable, None) => d.push(Diag::new(
+                f,
+                at,
+                "an unreliable remote needs coalesce: latest or drop",
+            )),
+            (RemoteKind::Event | RemoteKind::Function, Some(_)) => {
+                d.push(Diag::new(f, at, "only an unreliable remote coalesces"))
+            }
+            _ => {}
+        }
+    }
+    for n in &s.nodes {
+        node_path(f, n, d);
+        for c in &n.children {
+            if !s.nodes.iter().any(|x| &x.name == c) {
+                d.push(Diag::new(
+                    f,
+                    format!("nodes.{}.children", n.name),
+                    format!("`{c}` is not a node of this service"),
+                ));
+            }
+        }
+        if n.visibility == Visibility::ServerOnly {
+            for p in s
+                .message(&n.message)
+                .map(|m| m.fields.as_slice())
+                .unwrap_or_default()
+            {
+                if p.visibility == Some(Visibility::Replicated) {
+                    d.push(Diag::new(
+                        f,
+                        format!("nodes.{}.props.{}", n.name, p.name),
+                        "a server-only node has only server-only properties",
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Why a message may not hold a secret, or None where one may sit: a type
+/// (checked where it is used), a node view (its node is checked) and the
+/// args of a `vault = true` call (spec 8: secrets live in the vault).
+fn secret_rule(s: &Service, m: &Message) -> Option<&'static str> {
+    match m.origin {
+        Origin::Type | Origin::NodeView => None,
+        Origin::Request if s.calls.iter().any(|c| c.request == m.name && c.vault) => None,
+        Origin::Request => {
+            Some("a secret may sit only in the args of a call marked `vault = true`")
+        }
+        Origin::Reply => Some("a call's reply can never hold a secret"),
+        Origin::Event => {
+            Some("an event is an envelope and may be logged: it can never hold a secret")
+        }
+        Origin::RemoteArgs | Origin::RemoteReply => {
+            Some("a secret can never cross to a client in a remote")
+        }
+        Origin::Node => Some(
+            "a node property is checkpointed and may be replicated: it can never hold a secret",
+        ),
+        Origin::ErrorDetails => {
+            Some("error details travel in replies: they can never hold a secret")
+        }
+    }
+}
+
+fn secrets_out(ir: &Ir, file: &str, m: &Message, why: &str, d: &mut Vec<Diag>) {
+    for fl in &m.fields {
+        if fl.secret || ir.type_has_secret(&fl.ty.ty) {
+            d.push(Diag::new(
+                file,
+                format!("{}.{}", m.schema_path(), fl.name),
+                why,
+            ));
+        }
+    }
+}
+
+fn fields(ir: &Ir, file: &str, m: &Message, d: &mut Vec<Diag>) {
+    let mut numbers = BTreeMap::new();
+    for fl in &m.fields {
+        let at = format!("{}.{}", m.schema_path(), fl.name);
+        if !is_snake(&fl.name) || RESERVED_FIELD_NAMES.contains(&fl.name.as_str()) {
+            d.push(Diag::new(
+                file,
+                at.clone(),
+                "field names are snake_case, and not self, super or crate",
+            ));
+        }
+        if fl.n == 0 || fl.n > MAX_FIELD || PROTOBUF_RESERVED.contains(&fl.n) {
+            d.push(Diag::new(
+                file,
+                at.clone(),
+                format!(
+                    "number {} is outside 1..=536870911 or in Protobuf's reserved 19000..=19999",
+                    fl.n
+                ),
+            ));
+        }
+        if let Some(prev) = numbers.insert(fl.n, fl.name.as_str()) {
+            d.push(Diag::new(
+                file,
+                at.clone(),
+                format!("number {} is also `{prev}`", fl.n),
+            ));
+        }
+        resolve(ir, file, &at, &fl.ty.ty, d);
+    }
+    pascal_unique(
+        file,
+        m.fields
+            .iter()
+            .map(|fl| (fl.name.as_str(), format!("{}.{}", m.schema_path(), fl.name))),
+        d,
+    );
+}
+
+fn resolve(ir: &Ir, file: &str, at: &str, t: &TypeRef, d: &mut Vec<Diag>) {
+    match t {
+        TypeRef::Named { service, name } => {
+            let k = service.as_deref().unwrap_or_default();
+            if ir.service(k).is_none() {
+                d.push(Diag::new(file, at, format!("no service has key `{k}`")));
+            } else if ir
+                .message(k, name)
+                .filter(|m| m.origin == Origin::Type)
+                .is_none()
+                && ir.enum_(k, name).is_none()
+            {
+                d.push(Diag::new(
+                    file,
+                    at,
+                    format!("`{name}` is not a type or enum of `{k}`"),
+                ));
+            }
+        }
+        TypeRef::List(i) | TypeRef::Map(i) => resolve(ir, file, at, i, d),
+        TypeRef::Scalar(_) => {}
+    }
+}
+
+fn tool(file: &str, at: &str, tool: &str, d: &mut Vec<Diag>) {
+    let ok = tool
+        .split_once(':')
+        .is_some_and(|(area, name)| is_snake(area) && name.split('.').all(is_snake));
+    if !ok {
+        d.push(Diag::new(
+            file,
+            at,
+            format!("`{tool}` is not area:name (snake_case; dots allowed after the colon)"),
+        ));
+    }
+}
+
+fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
+    let segs: Vec<&str> = n.path.split('/').collect();
+    let id_ok = |id: &str| {
+        is_snake(id)
+            || (!id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+            || id
+                .strip_prefix('{')
+                .and_then(|x| x.strip_suffix('}'))
+                .is_some_and(is_snake)
+    };
+    let ok = segs.len() >= 2
+        && segs.len().is_multiple_of(2)
+        && segs
+            .chunks(2)
+            .all(|p| matches!(p, [kind, id] if is_snake(kind) && id_ok(id)));
+    if !ok {
+        d.push(Diag::new(
+            file,
+            format!("nodes.{}.path", n.name),
+            format!("`{}` is not kind/id pairs (an id may be {{name}})", n.path),
+        ));
+    }
+    if segs.iter().step_by(2).any(|kind| *kind == "node") {
+        d.push(Diag::new(
+            file,
+            format!("nodes.{}.path", n.name),
+            "`node` is a reserved address kind (it names a machine, Plan 1A); pick another kind",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    for id in segs.iter().skip(1).step_by(2) {
+        if let Some(p) = id.strip_prefix('{').and_then(|x| x.strip_suffix('}'))
+            && !names.insert(p)
+        {
+            d.push(Diag::new(
+                file,
+                format!("nodes.{}.path", n.name),
+                format!("`{{{p}}}` appears twice in `{}`", n.path),
+            ));
+        }
+    }
+}
+
+/// An address maps to one node: no two nodes, in any service, may share a
+/// path pattern once placeholder names are ignored (spec 9.2).
+fn node_paths_unique(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for s in &ir.services {
+        for n in &s.nodes {
+            let pattern = n
+                .path
+                .split('/')
+                .map(|seg| {
+                    if seg.starts_with('{') && seg.ends_with('}') {
+                        "{}"
+                    } else {
+                        seg
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let here = format!("{}.{}", s.key, n.name);
+            if let Some(prev) = seen.get(&pattern) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("nodes.{}.path", n.name),
+                    format!("`{}` matches the same addresses as node `{prev}`", n.path),
+                ));
+            } else {
+                seen.insert(pattern, here);
+            }
+        }
+    }
+}
+
+/// prost boxes a field that closes a cycle; the Luau and TS emitters do not.
+/// So a type may hold itself, directly or through others, only in a list or map.
+fn cycles(ir: &Ir, d: &mut Vec<Diag>) {
+    for s in &ir.services {
+        for m in s.messages.iter().filter(|m| m.origin == Origin::Type) {
+            let start = (s.key.clone(), m.name.clone());
+            let mut stack = vec![start.clone()];
+            let mut seen = BTreeSet::new();
+            'walk: while let Some((k, n)) = stack.pop() {
+                let Some(msg) = ir.message(&k, &n) else {
+                    continue;
+                };
+                for fl in &msg.fields {
+                    let TypeRef::Named {
+                        service: Some(fk),
+                        name,
+                    } = &fl.ty.ty
+                    else {
+                        continue;
+                    };
+                    if ir.message(fk, name).is_none() {
+                        continue;
+                    }
+                    let next = (fk.clone(), name.clone());
+                    if next == start {
+                        d.push(Diag::new(
+                            &s.file,
+                            format!("types.{}", m.name),
+                            format!("holds itself through `{n}.{}` outside a list or map; make that field a list", fl.name),
+                        ));
+                        break 'walk;
+                    }
+                    if seen.insert(next.clone()) {
+                        stack.push(next);
+                    }
+                }
+            }
+        }
+    }
+}
