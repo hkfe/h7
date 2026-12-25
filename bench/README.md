@@ -1,0 +1,111 @@
+# bench: criterion runner, baselines and regression alarms
+
+The workspace's criterion benches run on the devbox (GitHub runners are too
+noisy). `bench/run.sh` runs them, folds the numbers into
+`bench/results/<crate>.json`, and checks them against the committed baseline
+`bench/baselines/<crate>.json` and the absolute ceilings in
+`bench/alarms.toml`.
+
+| File | What it does |
+|---|---|
+| `run.sh` | Runs each crate's benches 3 times, collects, compares, re-runs failing ids once. |
+| `collect.py` | Reads `target/criterion/**/new/{benchmark,estimates}.json` into the baseline format. |
+| `compare.py` | Result vs baseline vs ceilings; exit 1 on a regression, a ceiling breach or a missing id. |
+| `alarms.toml` | Absolute ceilings (ns) and per-id tolerance overrides. |
+| `baselines/` | One committed `<crate>.json` per crate. |
+| `test_compare.py` | Unit tests for all of the above (`python3 -m unittest bench/test_compare.py`). |
+
+## Running it
+
+From the repo root on the devbox:
+
+```
+bench/run.sh                 # every workspace crate with a benches/ dir
+bench/run.sh h7-wire h7-store
+bench/run.sh --update h7-wire  # write the result over bench/baselines/h7-wire.json
+```
+
+From a Windows clone, through the devbox tool (results come back only on
+stdout):
+
+```
+export PATH="$PATH:/c/Users/heliosfr/AppData/Local/Microsoft/WinGet/Packages/SecretsOPerationS.SOPS_Microsoft.Winget.Source_8wekyb3d8bbwe"
+PYTHONPATH='C:\Users\heliosfr\AppData\Local\Temp\h7-boot\tools' python -m devbox run --timeout 7200 -- bash bench/run.sh --update h7-wire
+```
+
+Each crate prints its result between `=== RESULT <crate>` and `=== END`. To
+commit a new baseline, copy that block (the JSON between the markers) into
+`bench/baselines/<crate>.json`.
+
+Per crate, `run.sh` does this `BENCH_RUNS` (default 3) times:
+
+```
+rm -rf target/criterion
+cargo bench -p <crate> --locked --bench <each bench target> -- \
+  --warm-up-time 2 --measurement-time 5 --sample-size 50 --noplot
+python3 bench/collect.py snapshot target/criterion bench/results/.work/<crate>-<n>.json
+```
+
+Only the bench targets under `benches/` are named, so the lib's libtest
+harness never gets criterion's flags (it rejects them). `BENCH_ARGS`
+replaces the criterion flags, `CARGO` and `PYTHON` the tools.
+
+If any id fails on time, only those ids are run once more (an anchored
+criterion filter) and the re-run value replaces their median (`rerun_ns`
+records it). The crate fails only if the check still fails. Missing ids
+are not re-run.
+
+## Baseline format
+
+```json
+{
+  "crate": "h7-wire",
+  "sha": "<short sha of the measured commit>",
+  "box": "devbox <cores>c <uname -r>",
+  "runs": 3,
+  "measures": {
+    "wire.codec/encode/4096": { "median_ns": 812.4, "runs_ns": [801.0, 812.4, 830.9] }
+  }
+}
+```
+
+`median_ns` is the median over the runs of criterion's
+`median.point_estimate`. Ids are criterion `full_id`s.
+
+## What fails
+
+`compare.py <result> [<baseline>] [--alarms bench/alarms.toml]` exits 1 when:
+
+- a measure's `median_ns` is more than 1.20x its baseline (or the id's
+  `tolerance` in `alarms.toml`);
+- a measure is above its ceiling in `alarms.toml`, whatever the baseline;
+- an id in the baseline is missing from the result (renamed or deleted
+  bench: update the baseline in the same PR).
+
+Ids only in the result print `NEW` and pass. With no baseline file yet only
+the ceilings are checked.
+
+## Adding a bench
+
+1. Add `criterion.workspace = true` under the crate's `[dev-dependencies]`
+   and a `[[bench]] name = "<file>"` / `harness = false` entry.
+2. Write `benches/<file>.rs`. Name groups `<short-crate>.<area>` (for
+   example `wire.codec`), functions `<op>`, and use a parameter for sizes
+   (`encode/4096`). Ids must be unique across the workspace.
+3. Keep each file under about 10 s in test mode: `cargo test --benches`
+   runs every bench once.
+4. Run `bench/run.sh --update <crate>` on the devbox and commit
+   `bench/baselines/<crate>.json` from the printed block.
+
+## Adding a ceiling or tolerance
+
+Add one line per id to `alarms.toml`, under a comment naming the crate:
+
+```toml
+"kernel.runtime/actor_rtt" = 20_000                             # ceiling, ns
+"wire.codec/encode/64" = { tolerance = 1.50 }                   # noisy: allow 50%
+"store.log/wake_cold/2000" = { ceiling_ns = 50_000_000, tolerance = 1.30 }
+```
+
+Ceilings come from the spec (section 1.2) or the spike report (section 4).
+Prefer a looser tolerance on a noisy sub-microsecond bench to deleting it.
