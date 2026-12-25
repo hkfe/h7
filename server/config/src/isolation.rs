@@ -59,7 +59,9 @@ impl FromStr for Level {
             "I2" => Ok(Level::I2),
             "I3" => Ok(Level::I3),
             "I4" => Ok(Level::I4),
-            _ => Err(LevelError { text: text.to_string() }),
+            _ => Err(LevelError {
+                text: text.to_string(),
+            }),
         }
     }
 }
@@ -74,7 +76,11 @@ pub struct Enforce {
 
 impl Enforce {
     /// 0.6.0 enforces I0 and I1 only (spec 8, 14).
-    pub const V0_6: Enforce = Enforce { worktrees: false, os_sandbox: false, remote: false };
+    pub const V0_6: Enforce = Enforce {
+        worktrees: false,
+        os_sandbox: false,
+        remote: false,
+    };
 }
 
 /// A level as asked for, and as it actually runs.
@@ -104,7 +110,10 @@ impl Level {
             Level::I4 if can.remote => Level::I4,
             Level::I3 | Level::I4 => return None,
         };
-        Some(Effective { asked: self, runs_as })
+        Some(Effective {
+            asked: self,
+            runs_as,
+        })
     }
 }
 

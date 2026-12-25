@@ -6,7 +6,9 @@ use h7_config::{
     Source,
 };
 
-const HOST: Host = Host { total_ram_mb: 16_384 };
+const HOST: Host = Host {
+    total_ram_mb: 16_384,
+};
 
 const SPEC_TOML: &str = r#"
 [limits]
@@ -48,14 +50,27 @@ fn defaults_match_the_spec() {
     assert_eq!(l.hot_memory, HotMemory::Auto);
     assert_eq!(l.hot_memory_mb, 6_553); // 40% of 16 384
     assert_eq!(
-        (l.warm_threads, l.mailbox, l.helper_queue, l.helper_timeout_s),
+        (
+            l.warm_threads,
+            l.mailbox,
+            l.helper_queue,
+            l.helper_timeout_s
+        ),
         (500, 1024, 32, 30)
     );
     assert_eq!(
-        (l.plugin_agents, l.sync_window_ms, l.log_size_mb, l.log_files),
+        (
+            l.plugin_agents,
+            l.sync_window_ms,
+            l.log_size_mb,
+            l.log_files
+        ),
         (3, 50, 10, 5)
     );
-    assert_eq!((i.default, i.swarm_workers, i.max), (Level::I0, Level::I2, Level::I3));
+    assert_eq!(
+        (i.default, i.swarm_workers, i.max),
+        (Level::I0, Level::I2, Level::I3)
+    );
 }
 
 #[test]
@@ -98,16 +113,37 @@ fn auto_never_goes_below_the_minimum() {
 
 #[test]
 fn hot_memory_out_of_range_is_refused() {
-    for text in ["[limits]\nhot_memory_mb = 100", "[limits]\nhot_memory_mb = 20000"] {
+    for text in [
+        "[limits]\nhot_memory_mb = 100",
+        "[limits]\nhot_memory_mb = 20000",
+    ] {
         let e = resolve(text).unwrap_err();
-        assert!(matches!(e, ConfigError::Range { key: "hot_memory_mb", .. }), "{text}: {e}");
+        assert!(
+            matches!(
+                e,
+                ConfigError::Range {
+                    key: "hot_memory_mb",
+                    ..
+                }
+            ),
+            "{text}: {e}"
+        );
     }
 }
 
 #[test]
 fn hot_memory_text_other_than_auto_is_refused() {
     let e = resolve("[limits]\nhot_memory_mb = \"lots\"").unwrap_err();
-    assert!(matches!(e, ConfigError::Shape { section: "limits", .. }), "{e}");
+    assert!(
+        matches!(
+            e,
+            ConfigError::Shape {
+                section: "limits",
+                ..
+            }
+        ),
+        "{e}"
+    );
     let why = std::error::Error::source(&e).unwrap().to_string();
     assert!(why.contains("want \"auto\""), "{why}");
 }
@@ -115,8 +151,19 @@ fn hot_memory_text_other_than_auto_is_refused() {
 #[test]
 fn a_number_out_of_range_names_key_value_and_bounds() {
     let e = resolve("[limits]\nmailbox = 0").unwrap_err();
-    assert!(matches!(e, ConfigError::Range { key: "mailbox", value: 0, min: 1, .. }));
-    assert_eq!(e.to_string(), "test: limits.mailbox = 0 must be between 1 and 1048576");
+    assert!(matches!(
+        e,
+        ConfigError::Range {
+            key: "mailbox",
+            value: 0,
+            min: 1,
+            ..
+        }
+    ));
+    assert_eq!(
+        e.to_string(),
+        "test: limits.mailbox = 0 must be between 1 and 1048576"
+    );
     assert_eq!(e.code(), "h7/config_invalid");
     assert_eq!(
         e.next_step(),
@@ -136,24 +183,58 @@ fn every_range_is_checked() {
         ("log_files = 101", "log_files"),
     ] {
         let e = resolve(&format!("[limits]\n{text}")).unwrap_err();
-        assert!(matches!(e, ConfigError::Range { key: k, .. } if k == key), "{text}: {e}");
+        assert!(
+            matches!(e, ConfigError::Range { key: k, .. } if k == key),
+            "{text}: {e}"
+        );
     }
 }
 
 #[test]
 fn unknown_keys_and_wrong_types_are_refused() {
-    for text in ["[limits]\nmailbx = 3", "[limits]\nmailbox = \"big\"", "[limits]\nmailbox = -1"] {
+    for text in [
+        "[limits]\nmailbx = 3",
+        "[limits]\nmailbox = \"big\"",
+        "[limits]\nmailbox = -1",
+    ] {
         let e = resolve(text).unwrap_err();
-        assert!(matches!(e, ConfigError::Shape { section: "limits", .. }), "{text}: {e}");
+        assert!(
+            matches!(
+                e,
+                ConfigError::Shape {
+                    section: "limits",
+                    ..
+                }
+            ),
+            "{text}: {e}"
+        );
     }
     let e = resolve("[isolation]\ndefault = \"I9\"").unwrap_err();
-    assert!(matches!(e, ConfigError::Shape { section: "isolation", .. }), "{e}");
+    assert!(
+        matches!(
+            e,
+            ConfigError::Shape {
+                section: "isolation",
+                ..
+            }
+        ),
+        "{e}"
+    );
 }
 
 #[test]
 fn a_section_that_is_not_a_table_is_refused() {
     let e = resolve("limits = 3").unwrap_err();
-    assert!(matches!(e, ConfigError::NotATable { section: "limits", .. }), "{e}");
+    assert!(
+        matches!(
+            e,
+            ConfigError::NotATable {
+                section: "limits",
+                ..
+            }
+        ),
+        "{e}"
+    );
 }
 
 #[test]
@@ -167,8 +248,20 @@ fn rate_limits_are_typed_per_account_and_model() {
         "[limits.rate]\n\"work/opus\" = 50\n\"home/sonnet\" = { per_minute = 100, burst = 10 }",
     )
     .unwrap();
-    assert_eq!(l.rate().get("work", "opus"), Some(RateLimit { per_minute: 50, burst: 50 }));
-    assert_eq!(l.rate().get("home", "sonnet"), Some(RateLimit { per_minute: 100, burst: 10 }));
+    assert_eq!(
+        l.rate().get("work", "opus"),
+        Some(RateLimit {
+            per_minute: 50,
+            burst: 50
+        })
+    );
+    assert_eq!(
+        l.rate().get("home", "sonnet"),
+        Some(RateLimit {
+            per_minute: 100,
+            burst: 10
+        })
+    );
     assert_eq!(l.rate().get("work", "sonnet"), None);
     assert_eq!(l.rate().len(), 2);
     assert!(resolve("").unwrap().0.rate().is_empty());
@@ -203,39 +296,82 @@ fn limits_serialize() {
 #[test]
 fn a_level_the_build_cannot_enforce_is_refused() {
     let e = resolve("[isolation]\ndefault = \"I3\"").unwrap_err();
-    assert!(matches!(e, ConfigError::Unenforceable { key: "default", level: Level::I3, .. }));
+    assert!(matches!(
+        e,
+        ConfigError::Unenforceable {
+            key: "default",
+            level: Level::I3,
+            ..
+        }
+    ));
 }
 
 #[test]
 fn a_level_above_max_is_refused() {
     let e = resolve("[isolation]\ndefault = \"I4\"").unwrap_err();
-    assert!(matches!(e, ConfigError::AboveMax { key: "default", level: Level::I4, max: Level::I3, .. }));
+    assert!(matches!(
+        e,
+        ConfigError::AboveMax {
+            key: "default",
+            level: Level::I4,
+            max: Level::I3,
+            ..
+        }
+    ));
     let e = resolve("[isolation]\nmax = \"I1\"\nswarm_workers = \"I2\"").unwrap_err();
-    assert!(matches!(e, ConfigError::AboveMax { key: "swarm_workers", .. }));
+    assert!(matches!(
+        e,
+        ConfigError::AboveMax {
+            key: "swarm_workers",
+            ..
+        }
+    ));
 }
 
 #[test]
 fn an_above_max_error_names_both_layers() {
     let mut base = Partial::default();
     let mut origins = Origins::default();
-    base.merge(layer("[isolation]\nswarm_workers = \"I2\"").unwrap(), &Source::Inline("a"), &mut origins);
-    base.merge(layer("[isolation]\nmax = \"I1\"").unwrap(), &Source::Inline("b"), &mut origins);
+    base.merge(
+        layer("[isolation]\nswarm_workers = \"I2\"").unwrap(),
+        &Source::Inline("a"),
+        &mut origins,
+    );
+    base.merge(
+        layer("[isolation]\nmax = \"I1\"").unwrap(),
+        &Source::Inline("b"),
+        &mut origins,
+    );
     let e = base.resolve(&origins, HOST).unwrap_err();
-    assert_eq!(e.to_string(), "a: isolation.swarm_workers = I2 is stricter than isolation.max = I1 (set by b)");
+    assert_eq!(
+        e.to_string(),
+        "a: isolation.swarm_workers = I2 is stricter than isolation.max = I1 (set by b)"
+    );
 }
 
 #[test]
 fn the_default_swarm_level_follows_a_lower_max() {
     let (_, i) = resolve("[isolation]\nmax = \"I1\"").unwrap();
-    assert_eq!((i.default, i.swarm_workers, i.max), (Level::I0, Level::I1, Level::I1));
+    assert_eq!(
+        (i.default, i.swarm_workers, i.max),
+        (Level::I0, Level::I1, Level::I1)
+    );
 }
 
 #[test]
 fn a_later_layer_wins_and_origins_say_who_set_what() {
     let mut base = Partial::default();
     let mut origins = Origins::default();
-    base.merge(layer("[limits]\nmailbox = 10\nwarm_threads = 7").unwrap(), &Source::Inline("a"), &mut origins);
-    base.merge(layer("[limits]\nmailbox = 20").unwrap(), &Source::Inline("b"), &mut origins);
+    base.merge(
+        layer("[limits]\nmailbox = 10\nwarm_threads = 7").unwrap(),
+        &Source::Inline("a"),
+        &mut origins,
+    );
+    base.merge(
+        layer("[limits]\nmailbox = 20").unwrap(),
+        &Source::Inline("b"),
+        &mut origins,
+    );
     let (l, _) = base.resolve(&origins, HOST).unwrap();
     assert_eq!((l.mailbox, l.warm_threads), (20, 7));
     assert_eq!(origins.of("limits.mailbox"), Source::Inline("b"));
@@ -259,19 +395,38 @@ fn levels_order_by_strictness_and_parse() {
 #[test]
 fn what_0_6_enforces() {
     let v = Enforce::V0_6;
-    assert_eq!(Level::I0.enforce(v), Some(Effective { asked: Level::I0, runs_as: Level::I0 }));
-    assert_eq!(Level::I1.enforce(v), Some(Effective { asked: Level::I1, runs_as: Level::I1 }));
+    assert_eq!(
+        Level::I0.enforce(v),
+        Some(Effective {
+            asked: Level::I0,
+            runs_as: Level::I0
+        })
+    );
+    assert_eq!(
+        Level::I1.enforce(v),
+        Some(Effective {
+            asked: Level::I1,
+            runs_as: Level::I1
+        })
+    );
     let i2 = Level::I2.enforce(v).unwrap();
     assert_eq!(i2.runs_as, Level::I1);
     assert!(i2.fell_back());
     assert_eq!(Level::I3.enforce(v), None);
     assert_eq!(Level::I4.enforce(v), None);
-    let all = Enforce { worktrees: true, os_sandbox: true, remote: true };
+    let all = Enforce {
+        worktrees: true,
+        os_sandbox: true,
+        remote: true,
+    };
     assert_eq!(Level::I4.enforce(all).map(|e| e.runs_as), Some(Level::I4));
 }
 
 #[test]
 fn source_names_read_well() {
     assert_eq!(Source::Default.to_string(), "the built-in default");
-    assert_eq!(Source::Env("H7_LIMITS_MAILBOX".into()).to_string(), "environment variable H7_LIMITS_MAILBOX");
+    assert_eq!(
+        Source::Env("H7_LIMITS_MAILBOX".into()).to_string(),
+        "environment variable H7_LIMITS_MAILBOX"
+    );
 }

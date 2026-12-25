@@ -1,4 +1,7 @@
 //! Why settings could not be loaded. Every variant is `h7/config_invalid`.
+//!
+//! The TOML errors are boxed: unboxed, `ConfigError` is over clippy's
+//! `result_large_err` limit (128 bytes).
 
 use crate::{Level, Source};
 
@@ -16,25 +19,47 @@ pub enum ConfigError {
     Toml {
         at: Source,
         #[source]
-        error: toml::de::Error,
+        error: Box<toml::de::Error>,
     },
     #[error("{at}: [{section}] is not valid")]
     Shape {
         at: Source,
         section: &'static str,
         #[source]
-        error: toml::de::Error,
+        error: Box<toml::de::Error>,
     },
     #[error("{at}: {section} must be a table")]
     NotATable { at: Source, section: &'static str },
     #[error("{at}: limits.{key} = {value} must be between {min} and {max}")]
-    Range { at: Source, key: &'static str, value: u64, min: u64, max: u64 },
+    Range {
+        at: Source,
+        key: &'static str,
+        value: u64,
+        min: u64,
+        max: u64,
+    },
     #[error("{at}: limits.rate.\"{key}\": {problem}")]
-    Rate { at: Source, key: String, problem: &'static str },
-    #[error("{at}: isolation.{key} = {level} is stricter than isolation.max = {max} (set by {max_at})")]
-    AboveMax { at: Source, key: &'static str, level: Level, max: Level, max_at: Source },
+    Rate {
+        at: Source,
+        key: String,
+        problem: &'static str,
+    },
+    #[error(
+        "{at}: isolation.{key} = {level} is stricter than isolation.max = {max} (set by {max_at})"
+    )]
+    AboveMax {
+        at: Source,
+        key: &'static str,
+        level: Level,
+        max: Level,
+        max_at: Source,
+    },
     #[error("{at}: isolation.{key} = {level} cannot be enforced yet")]
-    Unenforceable { at: Source, key: &'static str, level: Level },
+    Unenforceable {
+        at: Source,
+        key: &'static str,
+        level: Level,
+    },
 }
 
 impl ConfigError {
@@ -52,18 +77,18 @@ impl ConfigError {
                 "check the key names and types in [{section}]; remove a key to use its default"
             ),
             ConfigError::NotATable { section, .. } => format!("write it as a [{section}] table"),
-            ConfigError::Range { key, min, max, .. } => format!(
-                "set limits.{key} between {min} and {max}, or remove it to use the default"
-            ),
+            ConfigError::Range { key, min, max, .. } => {
+                format!("set limits.{key} between {min} and {max}, or remove it to use the default")
+            }
             ConfigError::Rate { key, .. } => format!(
                 "write limits.rate.\"{key}\" as \"<account>/<model>\" = 50 or {{ per_minute = 50, burst = 10 }}"
             ),
             ConfigError::AboveMax { key, .. } => {
                 format!("lower isolation.{key} or raise isolation.max")
             }
-            ConfigError::Unenforceable { key, .. } => format!(
-                "set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
-            ),
+            ConfigError::Unenforceable { key, .. } => {
+                format!("set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)")
+            }
         }
     }
 }

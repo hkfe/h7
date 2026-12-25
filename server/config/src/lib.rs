@@ -14,6 +14,6 @@ pub use error::{CONFIG_INVALID, ConfigError};
 pub use host::Host;
 pub use isolation::{Effective, Enforce, Isolation, Level};
 pub use limits::{HotMemory, Limits};
-pub use rate::{RateLimit, RateLimits};
 pub use partial::{Partial, PartialIsolation, PartialLimits};
+pub use rate::{RateLimit, RateLimits};
 pub use source::{Origins, Source};

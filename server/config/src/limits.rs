@@ -67,17 +67,49 @@ pub struct Range {
     pub max: u64,
 }
 
-pub const WARM_THREADS: Range = Range { key: "warm_threads", min: 0, max: 1_000_000 };
-pub const MAILBOX: Range = Range { key: "mailbox", min: 1, max: 1_048_576 };
-pub const HELPER_QUEUE: Range = Range { key: "helper_queue", min: 1, max: 65_536 };
-pub const HELPER_TIMEOUT_S: Range = Range { key: "helper_timeout_s", min: 1, max: 3_600 };
-pub const PLUGIN_AGENTS: Range = Range { key: "plugin_agents", min: 0, max: 64 };
+pub const WARM_THREADS: Range = Range {
+    key: "warm_threads",
+    min: 0,
+    max: 1_000_000,
+};
+pub const MAILBOX: Range = Range {
+    key: "mailbox",
+    min: 1,
+    max: 1_048_576,
+};
+pub const HELPER_QUEUE: Range = Range {
+    key: "helper_queue",
+    min: 1,
+    max: 65_536,
+};
+pub const HELPER_TIMEOUT_S: Range = Range {
+    key: "helper_timeout_s",
+    min: 1,
+    max: 3_600,
+};
+pub const PLUGIN_AGENTS: Range = Range {
+    key: "plugin_agents",
+    min: 0,
+    max: 64,
+};
 /// 0 would sync on the send path (spec 1.2: zero syncs there).
-pub const SYNC_WINDOW_MS: Range = Range { key: "sync_window_ms", min: 1, max: 5_000 };
-pub const LOG_SIZE_MB: Range = Range { key: "log_size_mb", min: 1, max: 1_024 };
+pub const SYNC_WINDOW_MS: Range = Range {
+    key: "sync_window_ms",
+    min: 1,
+    max: 5_000,
+};
+pub const LOG_SIZE_MB: Range = Range {
+    key: "log_size_mb",
+    min: 1,
+    max: 1_024,
+};
 /// Old logs kept besides `server.log` (`server.log.1` newest), so
 /// `log_files = 5` means at most 6 files on disk.
-pub const LOG_FILES: Range = Range { key: "log_files", min: 1, max: 100 };
+pub const LOG_FILES: Range = Range {
+    key: "log_files",
+    min: 1,
+    max: 100,
+};
 
 /// `[limits]`, resolved. Serializable for `/log`-style views; live queue
 /// depths ("3 waiting") come from Plan 9's limits keeper, not from here.

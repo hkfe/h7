@@ -15,7 +15,9 @@ impl Host {
         let sys = System::new_with_specifics(
             RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()),
         );
-        Host { total_ram_mb: sys.total_memory() / (1024 * 1024) }
+        Host {
+            total_ram_mb: sys.total_memory() / (1024 * 1024),
+        }
     }
 
     /// `hot_memory_mb = "auto"`: 40% of RAM, at least the minimum, or the

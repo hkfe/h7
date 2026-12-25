@@ -49,10 +49,19 @@ fn section<T: DeserializeOwned + Default>(
 ) -> Result<T, ConfigError> {
     match root.get(name) {
         None => Ok(T::default()),
-        Some(toml::Value::Table(table)) => toml::Value::Table(table.clone())
-            .try_into()
-            .map_err(|error| ConfigError::Shape { at: at.clone(), section: name, error }),
-        Some(_) => Err(ConfigError::NotATable { at: at.clone(), section: name }),
+        Some(toml::Value::Table(table)) => {
+            toml::Value::Table(table.clone())
+                .try_into()
+                .map_err(|error| ConfigError::Shape {
+                    at: at.clone(),
+                    section: name,
+                    error: Box::new(error),
+                })
+        }
+        Some(_) => Err(ConfigError::NotATable {
+            at: at.clone(),
+            section: name,
+        }),
     }
 }
 
@@ -80,10 +89,24 @@ impl Partial {
     /// records `at` for it. `[limits.rate]` merges key by key.
     pub fn merge(&mut self, top: Partial, at: &Source, origins: &mut Origins) {
         let l = top.limits;
-        lay!(self.limits, l, origins, at, "limits", [
-            hot_memory_mb, warm_threads, mailbox, helper_queue, helper_timeout_s,
-            plugin_agents, sync_window_ms, log_size_mb, log_files
-        ]);
+        lay!(
+            self.limits,
+            l,
+            origins,
+            at,
+            "limits",
+            [
+                hot_memory_mb,
+                warm_threads,
+                mailbox,
+                helper_queue,
+                helper_timeout_s,
+                plugin_agents,
+                sync_window_ms,
+                log_size_mb,
+                log_files
+            ]
+        );
         if let Some(rate) = l.rate {
             let base = self.limits.rate.get_or_insert_with(toml::Table::new);
             for (key, value) in rate {
@@ -92,19 +115,38 @@ impl Partial {
             }
         }
         let i = top.isolation;
-        lay!(self.isolation, i, origins, at, "isolation", [default, swarm_workers, max]);
+        lay!(
+            self.isolation,
+            i,
+            origins,
+            at,
+            "isolation",
+            [default, swarm_workers, max]
+        );
     }
 
     /// Fills defaults and checks every value; errors name the layer that
     /// set the bad value.
-    pub fn resolve(self, origins: &Origins, host: Host) -> Result<(Limits, Isolation), ConfigError> {
+    pub fn resolve(
+        self,
+        origins: &Origins,
+        host: Host,
+    ) -> Result<(Limits, Isolation), ConfigError> {
         let p = self.limits;
         let hot_memory = p.hot_memory_mb.unwrap_or(HotMemory::Auto);
         let hot_memory_mb = match hot_memory {
             HotMemory::Auto => host.auto_hot_memory_mb(),
             HotMemory::Mb(mb) => {
-                let max = if host.total_ram_mb > 0 { host.total_ram_mb } else { u64::MAX };
-                let range = Range { key: "hot_memory_mb", min: limits::HOT_MEMORY_MIN_MB, max };
+                let max = if host.total_ram_mb > 0 {
+                    host.total_ram_mb
+                } else {
+                    u64::MAX
+                };
+                let range = Range {
+                    key: "hot_memory_mb",
+                    min: limits::HOT_MEMORY_MIN_MB,
+                    max,
+                };
                 check(origins, range, mb)?;
                 mb
             }
@@ -112,23 +154,43 @@ impl Partial {
         let limits = Limits {
             hot_memory,
             hot_memory_mb,
-            warm_threads: num(origins, limits::WARM_THREADS, p.warm_threads, lim::WARM_THREADS)?,
+            warm_threads: num(
+                origins,
+                limits::WARM_THREADS,
+                p.warm_threads,
+                lim::WARM_THREADS,
+            )?,
             mailbox: num(origins, limits::MAILBOX, p.mailbox, lim::MAILBOX)?,
-            helper_queue: num(origins, limits::HELPER_QUEUE, p.helper_queue, lim::HELPER_QUEUE)?,
+            helper_queue: num(
+                origins,
+                limits::HELPER_QUEUE,
+                p.helper_queue,
+                lim::HELPER_QUEUE,
+            )?,
             helper_timeout_s: num(
                 origins,
                 limits::HELPER_TIMEOUT_S,
                 p.helper_timeout_s,
                 lim::HELPER_TIMEOUT_S,
             )?,
-            plugin_agents: num(origins, limits::PLUGIN_AGENTS, p.plugin_agents, lim::PLUGIN_AGENTS)?,
+            plugin_agents: num(
+                origins,
+                limits::PLUGIN_AGENTS,
+                p.plugin_agents,
+                lim::PLUGIN_AGENTS,
+            )?,
             sync_window_ms: num(
                 origins,
                 limits::SYNC_WINDOW_MS,
                 p.sync_window_ms,
                 lim::SYNC_WINDOW_MS,
             )?,
-            log_size_mb: num(origins, limits::LOG_SIZE_MB, p.log_size_mb, lim::LOG_SIZE_MB)?,
+            log_size_mb: num(
+                origins,
+                limits::LOG_SIZE_MB,
+                p.log_size_mb,
+                lim::LOG_SIZE_MB,
+            )?,
             log_files: num(origins, limits::LOG_FILES, p.log_files, lim::LOG_FILES)?,
             rate: RateLimits::parse(&p.rate.unwrap_or_default(), origins)?,
         };
@@ -136,7 +198,12 @@ impl Partial {
     }
 }
 
-fn num(origins: &Origins, range: Range, set: Option<u32>, default: u32) -> Result<u32, ConfigError> {
+fn num(
+    origins: &Origins,
+    range: Range,
+    set: Option<u32>,
+    default: u32,
+) -> Result<u32, ConfigError> {
     let value = set.unwrap_or(default);
     check(origins, range, u64::from(value))?;
     Ok(value)
@@ -165,11 +232,21 @@ fn resolve_isolation(p: PartialIsolation, origins: &Origins) -> Result<Isolation
         let at = origins.of(&format!("isolation.{key}"));
         if level > max {
             let max_at = origins.of("isolation.max");
-            return Err(ConfigError::AboveMax { at, key, level, max, max_at });
+            return Err(ConfigError::AboveMax {
+                at,
+                key,
+                level,
+                max,
+                max_at,
+            });
         }
         if level.enforce(Enforce::V0_6).is_none() {
             return Err(ConfigError::Unenforceable { at, key, level });
         }
     }
-    Ok(Isolation { default, swarm_workers, max })
+    Ok(Isolation {
+        default,
+        swarm_workers,
+        max,
+    })
 }
