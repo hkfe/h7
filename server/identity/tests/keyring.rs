@@ -95,3 +95,91 @@ fn a_broken_file_is_a_coded_error() {
     assert!(matches!(err, IdentityError::BadKeyring { .. }));
     assert!(err.to_string().starts_with("h7/identity_bad_keyring"));
 }
+
+fn write_known(home: &std::path::Path, text: &str) {
+    let dir = home.join("identity");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("known.toml"), text).unwrap();
+}
+
+fn entry(petname: &str, kind: &str, public: &str) -> String {
+    format!("[[key]]\npetname = {petname:?}\nkind = \"{kind}\"\npublic = \"{public}\"\n\n")
+}
+
+#[test]
+fn a_key_listed_twice_is_a_bad_keyring() {
+    let home = tempfile::tempdir().unwrap();
+    let hex = key(1).to_hex();
+    write_known(
+        home.path(),
+        &(entry("a", "node", &hex) + &entry("b", "node", &hex)),
+    );
+    let err = Keyring::open(home.path()).unwrap_err();
+    assert!(matches!(err, IdentityError::BadKeyring { .. }));
+    assert!(err.to_string().contains("key listed twice"), "{err}");
+}
+
+#[test]
+fn a_bad_petname_in_the_file_is_escaped_in_the_error() {
+    let home = tempfile::tempdir().unwrap();
+    write_known(
+        home.path(),
+        &format!(
+            "[[key]]\npetname = \"\\u001b[31mEVIL\\nline2\"\nkind = \"node\"\npublic = \"{}\"\n",
+            key(1).to_hex()
+        ),
+    );
+    let err = Keyring::open(home.path()).unwrap_err();
+    let text = err.to_string();
+    assert!(matches!(err, IdentityError::BadKeyring { .. }));
+    assert!(text.contains("bad petname"), "{text}");
+    assert!(!text.contains('\u{1b}') && !text.contains('\n'), "{text:?}");
+}
+
+#[test]
+fn a_bad_public_key_with_a_valid_kind_is_a_bad_keyring() {
+    let home = tempfile::tempdir().unwrap();
+    write_known(home.path(), &entry("x", "node", "00"));
+    let err = Keyring::open(home.path()).unwrap_err();
+    assert!(matches!(err, IdentityError::BadKeyring { .. }));
+    assert!(err.to_string().contains("bad public key"), "{err}");
+}
+
+#[test]
+fn a_file_error_carries_one_code() {
+    let home = tempfile::tempdir().unwrap();
+    write_known(
+        home.path(),
+        &(entry("a", "node", &key(1).to_hex()) + &entry("a", "node", &key(2).to_hex())),
+    );
+    let text = Keyring::open(home.path()).unwrap_err().to_string();
+    assert!(text.starts_with("h7/identity_bad_keyring"), "{text}");
+    assert_eq!(text.matches("h7/").count(), 1, "{text}");
+}
+
+#[test]
+fn renaming_a_key_frees_its_old_petname() {
+    let home = tempfile::tempdir().unwrap();
+    let mut ring = Keyring::open(home.path()).unwrap();
+    ring.add(key(1), KeyKind::Node, "old").unwrap();
+    ring.add(key(1), KeyKind::Node, "new").unwrap();
+    assert!(ring.by_petname(KeyKind::Node, "old").is_none());
+    assert_eq!(ring.get(&key(1).fingerprint()).unwrap().petname, "new");
+    ring.add(key(2), KeyKind::Node, "old").unwrap();
+    assert_eq!(ring.of_kind(KeyKind::Node).count(), 2);
+}
+
+#[test]
+fn save_is_byte_stable() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("identity").join("known.toml");
+    let mut ring = Keyring::open(home.path()).unwrap();
+    for seed in [5, 1, 3] {
+        ring.add(key(seed), KeyKind::Node, &format!("n{seed}"))
+            .unwrap();
+    }
+    ring.save().unwrap();
+    let first = std::fs::read(&path).unwrap();
+    Keyring::open(home.path()).unwrap().save().unwrap();
+    assert_eq!(first, std::fs::read(&path).unwrap());
+}

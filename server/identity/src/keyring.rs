@@ -55,15 +55,23 @@ impl Keyring {
             path: path.clone(),
             keys: BTreeMap::new(),
         };
-        for entry in file.keys {
+        for (n, entry) in file.keys.iter().enumerate() {
+            // The petname is not checked yet, so it is quoted with escapes:
+            // a hand-edited file must not put control characters in logs.
             let bad = |reason: &str| IdentityError::BadKeyring {
                 path: path.clone(),
-                reason: format!("{}: {reason}", entry.petname),
+                reason: format!("key {} ({:?}): {reason}", n + 1, entry.petname),
             };
+            check_name(&entry.petname).map_err(|_| bad("bad petname"))?;
             let kind = KeyKind::parse(&entry.kind).ok_or_else(|| bad("unknown kind"))?;
             let key = PublicKey::from_hex(&entry.public).map_err(|_| bad("bad public key"))?;
-            ring.add(key, kind, &entry.petname)
-                .map_err(|e| bad(&e.to_string()))?;
+            if ring.get(&key.fingerprint()).is_some() {
+                return Err(bad("key listed twice"));
+            }
+            ring.add(key, kind, &entry.petname).map_err(|e| match e {
+                IdentityError::PetnameTaken(_) => bad("petname already names another key"),
+                other => bad(&other.to_string()),
+            })?;
         }
         Ok(ring)
     }
