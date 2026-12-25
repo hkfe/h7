@@ -55,12 +55,18 @@ fn rejects_bad() {
     assert_eq!(MsgId::from_slice(&[]), Err(MsgIdError::Length(0)));
     assert_eq!("abc".parse::<MsgId>(), Err(MsgIdError::Hex));
     assert_eq!("A".repeat(32).parse::<MsgId>(), Err(MsgIdError::Hex));
-    assert_eq!(format!("+{}", "0".repeat(31)).parse::<MsgId>(), Err(MsgIdError::Hex));
+    assert_eq!(
+        format!("+{}", "0".repeat(31)).parse::<MsgId>(),
+        Err(MsgIdError::Hex)
+    );
 }
 
 #[test]
 fn generate_uses_the_clock() {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
     let ms = MsgId::generate().unix_ms();
     assert!(ms.abs_diff(now) < 60_000, "{ms} vs {now}");
 }
@@ -80,7 +86,10 @@ fn threads_do_not_collide() {
     let handles: Vec<_> = (0..4)
         .map(|_| std::thread::spawn(|| (0..2_000).map(|_| MsgId::generate()).collect::<Vec<_>>()))
         .collect();
-    let mut all: Vec<MsgId> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
+    let mut all: Vec<MsgId> = handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .collect();
     let n = all.len();
     all.sort();
     all.dedup();
