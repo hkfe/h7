@@ -50,8 +50,7 @@ struct Futures {
 /// loads: app data is never set later, while a call may hold a reference
 /// to it.
 pub fn install(lua: &Lua) -> mlua::Result<()> {
-    let pending =
-        lua.create_function(|_, f: AnyUserData| Ok(f.borrow::<Future>()?.0.pending()))?;
+    let pending = lua.create_function(|_, f: AnyUserData| Ok(f.borrow::<Future>()?.0.pending()))?;
     let signal_of = lua.create_function(|lua, f: AnyUserData| {
         let signal = f.borrow::<Future>()?.0.signal.clone();
         lua.create_userdata(signal)
