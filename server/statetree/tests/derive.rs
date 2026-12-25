@@ -8,9 +8,9 @@ use bytes::Bytes;
 use h7_kernel::{Address, Hash, LogEntry};
 use std::collections::HashMap;
 
+use h7_statetree::Value;
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Op, Tx, child};
 use h7_statetree::traits::TreeRead;
-use h7_statetree::Value;
 use support::*;
 
 /// A tiny `TreeRead`, so this task does not wait for Task 3's `StateTree` (review C6).
@@ -47,7 +47,10 @@ impl Deriver for Tokens {
         1
     }
     fn derive(&self, thread: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
-        let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload { kind: e.kind.clone(), why: "want 8 bytes".into() })?;
+        let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload {
+            kind: e.kind.clone(),
+            why: "want 8 bytes".into(),
+        })?;
         tx.add(thread, "tokens", i64::from_le_bytes(n));
         if tx.get(thread, "status").is_none() {
             tx.set(thread, "status", "running");
@@ -66,7 +69,10 @@ impl Deriver for Spawn {
     }
     fn derive(&self, thread: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
         if e.kind == "spawn" {
-            let id = std::str::from_utf8(&e.payload).map_err(|err| DeriveError::Payload { kind: e.kind.clone(), why: err.to_string() })?;
+            let id = std::str::from_utf8(&e.payload).map_err(|err| DeriveError::Payload {
+                kind: e.kind.clone(),
+                why: err.to_string(),
+            })?;
             tx.set(&child(thread, "agent", id)?, "status", "running");
         }
         Ok(())
@@ -84,7 +90,11 @@ fn tx_sees_its_own_pending_ops() {
     assert_eq!(tx.get(&t, "tokens"), Some(Value::U64(8)));
     tx.set(&t, "tokens", Value::U64(1));
     tx.add(&t, "tokens", -4);
-    assert_eq!(tx.get(&t, "tokens"), Some(Value::U64(0)), "u64 clamps at zero");
+    assert_eq!(
+        tx.get(&t, "tokens"),
+        Some(Value::U64(0)),
+        "u64 clamps at zero"
+    );
     tx.remove(&t);
     assert_eq!(tx.get(&t, "tokens"), None);
     assert_eq!(tx.ops().len(), 4);
@@ -100,16 +110,33 @@ fn derivers_dispatch_by_kind_in_the_order_added() {
     assert_ne!(d.rules(), r1, "rules change with every deriver");
     assert!(d.handles("spawn") && d.handles("usage") && !d.handles("nope"));
     let t = a("h7://you/laptop/thread/1");
-    let ops = d.derive(&tree, &t, &entry(1, "usage", &7i64.to_le_bytes())).unwrap();
+    let ops = d
+        .derive(&tree, &t, &entry(1, "usage", &7i64.to_le_bytes()))
+        .unwrap();
     assert_eq!(
         ops,
         vec![
-            Op::Add { addr: t.clone(), prop: "tokens".into(), n: 7 },
-            Op::Set { addr: t.clone(), prop: "status".into(), value: "running".into() },
+            Op::Add {
+                addr: t.clone(),
+                prop: "tokens".into(),
+                n: 7
+            },
+            Op::Set {
+                addr: t.clone(),
+                prop: "status".into(),
+                value: "running".into()
+            },
         ]
     );
     let ops = d.derive(&tree, &t, &entry(2, "spawn", b"7")).unwrap();
-    assert_eq!(ops, vec![Op::Set { addr: a("h7://you/laptop/thread/1/agent/7"), prop: "status".into(), value: "running".into() }]);
+    assert_eq!(
+        ops,
+        vec![Op::Set {
+            addr: a("h7://you/laptop/thread/1/agent/7"),
+            prop: "status".into(),
+            value: "running".into()
+        }]
+    );
     assert_eq!(d.derive(&tree, &t, &entry(3, "nope", b"")).unwrap(), vec![]);
 }
 
@@ -120,9 +147,20 @@ fn errors_name_the_entry_kind() {
     d.add(Arc::new(Tokens));
     d.add(Arc::new(Spawn));
     let t = a("h7://you/laptop/thread/1");
-    let err = d.derive(&tree, &t, &entry(1, "usage", b"short")).unwrap_err();
-    assert_eq!(err, DeriveError::Payload { kind: "usage".into(), why: "want 8 bytes".into() });
-    assert!(matches!(d.derive(&tree, &t, &entry(2, "spawn", b"a/b")), Err(DeriveError::Address(_))));
+    let err = d
+        .derive(&tree, &t, &entry(1, "usage", b"short"))
+        .unwrap_err();
+    assert_eq!(
+        err,
+        DeriveError::Payload {
+            kind: "usage".into(),
+            why: "want 8 bytes".into()
+        }
+    );
+    assert!(matches!(
+        d.derive(&tree, &t, &entry(2, "spawn", b"a/b")),
+        Err(DeriveError::Address(_))
+    ));
 }
 
 #[test]

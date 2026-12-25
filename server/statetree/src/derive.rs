@@ -11,9 +11,19 @@ use crate::value::Value;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Op {
-    Set { addr: Address, prop: String, value: Value },
-    Add { addr: Address, prop: String, n: i64 },
-    Remove { addr: Address },
+    Set {
+        addr: Address,
+        prop: String,
+        value: Value,
+    },
+    Add {
+        addr: Address,
+        prop: String,
+        n: i64,
+    },
+    Remove {
+        addr: Address,
+    },
 }
 
 pub struct Tx<'a> {
@@ -39,17 +49,28 @@ pub(crate) fn add_value(cur: Option<&Value>, n: i64) -> Value {
 
 impl<'a> Tx<'a> {
     pub fn new(read: &'a dyn TreeRead) -> Tx<'a> {
-        Tx { read, ops: Vec::new() }
+        Tx {
+            read,
+            ops: Vec::new(),
+        }
     }
 
     pub fn get(&self, addr: &Address, prop: &str) -> Option<Value> {
         let mut cur = self.read.get(addr, prop).filter(|v| !v.is_null()).cloned();
         for op in &self.ops {
             match op {
-                Op::Set { addr: a, prop: p, value } if a == addr && p == prop => {
+                Op::Set {
+                    addr: a,
+                    prop: p,
+                    value,
+                } if a == addr && p == prop => {
                     cur = (!value.is_null()).then(|| value.clone());
                 }
-                Op::Add { addr: a, prop: p, n } if a == addr && p == prop => cur = Some(add_value(cur.as_ref(), *n)),
+                Op::Add {
+                    addr: a,
+                    prop: p,
+                    n,
+                } if a == addr && p == prop => cur = Some(add_value(cur.as_ref(), *n)),
                 Op::Remove { addr: a } if addr.is_within(a) => cur = None,
                 _ => {}
             }
@@ -58,11 +79,19 @@ impl<'a> Tx<'a> {
     }
 
     pub fn set(&mut self, addr: &Address, prop: &str, value: impl Into<Value>) {
-        self.ops.push(Op::Set { addr: addr.clone(), prop: prop.to_owned(), value: value.into() });
+        self.ops.push(Op::Set {
+            addr: addr.clone(),
+            prop: prop.to_owned(),
+            value: value.into(),
+        });
     }
 
     pub fn add(&mut self, addr: &Address, prop: &str, n: i64) {
-        self.ops.push(Op::Add { addr: addr.clone(), prop: prop.to_owned(), n });
+        self.ops.push(Op::Add {
+            addr: addr.clone(),
+            prop: prop.to_owned(),
+            n,
+        });
     }
 
     pub fn remove(&mut self, addr: &Address) {
@@ -94,7 +123,12 @@ pub trait Deriver: Send + Sync + 'static {
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
-    fn derive(&self, thread: &Address, entry: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError>;
+    fn derive(
+        &self,
+        thread: &Address,
+        entry: &LogEntry,
+        tx: &mut Tx<'_>,
+    ) -> Result<(), DeriveError>;
 }
 
 #[derive(Clone, Default)]
@@ -109,8 +143,15 @@ impl Derivers {
     }
 
     pub fn add(&mut self, d: Arc<dyn Deriver>) {
-        let name = d.name().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-        self.rules = self.rules.wrapping_mul(31).wrapping_add(d.rules()).wrapping_add(name).wrapping_add(1);
+        let name = d.name().bytes().fold(0x811c_9dc5u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
+        self.rules = self
+            .rules
+            .wrapping_mul(31)
+            .wrapping_add(d.rules())
+            .wrapping_add(name)
+            .wrapping_add(1);
         for kind in d.kinds() {
             self.by_kind.entry(*kind).or_default().push(d.clone());
         }
@@ -124,7 +165,12 @@ impl Derivers {
         self.by_kind.contains_key(kind)
     }
 
-    pub fn derive(&self, read: &dyn TreeRead, thread: &Address, entry: &LogEntry) -> Result<Vec<Op>, DeriveError> {
+    pub fn derive(
+        &self,
+        read: &dyn TreeRead,
+        thread: &Address,
+        entry: &LogEntry,
+    ) -> Result<Vec<Op>, DeriveError> {
         let Some(list) = self.by_kind.get(entry.kind.as_str()) else {
             return Ok(Vec::new());
         };
@@ -137,5 +183,7 @@ impl Derivers {
 }
 
 pub fn child(parent: &Address, kind: &str, id: &str) -> Result<Address, DeriveError> {
-    parent.child(kind, id).map_err(|e| DeriveError::Address(format!("{parent} {kind}/{id}: {e}")))
+    parent
+        .child(kind, id)
+        .map_err(|e| DeriveError::Address(format!("{parent} {kind}/{id}: {e}")))
 }
