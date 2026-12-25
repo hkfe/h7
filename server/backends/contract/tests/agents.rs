@@ -271,6 +271,40 @@ fn a_task_end_interrupts_its_whole_branch_deepest_first() {
 }
 
 #[test]
+fn a_first_start_never_puts_an_agent_under_itself() {
+    // Found by contract_props: the agent was its own parent.
+    let mut tree = AgentTree::new();
+    let spawned = tree.spawn(task("a", Some("a"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("a"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [(None, "a".into(), SubagentStatus::Completed, "done".into())]
+    );
+
+    // child names parent before parent starts; parent's start names
+    // child as its parent: parent goes under the main agent instead of
+    // making a loop, and child ends before it.
+    let mut tree = AgentTree::new();
+    tree.spawn(task("child", Some("parent"), false));
+    let spawned = tree.spawn(task("parent", Some("child"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("parent"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [
+            (
+                Some("parent".into()),
+                "child".into(),
+                SubagentStatus::Interrupted,
+                String::new()
+            ),
+            (None, "parent".into(), SubagentStatus::Completed, "done".into()),
+        ]
+    );
+}
+
+#[test]
 fn a_correction_never_puts_an_agent_under_itself() {
     let mut tree = AgentTree::new();
     tree.spawn(task("bg", None, true));
