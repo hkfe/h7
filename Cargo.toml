@@ -6,6 +6,7 @@ members = [
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
     "server/warden",
+    "server/kernel",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
 exclude = ["devtools/fuzz", "spike"]
@@ -20,7 +21,14 @@ license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
+blake3 = "1"
+bytes = "1"
+hex = "0.4"
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+prost = "0.14"
+prost-build = "0.14"
+protox = "0.9"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 tempfile = "3"
@@ -28,6 +36,7 @@ thiserror = "2"
 tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 toml = "0.9"
 unicode-segmentation = "1.12"
+uuid = { version = "1", default-features = false, features = ["std", "v7"] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
