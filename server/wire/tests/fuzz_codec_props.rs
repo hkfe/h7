@@ -18,8 +18,8 @@ use bytes::{Bytes, BytesMut};
 use h7_kernel::{Address, Envelope, Grant, Kind, MsgId};
 use h7_wire::frame::{FrameCodec, write_frame};
 use h7_wire::{WireError, codec, json};
-use prost::Message;
 use proptest::prelude::*;
+use prost::Message;
 use tokio_util::codec::Encoder;
 
 fn raw() -> impl Strategy<Value = Vec<u8>> {
@@ -121,9 +121,13 @@ fn a_grant_token_over_the_frame_limit_is_refused_without_writing() {
         assert!(enc.len() > max);
         assert_eq!(codec::decode(&enc).unwrap(), env);
         let mut dst = BytesMut::from(&b"keep"[..]);
-        let err = FrameCodec::new(max).encode(enc.clone(), &mut dst).unwrap_err();
+        let err = FrameCodec::new(max)
+            .encode(enc.clone(), &mut dst)
+            .unwrap_err();
         assert_eq!(err.code(), "h7/wire_frame_too_large");
-        assert!(matches!(err, WireError::FrameTooLarge { len, max: m } if len == enc.len() as u64 && m == max));
+        assert!(
+            matches!(err, WireError::FrameTooLarge { len, max: m } if len == enc.len() as u64 && m == max)
+        );
         assert_eq!(&dst[..], b"keep", "a refused frame wrote bytes");
     }
 }

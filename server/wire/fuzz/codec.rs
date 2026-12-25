@@ -300,7 +300,11 @@ pub fn frame_limit(enc: &Bytes, max: usize, s: &mut Src<'_>) {
     let mut fc = FrameCodec::new(max);
     match fc.encode(enc.clone(), &mut dst) {
         Err(e) => {
-            assert!(enc.len() > max, "refused a {} byte frame under {max}", enc.len());
+            assert!(
+                enc.len() > max,
+                "refused a {} byte frame under {max}",
+                enc.len()
+            );
             assert_eq!(e.code(), "h7/wire_frame_too_large");
             match e {
                 WireError::FrameTooLarge { len, max: m } => {
@@ -312,7 +316,11 @@ pub fn frame_limit(enc: &Bytes, max: usize, s: &mut Src<'_>) {
             assert_eq!(&dst[..], &before[..], "a refused frame wrote bytes");
         }
         Ok(()) => {
-            assert!(enc.len() <= max, "sent a {} byte frame over {max}", enc.len());
+            assert!(
+                enc.len() <= max,
+                "sent a {} byte frame over {max}",
+                enc.len()
+            );
             assert_eq!(&dst[..before.len()], &before[..], "encode overwrote dst");
             let mut frame = dst.split_off(before.len());
             let wire = frame.clone();
@@ -418,7 +426,10 @@ pub fn control(env: &Envelope, s: &mut Src<'_>) {
     let hint = codec::busy_retry_after(&busy).expect("own busy reads back");
     assert_eq!(hint, Duration::from_millis(ms));
     let back = codec::decode(&codec::encode(&busy)).expect("busy decodes");
-    assert_eq!(codec::busy_retry_after(&back).expect("busy reads back"), hint);
+    assert_eq!(
+        codec::busy_retry_after(&back).expect("busy reads back"),
+        hint
+    );
 
     // Any kind with any payload.
     let mut other = env.clone();
@@ -435,12 +446,22 @@ pub fn control(env: &Envelope, s: &mut Src<'_>) {
             v.extend_from_slice(s.take(n));
             Bytes::from(v)
         }
-        _ => Bytes::from(h7_wire::pb::Busy { retry_after_ms: u64::MAX }.encode_to_vec()),
+        _ => Bytes::from(
+            h7_wire::pb::Busy {
+                retry_after_ms: u64::MAX,
+            }
+            .encode_to_vec(),
+        ),
     };
     let parsed = h7_wire::pb::Busy::decode(other.payload.as_ref());
     match codec::busy_retry_after(&other) {
         Ok(hint) => {
-            assert_eq!(other.kind, Kind::Busy, "read a hint from a {:?}", other.kind);
+            assert_eq!(
+                other.kind,
+                Kind::Busy,
+                "read a hint from a {:?}",
+                other.kind
+            );
             let body = parsed.expect("busy_retry_after accepted bad protobuf");
             assert_eq!(hint, Duration::from_millis(body.retry_after_ms));
         }
@@ -531,7 +552,11 @@ fn dump_checked(input: &[u8], max: usize) -> (String, Option<&'static str>) {
     for line in text.split_terminator('\n') {
         assert!(!line.contains('\r'), "a dump line holds a CR");
         let env = Envelope::from_canonical_json(line).expect("a dump line reads back");
-        assert_eq!(env.to_canonical_json(), line, "a dump line is not canonical");
+        assert_eq!(
+            env.to_canonical_json(),
+            line,
+            "a dump line is not canonical"
+        );
     }
     (text, want_err)
 }
@@ -586,7 +611,10 @@ pub fn dump(data: &[u8]) {
             (Some("h7/wire_frame_too_large"), true)
         }
         Tail::CutPrefix => {
-            input.extend(std::iter::repeat_n(0x80 | s.u8(), 1 + usize::from(s.u8() % 9)));
+            input.extend(std::iter::repeat_n(
+                0x80 | s.u8(),
+                1 + usize::from(s.u8() % 9),
+            ));
             (Some("h7/wire_io"), false)
         }
         Tail::CutBody => {
@@ -773,7 +801,10 @@ pub fn undump(data: &[u8]) {
 
     // undump(dump(frames)) is the frames, byte for byte.
     let mut again = Vec::new();
-    assert_eq!(json::undump(&lines[..], &mut again).expect("undump"), good as u64);
+    assert_eq!(
+        json::undump(&lines[..], &mut again).expect("undump"),
+        good as u64
+    );
     assert_eq!(again, frames, "undump(dump(frames)) changed the bytes");
 }
 
