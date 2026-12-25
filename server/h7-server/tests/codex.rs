@@ -32,10 +32,11 @@ fn add_model_check(server: &Server) {
     fs::write(&config, text).unwrap();
     let scripts = server.home.join("scripts");
     fs::create_dir_all(&scripts).unwrap();
-    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify(answer.text or ('no: ' .. answer.error)) end) end)").unwrap();
+    fs::write(scripts.join("model-check.luau"), "--! permissions: model\nh7.command('model-check', '', function(_, ctx) h7.complete({model='haiku', prompt='title', max_tokens=10}, function(answer) ctx.notify('model: ' .. (answer.text or ('no: ' .. answer.error))) end) end)").unwrap();
 }
 
-/// Runs `model-check` in thread `id`: what it says.
+/// Runs `model-check` in thread `id`: what it says. Its notice only: on a
+/// slow machine a default plugin may say first that it did not load.
 async fn model_check(client: &mut Client, dir: &Path, id: &Value) -> String {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -55,8 +56,12 @@ async fn model_check(client: &mut Client, dir: &Path, id: &Value) -> String {
             .next_within(deadline.saturating_duration_since(Instant::now()))
             .await
             .unwrap();
-        if message["type"] == "ui" && message["piece"]["kind"] == "notice" {
-            return message["piece"]["text"].as_str().unwrap().into();
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["type"] == "ui"
+            && message["piece"]["kind"] == "notice"
+            && let Some(said) = text.strip_prefix("model: ")
+        {
+            return said.into();
         }
     }
 }
@@ -1291,13 +1296,20 @@ async fn model_command(
     let result = client.request(run).await.unwrap();
     assert_eq!(result["handled"], true, "{result}");
     // Past autotitle's notice (see `next_shown`): an earlier chat's first
-    // turn may end, and say it, while /model is asked here.
+    // turn may end, and say it, while /model is asked here. Past another
+    // plugin's word that it did not load too (a slow machine): taken for
+    // the answer, it would leave this list queued for the next float read.
     loop {
         match support::float_or_notice(client, "models", "pick", window).await {
-            Err(notice) if notice.starts_with("autotitle/") => continue,
+            Err(notice) if notice.starts_with("autotitle/") || not_loaded(&notice) => continue,
             shown => return shown,
         }
     }
+}
+
+/// Whether `notice` says that a plugin other than models did not load.
+fn not_loaded(notice: &str) -> bool {
+    notice.contains(" did not load") && !notice.starts_with("models ")
 }
 
 /// `/model` until the list comes: Codex tells its models once it runs,

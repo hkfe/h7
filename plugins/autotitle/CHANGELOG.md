@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.4
+
+- A title check that H7 stops (one past its time budget, as a slow disk can make it, or past the 60 s a task may take)
+  no longer stops titling: the next chat's check, and this chat's next one, run as before. Until now autotitle named
+  nothing more until H7 restarted.
+
 ## 0.5.3
 
 - One title call at a time for all chats together. On load it caught up every open chat at once, and H7 refused the calls

@@ -224,7 +224,11 @@ local function checkTitle(session: Session)
 end
 
 -- Checks the chat's title once it is its turn: one chat at a time, and
--- once per chat however often it is asked for meanwhile.
+-- once per chat however often it is asked for meanwhile. The next check
+-- starts once the task is over, however it ended: H7 stops a task past
+-- its budget (a slice that waited on a slow disk, a call past the 60 s
+-- wall cap), and no code of the task runs after that, not even under
+-- pcall. Its Then still runs, so the queue never waits for ever.
 retitle = function(session: Session)
 	if session.ChatId:Get() == nil then
 		return
@@ -234,6 +238,10 @@ retitle = function(session: Session)
 			local ok, err = pcall(checkTitle, session)
 			if not ok then
 				Log:Error("the title check failed", { why = tostring(err) })
+			end
+		end):Then(function(_, err: H7Error?)
+			if err then
+				Log:Warn("the title check was stopped", { why = err.message })
 			end
 			done()
 		end)

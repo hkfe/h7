@@ -772,6 +772,55 @@ async fn testkit_a_title_that_comes_after_the_swap_is_the_thread_s() {
     panic!("never named again: {}", record(&mut client, &id).await);
 }
 
+/// H7 stops a title check that runs past the plugin's budget, as a slow
+/// disk under its rename makes one (a Windows runner, every run): the next
+/// prompt is still titled. The disk is slow on the first write of
+/// chats.json, the title plugin's rename.
+#[tokio::test]
+async fn testkit_a_title_check_that_was_stopped_does_not_stop_the_next() {
+    let point = "chats.write";
+    let mut server = Server::start_with(&[("H7_CHAOS", &format!("{point}=pause:1-1"))]);
+    let dir = ready(&server, "text.jsonl");
+    let home = server.home.clone();
+    let config = server.home.join("config.toml");
+    let text = (fs::read_to_string(&config).unwrap())
+        .replace("disabled = [\"autotitle\"]", "disabled = []");
+    fs::write(
+        &config,
+        format!("{text}[plugins.autotitle]\nevery_prompts = 1\n"),
+    )
+    .unwrap();
+    let control = |title: &str| {
+        let control = json!({"chat_ids":true,"complete":title});
+        // A question a plugin asks for no thread runs in the H7 home.
+        for at in [&dir, &home] {
+            fs::write(at.join("fake-claude.control.json"), control.to_string()).unwrap();
+        }
+    };
+    control("First title");
+    server.restart();
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    turn(&mut client, &id, "one").await;
+
+    // The rename waits on the disk well past the 200 ms a handler slice
+    // may take.
+    file_there(&home.join(format!("chaos.{point}.reached"))).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    fs::write(home.join(format!("chaos.{point}.go")), "").unwrap();
+    when(&mut client, &id, "named", |s| s["name"] == "First title").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let log = home.join("server.log");
+    while !(fs::read_to_string(&log).unwrap_or_default()).contains("autotitle: took longer than") {
+        assert!(Instant::now() < deadline, "the title check was not stopped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    control("Second title");
+    turn(&mut client, &id, "two").await;
+    when(&mut client, &id, "named again", |s| s["name"] == "Second title").await;
+}
+
 /// What a model call of the `model-check` plugin from thread `id` answered.
 async fn model_check(client: &mut Client, id: &str, dir: &Path) -> String {
     command(client, id, dir, "model-check", "").await;
@@ -982,6 +1031,9 @@ async fn testkit_refused_for_what_the_agent_is() {
     swap(&mut client, &id, "codex").await;
     refused(&mut client, &id, "codex", "on Codex CLI already").await;
     turn(&mut client, &id, "three").await;
+    // The turn settles the swap: the record moves to Codex's chat a moment
+    // after the turn's end.
+    on_chat(&mut client, &id, CODEX).await;
     refused(&mut client, &id, "codex", "on Codex CLI already").await;
 
     // No thread at all.
