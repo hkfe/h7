@@ -46,6 +46,10 @@ ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
+# The L0 foundation crates (plan 11a Decision 9), for crates whose layering
+# test refuses `path =` lines.
+h7-config = { path = "server/config" }
+h7-errors = { path = "server/errors" }
 getrandom = "0.4"
 heck = "0.5"
 hex = "0.4"
