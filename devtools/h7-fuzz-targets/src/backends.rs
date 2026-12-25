@@ -238,7 +238,10 @@ pub fn check_agents(events: &[BackendEvent]) {
         }
         match &event.body {
             EventBody::SubagentSpawned { id, .. } => {
-                assert!(spawned.insert(id.clone()), "event {i}: {id:?} spawned twice");
+                assert!(
+                    spawned.insert(id.clone()),
+                    "event {i}: {id:?} spawned twice"
+                );
             }
             EventBody::SubagentProgress { id, .. } | EventBody::SubagentFinished { id, .. } => {
                 assert!(spawned.contains(id), "event {i}: {id:?} never spawned");
