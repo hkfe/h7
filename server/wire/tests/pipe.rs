@@ -91,7 +91,11 @@ async fn a_socket_directory_others_can_reach_is_refused() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = tmp.path().join("s.sock").to_string_lossy().into_owned();
-    let err = t.listen(&path).await.err().expect("an open directory is refused");
+    let err = t
+        .listen(&path)
+        .await
+        .err()
+        .expect("an open directory is refused");
     assert_eq!(err.code(), "h7/wire_io");
     assert!(!tmp.path().join("s.sock").exists());
 }
