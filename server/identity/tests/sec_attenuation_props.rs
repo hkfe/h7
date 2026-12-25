@@ -676,6 +676,39 @@ proptest! {
 }
 
 // ---------------------------------------------------------------------
+// The generators reach both sides
+// ---------------------------------------------------------------------
+
+/// The equivalence test is only as good as its pairs: check that the
+/// pair generator gives children within and not within, and that every
+/// fact is the only wider one in some pair.
+#[test]
+fn the_pair_generator_hits_both_sides_and_every_fact() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+
+    let mut runner = TestRunner::deterministic();
+    let strategy = arb_pair();
+    let n = 4000;
+    let mut within = 0;
+    let mut alone = [0u32; FACTS.len()];
+    for _ in 0..n {
+        let (p, c) = strategy.new_tree(&mut runner).unwrap().current();
+        let wider = wider_facts(&c, &p);
+        if wider.is_empty() {
+            within += 1;
+        } else if let [f] = wider[..] {
+            alone[FACTS.iter().position(|x| *x == f).unwrap()] += 1;
+        }
+    }
+    assert!(within > n / 20, "only {within} of {n} pairs are within");
+    assert!(within < n - n / 20, "{within} of {n} pairs are within");
+    for (f, count) in FACTS.iter().zip(alone) {
+        assert!(count > 0, "{f:?} is never the only wider fact");
+    }
+}
+
+// ---------------------------------------------------------------------
 // Exhaustive and boundary checks
 // ---------------------------------------------------------------------
 
