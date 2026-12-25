@@ -919,7 +919,9 @@ fn run_command(
     }
     // What it shows goes to `conn` from the plugins' thread (see
     // `Plugins::run`); `answered` has nothing left to send then.
-    let call = hub.plugins.run(cwd, name.clone(), args, session, conn.clone());
+    let call = hub
+        .plugins
+        .run(cwd, name.clone(), args, session, conn.clone());
     plugins_ran(hub);
     let handled = answered(hub, conn, call, || format!("/{name}"))?;
     Ok(json!(CommandRunResult { handled }))
