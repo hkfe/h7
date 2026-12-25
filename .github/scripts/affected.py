@@ -18,6 +18,7 @@ stand-in for `claude` that most tests start) and CI's own files.
 Plugins are tested from Rust: plugins/ affects h7-lua and
 h7-server (it embeds the defaults); tools/h7pkg affects h7-server, which
 runs it (pkg.rs), and h7-manifest, whose tests read scaffold.py.
+The 0.6 core folders affect h7-lints, which scans them.
 """
 
 import argparse
@@ -76,6 +77,23 @@ EXTRA = {
     # crate, and sdk_ts_fresh checks the committed TS SDK against it.
     "server/services/schema/*": ["h7-services-gen"],
     "sdk/ts/src/gen/*": ["h7-services-gen"],
+    # h7-lints scans the 0.6 core folders (no plain-string errors, every
+    # error code registered); nothing depends on it, so map them to it.
+    "server/kernel/*": ["h7-lints"],
+    "server/wire/*": ["h7-lints"],
+    "server/identity/*": ["h7-lints"],
+    "server/warden/*": ["h7-lints"],
+    "server/store/*": ["h7-lints"],
+    "server/statetree/*": ["h7-lints"],
+    "server/services/*": ["h7-lints"],
+    "server/backends/*": ["h7-lints"],
+    "server/plugins/*": ["h7-lints"],
+    "server/gateway/*": ["h7-lints"],
+    "server/placement/*": ["h7-lints"],
+    "server/commands/*": ["h7-lints"],
+    "server/config/*": ["h7-lints"],
+    "server/errors/*": ["h7-lints"],
+    "server/trace/*": ["h7-lints"],
 }
 
 
