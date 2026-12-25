@@ -1,4 +1,220 @@
-//! The restart budget kept outside the actor: Plan 1B Task 4 fills this module.
+//! The restart budget (spec 7.4, spike report 3 and 7 #8).
+//!
+//! A failing actor restarts in place, up to `limit` times within `window`;
+//! past that its address is held (sends answer busy with the time left):
+//! for `holds[0]` the first time, `holds[1]` the next time in a row, and so
+//! on. Past the last hold it is held until `Kernel::revive` when
+//! `then_revive` is set (spec 7.4 plugins: "then park"), else the last hold
+//! repeats. A streak ends after `window` with no failure, counted from the
+//! end of the last hold. The history lives here, keyed by address, not in
+//! the actor: an incarnation woken after a park or a failure inherits it,
+//! so a poison actor cannot reset its budget by dying (the kameo fix,
+//! review item I2). Functions take `now` so tests control time.
+#![cfg_attr(not(test), allow(dead_code))] // crate-private; some accessors only the unit tests use
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use dashmap::DashMap;
+
+use crate::Address;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestartPolicy {
+    /// Restarts in place allowed inside `window` (0: every failure holds).
+    pub limit: usize,
+    /// How long a failure counts; also the quiet time that ends a streak.
+    pub window: Duration,
+    /// The hold for the first, second, ... time in a row past the budget.
+    pub holds: Vec<Duration>,
+    /// Past the last hold: held until `Kernel::revive` (true), or the last
+    /// hold repeats (false). An empty `holds` with `false` holds for zero.
+    pub then_revive: bool,
+}
+
+impl RestartPolicy {
+    /// `limit` restarts in place within `window`, then held `hold` each time.
+    pub fn new(limit: usize, window: Duration, hold: Duration) -> RestartPolicy {
+        RestartPolicy { limit, window, holds: vec![hold], then_revive: false }
+    }
+
+    /// Spec 7.4: "back off 30 s, 2 min, 10 min, then park"; `/plugin reload`
+    /// and `/plugin log` revive it (`Kernel::revive`).
+    pub fn plugin() -> RestartPolicy {
+        RestartPolicy {
+            limit: 0,
+            window: Duration::from_secs(600),
+            holds: vec![Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)],
+            then_revive: true,
+        }
+    }
+
+    /// The hold for the `streak`-th time in a row (from 0); `None` = until revived.
+    pub fn hold(&self, streak: usize) -> Option<Duration> {
+        match self.holds.get(streak) {
+            Some(hold) => Some(*hold),
+            None if self.then_revive => None,
+            None => Some(self.holds.last().copied().unwrap_or(Duration::ZERO)),
+        }
+    }
+}
+
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        RestartPolicy::new(3, Duration::from_secs(10), Duration::from_secs(10))
+    }
+}
+
+/// What is left of a hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    For(Duration),
+    UntilRevived,
+}
+
+impl Hold {
+    /// The time left; `None` when held until `Kernel::revive`.
+    pub fn left(self) -> Option<Duration> {
+        match self {
+            Hold::For(left) => Some(left),
+            Hold::UntilRevived => None,
+        }
+    }
+}
+
+/// What one failure costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Charge {
+    /// Restart; this is restart number `used` in the window.
+    Restart { used: usize },
+    /// Past the budget: held until `until` (`None`: until revived).
+    Cold { until: Option<Instant> },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Until {
+    At(Instant),
+    Revive,
+}
+
+#[derive(Debug)]
+struct Health {
+    restarts: VecDeque<Instant>,
+    hold: Option<Until>,
+    /// Holds in a row.
+    streak: usize,
+    /// The last failure or the end of the last hold, whichever is later.
+    quiet_since: Instant,
+    /// The policy's window when last charged (for pruning without a policy).
+    window: Duration,
+}
+
+impl Health {
+    fn stale(&self, now: Instant) -> bool {
+        match self.hold {
+            Some(Until::Revive) => false,
+            Some(Until::At(until)) if until > now => false,
+            Some(Until::At(until)) => now.saturating_duration_since(self.quiet_since.max(until)) >= self.window,
+            None => now.saturating_duration_since(self.quiet_since) >= self.window,
+        }
+    }
+}
+
+/// Restart history per address. Only addresses that failed have an entry.
+#[derive(Debug, Default)]
+pub(crate) struct Budgets {
+    health: DashMap<Address, Health>,
+}
+
+impl Budgets {
+    pub(crate) fn new() -> Budgets {
+        Budgets::default()
+    }
+
+    /// Records one failure of `addr` at `now` under `policy`.
+    pub(crate) fn charge(&self, addr: &Address, policy: &RestartPolicy, now: Instant) -> Charge {
+        let mut h = self.health.entry(addr.clone()).or_insert_with(|| Health {
+            restarts: VecDeque::new(),
+            hold: None,
+            streak: 0,
+            quiet_since: now,
+            window: policy.window,
+        });
+        h.window = policy.window;
+        match h.hold {
+            Some(Until::Revive) => return Charge::Cold { until: None },
+            Some(Until::At(until)) if until > now => return Charge::Cold { until: Some(until) },
+            Some(Until::At(until)) => {
+                h.hold = None;
+                h.quiet_since = h.quiet_since.max(until);
+            }
+            None => {}
+        }
+        if now.saturating_duration_since(h.quiet_since) >= policy.window {
+            h.streak = 0;
+        }
+        h.quiet_since = now;
+        h.restarts.retain(|at| now.saturating_duration_since(*at) < policy.window);
+        h.restarts.push_back(now);
+        if h.restarts.len() > policy.limit {
+            h.restarts.clear();
+            let until = policy.hold(h.streak).map(|d| now.checked_add(d).unwrap_or(now));
+            h.streak = h.streak.saturating_add(1);
+            h.hold = Some(until.map_or(Until::Revive, Until::At));
+            return Charge::Cold { until };
+        }
+        Charge::Restart { used: h.restarts.len() }
+    }
+
+    /// The hold left on `addr`, if any. An expired hold is cleared (the
+    /// streak is kept until a quiet window passes).
+    pub(crate) fn cold(&self, addr: &Address, now: Instant) -> Option<Hold> {
+        // The guard is a temporary: dropped before get_mut below.
+        let hold = self.health.get(addr).and_then(|h| h.hold)?;
+        match hold {
+            Until::Revive => Some(Hold::UntilRevived),
+            Until::At(until) if until > now => Some(Hold::For(until.saturating_duration_since(now))),
+            Until::At(until) => {
+                if let Some(mut h) = self.health.get_mut(addr)
+                    && h.hold == Some(Until::At(until))
+                {
+                    h.hold = None;
+                    h.quiet_since = h.quiet_since.max(until);
+                }
+                None
+            }
+        }
+    }
+
+    /// Forgets `addr` once nothing in its history counts any more.
+    pub(crate) fn prune(&self, addr: &Address, now: Instant) {
+        self.health.remove_if(addr, |_, h| h.stale(now));
+    }
+
+    /// Clears `addr`'s hold and history; true when it was held.
+    pub(crate) fn revive(&self, addr: &Address) -> bool {
+        self.health.remove(addr).is_some_and(|(_, h)| h.hold.is_some())
+    }
+
+    /// Addresses held at `now`. Sweeps stale entries first, so addresses
+    /// that failed and never parked do not stay forever.
+    pub(crate) fn held(&self, now: Instant) -> usize {
+        self.health.retain(|_, h| !h.stale(now));
+        self.health
+            .iter()
+            .filter(|h| match h.hold {
+                Some(Until::Revive) => true,
+                Some(Until::At(until)) => until > now,
+                None => false,
+            })
+            .count()
+    }
+
+    /// Addresses with any history.
+    pub(crate) fn tracked(&self) -> usize {
+        self.health.len()
+    }
+}
 
 #[cfg(test)]
 mod tests {
