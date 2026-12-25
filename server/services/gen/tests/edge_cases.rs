@@ -186,7 +186,10 @@ fn field_numbers_reach_the_protobuf_maximum() {
     let ok = tee("[types.A.fields]\nx = { n = 536870911, type = \"string\" }\n");
     assert_eq!(ok, Vec::<String>::new());
     let p = tee("[types.A.fields]\nx = { n = 536870912, type = \"string\" }\n");
-    assert!(p.iter().any(|p| p.contains("outside 1..=536870911")), "{p:?}");
+    assert!(
+        p.iter().any(|p| p.contains("outside 1..=536870911")),
+        "{p:?}"
+    );
 }
 
 #[test]
@@ -206,7 +209,8 @@ fn both_halves_of_a_tool_are_checked() {
 
 #[test]
 fn a_node_id_may_be_a_number() {
-    let body = "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/42\"\nvisibility = \"server-only\"\n";
+    let body =
+        "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/42\"\nvisibility = \"server-only\"\n";
     assert_eq!(tee(body), Vec::<String>::new());
 }
 
