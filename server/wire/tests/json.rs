@@ -92,6 +92,9 @@ fn oversized_and_truncated_frames_are_coded() {
     // The prefix promises 10 bytes, only 3 follow.
     let err = dump(&[10u8, 1, 2, 3][..], Vec::new(), 1 << 20).unwrap_err();
     assert_eq!(err.code(), "h7/wire_io");
+    // EOF in the middle of the varint length prefix.
+    let err = dump(&[0x80u8][..], Vec::new(), 1 << 20).unwrap_err();
+    assert_eq!(err.code(), "h7/wire_io");
 }
 
 #[test]
@@ -112,4 +115,28 @@ fn undump_accepts_crlf_lines() {
         .map(|l| Envelope::from_canonical_json(l).unwrap())
         .collect();
     assert_eq!(back, envs);
+}
+
+#[test]
+fn undump_skips_a_leading_utf8_bom() {
+    let envs = [sample(10), sample(11)];
+    let json = format!(
+        "\u{feff}{}\r\n{}\r\n",
+        envs[0].to_canonical_json(),
+        envs[1].to_canonical_json()
+    );
+    let mut frames = Vec::new();
+    assert_eq!(undump(json.as_bytes(), &mut frames).unwrap(), 2);
+    let mut out = Vec::new();
+    dump(&frames[..], &mut out, 1 << 20).unwrap();
+    let back: Vec<Envelope> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|l| Envelope::from_canonical_json(l).unwrap())
+        .collect();
+    assert_eq!(back, envs);
+    // A BOM after the first line is not a byte order mark: still rejected.
+    let json = format!("\n\u{feff}{}\n", envs[0].to_canonical_json());
+    let err = undump(json.as_bytes(), Vec::new()).unwrap_err();
+    assert_eq!(err.code(), "h7/wire_bad_envelope");
 }
