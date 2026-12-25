@@ -4,7 +4,9 @@
 use std::collections::HashMap;
 
 use h7_backend_contract::rpc::{self, RpcError, RpcId, RpcMessage, RpcResponse};
-use h7_backend_contract::{BackendEvent, EventBody, LineHandler, TurnStatus, Usage, codes};
+use h7_backend_contract::{
+    BackendEvent, EventBody, LineHandler, TurnStatus, Usage, codes, opens_turn,
+};
 use serde_json::{Value, json};
 
 use crate::map::{self, Mapper, PermissionOption};
@@ -62,7 +64,10 @@ impl AcpParser {
             RpcMessage::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
                     let events = self.mapper.update(&params["update"]);
-                    self.streaming |= !events.is_empty();
+                    // Only what belongs to a turn: a mode change (the
+                    // agent confirming `session/set_mode` before any
+                    // prompt) leaves no turn to fail at EOF.
+                    self.streaming |= events.iter().any(opens_turn);
                     events
                 } else {
                     Vec::new()
