@@ -32,7 +32,7 @@ pub struct BackendInfo {
     pub name: String,
     pub kind: BackendKind,
     /// The backend crate's own name of its wire format
-    /// (`claude-stream-json`, `codex-app-server`...): the contract names no
+    /// (`example-stream-json`, `example-app-server`...): the contract names no
     /// agent, so this is a string, not a closed list.
     pub protocol: String,
 }
@@ -210,6 +210,13 @@ pub enum ManifestError {
     BadModel { id: String, why: String },
     #[error("mode {0} is listed twice")]
     DuplicateMode(String),
+    #[error("mode {id}: {why}")]
+    BadMode { id: String, why: String },
+    /// The `[install]` table is malformed: an empty program or version
+    /// command, or a version that is not dotted digits. A bad version
+    /// would turn the install check off, so it is refused.
+    #[error("install: {why}")]
+    BadInstall { why: String },
     #[error("setting {name}: {why}")]
     Setting { name: String, why: String },
 }
@@ -315,7 +322,14 @@ impl BackendManifest {
             }
             properties.insert(name.clone(), Value::Object(property));
         }
-        json!({"type": "object", "properties": properties, "required": required})
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("object"));
+        schema.insert("properties".into(), Value::Object(properties));
+        // Draft-04 validators refuse an empty `required`, so it is left out.
+        if !required.is_empty() {
+            schema.insert("required".into(), Value::Array(required));
+        }
+        Value::Object(schema)
     }
 
     fn validate(&self) -> Result<(), ManifestError> {
@@ -338,7 +352,7 @@ impl BackendManifest {
             if !ids.insert(model.id.as_str()) {
                 return Err(ManifestError::DuplicateModel(model.id.clone()));
             }
-            check_model(model)?;
+            check_model(model, &self.capabilities.efforts)?;
         }
         let defaults = self.models.iter().filter(|m| m.default).count();
         if defaults > 1 {
@@ -349,6 +363,10 @@ impl BackendManifest {
             if !modes.insert(mode.id.as_str()) {
                 return Err(ManifestError::DuplicateMode(mode.id.clone()));
             }
+            check_mode(mode)?;
+        }
+        if let Some(install) = &self.install {
+            check_install(install)?;
         }
         for (name, field) in &self.settings {
             check_setting(name, field)?;
@@ -357,15 +375,21 @@ impl BackendManifest {
     }
 }
 
-fn check_model(model: &ModelSpec) -> Result<(), ManifestError> {
+fn check_model(model: &ModelSpec, backend_efforts: &[String]) -> Result<(), ManifestError> {
     let bad = |why: &str| {
         Err(ManifestError::BadModel {
             id: model.id.clone(),
             why: why.to_owned(),
         })
     };
+    if model.id.is_empty() || model.name.is_empty() {
+        return bad("id and name must not be empty");
+    }
     if model.context == 0 || model.max_output == 0 {
         return bad("context and max_output must be above zero");
+    }
+    if model.max_output > model.context {
+        return bad("max_output must not be above context");
     }
     let price_ok = |p: Option<f64>| p.is_none_or(|p| p.is_finite() && p >= 0.0);
     let prices = [
@@ -377,13 +401,74 @@ fn check_model(model: &ModelSpec) -> Result<(), ManifestError> {
     if !prices.into_iter().all(price_ok) {
         return bad("prices must be zero or more");
     }
+    // A model takes the backend's efforts plus its own.
     if let Some(effort) = &model.default_effort
-        && !model.efforts.is_empty()
+        && !backend_efforts.contains(effort)
         && !model.efforts.contains(effort)
     {
         return bad("default_effort is not one of its efforts");
     }
     Ok(())
+}
+
+fn check_mode(mode: &ModeSpec) -> Result<(), ManifestError> {
+    let bad = |why: &str| {
+        Err(ManifestError::BadMode {
+            id: mode.id.clone(),
+            why: why.to_owned(),
+        })
+    };
+    if mode.id.is_empty() || mode.name.is_empty() {
+        return bad("id and name must not be empty");
+    }
+    // The consent gate keys on `bypass`: H7's bypass mode without it would
+    // skip the consent.
+    if mode.h7.as_deref() == Some("bypassPermissions") && !mode.bypass {
+        return bad("h7 = \"bypassPermissions\" needs bypass = true");
+    }
+    Ok(())
+}
+
+fn check_install(install: &Install) -> Result<(), ManifestError> {
+    let bad = |why: String| Err(ManifestError::BadInstall { why });
+    if install.program.trim().is_empty() {
+        return bad("program must not be empty".to_owned());
+    }
+    if install.version_args.is_empty() {
+        return bad("version_args must not be empty".to_owned());
+    }
+    let mut parsed = Vec::new();
+    for (name, version) in [
+        ("min_version", &install.min_version),
+        ("checked_version", &install.checked_version),
+    ] {
+        let Some(version) = version else {
+            parsed.push(None);
+            continue;
+        };
+        let Some(parts) = manifest_version(version) else {
+            return bad(format!("{name} {version:?} is not a dotted version"));
+        };
+        parsed.push(Some(parts));
+    }
+    if let [Some(min), Some(checked)] = parsed.as_slice()
+        && compare(min, checked) == Ordering::Greater
+    {
+        return bad("min_version is above checked_version".to_owned());
+    }
+    Ok(())
+}
+
+/// A version written in a manifest: dotted digits only (`2.1.346`).
+fn manifest_version(text: &str) -> Option<Vec<u64>> {
+    text.split('.')
+        .map(|p| {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            p.parse().ok()
+        })
+        .collect()
 }
 
 fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> {
@@ -411,6 +496,16 @@ fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> 
     }
     if field.kind == SettingKind::Enum && field.choices.is_empty() {
         return bad("an enum lists its choices");
+    }
+    if field.kind != SettingKind::Enum && !field.choices.is_empty() {
+        return bad("only an enum has choices");
+    }
+    let mut seen = HashSet::new();
+    if !field.choices.iter().all(|c| seen.insert(c.as_str())) {
+        return bad("a choice is listed twice");
+    }
+    if field.secret && field.kind != SettingKind::String {
+        return bad("a secret is a string");
     }
     let Some(default) = &field.default else {
         return Ok(());

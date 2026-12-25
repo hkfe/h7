@@ -188,4 +188,120 @@ fn the_settings_schema_is_json_schema() {
             .get("x-h7-replicated")
             .is_none()
     );
+    // Draft-04 refuses an empty `required`: it is left out.
+    assert!(full.get("required").is_none());
+}
+
+#[test]
+fn bad_install_versions_are_refused_so_the_check_cannot_fail_open() {
+    for bad in ["v2.1.346", "2.1.x", "", "2..1", "2.1.346 "] {
+        let text = FULL.replace("min_version = \"2.1.346\"", &format!("min_version = {bad:?}"));
+        assert!(
+            matches!(err(&text), ManifestError::BadInstall { .. }),
+            "min_version {bad:?} was accepted"
+        );
+    }
+    let checked = FULL.replace("checked_version = \"2.1.356\"", "checked_version = \"latest\"");
+    assert!(matches!(err(&checked), ManifestError::BadInstall { .. }));
+    assert_eq!(err(&checked).code(), "h7/backend_manifest");
+    let inverted = FULL.replace("min_version = \"2.1.346\"", "min_version = \"2.2.0\"");
+    assert!(matches!(err(&inverted), ManifestError::BadInstall { why } if why.contains("above")));
+    let no_program = FULL.replace("program = \"claude\"", "program = \" \"");
+    assert!(matches!(err(&no_program), ManifestError::BadInstall { .. }));
+    let no_args = FULL.replace("program = \"claude\"", "program = \"claude\"\nversion_args = []");
+    assert!(matches!(err(&no_args), ManifestError::BadInstall { .. }));
+}
+
+#[test]
+fn a_manifest_with_no_install_takes_any_version() {
+    let m = BackendManifest::parse(API).unwrap();
+    assert!(m.install.is_none());
+    assert_eq!(m.check_version("0.0.1"), VersionCheck::Supported);
+    assert_eq!(m.check_version("999.0"), VersionCheck::Supported);
+}
+
+#[test]
+fn default_effort_is_checked_against_the_backend_and_model_efforts() {
+    // `high` comes from capabilities.efforts; the model adds `xhigh`.
+    let from_backend = FULL.replace(
+        "price_input_per_mtok = 4.0",
+        "efforts = [\"xhigh\"]\ndefault_effort = \"high\"\nprice_input_per_mtok = 4.0",
+    );
+    let m = BackendManifest::parse(&from_backend).unwrap();
+    let opus = m.model("opus").unwrap();
+    assert_eq!(opus.default_effort.as_deref(), Some("high"));
+    assert_eq!(opus.efforts, ["xhigh"]);
+    let own = from_backend.replace("default_effort = \"high\"", "default_effort = \"xhigh\"");
+    assert!(BackendManifest::parse(&own).is_ok());
+    let unknown = from_backend.replace("default_effort = \"high\"", "default_effort = \"turbo\"");
+    assert!(matches!(err(&unknown), ManifestError::BadModel { id, .. } if id == "opus"));
+    // With no efforts listed anywhere, any default_effort is unknown.
+    let no_lists = API.replace(
+        "max_output = 128000",
+        "max_output = 128000\ndefault_effort = \"turbo\"",
+    );
+    assert!(matches!(err(&no_lists), ManifestError::BadModel { .. }));
+}
+
+#[test]
+fn bypass_modes_need_the_bypass_flag() {
+    let m = BackendManifest::parse(FULL).unwrap();
+    let bypass = m.modes.iter().find(|mode| mode.id == "bypassPermissions").unwrap();
+    assert_eq!(bypass.h7.as_deref(), Some("bypassPermissions"));
+    let no_flag = FULL.replace(
+        "h7 = \"bypassPermissions\"\nbypass = true",
+        "h7 = \"bypassPermissions\"",
+    );
+    assert!(
+        matches!(err(&no_flag), ManifestError::BadMode { id, .. } if id == "bypassPermissions")
+    );
+}
+
+#[test]
+fn shape_gaps_are_refused() {
+    let empty_model_id = FULL.replace("id = \"haiku\"", "id = \"\"");
+    assert!(matches!(err(&empty_model_id), ManifestError::BadModel { .. }));
+    let empty_model_name = FULL.replace("name = \"Haiku\"", "name = \"\"");
+    assert!(matches!(err(&empty_model_name), ManifestError::BadModel { id, .. } if id == "haiku"));
+    let empty_mode_name = FULL.replace("name = \"Default\"", "name = \"\"");
+    assert!(matches!(err(&empty_mode_name), ManifestError::BadMode { id, .. } if id == "default"));
+    let empty_mode_id = FULL.replace("id = \"default\"\nname", "id = \"\"\nname");
+    assert!(matches!(err(&empty_mode_id), ManifestError::BadMode { .. }));
+    let output_over_context = FULL.replace(
+        "context = 1000000\nmax_output = 128000\n\n[[modes]]",
+        "context = 1000\nmax_output = 128000\n\n[[modes]]",
+    );
+    assert!(
+        matches!(err(&output_over_context), ManifestError::BadModel { id, .. } if id == "haiku")
+    );
+    let choices_on_bool = FULL.replace("type = \"bool\"", "type = \"bool\"\nchoices = [\"a\"]");
+    assert!(matches!(err(&choices_on_bool), ManifestError::Setting { name, .. } if name == "hooks"));
+    let duplicate_choice = FULL.replace(
+        "choices = [\"default\", \"low\", \"high\"]",
+        "choices = [\"default\", \"low\", \"low\"]",
+    );
+    assert!(
+        matches!(err(&duplicate_choice), ManifestError::Setting { name, .. } if name == "effort")
+    );
+    let secret_integer = API
+        .replace("type = \"integer\"", "type = \"integer\"\nsecret = true")
+        .replace("default = 64000\n", "");
+    assert!(
+        matches!(err(&secret_integer), ManifestError::Setting { name, .. } if name == "max_tokens")
+    );
+}
+
+#[test]
+fn model_and_settings_defaults_load() {
+    let m = BackendManifest::parse(FULL).unwrap();
+    assert_eq!(m.capabilities.efforts, ["low", "medium", "high"]);
+    let haiku = m.model("haiku").unwrap();
+    assert!(haiku.images, "images defaults to true");
+    assert!(!haiku.hidden);
+    let hidden = FULL.replace("id = \"haiku\"", "id = \"haiku\"\nhidden = true\nimages = false");
+    let parsed = BackendManifest::parse(&hidden).unwrap();
+    let haiku = parsed.model("haiku").unwrap();
+    assert!(haiku.hidden && !haiku.images);
+    assert!(m.settings["hooks"].replicated);
+    assert!(!m.settings["effort"].replicated);
 }
