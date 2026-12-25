@@ -260,9 +260,16 @@ pub struct Observed {
 }
 
 impl Observed {
+    /// Seeds the facts from the launch. A fork never inherits the parent's
+    /// session id: until its own `Started`, a forked session has none, so a
+    /// fork that ends early can never resume (and write into) the parent.
     pub fn new(start: &SessionStart) -> Observed {
         Observed {
-            session_id: start.resume.clone(),
+            session_id: if start.fork {
+                None
+            } else {
+                start.resume.clone()
+            },
             model: start.model.clone(),
             mode: start.mode.clone(),
             limits: None,
