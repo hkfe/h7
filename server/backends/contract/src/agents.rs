@@ -214,7 +214,7 @@ impl AgentTree {
     /// (itself or through an ancestor) ends, deepest first, then in id
     /// order: like a task's end, no child ends after its parent.
     pub fn turn_ended(&mut self, is_error: bool) -> Vec<BackendEvent> {
-        let mut ending: Vec<(AgentId, SubagentStatus)> = self
+        let mut ending: Vec<(usize, AgentId, SubagentStatus)> = self
             .open
             .iter()
             .filter(|(id, _)| !self.in_background(id))

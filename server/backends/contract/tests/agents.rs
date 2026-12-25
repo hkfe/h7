@@ -318,7 +318,12 @@ fn a_first_start_never_puts_an_agent_under_itself() {
                 SubagentStatus::Interrupted,
                 String::new()
             ),
-            (None, "parent".into(), SubagentStatus::Completed, "done".into()),
+            (
+                None,
+                "parent".into(),
+                SubagentStatus::Completed,
+                "done".into()
+            ),
         ]
     );
 }
