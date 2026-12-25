@@ -15,11 +15,20 @@ fn global_has_every_generated_get_service_overload() {
     let schema = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../services/schema");
     let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
     let files = h7_services_gen::emit::dluau::emit(&ir);
-    let global = files.iter().find(|f| f.path == "luau/Global.d.luau").unwrap();
-    let missing: Vec<&str> = global.contents.lines()
+    let global = files
+        .iter()
+        .find(|f| f.path == "luau/Global.d.luau")
+        .unwrap();
+    let missing: Vec<&str> = global
+        .contents
+        .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("function GetService(") && !l.contains("\"Plugin\""))
         .filter(|l| !GLOBAL_D_LUAU.contains(*l))
         .collect();
-    assert!(missing.is_empty(), "copy these into server/plugins/runtime/types/Global.d.luau:\n{}", missing.join("\n"));
+    assert!(
+        missing.is_empty(),
+        "copy these into server/plugins/runtime/types/Global.d.luau:\n{}",
+        missing.join("\n")
+    );
 }

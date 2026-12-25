@@ -101,12 +101,7 @@ impl LuauBridge for Bridge {
         lua.create_userdata(s).map(Value::UserData)
     }
 
-    fn signal(
-        &self,
-        lua: &Lua,
-        info: &'static EventInfo,
-        decode: DecodeFn,
-    ) -> mlua::Result<Value> {
+    fn signal(&self, lua: &Lua, info: &'static EventInfo, decode: DecodeFn) -> mlua::Result<Value> {
         let key = (info.service, info.event);
         let known = wires(lua)?
             .signals
@@ -137,7 +132,13 @@ impl LuauBridge for Bridge {
 struct Probe;
 
 impl LuauBridge for Probe {
-    fn call(&self, _: &Lua, _: &'static MethodInfo, _: Vec<u8>, _: DecodeFn) -> mlua::Result<Value> {
+    fn call(
+        &self,
+        _: &Lua,
+        _: &'static MethodInfo,
+        _: Vec<u8>,
+        _: DecodeFn,
+    ) -> mlua::Result<Value> {
         Ok(Value::Nil)
     }
 
@@ -213,11 +214,9 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
         Ok(Reply {
             result: Some(reply::Result::Error(e)),
         }) => stream::end(lua, id, Some(failure_of(&e))),
-        Ok(Reply { result: None }) | Err(_) => stream::end(
-            lua,
-            id,
-            Some(internal("a stream item does not decode")),
-        ),
+        Ok(Reply { result: None }) | Err(_) => {
+            stream::end(lua, id, Some(internal("a stream item does not decode")))
+        }
     }
 }
 
@@ -285,7 +284,9 @@ pub fn get_service(allowed: BTreeSet<String>, locals: Vec<(&'static str, LocalFn
                     if service_table(lua, &name, Arc::new(Probe))?.is_some() {
                         return Err(thrown(
                             SERVICE_UNDECLARED,
-                            format!("{name} is not declared: add it under [services] in plugin.toml"),
+                            format!(
+                                "{name} is not declared: add it under [services] in plugin.toml"
+                            ),
                         ));
                     }
                     return Ok(Value::Nil);
