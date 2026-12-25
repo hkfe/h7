@@ -83,7 +83,9 @@ fn calls(o: &mut String, s: &Service) {
     if doc(o, "    ", &s.doc) {
         o.push_str("    ///\n");
     }
-    o.push_str("    /// `Ctx` is what the service host passes with each call (the caller, its grant).\n");
+    o.push_str(
+        "    /// `Ctx` is what the service host passes with each call (the caller, its grant).\n",
+    );
     let _ = writeln!(o, "    pub trait {tr}<Ctx: ?Sized + Sync>: Send + Sync {{");
     for c in &s.calls {
         doc(o, "        ", &c.doc);
@@ -176,8 +178,12 @@ fn remotes(o: &mut String, s: &Service) {
         o.push_str(
             "    /// `Call.remote` or `Event.remote` name after checking the remote's grant and\n",
         );
-        o.push_str("    /// rate against `registry::remote`, and after checking that the frame matches\n");
-        o.push_str("    /// the remote's kind there: a `Call` for a function, an `Event` otherwise.\n");
+        o.push_str(
+            "    /// rate against `registry::remote`, and after checking that the frame matches\n",
+        );
+        o.push_str(
+            "    /// the remote's kind there: a `Call` for a function, an `Event` otherwise.\n",
+        );
         let _ = writeln!(
             o,
             "    pub fn dispatch_remote<'a, Ctx: ?Sized + Sync>(svc: &'a dyn {tr}<Ctx>, ctx: &'a Ctx, remote: &str, payload: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {{"

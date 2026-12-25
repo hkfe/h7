@@ -139,5 +139,7 @@ fn unreliable_senders_say_they_may_drop() {
 #[test]
 fn dispatch_remote_doc_says_the_frame_must_match_the_kind() {
     let src = rust_traits::emit(&common::sample_ir());
-    assert!(src.contains("the remote's kind there: a `Call` for a function, an `Event` otherwise.\n"));
+    assert!(
+        src.contains("the remote's kind there: a `Call` for a function, an `Event` otherwise.\n")
+    );
 }
