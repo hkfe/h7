@@ -19,10 +19,24 @@ fn the_json_schema_is_current() {
 
 #[test]
 fn the_readme_examples_parse_and_lower() {
-    let readme = std::fs::read_to_string(schema_dir().join("README.md")).unwrap().replace("\r\n", "\n");
-    let blocks: Vec<&str> = readme.split("```toml\n").skip(1).map(|b| b.split("\n```").next().unwrap()).collect();
-    assert_eq!(blocks.len(), 2, "the README has one service example and one shared-errors example");
-    let files: Vec<_> = blocks.iter().enumerate().map(|(i, b)| load::parse_str(&format!("readme-{i}.toml"), b).unwrap()).collect();
+    let readme = std::fs::read_to_string(schema_dir().join("README.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let blocks: Vec<&str> = readme
+        .split("```toml\n")
+        .skip(1)
+        .map(|b| b.split("\n```").next().unwrap())
+        .collect();
+    assert_eq!(
+        blocks.len(),
+        2,
+        "the README has one service example and one shared-errors example"
+    );
+    let files: Vec<_> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| load::parse_str(&format!("readme-{i}.toml"), b).unwrap())
+        .collect();
     let ir = ir::lower(&files).unwrap();
     let notes = ir.service("notes").unwrap();
     assert_eq!(notes.calls.len(), 2);
