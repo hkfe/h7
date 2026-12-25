@@ -136,10 +136,13 @@ fn the_fuzz_decoders_run() {
     }
 }
 
+/// A fuzz target: its name and the check its input goes to.
+type Target = (&'static str, fn(&[u8]));
+
 // Minimized crashing inputs from the cargo-fuzz targets, replayed.
 #[test]
 fn the_fuzz_regressions_pass() {
-    let targets: [(&str, fn(&[u8])); 4] = [
+    let targets: [Target; 4] = [
         ("tree_root", props::tree_root_bytes),
         ("cause_spans", props::spans_bytes),
         ("rotating_log", props::log_bytes),

@@ -70,21 +70,31 @@ impl Bytes<'_> {
 
 pub fn check_tree_root(address: &str) {
     let root = tree_root(address);
-    assert!(address.starts_with(root), "{root:?} not a prefix of {address:?}");
+    assert!(
+        address.starts_with(root),
+        "{root:?} not a prefix of {address:?}"
+    );
     assert_eq!(tree_root(root), root, "not idempotent on {address:?}");
     if root.len() < address.len() {
-        assert!(address.starts_with("h7://"), "{address:?} cut without the scheme");
-        assert_eq!(address.as_bytes()[root.len()], b'/', "{address:?} cut off a '/'");
+        assert!(
+            address.starts_with("h7://"),
+            "{address:?} cut without the scheme"
+        );
+        assert_eq!(
+            address.as_bytes()[root.len()],
+            b'/',
+            "{address:?} cut off a '/'"
+        );
         assert_eq!(root["h7://".len()..].matches('/').count(), 3, "{root:?}");
     }
     // An address at least `h7://owner/node/kind/id` deep shares its root
     // with everything below it.
-    if let Some(rest) = address.strip_prefix("h7://") {
-        if rest.matches('/').count() >= 3 {
-            for tail in ["/agent/7", "/", "/x/y/z"] {
-                let child = format!("{address}{tail}");
-                assert_eq!(tree_root(&child), root, "{child:?}");
-            }
+    if let Some(rest) = address.strip_prefix("h7://")
+        && rest.matches('/').count() >= 3
+    {
+        for tail in ["/agent/7", "/", "/x/y/z"] {
+            let child = format!("{address}{tail}");
+            assert_eq!(tree_root(&child), root, "{child:?}");
         }
     }
 }
@@ -168,7 +178,10 @@ pub fn check_spans(ops: &[SpanOp], capacity: usize) {
         let tree_hash = blake3::hash(op.tree.as_bytes());
         let stand_in = match op.cause {
             Some(cause) => (trace_id_of(&op.tree), span_id_of(&cause[8..])),
-            None => (trace_id_of(&op.tree), span_id_of(&tree_hash.as_bytes()[16..24])),
+            None => (
+                trace_id_of(&op.tree),
+                span_id_of(&tree_hash.as_bytes()[16..24]),
+            ),
         };
         let cached = op.cause.and_then(|c| model.get(&c).copied());
         let got = (span.span_context.trace_id(), span.parent_span_id);
@@ -193,7 +206,10 @@ pub fn check_spans(ops: &[SpanOp], capacity: usize) {
             op.cause.map(|c| hex(&c)).unwrap_or_default()
         );
         assert_eq!(attr("h7.tree").unwrap_or_default(), op.tree);
-        model.insert(op.id, (span.span_context.trace_id(), span.span_context.span_id()));
+        model.insert(
+            op.id,
+            (span.span_context.trace_id(), span.span_context.span_id()),
+        );
     }
 }
 
@@ -227,8 +243,17 @@ pub fn spans_bytes(data: &[u8]) {
             0 => b.text(48),
             n => format!("h7://you/laptop/thread/{n}"),
         };
-        let what = if op & 0x20 == 0 { "x".to_string() } else { b.text(24) };
-        ops.push(SpanOp { id, cause, tree, what });
+        let what = if op & 0x20 == 0 {
+            "x".to_string()
+        } else {
+            b.text(24)
+        };
+        ops.push(SpanOp {
+            id,
+            cause,
+            tree,
+            what,
+        });
     }
     check_spans(&ops, if small { 2 } else { 65_536 });
 }
@@ -376,7 +401,10 @@ pub fn check_log_faults(max_bytes: u64, files: usize, ops: &[LogOp]) {
     }
     let line = b"after the faults\n";
     let ok = (0..3).any(|_| log.write(line).is_ok());
-    assert!(ok, "the log never recovered: max_bytes {max_bytes}, files {files}, {ops:?}");
+    assert!(
+        ok,
+        "the log never recovered: max_bytes {max_bytes}, files {files}, {ops:?}"
+    );
     log.flush().unwrap();
     for e in std::fs::read_dir(dir.path()).unwrap() {
         let name = e.unwrap().file_name().into_string().unwrap();
