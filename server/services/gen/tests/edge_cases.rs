@@ -10,7 +10,9 @@ use h7_services_gen::load;
 use h7_services_gen::validate::validate;
 
 fn head(name: &str, key: &str) -> String {
-    format!("[service]\nname = \"{name}\"\nkey = \"{key}\"\nversion = \"1.0.0\"\ndoc = \"{name}.\"\n")
+    format!(
+        "[service]\nname = \"{name}\"\nkey = \"{key}\"\nversion = \"1.0.0\"\ndoc = \"{name}.\"\n"
+    )
 }
 
 /// Lowers and validates the files; a valid schema is the emitters' contract.
@@ -37,7 +39,8 @@ const REPLICATED_EVENT: &str = "[events.changed]\ndoc = \"Changed.\"\nvisibility
 const REMOTE: &str = "[remotes.ping]\ndoc = \"Ping.\"\nkind = \"event\"\ndirection = \"both\"\nargs = { nonce = { n = 1, type = \"u64\" } }\nrate = \"1/s\"\n";
 const REPLICATED_NODE: &str = "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/{id}\"\nvisibility = \"replicated\"\n[nodes.Board.props]\ntitle = { n = 1, type = \"string\", visibility = \"replicated\" }\n";
 const SERVER_NODE: &str = "[nodes.Board]\ndoc = \"A board.\"\npath = \"board/{id}\"\nvisibility = \"server-only\"\n[nodes.Board.props]\ntitle = { n = 1, type = \"string\", visibility = \"server-only\" }\n";
-const TYPE_ONLY: &str = "[types.Blob]\ndoc = \"Bytes.\"\nfields = { hash = { n = 1, type = \"bytes\" } }\n";
+const TYPE_ONLY: &str =
+    "[types.Blob]\ndoc = \"Bytes.\"\nfields = { hash = { n = 1, type = \"bytes\" } }\n";
 
 #[test]
 fn global_luau_lists_every_service_plugins_can_use_once() {
