@@ -28,9 +28,14 @@ pub struct RestartPolicy {
     /// The hold for the first, second, ... time in a row past the budget.
     pub holds: Vec<Duration>,
     /// Past the last hold: held until `Kernel::revive` (true), or the last
-    /// hold repeats (false). An empty `holds` with `false` holds for zero.
+    /// hold repeats (false). An empty `holds` with `false` holds for
+    /// `MIN_HOLD`.
     pub then_revive: bool,
 }
+
+/// The shortest hold: a zero (or missing) hold would leave the address
+/// "cold" with nothing to wait out, so the budget would never throttle.
+pub const MIN_HOLD: Duration = Duration::from_secs(1);
 
 impl RestartPolicy {
     /// `limit` restarts in place within `window`, then held `hold` each time.
@@ -58,13 +63,15 @@ impl RestartPolicy {
         }
     }
 
-    /// The hold for the `streak`-th time in a row (from 0); `None` = until revived.
+    /// The hold for the `streak`-th time in a row (from 0); `None` = until
+    /// revived. Never shorter than `MIN_HOLD`.
     pub fn hold(&self, streak: usize) -> Option<Duration> {
-        match self.holds.get(streak) {
-            Some(hold) => Some(*hold),
-            None if self.then_revive => None,
-            None => Some(self.holds.last().copied().unwrap_or(Duration::ZERO)),
-        }
+        let hold = match self.holds.get(streak) {
+            Some(hold) => *hold,
+            None if self.then_revive => return None,
+            None => self.holds.last().copied().unwrap_or(MIN_HOLD),
+        };
+        Some(hold.max(MIN_HOLD))
     }
 }
 
@@ -170,12 +177,19 @@ impl Budgets {
         h.restarts.push_back(now);
         if h.restarts.len() > policy.limit {
             h.restarts.clear();
+            // A hold too long to represent fails closed: held until revived.
             let until = policy
                 .hold(h.streak)
-                .map(|d| now.checked_add(d).unwrap_or(now));
+                .and_then(|d| now.checked_add(d))
+                .map_or(Until::Revive, Until::At);
             h.streak = h.streak.saturating_add(1);
-            h.hold = Some(until.map_or(Until::Revive, Until::At));
-            return Charge::Cold { until };
+            h.hold = Some(until);
+            return Charge::Cold {
+                until: match until {
+                    Until::At(at) => Some(at),
+                    Until::Revive => None,
+                },
+            };
         }
         Charge::Restart {
             used: h.restarts.len(),
@@ -185,7 +199,8 @@ impl Budgets {
     /// The hold left on `addr`, if any. An expired hold is cleared (the
     /// streak is kept until a quiet window passes).
     pub(crate) fn cold(&self, addr: &Address, now: Instant) -> Option<Hold> {
-        // The guard is a temporary: dropped before get_mut below.
+        // The guard is a temporary: dropped before get_mut below. Between the
+        // two, a charge may set a new hold; the recheck below keeps it.
         let hold = self.health.get(addr).and_then(|h| h.hold)?;
         match hold {
             Until::Revive => Some(Hold::UntilRevived),
@@ -211,13 +226,23 @@ impl Budgets {
 
     /// Clears `addr`'s hold and history; true when it was held.
     pub(crate) fn revive(&self, addr: &Address) -> bool {
+        self.revive_at(addr, Instant::now())
+    }
+
+    /// `revive` at `now`: a hold that already ended does not count as held.
+    pub(crate) fn revive_at(&self, addr: &Address, now: Instant) -> bool {
         self.health
             .remove(addr)
-            .is_some_and(|(_, h)| h.hold.is_some())
+            .is_some_and(|(_, h)| match h.hold {
+                Some(Until::Revive) => true,
+                Some(Until::At(until)) => until > now,
+                None => false,
+            })
     }
 
     /// Addresses held at `now`. Sweeps stale entries first, so addresses
-    /// that failed and never parked do not stay forever.
+    /// that failed and never parked do not stay forever. This write-locks
+    /// every shard: keep it off hot paths.
     pub(crate) fn held(&self, now: Instant) -> usize {
         self.health.retain(|_, h| !h.stale(now));
         self.health
@@ -373,6 +398,7 @@ mod tests {
         }
         assert_eq!(b.charge(&a(1), &p, now), Charge::Cold { until: None });
         assert_eq!(b.cold(&a(1), now + S(86_400)), Some(Hold::UntilRevived));
+        assert_eq!(b.held(now + S(86_400)), 1, "a revive-only hold counts");
         assert_eq!(Hold::UntilRevived.left(), None);
         assert_eq!(Hold::For(S(3)).left(), Some(S(3)));
         b.prune(&a(1), now + S(86_400));
@@ -426,5 +452,77 @@ mod tests {
         assert_eq!(b.held(t0 + S(60)), 0);
         assert_eq!(b.tracked(), 0, "held() sweeps addresses that never park");
         assert!(!b.revive(&a(3)), "nothing to revive");
+    }
+
+    #[test]
+    fn without_then_revive_the_last_hold_repeats_through_charge() {
+        let b = Budgets::new();
+        let mut now = Instant::now();
+        for round in 0..3 {
+            for used in 1..=3 {
+                assert_eq!(b.charge(&a(1), &policy(), now), Charge::Restart { used });
+            }
+            assert_eq!(
+                b.charge(&a(1), &policy(), now),
+                Charge::Cold {
+                    until: Some(now + S(5))
+                },
+                "round {round}"
+            );
+            now += S(5);
+            assert_eq!(b.cold(&a(1), now), None);
+        }
+    }
+
+    #[test]
+    fn a_hold_too_long_to_represent_holds_until_revived() {
+        let b = Budgets::new();
+        let p = RestartPolicy::new(0, S(10), Duration::MAX);
+        let t0 = Instant::now();
+        assert_eq!(b.charge(&a(1), &p, t0), Charge::Cold { until: None });
+        assert_eq!(b.cold(&a(1), t0 + S(86_400)), Some(Hold::UntilRevived));
+        assert!(b.revive(&a(1)));
+    }
+
+    #[test]
+    fn zero_or_missing_holds_are_raised_to_the_minimum() {
+        let zero = RestartPolicy::new(0, S(10), Duration::ZERO);
+        assert_eq!(zero.hold(0), Some(MIN_HOLD));
+        let empty = RestartPolicy {
+            holds: Vec::new(),
+            ..zero.clone()
+        };
+        assert_eq!(empty.hold(0), Some(MIN_HOLD));
+        let b = Budgets::new();
+        let t0 = Instant::now();
+        assert_eq!(
+            b.charge(&a(1), &zero, t0),
+            Charge::Cold {
+                until: Some(t0 + MIN_HOLD)
+            }
+        );
+        assert_eq!(
+            b.charge(&a(1), &zero, t0),
+            Charge::Cold {
+                until: Some(t0 + MIN_HOLD)
+            },
+            "a second failure at once stays held"
+        );
+        assert_eq!(b.cold(&a(1), t0), Some(Hold::For(MIN_HOLD)));
+    }
+
+    #[test]
+    fn reviving_after_the_hold_ended_reports_not_held() {
+        let b = Budgets::new();
+        let t0 = Instant::now();
+        for _ in 0..4 {
+            b.charge(&a(1), &policy(), t0);
+        }
+        assert!(!b.revive_at(&a(1), t0 + S(5)), "the hold already ended");
+        assert_eq!(b.tracked(), 0, "the history is still cleared");
+        for _ in 0..4 {
+            b.charge(&a(2), &policy(), t0);
+        }
+        assert!(b.revive_at(&a(2), t0 + S(4)));
     }
 }
