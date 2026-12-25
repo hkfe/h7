@@ -8,6 +8,7 @@ members = [
     "server/backends/claude",
     "server/backends/contract",
     "server/config",
+    "server/errors",
     "server/kernel",
     "server/wire",
     "server/services/gen",
@@ -38,7 +39,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
-miette = "7"
+miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
