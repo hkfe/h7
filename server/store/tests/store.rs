@@ -104,7 +104,11 @@ async fn a_flush_point_after_a_background_sync_leaves_the_row_current() {
         }
         s.end_turn(&a).await.unwrap();
         let row = s.index().thread(&a.to_string()).unwrap().unwrap();
-        assert_eq!((row.head_seq, row.head_hash), (at.seq, at.hash), "round {round}");
+        assert_eq!(
+            (row.head_seq, row.head_hash),
+            (at.seq, at.hash),
+            "round {round}"
+        );
     }
     assert_eq!(s.index_errors(), 0);
 }
@@ -235,7 +239,10 @@ async fn a_rebuild_sees_new_entries_and_never_moves_a_head_back() {
     let row = s.index().thread(&a.to_string()).unwrap().unwrap();
     assert_eq!((row.head_seq, row.head_hash), (2, last.hash));
     assert_eq!(s.rebuild_index().await.unwrap(), 1);
-    assert_eq!(s.index().thread(&a.to_string()).unwrap().unwrap().head_seq, 2);
+    assert_eq!(
+        s.index().thread(&a.to_string()).unwrap().unwrap().head_seq,
+        2
+    );
 }
 
 #[tokio::test]
