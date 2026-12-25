@@ -34,6 +34,9 @@ pub const INDEX_URL: &str = "https://h7.adam.lol/plugins/";
 /// What a lockfile entry of a registry install says it came from.
 pub const FROM_REGISTRY: &str = "registry";
 
+/// The lockfile key of the version an update replaced.
+pub const PREVIOUS: &str = "previous";
+
 /// How long an install waits for another plugin command to end.
 const LOCK_WAIT: Duration = Duration::from_secs(60);
 
@@ -94,6 +97,8 @@ pub struct Engine {
     /// The newest index read: the index, signature checked, or why it
     /// failed. Every read sets it, so a good read clears an old error.
     last: Mutex<Option<Result<Index, String>>>,
+    /// Builds Detail read lately, by SHA-256 ([`detail::KEPT_BUILDS`]).
+    kept: detail::Kept,
 }
 
 impl Engine {
@@ -105,6 +110,7 @@ impl Engine {
             h7: Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0)),
             reload: Box::new(|_| Ok(())),
             last: Mutex::new(None),
+            kept: Mutex::default(),
         }
     }
 
@@ -714,6 +720,13 @@ impl Engine {
         );
         other.insert("dependencies".into(), deps.into());
         other.insert("registry".into(), self.source.describe().into());
+        // The version it replaces, for the detail page's "since 0.4.0".
+        if let Some(old) = (lock.plugins.get(&pick.name))
+            .map(|e| e.version.clone())
+            .filter(|old| !old.is_empty() && *old != pick.version.to_string())
+        {
+            other.insert(PREVIOUS.into(), old.into());
+        }
         if lock
             .plugins
             .get(&pick.name)
@@ -932,6 +945,7 @@ fn check_manifest(pick: &Pick, files: &[(String, Vec<u8>)], h7: &Version) -> Res
     Ok(())
 }
 
+pub mod detail;
 pub(crate) mod place;
 
 #[cfg(test)]

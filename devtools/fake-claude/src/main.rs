@@ -109,6 +109,11 @@
 //! - `limit_info`: an object whose fields replace those of the turn's
 //!   `rate_limit_info`, such as `resetsAt` (seconds; the default is the
 //!   year 2100).
+//! - `rate_limit`: a `rate_limit_info`, sent as a `rate_limit_event` in
+//!   each of the script's turns, before the first line that is no `system`
+//!   line. Like those of `limit_turns`, it does not count for
+//!   `fake-claude.chaos.json`. The script's own `rate_limit_event`s say
+//!   the same then.
 //! - `complete`, `complete_error`, `complete_hang`: see below.
 //!
 //! **A usage limit is a guess.** No recording of a real one exists. The
@@ -806,6 +811,7 @@ fn main() {
         fake.init = Some(init.to_string());
     }
     let mut need_message = true;
+    let mut tell_limit = false;
     let mut asked = 0;
     for (at, line) in lines.iter().enumerate() {
         if need_message {
@@ -814,11 +820,28 @@ fn main() {
             }
             fake.store.user(&fake.last);
         }
+        tell_limit |= need_message;
         need_message = false;
-        let line = launched.report(line);
+        let kind = line_type(line);
+        let mut line = launched.report(line);
+        let limit_line = kind == "rate_limit_event";
+        if limit_line || (tell_limit && kind != "system") {
+            let info = &control()["rate_limit"];
+            if info.is_object() {
+                let own = json!({"type": "rate_limit_event", "rate_limit_info": info,
+                                 "session_id": fake.chat})
+                .to_string();
+                if tell_limit {
+                    emit(&own);
+                }
+                if limit_line {
+                    line = own;
+                }
+            }
+            tell_limit = false;
+        }
         chaos.replay_line(at + 1, &line);
         fake.store.replayed(&line);
-        let kind = line_type(&line);
         if kind == "system" && serde_json::from_str(&line).is_ok_and(|line| is_init(&line)) {
             fake.init = None;
         }

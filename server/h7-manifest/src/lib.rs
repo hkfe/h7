@@ -45,8 +45,8 @@ use std::path::{Path, PathBuf};
 
 pub use json::{index_entry, to_json};
 pub use parse::{
-    header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_dir_serving_tools,
-    parse_loose, parse_serving_tools, program_name, valid_name,
+    header_separator, interface_name, lazy_lasting, parse, parse_dir, parse_loose, program_name,
+    valid_name,
 };
 pub use problem::{
     Code, ErrorDoc, Fix, Level, Problem, core_error, core_errors, printable, valid_local_code,

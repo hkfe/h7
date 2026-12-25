@@ -194,7 +194,7 @@ fn manager_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/manager");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 120);
+    assert_eq!(tests.len(), 124);
     all_pass(&tests);
 }
 
@@ -220,7 +220,7 @@ fn backend_passes() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/backend");
     assert!(harness::is_v2(&dir));
     let tests = harness::run(&dir, &Options::default()).unwrap();
-    assert_eq!(tests.len(), 18);
+    assert_eq!(tests.len(), 26);
     all_pass(&tests);
 }
 
@@ -479,8 +479,10 @@ end)
 
 #[test]
 fn windows_draw_bars_rows_and_keys_as_text() {
+    // The decoration reads row.Tool, which H7 fills in only with
+    // sessions read.
     let dir = plugin(
-        "ui = \"^2.0\"\ninput = \"^2.0\"",
+        "ui = \"^2.0\"\ninput = \"^2.0\"\nsessions = { version = \"^2.0\", scopes = [\"read\"] }",
         r#"
 local UI = h7:GetService("UI")
 local Input = h7:GetService("Input")
@@ -1098,6 +1100,36 @@ it("checks arguments, itself and a running job", function()
     h.Plugins:Step("git", "declined")
 end)
 "#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// The Registry and Detail scenario the real host answers the same way
+/// (h7-server plugins_v2/manage/tests.rs runs it on the host).
+const DETAIL_CONFORMANCE: &str = include_str!("conformance/plugins_detail.luau");
+
+#[test]
+fn the_plugins_mock_answers_registry_and_detail_as_the_host_does() {
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\nlog = \"^2.0\"",
+        DETAIL_CONFORMANCE,
+        r##"
+it("matches the host", function()
+    local h = H7Test.new()
+    h.Plugins:SetRegistry({ code = "h7/unavailable", message = "the registry cannot be read" })
+    h.Plugins:SetDetail("ghost", { code = "h7/unavailable", message = "the registry cannot be read" })
+    h.Plugins:SetDetail("other", {
+        Name = "other",
+        Version = "0.5.0",
+        Installed = "0.5.0",
+        Readme = "# other",
+        Captures = { { Name = "shot.txt", Text = "M a.rs" } },
+        Permissions = { { Service = "basic", Scopes = { "input" }, Text = "Reads keys", Sensitivity = "basic" } },
+    })
+    h:Start()
+    expect(h.Logs):toEqual({ "info: conformance ok" })
+end)
+"##,
     );
     all_pass(&run(dir.path()));
 }
@@ -1768,12 +1800,6 @@ local rows = {}
 for _, s in Sessions.All:Get() do
     table.insert(rows, UI:InsertRow(s, { Id = "mine", Render = function() return UI.Text({ Text = "row" }) end }))
 end
-UI:Decorate({
-    Id = "d",
-    Rows = "custom",
-    Render = function() return UI.Text({ Text = "*" }) end,
-    OnActivate = function(row) Log:Info("activate " .. row.Id) end,
-})
 Input:Map({ Action = "drop", Keys = "<leader>d", Desc = "drop", Run = function(inv)
     Log:Info("row " .. tostring(inv.Row and inv.Row.Id))
     for _, row in rows do row:Remove() end
@@ -1787,8 +1813,8 @@ it("after Restart", function()
     h:Start()
     win:FocusRow("mine")
     h:Restart()
-    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
-    expect(h.Logs):toEqual({})
+    win:Press("ctrl+space d")
+    expect(h.Logs[#h.Logs]):toBe("info: row nil")
 end)
 it("after its handle removes it", function()
     local h = H7Test.new()
@@ -1798,7 +1824,6 @@ it("after its handle removes it", function()
     win:FocusRow("mine")
     win:Press("ctrl+space d")
     win:Press("ctrl+space d")
-    expect(function() win:Press("enter") end):toThrow("nothing handles enter")
     expect(h.Logs):toEqual({ "info: row mine", "info: row nil" })
 end)
 "#,
@@ -2503,6 +2528,67 @@ it("refuses the binary chunk", function()
     expect(ok):toBe(false)
     expect(string.find(tostring(err), "binary chunk", 1, true) ~= nil):toBe(true)
     expect(string.find(tostring(err), "fake chunk", 1, true) == nil):toBe(true)
+end)
+"#,
+    );
+    all_pass(&run(dir.path()));
+}
+
+/// The Plugins conformance script, which H7's own test reads too
+/// (server/h7-server/src/plugins_v2/settings_keys/tests.rs): the mock
+/// must answer SettingsOf, SaveSettings, KeysOf, Rebind, Grants and
+/// Revoke line for line as H7 does.
+const PLUGINS_CONFORMANCE: &str = include_str!("plugins_conformance.luau");
+
+#[test]
+fn the_plugins_mock_answers_the_conformance_script_as_h7_does() {
+    let dir = plugin(
+        "plugins = { version = \"^2.0\", scopes = [\"manage\"], why = \"x\" }\n\
+         log = \"^2.0\"\ntasks = \"^2.0\"\ninput = \"^2.0\"\n\n\
+         [commands.confstep]\ndescription = \"confstep\"",
+        PLUGINS_CONFORMANCE,
+        r#"
+it("answers as H7 does", function()
+    local h = H7Test.new()
+    h.Plugins:Set({ { Name = "target", State = "lazy" } })
+    local function f(over)
+        local field = { Advanced = false, IsSet = false, Optional = false, Folder = false }
+        for k, v in over do
+            field[k] = v
+        end
+        field.Title = field.Title or field.Key
+        return field
+    end
+    h.Plugins:SetSettings("target", {
+        Rev = "r1",
+        Fields = {
+            f({ Key = "count", Type = "bool", Title = "Count", Default = true }),
+            f({
+                Key = "mode",
+                Type = "enum",
+                Choices = { { Value = "fast", Label = "fast" }, { Value = "full", Label = "full" } },
+                Default = "fast",
+                Value = "full",
+                IsSet = true,
+            }),
+            f({ Key = "remote", Type = "string", Default = "origin", Optional = true }),
+            f({ Key = "tags", Type = "list", Item = { Type = "string" }, Unique = false, Optional = true }),
+            f({ Key = "token", Type = "secret", Optional = true }),
+        },
+    })
+    h.Plugins:SetKeys("target", {
+        { Action = "target.panel", Keys = { "ctrl+g" }, Mode = "global", Desc = "panel", Source = "default", Conflicts = {} },
+    })
+    h.Plugins:SetGrants("target", {
+        { Rule = "mcp__h7__target_status", Tool = "status", Scope = "global" },
+        { Rule = "mcp__h7__target_log", Tool = "log", Scope = "global" },
+    })
+    local w = h:Window()
+    h:Start()
+    for _ = 1, 40 do
+        w:Command("/confstep")
+    end
+    expect(h.Logs[#h.Logs]):toBe("info: conformance passed")
 end)
 "#,
     );

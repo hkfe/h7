@@ -2020,11 +2020,8 @@ end
 -- return Futures; exported values are mirrored read-only into the consumer.
 -- Arguments and results are copied (JSON data, ReadValues, no functions).
 --
--- In H7 0.5.0 Export, Get, Log, Costs, Health, Install, Update, Remove,
--- Enable and Reload work. All, Registry, Detail, SettingsOf, SaveSettings,
--- KeysOf, Rebind, Grants and Revoke are not wired to the runtime yet: each
--- throws h7/unavailable, and h7/scope_denied for a plugin without the
--- manage scope or that is not official.
+-- Every member needing the manage scope throws h7/scope_denied for a
+-- plugin without that scope or that is not official.
 
 --- @since 2.0
 export type PluginState = "loaded" | "lazy" | "off" | "failed" | "blocked" | "disabled" | "needs-migrate"
@@ -2209,7 +2206,8 @@ export type RegistryEntry = {
 export type Permission = {
 	--- The service's manifest key ("git"), or "basic" for the basic line.
 	Service: string,
-	--- Its scopes and parameters, as declared ("read", "net.hosts").
+	--- Its scopes and parameters, as declared ("read", "net.hosts"). For
+	--- the basic line, the keys of the services it covers ("ui", "input").
 	Scopes: { string },
 	--- In plain words, as the prompt says it.
 	Text: string,
@@ -2312,16 +2310,20 @@ declare extern type Plugins with
 	--- @scope manage
 	--- @since 2.0
 	function Health(self, name: string): Future<{ HealthCheck }>
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- Every plugin of a fresh read of the registry index, at the newest
+	--- version this H7 runs. Fails with h7/unavailable when the index
+	--- cannot be read.
 	--- @scope manage
 	--- @since 2.0
 	function Registry(self): Future<{ RegistryEntry }>
 	--- A plugin's detail page data: installed or in the registry, at its
 	--- newest version unless one is given. The manager needs no Fs or Net
 	--- for it: H7 reads the plugin folder and the registry index itself.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- A version other than the installed one is read from its build in
+	--- the registry, checked as an install checks it. Fails with
+	--- h7/plugin_unknown for no such plugin or version, and h7/unavailable
+	--- when it needs the registry and cannot read it (the installed
+	--- version is then given for a call with no version).
 	--- @scope manage
 	--- @since 2.0
 	function Detail(self, name: string, version: string?): Future<PluginDetail>
@@ -2348,8 +2350,6 @@ declare extern type Plugins with
 	--- @since 2.0
 	function Enable(self, name: string, on: boolean): ()
 	--- Another plugin's settings form (the detail page's `s`).
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SettingsOf(self, name: string): ReadValue<SettingsForm>
@@ -2366,39 +2366,30 @@ declare extern type Plugins with
 	--- plugin never handles a secret's value, so the client's own secret
 	--- prompt sets it. When it resolves true, SettingsOf's form already
 	--- holds the new Rev: read it there before the next save.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function SaveSettings(self, name: string, values: JsonObject, rev: string, reset: { string }?): Future<boolean>
 	--- Another plugin's key bindings after overrides, with their conflicts
 	--- (the detail page's Keys pane). With win, the unbinds of the .h7 of
-	--- that window's folder are applied too, as Input:BindingsIn.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
+	--- that window's folder are meant to apply too, as Input:BindingsIn;
+	--- this H7 checks win but does not apply them yet.
 	--- @scope manage
 	--- @since 2.0
 	function KeysOf(self, name: string, win: Window?): ReadValue<{ Binding }>
 	--- Rebind an action ("<plugin>.<name>"): writes config.toml [keys].
 	--- nil keys removes the override, back to the plugin's defaults; {}
 	--- unbinds it. Fails with h7/key_reserved for a key H7 reserves.
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Rebind(self, action: string, keys: { string }?): Future<boolean>
 	--- The approval rules a plugin's install added and the user still has
 	--- (the detail page's Permissions pane).
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Grants(self, name: string): ReadValue<{ InstallGrant }>
 	--- Remove one of those rules from config.toml [approvals] allow. Revoke
 	--- only: nothing here adds a rule. Fails with h7/grant_unknown unless
 	--- the rule is tagged by = "install:<name>".
-	--- Not wired in this H7 yet: throws h7/unavailable (h7/scope_denied
-	--- without manage, or for a plugin that is not official).
 	--- @scope manage
 	--- @since 2.0
 	function Revoke(self, name: string, rule: string): Future<boolean>
@@ -2777,14 +2768,9 @@ declare extern type Model with
 end
 
 -- apis/tools/Tools.d.luau
--- Not available yet: H7 0.5.0 does not serve the Tools service. No MCP
--- server gives the agent plugin tools, h7:GetService("Tools") throws
--- h7/unavailable, and H7 and `h7 plugin check` refuse a plugin.toml with
--- [tools.<name>] tables or tools in [services]. This contract is what a
--- later version serves.
---
--- Tools: tools the agent can call, served by H7 over MCP to every thread (and
--- to other backends that take MCP servers). plugin.toml declares each:
+-- Tools: tools the agent can call, served by H7 over MCP to every Claude Code
+-- thread whose folder does not turn the plugin off (Codex and ACP threads do
+-- not get them yet). H7 0.5.0 refused them. plugin.toml declares each:
 --
 --   [tools.status]
 --   description = "The git status of the thread's folder"
@@ -3133,6 +3119,13 @@ declare extern type Backends with
 	--- A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 	--- @since 2.0
 	function ModelLabel(self, backend: string, model: string): string
+	--- How much of its plan a backend has used, without a thread on it. Codex
+	--- is asked now, which can take a few seconds; for another backend, and
+	--- one that is off, it is what one of its threads last reported. nil if
+	--- nothing is known. It fails with h7/unavailable, saying why, when the
+	--- backend gives no answer (signed out, an older CLI, too slow).
+	--- @since 2.1
+	function Usage(self, id: string): Future<UsageLimits?>
 	--- Raw backend hook events (Claude's PreToolUse...). Observe only.
 	--- @scope hooks
 	--- @signal
