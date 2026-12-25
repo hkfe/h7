@@ -1,0 +1,265 @@
+//! One schema file as TOML writes it. The format reference is
+//! `server/services/schema/README.md`; `schema.json` is generated from
+//! these types with schemars.
+
+use std::collections::BTreeMap;
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+/// Fields by name. Numbers, not order, decide the wire layout.
+pub type Fields = BTreeMap<String, Field>;
+/// State-tree node properties by name.
+pub type Props = BTreeMap<String, Prop>;
+
+/// One `*.toml` file. A file without `[service]` holds only shared `[errors]`.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SchemaFile {
+    pub service: Option<ServiceHeader>,
+    #[serde(default)]
+    pub types: BTreeMap<String, TypeDef>,
+    #[serde(default)]
+    pub enums: BTreeMap<String, EnumDef>,
+    #[serde(default)]
+    pub calls: BTreeMap<String, CallDef>,
+    #[serde(default)]
+    pub events: BTreeMap<String, EventDef>,
+    #[serde(default)]
+    pub errors: BTreeMap<String, ErrorDef>,
+    #[serde(default)]
+    pub remotes: BTreeMap<String, RemoteDef>,
+    #[serde(default)]
+    pub nodes: BTreeMap<String, NodeDef>,
+}
+
+/// `[service]`: who this file describes.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceHeader {
+    /// PascalCase: the Luau `GetService` name and the Rust trait's prefix.
+    pub name: String,
+    /// snake_case: the Protobuf package `h7.svc.<key>` and the default tool prefix.
+    pub key: String,
+    /// Semver of the service surface.
+    pub version: String,
+    pub doc: String,
+}
+
+/// One field of a type, call, event, remote or error.
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    /// The Protobuf field number: never reused, guarded by fields.lock.
+    pub n: u32,
+    /// The field type: a scalar, Name, key.Name, list<T> or map<string, T>, with `?` for optional.
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(default)]
+    pub doc: String,
+    /// Holds a secret. Only the args of a `vault = true` call may hold one (spec 8).
+    #[serde(default)]
+    pub secret: bool,
+}
+
+/// One property of a state-tree node. It has no `secret` key: properties are
+/// checkpointed and may be replicated, so they never hold a secret (spec 8).
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Prop {
+    pub n: u32,
+    #[serde(rename = "type")]
+    pub ty: String,
+    #[serde(default)]
+    pub doc: String,
+    pub visibility: Visibility,
+    /// Slow clients get only the latest value (counters, token totals).
+    #[serde(default)]
+    pub coalesce: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeDef {
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub fields: Fields,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnumDef {
+    #[serde(default)]
+    pub doc: String,
+    /// Value names to numbers; 0 is reserved for "unspecified".
+    pub values: BTreeMap<String, u32>,
+}
+
+/// The grant facts a call or remote needs (spec 8).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Requires {
+    /// The `tools` fact, `area:name`. Defaults to `<key>:<call>`.
+    pub tool: Option<String>,
+    /// The `workspace` fact: none, read (read-only is enough) or write.
+    #[serde(default)]
+    pub workspace: WorkspaceAccess,
+    /// Charges the token budget.
+    #[serde(default)]
+    pub tokens: bool,
+    /// Charges the wall-clock budget (it can run long).
+    #[serde(default)]
+    pub wall_clock: bool,
+    /// Starts child threads, so it counts against concurrency.
+    #[serde(default)]
+    pub spawns: bool,
+    /// The most isolated level a caller may run at and still make this call:
+    /// `I0` means trusted callers only. Default `I4`: any caller.
+    #[serde(default)]
+    pub isolation: Isolation,
+}
+
+/// Isolation levels (spec 8, shape frozen): I0 trusted, I1 scoped, I2 own
+/// worktree, I3 OS sandbox, I4 remote container or VM.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize, JsonSchema)]
+pub enum Isolation {
+    I0,
+    I1,
+    I2,
+    I3,
+    #[default]
+    I4,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum WorkspaceAccess {
+    #[default]
+    None,
+    Read,
+    Write,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CallDef {
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub args: Fields,
+    #[serde(default)]
+    pub returns: Fields,
+    #[serde(default)]
+    pub requires: Requires,
+    /// Error codes it can answer with, besides the built-in ones.
+    #[serde(default)]
+    pub errors: Vec<String>,
+    /// Replies are a stream of `returns` messages.
+    #[serde(default)]
+    pub stream: bool,
+    /// Its args go straight to the Warden's vault: never logged, and audited
+    /// without their payload. Only a vault call's args may hold a `secret` field.
+    #[serde(default)]
+    pub vault: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Visibility {
+    Replicated,
+    ServerOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EventDef {
+    #[serde(default)]
+    pub doc: String,
+    #[serde(default)]
+    pub fields: Fields,
+    pub visibility: Visibility,
+    /// Written to the thread's event log.
+    #[serde(default)]
+    pub log: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorDef {
+    /// Defaults to `h7/<name>`.
+    pub code: Option<String>,
+    /// What went wrong; `{field}` fills in a details field.
+    pub message: String,
+    /// The next step for the person.
+    pub next: String,
+    #[serde(default)]
+    pub doc: String,
+    /// Details sent with the error (service files only; scalars only).
+    #[serde(default)]
+    pub fields: Fields,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RemoteKind {
+    /// RemoteEvent: one-way, either direction.
+    Event,
+    /// RemoteFunction: the client asks, the server answers.
+    Function,
+    /// May drop or coalesce.
+    Unreliable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Direction {
+    ClientToServer,
+    ServerToClient,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum Coalesce {
+    /// Keep only the newest pending message.
+    Latest,
+    /// Drop new messages while one is pending.
+    Drop,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteDef {
+    #[serde(default)]
+    pub doc: String,
+    pub kind: RemoteKind,
+    /// Required for event and unreliable; a function has none.
+    pub direction: Option<Direction>,
+    #[serde(default)]
+    pub args: Fields,
+    /// Function only.
+    #[serde(default)]
+    pub returns: Fields,
+    #[serde(default)]
+    pub requires: Requires,
+    /// `N/s` or `N/m`, per session.
+    pub rate: String,
+    /// Unreliable only, and required there.
+    pub coalesce: Option<Coalesce>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeDef {
+    #[serde(default)]
+    pub doc: String,
+    /// Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.
+    pub path: String,
+    pub visibility: Visibility,
+    /// Node types that may sit below it.
+    #[serde(default)]
+    pub children: Vec<String>,
+    #[serde(default)]
+    pub props: Props,
+}

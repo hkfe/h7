@@ -1,0 +1,10 @@
+# A second service, so the sample has a cross-service type reference.
+[service]
+name = "Other"
+key = "other"
+version = "1.2.0"
+doc = "A second service that only declares a type."
+
+[types.Blob]
+doc = "Some stored bytes, by hash."
+fields = { hash = { n = 1, type = "bytes" }, size = { n = 2, type = "u64" } }
