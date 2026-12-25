@@ -6,10 +6,14 @@
 
 mod action;
 mod budgets;
+mod cache;
+mod jail;
 mod refusal;
 mod taint;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
+pub use cache::SenderCache;
+pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;

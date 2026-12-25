@@ -311,6 +311,7 @@ cancelled one fails it.
 | `tools/`, `install.py`, `.github/scripts/`, `scripts/registry.py`, `devtools/dev/`, `devtools/apigen/`, `scripts/dev*`, `infra/devbox/bench/` | python (`devtools/apigen/`: apis too) |
 | `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, the pull request template, `pr-hygiene.yml` (the co-author check's tests read them) | python |
 | `infra/devbox/` (the rest) | none here: the separate `devbox` workflow (`devbox.yml`) tests it, outside `ci` |
+| `sdk/ts/` (the TS SDK) | none here: `sdk/ts/scripts/check.sh` on the devbox gates it (`sdk/ts/src/gen/`: rust, where `h7-services-gen`'s `sdk_ts_fresh` checks it against `server/services/schema/`) |
 | `qa/fixtures/` (shared cases: h7-manifest's tests, the Python ones) | python, rust |
 | `qa/parity/` (the parity ledger and its gate) | python |
 | `server/h7-manifest/`, `server/h7-lua/src/api_version.rs` | rust, e2e, qa, snap, index (`server/h7-manifest/src/parse/names.rs`: python too) |
