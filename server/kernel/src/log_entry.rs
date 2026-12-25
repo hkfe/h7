@@ -80,8 +80,13 @@ impl ChainHead {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChainError {
+    /// `index` is the position in the `stored` slice passed to
+    /// `verify_chain`, not a seq: when catching up from head N, index 0 is
+    /// the entry that should be seq N + 1.
     #[error("stored entry {index} does not decode: {source}")]
     Decode { index: usize, source: DecodeError },
+    /// Also returned, with `expected` equal to the head's seq, when the head
+    /// is already at `u64::MAX` and no entry can follow it.
     #[error("expected seq {expected}, got {got}")]
     Seq { expected: u64, got: u64 },
     #[error("entry {seq} does not link to the entry before it")]
@@ -100,7 +105,12 @@ pub fn verify_chain<B: AsRef<[u8]>>(
         let bytes = bytes.as_ref();
         let entry =
             LogEntry::decode(bytes).map_err(|source| ChainError::Decode { index, source })?;
-        let expected = head.seq.saturating_add(1);
+        let Some(expected) = head.seq.checked_add(1) else {
+            return Err(ChainError::Seq {
+                expected: head.seq,
+                got: entry.seq,
+            });
+        };
         if entry.seq != expected {
             return Err(ChainError::Seq {
                 expected,

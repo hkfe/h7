@@ -1,5 +1,7 @@
 //! The ProtoWire envelope (spec section 5) and its protobuf form.
 
+use std::fmt;
+
 use bytes::Bytes;
 use prost::Message;
 
@@ -91,11 +93,28 @@ impl TryFrom<pb::Kind> for Kind {
 
 /// The envelope's grant: none, a Biscuit token, or a reference to a token
 /// already presented on this link.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Grant {
     None,
     Token(Bytes),
     Ref(u64),
+}
+
+/// A token is a bearer credential, so `Debug` (and with it any
+/// `{envelope:?}` in a log or error) prints only its length and a short
+/// blake3 fingerprint, never the bytes (spec sections 6 and 8).
+impl fmt::Debug for Grant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Grant::None => f.write_str("None"),
+            Grant::Token(token) => {
+                let hash = crate::Hash::of(token).to_string();
+                let short = hash.get(..8).unwrap_or_default();
+                write!(f, "Token({} bytes, blake3 {short})", token.len())
+            }
+            Grant::Ref(reference) => f.debug_tuple("Ref").field(reference).finish(),
+        }
+    }
 }
 
 /// One message. `P` is the payload: encoded protobuf bytes on the wire,

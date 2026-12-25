@@ -153,3 +153,27 @@ proptest! {
         prop_assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok());
     }
 }
+
+#[test]
+fn debug_never_prints_grant_tokens() {
+    let secret = b"SECRET-BISCUIT-TOKEN";
+    let grant = Grant::Token(Bytes::from_static(secret));
+    let debug = format!("{grant:?}");
+    let short = &h7_kernel::Hash::of(secret).to_string()[..8];
+    assert_eq!(debug, format!("Token(20 bytes, blake3 {short})"));
+    let mut e = Envelope::new(
+        Kind::Call,
+        a("h7://you/laptop/client/tui-1"),
+        a("h7://you/laptop/svc/files"),
+        Bytes::new(),
+    );
+    e.grant = grant;
+    let hex: String = secret.iter().map(|b| format!("{b:02x}")).collect();
+    for text in [debug, format!("{e:?}"), format!("{e:#?}")] {
+        assert!(!text.contains("SECRET"), "{text}");
+        assert!(!text.contains(&hex), "{text}");
+        assert!(!text.contains("83, 69, 67"), "{text}");
+    }
+    assert_eq!(format!("{:?}", Grant::Ref(7)), "Ref(7)");
+    assert_eq!(format!("{:?}", Grant::None), "None");
+}

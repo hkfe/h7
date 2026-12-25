@@ -52,9 +52,12 @@ struct LogEntryJson {
 }
 
 /// serde_json cannot fail on these structs (strings, integers, null and
-/// string-keyed objects only), so the empty fallback is never used.
+/// string-keyed objects only), so the empty fallback is never used. The
+/// debug assertion makes tests catch it if a later field type could fail.
 fn write<T: Serialize>(value: &T) -> String {
-    serde_json::to_string(value).unwrap_or_default()
+    let result = serde_json::to_string(value);
+    debug_assert!(result.is_ok(), "canonical JSON failed to serialize");
+    result.unwrap_or_default()
 }
 
 /// Digits only, no sign, no leading zero (except "0").

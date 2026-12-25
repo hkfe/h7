@@ -5,8 +5,8 @@
 
 use bytes::Bytes;
 use h7_kernel::{
-    Address, ChainError, ChainHead, DecodeError, Hash, LogEntry, MsgId, entry_hash, genesis_hash,
-    pb, taint, verify_chain,
+    Address, ChainError, ChainHead, DecodeError, Hash, HashError, LogEntry, MsgId, entry_hash,
+    genesis_hash, pb, taint, verify_chain,
 };
 use proptest::prelude::*;
 
@@ -165,6 +165,36 @@ fn verify_chain_reports_bad_bytes() {
 }
 
 #[test]
+fn verify_chain_stops_at_the_last_seq() {
+    let start = ChainHead {
+        seq: u64::MAX - 1,
+        hash: genesis_hash(&thread()),
+    };
+    // `entry` adds seq to time_ms, so build these at seq 1 and move them.
+    let at_max = |prev_hash| LogEntry {
+        seq: u64::MAX,
+        ..entry(1, prev_hash)
+    };
+    let last = at_max(start.hash).encode_to_vec();
+    let head = verify_chain(start, &[&last]).unwrap();
+    assert_eq!(head.seq, u64::MAX);
+    // A second entry at u64::MAX that links to the first must not verify:
+    // seqs strictly increase, so nothing can follow u64::MAX.
+    let again = at_max(entry_hash(&last)).encode_to_vec();
+    assert!(matches!(
+        verify_chain(start, &[&last, &again]),
+        Err(ChainError::Seq {
+            expected: u64::MAX,
+            got: u64::MAX
+        })
+    ));
+    assert!(matches!(
+        verify_chain(head, &[&again]),
+        Err(ChainError::Seq { .. })
+    ));
+}
+
+#[test]
 fn unknown_fields_keep_the_stored_hash() {
     // An entry from a later version that added field 15 (varint 1).
     let mut first = entry(1, genesis_hash(&thread())).encode_to_vec();
@@ -185,6 +215,12 @@ fn rejects_bad_protobuf() {
     let mut p = pb::LogEntry::from(&entry(1, Hash::ZERO));
     p.prev_hash = Bytes::from_static(&[1, 2, 3]);
     assert!(matches!(LogEntry::try_from(p), Err(DecodeError::Hash(_))));
+    let mut p = pb::LogEntry::from(&entry(1, Hash::ZERO));
+    p.prev_hash = Bytes::new();
+    assert!(matches!(
+        LogEntry::try_from(p),
+        Err(DecodeError::Hash(HashError::Length(0)))
+    ));
     let mut p = pb::LogEntry::from(&entry(1, Hash::ZERO));
     p.actor = "x".into();
     assert!(matches!(
