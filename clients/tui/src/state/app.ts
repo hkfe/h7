@@ -4,19 +4,17 @@
 // keys, lists, forms); `ui/*` draws them and nothing here draws.
 
 import type {
-  Attached,
-  ChatsChangedMessage,
   ChipsMessage,
   ClipboardAnswer,
-  ClipboardHandler,
   ClipboardRequest,
   EventMessage,
   Request,
-  Results,
+  Server,
   SessionsChangedMessage,
   UiMessage,
   ViewMessage,
-} from "../connection/client"
+} from "../connection/port"
+export type { Server } from "../connection/port"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
@@ -87,30 +85,6 @@ export interface Selection {
  */
 function sameCommand(a: Command, b: Command): boolean {
   return (a.sends ?? a.name) === (b.sends ?? b.name) && a.source === b.source && a.detail === b.detail
-}
-
-/** What the app needs of the server connection. */
-export interface Server {
-  /** `attached` takes a session reply as soon as it is read, before what follows it on the wire. */
-  request<R extends Request>(request: R, attached?: Attached): Promise<Results[R["type"]]>
-  onEvent(handler: (message: EventMessage) => void): void
-  onUi(handler: (message: UiMessage) => void): void
-  /** Renames and pins of any chat; older or fake servers may not have it. */
-  onChats?(handler: (message: ChatsChangedMessage) => void): void
-  /** Every session the server holds, as they come, change and go. */
-  onSessions?(handler: (message: SessionsChangedMessage) => void): void
-  /** A thread's context chips; older or fake servers may not have it. */
-  onChips?(handler: (message: ChipsMessage) => void): void
-  /** The capabilities the server granted; none from an older or fake server. */
-  readonly caps?: string[]
-  /** This window's id (`hello_ok.conn`); none from an older or fake server. */
-  readonly conn?: number
-  /** The version `h7 update` waits to switch to (none: no longer); older or fake servers may not have it. */
-  onUpdate?(handler: (version: string | undefined) => void): void
-  /** A plugin copies or reads through this window (capability `clipboard`); fake servers may not have it. */
-  onClipboard?(handler: ClipboardHandler): void
-  /** Plugin views (protocol 8); older or fake servers send none. */
-  onView?(handler: (message: ViewMessage) => void): void
 }
 
 /** The backend's tool that asks the user questions. */
