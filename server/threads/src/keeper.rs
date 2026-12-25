@@ -34,6 +34,9 @@ const MB: u64 = 1024 * 1024;
 /// The shortest tick the keeper runs at (tokio's interval refuses zero).
 const MIN_TICK: Duration = Duration::from_millis(1);
 
+/// The least `hot_mb` move that is recorded on its own (see `limits_moved`).
+const HOT_MB_STEP: u64 = 16;
+
 #[derive(Clone, Debug)]
 pub struct KeeperConfig {
     /// The hot set's memory budget ([limits] hot_memory_mb).
@@ -178,15 +181,20 @@ impl KernelActions {
         }
     }
 
-    /// Sends an event letter. A full mailbox does not drop it: a lost
-    /// `Cool` would leave the thread marked cooling in the tier book until
-    /// its next tier event, so the letter is sent again on its own task,
-    /// waiting out the busy mailbox, and the tick goes on.
-    fn send(&self, to: &Address, body: Body) {
+    /// Sends an event letter. With `retry`, a full mailbox does not drop
+    /// it: a lost `Cool` would leave the thread marked cooling in the tier
+    /// book until its next tier event, so the letter is sent again on its
+    /// own task, waiting out the busy mailbox, and the tick goes on.
+    /// Without `retry` (adverts) a busy letter is dropped: the next one
+    /// replaces it, and resends would pile up and land stale, out of order.
+    fn send(&self, to: &Address, body: Body, retry: bool) {
         let env = Envelope::new(Kind::Event, self.me.clone(), to.clone(), body)
             .with_grant(self.grant.clone());
         match self.kernel.router().send(env) {
             Ok(()) => {}
+            Err(SendError::Busy { .. }) if !retry => {
+                tracing::debug!(to = %to, "keeper letter dropped: busy; the next one replaces it")
+            }
             Err(SendError::Busy { letter, .. }) => match tokio::runtime::Handle::try_current() {
                 Ok(rt) => {
                     let router = self.kernel.router();
@@ -208,7 +216,7 @@ impl KernelActions {
 
 impl KeeperActions for KernelActions {
     fn cool(&self, thread: &Address) {
-        self.send(thread, Body::local(ThreadMsg::Cool));
+        self.send(thread, Body::local(ThreadMsg::Cool), true);
     }
 
     fn park(&self, thread: &Address) -> BoxFuture<'static, bool> {
@@ -240,7 +248,11 @@ impl KeeperActions for KernelActions {
 
     fn advertise(&self, advert: NodeAdvert) {
         let placement = self.placement.clone();
-        self.send(&placement, Body::local(PlacementMsg::Advertise(advert)));
+        self.send(
+            &placement,
+            Body::local(PlacementMsg::Advertise(advert)),
+            false,
+        );
     }
 }
 
@@ -317,6 +329,23 @@ fn millis(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// True when `new` is worth a `limits.changed` over `old`. Any count
+/// counts; `hot_mb`, measured from process RSS that moves a little every
+/// second, only once it has moved by `max(16 MB, 5% of the budget)` since
+/// the last record, so a steady hot set does not append an entry a second.
+fn limits_moved(old: Option<&LimitsSnapshot>, new: &LimitsSnapshot) -> bool {
+    let Some(old) = old else { return true };
+    let step = (new.budget_mb / 20).max(HOT_MB_STEP);
+    old.hot != new.hot
+        || old.warm != new.warm
+        || old.parked != new.parked
+        || old.budget_mb != new.budget_mb
+        || old.rate != new.rate
+        || old.spawns_waiting != new.spawns_waiting
+        || old.helpers_waiting != new.helpers_waiting
+        || old.hot_mb.abs_diff(new.hot_mb) >= step
+}
+
 /// True when `every` has passed since `last` (or nothing happened yet).
 fn due(last: Option<u64>, now_ms: u64, every: Duration) -> bool {
     last.is_none_or(|at| now_ms.saturating_sub(at) >= millis(every))
@@ -342,6 +371,10 @@ pub struct Keeper {
     recorded_ms: Option<u64>,
     advert_ms: Option<u64>,
     over_ms: Option<u64>,
+    /// The monotonic clock's anchor (wall ms, instant), taken on the first
+    /// run and kept across restarts, so the timestamps above stay on one
+    /// clock even when the wall clock moved back before a restart.
+    clock: Option<(u64, Instant)>,
 }
 
 impl Keeper {
@@ -376,6 +409,7 @@ impl Keeper {
             recorded_ms: None,
             advert_ms: None,
             over_ms: None,
+            clock: None,
         };
         (keeper, handle)
     }
@@ -543,13 +577,6 @@ impl Keeper {
                 .await;
         }
 
-        if let Some(pool) = self.pool.clone() {
-            for e in pool.refill().await {
-                self.own_notice(now_ms, e.code(), e.to_string()).await;
-            }
-            pool.sweep(Instant::now()).await;
-        }
-
         let store_error = self.store_errors.as_ref().and_then(|f| f());
         if let Some(err) = store_error {
             self.own_notice(now_ms, codes::STORE_TROUBLE, err).await;
@@ -559,7 +586,7 @@ impl Keeper {
             hot_mb: measured.hot_mb,
             ..self.snapshot()
         };
-        if self.recorded.as_ref() != Some(&snapshot)
+        if limits_moved(self.recorded.as_ref(), &snapshot)
             && due(self.recorded_ms, now_ms, self.cfg.limits_every)
         {
             let payload = snapshot.to_event(now_ms).encode_to_vec();
@@ -585,6 +612,15 @@ impl Keeper {
                 at_ms: now_ms,
             });
         }
+
+        // Last: a refill awaits slow CLI starts, which must not hold up the
+        // limits record or the advert above.
+        if let Some(pool) = self.pool.clone() {
+            for e in pool.refill().await {
+                self.own_notice(now_ms, e.code(), e.to_string()).await;
+            }
+            pool.sweep(Instant::now()).await;
+        }
     }
 
     async fn run(&mut self, mut stop: watch::Receiver<bool>) {
@@ -592,16 +628,19 @@ impl Keeper {
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // A monotonic clock anchored at the wall clock: a wall clock that
         // jumps back cannot stall the adverts, limits and notice windows.
-        let base_ms = wall_ms();
-        let started = Instant::now();
+        let (base_ms, started) = self.anchor();
         let now = move || base_ms.saturating_add(millis(started.elapsed()));
         loop {
             if *stop.borrow() {
                 return;
             }
+            // Only a real signal stops the loop. A dropped `KeeperTask`
+            // closes the channel, which turns `changed` into an error: that
+            // disables the branch, and the keeper runs on until every handle
+            // is gone.
             tokio::select! {
                 _ = every.tick() => {}
-                _ = stop.changed() => return,
+                Ok(()) = stop.changed() => continue,
             }
             if self.rx.is_closed() && self.rx.is_empty() {
                 return;
@@ -616,9 +655,15 @@ impl Keeper {
         }
     }
 
+    /// The clock anchor, taken once and reused by every later run.
+    fn anchor(&mut self) -> (u64, Instant) {
+        *self.clock.get_or_insert_with(|| (wall_ms(), Instant::now()))
+    }
+
     /// Runs the keeper on its own task, restarted when it panics
     /// (`h7/keeper_restarted`). It ends once every handle is dropped, or at
-    /// once when `KeeperTask::stop` is called. Aborting the handle
+    /// once when `KeeperTask::stop` is called; dropping the `KeeperTask`
+    /// does not stop it. Aborting the handle
     /// `supervise` returns would not do: the work runs on an inner
     /// `tokio::spawn`, which an abort of the outer task only detaches.
     pub fn spawn(self, notices: Arc<dyn TreeNoticeSink>) -> KeeperTask {
@@ -635,7 +680,9 @@ impl Keeper {
 
 /// The running keeper. `stop` ends its loop (the inner run sees the
 /// signal at its next await, and a restart after a panic returns at once)
-/// and waits for the supervisor to finish.
+/// and waits for the supervisor to finish. Dropping it leaves the keeper
+/// running until every handle is gone.
+#[must_use = "keep the KeeperTask to stop or join the keeper"]
 pub struct KeeperTask {
     stop: watch::Sender<bool>,
     join: tokio::task::JoinHandle<()>,
@@ -666,4 +713,78 @@ fn wall_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, millis)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    struct NoProbe;
+    impl MemoryProbe for NoProbe {
+        fn rss(&mut self, _pids: &[u32]) -> HashMap<u32, u64> {
+            HashMap::new()
+        }
+    }
+
+    struct NoActions;
+    impl KeeperActions for NoActions {
+        fn cool(&self, _thread: &Address) {}
+        fn park(&self, _thread: &Address) -> BoxFuture<'static, bool> {
+            Box::pin(async { false })
+        }
+        fn record(
+            &self,
+            _kind: &'static str,
+            _payload: Vec<u8>,
+        ) -> BoxFuture<'static, Result<(), StoreFault>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn advertise(&self, _advert: NodeAdvert) {}
+    }
+
+    #[test]
+    fn a_restart_keeps_the_first_runs_clock() {
+        let (mut k, _h) = Keeper::new(
+            KeeperConfig::default(),
+            "h7://you/laptop".parse().unwrap(),
+            Box::new(NoProbe),
+            Arc::new(NoActions),
+        );
+        let first = k.anchor();
+        let second = k.anchor();
+        assert_eq!(first, second, "a later run reuses the anchor");
+        // A wall clock that went back before the restart does not move it.
+        let old = Instant::now();
+        k.clock = Some((5_000, old));
+        assert_eq!(k.anchor(), (5_000, old));
+    }
+
+    fn snap(hot_mb: u64) -> LimitsSnapshot {
+        LimitsSnapshot {
+            hot: 1,
+            hot_mb,
+            budget_mb: 400,
+            ..LimitsSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn hot_mb_jitter_is_not_a_change() {
+        assert!(limits_moved(None, &snap(100)));
+        assert!(!limits_moved(Some(&snap(100)), &snap(115)));
+        assert!(limits_moved(Some(&snap(100)), &snap(116)));
+        assert!(limits_moved(Some(&snap(100)), &snap(84)));
+        let big = |hot_mb| LimitsSnapshot {
+            budget_mb: 8_000,
+            ..snap(hot_mb)
+        };
+        assert!(!limits_moved(Some(&big(1_000)), &big(1_399)), "5% of 8 GB");
+        assert!(limits_moved(Some(&big(1_000)), &big(1_400)));
+        let counted = LimitsSnapshot {
+            warm: 1,
+            ..snap(101)
+        };
+        assert!(limits_moved(Some(&snap(100)), &counted), "a count always counts");
+    }
 }

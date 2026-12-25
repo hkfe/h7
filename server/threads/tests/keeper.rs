@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -117,6 +118,9 @@ async fn over_the_budget_background_threads_cool_first() {
         [a("h7://you/laptop/thread/2")]
     );
     assert_eq!(k.snapshot().hot_mb, 600, "measured before the cool lands");
+    let recorded = act.kinds(limits::CHANGED);
+    let ev = pb::limits::ChangedEvent::decode(recorded[0].as_slice()).unwrap();
+    assert_eq!(ev.hot_mb, 600, "the recorded numbers are the measured ones");
 }
 
 #[tokio::test]
@@ -303,4 +307,175 @@ async fn stop_ends_the_keeper_while_handles_live() {
         "no tick after stop, though a handle is still alive"
     );
     drop(h);
+}
+
+#[tokio::test]
+async fn dropping_the_task_does_not_stop_the_keeper() {
+    let (k, h, act) = keeper(KeeperConfig {
+        tick: Duration::from_millis(10),
+        advert_every: Duration::from_millis(10),
+        ..cfg()
+    });
+    let task = k.spawn(Arc::new(Silent));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(task);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let before = act.adverts.lock().unwrap().len();
+    let mut after = before;
+    for _ in 0..250 {
+        after = act.adverts.lock().unwrap().len();
+        if after > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        after > before,
+        "the keeper stopped when its task was dropped: {before} -> {after}"
+    );
+    drop(h);
+}
+
+/// Actions whose park and record can fail.
+#[derive(Default)]
+struct Flaky {
+    park_ok: AtomicBool,
+    fail_records: AtomicUsize,
+    parked: Mutex<Vec<Address>>,
+    records: Mutex<Vec<&'static str>>,
+}
+
+impl KeeperActions for Flaky {
+    fn cool(&self, _thread: &Address) {}
+    fn park(&self, thread: &Address) -> BoxFuture<'static, bool> {
+        self.parked.lock().unwrap().push(thread.clone());
+        let ok = self.park_ok.load(Ordering::SeqCst);
+        Box::pin(async move { ok })
+    }
+    fn record(
+        &self,
+        kind: &'static str,
+        _payload: Vec<u8>,
+    ) -> BoxFuture<'static, Result<(), StoreFault>> {
+        if self.fail_records.load(Ordering::SeqCst) > 0 {
+            self.fail_records.fetch_sub(1, Ordering::SeqCst);
+            return Box::pin(async {
+                Err(StoreFault::Busy {
+                    retry_after: Duration::from_millis(1),
+                })
+            });
+        }
+        self.records.lock().unwrap().push(kind);
+        Box::pin(async { Ok(()) })
+    }
+    fn advertise(&self, _advert: NodeAdvert) {}
+}
+
+#[tokio::test]
+async fn a_failed_park_leaves_the_thread_warm_and_is_tried_again() {
+    let act = Arc::new(Flaky::default());
+    let (mut k, h) = Keeper::new(
+        KeeperConfig {
+            warm_max: 1,
+            ..cfg()
+        },
+        home(),
+        Box::new(Probe(300 * MB)),
+        act.clone(),
+    );
+    for t in ["h7://you/laptop/thread/1", "h7://you/laptop/thread/2"] {
+        h.tier(TierEvent::Woke {
+            thread: a(t),
+            user_facing: false,
+        });
+    }
+    k.tick(1_000).await;
+    assert_eq!(act.parked.lock().unwrap().len(), 1);
+    let s = k.snapshot();
+    assert_eq!((s.warm, s.parked), (2, 0));
+    k.tick(2_000).await;
+    assert_eq!(act.parked.lock().unwrap().len(), 2, "tried again next tick");
+}
+
+#[tokio::test]
+async fn a_failed_limits_record_is_tried_again() {
+    let act = Arc::new(Flaky::default());
+    act.fail_records.store(1, Ordering::SeqCst);
+    let (mut k, _h) = Keeper::new(cfg(), home(), Box::new(Probe(300 * MB)), act.clone());
+    k.tick(1_000).await;
+    assert!(act.records.lock().unwrap().is_empty());
+    k.tick(1_100).await;
+    assert_eq!(act.records.lock().unwrap().as_slice(), [limits::CHANGED]);
+}
+
+/// A probe whose reading the test moves.
+struct Dial(Arc<AtomicU64>);
+
+impl MemoryProbe for Dial {
+    fn rss(&mut self, pids: &[u32]) -> HashMap<u32, u64> {
+        let v = self.0.load(Ordering::SeqCst);
+        pids.iter().map(|p| (*p, v)).collect()
+    }
+}
+
+#[tokio::test]
+async fn rss_jitter_is_not_recorded_every_second() {
+    let rss = Arc::new(AtomicU64::new(100 * MB));
+    let actions = Arc::new(Actions::default());
+    let (mut k, h) = Keeper::new(cfg(), home(), Box::new(Dial(rss.clone())), actions.clone());
+    heat(&h, "h7://you/laptop/thread/1", true, 1);
+    k.tick(1_000).await;
+    assert_eq!(actions.kinds(limits::CHANGED).len(), 1);
+    for (at, mb) in [(2_000, 101), (3_000, 103), (4_000, 99), (5_000, 110)] {
+        rss.store(mb * MB, Ordering::SeqCst);
+        k.tick(at).await;
+    }
+    assert_eq!(actions.kinds(limits::CHANGED).len(), 1, "a few MB is jitter");
+    rss.store(130 * MB, Ordering::SeqCst);
+    k.tick(10_000).await;
+    let all = actions.kinds(limits::CHANGED);
+    assert_eq!(all.len(), 2, "a real move is recorded");
+    let last = pb::limits::ChangedEvent::decode(all[1].as_slice()).unwrap();
+    assert_eq!(last.hot_mb, 130);
+}
+
+#[tokio::test]
+async fn a_slow_tick_raises_keeper_lagging() {
+    let (k, h, act) = keeper(KeeperConfig {
+        tick: Duration::from_millis(10),
+        lag_after: Duration::ZERO,
+        ..cfg()
+    });
+    let task = k.spawn(Arc::new(Silent));
+    for _ in 0..250 {
+        if act.notice_codes().iter().any(|c| c == codes::KEEPER_LAGGING) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        act.notice_codes().iter().any(|c| c == codes::KEEPER_LAGGING),
+        "{:?}",
+        act.notice_codes()
+    );
+    tokio::time::timeout(Duration::from_secs(5), task.stop())
+        .await
+        .expect("stop returns");
+    drop(h);
+}
+
+#[test]
+fn the_config_sets_the_budget_and_the_warm_cap() {
+    let (l, _) = h7_config::Partial::default()
+        .resolve(
+            &h7_config::Origins::default(),
+            h7_config::Host {
+                total_ram_mb: 10_000,
+            },
+        )
+        .unwrap();
+    let c = KeeperConfig::from_limits(&l);
+    assert_eq!(c.budget_bytes, l.hot_memory_mb * MB);
+    assert_eq!(c.budget_bytes, 4_000 * MB, "40% of RAM by default");
+    assert_eq!(c.warm_max, usize::try_from(l.warm_threads).unwrap());
 }
