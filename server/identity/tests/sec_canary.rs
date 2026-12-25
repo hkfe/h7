@@ -364,7 +364,7 @@ fn panic_payloads_and_hook_output_are_clean() {
             "unwrap_err of a good keypair",
             Box::new(|| {
                 let ok: Result<Keypair, IdentityError> = Ok(c.keypair(KeyKind::Node));
-                ok.unwrap_err();
+                std::hint::black_box(ok).unwrap_err();
             }),
         ),
         (
@@ -676,7 +676,7 @@ fn freed_copies(f: impl FnOnce(&[u8; 32])) -> usize {
     }
     HITS.store(0, Ordering::Relaxed);
     ARMED.store(true, Ordering::Release);
-    f(&*seed);
+    f(&seed);
     ARMED.store(false, Ordering::Release);
     HITS.load(Ordering::Relaxed)
 }
@@ -730,6 +730,10 @@ fn keystore_round_trips_are_zeroed() {
 /// the old one unzeroed. Hold keys in one place (a `Box` or `Arc`),
 /// never in a growing collection. Pinned.
 #[test]
+#[allow(
+    clippy::vec_init_then_push,
+    reason = "the second push must grow the Vec"
+)]
 fn known_gap_moving_keys_leaves_copies() {
     let hits = freed_copies(|seed| {
         let mut keys = Vec::with_capacity(1);
