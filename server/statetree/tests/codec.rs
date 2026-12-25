@@ -6,16 +6,17 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 use h7_kernel::Hash;
-use h7_statetree::codec::{
-    MAGIC, VERSION, decode_image, encode_image, value_from_pb, value_to_pb,
-};
+use h7_statetree::codec::{MAGIC, VERSION, decode_image, encode_image, value_from_pb, value_to_pb};
 use h7_statetree::image::{Image, Mark, NodeImage, PropImage, Src};
 use h7_statetree::{TreeError, Value};
 use support::a;
 
 fn every_value() -> Vec<Value> {
     let mut map = BTreeMap::new();
-    map.insert("k".to_owned(), Value::List(vec![Value::U64(1), Value::Null]));
+    map.insert(
+        "k".to_owned(),
+        Value::List(vec![Value::U64(1), Value::Null]),
+    );
     vec![
         Value::Null,
         Value::Bool(true),
@@ -102,7 +103,10 @@ fn damage_is_a_typed_error() {
     ver[4..8].copy_from_slice(&7u32.to_le_bytes());
     assert_eq!(decode_image(&ver), Err(TreeError::CheckpointVersion(7)));
     let cut = &good[..good.len() - 5];
-    assert!(matches!(decode_image(cut), Err(TreeError::BadCheckpoint(_))));
+    assert!(matches!(
+        decode_image(cut),
+        Err(TreeError::BadCheckpoint(_))
+    ));
 }
 
 #[test]

@@ -148,10 +148,7 @@ pub fn value_to_pb(v: &Value) -> PbValue {
             items: items.iter().map(value_to_pb).collect(),
         }),
         Value::Map(m) => V::Map(PbMap {
-            entries: m
-                .iter()
-                .map(|(k, v)| (k.clone(), value_to_pb(v)))
-                .collect(),
+            entries: m.iter().map(|(k, v)| (k.clone(), value_to_pb(v))).collect(),
         }),
     };
     PbValue { v: Some(v) }
