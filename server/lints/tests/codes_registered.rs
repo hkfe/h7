@@ -70,8 +70,8 @@ fn is_mod(line: &str) -> bool {
         .any(|p| line.starts_with(p))
 }
 
-/// As in `plain_errors.rs`: `text` with every comment and the inside of every string, raw string
-/// and char literal turned into spaces. Newlines stay, so line numbers do
+/// As in `plain_errors.rs`: `text` with every comment and the inside of
+/// every string, raw string and char literal turned into spaces. Newlines stay, so line numbers do
 /// not move; the quotes of a string stay, so `Err("..")` still reads as
 /// an `Err` built from a literal.
 fn code_only(text: &str) -> String {
@@ -256,8 +256,11 @@ fn codes_in(text: &str, re: &Regex) -> Vec<(usize, String)> {
     found
 }
 
+/// A code starts a string: `"h7/name"` alone, or `"h7/name: ..."` at the
+/// head of a message (`#[error("h7/x: {0}")]`). `"h7/wire/v1"`-style paths
+/// are not codes.
 fn code_literal() -> Regex {
-    Regex::new(r#""(h7/[a-z][a-z0-9_]*)""#).unwrap()
+    Regex::new(r#""(h7/[a-z][a-z0-9_]*)(?:"|:)"#).unwrap()
 }
 
 #[test]
@@ -316,6 +319,34 @@ fn a_test_module_declaration_does_not_end_the_check() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn the_check_finds_codes_at_the_head_of_a_message() {
+    let text = "#[error(\"h7/x_y: {0}\")]\n\
+                let m = format!(\"h7/bad_thing: {why}\");\n\
+                const P: &str = \"h7/wire/v1/frame\";\n\
+                const Q: &str = \"proto/h7/svc/x.proto\";\n";
+    assert_eq!(
+        codes_in(text, &code_literal()),
+        vec![(1, "h7/x_y".to_string()), (2, "h7/bad_thing".to_string())]
+    );
+}
+
+#[test]
+fn an_inline_test_module_is_skipped_not_the_rest_of_the_file() {
+    let text = "#[cfg(test)]\n\
+                #[allow(dead_code)]\n\
+                mod tests {\n\
+                    fn f() { let _ = \"h7/test_only\"; }\n\
+                }\n\
+                const A: Code = Code::new(\"h7/after\");\n\
+                #[cfg(test)] mod more { const T: &str = \"h7/also_test\"; }\n\
+                const B: Code = Code::new(\"h7/last\");\n";
+    assert_eq!(
+        codes_in(text, &code_literal()),
+        vec![(6, "h7/after".to_string()), (8, "h7/last".to_string())]
+    );
 }
 
 #[test]
