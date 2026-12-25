@@ -299,11 +299,23 @@ fn bad_rate_limits_are_refused() {
         ("\"work/opus\" = 0", "work/opus", BAD_RANGE),
         ("\"work/opus\" = 1000001", "work/opus", BAD_RANGE),
         ("\"work/opus\" = -1", "work/opus", BAD_RANGE),
-        ("\"work/opus\" = { per_minute = 5, burst = 0 }", "work/opus", BAD_RANGE),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = 0 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
         ("\"work/opus\" = \"fast\"", "work/opus", BAD_VALUE),
         ("\"work/opus\" = { burst = 3 }", "work/opus", BAD_VALUE),
-        ("\"work/opus\" = { per_minute = 5, speed = 1 }", "work/opus", BAD_VALUE),
-        ("\"work/opus\" = { per_minute = 5, burst = \"x\" }", "work/opus", BAD_VALUE),
+        (
+            "\"work/opus\" = { per_minute = 5, speed = 1 }",
+            "work/opus",
+            BAD_VALUE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = \"x\" }",
+            "work/opus",
+            BAD_VALUE,
+        ),
     ] {
         let e = resolve(&format!("[limits.rate]\n{text}")).unwrap_err();
         match &e {
@@ -346,7 +358,11 @@ fn a_rate_key_with_a_quote_is_escaped_in_messages() {
         e.to_string(),
         "test: limits.rate.\"a\\\"b\": the key must be \"<account>/<model>\""
     );
-    assert!(e.next_step().starts_with("write limits.rate.\"a\\\"b\" as"), "{}", e.next_step());
+    assert!(
+        e.next_step().starts_with("write limits.rate.\"a\\\"b\" as"),
+        "{}",
+        e.next_step()
+    );
 }
 
 #[test]
