@@ -42,7 +42,9 @@ fn debug_never_shows_values() {
 #[test]
 fn inject_sets_the_child_environment() {
     let mut cmd = Command::new("true");
-    vault().inject(&[("ANTHROPIC_API_KEY", &name("API_KEY"))], &mut cmd).unwrap();
+    vault()
+        .inject(&[("ANTHROPIC_API_KEY", &name("API_KEY"))], &mut cmd)
+        .unwrap();
     let envs: Vec<_> = cmd.get_envs().collect();
     assert!(envs.contains(&(OsStr::new("ANTHROPIC_API_KEY"), Some(OsStr::new(VALUE)))));
 }
@@ -61,7 +63,10 @@ fn a_missing_secret_injects_nothing() {
 fn bad_env_keys_and_names_are_refused() {
     let mut cmd = Command::new("true");
     for key in ["", "A=B", "A\0B"] {
-        assert!(matches!(vault().inject(&[(key, &name("API_KEY"))], &mut cmd), Err(VaultError::BadEnvKey(_))));
+        assert!(matches!(
+            vault().inject(&[(key, &name("API_KEY"))], &mut cmd),
+            Err(VaultError::BadEnvKey(_))
+        ));
     }
     let long = "x".repeat(65);
     for bad in ["", "a b", "x/y", long.as_str()] {
@@ -78,7 +83,9 @@ fn any_sink_can_receive_secrets() {
         }
     }
     let mut headers = Headers(BTreeMap::new());
-    vault().inject(&[("x-api-key", &name("API_KEY"))], &mut headers).unwrap();
+    vault()
+        .inject(&[("x-api-key", &name("API_KEY"))], &mut headers)
+        .unwrap();
     assert_eq!(headers.0.get("x-api-key").map(String::as_str), Some(VALUE));
 }
 
@@ -95,7 +102,13 @@ fn load_reads_the_secrets_table() {
 #[test]
 fn a_missing_file_is_an_empty_vault() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(Vault::load(&dir.path().join("none.toml")).unwrap().names().count(), 0);
+    assert_eq!(
+        Vault::load(&dir.path().join("none.toml"))
+            .unwrap()
+            .names()
+            .count(),
+        0
+    );
 }
 
 #[test]
