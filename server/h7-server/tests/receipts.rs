@@ -754,9 +754,20 @@ async fn a_closed_thread_still_finishes_its_steps() {
     server.restart();
     let mut b = server.client().await;
     listed(&mut b, CHAT).await;
+    // Each try that fails says so, and the next waits a few seconds. The
+    // file is put right only just after one: one made while chats.json
+    // is neither (no file, so nothing to move) would count as done.
+    let tries = || {
+        let log = fs::read_to_string(server.home.join("server.log")).unwrap_or_default();
+        log.matches(&format!("{OLD} -> {CHAT}: ")).count()
+    };
+    // The held thread's own try again, then the closed thread's.
+    until("the held thread tries again", || tries() >= 2).await;
+    let before = tries();
     b.request(json!({"type":"session.close","session_id":"s1-1"}))
         .await
         .unwrap();
+    until("the closed thread tries", || tries() > before).await;
     fs::remove_dir(&file).unwrap();
     fs::write(&file, json!({OLD: {"name": "my work"}}).to_string()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
