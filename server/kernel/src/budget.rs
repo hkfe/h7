@@ -35,7 +35,12 @@ pub struct RestartPolicy {
 impl RestartPolicy {
     /// `limit` restarts in place within `window`, then held `hold` each time.
     pub fn new(limit: usize, window: Duration, hold: Duration) -> RestartPolicy {
-        RestartPolicy { limit, window, holds: vec![hold], then_revive: false }
+        RestartPolicy {
+            limit,
+            window,
+            holds: vec![hold],
+            then_revive: false,
+        }
     }
 
     /// Spec 7.4: "back off 30 s, 2 min, 10 min, then park"; `/plugin reload`
@@ -44,7 +49,11 @@ impl RestartPolicy {
         RestartPolicy {
             limit: 0,
             window: Duration::from_secs(600),
-            holds: vec![Duration::from_secs(30), Duration::from_secs(120), Duration::from_secs(600)],
+            holds: vec![
+                Duration::from_secs(30),
+                Duration::from_secs(120),
+                Duration::from_secs(600),
+            ],
             then_revive: true,
         }
     }
@@ -114,7 +123,9 @@ impl Health {
         match self.hold {
             Some(Until::Revive) => false,
             Some(Until::At(until)) if until > now => false,
-            Some(Until::At(until)) => now.saturating_duration_since(self.quiet_since.max(until)) >= self.window,
+            Some(Until::At(until)) => {
+                now.saturating_duration_since(self.quiet_since.max(until)) >= self.window
+            }
             None => now.saturating_duration_since(self.quiet_since) >= self.window,
         }
     }
@@ -154,16 +165,21 @@ impl Budgets {
             h.streak = 0;
         }
         h.quiet_since = now;
-        h.restarts.retain(|at| now.saturating_duration_since(*at) < policy.window);
+        h.restarts
+            .retain(|at| now.saturating_duration_since(*at) < policy.window);
         h.restarts.push_back(now);
         if h.restarts.len() > policy.limit {
             h.restarts.clear();
-            let until = policy.hold(h.streak).map(|d| now.checked_add(d).unwrap_or(now));
+            let until = policy
+                .hold(h.streak)
+                .map(|d| now.checked_add(d).unwrap_or(now));
             h.streak = h.streak.saturating_add(1);
             h.hold = Some(until.map_or(Until::Revive, Until::At));
             return Charge::Cold { until };
         }
-        Charge::Restart { used: h.restarts.len() }
+        Charge::Restart {
+            used: h.restarts.len(),
+        }
     }
 
     /// The hold left on `addr`, if any. An expired hold is cleared (the
@@ -173,7 +189,9 @@ impl Budgets {
         let hold = self.health.get(addr).and_then(|h| h.hold)?;
         match hold {
             Until::Revive => Some(Hold::UntilRevived),
-            Until::At(until) if until > now => Some(Hold::For(until.saturating_duration_since(now))),
+            Until::At(until) if until > now => {
+                Some(Hold::For(until.saturating_duration_since(now)))
+            }
             Until::At(until) => {
                 if let Some(mut h) = self.health.get_mut(addr)
                     && h.hold == Some(Until::At(until))
@@ -193,7 +211,9 @@ impl Budgets {
 
     /// Clears `addr`'s hold and history; true when it was held.
     pub(crate) fn revive(&self, addr: &Address) -> bool {
-        self.health.remove(addr).is_some_and(|(_, h)| h.hold.is_some())
+        self.health
+            .remove(addr)
+            .is_some_and(|(_, h)| h.hold.is_some())
     }
 
     /// Addresses held at `now`. Sweeps stale entries first, so addresses
@@ -234,11 +254,24 @@ mod tests {
 
     #[test]
     fn the_default_is_the_spike_policy() {
-        assert_eq!(RestartPolicy::default(), RestartPolicy::new(3, S(10), S(10)));
+        assert_eq!(
+            RestartPolicy::default(),
+            RestartPolicy::new(3, S(10), S(10))
+        );
         let p = RestartPolicy::plugin();
-        assert_eq!((p.limit, p.holds.clone(), p.then_revive), (0, vec![S(30), S(120), S(600)], true));
-        assert_eq!((p.hold(0), p.hold(2), p.hold(3)), (Some(S(30)), Some(S(600)), None));
-        assert_eq!(policy().hold(7), Some(S(5)), "without then_revive the last hold repeats");
+        assert_eq!(
+            (p.limit, p.holds.clone(), p.then_revive),
+            (0, vec![S(30), S(120), S(600)], true)
+        );
+        assert_eq!(
+            (p.hold(0), p.hold(2), p.hold(3)),
+            (Some(S(30)), Some(S(600)), None)
+        );
+        assert_eq!(
+            policy().hold(7),
+            Some(S(5)),
+            "without then_revive the last hold repeats"
+        );
     }
 
     #[test]
@@ -248,7 +281,12 @@ mod tests {
         for used in 1..=3 {
             assert_eq!(b.charge(&a(1), &policy(), t0), Charge::Restart { used });
         }
-        assert_eq!(b.charge(&a(1), &policy(), t0), Charge::Cold { until: Some(t0 + S(5)) });
+        assert_eq!(
+            b.charge(&a(1), &policy(), t0),
+            Charge::Cold {
+                until: Some(t0 + S(5))
+            }
+        );
         assert_eq!(b.cold(&a(1), t0 + S(1)), Some(Hold::For(S(4))));
         assert_eq!(b.held(t0), 1);
     }
@@ -260,7 +298,12 @@ mod tests {
         for _ in 0..4 {
             b.charge(&a(1), &policy(), t0);
         }
-        assert_eq!(b.charge(&a(1), &policy(), t0 + S(2)), Charge::Cold { until: Some(t0 + S(5)) });
+        assert_eq!(
+            b.charge(&a(1), &policy(), t0 + S(2)),
+            Charge::Cold {
+                until: Some(t0 + S(5))
+            }
+        );
     }
 
     #[test]
@@ -273,8 +316,16 @@ mod tests {
         let after = t0 + S(5);
         assert_eq!(b.cold(&a(1), after), None);
         assert_eq!(b.held(after), 0);
-        assert_eq!(b.tracked(), 1, "the streak is remembered for a window after the hold");
-        assert_eq!(b.charge(&a(1), &policy(), after), Charge::Restart { used: 1 }, "a fresh budget after the hold");
+        assert_eq!(
+            b.tracked(),
+            1,
+            "the streak is remembered for a window after the hold"
+        );
+        assert_eq!(
+            b.charge(&a(1), &policy(), after),
+            Charge::Restart { used: 1 },
+            "a fresh budget after the hold"
+        );
         b.prune(&a(1), after + S(10));
         assert_eq!(b.tracked(), 0, "a quiet window forgets everything");
     }
@@ -286,7 +337,10 @@ mod tests {
         for _ in 0..3 {
             b.charge(&a(1), &policy(), t0);
         }
-        assert_eq!(b.charge(&a(1), &policy(), t0 + S(10)), Charge::Restart { used: 1 });
+        assert_eq!(
+            b.charge(&a(1), &policy(), t0 + S(10)),
+            Charge::Restart { used: 1 }
+        );
     }
 
     #[test]
@@ -306,7 +360,13 @@ mod tests {
         let p = RestartPolicy::plugin();
         let mut now = Instant::now();
         for hold in [S(30), S(120), S(600)] {
-            assert_eq!(b.charge(&a(1), &p, now), Charge::Cold { until: Some(now + hold) }, "no restart in place first");
+            assert_eq!(
+                b.charge(&a(1), &p, now),
+                Charge::Cold {
+                    until: Some(now + hold)
+                },
+                "no restart in place first"
+            );
             now += hold;
             assert_eq!(b.cold(&a(1), now), None, "the hold ended");
             now += S(1);
@@ -319,7 +379,13 @@ mod tests {
         assert_eq!(b.tracked(), 1, "a revive-only hold is never pruned");
         assert!(b.revive(&a(1)));
         assert_eq!(b.cold(&a(1), now), None);
-        assert_eq!(b.charge(&a(1), &p, now), Charge::Cold { until: Some(now + S(30)) }, "a revive starts over");
+        assert_eq!(
+            b.charge(&a(1), &p, now),
+            Charge::Cold {
+                until: Some(now + S(30))
+            },
+            "a revive starts over"
+        );
     }
 
     #[test]
@@ -329,7 +395,13 @@ mod tests {
         let t0 = Instant::now();
         b.charge(&a(1), &p, t0);
         let quiet = t0 + S(30) + p.window;
-        assert_eq!(b.charge(&a(1), &p, quiet), Charge::Cold { until: Some(quiet + S(30)) }, "back to the first hold");
+        assert_eq!(
+            b.charge(&a(1), &p, quiet),
+            Charge::Cold {
+                until: Some(quiet + S(30))
+            },
+            "back to the first hold"
+        );
     }
 
     #[test]
@@ -345,7 +417,11 @@ mod tests {
             b.charge(&a(2), &policy(), t0);
         }
         b.prune(&a(2), t0 + S(1));
-        assert_eq!(b.cold(&a(2), t0 + S(1)), Some(Hold::For(S(4))), "a hold is never pruned early");
+        assert_eq!(
+            b.cold(&a(2), t0 + S(1)),
+            Some(Hold::For(S(4))),
+            "a hold is never pruned early"
+        );
         b.charge(&a(3), &policy(), t0);
         assert_eq!(b.held(t0 + S(60)), 0);
         assert_eq!(b.tracked(), 0, "held() sweeps addresses that never park");
