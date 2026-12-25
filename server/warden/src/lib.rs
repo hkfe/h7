@@ -10,6 +10,7 @@ mod cache;
 mod jail;
 mod refusal;
 mod taint;
+mod vault;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
@@ -17,3 +18,4 @@ pub use cache::SenderCache;
 pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
+pub use vault::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
