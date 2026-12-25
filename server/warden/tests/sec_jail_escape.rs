@@ -293,7 +293,7 @@ fn non_utf8_names_are_handled() {
     bad(&f.jail, OsStr::from_bytes(b"\xff\x00"));
     let msg = f
         .jail
-        .resolve(OsStr::from_bytes(b"\xff/../.."))
+        .resolve(Path::new(OsStr::from_bytes(b"\xff/../..")))
         .unwrap_err()
         .to_string();
     assert!(msg.contains('\u{FFFD}'), "{msg}");

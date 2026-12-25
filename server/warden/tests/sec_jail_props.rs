@@ -128,9 +128,6 @@ mod trees {
     const LINKS: &[&str] = &["l0", "l1", "l2", "l3"];
     const MAX_LINKS: u32 = 40;
 
-    /// Fixed nodes: 0 top, 1 ws (the root), 2 ws2 (sibling prefix), 3 out.
-    const BASE: usize = 4;
-
     #[derive(Debug, Clone)]
     enum Target {
         /// Absolute path of node `i` (mod the node count).
