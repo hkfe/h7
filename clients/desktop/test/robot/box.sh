@@ -31,7 +31,7 @@ echo "app: $(ls -la "$H7_APP"); driver: ${WEBKIT_DRIVER:-none}; xdotool: $(comma
 out=$(mktemp -d)
 files=("$@")
 # Not named .test.ts: `bun test` alone does not run them.
-[ $# -gt 0 ] || files=(./test/robot/{chat,agents,window}.robot.ts)
+[ $# -gt 0 ] || files=(./test/robot/{chat,agents,window,everyday}.robot.ts)
 export ROBOT_PICTURES=$out
 end=$((SECONDS + ${MINUTES:-0} * 60)) round=0 bad=0
 while :; do

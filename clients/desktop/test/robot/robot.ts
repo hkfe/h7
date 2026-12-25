@@ -119,6 +119,12 @@ export class World {
     return readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("{")).map((l) => JSON.parse(l) as Json)
   }
 
+  /** All that `claude` in `folder` wrote down, how it was started too. */
+  log(folder: string): string {
+    const log = join(folder, "fake-claude.log")
+    return existsSync(log) ? readFileSync(log, "utf8") : ""
+  }
+
   /** The messages the user wrote, as `claude` in `folder` got them. */
   messages(folder: string): string[] {
     return this.sent(folder).filter((l) => l.type === "user").map((l) => {
