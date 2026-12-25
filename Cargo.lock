@@ -920,6 +920,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-backend-acp"
+version = "0.5.0"
+dependencies = [
+ "h7-backend-contract",
+ "serde_json",
+]
+
+[[package]]
 name = "h7-backend-api"
 version = "0.5.0"
 dependencies = [
@@ -933,6 +941,8 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend-contract",
+ "serde",
  "serde_json",
  "tempfile",
  "unicode-segmentation",
@@ -1286,6 +1296,7 @@ dependencies = [
  "h7-kernel",
  "h7-wire",
  "interprocess",
+ "libc",
  "miette",
  "proptest",
  "prost",
@@ -1293,6 +1304,7 @@ dependencies = [
  "protox",
  "quinn",
  "rustls",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-tungstenite",
