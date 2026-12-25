@@ -3,6 +3,8 @@ scripts/build text eol=lf
 scripts/dev text eol=lf
 packaging/install/install.sh text eol=lf
 devtools/fuzz/regressions/** -text
+# Committed fuzz corpora are raw bytes.
+server/*/fuzz/corpus/** -text
 # Snapshot grids are compared byte for byte.
 *.snap text eol=lf
 # Golden captures are compared line by line.
