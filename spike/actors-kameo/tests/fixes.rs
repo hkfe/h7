@@ -132,19 +132,22 @@ fn panic(rt: &Rt, a: &Address) {
     .expect("panic accepted");
 }
 
+/// Sends, retrying while busy, until the runtime accepts the message.
+async fn accept(rt: &Rt, a: &Address, text: &str) -> oneshot::Receiver<u64> {
+    loop {
+        match send_msg(rt, a, text) {
+            Ok(rx) => return rx,
+            Err(SendError::Busy(d)) => tokio::time::sleep(d).await,
+            Err(err) => panic!("send failed: {err}"),
+        }
+    }
+}
+
 /// Sends, retrying while busy, and waits for the reply seq.
 async fn send_retry(rt: &Rt, a: &Address, text: &str) -> u64 {
-    let rx = tokio::time::timeout(WAIT, async {
-        loop {
-            match send_msg(rt, a, text) {
-                Ok(rx) => break rx,
-                Err(SendError::Busy(d)) => tokio::time::sleep(d).await,
-                Err(err) => panic!("send failed: {err}"),
-            }
-        }
-    })
-    .await
-    .expect("accepted in time");
+    let rx = tokio::time::timeout(WAIT, accept(rt, a, text))
+        .await
+        .expect("accepted in time");
     tokio::time::timeout(WAIT, rx)
         .await
         .expect("reply in time")
