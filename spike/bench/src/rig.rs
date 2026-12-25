@@ -103,8 +103,16 @@ pub async fn send_text(rt: &dyn Runtime, to: &Address, text: &str) -> anyhow::Re
     }
 }
 
-/// A ping round trip, honouring `Busy` like `send_text`.
+/// A ping round trip, honouring `Busy` like `send_text`, up to
+/// `SEND_DEADLINE`.
 pub async fn ping(rt: &dyn Runtime, to: &Address) -> anyhow::Result<()> {
+    ping_within(rt, to, SEND_DEADLINE).await
+}
+
+/// `ping` with its own busy deadline. The clock is read only once the
+/// thread is busy, so the timed fast path does not pay for it.
+async fn ping_within(rt: &dyn Runtime, to: &Address, limit: Duration) -> anyhow::Result<()> {
+    let mut deadline = None;
     loop {
         let (tx, rx) = oneshot::channel();
         match rt.send(to, Msg::Ping(tx)) {
@@ -113,7 +121,11 @@ pub async fn ping(rt: &dyn Runtime, to: &Address) -> anyhow::Result<()> {
                     .await
                     .map_err(|_| anyhow::anyhow!("{to} dropped the ping"));
             }
-            Err(SendError::Busy(hint)) => tokio::time::sleep(hint).await,
+            Err(SendError::Busy(hint)) => {
+                let until = *deadline.get_or_insert_with(|| Instant::now() + limit);
+                anyhow::ensure!(Instant::now() < until, "{to} stayed busy (ping)");
+                tokio::time::sleep(hint).await;
+            }
             Err(SendError::Gone) => anyhow::bail!("{to} is gone"),
         }
     }
@@ -364,4 +376,42 @@ pub fn proc_line(path: &str) -> String {
         .ok()
         .and_then(|s| s.lines().next().map(str::to_owned))
         .unwrap_or_else(|| "unavailable".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A runtime whose every mailbox is full.
+    struct AlwaysBusy;
+
+    impl Runtime for AlwaysBusy {
+        fn ensure(&self, _: &Address) -> BoxFut<'_, anyhow::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn send(&self, _: &Address, _: Msg) -> Result<(), SendError> {
+            Err(SendError::Busy(Duration::from_millis(1)))
+        }
+        fn park(&self, _: &Address) -> BoxFut<'_, anyhow::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn live(&self) -> usize {
+            0
+        }
+    }
+
+    #[tokio::test]
+    async fn ping_gives_up_on_a_thread_that_stays_busy() {
+        let a = addr("busy", 0);
+        let t = Instant::now();
+        let res = tokio::time::timeout(
+            Duration::from_secs(5),
+            ping_within(&AlwaysBusy, &a, Duration::from_millis(50)),
+        )
+        .await
+        .expect("ping must not retry forever");
+        let err = res.expect_err("a thread that is always busy fails the ping");
+        assert!(err.to_string().contains("stayed busy"), "{err}");
+        assert!(t.elapsed() >= Duration::from_millis(50));
+    }
 }

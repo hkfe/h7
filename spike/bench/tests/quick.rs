@@ -69,14 +69,25 @@ fn check(runtime: &str) {
         Some(0.0),
         "no actor left live"
     );
+    // The store's in-process `since` returns exactly the missed tail (not
+    // a wire measurement; see the reconnect phase's doc comment).
     assert_eq!(
         v["reconnect_entries"].as_f64(),
         Some(5.0),
         "only the entries after last seen"
     );
     assert_eq!(v["reconnect_total"].as_f64(), Some(55.0));
+    // The burst outlasts several sync windows: the syncer ran inside it,
+    // yet almost no send shared a window's fsync.
+    let in_burst = v["syncs_in_burst"].as_f64().unwrap();
+    assert!(in_burst > 0.0, "{runtime}: the syncer never ran in the burst");
+    assert!(v["burst_windows"].as_f64().unwrap() >= 4.0);
     let syncs = v["syncs_on_send_path"].as_f64().unwrap();
-    assert!(syncs < 1.0, "{runtime}: {syncs} syncs per send");
+    assert!(syncs < 0.05, "{runtime}: {syncs} syncs per send");
+    assert_eq!(
+        v["meta"]["measure_thread"], "tokio-runtime-worker",
+        "{runtime}: phases must measure from a worker, not the block_on thread"
+    );
     assert!(v["startup_ms"].as_f64().unwrap() > 0.0);
     assert!(v["meta"]["mailbox"].as_u64().is_some());
 }

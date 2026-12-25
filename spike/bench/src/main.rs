@@ -125,7 +125,15 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = rt.block_on(run(args));
+    // Run on a worker, not on the `block_on` thread: from there every
+    // round trip pays a cross-thread wake back to the measuring task,
+    // which inflated `local_msg_us_*` about 37x.
+    let result = rt.block_on(async move {
+        tokio::spawn(run(args))
+            .await
+            .map_err(anyhow::Error::from)
+            .and_then(|r| r)
+    });
     // Parked actors and per-connection tasks may still be winding down.
     rt.shutdown_timeout(Duration::from_secs(1));
     match result {
@@ -167,6 +175,8 @@ async fn run(args: Args) -> anyhow::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let load_start = rig::proc_line("/proc/loadavg");
+    // Which thread the phases measure from ("tokio-runtime-worker", not "main").
+    let measure_thread = std::thread::current().name().map(str::to_owned);
     let rss = if rig::rss_kb().is_some() {
         "VmRSS after malloc_trim(0)"
     } else {
@@ -230,6 +240,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
             "rss": rss,
             "started_unix": started,
             "phases": args.only,
+            "measure_thread": measure_thread,
         }),
     );
     let doc = Value::Object(doc);

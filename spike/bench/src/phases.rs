@@ -25,6 +25,8 @@ pub type Res = Map<String, Value>;
 const CHILD_RESULT: &str = "CHILD-RESULT ";
 /// Line prefix the startup child prints once the gateway listens.
 const LISTENING: &str = "LISTENING ";
+/// How long a memory child may run before the bench gives up on it.
+const CHILD_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// What every phase needs to know.
 pub struct Ctx {
@@ -57,8 +59,8 @@ pub fn counts(ctx: &Ctx) -> Value {
         "send_probe_warmup": ctx.n(50, 5),
         "send_probe_samples": ctx.n(500, 20),
         "send_concurrent_rounds": ctx.n(100, 5),
-        "syncs_tasks": 10,
-        "syncs_sends_per_task": ctx.n(1_000, 20),
+        "syncs_tasks": SYNC_TASKS,
+        "syncs_windows": sync_windows(ctx),
         "wake_threads": ctx.n(200, 5),
         "wake_entries": ctx.n(2_000, 200),
         "cold_threads": ctx.n(100_000, 1_000),
@@ -117,6 +119,8 @@ impl Drop for Rig {
 /// `local_msg_us_*`: ping round trips to one live actor. The `Runtime`
 /// trait has no actor-to-actor send, so this is bench task to actor and
 /// back over the runtime's real path: an upper bound on actor-to-actor.
+/// The measuring task runs on a tokio worker (see `main`), not on the
+/// `block_on` thread, so no cross-thread wake back is timed.
 pub async fn local(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let fs = FileStore::open(&ctx.dir("local")?, WINDOW)?;
     let rt = rig::runtime(ctx.kind, Arc::new(fs));
@@ -164,6 +168,8 @@ pub async fn send_accepted(ctx: &Ctx, n: usize, res: &mut Res) -> anyhow::Result
         p.rt.ensure(a).await?;
     }
     let stop = Arc::new(AtomicBool::new(false));
+    // Stops the load tasks on every exit, an early `?` included.
+    let _stop_on_exit = StopOnDrop(stop.clone());
     let load_store = Arc::new(ActorStore::new(p.rt.clone()));
     let loads: Vec<_> = busy
         .iter()
@@ -247,6 +253,15 @@ pub async fn send_accepted(ctx: &Ctx, n: usize, res: &mut Res) -> anyhow::Result
     Ok(())
 }
 
+/// Sets its flag when dropped.
+struct StopOnDrop(Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// `n` clients on `n` connections, each sending to its own busy thread at
 /// the same time.
 async fn concurrent_probe(
@@ -278,35 +293,53 @@ async fn concurrent_probe(
     stats::summarize(samples)
 }
 
-/// `syncs_on_send_path`: fsyncs during a burst of sends, per send.
+/// Tasks sending in the `syncs` burst, one thread each.
+const SYNC_TASKS: usize = 10;
+
+/// Sync windows the `syncs` burst lasts at least.
+fn sync_windows(ctx: &Ctx) -> usize {
+    ctx.n(20, 4)
+}
+
+/// `syncs_on_send_path`: fsyncs during a burst of sends, per send. The
+/// burst is time-bounded (every task sends until `sync_windows` windows
+/// have passed), so the background syncer ticks inside it:
+/// `syncs_in_burst > 0` shows it ran, `syncs_per_window` how often, and a
+/// tiny `syncs_on_send_path` that no send waited for one.
 pub async fn syncs(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let p = Rig::new(ctx, "syncs")?;
-    let tasks = 10;
-    let per = ctx.n(1_000, 20);
-    let threads: Vec<Address> = (0..tasks).map(|i| rig::addr("syncs", i)).collect();
+    let threads: Vec<Address> = (0..SYNC_TASKS).map(|i| rig::addr("syncs", i)).collect();
     for a in &threads {
         p.rt.ensure(a).await?;
     }
+    let length = WINDOW * u32::try_from(sync_windows(ctx))?;
     let before = p.fs.syncs();
     let t = Instant::now();
+    let until = t + length;
     let mut jobs = Vec::new();
     for a in &threads {
         let (rt, a) = (p.rt.clone(), a.clone());
         jobs.push(tokio::spawn(async move {
-            for _ in 0..per {
+            let mut sent = 0u64;
+            while Instant::now() < until {
                 rig::send_text(&*rt, &a, "burst").await?;
+                sent += 1;
             }
-            anyhow::Ok(())
+            anyhow::Ok(sent)
         }));
     }
+    let mut sends = 0u64;
     for j in jobs {
-        j.await??;
+        sends += j.await??;
     }
     let burst = t.elapsed();
     let during = p.fs.syncs() - before;
-    let sends = tasks * per;
+    anyhow::ensure!(sends > 0, "the burst sent nothing");
+    let windows = burst.as_secs_f64() / WINDOW.as_secs_f64();
     put(res, "syncs_on_send_path", during as f64 / sends as f64);
     put(res, "syncs_in_burst", during);
+    put(res, "syncs_per_window", during as f64 / windows);
+    put(res, "burst_windows", windows);
     put(res, "burst_sends", sends);
     put(res, "burst_ms", ms(nanos(burst)));
     for a in &threads {
@@ -317,7 +350,9 @@ pub async fn syncs(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
 }
 
 /// `wake_cold_ms_*`: the first send to a thread whose log has `entries`
-/// entries and nothing in memory (spawn, verified scan, append).
+/// entries and nothing in memory (spawn, verified scan, append). "Cold"
+/// means not in H7's memory: `plant` just wrote the files, so they are
+/// still in the OS page cache and no disk read is timed.
 pub async fn wake(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let n = ctx.n(200, 5);
     let entries = ctx.n(2_000, 200);
@@ -363,6 +398,13 @@ pub async fn wake(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
 
 /// `reconnect_*`: what a client that saw the first `first` sends must
 /// fetch after `more` further sends.
+///
+/// `reconnect_entries` is the store's `since` over the server's own head
+/// at disconnect time, called in-process: it checks that `since` returns
+/// exactly the missed tail (hash-verified) and is `more` by construction.
+/// It does not go over the wire. Wire catch-up is measured only by
+/// `reconnect_deltas` (gateway props changed since the version the client
+/// last saw) against `reconnect_deltas_full` (a fresh subscribe).
 pub async fn reconnect(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let p = Rig::new(ctx, "reconnect")?;
     let r = rig::addr("reconnect", 0);
@@ -413,7 +455,11 @@ async fn child(ctx: &Ctx, which: &str, extra: &[&str]) -> anyhow::Result<Res> {
     if ctx.quick {
         cmd.arg("--quick");
     }
-    let out = cmd.output().await?;
+    // A wedged child fails the run instead of hanging it (kill_on_drop
+    // ends the child when the timeout drops the future).
+    let out = tokio::time::timeout(CHILD_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("child {which} timed out after {CHILD_TIMEOUT:?}"))??;
     let stdout = String::from_utf8_lossy(&out.stdout);
     anyhow::ensure!(
         out.status.success(),
@@ -540,6 +586,11 @@ pub fn print_child(out: &Res) {
 /// `startup_ms`: spawning `--child startup` over a directory of `n`
 /// thread files until it prints that the gateway listens. Median of a
 /// few runs; `startup_scan_ms` adds the eager scan of every file.
+///
+/// The lazy child never touches a thread file, so `startup_ms` does not
+/// depend on `n`: it is process spawn, tokio init, store open and bind.
+/// It is not like for like with 0.5's startup (which loaded every
+/// thread); `startup_scan_ms` is the closer comparison.
 pub async fn startup(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let n = ctx.n(100_000, 1_000);
     let dir = ctx.dir("startup")?;
@@ -621,4 +672,31 @@ pub async fn child_startup(ctx: &Ctx, scan: bool) -> anyhow::Result<()> {
     }
     std::future::pending::<()>().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_on_drop_sets_the_flag_on_an_early_return() {
+        fn bail_early(stop: &Arc<AtomicBool>) -> anyhow::Result<()> {
+            let _guard = StopOnDrop(stop.clone());
+            anyhow::bail!("probe failed")
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        assert!(bail_early(&stop).is_err());
+        assert!(stop.load(Ordering::Relaxed), "load tasks would keep running");
+    }
+
+    #[test]
+    fn sync_burst_spans_several_windows() {
+        let ctx = Ctx {
+            kind: Kind::Ractor,
+            quick: true,
+            fixture: PathBuf::new(),
+            work: PathBuf::new(),
+        };
+        assert!(sync_windows(&ctx) >= 4);
+    }
 }
