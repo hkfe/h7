@@ -67,6 +67,10 @@ struct Load {
     per_window: f64,
     appends: usize,
     append_p99: Duration,
+    flush_p50: Duration,
+    flush_p99: Duration,
+    /// The most entries thread 0 was ahead of its durable head (one every ~5 ms).
+    lag_max: u64,
 }
 
 /// `busy` tasks, each appending to its own thread every ~5 ms for ~5 s.
@@ -79,10 +83,31 @@ async fn measure_load(busy: usize) -> Load {
         append(&s, t, 0).await;
     }
     s.flush_all().await.unwrap();
+    // What one fsync costs on this disk: a window cannot be shorter.
+    let mut flushes = Vec::new();
+    for i in 1..=20 {
+        append(&s, &threads[0], i).await;
+        let at = Instant::now();
+        s.flush(&threads[0]).await.unwrap();
+        flushes.push(at.elapsed());
+    }
     let run = Duration::from_secs(5);
     let pace = Duration::from_millis(5);
     let before = s.syncs();
     let start = Instant::now();
+    let watch = {
+        let (s, t) = (s.clone(), threads[0].clone());
+        tokio::spawn(async move {
+            let mut lag_max = 0;
+            while start.elapsed() < run {
+                tokio::time::sleep(WINDOW / 5).await;
+                let head = s.head(&t).await.unwrap().0;
+                let durable = s.durable_head(&t).await.unwrap().0;
+                lag_max = lag_max.max(head.saturating_sub(durable));
+            }
+            lag_max
+        })
+    };
     let mut tasks = Vec::new();
     for t in threads {
         let s = s.clone();
@@ -90,7 +115,7 @@ async fn measure_load(busy: usize) -> Load {
             let mut lat = Vec::new();
             let mut tick = tokio::time::interval(pace);
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            let mut i = 1;
+            let mut i = 100;
             while start.elapsed() < run {
                 tick.tick().await;
                 let at = Instant::now();
@@ -106,6 +131,7 @@ async fn measure_load(busy: usize) -> Load {
         lat.extend(t.await.unwrap());
     }
     let elapsed = start.elapsed();
+    let lag_max = watch.await.unwrap();
     let syncs = s.syncs() - before;
     let windows = elapsed.as_secs_f64() / WINDOW.as_secs_f64();
     let appends = lat.len();
@@ -116,6 +142,9 @@ async fn measure_load(busy: usize) -> Load {
         per_window: syncs as f64 / windows,
         appends,
         append_p99: quantile(&mut lat, 0.99),
+        flush_p50: quantile(&mut flushes, 0.50),
+        flush_p99: quantile(&mut flushes, 0.99),
+        lag_max,
     }
 }
 
@@ -130,13 +159,16 @@ async fn group_commit_syncs_per_window_is_o1() {
     for busy in [1, 10, 50, 100] {
         let l = measure_load(busy).await;
         println!(
-            "group_commit: N={} windows={:.1} syncs={} syncs_per_window={:.2} appends={} append_p99={:.3}ms",
+            "group_commit: N={} windows={:.1} syncs={} syncs_per_window={:.2} appends={} append_p99={:.3}ms flush_p50={:.3}ms flush_p99={:.3}ms durable_lag_max={}",
             l.busy,
             l.windows,
             l.syncs,
             l.per_window,
             l.appends,
-            ms(l.append_p99)
+            ms(l.append_p99),
+            ms(l.flush_p50),
+            ms(l.flush_p99),
+            l.lag_max
         );
         rows.push(l);
     }
