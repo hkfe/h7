@@ -1,0 +1,21 @@
+{"method":"item/brandNew/delta","params":{"threadId":"t","itemId":"x","delta":"?"}}
+{"method":"item/brandNew/delta","params":{"threadId":"t","itemId":"y","delta":"?"}}
+{"method":"account/login/completed","params":{"success":true}}
+{"method":"thread/started","params":{"thread":{"id":"t"}}}
+{"method":"thread/status/changed","params":{"threadId":"t","status":"idle"}}
+{"method":"mcpServer/startupStatus/updated","params":{"threadId":"t"}}
+{"method":"turn/diff/updated","params":{"threadId":"t","diff":""}}
+{"method":"turn/plan/updated","params":{"threadId":"t","plan":[]}}
+{"method":"skills/changed","params":{"threadId":"t"}}
+{"method":"item/reasoning/summaryPartAdded","params":{"threadId":"t","itemId":"r"}}
+{"method":"item/started","params":{"threadId":"t","item":{"type":"hologram","id":"h1"}}}
+{"method":"item/started","params":{"threadId":"t","item":{"id":"h2"}}}
+{"method":"item/started","params":{"threadId":"t","item":{"type":7,"id":"h3"}}}
+{"method":"item/completed","params":{"threadId":"t","item":{"type":"hologram","id":"h1"}}}
+{"method":"item/completed","params":{"threadId":"t","item":{"id":"h2"}}}
+{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":{"bad":true}}}
+{"method":"serverRequest/resolved","params":{"threadId":"t","requestId":404}}
+{"method":"item/agentMessage/delta","params":{"threadId":"other","itemId":"m","delta":"not ours"}}
+{"id":"q1","method":"fs/readFile","params":{"path":"/etc/passwd"}}
+{"id":7,"error":{"code":-32000,"message":"boom"}}
+{"id":8,"error":"not an object"}

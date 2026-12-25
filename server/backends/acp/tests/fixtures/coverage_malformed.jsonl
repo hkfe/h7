@@ -1,0 +1,11 @@
+not json
+{"jsonrpc":"2.0"}
+{"jsonrpc":"2.0","method":["session/update"],"params":{}}
+{"jsonrpc":"2.0","id":2.5,"result":{"stopReason":"end_turn"}}
+{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}
+[{"jsonrpc":"2.0","method":"session/update"}]
+42
+{"jsonrpc":"2.0","id":3}
+{"jsonrpc":"2.0","id":true,"result":{}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"cut
+	

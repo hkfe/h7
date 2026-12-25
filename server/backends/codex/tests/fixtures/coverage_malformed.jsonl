@@ -1,0 +1,12 @@
+not json
+{"jsonrpc":"2.0"}
+{"method":5,"params":{}}
+{"id":1.5,"result":{}}
+{"id":null,"error":{"code":-32700,"message":"parse error"}}
+[1,2,3]
+"just text"
+{"id":3}
+{"id":{"n":1},"result":{}}
+{"id":18446744073709551616,"result":{}}
+{"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":"m","delta":"cut
+   
