@@ -317,6 +317,7 @@ pub mod pb {
         pub struct RenameReply {}
         /// Arguments of `set_key`.
         #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+        #[prost(skip_debug)]
         pub struct SetKeyRequest {
             /// secret
             #[prost(string, tag = "1")]
@@ -468,6 +469,11 @@ pub mod pb {
                     "PHASE_DONE" => Some(Self::Done),
                     _ => None,
                 }
+            }
+        }
+        impl ::core::fmt::Debug for SetKeyRequest {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                f.debug_struct("SetKeyRequest").field("key", &"<redacted>").finish()
             }
         }
     }

@@ -150,7 +150,10 @@ fn redacted_debug(o: &mut String, m: &Message) {
     ));
     for field in &m.fields {
         if field.secret {
-            o.push_str(&format!("\n            .field({:?}, &\"<redacted>\")", field.name));
+            o.push_str(&format!(
+                "\n            .field({:?}, &\"<redacted>\")",
+                field.name
+            ));
         } else {
             o.push_str(&format!(
                 "\n            .field({:?}, &self.{})",

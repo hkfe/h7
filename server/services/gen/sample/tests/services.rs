@@ -346,7 +346,12 @@ fn debug_never_prints_a_secret() {
     };
     let shown = format!("{req:?}");
     assert!(!shown.contains("s3cr3t"), "{shown}");
-    assert!(shown.contains("SetKeyRequest") && shown.contains("<redacted>"), "{shown}");
-    let get = pb::sample::GetRequest { id: "visible".into() };
+    assert!(
+        shown.contains("SetKeyRequest") && shown.contains("<redacted>"),
+        "{shown}"
+    );
+    let get = pb::sample::GetRequest {
+        id: "visible".into(),
+    };
     assert!(format!("{get:?}").contains("visible"));
 }
