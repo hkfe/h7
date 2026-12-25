@@ -61,9 +61,18 @@ async fn text_messages_are_refused_with_a_code() {
 #[tokio::test]
 async fn only_loopback_listens() {
     let t = WsTransport::new(1 << 20);
-    assert_eq!(t.listen("0.0.0.0:0").await.err().unwrap().code(), "h7/wire_public_listen");
-    assert_eq!(t.listen("192.0.2.1:0").await.err().unwrap().code(), "h7/wire_public_listen");
-    assert_eq!(t.listen("localhost:0").await.err().unwrap().code(), "h7/wire_endpoint");
+    assert_eq!(
+        t.listen("0.0.0.0:0").await.err().unwrap().code(),
+        "h7/wire_public_listen"
+    );
+    assert_eq!(
+        t.listen("192.0.2.1:0").await.err().unwrap().code(),
+        "h7/wire_public_listen"
+    );
+    assert_eq!(
+        t.listen("localhost:0").await.err().unwrap().code(),
+        "h7/wire_endpoint"
+    );
 }
 
 #[tokio::test]
