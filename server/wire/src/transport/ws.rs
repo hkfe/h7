@@ -16,7 +16,7 @@
 //! to it (the handshake and admission still stop unadmitted keys).
 //! Browser-facing listeners go through the gateway, which checks `Origin`.
 //! `accept` upgrades one client at a time, each capped at
-//! [`UPGRADE_TIMEOUT`].
+//! [`UPGRADE_TIMEOUT`]; `dial` waits as long for the listener's answer.
 
 use std::io;
 use std::net::SocketAddr;
@@ -37,7 +37,9 @@ use crate::transport::{Conn, ConnInfo, Listener, Transport, byte_conn};
 use crate::{BoxFut, WireError};
 
 /// How long `accept` waits for a connected client's HTTP upgrade, so one
-/// silent client cannot hold the accept loop for good.
+/// silent client cannot hold the accept loop for good, and how long `dial`
+/// waits for the listener to answer its upgrade, so a listener whose accept
+/// loop is gone (its socket still open) cannot hold the dialer for good.
 pub const UPGRADE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub struct WsTransport {
@@ -206,8 +208,13 @@ impl Transport for WsTransport {
             let addr = loopback_addr(&target)?;
             let url = format!("ws://{addr}/h7");
             let remote = format!("ws:{addr}");
-            let (ws, _resp) =
-                tokio_tungstenite::connect_async_with_config(url, Some(config), true).await?;
+            let upgrade = tokio_tungstenite::connect_async_with_config(url, Some(config), true);
+            let (ws, _resp) = tokio::time::timeout(UPGRADE_TIMEOUT, upgrade)
+                .await
+                .map_err(|_| WireError::Timeout {
+                    after: UPGRADE_TIMEOUT,
+                    during: "websocket upgrade",
+                })??;
             Ok(ws_conn::<MaybeTlsStream<TcpStream>>(ws, remote))
         })
     }
