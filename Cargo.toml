@@ -17,6 +17,7 @@ members = [
     "server/plugins/runtime",
     "server/plugins/host",
     "server/wire",
+    "server/services/api",
     "server/services/gen",
     "server/services/gen/sample",
     "server/statetree",
@@ -65,6 +66,7 @@ prettyplease = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
 prost = "0.14"
 prost-build = "0.14"
+prost-reflect = "0.16"
 prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
