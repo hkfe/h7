@@ -227,4 +227,22 @@ fn the_default_sink_is_a_notice_sink() {
         (n.code, n.detail.as_str(), n.next),
         ("h7/internal", "x", "y")
     );
+    // The tracing path runs without a subscriber and never panics.
+    TracingNotices.notice(n.clone());
+    let dynamic: Arc<dyn NoticeSink> = Arc::new(TracingNotices);
+    dynamic.notice(Notice::kernel(
+        codes::ACTOR_FAILED,
+        a("h7://t/n/thread/1"),
+        "wake failed",
+    ));
+}
+
+#[test]
+fn a_new_entry_debug_hides_its_payload() {
+    let entry = NewEntry::new(a("h7://t/n/thread/1"), "msg", "secret message text");
+    let shown = format!("{entry:?}");
+    assert!(!shown.contains("secret"), "{shown}");
+    assert!(shown.contains("<19 bytes>"), "{shown}");
+    assert!(shown.contains("actor"), "{shown}");
+    assert!(shown.contains("\"msg\""), "{shown}");
 }

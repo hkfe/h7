@@ -12,7 +12,9 @@ use crate::{Address, ChainHead, Hash, MsgId};
 
 /// One entry to append: everything but `seq`, `prev_hash` and `time_ms`,
 /// which the store stamps. The same fields as Plan 2's `NewEntry`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `Debug` prints the payload's length only, never its bytes (message
+/// content), like `Body`'s.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NewEntry {
     /// The actor writing it (report 6.3 item 1: never empty).
     pub actor: Address,
@@ -21,6 +23,18 @@ pub struct NewEntry {
     /// `taint::*` bits; set but not enforced in 0.6.0.
     pub taint: u32,
     pub payload: Bytes,
+}
+
+impl std::fmt::Debug for NewEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewEntry")
+            .field("actor", &self.actor)
+            .field("kind", &self.kind)
+            .field("cause", &self.cause)
+            .field("taint", &self.taint)
+            .field("payload", &format_args!("<{} bytes>", self.payload.len()))
+            .finish()
+    }
 }
 
 impl NewEntry {

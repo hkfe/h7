@@ -40,7 +40,9 @@ pub struct Notice {
     pub code: &'static str,
     /// The actor it is about.
     pub addr: Address,
-    /// What happened (the cause).
+    /// What happened (the cause). Sinks log and show it verbatim, so build
+    /// it from codes, addresses and error kinds only: never letter payloads,
+    /// message content or grant tokens.
     pub detail: String,
     pub next: &'static str,
 }
@@ -67,6 +69,7 @@ impl Notice {
 }
 
 /// Where notices go. Called from actor tasks: keep it quick, never block.
+/// A notice's `detail` is shown as is (see `Notice::detail`).
 pub trait NoticeSink: Send + Sync + 'static {
     fn notice(&self, notice: Notice);
 }
