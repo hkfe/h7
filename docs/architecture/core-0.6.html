@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>H7 0.6 core architecture</title>
+<style>
+:root{--bg:#fff;--fg:#1c1f24;--mut:#5b6472;--line:#e3e6ea;--acc:#2f5bd3;--code:#f4f5f7}
+@media (prefers-color-scheme:dark){:root{--bg:#111317;--fg:#e6e8eb;--mut:#9aa3ae;--line:#2a2e35;--acc:#7aa2ff;--code:#1b1e24}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif}
+nav{position:fixed;top:0;left:0;bottom:0;width:240px;overflow:auto;padding:24px 16px;border-right:1px solid var(--line);font-size:14px}
+nav a{display:block;color:var(--mut);text-decoration:none;padding:3px 8px;border-radius:6px}nav a:hover{color:var(--fg);background:var(--code)}
+.navt{font-weight:700;margin:0 8px 12px}
+main{max-width:860px;margin:0 auto 0 280px;padding:32px 24px 96px}
+h1{font-size:30px;margin:0 0 12px}h2{font-size:21px;margin:44px 0 10px;padding-top:12px;border-top:1px solid var(--line)}
+a{color:var(--acc)}code{background:var(--code);padding:1px 5px;border-radius:4px;font:13.5px ui-monospace,Consolas,monospace}
+pre.code{background:var(--code);padding:14px 16px;border-radius:8px;overflow:auto;font:13.5px/1.5 ui-monospace,Consolas,monospace}
+table{border-collapse:collapse;width:100%;margin:12px 0;font-size:14.5px}th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{background:var(--code)}
+figure{margin:16px 0;padding:16px;border:1px solid var(--line);border-radius:10px;overflow:auto}pre.mermaid{margin:0;text-align:center;background:none}
+@media (max-width:900px){nav{display:none}main{margin:0 auto}}
+</style></head><body><nav><div class="navt">H7 0.6 core</div><a href="#in-one-paragraph">In one paragraph</a><a href="#layers">Layers</a><a href="#crates">Crates</a><a href="#addresses">Addresses</a><a href="#protowire-one-message-format-for-everything">ProtoWire: one message format for everything</a><a href="#sending-a-message-end-to-end">Sending a message, end to end</a><a href="#the-log">The log</a><a href="#threads-subagents-and-tiers">Threads, subagents and tiers</a><a href="#security-grants-and-the-warden">Security: grants and the Warden</a><a href="#clients">Clients</a><a href="#one-schema-generates-the-api">One schema generates the API</a><a href="#backends">Backends</a><a href="#what-0-6-builds-and-what-waits">What 0.6 builds and what waits</a><a href="#spike-results-measured-on-the-devbox">Spike results (measured on the devbox)</a><a href="#for-the-desktop-app-ultan">For the desktop app (Ultan)</a><a href="#where-to-read-more">Where to read more</a></nav><main>
+<h1>H7 0.6 core architecture</h1>
+<p>This is the short version of the <a href="../superpowers/specs/2026-12-25-h7-core-0.6-design.md">0.6 design spec</a> and the <a href="../superpowers/specs/2026-12-25-h7-core-0.6-spike-report.md">spike report</a>. Read this first. If the two specs disagree with this page, they win.</p>
+<p>Work happens on branch <code>core-0.6</code>. It ships as 0.6.0.</p>
+<h2 id="in-one-paragraph">In one paragraph</h2>
+<p>H7 runs one server per machine. Everything inside it is an <strong>actor</strong> with an <strong>address</strong>. Actors only talk by sending <strong>envelopes</strong> through bounded mailboxes. Every thread has its own append-only <strong>log</strong>, and that log is the only source of truth. Everything else (what clients see, indexes, search) is rebuilt from logs. Clients start empty, subscribe to the parts they want, and get a read-only copy. They never change state themselves; they ask, and the server decides.</p>
+<h2 id="layers">Layers</h2>
+<p>Calls go down, events go up. A layer may only use the layers below it. CI enforces this.</p>
+<figure><pre class="mermaid">
+flowchart TB
+    C["Clients<br/>TUI, desktop app, Discord"]
+    G["L6 Gateway<br/>one session per client, replication, remotes, prompts"]
+    W["L5 Warden<br/>checks every envelope: grants, isolation, budgets, audit"]
+    S["L4 Services<br/>generated from one schema: threads, files, search, plugins..."]
+    Y["L3 Systems<br/>thread actors, backends, plugin host, limits keeper, placement"]
+    D["L2 Store<br/>logs, snapshots, blobs, indexes, search"]
+    K["L1 Kernel<br/>actors, mailboxes, router, supervisor, park and wake"]
+    P["L0 Platform<br/>tokio, OS, files, processes"]
+    C <--> G --> W --> S --> Y --> D --> K --> P
+</pre></figure>
+<table><thead><tr><th>Layer</th><th>Owns</th><th>Never</th></tr></thead><tbody><tr><td>Kernel</td><td>actor lifecycle, mailboxes, routing, timers</td><td>knows what a thread or permission is</td></tr><tr><td>Store</td><td>bytes, hashes, indexes</td><td>decides anything</td></tr><tr><td>Systems</td><td>behaviour: turns, backends, plugins, limits</td><td>talks to a client or skips the Warden</td></tr><tr><td>Services</td><td>the typed API</td><td>holds its own state</td></tr><tr><td>Warden</td><td>who may do what</td><td>is bypassed</td></tr><tr><td>Gateway</td><td>client sessions and replication</td><td>changes state directly</td></tr></tbody></table>
+<h2 id="crates">Crates</h2>
+<figure><pre class="mermaid">
+flowchart LR
+    subgraph core["server/"]
+        kernel["kernel"]
+        store["store"]
+        wire["wire"]
+        identity["identity"]
+        warden["warden"]
+        statetree["statetree"]
+        gen["services/gen"]
+        impl["services/impl/*"]
+        backends["backends/<br/>contract, claude, codex, acp, api"]
+        plugins["plugins/<br/>runtime, host"]
+        gateway["gateway"]
+        placement["placement"]
+        config["config, errors, trace"]
+        bin["server binary"]
+    end
+    store --> kernel
+    wire --> kernel
+    identity --> kernel
+    warden --> identity
+    statetree --> store
+    impl --> warden
+    impl -. generated by .-> gen
+    backends --> store
+    plugins --> impl
+    gateway --> wire
+    gateway --> statetree
+    gateway --> warden
+    bin --> gateway
+    bin --> backends
+    bin --> plugins
+    bin --> placement
+    bin --> config
+</pre></figure>
+<p>Arrows mean "depends on". Rules that CI checks:</p>
+<ul><li><code>kernel</code> imports nothing from H7.</li><li><code>store</code> imports only <code>kernel</code>.</li><li><code>services/impl</code> never imports a backend. Only <code>backends/</code> knows that Claude or Codex exist.</li><li>Only <code>gateway</code> talks to clients.</li><li>Nothing skips <code>warden</code>.</li></ul>
+<p>The old 0.5 crates (<code>h7-server</code>, <code>h7-core</code>, <code>h7-claude</code>...) still sit next to the new ones until the switch. Don't build on them.</p>
+<h2 id="addresses">Addresses</h2>
+<p>Every actor has one. Local and remote sends look the same.</p>
+<pre class="code">h7://&lt;owner&gt;/&lt;node&gt;/&lt;kind&gt;/&lt;id&gt;[/&lt;kind&gt;/&lt;id&gt;...]
+
+h7://you/laptop/thread/42            a thread
+h7://you/laptop/thread/42/agent/7    a subagent of thread 42 (also a thread)
+h7://you/laptop/plugin/manager       a plugin
+h7://you/laptop/svc/files            a service
+h7://you/laptop/client/tui-1         a client, reached through its session</pre>
+<p>Patterns pick out parts of the tree: <code>*</code> matches one segment, <code><strong></code> matches any number. For example <code>thread/42/</strong></code> is thread 42 and everything under it.</p>
+<h2 id="protowire-one-message-format-for-everything">ProtoWire: one message format for everything</h2>
+<p>Actor to actor, client to server, server to server: always the same envelope. Encoded with Protobuf, and every message also has a JSON form for debugging (<code>h7 wire dump</code>).</p>
+<table><thead><tr><th>Field</th><th>Meaning</th></tr></thead><tbody><tr><td><code>ver</code></td><td>protocol version</td></tr><tr><td><code>kind</code></td><td>call, reply, event, stream open/chunk/close, ack, busy, cancel</td></tr><tr><td><code>id</code></td><td>time-ordered id (UUIDv7), used to drop duplicates</td></tr><tr><td><code>from</code>, <code>to</code></td><td>addresses</td></tr><tr><td><code>grant</code></td><td>what the sender is allowed to do (Biscuit token)</td></tr><tr><td><code>cause</code></td><td>id of the message that caused this one, for tracing</td></tr><tr><td><code>payload</code></td><td>the actual message, generated from the schema</td></tr></tbody></table>
+<p>Transports: in-process (no encoding at all), local pipe, QUIC between machines, WebSocket for browsers. Delivery: senders retry until <code>ack</code>, receivers drop ids they've seen. A full mailbox answers <code>busy(retry_after)</code> instead of growing.</p>
+<h2 id="sending-a-message-end-to-end">Sending a message, end to end</h2>
+<figure><pre class="mermaid">
+sequenceDiagram
+    participant TUI as Client (TUI)
+    participant GW as Gateway session
+    participant WD as Warden
+    participant TH as Thread actor
+    participant LOG as Thread log
+    participant BE as Backend (claude CLI)
+    participant RP as Replicator
+
+    TUI->>GW: intent: send "fix the test"
+    GW->>WD: envelope + grant
+    WD->>TH: checked envelope
+    TH->>LOG: append user message (in memory)
+    TH-->>TUI: accepted (about 0.04 ms)
+    Note over LOG: synced to disk within 50 ms,<br/>and always before a tool runs
+    TH->>BE: start turn
+    BE-->>TH: text, tool calls, subagents
+    TH->>LOG: append events
+    LOG-->>RP: new entries
+    RP-->>GW: state tree deltas
+    GW-->>TUI: deltas into the read-only copy
+</pre></figure>
+<p>The client never waits on the backend or the disk. It sees results because the replicator turns new log entries into state tree changes.</p>
+<h2 id="the-log">The log</h2>
+<p>One log per thread. Append-only, numbered, and each entry holds the hash of the one before it (blake3), so damage or a fork is easy to spot.</p>
+<figure><pre class="mermaid">
+flowchart LR
+    G["genesis<br/>hash of thread address"] --> E1["#1<br/>user message"] --> E2["#2<br/>tool call"] --> E3["#3<br/>tool result"] --> E4["#4<br/>turn end"]
+    E2 -. snapshot every N entries .-> SN[("snapshot")]
+</pre></figure>
+<p>Each entry has: <code>seq</code>, <code>prev_hash</code>, <code>time</code>, <code>cause</code>, <code>actor</code>, <code>kind</code>, <code>taint</code>, <code>payload</code>.</p>
+<ul><li>A reconnecting client says "I have up to #N with hash h" and gets only what's missing.</li><li>File snapshots for undo go in a blob store under <code>~/.h7/blobs</code>, keyed by hash. H7 never touches the user's repo for this.</li><li>Secrets never go in a log.</li></ul>
+<h2 id="threads-subagents-and-tiers">Threads, subagents and tiers</h2>
+<p>Everything is a thread in a tree. A subagent is a thread with a parent. Budgets (tokens, time, how many children at once) flow down the tree, and a child is never allowed more than its parent.</p>
+<figure><pre class="mermaid">
+flowchart TB
+    T["thread/42<br/>your chat"]
+    T --> A1["agent/7<br/>Claude Task subagent<br/>live status and tokens"]
+    T --> A2["agent/8<br/>Claude Task subagent"]
+    A2 --> A3["agent/9<br/>nested subagent"]
+    T --> WF["workflow/3<br/>shown as one closed child:<br/>start, progress, end"]
+</pre></figure>
+<p>Claude's Task and Agent subagents show up live. A CLI workflow's inner agents aren't visible in the stream, so the workflow shows as one child with its progress.</p>
+<p>Threads move between three tiers to keep memory down:</p>
+<figure><pre class="mermaid">
+stateDiagram-v2
+    [*] --> Cold
+    Cold --> Hot: message arrives (wake < 1 ms)
+    Hot --> Warm: idle, CLI process stopped
+    Warm --> Hot: message arrives
+    Warm --> Cold: over warm_threads limit
+    Hot: Hot (actor + CLI running, 200 to 400 MB)
+    Warm: Warm (actor only, about 1 MB)
+    Cold: Cold (nothing in memory, log on disk)
+</pre></figure>
+<p>One node handles 100,000 cold threads in about 50 MB.</p>
+<h2 id="security-grants-and-the-warden">Security: grants and the Warden</h2>
+<ul><li>Every node, client and agent has its own ed25519 key.</li><li>What something may do is a <strong>grant</strong>: a Biscuit token listing tools, workspace (and read-only or not), token budget, time budget, children at once, isolation level, expiry, owner. Anyone holding a grant can narrow it for a child, never widen it.</li><li>The <strong>Warden</strong> checks every envelope: valid grant, isolation level, charge the budget, write an audit entry. A refusal is a coded error, never a silent drop.</li><li>Secrets live in a vault and are only handed to a CLI process's environment when it starts.</li></ul>
+<p>Isolation levels: I0 trusted, I1 limited to listed tools and one folder, I2 own git worktree, I3 OS sandbox, I4 remote machine. 0.6 enforces I0 and I1.</p>
+<h2 id="clients">Clients</h2>
+<p>The model is like Roblox: the server owns everything, clients only display and ask.</p>
+<figure><pre class="mermaid">
+sequenceDiagram
+    participant App as Client
+    participant GW as Gateway
+    participant Srv as Server actors
+
+    App->>GW: subscribe thread/42/**
+    GW-->>App: snapshot of that subtree
+    loop while connected
+        Srv-->>GW: changes
+        GW-->>App: deltas (properties: latest wins, log events: never dropped)
+    end
+    App->>GW: RemoteFunction: approve tool call
+    GW->>Srv: checked by the Warden, owner decides
+    Srv-->>App: change replicates back
+    Note over Srv,App: When the server needs a person, it creates a Prompt node.<br/>Any client can answer it. First answer wins.
+</pre></figure>
+<ul><li><strong>RemoteEvent</strong>: one-way message, either direction.</li><li><strong>RemoteFunction</strong>: client asks, server answers.</li><li><strong>Unreliable</strong>: may drop or merge (token counters, typing).</li><li>Drafts, layout, scroll and theme stay in the client.</li><li>Plugins are server-only. Their UI is a view node in the state tree that every client draws.</li></ul>
+<p>Clients use the generated TS SDK (<code>sdk/ts</code>), not raw messages. The TUI moves to it first; the desktop app moves once the SDK is stable.</p>
+<h2 id="one-schema-generates-the-api">One schema generates the API</h2>
+<p>TOML files in <code>server/services/schema/</code> describe every service: calls, events, errors, remotes and state tree nodes. The generator (<code>server/services/gen</code>) produces:</p>
+<figure><pre class="mermaid">
+flowchart LR
+    S[("schema/*.toml")] --> GEN["services/gen"]
+    GEN --> R["Rust traits + Protobuf"]
+    GEN --> L["Luau bindings + .d.luau"]
+    GEN --> P["permission list"]
+    GEN --> TS["TS SDK types"]
+    GEN --> DOC["docs"]
+</pre></figure>
+<p>A new field never reuses an old field number; a lock file checks this. Every error has a code, a cause and a next step, for example:</p>
+<pre class="code">manager stopped: h7/plugin_error
+  cause:  src/profile.luau:38 floor() got nil (Costs.Calls missing)
+  next:   it restarts in 30 s, or /plugin reload manager · /plugin log manager</pre>
+<h2 id="backends">Backends</h2>
+<p><code>server/backends/&lt;name&gt;/</code> with a <code>backend.toml</code> (capabilities, models, limits, install and detect, settings). A backend turns CLI or API output into H7 events. Nothing above this layer knows which agent it's talking to.</p>
+<p>Backends: <code>claude</code>, <code>codex</code>, <code>acp</code>, <code>api</code> (direct API calls, no process).</p>
+<h2 id="what-0-6-builds-and-what-waits">What 0.6 builds and what waits</h2>
+<table><thead><tr><th>Shape decided now</th><th>Built in 0.6</th><th>Waits</th></tr></thead><tbody><tr><td>addresses, envelope, log entry, grants, isolation levels, schema format, state tree model</td><td>everything above on one machine, plus a 2 to 3 node test mesh</td><td>native workflow engine, agent-to-agent channels, I2 to I4, real multi-machine links, cloud compute, federation</td></tr></tbody></table>
+<p>The shapes are fixed now so the later items can be added without a rewrite.</p>
+<h2 id="spike-results-measured-on-the-devbox">Spike results (measured on the devbox)</h2>
+<table><thead><tr><th></th><th>0.5</th><th>0.6 target</th><th>0.6 spike</th></tr></thead><tbody><tr><td>Send accepted, 1 busy thread</td><td>33 ms</td><td>&lt; 5 ms</td><td>0.036 ms</td></tr><tr><td>Send accepted, 50 busy threads</td><td>998 ms</td><td>&lt; 10 ms</td><td>0.091 ms</td></tr><tr><td>Disk syncs per send</td><td>~8</td><td>0</td><td>0</td></tr><tr><td>Wake a cold thread</td><td>n/a</td><td>&lt; 50 ms</td><td>0.9 ms</td></tr><tr><td>Cold threads per node</td><td>n/a</td><td>100,000</td><td>100,000 in 49 MB</td></tr><tr><td>Reconnect resend</td><td>whole transcript</td><td>only new entries</td><td>only new entries</td></tr></tbody></table>
+<p>Actor library: <code>ractor</code>.</p>
+<h2 id="for-the-desktop-app-ultan">For the desktop app (Ultan)</h2>
+<ul><li>The desktop app talks to the server only through the TS SDK in <code>sdk/ts</code>. ProtoWire v1 replaces client protocol v8; it is a clean break.</li><li>Connect, subscribe to address patterns, draw the replica, send intents. Answer Prompt nodes for approvals.</li><li>Plugin UI arrives as view nodes. Draw them like the TUI does.</li><li>Wait for the SDK to be marked stable before moving the app over. Until then 0.5 keeps working.</li></ul>
+<h2 id="where-to-read-more">Where to read more</h2>
+<table><thead><tr><th>Topic</th><th>File</th></tr></thead><tbody><tr><td>Full design</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-design.md">design spec</a></td></tr><tr><td>Long form with figures</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-paper.html">design paper</a></td></tr><tr><td>Measurements and decisions</td><td><a href="../superpowers/specs/2026-12-25-h7-core-0.6-spike-report.md">spike report</a></td></tr><tr><td>Plan order</td><td><a href="../superpowers/plans/2026-12-25-h7-core-0.6-roadmap.md">roadmap</a></td></tr><tr><td>Each plan</td><td><code>docs/superpowers/plans/2026-12-25-h7-core-0.6-plan-*.md</code></td></tr></tbody></table>
+</main>
+<script type="module">
+import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+mermaid.initialize({startOnLoad:true, theme: dark ? "dark" : "neutral", securityLevel:"strict", flowchart:{curve:"basis"}});
+</script></body></html>
