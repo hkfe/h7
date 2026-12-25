@@ -212,10 +212,7 @@ fn read_exact_size(
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let mut buf = Zeroizing::new(vec![0u8; size.saturating_add(1)]);
     let mut filled = 0;
-    loop {
-        let Some(rest) = buf.get_mut(filled..) else {
-            break;
-        };
+    while let Some(rest) = buf.get_mut(filled..) {
         if rest.is_empty() {
             break;
         }
