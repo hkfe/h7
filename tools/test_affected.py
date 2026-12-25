@@ -140,6 +140,14 @@ class AffectedTest(unittest.TestCase):
         for path in ["qa/golden/scenarios/approvals/denied.toml", "protocol/conformance/hello-v7.toml"]:
             self.assertEqual(self.check([path, "clients/tui/src/main.tsx"]), ["h7-qa"], path)
 
+    def test_the_service_schema_and_the_generated_ts_sdk_test_the_generator(self):
+        # Neither sits in a crate folder: h7-services-gen's tests read them.
+        for path in ["server/services/schema/thread.toml", "sdk/ts/src/gen/index.ts"]:
+            found = self.check([path])
+            self.assertIn("h7-services-gen", found, path)
+            self.assertNotEqual(found, "all", path)
+        self.assertEqual(self.check(["sdk/ts/src/address.ts"]), [])
+
     def test_all_packages_is_all(self):
         files = [f"server/{p}/src/lib.rs" for p in ["h7-claude", "h7-history", "h7-discord", "h7-manifest"]]
         files.append("devtools/fake-claude/src/lib.rs")
