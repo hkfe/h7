@@ -12,6 +12,7 @@ luau = ["dep:mlua"]
 
 [dependencies]
 futures-core.workspace = true
+h7-errors = { path = "../../errors" }
 heck.workspace = true
 # The generated `rt` and `errors` modules derive `miette::Diagnostic`.
 miette = { workspace = true, features = ["derive"] }
