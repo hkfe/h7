@@ -8,6 +8,7 @@ publish = false
 
 [dev-dependencies]
 h7-errors.workspace = true
+h7-services-gen = { path = "../services/gen" }
 regex.workspace = true
 walkdir.workspace = true
 
