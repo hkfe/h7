@@ -113,7 +113,11 @@ pub fn check(ir: &Ir, lock: &Lock) -> Result<Lock, Vec<Diag>> {
             retire_all(numbers);
         }
     }
-    if diags.is_empty() { Ok(next) } else { Err(diags) }
+    if diags.is_empty() {
+        Ok(next)
+    } else {
+        Err(diags)
+    }
 }
 
 fn retire_all(n: &mut Numbers) {
