@@ -1,1 +1,310 @@
-//! Starting tracing: server.log and exporters (filled by Plan 11a Task 9).
+//! Starting tracing: `server.log` (rotating, always on), plus the
+//! exporters `H7_TRACE` names (OTLP for Jaeger and collectors, a Chrome
+//! trace file for Perfetto). `H7_LOG` sets the filter.
+
+use std::path::{Path, PathBuf};
+
+use opentelemetry::trace::TracerProvider as _;
+use opentelemetry_otlp::WithExportConfig;
+use opentelemetry_sdk::Resource;
+use opentelemetry_sdk::trace::SdkTracerProvider;
+use tracing::Dispatch;
+use tracing_log::AsLog;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{EnvFilter, Layer, Registry};
+
+use crate::{LogRotation, RotatingLog};
+
+pub const ENV_TRACE: &str = "H7_TRACE";
+pub const ENV_LOG: &str = "H7_LOG";
+pub const TRACE_SETUP: &str = "h7/trace_setup";
+
+/// Where traces go besides server.log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Exporter {
+    /// OTLP over HTTP: Jaeger, Tempo, an OpenTelemetry collector. `None`
+    /// uses the `OTEL_EXPORTER_OTLP_*` variables, else
+    /// `http://localhost:4318/v1/traces`. Plain HTTP only: an `https://`
+    /// endpoint needs a local collector in front.
+    Otlp { endpoint: Option<String> },
+    /// A Chrome trace JSON file that ui.perfetto.dev opens.
+    Perfetto { path: PathBuf },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TraceError {
+    #[error("H7_TRACE names an unknown exporter {0:?}")]
+    UnknownExporter(String),
+    #[error("H7_TRACE: perfetto needs a file (perfetto=<path>)")]
+    PerfettoPath,
+    #[error("the Perfetto trace file {path:?} could not be created")]
+    PerfettoFile {
+        path: PathBuf,
+        #[source]
+        error: std::io::Error,
+    },
+    #[error("the log filter {filter:?} is not valid")]
+    Filter {
+        filter: String,
+        #[source]
+        error: tracing_subscriber::filter::ParseError,
+    },
+    #[error("server.log could not be opened")]
+    Log(#[source] std::io::Error),
+    #[error("the OTLP exporter could not start")]
+    Otlp(#[source] opentelemetry_otlp::ExporterBuildError),
+    #[error("tracing was already started")]
+    AlreadySet(#[source] tracing::dispatcher::SetGlobalDefaultError),
+    #[error("log records could not be routed to tracing")]
+    LogBridge(#[source] tracing_log::log::SetLoggerError),
+}
+
+impl TraceError {
+    pub fn code(&self) -> &'static str {
+        TRACE_SETUP
+    }
+
+    pub fn next_step(&self) -> String {
+        match self {
+            TraceError::UnknownExporter(_) | TraceError::PerfettoPath => {
+                "set H7_TRACE to a comma list of otlp, otlp=<url>, jaeger, perfetto=<path>"
+                    .to_string()
+            }
+            TraceError::PerfettoFile { path, .. } => format!(
+                "check that the folder for perfetto={} exists and H7 may write it",
+                path.display()
+            ),
+            TraceError::Filter { .. } => {
+                "set H7_LOG to filter directives such as info or h7_store=debug".to_string()
+            }
+            TraceError::Log(_) => "check that the H7 folder exists and H7 may write it".to_string(),
+            TraceError::Otlp(_) => {
+                "check OTEL_EXPORTER_OTLP_ENDPOINT or the otlp=<url> in H7_TRACE".to_string()
+            }
+            TraceError::AlreadySet(_) | TraceError::LogBridge(_) => {
+                "start tracing once, at server start, before anything installs a logger".to_string()
+            }
+        }
+    }
+}
+
+impl Exporter {
+    /// `H7_TRACE`: comma-separated `otlp`, `otlp=<url>`, `jaeger` (OTLP to
+    /// Jaeger), `perfetto=<path>`. Empty: none.
+    pub fn parse_list(value: &str) -> Result<Vec<Exporter>, TraceError> {
+        value
+            .split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(|item| {
+                let (name, arg) = match item.split_once('=') {
+                    Some((name, arg)) => (name.trim(), Some(arg.trim())),
+                    None => (item, None),
+                };
+                match (name, arg) {
+                    ("otlp" | "jaeger", arg) => Ok(Exporter::Otlp {
+                        endpoint: arg.filter(|a| !a.is_empty()).map(str::to_string),
+                    }),
+                    ("perfetto", Some(path)) if !path.is_empty() => Ok(Exporter::Perfetto {
+                        path: PathBuf::from(path),
+                    }),
+                    ("perfetto", _) => Err(TraceError::PerfettoPath),
+                    _ => Err(TraceError::UnknownExporter(item.to_string())),
+                }
+            })
+            .collect()
+    }
+}
+
+/// What to start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceSettings {
+    /// The H7 folder; `server.log` goes here.
+    pub log_dir: PathBuf,
+    pub rotation: LogRotation,
+    /// `EnvFilter` directives. The filter is global: exporters only see
+    /// spans and events it lets through.
+    pub filter: String,
+    pub exporters: Vec<Exporter>,
+}
+
+impl TraceSettings {
+    pub fn new(log_dir: PathBuf, rotation: LogRotation) -> TraceSettings {
+        TraceSettings {
+            log_dir,
+            rotation,
+            filter: "info".to_string(),
+            exporters: Vec::new(),
+        }
+    }
+
+    /// Applies `H7_TRACE` and `H7_LOG` values (empty or missing: unchanged).
+    pub fn with_env_values(
+        mut self,
+        trace: Option<&str>,
+        log: Option<&str>,
+    ) -> Result<TraceSettings, TraceError> {
+        if let Some(trace) = trace {
+            self.exporters = Exporter::parse_list(trace)?;
+        }
+        if let Some(log) = log.map(str::trim).filter(|l| !l.is_empty()) {
+            self.filter = log.to_string();
+        }
+        Ok(self)
+    }
+
+    /// Applies this process's `H7_TRACE` and `H7_LOG`.
+    pub fn with_env(self) -> Result<TraceSettings, TraceError> {
+        let trace = std::env::var(ENV_TRACE).ok();
+        let log = std::env::var(ENV_LOG).ok();
+        self.with_env_values(trace.as_deref(), log.as_deref())
+    }
+}
+
+/// Keeps tracing running. Dropping it flushes the OTLP exporter, then
+/// server.log, then the Perfetto file. Drop it after the tokio runtime has
+/// stopped: the blocking OTLP HTTP client must not be dropped inside it.
+pub struct TraceGuard {
+    // Field order is drop order: server.log first, then the Perfetto file
+    // (its writer thread closes the JSON array).
+    _log: tracing_appender::non_blocking::WorkerGuard,
+    _perfetto: Option<tracing_chrome::FlushGuard>,
+    provider: Option<SdkTracerProvider>,
+}
+
+impl Drop for TraceGuard {
+    fn drop(&mut self) {
+        if let Some(provider) = self.provider.take()
+            && let Err(e) = provider.shutdown()
+        {
+            // server.log may already be closed; stderr is all that is left.
+            eprintln!("h7: not every trace was exported ({e})");
+        }
+    }
+}
+
+type BoxedLayer = Box<dyn Layer<Registry> + Send + Sync>;
+
+fn filter_of(settings: &TraceSettings) -> Result<EnvFilter, TraceError> {
+    EnvFilter::try_new(&settings.filter).map_err(|error| TraceError::Filter {
+        filter: settings.filter.clone(),
+        error,
+    })
+}
+
+/// Creates the Perfetto file (and its folder) here, so a bad path is an
+/// error: `ChromeLayerBuilder::file` would panic on it.
+fn perfetto_file(path: &Path) -> Result<std::fs::File, TraceError> {
+    let fail = |error| TraceError::PerfettoFile {
+        path: path.to_path_buf(),
+        error,
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(fail)?;
+    }
+    std::fs::File::create(path).map_err(fail)
+}
+
+/// The subscriber for `settings`, not installed. Tests use it with
+/// `tracing::dispatcher::with_default`; the server calls [`init`].
+pub fn build(settings: &TraceSettings) -> Result<(Dispatch, TraceGuard), TraceError> {
+    // The filter is checked before any file is touched.
+    let filter = filter_of(settings)?;
+    let log = RotatingLog::open(&settings.log_dir, settings.rotation).map_err(TraceError::Log)?;
+    // lossy(false): when the channel is full the writer waits; the default
+    // drops lines without a trace (spec 1.2).
+    let (writer, log_guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
+        .lossy(false)
+        .thread_name("h7-server-log")
+        .finish(log);
+    let mut layers: Vec<BoxedLayer> = vec![
+        tracing_subscriber::fmt::layer()
+            .with_writer(writer)
+            .with_ansi(false)
+            .boxed(),
+    ];
+    let mut perfetto = None;
+    let mut otlp: Option<Option<String>> = None;
+    for exporter in &settings.exporters {
+        match exporter {
+            Exporter::Perfetto { path } => {
+                let file = perfetto_file(path)?;
+                // Args are kept: the h7.msg_id / h7.cause / h7.tree ids
+                // link envelopes. Span fields never hold payload text.
+                // Async style: actors move between tokio worker threads,
+                // so spans are keyed by id, not by OS thread.
+                let (layer, guard) = tracing_chrome::ChromeLayerBuilder::new()
+                    .writer(file)
+                    .include_args(true)
+                    .trace_style(tracing_chrome::TraceStyle::Async)
+                    .build();
+                layers.push(layer.boxed());
+                perfetto = Some(guard);
+            }
+            // The last OTLP entry wins.
+            Exporter::Otlp { endpoint } => otlp = Some(endpoint.clone()),
+        }
+    }
+    let mut provider = None;
+    if let Some(endpoint) = otlp {
+        let mut builder = opentelemetry_otlp::SpanExporter::builder().with_http();
+        if let Some(url) = endpoint {
+            builder = builder.with_endpoint(url);
+        }
+        let exporter = builder.build().map_err(TraceError::Otlp)?;
+        let p = SdkTracerProvider::builder()
+            .with_batch_exporter(exporter)
+            .with_resource(Resource::builder().with_service_name("h7").build())
+            .build();
+        layers.push(
+            tracing_opentelemetry::layer()
+                .with_tracer(p.tracer("h7"))
+                .boxed(),
+        );
+        provider = Some(p);
+    }
+    let subscriber = tracing_subscriber::registry().with(layers).with(filter);
+    let guard = TraceGuard {
+        _log: log_guard,
+        _perfetto: perfetto,
+        provider,
+    };
+    Ok((Dispatch::new(subscriber), guard))
+}
+
+/// Builds and installs tracing for the whole process: the `log` bridge
+/// (dependencies that log through the `log` crate reach server.log), the
+/// subscriber and the panic hook. Once, at start, before the tokio
+/// runtime; keep the guard until the runtime has stopped.
+pub fn init(settings: &TraceSettings) -> Result<TraceGuard, TraceError> {
+    let (dispatch, guard) = build(settings)?;
+    // The bridge goes first: if it fails, nothing global is installed yet,
+    // so no global subscriber is left writing to a closed server.log.
+    let max = filter_of(settings)?
+        .max_level_hint()
+        .map_or(tracing_log::log::LevelFilter::Trace, |level| level.as_log());
+    tracing_log::LogTracer::builder()
+        .with_max_level(max)
+        .init()
+        .map_err(TraceError::LogBridge)?;
+    tracing::dispatcher::set_global_default(dispatch).map_err(TraceError::AlreadySet)?;
+    install_panic_hook();
+    Ok(guard)
+}
+
+/// Writes every panic to the trace (so to server.log) as an `h7/internal`
+/// error event with its message and location, then runs the hook that
+/// was there before (which prints to stderr). A panic that aborts the
+/// process can still lose the line if the log writer has not flushed.
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_default();
+        let message = info.payload_as_str().unwrap_or("a panic with no message");
+        tracing::error!(code = "h7/internal", %location, "panicked: {message}");
+        previous(info);
+    }));
+}
