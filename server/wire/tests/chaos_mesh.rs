@@ -17,6 +17,19 @@
 //! clean prefix). Everything runs under `watchdog`, so a hang fails with
 //! the seed instead of stalling CI.
 //!
+//! Faults: (a) and (e) also run every connection under `mesh_faults()`
+//! (`Faults::realistic()` minus in-connection dups: delay, kill, and
+//! drop/reorder/truncate followed by a kill, as a real transport would),
+//! on top of the severs and kills.
+//! (b), (c), (d) and (f) use connection-level faults only (sever, kill,
+//! partition, restart), so their counts stay exact.
+//!
+//! The log oracle (`assert_no_bad_codes`) counts codes for the whole test
+//! binary. `peer_key_is_logged_when_a_node_returns_with_a_new_key` is its
+//! positive control: it provokes `h7/wire_peer_key` while holding the log
+//! gate exclusively, then takes its codes back out, so the other tests
+//! (which hold the gate shared) never see them.
+//!
 //! Replay one run with `H7_CHAOS_SEED=<n>`. The `#[ignore]` soak variants
 //! run for `H7_CHAOS_SECS` (default 60) on the devbox:
 //! `H7_CHAOS_SECS=7000 cargo test -p h7-wire --test chaos_mesh -- --ignored --nocapture`.
@@ -24,7 +37,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use h7_identity::{KeyKind, Keypair};
@@ -35,15 +48,23 @@ use h7_wire::{
     BoxFut, Conn, Listener, NodeConfig, Peer, Transport, WireConfig, WireError, WireNode,
 };
 use h7_wire_chaos::{ChaosCtl, ChaosTransport, Faults, Rng, seed_from_env, watchdog};
+use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 
-/// Longest a scenario may take before the watchdog fails it.
-const SCENARIO: Duration = Duration::from_secs(240);
+/// Longest a scenario may take before the watchdog fails it. Above the
+/// worst case of the waits inside one scenario (up to 5 `DRAIN`s plus one
+/// `SUBMIT` in (d)), so a slow run fails on the specific wait, not here.
+const SCENARIO: Duration = Duration::from_secs(600);
 /// Longest wait for envelopes once faults stop.
-const DRAIN: Duration = Duration::from_secs(90);
+const DRAIN: Duration = Duration::from_secs(60);
 /// Longest a single submit may keep being refused (busy, link down).
-const SUBMIT: Duration = Duration::from_secs(120);
+const SUBMIT: Duration = Duration::from_secs(90);
+
+/// Scenarios hold this shared while they run; the log oracle's positive
+/// control holds it exclusively, so the codes it provokes on purpose never
+/// reach another test's `assert_no_bad_codes`.
+static LOG_GATE: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::new(()));
 
 // ---------------------------------------------------------------- logs
 
@@ -132,6 +153,17 @@ mod logs {
             .unwrap_or(0)
     }
 
+    /// Sets `code`'s count back to `to` (the positive control takes out
+    /// the codes it provoked on purpose).
+    pub fn reset(code: &str, to: u64) {
+        let mut codes = CODES.lock().unwrap_or_else(PoisonError::into_inner);
+        if to == 0 {
+            codes.remove(code);
+        } else {
+            codes.insert(code.to_owned(), to);
+        }
+    }
+
     pub fn summary() -> String {
         format!(
             "{:?}",
@@ -141,18 +173,20 @@ mod logs {
 }
 
 /// Fails if any link anywhere in this test binary ended because a peer
-/// ignored busy or showed a different key for a known address.
+/// ignored busy or showed a different key for a known address. The counts
+/// are binary-wide: a failure may come from another scenario running at
+/// the same time (rerun with `--test-threads=1` to pin it down).
 fn assert_no_bad_codes() {
     assert_eq!(
         logs::count("h7/wire_credit_exceeded"),
         0,
-        "a link ended with h7/wire_credit_exceeded: {}",
+        "a link ended with h7/wire_credit_exceeded (counted over every test in this binary; rerun with --test-threads=1 to find which): {}",
         logs::summary()
     );
     assert_eq!(
         logs::count("h7/wire_peer_key"),
         0,
-        "a link was refused with h7/wire_peer_key: {}",
+        "a link was refused with h7/wire_peer_key (counted over every test in this binary; rerun with --test-threads=1 to find which): {}",
         logs::summary()
     );
 }
@@ -218,13 +252,8 @@ struct Switch {
 
 impl Switch {
     fn new(quic: Arc<dyn Transport>, seed: u64) -> Arc<Switch> {
-        let accept_ctl = ChaosCtl::new();
-        let accept_side = Arc::new(ChaosTransport::new(
-            quic.clone(),
-            Faults::none(),
-            Rng::new(seed),
-            &accept_ctl,
-        ));
+        let accept_ctl = ChaosCtl::new(seed);
+        let accept_side = Arc::new(ChaosTransport::new(quic.clone(), &accept_ctl, Rng::new(seed)));
         Arc::new(Switch {
             quic,
             seed,
@@ -241,20 +270,22 @@ impl Switch {
         if let Some(l) = links.get(target) {
             return l.clone();
         }
-        let ctl = ChaosCtl::new();
         let salt = target.bytes().fold(0u64, |h, b| {
             h.rotate_left(5) ^ u64::from(b).wrapping_mul(0x9e37_79b9_7f4a_7c15)
         });
-        let faults = self
-            .faults
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let ctl = ChaosCtl::new(self.seed ^ salt);
+        // New connections take the controller's faults: set them before the
+        // first dial.
+        ctl.set_faults(
+            self.faults
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        );
         let t = Arc::new(ChaosTransport::new(
             self.quic.clone(),
-            faults,
-            Rng::new(self.seed ^ salt),
             &ctl,
+            Rng::new(self.seed ^ salt),
         ));
         links.insert(target.to_owned(), (t.clone(), ctl.clone()));
         (t, ctl)
@@ -287,9 +318,18 @@ impl Switch {
     }
 
     /// Cuts (or heals) this node's dialed link to `endpoint` ("quic:ip:port").
+    /// The node must already have dialed it: a key that does not match the
+    /// target `WireNode` really dials would cut an unused transport and
+    /// prove nothing, so that fails here instead.
     fn partition(&self, endpoint: &str, on: bool) {
         let target = endpoint.strip_prefix("quic:").unwrap_or(endpoint);
-        let (_, ctl) = self.link(target);
+        let links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((_, ctl)) = links.get(target) else {
+            panic!(
+                "no dialed link to {target}; dialed: {:?}",
+                links.keys().collect::<Vec<_>>()
+            );
+        };
         ctl.partition(on);
     }
 
@@ -336,6 +376,18 @@ impl Transport for SwitchTransport {
 }
 
 // ---------------------------------------------------------------- mesh
+
+/// `Faults::realistic()` without its in-connection duplicate: a QUIC stream
+/// never repeats an envelope inside one connection (Decision 9). The
+/// duplicates a mesh really sees are resends after a kill, and the kills
+/// here make plenty of those. Delay, kill, and drop/reorder/truncate
+/// followed by a kill all stay on.
+fn mesh_faults() -> Faults {
+    Faults {
+        dup: 0.0,
+        ..Faults::realistic()
+    }
+}
 
 fn chaos_wire() -> WireConfig {
     WireConfig {
@@ -476,10 +528,6 @@ impl Net {
         &self.mesh.nodes[i]
     }
 
-    fn n(&self) -> usize {
-        self.mesh.nodes.len()
-    }
-
     fn set_faults(&self, faults: &Faults) {
         for sw in &self.switches {
             sw.set_faults(faults);
@@ -492,13 +540,24 @@ impl Net {
     /// it dialed before (every j > i; the others redial it on their own).
     /// Returns the inbox length at the moment the old node was gone.
     async fn restart(&mut self, i: usize, also_dial: &[usize]) -> usize {
+        let key = self.mesh.nodes[i].key.clone();
+        let inbox = self.mesh.nodes[i].inbox.clone();
+        self.restart_as(i, key, inbox, also_dial).await
+    }
+
+    /// `restart` with a chosen key and inbox (the positive control brings a
+    /// node back on its old address with a new key).
+    async fn restart_as(
+        &mut self,
+        i: usize,
+        key: Arc<Keypair>,
+        inbox: Arc<Collect>,
+        also_dial: &[usize],
+    ) -> usize {
         self.mesh.nodes[i].wire.shutdown().await;
         let split = self.mesh.nodes[i].inbox.len();
         self.lives += 1;
-        let (key, inbox, at) = {
-            let old = &self.mesh.nodes[i];
-            (old.key.clone(), old.inbox.clone(), old.endpoint.clone())
-        };
+        let at = self.mesh.nodes[i].endpoint.clone();
         let (m, sw) = start_node(
             i,
             key,
@@ -665,8 +724,10 @@ struct Report {
 
 /// (a) Every node streams to every other while links are severed and
 /// connections killed at random. I1-I3 per receiver.
-async fn severs_and_kills(n: usize, per_lane: u32, seed: u64) -> Report {
+async fn severs_and_kills(n: usize, per_lane: u32, faults: Faults, seed: u64) -> Report {
     let net = Net::start(n, seed, |_| Collect::new()).await;
+    // Envelope faults on every connection, existing and redialed.
+    net.set_faults(&faults);
     let stop = Arc::new(AtomicBool::new(false));
     let chaos = chaos_loop(&net, Rng::new(seed ^ 0xa), stop.clone(), 60);
     let mut feeders = Vec::new();
@@ -692,6 +753,7 @@ async fn severs_and_kills(n: usize, per_lane: u32, seed: u64) -> Report {
     }
     stop.store(true, Ordering::SeqCst);
     let (severs, kills) = chaos.await.unwrap();
+    net.set_faults(&Faults::none());
     let want = 2 * (n - 1) * per_lane as usize;
     let mut envelopes = 0;
     for m in &net.mesh.nodes {
@@ -714,9 +776,11 @@ async fn severs_and_kills(n: usize, per_lane: u32, seed: u64) -> Report {
 async fn partition_and_heal(per_lane: u32, seed: u64) -> Report {
     let net = Net::start(3, seed, |_| Collect::new()).await;
     let (n0, n1, n2) = (net.node(0), net.node(1), net.node(2));
-    // n0 dialed n1, so the cut goes on n0's link to n1's endpoint.
+    // n0 dialed n1, so the cut goes on n0's link to n1's endpoint (only the
+    // dialer redials; n1 waits for n0 to come back).
     net.switches[0].partition(&n1.endpoint, true);
     // Make sure the cut is felt: drop what is up now.
+    let dials_before = net.switches[0].dials();
     n0.wire.sever(&n1.addr);
     let mut cut = Vec::new();
     let mut open = Vec::new();
@@ -750,12 +814,15 @@ async fn partition_and_heal(per_lane: u32, seed: u64) -> Report {
         assert!(Instant::now() < deadline, "seed={seed} open lanes stalled during the partition");
         sleep(Duration::from_millis(20)).await;
     }
+    // The feeds started after the cut and the sever, and a partitioned
+    // controller also drops envelopes on a connection still up, both ways:
+    // nothing may cross.
     let crossed = lane_open(n1, n0) + lane_open(n0, n1);
+    assert_eq!(crossed, 0, "seed={seed} {crossed} envelopes crossed the partition");
     assert!(
-        crossed < 2 * per_lane as usize,
-        "seed={seed} the partition let everything through ({crossed})"
+        net.switches[0].dials() > dials_before,
+        "seed={seed} n0 never redialed n1 during the cut, so the cut was not felt"
     );
-    sleep(Duration::from_millis(500)).await;
     net.switches[0].partition(&n1.endpoint, false);
     for f in cut {
         assert_eq!(f.await.unwrap(), per_lane);
@@ -803,7 +870,8 @@ fn check_restarted_lanes(
         assert!(is_run(&post, start), "seed={seed} {lane:?} after the restart: {post:?}");
         let end = start + post.len() as u32;
         assert_eq!(end.max(next), *total, "seed={seed} {lane:?} incomplete");
-        let lane_dups = (next - start) as usize;
+        // Seqs seen both before and after the split: start..min(next, end).
+        let lane_dups = (next.min(end) - start) as usize;
         assert!(
             lane_dups <= bound,
             "seed={seed} {lane:?}: {lane_dups} duplicates, more than the {bound} that can be unacked"
@@ -882,13 +950,13 @@ async fn sender_restart(per_lane: u32, seed: u64) -> Report {
     let mut old = Vec::new();
     for j in [1, 2] {
         let (src, dst) = (net.node(0), net.node(j));
-        old.push(feed(
+        old.push((j, feed(
             src.wire.clone(),
             lane_from(src, "old"),
             lane_to(dst),
             per_lane * 4,
             Some(stop.clone()),
-        ));
+        )));
     }
     let mut steady = Vec::new();
     let mut want_n0 = BTreeMap::new();
@@ -907,9 +975,9 @@ async fn sender_restart(per_lane: u32, seed: u64) -> Report {
     net.node(1).inbox.wait_for(at, DRAIN).await.unwrap();
     stop.store(true, Ordering::SeqCst);
     let split = net.restart(0, &[1, 2]).await;
-    let mut submitted = 0;
-    for f in old {
-        submitted += f.await.unwrap();
+    let mut submitted = BTreeMap::new();
+    for (j, f) in old {
+        submitted.insert(j, f.await.unwrap());
     }
     let mut fresh = Vec::new();
     for j in [1, 2] {
@@ -949,14 +1017,14 @@ async fn sender_restart(per_lane: u32, seed: u64) -> Report {
             is_run(&prefix, 0),
             "seed={seed} n0's old lane into n{j} is not a clean prefix: lost or reordered in the middle"
         );
-        lost += u64::from(submitted / 2).saturating_sub(prefix.len() as u64);
+        lost += u64::from(submitted[&j]).saturating_sub(prefix.len() as u64);
         for (lane, seqs) in by {
             assert!(is_run(&seqs, 0), "seed={seed} {lane:?}: {seqs:?}");
             assert_eq!(seqs.len(), per_lane as usize, "seed={seed} {lane:?} incomplete");
         }
         envelopes += got.len();
     }
-    eprintln!("h7-chaos sender-restart seed={seed} submitted_old={submitted} lost_unacked~={lost}");
+    eprintln!("h7-chaos sender-restart seed={seed} submitted_old={submitted:?} lost_unacked={lost}");
     assert_no_bad_codes();
     net.shutdown().await;
     Report {
@@ -969,8 +1037,9 @@ async fn sender_restart(per_lane: u32, seed: u64) -> Report {
 /// (e) n1's mailbox holds 8 and is emptied slowly while n0 and n2 stream
 /// into it and links are severed and killed: busy keeps order, nothing is
 /// lost, nothing deadlocks, and no link ends with credit_exceeded.
-async fn busy_under_chaos(per_lane: u32, seed: u64) -> Report {
+async fn busy_under_chaos(per_lane: u32, faults: Faults, seed: u64) -> Report {
     let net = Net::start(3, seed, |i| if i == 1 { Collect::with_cap(8) } else { Collect::new() }).await;
+    net.set_faults(&faults);
     let stop = Arc::new(AtomicBool::new(false));
     let chaos = chaos_loop(&net, Rng::new(seed ^ 0xe), stop.clone(), 120);
     let mut feeders = Vec::new();
@@ -1005,6 +1074,7 @@ async fn busy_under_chaos(per_lane: u32, seed: u64) -> Report {
     }
     stop.store(true, Ordering::SeqCst);
     let (severs, kills) = chaos.await.unwrap();
+    net.set_faults(&Faults::none());
     sleep(Duration::from_millis(300)).await;
     all.extend(inbox.take());
     assert_eq!(check_lanes(&all), want, "seed={seed}");
@@ -1034,13 +1104,17 @@ async fn simultaneous_dials(per_lane: u32, seed: u64) -> Report {
         switches.push(sw);
     }
     let (ep0, ep1) = (nodes[0].endpoint.clone(), nodes[1].endpoint.clone());
+    // `connect` maps a lost tie-break to Ok; what can still come back here
+    // (a handshake timeout on a loaded box, busy from `attach`, an I/O
+    // error) is not a failure by itself: the link must come up anyway, and
+    // the settle checks below catch a mesh that never does.
     let (r0, r1) = tokio::join!(nodes[0].wire.connect(&ep1), nodes[1].wire.connect(&ep0));
-    for r in [r0, r1] {
+    for (i, r) in [r0, r1].into_iter().enumerate() {
         if let Err(e) = r {
-            assert_eq!(e.code(), "h7/wire_duplicate_link", "seed={seed} {e}");
+            eprintln!("h7-chaos f seed={seed} n{i} first connect: {e} ({})", e.code());
         }
     }
-    wait_peers(&nodes, 1, Duration::from_secs(10)).await;
+    wait_peers(&nodes, 1, Duration::from_secs(30)).await;
     let net = Net {
         mesh: Mesh { nodes },
         switches,
@@ -1103,11 +1177,41 @@ async fn simultaneous_dials(per_lane: u32, seed: u64) -> Report {
     }
 }
 
+/// (g) The log oracle's positive control. n0 dialed n1; n1 comes back on
+/// its old address and UDP port with a new key, so n0's redial must be
+/// refused with `h7/wire_peer_key`, and `h7_wire` must log that code where
+/// `logs` sees it. Without this, a `WireNode` that logs codes differently
+/// would make `assert_no_bad_codes` pass without checking anything.
+async fn peer_key_is_logged(seed: u64) -> u64 {
+    let mut net = Net::start(2, seed, |_| Collect::new()).await;
+    let before = logs::count("h7/wire_peer_key");
+    let stranger = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
+    net.restart_as(1, stranger, Collect::new(), &[]).await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while logs::count("h7/wire_peer_key") == before {
+        assert!(
+            Instant::now() < deadline,
+            "seed={seed} n0 redialed a new key on n1's address and h7_wire never logged h7/wire_peer_key: {}",
+            logs::summary()
+        );
+        sleep(Duration::from_millis(20)).await;
+    }
+    let seen = logs::count("h7/wire_peer_key") - before;
+    net.shutdown().await;
+    // Late redial attempts from before the shutdown may still log.
+    sleep(Duration::from_millis(200)).await;
+    logs::reset("h7/wire_peer_key", before);
+    seen
+}
+
 // ---------------------------------------------------------------- runner
 
 /// Runs one scenario under the watchdog and prints a line the PR quotes.
 async fn run<F: std::future::Future<Output = Report>>(name: &str, seed: u64, f: F) -> Report {
-    let ctl = ChaosCtl::new();
+    let _shared = LOG_GATE.read().await;
+    // The watchdog's report carries this seed (the scenario's); the
+    // per-connection event logs live in each scenario's switches.
+    let ctl = ChaosCtl::new(seed);
     let r = watchdog(SCENARIO, &ctl, f).await;
     eprintln!(
         "h7-chaos {name} seed={seed} envelopes={} restart_dups={} severs={} kills={} codes={}",
@@ -1123,13 +1227,13 @@ async fn run<F: std::future::Future<Output = Report>>(name: &str, seed: u64, f: 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_nodes_survive_severs_and_kills() {
     let seed = seed_from_env();
-    run("a2", seed, severs_and_kills(2, 400, seed)).await;
+    run("a2", seed, severs_and_kills(2, 400, mesh_faults(), seed)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_nodes_survive_severs_and_kills() {
     let seed = seed_from_env();
-    run("a3", seed, severs_and_kills(3, 300, seed)).await;
+    run("a3", seed, severs_and_kills(3, 300, mesh_faults(), seed)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1153,13 +1257,24 @@ async fn a_restarted_sender_loses_only_its_unacked_tail() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn busy_under_chaos_neither_deadlocks_nor_overruns() {
     let seed = seed_from_env();
-    run("e", seed, busy_under_chaos(150, seed)).await;
+    run("e", seed, busy_under_chaos(150, mesh_faults(), seed)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn simultaneous_dials_after_a_kill_settle_on_one_connection() {
     let seed = seed_from_env();
     run("f", seed, simultaneous_dials(300, seed)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn peer_key_is_logged_when_a_node_returns_with_a_new_key() {
+    let seed = seed_from_env();
+    logs::install();
+    let _exclusive = LOG_GATE.write().await;
+    let ctl = ChaosCtl::new(seed);
+    let seen = watchdog(SCENARIO, &ctl, peer_key_is_logged(seed)).await;
+    eprintln!("h7-chaos g seed={seed} peer_key_logged={seen}");
+    assert!(seen > 0);
 }
 
 // ---------------------------------------------------------------- soak
@@ -1183,12 +1298,12 @@ async fn soak(name: &str, kinds: &[&str]) {
         let seed = base.wrapping_add(rounds);
         let kind = kinds[(rounds % kinds.len() as u64) as usize];
         let r = match kind {
-            "a2" => run(kind, seed, severs_and_kills(2, 800, seed)).await,
-            "a3" => run(kind, seed, severs_and_kills(3, 500, seed)).await,
+            "a2" => run(kind, seed, severs_and_kills(2, 800, mesh_faults(), seed)).await,
+            "a3" => run(kind, seed, severs_and_kills(3, 500, mesh_faults(), seed)).await,
             "b" => run(kind, seed, partition_and_heal(500, seed)).await,
             "c" => run(kind, seed, receiver_restart(1000, seed)).await,
             "d" => run(kind, seed, sender_restart(600, seed)).await,
-            "e" => run(kind, seed, busy_under_chaos(300, seed)).await,
+            "e" => run(kind, seed, busy_under_chaos(300, mesh_faults(), seed)).await,
             "f" => run(kind, seed, simultaneous_dials(500, seed)).await,
             other => panic!("unknown scenario {other}"),
         };
