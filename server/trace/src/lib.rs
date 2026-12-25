@@ -1,0 +1,6 @@
+//! H7's tracing (spec 10.3): a rotating `server.log`, each envelope's
+//! `cause` as its span's parent (so a thread and all its subagents are one
+//! trace), and exporters for Jaeger/OTLP and Perfetto.
+
+pub mod cause;
+pub mod setup;
