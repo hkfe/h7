@@ -1,0 +1,66 @@
+// ProtoWire link layer: the handshake and the busy payload. Field numbers
+// are never reused; new fields are optional (spec section 5).
+syntax = "proto3";
+package h7.wire.v1;
+
+// What a key speaks for. Unspecified is read as a node.
+enum PeerKind {
+  PEER_KIND_UNSPECIFIED = 0;
+  PEER_KIND_NODE = 1;
+  PEER_KIND_CLIENT = 2;
+  PEER_KIND_AGENT = 3;
+}
+
+// Dialer -> acceptor, first message on a connection.
+message Hello {
+  uint32 min_ver = 1;
+  uint32 max_ver = 2;
+  bytes node_key = 3;           // 32-byte ed25519 public key of the sender (node, client or agent)
+  repeated string features = 4; // offered
+  repeated string required = 5; // the peer must offer these
+  bytes nonce = 6;              // 32 fresh random bytes
+  string node = 7;              // h7://owner/node: the sender's node (a client's: the node it dials)
+  PeerKind kind = 8;
+  string addr = 9;              // the full address the key speaks for; empty = `node`
+}
+
+// Acceptor -> dialer.
+message Welcome {
+  uint32 ver = 1;               // chosen ProtoWire version
+  bytes node_key = 2;
+  repeated string features = 3;
+  repeated string required = 4;
+  bytes nonce = 5;              // 32 fresh random bytes
+  string node = 6;
+  PeerKind kind = 7;
+  string addr = 8;
+}
+
+// Each side's signature over the handshake transcript (the exact Hello and
+// Welcome payload bytes, the role, and the TLS exporter value on QUIC).
+// The acceptor sends its Proof right after its Welcome; the dialer answers
+// with its own.
+message Proof {
+  bytes proof = 1;
+}
+
+// Either side, then the connection closes.
+message Refusal {
+  string code = 1;              // e.g. h7/wire_feature_missing
+  string detail = 2;            // e.g. the missing feature name
+  bool refuser_lacks = 3;       // feature_missing: true if the refusing side lacks it
+}
+
+message HandshakeMsg {
+  oneof msg {
+    Hello hello = 1;
+    Welcome welcome = 2;
+    Proof proof = 3;
+    Refusal refusal = 4;
+  }
+}
+
+// Payload of a `busy` envelope; its `cause` is the refused id.
+message Busy {
+  uint64 retry_after_ms = 1;
+}

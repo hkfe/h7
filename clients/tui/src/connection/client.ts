@@ -5,29 +5,52 @@ import { randomBytes } from "node:crypto"
 import { connect, type Socket } from "node:net"
 
 import {
-  type AgentResult,
-  type BackendsListResult,
-  type ChatsListResult,
   type ClientKind,
   type ClientMessage,
-  type CommandRunResult,
-  type CommandsListResult,
-  type ErrorCode,
   type Event,
   MIN_PROTOCOL,
   PROTOCOL,
-  type QueueGetResult,
-  type SendResult,
   type ServerMessage,
   type SessionResult,
-  type SessionsListResult,
-  type UiKeyResult,
-  type UiLoadResult,
-  type ViewEventResult,
 } from "../protocol"
+import {
+  type Attached,
+  type ChatsChangedMessage,
+  type ChipsMessage,
+  type ClipboardAnswer,
+  type ClipboardHandler,
+  type ClipboardRequest,
+  type EventMessage,
+  knownCode,
+  type Opened,
+  type Request,
+  type Results,
+  ServerError,
+  type SessionsChangedMessage,
+  type UiMessage,
+  type ViewMessage,
+} from "./port"
 import { serverProof } from "./address"
 import { declaration } from "./declare"
 import { encode, LineReader } from "./lines"
+
+export {
+  type Attached,
+  type ChatsChangedMessage,
+  type ChipsMessage,
+  type ClipboardAnswer,
+  type ClipboardHandler,
+  type ClipboardRequest,
+  type EventMessage,
+  knownCode,
+  type Opened,
+  type Request,
+  type Results,
+  ServerError,
+  type SessionsChangedMessage,
+  type UiMessage,
+  type ViewMessage,
+}
 
 /**
  * The H7 version. scripts/build.ts sets it from the workspace Cargo.toml;
@@ -37,113 +60,6 @@ export const CLIENT_VERSION: string = process.env.H7_BUILD_VERSION ?? "dev"
 
 /** How long connecting and saying hello may take by default. */
 export const HANDSHAKE_MS = 15_000
-
-/** The server asks this window to copy or read its clipboard (capability `clipboard`). */
-export type ClipboardRequest = Extract<ServerMessage, { type: "clipboard.copy" | "clipboard.read" }>
-
-/** What the window answers: `ok` false when it could not; `text` is what a read found. */
-export interface ClipboardAnswer {
-  ok: boolean
-  text?: string
-}
-
-/** Copies or reads for the server; none answers `ok: false`. */
-export type ClipboardHandler = (request: ClipboardRequest) => ClipboardAnswer | Promise<ClipboardAnswer>
-
-type Omit_<T, K extends keyof T> = T extends unknown ? Omit<T, K> : never
-
-/** A request as the caller writes it: the client adds the `id`. */
-export type Request = Omit_<Exclude<ClientMessage, { type: "hello" }>, "id">
-export type EventMessage = Extract<ServerMessage, { type: "event" }>
-export type UiMessage = Extract<ServerMessage, { type: "ui" }>
-export type ChatsChangedMessage = Extract<ServerMessage, { type: "chats_changed" }>
-export type SessionsChangedMessage = Extract<ServerMessage, { type: "sessions_changed" }>
-export type ChipsMessage = Extract<ServerMessage, { type: "chips" }>
-export type ViewMessage = Extract<ServerMessage, { type: "view.mount" | "view.patch" | "view.unmount" }>
-export type Opened = SessionResult
-
-/** What each request's `ok` reply carries. */
-export interface Results {
-  "chats.list": ChatsListResult
-  "session.open": SessionResult
-  "session.detach": Record<string, never>
-  "session.close": Record<string, never>
-  /** A `SendResult` when the request has a `send_id`. */
-  "session.send": Record<string, never> | SendResult
-  "session.chip_remove": Record<string, never>
-  "session.approve": Record<string, never>
-  "session.answer": Record<string, never>
-  "session.seen": Record<string, never>
-  "session.interrupt": Record<string, never>
-  /** `QueueGetResult` for `get`; empty otherwise. */
-  "session.queue": QueueGetResult | Record<string, never>
-  "session.set_model": Record<string, never>
-  "session.set_mode": Record<string, never>
-  "session.agent": AgentResult
-  "sessions.list": SessionsListResult
-  "commands.list": CommandsListResult
-  "command.run": CommandRunResult
-  "ui.reply": Record<string, never>
-  "ui.form.reply": Record<string, never>
-  "ui.load": UiLoadResult
-  "ui.key": UiKeyResult
-  "server.stop": Record<string, never>
-  "server.update_ready": Record<string, never>
-  "backends.list": BackendsListResult
-  "debug.tap": Record<string, never>
-  "debug.untap": { tapping: boolean }
-  "debug.state": Record<string, unknown>
-  "view.event": ViewEventResult
-  "view.resync": Record<string, never>
-  "view.size": Record<string, never>
-  "clipboard.reply": Record<string, never>
-  "window.state": Record<string, never>
-}
-
-/** An `error` reply. */
-/** The codes this build knows; a newer server's other code is `internal`. */
-const CODES: ReadonlySet<string> = new Set<ErrorCode>([
-  "protocol_mismatch",
-  "bad_request",
-  "not_found",
-  "busy",
-  "claude_failed",
-  "internal",
-  "unauthorized",
-  "forbidden",
-  "overloaded",
-  "deadline_exceeded",
-  "cancelled",
-  "too_large",
-  "unavailable",
-])
-
-/** The code a client acts on: one it knows, else `internal`. */
-export function knownCode(code: string): ErrorCode {
-  return CODES.has(code) ? (code as ErrorCode) : "internal"
-}
-
-export class ServerError extends Error {
-  readonly code: ErrorCode
-  constructor(
-    code: string,
-    message: string,
-    /** errors.v2: the same request may work if sent again (after `afterMs`). */
-    readonly retry = false,
-    readonly afterMs?: number,
-    readonly details?: unknown,
-  ) {
-    super(message)
-    this.code = knownCode(code)
-  }
-}
-
-/**
- * Called with a `session.open` reply as soon as it is
- * read (its last transcript part, for a long one), before the next message
- * is: so what follows the reply on the wire is taken in after it.
- */
-export type Attached = (reply: SessionResult) => void
 
 type Pending = {
   resolve: (result: unknown) => void
