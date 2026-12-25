@@ -5,13 +5,19 @@ use serde_json::json;
 
 #[test]
 fn a_subagent_event_names_its_agent_and_a_main_one_does_not() {
-    let sub = BackendEvent::sub(AgentId::new("toolu_1"), EventBody::Text { text: "hi".into() });
+    let sub = BackendEvent::sub(
+        AgentId::new("toolu_1"),
+        EventBody::Text { text: "hi".into() },
+    );
     assert_eq!(
         serde_json::to_value(&sub).unwrap(),
         json!({"agent": "toolu_1", "type": "text", "text": "hi"})
     );
     let main = BackendEvent::main(EventBody::TurnStarted);
-    assert_eq!(serde_json::to_value(&main).unwrap(), json!({"type": "turn_started"}));
+    assert_eq!(
+        serde_json::to_value(&main).unwrap(),
+        json!({"type": "turn_started"})
+    );
 }
 
 #[test]
@@ -76,7 +82,13 @@ fn events_of_each_shape_round_trip_through_json() {
 fn notices_carry_a_code_unless_they_are_news() {
     assert_eq!(
         EventBody::notice("x".into()),
-        EventBody::Notice { level: Level::Info, code: None, text: "x".into(), cause: None, next: None }
+        EventBody::Notice {
+            level: Level::Info,
+            code: None,
+            text: "x".into(),
+            cause: None,
+            next: None
+        }
     );
     assert_eq!(
         EventBody::warn(codes::BAD_LINE, "y".into()),
@@ -90,7 +102,11 @@ fn notices_carry_a_code_unless_they_are_news() {
     );
     assert!(matches!(
         EventBody::error(codes::TURN_FAILED, "z".into()),
-        EventBody::Notice { level: Level::Error, code: Some(_), .. }
+        EventBody::Notice {
+            level: Level::Error,
+            code: Some(_),
+            ..
+        }
     ));
 }
 
@@ -104,7 +120,10 @@ fn a_notice_can_say_why_and_what_to_do() {
         EventBody::Notice { cause: Some(c), next: Some(n), .. }
             if c == "the API was overloaded" && n == "send the message again"
     ));
-    assert_eq!(EventBody::TurnStarted.with_next("x"), EventBody::TurnStarted);
+    assert_eq!(
+        EventBody::TurnStarted.with_next("x"),
+        EventBody::TurnStarted
+    );
     // Absent, they are left out of the JSON.
     assert_eq!(
         serde_json::to_value(EventBody::notice("x".into())).unwrap(),
@@ -118,7 +137,12 @@ fn anthropic_usage_is_normalized_and_kept_whole() {
         "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "server_tool_use": {}});
     let usage = Usage::from_anthropic(&raw);
     assert_eq!(
-        (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens),
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens
+        ),
         (9, 70, 1000, 100)
     );
     assert_eq!(usage.raw, raw);
@@ -127,11 +151,17 @@ fn anthropic_usage_is_normalized_and_kept_whole() {
 
 #[test]
 fn cli_task_statuses_become_subagent_statuses() {
-    assert_eq!(SubagentStatus::from_cli("completed"), SubagentStatus::Completed);
+    assert_eq!(
+        SubagentStatus::from_cli("completed"),
+        SubagentStatus::Completed
+    );
     assert_eq!(SubagentStatus::from_cli("failed"), SubagentStatus::Failed);
     assert_eq!(SubagentStatus::from_cli("stopped"), SubagentStatus::Stopped);
     assert_eq!(SubagentStatus::from_cli("killed"), SubagentStatus::Stopped);
-    assert_eq!(SubagentStatus::from_cli("something new"), SubagentStatus::Completed);
+    assert_eq!(
+        SubagentStatus::from_cli("something new"),
+        SubagentStatus::Completed
+    );
 }
 
 #[test]
@@ -142,6 +172,9 @@ fn bodies_drops_the_agents_and_keeps_the_order() {
     ];
     assert_eq!(
         bodies(events),
-        [EventBody::Text { text: "a".into() }, EventBody::Text { text: "b".into() }]
+        [
+            EventBody::Text { text: "a".into() },
+            EventBody::Text { text: "b".into() }
+        ]
     );
 }

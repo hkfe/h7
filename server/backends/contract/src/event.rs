@@ -40,7 +40,10 @@ impl BackendEvent {
     }
 
     pub fn sub(agent: AgentId, body: EventBody) -> BackendEvent {
-        BackendEvent { agent: Some(agent), body }
+        BackendEvent {
+            agent: Some(agent),
+            body,
+        }
     }
 
     pub fn of(agent: Option<AgentId>, body: EventBody) -> BackendEvent {
@@ -80,18 +83,37 @@ pub enum EventBody {
         cost_usd: Option<f64>,
         duration_ms: u64,
     },
-    TextDelta { text: String },
+    TextDelta {
+        text: String,
+    },
     /// A finished block of text.
-    Text { text: String },
+    Text {
+        text: String,
+    },
     /// A thinking block began (it may stay redacted: no text).
     ThinkingStarted,
-    ThinkingDelta { text: String },
+    ThinkingDelta {
+        text: String,
+    },
     /// A finished thinking block; empty when redacted.
-    Thinking { text: String },
-    ToolCall { id: String, name: String, input: Value },
+    Thinking {
+        text: String,
+    },
+    ToolCall {
+        id: String,
+        name: String,
+        input: Value,
+    },
     /// Output of a running tool: what it adds, which may end mid-line.
-    ToolOutput { id: String, text: String },
-    ToolResult { id: String, output: String, is_error: bool },
+    ToolOutput {
+        id: String,
+        text: String,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+        is_error: bool,
+    },
     /// The backend asks whether it may run a tool.
     ApprovalNeeded {
         request_id: String,
@@ -108,7 +130,9 @@ pub enum EventBody {
         tool_use_id: Option<String>,
     },
     /// The backend withdrew an approval or question.
-    ApprovalCancelled { request_id: String },
+    ApprovalCancelled {
+        request_id: String,
+    },
     /// A background task that is not a mirrored subagent finished (a
     /// background shell, or any task before subagent mirroring knows it).
     TaskEnded {
@@ -129,7 +153,10 @@ pub enum EventBody {
         implicit: bool,
     },
     /// What a subagent reported about its progress.
-    SubagentProgress { id: AgentId, summary: String },
+    SubagentProgress {
+        id: AgentId,
+        summary: String,
+    },
     SubagentFinished {
         id: AgentId,
         status: SubagentStatus,
@@ -137,15 +164,26 @@ pub enum EventBody {
         result: String,
     },
     /// Output tokens of one finished model message.
-    Usage { output_tokens: u64 },
+    Usage {
+        output_tokens: u64,
+    },
     /// The plan's usage limits changed.
     Limits(Limits),
-    Compacted { pre_tokens: u64, post_tokens: u64 },
-    ModelChanged { model: String },
-    ModeChanged { mode: String },
+    Compacted {
+        pre_tokens: u64,
+        post_tokens: u64,
+    },
+    ModelChanged {
+        model: String,
+    },
+    ModeChanged {
+        mode: String,
+    },
     /// The models the backend says it offers (for example in its startup
     /// answer).
-    ModelsOffered { models: Vec<ModelInfo> },
+    ModelsOffered {
+        models: Vec<ModelInfo>,
+    },
     /// The chat's goal changed: `state` is `set`, `unmet`, `met` or `cleared`.
     Goal {
         condition: String,
@@ -177,17 +215,35 @@ pub enum EventBody {
 impl EventBody {
     /// News: an info notice with no code.
     pub fn notice(text: String) -> EventBody {
-        EventBody::Notice { level: Level::Info, code: None, text, cause: None, next: None }
+        EventBody::Notice {
+            level: Level::Info,
+            code: None,
+            text,
+            cause: None,
+            next: None,
+        }
     }
 
     /// Something went other than asked, and the backend went on.
     pub fn warn(code: &str, text: String) -> EventBody {
-        EventBody::Notice { level: Level::Warn, code: Some(code.to_owned()), text, cause: None, next: None }
+        EventBody::Notice {
+            level: Level::Warn,
+            code: Some(code.to_owned()),
+            text,
+            cause: None,
+            next: None,
+        }
     }
 
     /// Something failed.
     pub fn error(code: &str, text: String) -> EventBody {
-        EventBody::Notice { level: Level::Error, code: Some(code.to_owned()), text, cause: None, next: None }
+        EventBody::Notice {
+            level: Level::Error,
+            code: Some(code.to_owned()),
+            text,
+            cause: None,
+            next: None,
+        }
     }
 
     /// A notice with its cause; any other body unchanged.

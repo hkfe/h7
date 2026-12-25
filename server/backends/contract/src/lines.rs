@@ -24,7 +24,11 @@ impl LineBuffer {
     pub const DEFAULT_MAX: usize = 16 * 1024 * 1024;
 
     pub fn new(max_line: usize) -> LineBuffer {
-        LineBuffer { buf: Vec::new(), max_line, dropped: None }
+        LineBuffer {
+            buf: Vec::new(),
+            max_line,
+            dropped: None,
+        }
     }
 
     /// The lines that `bytes` completes.

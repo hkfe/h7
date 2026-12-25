@@ -127,7 +127,11 @@ impl<H: LineHandler> Lines<H> {
     }
 
     pub fn with_max(handler: H, max_line: usize) -> Lines<H> {
-        Lines { buf: LineBuffer::new(max_line), gate: TurnGate::default(), handler }
+        Lines {
+            buf: LineBuffer::new(max_line),
+            gate: TurnGate::default(),
+            handler,
+        }
     }
 
     pub fn handler(&self) -> &H {

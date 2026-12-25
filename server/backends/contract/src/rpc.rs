@@ -13,9 +13,19 @@ pub enum RpcId {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RpcMessage {
-    Request { id: RpcId, method: String, params: Value },
-    Notification { method: String, params: Value },
-    Response { id: RpcId, result: Result<Value, RpcError> },
+    Request {
+        id: RpcId,
+        method: String,
+        params: Value,
+    },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: RpcId,
+        result: Result<Value, RpcError>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -52,13 +62,23 @@ pub fn parse(line: &str) -> Result<RpcMessage, RpcParseError> {
         .transpose()?;
     let params = value.get("params").cloned().unwrap_or(Value::Null);
     match (value.get("method").and_then(Value::as_str), id) {
-        (Some(method), Some(id)) => Ok(RpcMessage::Request { id, method: method.to_owned(), params }),
-        (Some(method), None) => Ok(RpcMessage::Notification { method: method.to_owned(), params }),
+        (Some(method), Some(id)) => Ok(RpcMessage::Request {
+            id,
+            method: method.to_owned(),
+            params,
+        }),
+        (Some(method), None) => Ok(RpcMessage::Notification {
+            method: method.to_owned(),
+            params,
+        }),
         (None, Some(id)) => match value.get("error") {
             Some(error) => {
                 let error = serde_json::from_value::<RpcError>(error.clone())
                     .map_err(|_| RpcParseError::Shape)?;
-                Ok(RpcMessage::Response { id, result: Err(error) })
+                Ok(RpcMessage::Response {
+                    id,
+                    result: Err(error),
+                })
             }
             None => Ok(RpcMessage::Response {
                 id,

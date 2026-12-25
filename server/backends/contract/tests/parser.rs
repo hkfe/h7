@@ -19,7 +19,10 @@ impl LineHandler for Toy {
             })];
         }
         match line.strip_prefix("sub:") {
-            Some(text) => vec![BackendEvent::sub(AgentId::new("a"), EventBody::Text { text: text.into() })],
+            Some(text) => vec![BackendEvent::sub(
+                AgentId::new("a"),
+                EventBody::Text { text: text.into() },
+            )],
             None => vec![BackendEvent::main(EventBody::Text { text: line.into() })],
         }
     }
@@ -34,7 +37,9 @@ fn kinds(events: &[BackendEvent]) -> Vec<String> {
                 EventBody::Text { text } => format!("{who}:text:{text}"),
                 EventBody::TurnStarted => format!("{who}:start"),
                 EventBody::TurnEnded { .. } => format!("{who}:end"),
-                EventBody::Notice { code, .. } => format!("{who}:notice:{}", code.clone().unwrap_or_default()),
+                EventBody::Notice { code, .. } => {
+                    format!("{who}:notice:{}", code.clone().unwrap_or_default())
+                }
                 other => format!("{who}:{other:?}"),
             }
         })
@@ -50,8 +55,14 @@ fn a_turn_start_is_added_before_the_first_main_event_of_each_turn() {
     assert_eq!(
         kinds(&events),
         [
-            "main:start", "main:text:hi", "main:text:there", "main:end",
-            "a:text:x", "main:start", "main:text:again", "main:end",
+            "main:start",
+            "main:text:hi",
+            "main:text:there",
+            "main:end",
+            "a:text:x",
+            "main:start",
+            "main:text:again",
+            "main:end",
         ]
     );
 }
@@ -60,7 +71,11 @@ fn a_turn_start_is_added_before_the_first_main_event_of_each_turn() {
 fn chunking_never_changes_the_events() {
     let whole = replay(&mut Lines::new(Toy), INPUT, 1000);
     for chunk in [1, 2, 3, 7] {
-        assert_eq!(replay(&mut Lines::new(Toy), INPUT, chunk), whole, "chunk {chunk}");
+        assert_eq!(
+            replay(&mut Lines::new(Toy), INPUT, chunk),
+            whole,
+            "chunk {chunk}"
+        );
     }
 }
 
@@ -72,7 +87,12 @@ fn an_oversized_line_is_a_coded_warning_and_a_partial_last_line_is_read() {
     events.extend(stream.finish());
     assert_eq!(
         kinds(&events),
-        ["main:notice:h7/backend_bad_line", "main:start", "main:text:ok", "main:text:tail"]
+        [
+            "main:notice:h7/backend_bad_line",
+            "main:start",
+            "main:text:ok",
+            "main:text:tail"
+        ]
     );
 }
 
@@ -90,7 +110,11 @@ fn a_turn_start_the_handler_sends_itself_is_not_doubled() {
 
 #[test]
 fn only_turn_content_opens_a_turn() {
-    assert!(opens_turn(&EventBody::ToolCall { id: "t".into(), name: "Bash".into(), input: serde_json::json!({}) }));
+    assert!(opens_turn(&EventBody::ToolCall {
+        id: "t".into(),
+        name: "Bash".into(),
+        input: serde_json::json!({})
+    }));
     assert!(!opens_turn(&EventBody::notice("news".into())));
     assert!(!opens_turn(&EventBody::ModelChanged { model: "m".into() }));
 }
@@ -113,11 +137,22 @@ fn a_turn_ending_notice_sits_inside_its_turn() {
     ]);
     assert_eq!(
         kinds(&out),
-        ["main:start", "main:notice:h7/backend_turn_failed", "main:end", "main:notice:h7/backend_bad_line"]
+        [
+            "main:start",
+            "main:notice:h7/backend_turn_failed",
+            "main:end",
+            "main:notice:h7/backend_bad_line"
+        ]
     );
     assert!(!gate.is_open());
-    assert!(opens_turn(&EventBody::warn(codes::TURN_STOPPED, "refusal".into())));
-    assert!(!opens_turn(&EventBody::error(codes::BACKEND_ERROR, "busy".into())));
+    assert!(opens_turn(&EventBody::warn(
+        codes::TURN_STOPPED,
+        "refusal".into()
+    )));
+    assert!(!opens_turn(&EventBody::error(
+        codes::BACKEND_ERROR,
+        "busy".into()
+    )));
     // A handler with no JSON-RPC hands over no responses.
     assert!(Lines::new(Toy).take_responses().is_empty());
 }
