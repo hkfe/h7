@@ -13,7 +13,8 @@ mkdir -p work/out
 mkdir -p src/gen
 find src/gen -maxdepth 1 -type f -name '*.ts' -delete
 cp work/out/ts/*.ts src/gen/
-# Install scripts stay on: the bun package's postinstall links its binary.
+# bun and buf run from their platform packages (optional dependencies), so
+# npm's install-script policy does not matter here.
 if [ "${H7_TS_LOCK:-}" = 1 ]; then npm install --no-audit --no-fund; else npm ci --no-audit --no-fund; fi
 npx buf generate
 rm -rf work

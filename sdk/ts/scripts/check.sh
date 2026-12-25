@@ -15,7 +15,8 @@ trap 'rm -rf "$here/work-check"' EXIT
 mkdir -p work-check/before
 if [ -d src/gen ]; then cp -R src/gen/. work-check/before/; fi
 bash "$here/scripts/gen.sh"
-if ! diff -r work-check/before src/gen; then
+# git diff --no-index: the devbox has git but no diffutils.
+if ! git diff --no-index --stat --exit-code work-check/before src/gen; then
   echo "check: src/gen is stale; run scripts/gen.sh and commit it" >&2
   exit 1
 fi
