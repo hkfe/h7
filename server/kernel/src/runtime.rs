@@ -15,6 +15,7 @@ use crate::error::KernelError;
 use crate::gate::Gate;
 use crate::letter::{Body, Letter};
 use crate::notice::{NoticeSink, TracingNotices};
+use crate::remote::RemoteLink;
 use crate::router::{Router, Shared};
 use crate::store::ActorStore;
 use crate::supervisor::{SupMsg, Supervisor};
@@ -34,6 +35,9 @@ pub struct KernelConfig {
     /// The restart policy of routes registered without one.
     pub policy: RestartPolicy,
     pub span_hook: Option<SpanHook>,
+    /// The node this kernel runs on and the link to other nodes (Task 12).
+    /// `None`: every address is local; other nodes have no route.
+    pub remote: Option<(Address, Arc<dyn RemoteLink>)>,
 }
 
 impl KernelConfig {
@@ -48,6 +52,7 @@ impl KernelConfig {
             notices: Arc::new(TracingNotices),
             policy: RestartPolicy::default(),
             span_hook: None,
+            remote: None,
         }
     }
 
@@ -68,6 +73,13 @@ impl KernelConfig {
 
     pub fn with_span_hook(mut self, hook: SpanHook) -> KernelConfig {
         self.span_hook = Some(hook);
+        self
+    }
+
+    /// Letters for nodes other than `local_node` (`h7://<owner>/<node>`; a
+    /// longer address names its node) go to `link`.
+    pub fn with_remote(mut self, local_node: Address, link: Arc<dyn RemoteLink>) -> KernelConfig {
+        self.remote = Some((local_node.node_address(), link));
         self
     }
 }
