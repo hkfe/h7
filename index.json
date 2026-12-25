@@ -2,251 +2,88 @@
   "format": 3,
   "held": {
     "agents": {
-      "services": {
-        "agents": "^2.0",
-        "input": "^2.0",
-        "plugins": "^2.0",
-        "sessions": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "approvals": {
-      "services": {
-        "approvals": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "autotitle": {
-      "services": {
-        "chat": "^2.0",
-        "log": "^2.0",
-        "model": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "storage": "^2.0",
-        "tasks": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "backend": {
-      "services": {
-        "backends": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "chats": {
-      "services": {
-        "chat": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.0",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "discord": {
-      "services": {
-        "log": "^2.0",
-        "presence": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "dispatch": {
-      "services": {
-        "agents": "^2.0",
-        "exec": "^2.0",
-        "git": "^2.0",
-        "input": "^2.0",
-        "log": "^2.0",
-        "model": "^2.0",
-        "secrets": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "storage": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0",
-        "workspace": "^2.0"
-      },
       "version": "0.5.2",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "fork": {
-      "services": {
-        "chat": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "git": {
-      "services": {
-        "exec": "^2.0",
-        "git": "^2.0",
-        "notify": "^2.0",
-        "prompt": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "storage": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "groups": {
-      "services": {
-        "git": "^2.0",
-        "input": "^2.0",
-        "plugins": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "storage": "^2.0",
-        "ui": "^2.0",
-        "workspace": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "manager": {
-      "services": {
-        "input": "^2.0",
-        "plugins": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "models": {
-      "services": {
-        "backends": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.0",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "motion": {
-      "services": {
-        "plugins": "^2.0",
-        "settings": "^2.0",
-        "theme": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "notifications": {
-      "services": {
-        "approvals": "^2.0",
-        "notify": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "tasks": "^2.0",
-        "windows": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "saver": {
-      "services": {
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "tasks": "^2.0",
-        "theme": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "status": {
-      "services": {
-        "agents": "^2.0",
-        "backends": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "themes": {
-      "services": {
-        "settings": "^2.0",
-        "theme": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "thinking": {
-      "services": {
-        "model": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.0",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "usage": {
-      "services": {
-        "history": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "storage": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.2",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "working": {
-      "services": {
-        "settings": "^2.0",
-        "ui": "^2.0"
-      },
       "version": "0.5.1",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     },
     "worktrees": {
-      "services": {
-        "agents": "^2.0",
-        "git": "^2.0",
-        "input": "^2.0",
-        "sessions": "^2.0",
-        "settings": "^2.0",
-        "tasks": "^2.0",
-        "ui": "^2.0",
-        "windows": "^2.0",
-        "workspace": "^2.0"
-      },
       "version": "0.5.2",
-      "waits_for": "H7 0.5"
+      "waits_for": "counter-signing"
     }
   },
   "plugins": {}
