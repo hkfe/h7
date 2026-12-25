@@ -22,6 +22,7 @@ pub struct RateLimits {
 }
 
 impl RateLimits {
+    /// No limits reported yet and no resets known.
     pub fn new() -> RateLimits {
         RateLimits::default()
     }

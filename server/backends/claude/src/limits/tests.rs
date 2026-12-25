@@ -749,3 +749,16 @@ fn a_utilization_out_of_range_is_clamped() {
     let seen = limits(parser.line(&rate_limit("allowed", Some(-1.0))));
     assert_eq!(seen[0].session, Some(0.0));
 }
+
+#[test]
+fn current_is_the_last_reported_limits() {
+    let line = TEXT.lines().nth(2).unwrap();
+    let info = &serde_json::from_str::<Value>(line).unwrap()["rate_limit_info"];
+    let mut limits = RateLimits::new();
+    assert_eq!(limits.current(), None);
+    let reported = limits.update(info, 0).unwrap();
+    assert_eq!(limits.current(), Some(&reported));
+    // An unchanged event reports nothing and keeps the last limits.
+    assert_eq!(limits.update(info, 0), None);
+    assert_eq!(limits.current(), Some(&reported));
+}
