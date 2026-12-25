@@ -21,8 +21,8 @@
 //! - a log's first frames written over an empty file a killed writer left
 //!   also fsync the folder (that writer never made the name durable).
 //!
-//! No strace (and none installable with `sudo -n apt-get`), or ptrace not
-//! allowed: the test prints `SKIP` and the reason, unless
+//! No strace (`$H7_STRACE`, `PATH`, the Nix store, or `sudo -n apt-get`),
+//! or ptrace not allowed: the test prints `SKIP` and the reason, unless
 //! `H7_FSYNC_TRACE_REQUIRED` is set, when it fails instead (the devbox run
 //! sets it). `H7_FSYNC_TRACE_ITERS` repeats the whole traced run.
 #![cfg(target_os = "linux")]
@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -173,42 +173,56 @@ async fn child_main(work: &Path) {
 
 // --------------------------------------------------------------- parent
 
-/// `strace`, installing it with `sudo -n apt-get` if it is missing, and a
-/// check that ptrace works here; `Err` says why the test cannot run.
+/// `strace`: `$H7_STRACE`, else on `PATH`, else one in the Nix store (the
+/// devbox), else installed with `sudo -n apt-get`; then a check that ptrace
+/// works here. `Err` says why the test cannot run.
 fn find_strace() -> Result<String, String> {
-    let works = || {
-        Command::new("strace")
-            .args(["-o", "/dev/null", "true"])
-            .stdin(Stdio::null())
-            .output()
-    };
-    let have = Command::new("strace")
-        .arg("-V")
-        .stdin(Stdio::null())
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !have {
-        let installed = Command::new("sudo")
-            .args(["-n", "apt-get", "install", "-y", "-qq", "strace"])
-            .stdin(Stdio::null())
-            .output();
-        let ok = Command::new("strace")
+    let runs = |s: &str| {
+        Command::new(s)
             .arg("-V")
             .stdin(Stdio::null())
             .output()
-            .is_ok_and(|o| o.status.success());
-        if !ok {
-            let why = match installed {
-                Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                Err(e) => e.to_string(),
-            };
-            return Err(format!(
-                "strace not found and `sudo -n apt-get install strace` failed: {why}"
-            ));
-        }
+            .is_ok_and(|o| o.status.success())
+    };
+    let nix = || {
+        std::fs::read_dir("/nix/store").ok().and_then(|d| {
+            d.flatten()
+                .map(|e| e.path().join("bin/strace"))
+                .find(|p| p.is_file())
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+    };
+    let mut why = Vec::new();
+    let mut found = std::env::var("H7_STRACE").ok().filter(|s| runs(s));
+    if found.is_none() && runs("strace") {
+        found = Some("strace".into());
     }
-    match works() {
-        Ok(o) if o.status.success() => Ok("strace".into()),
+    if found.is_none() {
+        found = nix().filter(|s| runs(s));
+    }
+    if found.is_none() {
+        match Command::new("sudo")
+            .args(["-n", "apt-get", "install", "-y", "-qq", "strace"])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(o) => why.push(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            Err(e) => why.push(format!("sudo: {e}")),
+        }
+        found = runs("strace").then(|| "strace".into());
+    }
+    let Some(strace) = found else {
+        return Err(format!(
+            "no strace ($H7_STRACE, PATH, /nix/store) and `sudo -n apt-get install strace` failed: {}",
+            why.join("; ")
+        ));
+    };
+    match Command::new(&strace)
+        .args(["-o", "/dev/null", "true"])
+        .stdin(Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => Ok(strace),
         Ok(o) => Err(format!(
             "strace cannot trace here: {}",
             String::from_utf8_lossy(&o.stderr).trim()
