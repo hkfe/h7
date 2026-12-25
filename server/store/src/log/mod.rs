@@ -30,6 +30,10 @@ use crate::kernel::{Address, Bytes, Hash, LogEntry, MsgId, genesis_hash};
 /// How long `open` waits for a just-dropped store on the same directory.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
+/// The longest a thread whose background sync keeps failing waits between
+/// tries (the wait doubles from one sync window up to this).
+const MAX_BACKOFF: Duration = Duration::from_secs(5);
+
 /// What a caller appends; the store stamps `seq`, `prev_hash` and `time_ms`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewEntry {
@@ -113,6 +117,8 @@ pub(crate) struct Inner {
     idx_errors: AtomicU64,
     sync_errors: AtomicU64,
     last_error: Mutex<Option<String>>,
+    bad_logs: AtomicU64,
+    last_bad_log: Mutex<Option<String>>,
     hook: Mutex<Option<SyncHook>>,
     /// Touched threads, by file id (blake3 of the address string).
     threads: Mutex<HashMap<Hash, Arc<ThreadLog>>>,
@@ -128,8 +134,19 @@ pub(crate) struct ThreadLog {
     /// Where frames start: the header length.
     first: u64,
     state: OnceCell<Mutex<State>>,
-    /// Serializes writers of this file (syncer, flush, write_new_log).
-    io: tokio::sync::Mutex<()>,
+    /// Serializes writers of this file (syncer, flush, write_new_log). The
+    /// guard moves into the blocking write, so a cancelled `flush` cannot
+    /// let a second writer in while the first is still writing.
+    io: Arc<tokio::sync::Mutex<()>>,
+    /// When the syncer may try this thread again after a failed sync.
+    retry: Mutex<Backoff>,
+}
+
+/// Per-thread retry delay after failed background syncs.
+#[derive(Default)]
+pub(crate) struct Backoff {
+    until: Option<Instant>,
+    delay: Duration,
 }
 
 pub(crate) struct State {
@@ -142,6 +159,9 @@ pub(crate) struct State {
     tail_bytes: usize,
 }
 
+/// One unsynced entry. It holds the payload twice (decoded in `entry`,
+/// encoded in `frame`) while `tail_bytes` counts only the frame, so a full
+/// tail uses up to about 2x `max_tail_bytes` of memory.
 pub(crate) struct Pending {
     entry: LogEntry,
     hash: Hash,
@@ -290,31 +310,54 @@ fn load_scan(path: &Path, idx: &Path, thread: &Address) -> Result<Loaded, StoreE
     Ok(out)
 }
 
-/// Every log file in `dir` with its durable head (blocking).
-fn heads_on_disk(dir: &Path) -> Result<Vec<SyncedHead>, StoreError> {
+/// Every log file in `dir` with its durable head (blocking), and the logs
+/// that could not be read. One damaged log must not hide the others (a
+/// rebuild of the thread index goes through here), so a file whose header,
+/// name or frames are bad is skipped and reported, not fatal.
+fn heads_on_disk(dir: &Path) -> Result<(Vec<SyncedHead>, Vec<String>), StoreError> {
     let mut out = Vec::new();
+    let mut bad = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => {
+                bad.push(format!("{}: {e}", dir.display()));
+                continue;
+            }
+        };
         if path.extension().is_none_or(|e| e != "log") {
             continue;
         }
-        let Some(header) = frame::read_header(&path)? else {
-            continue;
-        };
-        let address: Address = header.address.parse().map_err(|_| StoreError::Corrupt {
-            path: path.clone(),
-            offset: 0,
-        })?;
-        let got = load_scan(&path, &path.with_extension("idx"), &address)?;
-        if got.scan.head.seq > 0 {
-            out.push(SyncedHead {
-                address,
-                seq: got.scan.head.seq,
-                hash: got.scan.head.hash,
-            });
+        match head_of_file(&path) {
+            Ok(Some(head)) => out.push(head),
+            Ok(None) => {}
+            Err(e) => bad.push(format!("{}: {}: {e}", path.display(), e.code())),
         }
     }
-    Ok(out)
+    Ok((out, bad))
+}
+
+/// The durable head of one log file; `None` for an empty or torn-header
+/// file. The header must name the thread whose file id is the file's name.
+fn head_of_file(path: &Path) -> Result<Option<SyncedHead>, StoreError> {
+    let corrupt = || StoreError::Corrupt {
+        path: path.to_path_buf(),
+        offset: 0,
+    };
+    let Some(header) = frame::read_header(path)? else {
+        return Ok(None);
+    };
+    let address: Address = header.address.parse().map_err(|_| corrupt())?;
+    let stem = path.file_stem().and_then(|s| s.to_str());
+    if stem != Some(file_id(&address).to_string().as_str()) {
+        return Err(corrupt());
+    }
+    let got = load_scan(path, &path.with_extension("idx"), &address)?;
+    Ok((got.scan.head.seq > 0).then(|| SyncedHead {
+        address,
+        seq: got.scan.head.seq,
+        hash: got.scan.head.hash,
+    }))
 }
 
 impl LogStore {
@@ -322,7 +365,9 @@ impl LogStore {
     /// the syncer, which stops when the last handle is dropped. Dropping
     /// without `flush_all` loses at most one window. Blocks the calling
     /// thread for up to 2 s while a just-dropped store releases the lock:
-    /// call it at startup (or inside `spawn_blocking`).
+    /// call it at startup (or inside `spawn_blocking`). On a current-thread
+    /// runtime, a reopen right after a drop can time out with `Locked` if
+    /// the old syncer was mid-pass (it cannot finish while `open` blocks).
     pub fn open(dir: &Path, opts: LogOptions) -> Result<Self, StoreError> {
         let rt = tokio::runtime::Handle::try_current().map_err(StoreError::from_task)?;
         let opts = LogOptions {
@@ -344,6 +389,8 @@ impl LogStore {
             idx_errors: AtomicU64::new(0),
             sync_errors: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            bad_logs: AtomicU64::new(0),
+            last_bad_log: Mutex::new(None),
             hook: Mutex::new(None),
             threads: Mutex::new(HashMap::new()),
             dirty: Mutex::new(HashMap::new()),
@@ -393,7 +440,7 @@ impl LogStore {
     ) -> Result<Appended, StoreError> {
         let t = self.inner.thread(thread);
         let st = self.inner.load(&t).await?;
-        let _io = t.io.lock().await;
+        let io = t.io.clone().lock_owned().await;
         let not_empty = || StoreError::NotEmpty {
             thread: thread.to_string(),
         };
@@ -429,39 +476,46 @@ impl LogStore {
             }
         }
         let end = bytes.len() as u64;
-        let (path, idx) = (t.path.clone(), t.idx.clone());
-        let idx_ok = tokio::task::spawn_blocking(move || -> Result<bool, StoreError> {
-            if std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+        let (inner, t2) = (self.inner.clone(), t.clone());
+        // The write and the state update run to the end on a blocking thread,
+        // holding `io`, even if this future is dropped.
+        let raced = tokio::task::spawn_blocking(move || -> Result<bool, StoreError> {
+            let _io = io;
+            let (path, idx) = (&t2.path, &t2.idx);
+            let mut syncs = 0;
+            if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
                 // A torn first write: keep its bytes aside, like any torn tail.
-                frame::write_frames(&path, 0, &[])?;
+                syncs += frame::write_frames(path, 0, &[])?;
             }
-            atomic::write(&path, &bytes)?;
+            atomic::write(path, &bytes)?;
+            syncs += 1;
             if let Some(dir) = path.parent() {
                 atomic::sync_dir(dir)?;
+                syncs += u64::from(cfg!(unix));
             }
-            let _ = std::fs::remove_file(&idx);
-            Ok(frame::append_checkpoints(&idx, &cps).is_ok())
-        })
-        .await
-        .map_err(StoreError::from_task)??;
-        self.inner.syncs.fetch_add(1, Ordering::Relaxed);
-        if !idx_ok {
-            self.inner.idx_errors.fetch_add(1, Ordering::Relaxed);
-        }
-        let raced = {
-            let mut s = lock(st);
-            if s.head.seq != 0 {
-                true
-            } else {
+            inner.syncs.fetch_add(syncs, Ordering::Relaxed);
+            let _ = std::fs::remove_file(idx);
+            if frame::append_checkpoints(idx, &cps).is_err() {
+                inner.idx_errors.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(st) = t2.state.get() {
+                let mut s = lock(st);
+                if s.head.seq != 0 {
+                    // An append raced in: its tail will write the file anew.
+                    drop(s);
+                    let _ = std::fs::remove_file(path);
+                    let _ = std::fs::remove_file(idx);
+                    return Ok(true);
+                }
                 s.head = at;
                 s.durable = at;
                 s.durable_end = end;
-                false
             }
-        };
+            Ok(false)
+        })
+        .await
+        .map_err(StoreError::from_task)??;
         if raced {
-            let _ = std::fs::remove_file(&t.path);
-            let _ = std::fs::remove_file(&t.idx);
             return Err(not_empty());
         }
         self.inner
@@ -497,18 +551,23 @@ impl LogStore {
     /// Every thread with a log file and its durable head, read from the files
     /// (headers name the threads; each log is read from its last checkpoint).
     /// Blocking, and it does not see unsynced tails: Task 10 calls it at open,
-    /// before any thread is loaded, to rebuild a missing thread index.
+    /// before any thread is loaded, to rebuild a missing thread index. A log
+    /// that cannot be read is skipped and counted in [`Self::bad_logs`].
     pub fn disk_heads(&self) -> Result<Vec<SyncedHead>, StoreError> {
-        heads_on_disk(&self.inner.dir)
+        let (heads, bad) = heads_on_disk(&self.inner.dir)?;
+        self.inner.note_bad_logs(bad);
+        Ok(heads)
     }
 
     /// [`Self::disk_heads`] after flushing every loaded thread, on a blocking thread.
     pub async fn durable_heads(&self) -> Result<Vec<SyncedHead>, StoreError> {
         self.flush_all().await?;
         let dir = self.inner.dir.clone();
-        tokio::task::spawn_blocking(move || heads_on_disk(&dir))
+        let (heads, bad) = tokio::task::spawn_blocking(move || heads_on_disk(&dir))
             .await
-            .map_err(StoreError::from_task)?
+            .map_err(StoreError::from_task)??;
+        self.inner.note_bad_logs(bad);
+        Ok(heads)
     }
 
     /// Forces the thread's tail to disk now.
@@ -520,6 +579,7 @@ impl LogStore {
         if let Some(head) = sync::sync_thread(&self.inner, &t).await? {
             self.inner.run_hook(vec![head]).await;
         }
+        self.inner.backoff_clear(&t);
         Ok(())
     }
 
@@ -627,7 +687,8 @@ impl LogStore {
         lock(&self.inner.threads).len()
     }
 
-    /// fsyncs done so far (data, torn-tail copies, directories, new logs).
+    /// fsyncs done so far (data, torn-tail copies, directories, new logs;
+    /// directory fsyncs happen on unix only).
     pub fn syncs(&self) -> u64 {
         self.inner.syncs.load(Ordering::Relaxed)
     }
@@ -646,13 +707,27 @@ impl LogStore {
         self.inner.idx_errors.load(Ordering::Relaxed)
     }
 
-    /// Background sync passes that failed (each is retried next tick).
+    /// Background sync passes that failed. A failing thread is retried, the
+    /// wait doubling from one sync window up to 5 s.
     pub fn sync_errors(&self) -> u64 {
         self.inner.sync_errors.load(Ordering::Relaxed)
     }
 
+    /// The latest background sync error; cleared by the first pass after it
+    /// that leaves no thread failing.
     pub fn last_sync_error(&self) -> Option<String> {
         lock(&self.inner.last_error).clone()
+    }
+
+    /// Log files [`Self::disk_heads`] skipped because they could not be read
+    /// (bad header, a name that does not match the header, bad frames).
+    pub fn bad_logs(&self) -> u64 {
+        self.inner.bad_logs.load(Ordering::Relaxed)
+    }
+
+    /// The path and error of the latest log counted in [`Self::bad_logs`].
+    pub fn last_bad_log(&self) -> Option<String> {
+        lock(&self.inner.last_bad_log).clone()
     }
 
     /// `<dir>/<hex(blake3(address))>.log`.
@@ -679,7 +754,8 @@ impl Inner {
                     idx: self.path_of(&id, "idx"),
                     first: frame::header_len(&addr.to_string()),
                     state: OnceCell::new(),
-                    io: tokio::sync::Mutex::new(()),
+                    io: Arc::new(tokio::sync::Mutex::new(())),
+                    retry: Mutex::new(Backoff::default()),
                 })
             })
             .clone()
@@ -739,6 +815,31 @@ impl Inner {
     fn note_error(&self, e: &StoreError) {
         self.sync_errors.fetch_add(1, Ordering::Relaxed);
         *lock(&self.last_error) = Some(format!("{}: {e}", e.code()));
+    }
+
+    fn note_bad_logs(&self, bad: Vec<String>) {
+        if let Some(last) = bad.last() {
+            self.bad_logs
+                .fetch_add(bad.len() as u64, Ordering::Relaxed);
+            *lock(&self.last_bad_log) = Some(last.clone());
+        }
+    }
+
+    /// After a failed background sync: wait one window, then twice as long
+    /// after each further failure, up to `MAX_BACKOFF`.
+    fn backoff_failed(&self, t: &ThreadLog) {
+        let mut b = lock(&t.retry);
+        b.delay = (b.delay * 2).clamp(self.opts.sync_window, MAX_BACKOFF.max(self.opts.sync_window));
+        b.until = Some(Instant::now() + b.delay);
+    }
+
+    fn backoff_clear(&self, t: &ThreadLog) {
+        *lock(&t.retry) = Backoff::default();
+    }
+
+    /// Whether the syncer should leave `t` for a later pass.
+    fn backing_off(&self, t: &ThreadLog, now: Instant) -> bool {
+        lock(&t.retry).until.is_some_and(|u| u > now)
     }
 
     /// Gives new durable heads to the hook, on a blocking thread.
@@ -847,5 +948,30 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn a_new_log_moves_a_torn_first_write_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let o = LogOptions {
+            sync_window: Duration::from_secs(3600),
+            max_tail_bytes: 1 << 20,
+            checkpoint_every: 256,
+        };
+        let s = LogStore::open(dir.path(), o).unwrap();
+        let a: Address = "h7://o/n/thread/3".parse().unwrap();
+        let torn = frame::encode_header(&a.to_string()).unwrap()[..5].to_vec();
+        std::fs::write(s.path_for(&a), &torn).unwrap();
+        let e1 = entry(1, genesis_hash(&a));
+        let got = s.write_new_log(&a, vec![e1.clone()]).await.unwrap();
+        assert_eq!(got.hash, hash_entry(&e1));
+        assert_eq!(s.torn_tails(), 1);
+        let mut aside = s.path_for(&a).into_os_string();
+        aside.push(".torn-0");
+        assert_eq!(std::fs::read(aside).unwrap(), torn);
+        assert_eq!(s.verify(&a).await.unwrap(), (1, got.hash));
+        // Torn copy, its folder entry and the cut file, then the new log and
+        // its folder entry; folder fsyncs are unix-only.
+        assert_eq!(s.syncs(), if cfg!(unix) { 5 } else { 3 });
     }
 }

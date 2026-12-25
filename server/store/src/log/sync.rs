@@ -17,10 +17,12 @@ use crate::frame::{self, ChainStart, Checkpoint};
 const PARALLEL: usize = 16;
 
 /// Spawns the syncer. It holds only a `Weak`, so it exits once the store is
-/// dropped. `wake` (an append hit Busy) runs a pass early.
+/// dropped; it lets go of the store before running the hook. `wake` (an
+/// append hit Busy) runs a pass early. A thread whose last sync failed is
+/// left for later passes until its backoff runs out.
 pub(super) fn spawn_syncer(
     rt: &tokio::runtime::Handle,
-    inner: Weak<Inner>,
+    weak: Weak<Inner>,
     wake: Arc<Notify>,
     window: Duration,
 ) {
@@ -35,21 +37,41 @@ pub(super) fn spawn_syncer(
                     next = now + window;
                 }
             }
-            let Some(inner) = inner.upgrade() else {
-                break;
+            let (heads, hook) = {
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
+                let now = std::time::Instant::now();
+                let (ready, waiting): (Vec<_>, Vec<_>) = lock(&inner.dirty)
+                    .drain()
+                    .map(|(_, t)| t)
+                    .partition(|t| !inner.backing_off(t, now));
+                let backing_off = !waiting.is_empty();
+                for t in waiting {
+                    inner.mark_dirty(t);
+                }
+                let tried = !ready.is_empty();
+                let (heads, err) = sync_many(&inner, ready).await;
+                match err {
+                    Some(e) => inner.note_error(&e),
+                    None if tried && !backing_off => *lock(&inner.last_error) = None,
+                    None => {}
+                }
+                let hook = lock(&inner.hook).clone();
+                (heads, hook)
             };
-            let dirty: Vec<_> = lock(&inner.dirty).drain().map(|(_, t)| t).collect();
-            let (heads, err) = sync_many(&inner, dirty).await;
-            inner.run_hook(heads).await;
-            if let Some(e) = err {
-                inner.note_error(&e);
+            if let Some(hook) = hook.filter(|_| !heads.is_empty())
+                && let Err(e) = tokio::task::spawn_blocking(move || hook(&heads)).await
+                && let Some(inner) = weak.upgrade()
+            {
+                inner.note_error(&StoreError::from_task(format!("sync hook: {e}")));
             }
         }
     });
 }
 
 /// Syncs `threads`, `PARALLEL` at a time. A thread that fails is marked
-/// dirty again. Returns the new heads and the first error.
+/// dirty again and backs off. Returns the new heads and the first error.
 pub(super) async fn sync_many(
     inner: &Arc<Inner>,
     threads: Vec<Arc<ThreadLog>>,
@@ -78,7 +100,10 @@ pub(super) async fn sync_many(
         set.spawn(async move {
             let res = sync_thread(&inner, &t).await;
             if res.is_err() {
+                inner.backoff_failed(&t);
                 inner.mark_dirty(t);
+            } else {
+                inner.backoff_clear(&t);
             }
             res
         });
@@ -92,15 +117,17 @@ pub(super) async fn sync_many(
 /// Writes the thread's unsynced tail (after the file header, for a new
 /// file), fsyncs it, appends its checkpoints. Holds the thread's `io` lock,
 /// so no frame is written twice; readers read only up to `durable_end`, so
-/// they never see a half write.
+/// they never see a half write. The write and the state update run to the
+/// end on a blocking thread that owns the `io` guard, so dropping this
+/// future (a timed-out `flush`) never leaves a writer running unguarded.
 pub(super) async fn sync_thread(
-    inner: &Inner,
-    t: &ThreadLog,
+    inner: &Arc<Inner>,
+    t: &Arc<ThreadLog>,
 ) -> Result<Option<SyncedHead>, StoreError> {
     let Some(st) = t.state.get() else {
         return Ok(None);
     };
-    let _io = t.io.lock().await;
+    let io = t.io.clone().lock_owned().await;
     let every = inner.opts.checkpoint_every.max(1);
     let (frames, upto, start, cps) = {
         let s = lock(st);
@@ -132,29 +159,32 @@ pub(super) async fn sync_thread(
             cps,
         )
     };
-    let n = frames.len() as u64;
-    let (path, idx) = (t.path.clone(), t.idx.clone());
-    let (syncs, idx_ok) = tokio::task::spawn_blocking(move || -> std::io::Result<(u64, bool)> {
-        let syncs = frame::write_frames(&path, start, &frames)?;
-        Ok((syncs, frame::append_checkpoints(&idx, &cps).is_ok()))
+    let (inner, t) = (inner.clone(), t.clone());
+    tokio::task::spawn_blocking(move || -> Result<Option<SyncedHead>, StoreError> {
+        let _io = io;
+        let n = frames.len() as u64;
+        let syncs = frame::write_frames(&t.path, start, &frames)?;
+        inner.syncs.fetch_add(syncs, Ordering::Relaxed);
+        if frame::append_checkpoints(&t.idx, &cps).is_err() {
+            inner.idx_errors.fetch_add(1, Ordering::Relaxed);
+        }
+        let Some(st) = t.state.get() else {
+            return Ok(None);
+        };
+        let mut s = lock(st);
+        while s.tail.front().is_some_and(|p| p.entry.seq <= upto.seq) {
+            if let Some(p) = s.tail.pop_front() {
+                s.tail_bytes -= p.frame.len();
+            }
+        }
+        s.durable = upto;
+        s.durable_end = start + n;
+        Ok(Some(SyncedHead {
+            address: t.address.clone(),
+            seq: upto.seq,
+            hash: upto.hash,
+        }))
     })
     .await
-    .map_err(StoreError::from_task)??;
-    inner.syncs.fetch_add(syncs, Ordering::Relaxed);
-    if !idx_ok {
-        inner.idx_errors.fetch_add(1, Ordering::Relaxed);
-    }
-    let mut s = lock(st);
-    while s.tail.front().is_some_and(|p| p.entry.seq <= upto.seq) {
-        if let Some(p) = s.tail.pop_front() {
-            s.tail_bytes -= p.frame.len();
-        }
-    }
-    s.durable = upto;
-    s.durable_end = start + n;
-    Ok(Some(SyncedHead {
-        address: t.address.clone(),
-        seq: upto.seq,
-        hash: upto.hash,
-    }))
+    .map_err(StoreError::from_task)?
 }

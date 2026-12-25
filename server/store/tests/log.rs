@@ -417,3 +417,171 @@ async fn second_store_on_the_same_dir_is_refused() {
         Err(StoreError::Locked { .. })
     ));
 }
+
+/// Polls `check` every 10 ms for up to `secs` seconds.
+async fn eventually(secs: u64, mut check: impl AsyncFnMut() -> bool) -> bool {
+    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < until {
+        if check().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    check().await
+}
+
+#[tokio::test]
+async fn one_damaged_log_does_not_hide_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut want = Vec::new();
+    {
+        let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
+        for t in 30..33 {
+            s.append(&addr(t), ne("PAYLOAD-AAAA")).await.unwrap();
+            let last = s.append(&addr(t), ne("b")).await.unwrap();
+            if t != 31 {
+                want.push(SyncedHead {
+                    address: addr(t),
+                    seq: 2,
+                    hash: last.hash,
+                });
+            }
+        }
+        s.flush_all().await.unwrap();
+        // A bit flip in the first frame of #31, a good frame after it.
+        let p = s.path_for(&addr(31));
+        let mut bytes = std::fs::read(&p).unwrap();
+        let at = bytes.windows(12).position(|w| w == b"PAYLOAD-AAAA").unwrap();
+        bytes[at] ^= 1;
+        std::fs::write(&p, bytes).unwrap();
+        // A copy under a name that is not its thread's file id.
+        std::fs::copy(
+            s.path_for(&addr(30)),
+            dir.path().join(format!("{}.log", "0".repeat(64))),
+        )
+        .unwrap();
+        // Not a log at all.
+        std::fs::write(dir.path().join("junk.log"), b"not a log header").unwrap();
+    }
+    let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
+    let mut got = s.disk_heads().unwrap();
+    got.sort_by_key(|h| h.address.to_string());
+    assert_eq!(got, want);
+    assert_eq!(s.bad_logs(), 3);
+    assert!(s.last_bad_log().is_some());
+    let mut got = s.durable_heads().await.unwrap();
+    got.sort_by_key(|h| h.address.to_string());
+    assert_eq!(got, want);
+    assert_eq!(s.bad_logs(), 6);
+    assert_eq!(s.head(&addr(30)).await.unwrap().0, 2);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_background_sync_backs_off_and_its_error_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = LogStore::open(dir.path(), opts(10)).unwrap();
+    let a = addr(40);
+    s.append(&a, ne("x")).await.unwrap();
+    // The log path is a folder: every write fails until it is removed.
+    std::fs::create_dir(s.path_for(&a)).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let errors = s.sync_errors();
+    // Without backoff a 10 ms window tries about 30 times in 300 ms.
+    assert!((1..=8).contains(&errors), "{errors} errors");
+    assert!(s.last_sync_error().unwrap().starts_with("h7/store_io"));
+    assert_eq!(s.durable_head(&a).await.unwrap().0, 0);
+    std::fs::remove_dir(s.path_for(&a)).unwrap();
+    assert!(
+        eventually(5, async || {
+            s.durable_head(&a).await.unwrap().0 == 1 && s.last_sync_error().is_none()
+        })
+        .await,
+        "retried and cleared: errors {} last {:?}",
+        s.sync_errors(),
+        s.last_sync_error()
+    );
+    assert_eq!(file_entries(&s.path_for(&a)).len(), 1);
+}
+
+#[tokio::test]
+async fn sync_hook_runs_after_a_background_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = LogStore::open(dir.path(), opts(10)).unwrap();
+    let seen: Arc<Mutex<Vec<SyncedHead>>> = Arc::default();
+    let sink = seen.clone();
+    s.set_sync_hook(Arc::new(move |heads: &[SyncedHead]| {
+        sink.lock().unwrap().extend_from_slice(heads)
+    }));
+    let a = addr(41);
+    let e = s.append(&a, ne("x")).await.unwrap();
+    let want = SyncedHead {
+        address: a,
+        seq: 1,
+        hash: e.hash,
+    };
+    assert!(eventually(5, async || seen.lock().unwrap().contains(&want)).await);
+}
+
+#[tokio::test]
+async fn busy_wakes_the_syncer_early() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = LogOptions {
+        sync_window: Duration::from_secs(3600),
+        max_tail_bytes: 1024,
+        checkpoint_every: 256,
+    };
+    let s = LogStore::open(dir.path(), o).unwrap();
+    let a = addr(42);
+    s.append(&a, NewEntry::new(actor(), "user", vec![7u8; 2000]))
+        .await
+        .unwrap();
+    assert!(matches!(
+        s.append(&a, ne("more")).await,
+        Err(StoreError::Busy { .. })
+    ));
+    assert!(eventually(5, async || s.durable_head(&a).await.unwrap().0 == 1).await);
+    assert_eq!(s.append(&a, ne("more")).await.unwrap().seq, 2);
+}
+
+#[tokio::test]
+async fn failed_sidecar_writes_count_as_idx_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = LogOptions {
+        checkpoint_every: 1,
+        ..opts(3_600_000)
+    };
+    let s = LogStore::open(dir.path(), o).unwrap();
+    let a = addr(43);
+    std::fs::create_dir(s.path_for(&a).with_extension("idx")).unwrap();
+    s.append(&a, ne("x")).await.unwrap();
+    s.flush(&a).await.unwrap();
+    assert!(s.idx_errors() >= 1);
+    assert_eq!(s.durable_head(&a).await.unwrap().0, 1, "a sidecar is only a cache");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_flush_leaves_no_second_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = LogOptions {
+        max_tail_bytes: 64 << 20,
+        ..opts(3_600_000)
+    };
+    let s = LogStore::open(dir.path(), o).unwrap();
+    let a = addr(44);
+    for _ in 0..4 {
+        s.append(&a, NewEntry::new(actor(), "user", vec![1u8; 8 << 20]))
+            .await
+            .unwrap();
+    }
+    let _ = tokio::time::timeout(Duration::from_millis(1), s.flush(&a)).await;
+    s.append(&a, ne("next")).await.unwrap();
+    s.flush(&a).await.unwrap();
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains(".torn")), "{names:?}");
+    assert_eq!(s.verify(&a).await.unwrap().0, 5);
+    assert_eq!(s.torn_tails(), 0);
+}
