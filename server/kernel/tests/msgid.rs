@@ -177,6 +177,10 @@ proptest! {
 
     #[test]
     fn later_ms_sorts_later(a in 0..MS_MAX, b in 0..MS_MAX, ta in any::<u128>(), tb in any::<u128>()) {
+        // Order the pair instead of rejecting half the cases: with
+        // prop_assume!(a < b) alone, proptest aborts on "too many global
+        // rejects" from about 2000 cases (PROPTEST_CASES).
+        let (a, b) = (a.min(b), a.max(b));
         prop_assume!(a < b);
         let tail = (1u128 << 80) - 1;
         let x = MsgId::from_u128((u128::from(a) << 80) | (ta & tail));
