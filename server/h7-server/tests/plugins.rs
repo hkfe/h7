@@ -567,7 +567,7 @@ async fn model_and_mode_without_an_argument_open_lists_to_choose_from() {
 
     let list = list_after(&mut client, window, &id, &dir, "model").await;
     assert_eq!(list.texts()[0], "model");
-    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku"]);
+    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku", "fable"]);
     assert!(
         list.texts().iter().any(|t| t == "The agent's own default"),
         "{:?}",

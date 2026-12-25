@@ -28,6 +28,9 @@ use crate::wire;
 pub struct Launch {
     /// The `claude` executable.
     pub program: PathBuf,
+    /// What the backend calls it, when `program` is where that was found on
+    /// the PATH (`claude`): the models it offers are looked up by this.
+    pub named: Option<PathBuf>,
     /// The chat's folder.
     pub cwd: PathBuf,
     /// A session to continue.
@@ -69,6 +72,7 @@ impl Launch {
     pub fn new(program: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
         Launch {
             program: program.into(),
+            named: None,
             cwd: cwd.into(),
             resume: None,
             model: None,
@@ -367,7 +371,8 @@ impl Claude {
             child: Mutex::new(Some((child, tree))),
             ..Stdin::default()
         });
-        let mut parser = Parser::with_context(launch.context_tokens).learning(&launch.program);
+        let mut parser = Parser::with_context(launch.context_tokens)
+            .learning([Some(&launch.program), launch.named.as_ref()]);
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
