@@ -19,11 +19,11 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
+use kameo::Actor;
 use kameo::actor::{ActorId, ActorRef, Spawn, WeakActorRef};
 use kameo::error::{ActorStopReason, PanicError, SendError as KameoSendError};
 use kameo::mailbox;
 use kameo::message::{Context, Message};
-use kameo::Actor;
 use spike_core::{Address, BoxFut, LogStore, Msg, Runtime, RuntimeConfig, SendError};
 
 /// The `retry_after` a busy answer carries. A constant for the spike; it
@@ -121,9 +121,10 @@ impl Inner {
 
     /// Removes `addr`'s slot if it still holds the actor `id`.
     fn forget(&self, addr: &Address, id: ActorId) {
-        let removed = self
-            .slots
-            .remove_if(addr, |_, slot| matches!(slot, Slot::Live(a) if a.id() == id));
+        let removed = self.slots.remove_if(
+            addr,
+            |_, slot| matches!(slot, Slot::Live(a) if a.id() == id),
+        );
         if removed.is_some() {
             self.live.fetch_sub(1, Ordering::Relaxed);
         }
@@ -330,7 +331,10 @@ impl Actor for ThreadActor {
         match self.store.head(&self.addr).await {
             Ok((seq, _)) => self.seq = seq,
             Err(store_err) => {
-                eprintln!("E-ACTOR-GIVE-UP {} {what}; rebuild: {store_err:#}", self.addr);
+                eprintln!(
+                    "E-ACTOR-GIVE-UP {} {what}; rebuild: {store_err:#}",
+                    self.addr
+                );
                 return Ok(ControlFlow::Break(ActorStopReason::Panicked(err)));
             }
         }
