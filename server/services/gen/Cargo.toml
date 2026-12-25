@@ -11,6 +11,7 @@ publish = false
 heck.workspace = true
 miette = { workspace = true, features = ["derive"] }
 prettyplease.workspace = true
+prost.workspace = true
 prost-build.workspace = true
 protox.workspace = true
 schemars.workspace = true
