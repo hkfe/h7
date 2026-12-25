@@ -22,6 +22,8 @@ local Queue = require("./queue")
 local MAX_TOKENS = 2048
 -- How long after a failed title it is asked once more.
 local RETRY_MS = 60000
+-- How long after H7 stopped a check (it ran too long) it is made again.
+local STOPPED_MS = 1000
 
 local model = Settings:String("model")
 local everyPrompts = Settings:Number("every_prompts")
@@ -36,6 +38,13 @@ local queue = Queue.new()
 
 -- Chats whose last title failed and wait for their one retry, by session id.
 local retrying: { [string]: boolean } = {}
+
+-- Chats whose check H7 stopped and that is made once more, by session id.
+local stopped: { [string]: boolean } = {}
+
+-- Titles the model gave that no chat has yet, by session id: a check that
+-- was stopped after the answer does not ask, and pay, again.
+local given: { [string]: { title: string, first: string, seen: number } } = {}
 
 -- Whether a failed title was shown as a notice in this run: once is
 -- enough, the rest go to the log only.
@@ -126,9 +135,29 @@ local function noTitle(session: Session, why: string, first: string, seen: numbe
 	save(session, checked(session, first, seen))
 end
 
+-- Gives the chat the title the model gave, unless it has a name of yours.
+local function giveTitle(session: Session)
+	local new = given[session.Id]
+	if new == nil then
+		return
+	end
+	if not namedByYou(session) and not nameMoves(session) then
+		local latest = checked(session, new.first, new.seen)
+		if new.title ~= latest.title then
+			latest.title = Chat:Rename(session, new.title) or new.title
+		end
+		save(session, latest)
+	end
+	given[session.Id] = nil
+end
+
 -- The check itself, in a task: due or not, then the model call.
 local function checkTitle(session: Session)
 	if session.ChatId:Get() == nil then
+		return
+	end
+	if given[session.Id] then
+		giveTitle(session)
 		return
 	end
 	if nameMoves(session) then
@@ -191,18 +220,16 @@ local function checkTitle(session: Session)
 		MaxTokens = MAX_TOKENS,
 	}):Await()
 	local title = if answer then Title.clean(answer.Text) else nil
+	if title then
+		given[session.Id] = { title = title, first = first, seen = seen }
+	end
 	-- The thread may have changed its agent while the model wrote, and
 	-- have no chat until your next message: the title waits for it.
 	if session.ChatId:Get() == nil then
 		if title then
 			retrying[session.Id] = nil
 			withChatId(session, function()
-				if namedByYou(session) or nameMoves(session) then
-					return
-				end
-				local latest = checked(session, first, seen)
-				latest.title = Chat:Rename(session, title) or title
-				save(session, latest)
+				giveTitle(session)
 			end)
 		end
 		return
@@ -213,14 +240,7 @@ local function checkTitle(session: Session)
 	end
 	retrying[session.Id] = nil
 	-- You may have renamed it while the model wrote.
-	if namedByYou(session) or nameMoves(session) then
-		return
-	end
-	local latest = checked(session, first, seen)
-	if title ~= latest.title then
-		latest.title = Chat:Rename(session, title) or title
-	end
-	save(session, latest)
+	giveTitle(session)
 end
 
 -- Checks the chat's title once it is its turn: one chat at a time, and
@@ -235,10 +255,25 @@ retitle = function(session: Session)
 		Tasks:Spawn(function()
 			checkTitle(session)
 		end):Then(function(_value, err: H7Error?)
-			if err then
-				Log:Error("the title check failed", { why = err.message })
-			end
 			done()
+			if err == nil then
+				stopped[session.Id] = nil
+				return
+			end
+			Log:Error("the title check failed", { why = err.message })
+			-- Made once more, as you may send nothing for long; if that
+			-- fails too, the chat waits for your next message.
+			if stopped[session.Id] then
+				stopped[session.Id] = nil
+				if session.ChatId:Get() ~= nil then
+					save(session, checked(session, "", stateOf(session).prompts))
+				end
+				return
+			end
+			stopped[session.Id] = true
+			Tasks:Delay(STOPPED_MS, function()
+				retitle(session)
+			end)
 		end)
 	end)
 end
@@ -283,6 +318,8 @@ end
 Sessions.Ended:Connect(function(session: Session, _why: string)
 	early[session.Id] = nil
 	retrying[session.Id] = nil
+	stopped[session.Id] = nil
+	given[session.Id] = nil
 	heard[session.Id] = nil
 	if waiting[session.Id] then
 		waiting[session.Id]:Disconnect()

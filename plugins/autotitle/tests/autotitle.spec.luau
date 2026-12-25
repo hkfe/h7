@@ -410,18 +410,31 @@ describe("the plugin", function()
 		expect(#h.Problems):toBe(0)
 	end)
 
-	it("goes on with titles after H7 stopped a check", function()
-		-- pcall cannot catch H7's stop, so the check never says it is over.
-		local stop = true
+	-- pcall cannot catch H7's stop, so a stopped check never says it is
+	-- over. The model's fake stops it with a wait that H7 does not allow.
+	local function stopping(times: number)
 		h.Model:Reply(function(_spec: CompleteSpec): string
-			if stop then
-				-- A wait H7 does not allow: it drops the task.
-				stop = false
+			if times > 0 then
+				times -= 1
 				coroutine.yield()
 			end
 			return "Fix the login button"
 		end)
+	end
+
+	it("makes a check that H7 stopped again a second later", function()
+		stopping(1)
 		prompt("the login button does nothing")
+		expect(h:NameOf(s)):toBeNil()
+		h.Clock:Advance(1000)
+		expect(h:NameOf(s)):toBe("Fix the login button")
+	end)
+
+	it("waits for your next message once a check was stopped twice", function()
+		stopping(2)
+		prompt("the login button does nothing")
+		h.Clock:Advance(120000)
+		expect(#h.Model.Calls):toBe(2)
 		expect(h:NameOf(s)):toBeNil()
 		prompt("still broken")
 		expect(h:NameOf(s)):toBe("Fix the login button")

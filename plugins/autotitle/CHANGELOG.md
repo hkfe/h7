@@ -2,8 +2,8 @@
 
 ## 0.5.4
 
-- Titles go on after H7 stops a title check for running too long, as it can on a busy computer. Before, no chat got a title
-  again until H7 restarted.
+- A title check that H7 stops for running too long, as it can on a busy computer, is made again a second later. Before, no
+  chat got a title again until H7 restarted.
 
 ## 0.5.3
 
