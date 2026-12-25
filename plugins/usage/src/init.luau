@@ -18,6 +18,7 @@ local History = h7:GetService("History")
 local Sessions = h7:GetService("Sessions")
 local Storage = h7:GetService("Storage")
 local Tasks = h7:GetService("Tasks")
+local Backends = h7:GetService("Backends")
 local Report = require("./report")
 
 type Group = Report.Group
@@ -274,6 +275,10 @@ end
 ------------------------------------------------------------------------
 -- The screens
 
+--- What a backend said of its plan, by its id; limits is the last answer
+--- while it is asked again.
+type Asked = { asking: boolean, limits: UsageLimits?, why: string? }
+
 type View = {
 	days: number,
 	rows: Value<{ UsageRow }>,
@@ -281,9 +286,8 @@ type View = {
 	threads: Value<{ Group }>,
 	tab: Value<string>,
 	selected: Value<string?>,
-	reading: boolean,
-	-- Whether its screen was opened: until then, a close is the one before.
-	opened: boolean,
+	reading: Value<boolean>,
+	limits: Value<{ [string]: Asked }>,
 }
 
 -- What each window shows, by window id.
@@ -331,6 +335,8 @@ local TURN_COLUMNS: { Column } = {
 	{ Key = "cost", Min = 10, Align = "right" },
 }
 
+local READING = "reading your chats…"
+
 local function plural(n: number, one: string): string
 	return n .. " " .. one .. (if n == 1 then "" else "s")
 end
@@ -369,39 +375,33 @@ local function resets(atMs: number?): Node
 	return UI.Row({ Gap = 1, Children = { UI.Text({ Text = "resets" }), UI.Time({ AtMs = atMs, Format = "clock" }) } })
 end
 
--- The plan limits the window's thread knows, else any thread's: they are
--- the account's, not a thread's.
-local function limitsFor(use: Use, win: Window): UsageLimits?
+-- What a backend's threads last reported, the window's own first.
+local function reported(use: Use, win: Window, id: string): UsageLimits?
 	local here = use(win.Session)
-	if here then
-		local limits = use(here.Limits)
-		if limits then
-			return limits
-		end
-	end
-	for _, session in use(Sessions.All) do
-		local limits = use(session.Limits)
-		if limits then
-			return limits
+	local list: { Session } = if here then { here } else {}
+	table.move(use(Sessions.All), 1, #use(Sessions.All), #list + 1, list)
+	for _, session in list do
+		if session.Backend == id then
+			local limits: UsageLimits? = use(session.Limits)
+			if limits then
+				return limits
+			end
 		end
 	end
 	return nil
 end
 
-local function limitRows(limits: UsageLimits?): { TableRow }
-	local rows: { TableRow } = {}
-	if limits == nil then
-		return rows
-	end
+-- The windows of one backend's plan; prefix names it where there are more.
+local function limitRows(rows: { TableRow }, id: string, prefix: string, limits: UsageLimits)
 	local windows: { { string } } = { { "5-hour", "Session" }, { "weekly", "Weekly" } }
 	for _, pair in windows do
 		local used: number? = if pair[2] == "Session" then limits.Session else limits.Weekly
 		if used ~= nil then
 			local at = if pair[2] == "Session" then limits.SessionResetsAtMs else limits.WeeklyResetsAtMs
 			table.insert(rows, {
-				Id = pair[1],
+				Id = id .. "/" .. pair[1],
 				Cells = {
-					name = pair[1],
+					name = prefix .. pair[1],
 					bar = UI.Progress({ Progress = used }),
 					used = math.floor(used * 100 + 0.5) .. "%",
 					resets = resets(at),
@@ -409,15 +409,69 @@ local function limitRows(limits: UsageLimits?): { TableRow }
 			})
 		end
 	end
-	return rows
+end
+
+local function enabled(list: { BackendInfo }): { BackendInfo }
+	local on: { BackendInfo } = {}
+	for _, backend in list do
+		if backend.Enabled then
+			table.insert(on, backend)
+		end
+	end
+	return on
+end
+
+-- Each account by its name: they are different plans.
+local function limitsBody(use: Use, view: View, win: Window): Node
+	local rows: { TableRow } = {}
+	local above: { Node } = {}
+	local waiting = false
+	local backends = enabled(use(Backends.All))
+	local asked = use(view.limits)
+	for _, backend in backends do
+		local prefix = if #backends > 1 then backend.Name .. " · " else ""
+		local answer = asked[backend.Id]
+		waiting = waiting or answer == nil or answer.asking
+		local limits = (answer and answer.limits) or reported(use, win, backend.Id)
+		if limits then
+			limitRows(rows, backend.Id, prefix, limits)
+			-- The limit that blocks turns now, above the windows.
+			if limits.Limited then
+				table.insert(
+					above,
+					UI.Row({
+						Gap = 1,
+						Children = {
+							UI.Text({ Text = prefix .. "limited ·", Color = "warn" }),
+							resets(limits.ResetsAtMs),
+						},
+					})
+				)
+			end
+		elseif answer and answer.why then
+			table.insert(above, UI.Text({ Text = answer.why, Color = "t3" }))
+		end
+	end
+	table.insert(
+		above,
+		UI.Table({
+			Columns = LIMIT_COLUMNS,
+			Rows = rows,
+			Empty = if waiting then "asking…" else "no plan limits known: an account billed by use has none",
+		})
+	)
+	return UI.Column({ Children = above })
 end
 
 -- The line above the tabs: the days, the tab and the sum.
-local function header(view: View, tab: string, groups: { Group }): string
+local function header(use: Use, view: View, tab: string, groups: { Group }): string
 	if tab == "limits" then
 		return "plan limits"
 	end
 	local text = plural(view.days, "day") .. " · by " .. tab
+	if use(view.reading) then
+		text ..= " · reading"
+	end
 	if #groups > 0 then
 		local tokens, all = Report.sum(groups)
 		text ..= " · " .. Report.short(tokens) .. " tokens · " .. Report.money(all)
@@ -428,32 +482,18 @@ end
 local function body(use: Use, view: View, win: Window): (string, Node)
 	local tab = use(view.tab)
 	if tab == "limits" then
-		local limits = limitsFor(use, win)
-		local table_ = UI.Table({
-			Columns = LIMIT_COLUMNS,
-			Rows = limitRows(limits),
-			Empty = "no limits reported yet: Claude reports them as you near one",
-		})
-		if limits == nil or not limits.Limited then
-			return header(view, tab, {}), table_
-		end
-		-- The limit that blocks turns now, above the windows.
-		local blocked = UI.Row({
-			Gap = 1,
-			Children = { UI.Text({ Text = "limited ·", Color = "warn" }), resets(limits.ResetsAtMs) },
-		})
-		return header(view, tab, {}), UI.Column({ Children = { blocked, table_ } })
+		return header(use, view, tab, {}), limitsBody(use, view, win)
 	elseif tab == "plugins" then
 		local groups = Report.plugins(use(view.plugins))
-		return header(view, tab, groups),
+		return header(use, view, tab, groups),
 			UI.Table({
 				Columns = PLUGIN_COLUMNS,
 				Rows = groupRows(groups, "tokens", "calls", false),
-				Empty = "no model calls by plugins in these days",
+				Empty = if use(view.reading) then READING else "no model calls by plugins in these days",
 			})
 	elseif tab == "thread" then
 		local groups = use(view.threads)
-		return header(view, tab, groups),
+		return header(use, view, tab, groups),
 			UI.Table({
 				Columns = THREAD_COLUMNS,
 				Rows = groupRows(groups, "cost", "turns", true),
@@ -462,35 +502,20 @@ local function body(use: Use, view: View, win: Window): (string, Node)
 			})
 	end
 	local groups = Report.rollup(use(view.rows), if tab == "model" then "model" else "day")
-	return header(view, tab, groups),
+	return header(use, view, tab, groups),
 		UI.Table({
 			Columns = COLUMNS,
 			Rows = groupRows(groups, "tokens", nil, true),
-			Empty = "no replies from Claude in these days",
+			Empty = if use(view.reading) then READING else "no replies from Claude in these days",
 		})
 end
 
 local HINTS = { { "tab", "next tab" }, { "r", "read again" }, { "esc", "close" } }
 local THREAD_HINTS = { { "enter", "turns" }, { "tab", "next tab" }, { "r", "read again" }, { "esc", "close" } }
 
--- Reads the view's days. One read at a time per window.
-local function read(win: Window, view: View): boolean
-	if view.reading then
-		return false
-	end
-	view.reading = true
-	local since = math.max(0, Tasks:Now() - view.days * DAY_MS)
-	local rows, err = History:Usage({ SinceMs = since }):Await()
-	local plugins, pluginErr = History:PluginUsage({ SinceMs = since }):Await()
-	view.reading = false
-	local failed = err or pluginErr
-	if rows == nil or plugins == nil then
-		UI:Toast(win, "usage: " .. (if failed then failed.message else "no answer"), "warn")
-		return false
-	end
-	view.rows:Set(rows)
-	view.plugins:Set(plugins)
-	local list = threads(since)
+-- The threads with turns in the view's days, and a row of them selected.
+local function showThreads(view: View)
+	local list = threads(math.max(0, Tasks:Now() - view.days * DAY_MS))
 	view.threads:Set(list)
 	local selected = view.selected:Get()
 	local still = false
@@ -500,7 +525,49 @@ local function read(win: Window, view: View): boolean
 	if not still then
 		view.selected:Set(if list[1] then list[1].id else nil)
 	end
-	return true
+end
+
+-- Asks each backend that is on how much of its plan is used, all at once.
+local function askLimits(view: View)
+	for _, backend in enabled(Backends.All:Get()) do
+		local id = backend.Id
+		local function put(answer: Asked)
+			local all = table.clone(view.limits:Get())
+			all[id] = answer
+			view.limits:Set(all)
+		end
+		local before = view.limits:Get()[id]
+		if not (before and before.asking) then
+			put({ asking = true, limits = before and before.limits, why = nil })
+			Backends:Usage(id):Then(function(limits: UsageLimits?, err: H7Error?)
+				put({ asking = false, limits = limits, why = err and err.message })
+			end)
+		end
+	end
+end
+
+-- What the last read gave, so that the screen opens with it.
+local last: { days: number, rows: { UsageRow }, plugins: { PluginUsageRow } }? = nil
+
+-- Reads the view's days. One read at a time per window.
+local function read(win: Window, view: View)
+	if view.reading:Get() then
+		return
+	end
+	view.reading:Set(true)
+	local since = math.max(0, Tasks:Now() - view.days * DAY_MS)
+	local rows, err = History:Usage({ SinceMs = since }):Await()
+	local plugins, pluginErr = History:PluginUsage({ SinceMs = since }):Await()
+	view.reading:Set(false)
+	local failed = err or pluginErr
+	if rows == nil or plugins == nil then
+		UI:Toast(win, "usage: " .. (if failed then failed.message else "no answer"), "warn")
+		return
+	end
+	last = { days = view.days, rows = rows, plugins = plugins }
+	view.rows:Set(rows)
+	view.plugins:Set(plugins)
+	showThreads(view)
 end
 
 local turnsScreen = UI:Screen({
@@ -580,6 +647,9 @@ local screen = UI:Screen({
 					Tasks:Spawn(function()
 						read(win, view)
 					end)
+					if view.tab:Get() == "limits" then
+						askLimits(view)
+					end
 				end
 			end,
 		},
@@ -618,9 +688,8 @@ local screen = UI:Screen({
 })
 
 screen.Closed:Connect(function(win: Window)
-	-- /usage right after esc: the close is heard once the new view is there.
-	local view = views[win.Id]
-	if view and view.opened then
+	-- /usage right after esc: the close is heard once the new one is there.
+	if not screen:IsOpen(win):Get() then
 		views[win.Id] = nil
 	end
 end)
@@ -640,25 +709,32 @@ Input:Command({
 			end
 			days = math.min(n, MAX_DAYS)
 		end
+		local known = if last and last.days == days then last else nil
 		local view: View = {
 			days = days,
-			rows = h7.Root:Value({} :: { UsageRow }),
-			plugins = h7.Root:Value({} :: { PluginUsageRow }),
+			rows = h7.Root:Value(if known then known.rows else {}),
+			plugins = h7.Root:Value(if known then known.plugins else {}),
 			threads = h7.Root:Value({} :: { Group }),
 			tab = h7.Root:Value("day"),
 			selected = h7.Root:Value(nil :: string?),
-			reading = false,
-			opened = false,
+			reading = h7.Root:Value(false),
+			limits = h7.Root:Value({} :: { [string]: Asked }),
 		}
 		views[win.Id] = view
-		-- A command's Run cannot wait: the read is awaited in a task.
-		Tasks:Spawn(function()
-			if read(win, view) then
-				view.opened = true
-				screen:Open(win)
-			elseif views[win.Id] == view then
-				views[win.Id] = nil
+		-- Codex and Claude are started for it: only once its tab shows.
+		local wanted = false
+		view.tab.Changed:Connect(function(tab: string)
+			if tab == "limits" and not wanted then
+				wanted = true
+				askLimits(view)
 			end
+		end)
+		showThreads(view)
+		-- At once: the read takes seconds where there are many chats. A
+		-- command's Run cannot wait, so it is awaited in a task.
+		screen:Open(win)
+		Tasks:Spawn(function()
+			read(win, view)
 		end)
 	end,
 })
