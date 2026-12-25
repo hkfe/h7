@@ -267,11 +267,8 @@ impl Inner {
         let st = self.load(&t).await?;
         let (head_seq, durable_seq, durable_bytes, tail) = {
             let s = lock(st);
-            let tail: Vec<(pb::LogEntry, Hash)> = s
-                .tail
-                .iter()
-                .map(|p| (p.entry.clone(), p.hash))
-                .collect();
+            let tail: Vec<(pb::LogEntry, Hash)> =
+                s.tail.iter().map(|p| (p.entry.clone(), p.hash)).collect();
             (s.head_seq, s.durable_seq, s.durable_bytes, tail)
         };
         if seq > head_seq {
@@ -301,7 +298,11 @@ impl Inner {
             .into());
         }
         all.extend(tail);
-        let at = if seq == 0 { ZERO } else { all[seq as usize - 1].1 };
+        let at = if seq == 0 {
+            ZERO
+        } else {
+            all[seq as usize - 1].1
+        };
         if at != hash {
             return Err(StoreError::HashMismatch { seq }.into());
         }

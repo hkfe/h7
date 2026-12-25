@@ -146,19 +146,28 @@ async fn since_with_wrong_hash_errors() {
         s.append(&a, "msg", b"", vec![i]).await.unwrap();
     }
     let err = s.since(&a, 2, [9; 32]).await.unwrap_err();
-    assert!(matches!(store_err(&err), StoreError::HashMismatch { seq: 2 }));
+    assert!(matches!(
+        store_err(&err),
+        StoreError::HashMismatch { seq: 2 }
+    ));
     let err = s.since(&a, 9, ZERO).await.unwrap_err();
     assert!(matches!(
         store_err(&err),
         StoreError::SeqAhead { seq: 9, head: 5 }
     ));
     let err = s.since(&a, 0, [1; 32]).await.unwrap_err();
-    assert!(matches!(store_err(&err), StoreError::HashMismatch { seq: 0 }));
+    assert!(matches!(
+        store_err(&err),
+        StoreError::HashMismatch { seq: 0 }
+    ));
 
     // Same answers once the entries are on disk.
     s.flush(&a).await.unwrap();
     let err = s.since(&a, 2, [9; 32]).await.unwrap_err();
-    assert!(matches!(store_err(&err), StoreError::HashMismatch { seq: 2 }));
+    assert!(matches!(
+        store_err(&err),
+        StoreError::HashMismatch { seq: 2 }
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]

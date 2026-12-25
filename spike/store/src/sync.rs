@@ -35,7 +35,10 @@ pub(crate) fn spawn_syncer(rt: &tokio::runtime::Handle, inner: Weak<Inner>, wind
 
 /// Syncs `threads`, `PARALLEL` at a time. A thread that fails is marked
 /// dirty again (retried next tick); the first error is returned.
-pub(crate) async fn sync_many(inner: &Arc<Inner>, threads: Vec<Arc<ThreadLog>>) -> anyhow::Result<()> {
+pub(crate) async fn sync_many(
+    inner: &Arc<Inner>,
+    threads: Vec<Arc<ThreadLog>>,
+) -> anyhow::Result<()> {
     let mut set = JoinSet::new();
     let mut first_err = None;
     let mut note = |res: Result<anyhow::Result<()>, tokio::task::JoinError>| {
