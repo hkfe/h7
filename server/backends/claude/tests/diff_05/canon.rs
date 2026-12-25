@@ -7,7 +7,7 @@
 //! "Event mapping from 0.5" table. Every difference this folds away is one
 //! of [`KNOWN_DIVERGENCES`]; anything else stays and shows as a mismatch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use h7_backend::Event as OldEvent;
 use h7_backend_contract::{BackendEvent, EventBody, Level, TurnStatus, Usage, codes};
@@ -113,8 +113,16 @@ pub struct Canon {
     pub t15: bool,
     /// How often each [`KNOWN_DIVERGENCES`] entry was folded away.
     pub folded: BTreeMap<&'static str, usize>,
+    /// How many 0.5 events went into a comparison.
+    pub compared: usize,
     /// Broken 0.6 rules seen (empty when all is well).
     pub violations: Vec<String>,
+    /// Task 15: the subagents 0.6 announced with `SubagentSpawned`.
+    spawned: BTreeSet<String>,
+    /// Task 15: the subagents 0.6 ended with `SubagentFinished`.
+    finished: BTreeSet<String>,
+    /// Each 0.6 `ToolCall` made by a subagent: call id to that agent.
+    calls: BTreeMap<String, String>,
 }
 
 impl Canon {
@@ -132,6 +140,7 @@ impl Canon {
 
     /// A 0.5 event in canonical form.
     pub fn old(&mut self, event: &OldEvent) -> Value {
+        self.compared += 1;
         match event {
             OldEvent::Nested { parent, event } => {
                 json!({"agent": parent, "body": self.old_body(event)})
@@ -155,6 +164,9 @@ impl Canon {
     /// counterpart that the allowlist drops.
     pub fn new_event(&mut self, event: &BackendEvent) -> Option<Value> {
         let mut agent = event.agent.as_ref().map(|a| a.0.clone());
+        if let (EventBody::ToolCall { id, .. }, Some(by)) = (&event.body, &agent) {
+            self.calls.insert(id.clone(), by.clone());
+        }
         let body = match &event.body {
             EventBody::TurnStarted => {
                 self.fold("turn_started");
@@ -165,11 +177,14 @@ impl Canon {
             | EventBody::SubagentFinished { .. }
                 if self.t15 =>
             {
+                self.lifecycle(&event.body);
                 self.fold("subagent_lifecycle");
                 return None;
             }
-            EventBody::ApprovalNeeded { .. } | EventBody::Question { .. }
-                if self.t15 && agent.is_some() =>
+            EventBody::ApprovalNeeded { tool_use_id, .. }
+            | EventBody::Question { tool_use_id, .. }
+                if self.t15
+                    && self.attributed_to_subagent(agent.as_deref(), tool_use_id.as_deref()) =>
             {
                 self.fold("approval_attributed_to_subagent");
                 agent = None;
@@ -202,6 +217,9 @@ impl Canon {
                     "usage": usage.raw,
                     "context_tokens": context_tokens,
                     "context_window": context_window,
+                    // 0.5's cost was an f64 that was 0.0 when the CLI gave
+                    // none; 0.6's None maps back to that, so None and 0.0
+                    // compare equal here by design of the mapping.
                     "cost_usd": cost_usd.unwrap_or(0.0),
                     "duration_ms": duration_ms,
                     "is_error": *status == TurnStatus::Failed,
@@ -246,23 +264,78 @@ impl Canon {
         json!({"type": "notice", "text": text, "level": level_name})
     }
 
-    /// Task 15: on a line where the 0.6 parser finished a subagent, the
-    /// 0.5 `TaskEnded`s it has no `TaskEnded` for were replaced.
-    pub fn replaced_task_ends(&mut self, old: &mut Vec<Value>, new: &[Value], finished: bool) {
-        if !self.t15 || !finished {
+    /// Task 15 rule: an approval or question on a subagent is folded back
+    /// to the main agent only when `agent` is a subagent 0.6 spawned and
+    /// `tool_use_id` is a call that same subagent made. Any other agent on
+    /// it (a wrong or made-up one) stays and shows as a mismatch.
+    fn attributed_to_subagent(&self, agent: Option<&str>, tool_use_id: Option<&str>) -> bool {
+        match (agent, tool_use_id) {
+            (Some(agent), Some(call)) => {
+                self.spawned.contains(agent)
+                    && self.calls.get(call).map(String::as_str) == Some(agent)
+            }
+            _ => false,
+        }
+    }
+
+    /// Task 15 ordering: a subagent is spawned once, reports progress and
+    /// finishes only after its spawn, and finishes at most once.
+    fn lifecycle(&mut self, body: &EventBody) {
+        match body {
+            EventBody::SubagentSpawned { id, .. } => {
+                if !self.spawned.insert(id.0.clone()) {
+                    self.violations
+                        .push(format!("subagent {} spawned twice", id.0));
+                }
+            }
+            EventBody::SubagentProgress { id, .. } => {
+                if !self.spawned.contains(&id.0) {
+                    self.violations
+                        .push(format!("progress for subagent {} before its spawn", id.0));
+                }
+                if self.finished.contains(&id.0) {
+                    self.violations
+                        .push(format!("progress for subagent {} after it finished", id.0));
+                }
+            }
+            EventBody::SubagentFinished { id, .. } => {
+                if !self.spawned.contains(&id.0) {
+                    self.violations
+                        .push(format!("subagent {} finished before its spawn", id.0));
+                }
+                if !self.finished.insert(id.0.clone()) {
+                    self.violations
+                        .push(format!("subagent {} finished twice", id.0));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Task 15: a 0.5 `TaskEnded` whose `tool_use_id` (or `task_id`) is a
+    /// subagent 0.6 has finished, and that 0.6 did not emit itself, was
+    /// replaced by that `SubagentFinished`. Checked per event: any other
+    /// `TaskEnded` (a background Bash task's, say) must still match.
+    /// Call after every 0.6 event of `new` went through [`Canon::new_event`].
+    pub fn replaced_task_ends(&mut self, old: &mut Vec<Value>, new: &[Value]) {
+        if !self.t15 {
             return;
         }
+        let finished = &self.finished;
+        let replaced = |event: &Value| {
+            let body = &event["body"];
+            body["type"] == "task_ended"
+                && !new.contains(event)
+                && [&body["tool_use_id"], &body["task_id"]]
+                    .iter()
+                    .any(|id| id.as_str().is_some_and(|id| finished.contains(id)))
+        };
         let before = old.len();
-        old.retain(|event| event["body"]["type"] != "task_ended" || new.contains(event));
+        old.retain(|event| !replaced(event));
         for _ in old.len()..before {
             self.fold("task_ended_to_subagent_finished");
         }
     }
-}
-
-/// Whether `events` hold a `SubagentFinished`.
-pub fn finishes_subagent(events: &[BackendEvent]) -> bool {
-    (events.iter()).any(|e| matches!(e.body, EventBody::SubagentFinished { .. }))
 }
 
 /// A readable account of where two canonical event lists part.

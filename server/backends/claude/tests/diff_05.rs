@@ -70,12 +70,17 @@ fn corpus() -> &'static [Fixture] {
 }
 
 /// Feeds `lines` to a fresh pair; panics with the first difference.
-fn diff_lines(name: &str, setup: Setup, lines: &[String]) -> BTreeMap<&'static str, usize> {
+/// Returns the folds and how many 0.5 events were compared.
+fn diff_lines(
+    name: &str,
+    setup: Setup,
+    lines: &[String],
+) -> (BTreeMap<&'static str, usize>, usize) {
     let mut pair = Pair::new(setup, t15());
     if let Err(e) = pair.lines(lines.iter().map(String::as_str)) {
         panic!("{name} ({setup:?}): {e}");
     }
-    pair.canon.folded
+    (pair.canon.folded, pair.canon.compared)
 }
 
 fn diff_stream(name: &str, bytes: &[u8], cuts: &[usize], max: usize, setup: Setup) {
@@ -111,17 +116,34 @@ fn the_fixtures_are_all_there() {
 #[test]
 fn every_fixture_matches_line_by_line() {
     let mut folded: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut compared = 0;
     for fixture in corpus() {
         let lines = fixture.lines();
+        let mut in_fixture = 0;
         for setup in pair::setups() {
-            for (name, n) in diff_lines(&fixture.name, setup, &lines) {
+            let (folds, n) = diff_lines(&fixture.name, setup, &lines);
+            in_fixture += n;
+            for (name, n) in folds {
                 *folded.entry(name).or_default() += n;
             }
         }
+        assert!(in_fixture > 0, "{}: no 0.5 events compared", fixture.name);
+        compared += in_fixture;
     }
-    eprintln!("allowlisted differences folded (all fixtures, all setups):");
+    eprintln!(
+        "{compared} 0.5 events compared; allowlisted differences folded (all fixtures, all setups):"
+    );
     for (name, citation) in KNOWN_DIVERGENCES {
         eprintln!("  {name}: {} ({citation})", folded.get(name).unwrap_or(&0));
+    }
+    // Not vacuous: a harness slip that compares nothing, or a canon that
+    // folds everything away, fails here instead of passing quietly.
+    assert!(compared > 100, "only {compared} 0.5 events compared");
+    for name in ["turn_ended_fields", "coded_notice", "started_mode"] {
+        assert!(
+            folded.get(name).copied().unwrap_or(0) > 0,
+            "{name} never folded"
+        );
     }
 }
 
@@ -267,13 +289,13 @@ fn unknown_types_subtypes_blocks_and_parents() {
             mutate::set(&mut value, &path, new);
             out.push(value.to_string().into_bytes());
         };
-        for name in mutate::UNKNOWN_TYPES {
+        for name in mutate::TYPE_NAMES {
             with(&["type"], json!(name));
             with(&["event", "type"], json!(name));
             with(&["event", "delta", "type"], json!(name));
             with(&["event", "content_block", "type"], json!(name));
         }
-        for name in mutate::UNKNOWN_SUBTYPES {
+        for name in mutate::SUBTYPE_NAMES {
             with(&["subtype"], json!(name));
             with(&["request", "subtype"], json!(name));
             with(&["response", "subtype"], json!(name));
@@ -642,8 +664,8 @@ proptest! {
     /// Typed lines with random JSON where each part goes.
     #[test]
     fn random_values_in_known_shapes_match(
-        kind in prop::sample::select(mutate::UNKNOWN_TYPES.to_vec()),
-        subtype in prop::sample::select(mutate::UNKNOWN_SUBTYPES.to_vec()),
+        kind in prop::sample::select(mutate::TYPE_NAMES.to_vec()),
+        subtype in prop::sample::select(mutate::SUBTYPE_NAMES.to_vec()),
         parts in prop::collection::vec((prop::sample::select(vec![
             "message", "event", "request", "response", "rate_limit_info", "parent_tool_use_id",
             "usage", "modelUsage", "content", "output", "data", "compact_metadata", "is_error",

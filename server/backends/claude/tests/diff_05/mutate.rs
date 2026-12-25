@@ -195,8 +195,10 @@ fn write_shuffled(value: &Value, rng: &mut Rng, out: &mut String) {
     }
 }
 
-/// Type names no Claude Code writes, and real ones in the wrong place.
-pub const UNKNOWN_TYPES: &[&str] = &[
+/// Type names: ones no Claude Code writes, and every real one (so a
+/// mutation can put a real type in the wrong place). The known ones must
+/// stay: `random_values_in_known_shapes_match` draws from this list.
+pub const TYPE_NAMES: &[&str] = &[
     "",
     "unknown_kind",
     "Assistant",
@@ -216,7 +218,8 @@ pub const UNKNOWN_TYPES: &[&str] = &[
     "\u{1F600}",
 ];
 
-pub const UNKNOWN_SUBTYPES: &[&str] = &[
+/// Subtype names, unknown and every real one (see [`TYPE_NAMES`]).
+pub const SUBTYPE_NAMES: &[&str] = &[
     "",
     "init",
     "compact_boundary",
@@ -356,9 +359,9 @@ pub fn mutate(line: &str, kind: Kind, rng: &mut Rng) -> Vec<u8> {
                 "subtype"
             };
             let names = if kind == Kind::UnknownType {
-                UNKNOWN_TYPES
+                TYPE_NAMES
             } else {
-                UNKNOWN_SUBTYPES
+                SUBTYPE_NAMES
             };
             let mut at: Vec<Vec<Step>> = (paths(&value).into_iter())
                 .filter(|p| p.last() == Some(&Step::Key(key.into())))

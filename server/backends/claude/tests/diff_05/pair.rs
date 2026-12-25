@@ -129,8 +129,7 @@ impl Pair {
         let new = guarded("0.6", line, || self.new.line(line))?;
         let mut old: Vec<Value> = old.iter().map(|e| self.canon.old(e)).collect();
         let new_canon: Vec<Value> = new.iter().filter_map(|e| self.canon.new_event(e)).collect();
-        self.canon
-            .replaced_task_ends(&mut old, &new_canon, canon::finishes_subagent(&new));
+        self.canon.replaced_task_ends(&mut old, &new_canon);
         if let Some(violation) = self.canon.violations.first() {
             return Err(format!(
                 "0.6 broke a rule: {violation}\non line {}",
@@ -287,7 +286,7 @@ pub fn stream(
     new_replies.extend(StreamParser::take_replies(&mut parser));
     check_turn_starts(&events)?;
     let got: Vec<Value> = events.iter().filter_map(|e| canon.new_event(e)).collect();
-    canon.replaced_task_ends(&mut expected, &got, canon::finishes_subagent(&events));
+    canon.replaced_task_ends(&mut expected, &got);
     if let Some(violation) = canon.violations.first() {
         return Err(format!("0.6 stream broke a rule: {violation}"));
     }
