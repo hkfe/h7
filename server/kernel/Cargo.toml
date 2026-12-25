@@ -22,8 +22,13 @@ prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
 toml.workspace = true
+
+[[bench]]
+name = "types"
+harness = false
 
 [lints]
 workspace = true
