@@ -446,7 +446,7 @@ path = 1
 [messages."h7.svc.git.Worktree".types]
 bare = "bool"
 branch = "string?"
-head = "string"
+head = "string?"
 locked = "bool"
 path = "string"
 
