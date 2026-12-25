@@ -378,7 +378,10 @@ async fn append_is_busy_not_blocking_when_tail_is_full() {
 
     // One entry bigger than the cap still fits in an empty tail.
     let b = addr(2);
-    assert_eq!(s.append(&b, "blob", b"", vec![7; 5 << 20]).await.unwrap(), 1);
+    assert_eq!(
+        s.append(&b, "blob", b"", vec![7; 5 << 20]).await.unwrap(),
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
