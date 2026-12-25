@@ -220,8 +220,9 @@ impl Proc {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|error| io::Error::other(format!("Proc::spawn needs a Tokio runtime: {error}")))?;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+            io::Error::other(format!("Proc::spawn needs a Tokio runtime: {error}"))
+        })?;
         let mut command = Command::new(bin);
         command
             .args(args)
@@ -239,11 +240,15 @@ impl Proc {
             command.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = command.spawn().map_err(|error| {
-            io::Error::new(error.kind(), format!("cannot start {}: {error}", bin.display()))
+            io::Error::new(
+                error.kind(),
+                format!("cannot start {}: {error}", bin.display()),
+            )
         })?;
-        let name = bin
-            .file_name()
-            .map_or_else(|| bin.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = bin.file_name().map_or_else(
+            || bin.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let missing = |pipe: &str| io::Error::other(format!("{name} has no {pipe} pipe"));
         let stdin = child.stdin.take().ok_or_else(|| missing("stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| missing("stdout"))?;
@@ -288,7 +293,10 @@ impl Proc {
     /// Writes `line` and a newline to stdin and flushes it.
     pub async fn write_line(&mut self, line: &str) -> io::Result<()> {
         let stdin = self.stdin.as_mut().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, format!("{} stdin is closed", self.name))
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                format!("{} stdin is closed", self.name),
+            )
         })?;
         stdin.write_all(format!("{line}\n").as_bytes()).await?;
         stdin.flush().await
@@ -328,7 +336,9 @@ impl Proc {
 
 /// A poisoned lock still holds bytes worth showing.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Scenarios not buildable yet, each with what it waits for: the crate,
@@ -358,12 +368,6 @@ pub const PENDING: &[(&str, &str)] = &[
         "gateway-reconnect",
         "needs h7-wire link and handshake (Plan 3) and the gateway (Plan 8 Task 18, scaffold #1036)",
     ),
-    (
-        "thread-system",
-        "needs the thread system (Plan 9 Task 18)",
-    ),
-    (
-        "serve",
-        "needs h7-server-06 serve (Plan 11b Task 12)",
-    ),
+    ("thread-system", "needs the thread system (Plan 9 Task 18)"),
+    ("serve", "needs h7-server-06 serve (Plan 11b Task 12)"),
 ];

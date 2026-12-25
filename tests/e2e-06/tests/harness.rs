@@ -89,7 +89,12 @@ async fn proc_replays_the_tools_scenario_to_its_result() {
     scenario("tools", &chat).unwrap();
     let mut proc = Proc::spawn(
         &fake,
-        ["--output-format", "stream-json", "--input-format", "stream-json"],
+        [
+            "--output-format",
+            "stream-json",
+            "--input-format",
+            "stream-json",
+        ],
         &chat,
         &[home.env()],
     )
@@ -110,7 +115,11 @@ async fn proc_replays_the_tools_scenario_to_its_result() {
             break;
         }
     }
-    assert_eq!(kinds.first().map(String::as_str), Some("system"), "{kinds:?}");
+    assert_eq!(
+        kinds.first().map(String::as_str),
+        Some("system"),
+        "{kinds:?}"
+    );
     let status = proc.wait().await.unwrap();
     assert!(status.success(), "{status:?}: {}", proc.stderr());
     let log = std::fs::read_to_string(chat.join("fake-claude.log")).unwrap();
@@ -132,7 +141,11 @@ async fn next_line_times_out_on_a_stalled_fake_claude() {
     assert_eq!(error.kind(), ErrorKind::TimedOut, "{error}");
     assert!(error.to_string().contains("fake-claude"), "{error}");
     // It gave up at the limit, well before the fake's own 30 s exit.
-    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
     proc.kill().await.unwrap();
 }
 

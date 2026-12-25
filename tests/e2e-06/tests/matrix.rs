@@ -12,7 +12,10 @@ fn every_pending_scenario_is_skipped_with_its_plan() {
     let mut names = BTreeSet::new();
     for (scenario, reason) in PENDING {
         assert!(names.insert(*scenario), "{scenario} is listed twice");
-        assert!(reason.contains("Plan "), "{scenario}: {reason} names no plan");
+        assert!(
+            reason.contains("Plan "),
+            "{scenario}: {reason} names no plan"
+        );
         assert!(!scenario.contains(char::is_whitespace), "{scenario:?}");
         skip(scenario, reason);
     }
