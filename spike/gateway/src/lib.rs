@@ -2,8 +2,10 @@
 //!
 //! Folds thread log entries into a [`StateTree`] of derived properties and
 //! replicates it to clients over WebSocket and a local pipe. A client
-//! subscribes to an address pattern with the last version it saw, gets the
-//! props changed since then as a snapshot, then live deltas. Each session
+//! subscribes to an address pattern with the last version and epoch it
+//! saw, gets the props changed since then as a snapshot, then live deltas.
+//! Versions restart with every gateway lifetime, so a subscribe whose
+//! epoch is missing or from another lifetime gets the full snapshot. Each session
 //! has a bounded queue that coalesces by `(addr, prop)`, so a slow client
 //! only slows itself and never makes the gateway grow.
 //!
@@ -19,8 +21,9 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::{Bytes, BytesMut};
 use futures_util::{Sink, SinkExt, Stream, StreamExt, future};
@@ -46,6 +49,9 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// How long a refused client should wait before retrying.
 pub const BUSY_RETRY_MS: u64 = 100;
 
+/// Pause after a failed accept (EMFILE, ECONNABORTED...) before the next.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
+
 #[derive(Clone, Debug)]
 pub struct GatewayConfig {
     /// Live deltas queued per session before coalescing turns into a resync.
@@ -56,6 +62,9 @@ pub struct GatewayConfig {
     pub control_queue: usize,
     /// Bytes tungstenite buffers before it writes to the socket.
     pub ws_write_buffer: usize,
+    /// A WS connection that has not finished its handshake by then is
+    /// dropped and its session slot freed.
+    pub handshake_timeout: Duration,
 }
 
 impl Default for GatewayConfig {
@@ -65,6 +74,7 @@ impl Default for GatewayConfig {
             max_sessions: 1024,
             control_queue: 64,
             ws_write_buffer: 16 * 1024,
+            handshake_timeout: Duration::from_secs(5),
         }
     }
 }
@@ -85,6 +95,11 @@ pub struct GatewayStats {
     pub resyncs: u64,
     /// Connections refused with `BUSY`.
     pub busy: u64,
+    /// Log entries that arrived after a seq gap (applied anyway; the real
+    /// replicator would fetch the gap first).
+    pub gaps: u64,
+    /// Log entries whose payload could not be read.
+    pub skipped: u64,
 }
 
 /// Handles a `CALL` that is not a subscribe (Task 7 routes sends here).
@@ -102,6 +117,8 @@ pub struct Gateway(Arc<Inner>);
 
 pub(crate) struct Inner {
     store: Arc<dyn LogStore>,
+    /// Random per gateway lifetime; versions from another epoch are void.
+    pub(crate) epoch: u64,
     cfg: GatewayConfig,
     tree: Mutex<StateTree>,
     /// Subscribed sessions. Lock order: tree, then subs, then an outbox.
@@ -124,6 +141,8 @@ impl Gateway {
     pub fn with_config(store: Arc<dyn LogStore>, cfg: GatewayConfig) -> Self {
         Gateway(Arc::new(Inner {
             store,
+            // Nonzero, so a client's "no epoch yet" (0) never matches.
+            epoch: RandomState::new().hash_one(new_id()) | 1,
             cfg,
             tree: Mutex::new(StateTree::default()),
             subs: Mutex::new(Vec::new()),
@@ -187,9 +206,17 @@ impl Gateway {
         lock(&self.0.tree).version()
     }
 
+    /// This gateway lifetime's epoch, sent in every subscribe reply.
+    pub fn epoch(&self) -> u64 {
+        self.0.epoch
+    }
+
     pub fn stats(&self) -> GatewayStats {
         let i = &self.0;
+        let (gaps, skipped) = lock(&i.tree).anomalies();
         GatewayStats {
+            gaps,
+            skipped,
             sessions: i.active.load(Ordering::Relaxed),
             published: i.published.load(Ordering::Relaxed),
             deltas: i.deltas.load(Ordering::Relaxed),
@@ -208,15 +235,22 @@ impl Gateway {
     /// Serves WebSocket clients on an already bound listener.
     pub async fn serve_ws_listener(&self, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
         let write_buffer = self.0.cfg.ws_write_buffer;
+        let handshake_timeout = self.0.cfg.handshake_timeout;
         loop {
-            let (tcp, _) = listener.accept().await?;
+            let tcp = match listener.accept().await {
+                Ok((tcp, _)) => tcp,
+                Err(e) => {
+                    accept_failed(&e).await;
+                    continue;
+                }
+            };
             let _ = tcp.set_nodelay(true);
             let admitted = self.admit();
             let inner = self.0.clone();
             tokio::spawn(async move {
                 let cfg = WebSocketConfig::default().write_buffer_size(write_buffer);
-                let Ok(ws) = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg)).await
-                else {
+                let handshake = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg));
+                let Ok(Ok(ws)) = tokio::time::timeout(handshake_timeout, handshake).await else {
                     if admitted {
                         inner.active.fetch_sub(1, Ordering::Relaxed);
                     }
@@ -234,11 +268,25 @@ impl Gateway {
         let name = name.to_ns_name::<GenericNamespaced>()?;
         let listener = ListenerOptions::new().name(name).create_tokio()?;
         loop {
-            let conn = listener.accept().await?;
-            let admitted = self.admit();
-            let (sink, stream) = pipe_transport(conn);
-            tokio::spawn(run_or_refuse(self.0.clone(), admitted, sink, stream));
+            match listener.accept().await {
+                Ok(conn) => {
+                    let gw = self.clone();
+                    tokio::spawn(async move { gw.serve_io(conn).await });
+                }
+                Err(e) => accept_failed(&e).await,
+            }
         }
+    }
+
+    /// Serves one client over any byte stream, framed like the pipe
+    /// (length-prefixed envelopes). Returns when the connection ends.
+    pub async fn serve_io<T>(&self, io: T)
+    where
+        T: AsyncRead + AsyncWrite + Send + 'static,
+    {
+        let admitted = self.admit();
+        let (sink, stream) = pipe_transport(io);
+        run_or_refuse(self.0.clone(), admitted, sink, stream).await;
     }
 
     /// Counts a new connection in, unless the gateway is full.
@@ -251,6 +299,13 @@ impl Gateway {
             })
             .is_ok()
     }
+}
+
+/// A failed accept is usually transient under load: note it, pause, and
+/// keep serving.
+async fn accept_failed(e: &io::Error) {
+    eprintln!("gateway: accept failed: {e}");
+    tokio::time::sleep(ACCEPT_BACKOFF).await;
 }
 
 async fn run_or_refuse(
@@ -332,6 +387,21 @@ pub(crate) fn envelope(
     cause: Vec<u8>,
     payload: serde_json::Value,
 ) -> pb::Envelope {
+    envelope_raw(
+        kind,
+        to,
+        cause,
+        serde_json::to_vec(&payload).unwrap_or_default(),
+    )
+}
+
+/// A gateway envelope with an already serialized payload.
+pub(crate) fn envelope_raw(
+    kind: pb::Kind,
+    to: String,
+    cause: Vec<u8>,
+    payload: Vec<u8>,
+) -> pb::Envelope {
     pb::Envelope {
         ver: 1,
         kind: kind as i32,
@@ -340,7 +410,7 @@ pub(crate) fn envelope(
         to,
         grant: Vec::new(),
         cause,
-        payload: serde_json::to_vec(&payload).unwrap_or_default(),
+        payload,
     }
 }
 

@@ -2,17 +2,21 @@
 //! snapshot then live deltas, reconnect catch-up, slow-client coalescing,
 //! and WS and pipe parity.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use bytes::Bytes;
+use futures_util::{SinkExt, StreamExt};
+use prost::Message as _;
 use serde_json::{Value, json};
 use spike_core::{Address, BoxFut, Hash, LogStore, entry_hash, pb};
-use spike_gateway::client::Client;
-use spike_gateway::{Delta, Gateway, GatewayConfig, StateTree};
+use spike_gateway::client::{CLIENT_ADDR, Client};
+use spike_gateway::{Delta, GATEWAY_ADDR, Gateway, GatewayConfig, MAX_FRAME, StateTree};
 use tokio::net::{TcpListener, TcpSocket};
 use tokio::time::timeout;
+use tokio_util::codec::{FramedRead, FramedWrite, LengthDelimitedCodec};
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -222,7 +226,7 @@ async fn subscribe_gets_snapshot_then_live() {
     gw.publish(&t, &entry(2, "tokens", r#"{"n":5}"#));
 
     let mut c = Client::connect_ws(addr).await.unwrap();
-    let reply = c.subscribe("thread/42/**", 0).await.unwrap();
+    let reply = c.subscribe("thread/42/**", 0, 0).await.unwrap();
     assert_eq!(reply.count, 3);
     assert_eq!(reply.seq, gw.version());
     let snap = take(&mut c, reply.count).await;
@@ -245,7 +249,7 @@ async fn pattern_filters_other_threads() {
     let gw = gateway(GatewayConfig::default());
     let addr = serve_ws(&gw).await;
     let mut c = Client::connect_ws(addr).await.unwrap();
-    assert_eq!(c.subscribe("thread/42/**", 0).await.unwrap().count, 0);
+    assert_eq!(c.subscribe("thread/42/**", 0, 0).await.unwrap().count, 0);
 
     let (t42, t43) = (th(42), th(43));
     gw.publish(&t43, &entry(1, "send", ""));
@@ -286,7 +290,9 @@ async fn reconnect_with_last_seq_gets_only_new() {
     }
 
     let mut c = Client::connect_ws(addr).await.unwrap();
-    let reply = c.subscribe("thread/42/**", 0).await.unwrap();
+    let reply = c.subscribe("thread/42/**", 0, 0).await.unwrap();
+    let epoch = reply.epoch;
+    assert_eq!(epoch, gw.epoch());
     assert_eq!(reply.count, 3);
     let snap = take(&mut c, reply.count).await;
     let m = snap.iter().map(|d| d.seq).max().unwrap();
@@ -296,7 +302,7 @@ async fn reconnect_with_last_seq_gets_only_new() {
     gw.publish(&t, &entry(7, "subagent_start", r#"{"id":"a"}"#));
 
     let mut c = Client::connect_ws(addr).await.unwrap();
-    let reply = c.subscribe("thread/42/**", m).await.unwrap();
+    let reply = c.subscribe("thread/42/**", m, epoch).await.unwrap();
     assert_eq!(reply.count, 2);
     let new = take(&mut c, reply.count).await;
     assert!(new.iter().all(|d| d.seq > m), "{new:?}");
@@ -308,7 +314,7 @@ async fn reconnect_with_last_seq_gets_only_new() {
     );
 
     let mut c = Client::connect_ws(addr).await.unwrap();
-    let reply = c.subscribe("thread/42/**", 0).await.unwrap();
+    let reply = c.subscribe("thread/42/**", 0, 0).await.unwrap();
     let full = gw.snapshot("thread/42/**");
     assert_eq!(reply.count, full.len() as u64);
     assert_eq!(folded(&take(&mut c, reply.count).await), folded(&full));
@@ -328,7 +334,7 @@ async fn slow_client_coalesces_not_grows() {
     sock.set_recv_buffer_size(4096).unwrap();
     let tcp = sock.connect(addr).await.unwrap();
     let mut c = Client::ws_over(tcp).await.unwrap();
-    assert_eq!(c.subscribe("**", 0).await.unwrap().count, 0);
+    assert_eq!(c.subscribe("**", 0, 0).await.unwrap().count, 0);
 
     // The client stops reading: the writer parks on a full socket.
     let t = th(1);
@@ -351,7 +357,9 @@ async fn slow_client_coalesces_not_grows() {
     println!("slow client stats: {stats:?}");
     assert!(stats.queue_high_water <= CAP, "{stats:?}");
     assert!(stats.queue_high_water > 0, "{stats:?}");
-    assert!(stats.coalesced + stats.resyncs > 0, "{stats:?}");
+    // 100 new agent keys cannot fit a CAP-32 queue: only a parked writer
+    // makes the session overflow into a resync.
+    assert!(stats.resyncs > 0, "{stats:?}");
 
     // On read, the latest values are all there.
     let mut map = Folded::new();
@@ -363,14 +371,19 @@ async fn slow_client_coalesces_not_grows() {
                 get(map, &t.child("agent", &id.to_string()), "status") == Some(&json!("running"))
             })
     };
+    let mut received = 0u64;
     while !complete(&map) {
         let d = next(&mut c).await;
         assert!(d.seq > last, "seq went back: {} after {last}", d.seq);
         last = d.seq;
         fold(&mut map, &d);
+        received += 1;
     }
     assert_eq!(last, gw.version());
     assert!(gw.stats().queue_high_water <= CAP);
+    // Uncoalesced this would be over 50,000 events (one per send).
+    println!("slow client received {received} deltas");
+    assert!(received < 5_000, "received {received} deltas");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -380,8 +393,8 @@ async fn pipe_and_ws_see_same_deltas() {
     let name = serve_pipe(&gw).await;
     let mut ws = Client::connect_ws(addr).await.unwrap();
     let mut pipe = connect_pipe(&name).await;
-    assert_eq!(ws.subscribe("**", 0).await.unwrap().count, 0);
-    assert_eq!(pipe.subscribe("**", 0).await.unwrap().count, 0);
+    assert_eq!(ws.subscribe("**", 0, 0).await.unwrap().count, 0);
+    assert_eq!(pipe.subscribe("**", 0, 0).await.unwrap().count, 0);
 
     let (a, b) = (th(1), th(2));
     let mut seqs = HashMap::new();
@@ -463,7 +476,7 @@ async fn too_many_sessions_is_busy() {
     });
     let addr = serve_ws(&gw).await;
     let mut first = Client::connect_ws(addr).await.unwrap();
-    first.subscribe("**", 0).await.unwrap();
+    first.subscribe("**", 0, 0).await.unwrap();
 
     let mut second = Client::connect_ws(addr).await.unwrap();
     let env = timeout(WAIT, second.recv()).await.unwrap().unwrap();
@@ -472,4 +485,201 @@ async fn too_many_sessions_is_busy() {
     assert!(payload["retry_after_ms"].as_u64().is_some());
     assert_eq!(gw.stats().busy, 1);
     assert_eq!(gw.stats().sessions, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restart_ignores_last_seq_of_old_epoch() {
+    let store = Arc::new(MemStore::default());
+    let (t1, t2) = (th(1), th(2));
+    for _ in 0..20 {
+        store.append(&t2, "tokens", &[], b"1".to_vec()).await.unwrap();
+    }
+    store.append(&t1, "send", &[], vec![]).await.unwrap();
+    store.append(&t1, "tokens", &[], b"5".to_vec()).await.unwrap();
+
+    // Old lifetime hydrates thread 2 first.
+    let old = Gateway::new(store.clone());
+    old.hydrate(&t2).await.unwrap();
+    old.hydrate(&t1).await.unwrap();
+    let mut c = Client::connect_ws(serve_ws(&old).await).await.unwrap();
+    let r = c.subscribe("**", 0, 0).await.unwrap();
+    let snap = take(&mut c, r.count).await;
+    let m = snap.iter().map(|d| d.seq).max().unwrap();
+    let mut map = folded(&snap);
+    drop(c);
+
+    // While the client is away thread 1 ends its turn and the gateway
+    // restarts, hydrating in the other order.
+    store.append(&t1, "turn_end", &[], vec![]).await.unwrap();
+    let new = Gateway::new(store.clone());
+    new.hydrate(&t1).await.unwrap();
+    new.hydrate(&t2).await.unwrap();
+    assert!(new.version() > m, "the case a bare last_seq gets wrong");
+    assert_ne!(new.epoch(), r.epoch);
+
+    let addr = serve_ws(&new).await;
+    let mut c = Client::connect_ws(addr).await.unwrap();
+    let r2 = c.subscribe("**", m, r.epoch).await.unwrap();
+    let full = new.snapshot("**");
+    assert_eq!(r2.count, full.len() as u64);
+    for d in take(&mut c, r2.count).await {
+        fold(&mut map, &d);
+    }
+    assert_eq!(map, folded(&full));
+    assert_eq!(get(&map, &t1, "status"), Some(&json!("idle")));
+
+    // Within one lifetime the watermark still resumes.
+    let mut c = Client::connect_ws(addr).await.unwrap();
+    assert_eq!(c.subscribe("**", r2.seq, r2.epoch).await.unwrap().count, 0);
+}
+
+#[test]
+fn snapshots_scale_with_the_answer_not_the_tree() {
+    let mut tree = StateTree::default();
+    for i in 0..100_000 {
+        tree.apply(&th(i), &entry(1, "send", ""));
+    }
+    let t = Instant::now();
+    let narrow = tree.snapshot("thread/42/**");
+    let narrow_time = t.elapsed();
+    let t = Instant::now();
+    let recent = tree.snapshot_since("**", tree.version() - 10);
+    let recent_time = t.elapsed();
+    println!("100k threads: narrow snapshot {narrow_time:?}, last 10 changes {recent_time:?}");
+    assert_eq!(narrow.len(), 2);
+    assert_eq!(recent.len(), 10);
+    assert_increasing(&recent);
+    assert!(narrow_time < Duration::from_millis(20), "{narrow_time:?}");
+    assert!(recent_time < Duration::from_millis(20), "{recent_time:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publish_stays_fast_while_slow_client_resyncs() {
+    const THREADS: u32 = 100_000;
+    const UPDATED: u32 = 5_000;
+    let gw = gateway(GatewayConfig {
+        session_queue: 32,
+        ..GatewayConfig::default()
+    });
+    for i in 0..THREADS {
+        gw.publish(&th(i), &entry(1, "send", ""));
+    }
+    let addr = serve_ws(&gw).await;
+    let sock = TcpSocket::new_v4().unwrap();
+    sock.set_recv_buffer_size(4096).unwrap();
+    let mut c = Client::ws_over(sock.connect(addr).await.unwrap())
+        .await
+        .unwrap();
+    let r = c.subscribe("**", gw.version(), gw.epoch()).await.unwrap();
+    assert_eq!(r.count, 0);
+
+    // A client that reads, but slower than the gateway publishes.
+    let reader = tokio::spawn(async move {
+        let mut done = HashSet::new();
+        let mut last = 0;
+        while done.len() < UPDATED as usize {
+            let d = next(&mut c).await;
+            assert!(d.seq > last, "seq went back: {} after {last}", d.seq);
+            last = d.seq;
+            if d.prop == "messages" && d.value == json!(2) {
+                done.insert(d.addr);
+            }
+        }
+        last
+    });
+
+    let mut worst = Duration::ZERO;
+    for i in 0..UPDATED {
+        let t = Instant::now();
+        gw.publish(&th(i), &entry(2, "send", ""));
+        worst = worst.max(t.elapsed());
+    }
+    let last = timeout(Duration::from_secs(60), reader)
+        .await
+        .expect("client never caught up")
+        .unwrap();
+    let stats = gw.stats();
+    println!("worst publish {worst:?} with a resyncing client: {stats:?}");
+    assert!(stats.resyncs > 0, "{stats:?}");
+    assert_eq!(last, gw.version());
+    assert!(worst < Duration::from_millis(50), "worst publish {worst:?}");
+}
+
+#[test]
+fn tokens_saturate_instead_of_panicking() {
+    let mut tree = StateTree::default();
+    let t = th(1);
+    tree.apply(&t, &entry(1, "tokens", &u64::MAX.to_string()));
+    tree.apply(&t, &entry(2, "tokens", "1"));
+    let map = folded(&tree.snapshot("**"));
+    assert_eq!(get(&map, &t, "tokens"), Some(&json!(u64::MAX)));
+}
+
+#[test]
+fn stats_count_gaps_and_unreadable_entries() {
+    let gw = gateway(GatewayConfig::default());
+    let t = th(1);
+    gw.publish(&t, &entry(1, "send", ""));
+    gw.publish(&t, &entry(5, "send", ""));
+    gw.publish(&t, &entry(6, "tokens", "not json"));
+    let stats = gw.stats();
+    assert_eq!((stats.gaps, stats.skipped), (1, 1), "{stats:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stalled_handshake_frees_its_slot() {
+    let gw = gateway(GatewayConfig {
+        max_sessions: 1,
+        handshake_timeout: Duration::from_millis(200),
+        ..GatewayConfig::default()
+    });
+    let addr = serve_ws(&gw).await;
+    // Takes the only slot and never sends a handshake.
+    let _idle = tokio::net::TcpStream::connect(addr).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    let mut c = Client::connect_ws(addr).await.unwrap();
+    let r = timeout(WAIT, c.subscribe("**", 0, 0)).await.unwrap();
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(gw.stats().busy, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn half_closed_client_still_gets_its_reply() {
+    let gw = gateway(GatewayConfig::default());
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let g = gw.clone();
+    let server = tokio::spawn(async move { g.serve_io(server_io).await });
+
+    let codec = || {
+        LengthDelimitedCodec::builder()
+            .max_frame_length(MAX_FRAME)
+            .new_codec()
+    };
+    let (rd, wr) = tokio::io::split(client_io);
+    let (mut rd, mut wr) = (FramedRead::new(rd, codec()), FramedWrite::new(wr, codec()));
+    let call = pb::Envelope {
+        ver: 1,
+        kind: pb::Kind::Call as i32,
+        id: vec![1, 2, 3],
+        from: CLIENT_ADDR.to_owned(),
+        to: GATEWAY_ADDR.to_owned(),
+        grant: vec![],
+        cause: vec![],
+        payload: br#"{"hello":1}"#.to_vec(),
+    };
+    wr.send(Bytes::from(call.encode_to_vec())).await.unwrap();
+    // Half-close: no more calls, but still reading.
+    wr.close().await.unwrap();
+
+    let frame = timeout(WAIT, rd.next())
+        .await
+        .expect("timed out waiting for the reply")
+        .expect("connection closed before the reply")
+        .unwrap();
+    let reply = pb::Envelope::decode(frame.freeze()).unwrap();
+    assert_eq!(reply.kind, pb::Kind::Reply as i32);
+    assert_eq!(reply.cause, vec![1, 2, 3]);
+    timeout(WAIT, server).await.unwrap().unwrap();
+    assert_eq!(gw.stats().sessions, 0);
 }

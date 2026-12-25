@@ -16,11 +16,12 @@ use crate::{Delta, FrameSink, FrameStream, encode, new_id, pipe_transport, ws_tr
 /// The address clients put in `from` (the spike does not check it).
 pub const CLIENT_ADDR: &str = "h7://local/local/client/0";
 
-/// The answer to a subscribe: the gateway version at subscribe time and
-/// how many snapshot deltas follow.
+/// The answer to a subscribe: the gateway version at subscribe time, the
+/// gateway lifetime it belongs to, and how many snapshot deltas follow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubReply {
     pub seq: u64,
+    pub epoch: u64,
     pub count: u64,
 }
 
@@ -97,14 +98,23 @@ impl Client {
         }
     }
 
-    /// Subscribes to `pattern`, asking for props changed after `last_seq`.
-    /// The snapshot deltas follow as the next `count` events.
-    pub async fn subscribe(&mut self, pattern: &str, last_seq: u64) -> anyhow::Result<SubReply> {
+    /// Subscribes to `pattern`, asking for props changed after `last_seq`
+    /// of gateway lifetime `epoch` (both from an earlier `SubReply` and
+    /// the deltas since; 0 and 0 for a first subscribe). A different
+    /// epoch gets the full snapshot. The snapshot deltas follow as the
+    /// next `count` events.
+    pub async fn subscribe(
+        &mut self,
+        pattern: &str,
+        last_seq: u64,
+        epoch: u64,
+    ) -> anyhow::Result<SubReply> {
         let v = self
-            .call(&json!({ "subscribe": pattern, "last_seq": last_seq }))
+            .call(&json!({ "subscribe": pattern, "last_seq": last_seq, "epoch": epoch }))
             .await?;
         Ok(SubReply {
             seq: v["seq"].as_u64().unwrap_or(0),
+            epoch: v["epoch"].as_u64().unwrap_or(0),
             count: v["count"].as_u64().unwrap_or(0),
         })
     }

@@ -3,17 +3,24 @@
 //! meanwhile new deltas coalesce in a bounded map.
 
 use std::collections::VecDeque;
+use std::hash::{Hash, Hasher};
 use std::mem;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap};
 use prost::Message as _;
 use serde_json::{Value, json};
-use spike_core::{Address, matches, pb};
+use spike_core::{Address, pb};
 use tokio::sync::Notify;
 
-use crate::{Delta, FrameSink, FrameStream, Inner, encode, envelope, lock};
+use crate::tree::Pattern;
+use crate::{Delta, FrameSink, FrameStream, Inner, encode, envelope, envelope_raw, lock};
+
+/// How long the writer may keep sending replies after the client stops
+/// sending (a half-closed client still gets its answers).
+const DRAIN: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct Session {
@@ -27,7 +34,7 @@ pub(crate) struct Session {
 }
 
 struct Sub {
-    pattern: String,
+    pat: Pattern,
     /// The client's `from`, used as `to` on events.
     peer: String,
 }
@@ -41,17 +48,40 @@ struct Outbox {
     /// Live deltas keyed by `(addr, prop)`, at most `session_queue` keys.
     dirty: IndexMap<(String, String), Delta>,
     /// A new key arrived while `dirty` was full: `dirty` was dropped and
-    /// the writer sends a snapshot of everything after `watermark` instead.
+    /// the writer resends what changed after `watermark` instead, in
+    /// chunks of at most `session_queue` scanned changes.
     overflow: bool,
     /// Highest version already taken for sending (or covered by the
     /// subscribe snapshot). Every later delta is above it.
     watermark: u64,
     closed: bool,
+    /// The reader ended: send the queued replies, then stop.
+    draining: bool,
 }
 
 struct Batch {
     control: VecDeque<pb::Envelope>,
     deltas: Vec<Delta>,
+    /// A resync is still under way: take the next batch without waiting.
+    more: bool,
+    draining: bool,
+}
+
+/// A borrowed `(addr, prop)` key, to look up `dirty` without allocating.
+/// Hashes exactly like `(String, String)`.
+struct KeyRef<'a>(&'a str, &'a str);
+
+impl Hash for KeyRef<'_> {
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.0.hash(h);
+        self.1.hash(h);
+    }
+}
+
+impl Equivalent<(String, String)> for KeyRef<'_> {
+    fn equivalent(&self, key: &(String, String)) -> bool {
+        self.0 == key.0 && self.1 == key.1
+    }
 }
 
 impl Session {
@@ -65,7 +95,7 @@ impl Session {
         let mut queued = false;
         let mut outbox = None;
         for (addr, delta) in deltas {
-            if !matches(&sub.pattern, addr) {
+            if !sub.pat.matches(addr) {
                 continue;
             }
             let ob = outbox.get_or_insert_with(|| lock(&self.outbox));
@@ -82,7 +112,8 @@ impl Session {
     }
 
     /// Takes everything queued; `None` once the session is closed. On
-    /// overflow the live part is a fresh snapshot taken under the tree lock.
+    /// overflow the live part is the next resync chunk, read under the
+    /// tree lock; the lock is held for at most `session_queue` changes.
     fn take_batch(&self, inner: &Inner) -> Option<Batch> {
         let mut tree = None;
         loop {
@@ -101,9 +132,12 @@ impl Session {
             let dirty = mem::take(&mut ob.dirty);
             match (&tree, self.sub.get()) {
                 (Some(tree), Some(sub)) if ob.overflow => {
-                    deltas.extend(tree.snapshot_since(&sub.pattern, ob.watermark));
-                    ob.watermark = tree.version();
-                    ob.overflow = false;
+                    let max_scan = inner.cfg.session_queue.max(1);
+                    let (chunk, cursor, done) =
+                        tree.changes_after(&sub.pat, ob.watermark, max_scan);
+                    deltas.extend(chunk);
+                    ob.watermark = cursor;
+                    ob.overflow = !done;
                 }
                 _ => {
                     let mut live: Vec<Delta> = dirty.into_values().collect();
@@ -114,7 +148,12 @@ impl Session {
                     deltas.extend(live);
                 }
             }
-            return Some(Batch { control, deltas });
+            return Some(Batch {
+                control,
+                deltas,
+                more: ob.overflow,
+                draining: ob.draining,
+            });
         }
     }
 
@@ -146,12 +185,12 @@ impl Outbox {
             inner.coalesced.fetch_add(1, Relaxed);
             return;
         }
-        let key = (delta.addr.clone(), delta.prop.clone());
-        if let Some(slot) = self.dirty.get_mut(&key) {
+        if let Some(slot) = self.dirty.get_mut(&KeyRef(&delta.addr, &delta.prop)) {
             *slot = delta;
             inner.coalesced.fetch_add(1, Relaxed);
         } else if self.dirty.len() < inner.cfg.session_queue {
-            self.dirty.insert(key, delta);
+            self.dirty
+                .insert((delta.addr.clone(), delta.prop.clone()), delta);
             inner.high_water.fetch_max(self.dirty.len(), Relaxed);
         } else {
             self.dirty.clear();
@@ -161,16 +200,23 @@ impl Outbox {
     }
 }
 
-/// Runs one connection until either side ends.
+/// Runs one connection until either side ends. When the client stops
+/// sending, the writer still gets `DRAIN` to deliver the queued replies.
 pub(crate) async fn run(inner: Arc<Inner>, mut sink: FrameSink, mut stream: FrameStream) {
     let sess = Arc::new(Session::default());
     let _guard = Guard {
         inner: inner.clone(),
         sess: sess.clone(),
     };
+    let writer = writer(&inner, &sess, &mut sink);
+    tokio::pin!(writer);
     tokio::select! {
-        () = reader(&inner, &sess, &mut stream) => {}
-        _ = writer(&inner, &sess, &mut sink) => {}
+        () = reader(&inner, &sess, &mut stream) => {
+            lock(&sess.outbox).draining = true;
+            sess.wake.notify_one();
+            let _ = tokio::time::timeout(DRAIN, &mut writer).await;
+        }
+        _ = &mut writer => {}
     }
 }
 
@@ -214,7 +260,12 @@ async fn handle(
     }
     let payload: Value = serde_json::from_slice(&env.payload).unwrap_or(Value::Null);
     if let Some(pattern) = payload["subscribe"].as_str() {
-        let last_seq = payload["last_seq"].as_u64().unwrap_or(0);
+        // A version only means something in the lifetime that issued it.
+        let last_seq = if payload["epoch"].as_u64() == Some(inner.epoch) {
+            payload["last_seq"].as_u64().unwrap_or(0)
+        } else {
+            0
+        };
         return subscribe(inner, sess, pattern, last_seq, env);
     }
     let handler = inner
@@ -249,7 +300,7 @@ fn subscribe(
     let version = tree.version();
     let mut subs = lock(&inner.subs);
     let _ = sess.sub.set(Sub {
-        pattern: pattern.to_owned(),
+        pat: Pattern::new(pattern),
         peer: env.from.clone(),
     });
     subs.push(sess.clone());
@@ -258,7 +309,7 @@ fn subscribe(
         pb::Kind::Reply,
         env.from,
         env.id,
-        json!({ "seq": version, "count": snapshot.len() }),
+        json!({ "seq": version, "epoch": inner.epoch, "count": snapshot.len() }),
     ));
     ob.snapshot = snapshot;
     ob.watermark = version;
@@ -275,7 +326,12 @@ async fn writer(inner: &Inner, sess: &Session, sink: &mut FrameSink) -> std::io:
             return Ok(());
         };
         if batch.control.is_empty() && batch.deltas.is_empty() {
-            sess.wake.notified().await;
+            if batch.draining {
+                return sink.flush().await;
+            }
+            if !batch.more {
+                sess.wake.notified().await;
+            }
             continue;
         }
         if !batch.control.is_empty() {
@@ -285,13 +341,16 @@ async fn writer(inner: &Inner, sess: &Session, sink: &mut FrameSink) -> std::io:
         for env in &batch.control {
             sink.feed(encode(env)).await?;
         }
-        for delta in batch.deltas {
-            let payload = serde_json::to_value(&delta).unwrap_or(Value::Null);
-            let event = envelope(pb::Kind::Event, peer.clone(), Vec::new(), payload);
+        for delta in &batch.deltas {
+            let payload = serde_json::to_vec(delta).unwrap_or_default();
+            let event = envelope_raw(pb::Kind::Event, peer.clone(), Vec::new(), payload);
             sink.feed(encode(&event)).await?;
         }
         // Parks here while the client is slow; publishes keep coalescing.
         sink.flush().await?;
+        if batch.draining && !batch.more {
+            return Ok(());
+        }
     }
 }
 
