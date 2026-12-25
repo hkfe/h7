@@ -90,3 +90,54 @@ fn keyword_call_names_become_raw_identifiers() {
     assert!(src.contains("svc.r#move(ctx, req)"));
     format_rust(&src).unwrap();
 }
+
+#[test]
+fn an_empty_doc_leaves_no_stray_doc_line() {
+    let mut ir = common::sample_ir();
+    let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
+    s.doc = String::new();
+    s.remotes
+        .iter_mut()
+        .find(|r| r.name == "flash")
+        .unwrap()
+        .doc = "  ".into();
+    let src = rust_traits::emit(&ir);
+    assert!(src.contains("    //! Sample 1.0.0\n"), "no trailing `: `");
+    assert!(src.contains("    use super::{pb, rt};\n\n    /// `Ctx` is what"));
+    assert!(src.contains("\n\n    /// Frames it as the `KIND_EVENT` payload the gateway sends to clients.\n    pub fn send_flash("));
+    format_rust(&src).unwrap();
+}
+
+#[test]
+fn a_lone_carriage_return_in_a_doc_ends_the_line() {
+    let mut ir = common::sample_ir();
+    let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
+    s.doc = "first\rsecond".into();
+    s.calls[0].doc = "one\r\ntwo\rthree".into();
+    let src = rust_traits::emit(&ir);
+    assert!(!src.contains('\r'));
+    assert!(src.contains("    //! Sample 1.0.0: first\n"));
+    assert!(src.contains("    /// first\n    /// second\n    ///\n"));
+    assert!(src.contains("        /// one\n        /// two\n        /// three\n"));
+    format_rust(&src).unwrap();
+}
+
+#[test]
+fn unreliable_senders_say_they_may_drop() {
+    let f = load::parse_str(
+        "t.toml",
+        "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[remotes.blink]\nkind = \"unreliable\"\ndirection = \"server-to-client\"\nrate = \"20/s\"\ncoalesce = \"latest\"\n[remotes.shout]\nkind = \"event\"\ndirection = \"server-to-client\"\nrate = \"1/s\"\n",
+    )
+    .unwrap();
+    let src = rust_traits::emit(&ir::lower(&[f]).unwrap());
+    let note = "    /// Unreliable: the gateway may drop or coalesce it, per `registry::remote`.\n";
+    assert!(src.contains(&format!("{note}    pub fn send_blink(")));
+    assert_eq!(src.matches(note).count(), 1, "only the unreliable one");
+    format_rust(&src).unwrap();
+}
+
+#[test]
+fn dispatch_remote_doc_says_the_frame_must_match_the_kind() {
+    let src = rust_traits::emit(&common::sample_ir());
+    assert!(src.contains("the remote's kind there: a `Call` for a function, an `Event` otherwise.\n"));
+}

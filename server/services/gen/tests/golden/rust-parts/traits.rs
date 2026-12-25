@@ -116,7 +116,8 @@ pub mod sample {
     }
     /// Decodes `payload` as `remote`'s args and calls `svc`. The gateway passes the
     /// `Call.remote` or `Event.remote` name after checking the remote's grant and
-    /// rate against `registry::remote`.
+    /// rate against `registry::remote`, and after checking that the frame matches
+    /// the remote's kind there: a `Call` for a function, an `Event` otherwise.
     pub fn dispatch_remote<'a, Ctx: ?Sized + Sync>(
         svc: &'a dyn SampleRemotes<Ctx>,
         ctx: &'a Ctx,

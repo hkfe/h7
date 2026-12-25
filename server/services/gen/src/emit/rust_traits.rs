@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 
-use crate::emit::{error_enum, first_line, rust_ident, service_trait};
+use crate::emit::{error_enum, rust_ident, service_trait};
 use crate::ir::{Ir, Remote, Service};
 use crate::model::{Direction, RemoteKind};
 
@@ -33,10 +33,27 @@ fn to_client(r: &Remote) -> bool {
         && matches!(r.direction, Direction::ServerToClient | Direction::Both)
 }
 
-fn doc(o: &mut String, indent: &str, text: &str) {
-    for line in text.lines() {
-        let _ = writeln!(o, "{indent}/// {line}");
+/// The lines of a schema doc. A lone `\r` also ends a line: left in, it
+/// would put a bare CR inside a `///` comment, which rustc rejects.
+fn doc_lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split("\r\n").flat_map(|l| l.split(['\r', '\n']))
+}
+
+/// Writes `text` as `///` lines and reports whether it wrote any, so callers
+/// add their `///` separator only after a real doc.
+fn doc(o: &mut String, indent: &str, text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
     }
+    for line in doc_lines(text.trim_end()) {
+        let line = line.trim_end();
+        if line.is_empty() {
+            let _ = writeln!(o, "{indent}///");
+        } else {
+            let _ = writeln!(o, "{indent}/// {line}");
+        }
+    }
+    true
 }
 
 fn service(o: &mut String, s: &Service) {
@@ -45,13 +62,14 @@ fn service(o: &mut String, s: &Service) {
         "#[allow(dead_code, unused_imports, clippy::all)]\npub mod {} {{",
         s.key
     );
-    let _ = writeln!(
-        o,
-        "    //! {} {}: {}",
-        s.name,
-        s.version,
-        first_line(&s.doc)
-    );
+    match doc_lines(&s.doc).map(str::trim).find(|l| !l.is_empty()) {
+        Some(first) => {
+            let _ = writeln!(o, "    //! {} {}: {first}", s.name, s.version);
+        }
+        None => {
+            let _ = writeln!(o, "    //! {} {}", s.name, s.version);
+        }
+    }
     o.push_str("    use super::errors::*;\n    use super::{pb, rt};\n\n");
     if !s.calls.is_empty() {
         calls(o, s);
@@ -62,8 +80,10 @@ fn service(o: &mut String, s: &Service) {
 
 fn calls(o: &mut String, s: &Service) {
     let (key, tr, en) = (&s.key, service_trait(&s.name), error_enum(&s.name));
-    doc(o, "    ", &s.doc);
-    o.push_str("    ///\n    /// `Ctx` is what the service host passes with each call (the caller, its grant).\n");
+    if doc(o, "    ", &s.doc) {
+        o.push_str("    ///\n");
+    }
+    o.push_str("    /// `Ctx` is what the service host passes with each call (the caller, its grant).\n");
     let _ = writeln!(o, "    pub trait {tr}<Ctx: ?Sized + Sync>: Send + Sync {{");
     for c in &s.calls {
         doc(o, "        ", &c.doc);
@@ -156,7 +176,8 @@ fn remotes(o: &mut String, s: &Service) {
         o.push_str(
             "    /// `Call.remote` or `Event.remote` name after checking the remote's grant and\n",
         );
-        o.push_str("    /// rate against `registry::remote`.\n");
+        o.push_str("    /// rate against `registry::remote`, and after checking that the frame matches\n");
+        o.push_str("    /// the remote's kind there: a `Call` for a function, an `Event` otherwise.\n");
         let _ = writeln!(
             o,
             "    pub fn dispatch_remote<'a, Ctx: ?Sized + Sync>(svc: &'a dyn {tr}<Ctx>, ctx: &'a Ctx, remote: &str, payload: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {{"
@@ -188,8 +209,13 @@ fn remotes(o: &mut String, s: &Service) {
         o.push_str("        }\n    }\n\n");
     }
     for r in s.remotes.iter().filter(|r| to_client(r)) {
-        doc(o, "    ", &r.doc);
-        o.push_str("    ///\n    /// Frames it as the `KIND_EVENT` payload the gateway sends to clients.\n");
+        if doc(o, "    ", &r.doc) {
+            o.push_str("    ///\n");
+        }
+        o.push_str("    /// Frames it as the `KIND_EVENT` payload the gateway sends to clients.\n");
+        if r.kind == RemoteKind::Unreliable {
+            o.push_str("    /// Unreliable: the gateway may drop or coalesce it, per `registry::remote`.\n");
+        }
         let _ = writeln!(
             o,
             "    pub fn send_{}(args: &pb::{key}::{}) -> pb::common::Event {{",
