@@ -5,9 +5,11 @@
 //! child process environment.
 
 mod action;
+mod cache;
 mod refusal;
 mod taint;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
+pub use cache::SenderCache;
 pub use refusal::Refusal;
 pub use taint::Taint;
