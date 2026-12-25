@@ -1,0 +1,65 @@
+# The Codex CLI's app-server over stdio (spec 11).
+[backend]
+id = "codex"
+name = "Codex"
+kind = "cli"
+protocol = "codex-app-server"
+
+[capabilities]
+# 0.5 refused Codex forks. Plan 6B checks for app-server thread/fork in
+# 0.178.0 (spec 1.1) and turns this on if it exists.
+fork = false
+resume = true
+# Collaboration agents: synthetic fixtures only (Plan 6A Task 11).
+subagents = "mirrored"
+sandbox_modes = ["read-only", "workspace-write", "danger-full-access"]
+images = true
+text_deltas = true
+thinking = true
+steer = false
+cost = false
+context = true
+usage_limits = true
+mode_live = true
+model_live = true
+questions = true
+effort = "per-turn"
+efforts = ["none", "minimal", "low", "medium", "high", "xhigh"]
+
+[[modes]]
+id = "default"
+name = "default"
+description = "Read-only sandbox: ask before edits and commands that write"
+h7 = "default"
+
+[[modes]]
+id = "acceptEdits"
+name = "acceptEdits"
+description = "Edit in the workspace without asking; ask before anything beyond it"
+h7 = "acceptEdits"
+
+[[modes]]
+id = "plan"
+name = "plan"
+description = "Read and plan in a read-only sandbox"
+h7 = "plan"
+
+[[modes]]
+id = "bypassPermissions"
+name = "bypassPermissions"
+description = "Full access without approvals"
+h7 = "bypassPermissions"
+bypass = true
+
+[install]
+program = "codex"
+min_version = "0.178.0"
+checked_version = "0.178.0"
+version_args = ["--version"]
+hint = "Install the Codex CLI: npm install -g @openai/codex"
+
+[settings.effort]
+type = "enum"
+description = "Reasoning effort for each turn"
+choices = ["none", "minimal", "low", "medium", "high", "xhigh"]
+default = "medium"
