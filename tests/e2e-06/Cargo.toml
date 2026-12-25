@@ -1,0 +1,36 @@
+[package]
+name = "h7-e2e"
+description = "End-to-end tests of the H7 0.6 crates wired together, with fake CLIs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "h7_e2e"
+path = "src/lib.rs"
+
+# Merged 0.6 crates only: never a 0.5 crate (h7-core, h7-claude, ...).
+# Every crate the scenario tests need is declared here, so a test file
+# that moves a scenario out of PENDING does not touch this file.
+[dependencies]
+h7-backend-acp = { path = "../../server/backends/acp" }
+h7-backend-codex = { path = "../../server/backends/codex" }
+h7-backend-contract = { path = "../../server/backends/contract" }
+h7-config = { path = "../../server/config" }
+h7-errors = { path = "../../server/errors" }
+h7-identity = { path = "../../server/identity" }
+h7-kernel = { path = "../../server/kernel" }
+h7-statetree = { path = "../../server/statetree" }
+h7-store = { path = "../../server/store" }
+h7-warden = { path = "../../server/warden" }
+h7-wire = { path = "../../server/wire" }
+bytes.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "io-util", "time", "sync"] }
+
+[lints]
+workspace = true
