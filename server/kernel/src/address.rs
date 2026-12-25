@@ -100,7 +100,9 @@ impl Address {
 
     /// The `(kind, id)` pairs below the node, outermost first.
     pub fn pairs(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
-        self.path.iter().map(|(kind, id)| (kind.as_str(), id.as_str()))
+        self.path
+            .iter()
+            .map(|(kind, id)| (kind.as_str(), id.as_str()))
     }
 
     /// The path as flat segments: kind, id, kind, id, ...
@@ -164,8 +166,10 @@ impl FromStr for Address {
             owner: head[0].to_owned(),
             node: head[1].to_owned(),
             path: path
-                .chunks_exact(2)
-                .map(|pair| (pair[0].to_owned(), pair[1].to_owned()))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[kind, id]| ((*kind).to_owned(), (*id).to_owned()))
                 .collect(),
         })
     }

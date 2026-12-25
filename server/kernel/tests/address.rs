@@ -24,11 +24,26 @@ fn rejects_bad() {
         ("h7://you/laptop/thread", AddressError::OddPath),
         ("h7://you//thread/1", AddressError::Segment(String::new())),
         ("h7://you/laptop/", AddressError::Segment(String::new())),
-        ("h7:///laptop/thread/1", AddressError::Segment(String::new())),
-        ("h7://you/laptop/thread/1/", AddressError::Segment(String::new())),
-        ("h7://you/laptop/thread/*", AddressError::Segment("*".into())),
-        ("h7://you/lap top/thread/1", AddressError::Segment("lap top".into())),
-        ("h7://you/laptop/thread/a@b", AddressError::Segment("a@b".into())),
+        (
+            "h7:///laptop/thread/1",
+            AddressError::Segment(String::new()),
+        ),
+        (
+            "h7://you/laptop/thread/1/",
+            AddressError::Segment(String::new()),
+        ),
+        (
+            "h7://you/laptop/thread/*",
+            AddressError::Segment("*".into()),
+        ),
+        (
+            "h7://you/lap top/thread/1",
+            AddressError::Segment("lap top".into()),
+        ),
+        (
+            "h7://you/laptop/thread/a@b",
+            AddressError::Segment("a@b".into()),
+        ),
         ("h7://you/laptop/node/1", AddressError::NodeKind),
         ("h7://you/laptop/thread/1/node/2", AddressError::NodeKind),
     ];
@@ -36,26 +51,41 @@ fn rejects_bad() {
         assert_eq!(s.parse::<Address>(), Err(err), "{s}");
     }
     let long = format!("h7://you/{}", "n".repeat(129));
-    assert!(matches!(long.parse::<Address>(), Err(AddressError::Segment(_))));
+    assert!(matches!(
+        long.parse::<Address>(),
+        Err(AddressError::Segment(_))
+    ));
     let max = format!("h7://you/{}", "n".repeat(128));
     assert!(max.parse::<Address>().is_ok());
 }
 
 #[test]
 fn child_and_parent() {
-    let thread = Address::new("you", "laptop").unwrap().child("thread", "42").unwrap();
+    let thread = Address::new("you", "laptop")
+        .unwrap()
+        .child("thread", "42")
+        .unwrap();
     let agent = thread.child("agent", "7").unwrap();
     assert_eq!(agent.to_string(), "h7://you/laptop/thread/42/agent/7");
     assert_eq!(agent.parent(), Some(thread.clone()));
-    assert_eq!(thread.parent(), Some(Address::new("you", "laptop").unwrap()));
+    assert_eq!(
+        thread.parent(),
+        Some(Address::new("you", "laptop").unwrap())
+    );
     assert_eq!(Address::new("you", "laptop").unwrap().parent(), None);
     assert_eq!(
         thread.child("agent", "a/b"),
         Err(AddressError::Segment("a/b".into()))
     );
-    assert_eq!(Address::new("", "laptop"), Err(AddressError::Segment(String::new())));
+    assert_eq!(
+        Address::new("", "laptop"),
+        Err(AddressError::Segment(String::new()))
+    );
     assert_eq!(thread.child("node", "x"), Err(AddressError::NodeKind));
-    assert!(thread.child("agent", "node").is_ok(), "only the kind is reserved");
+    assert!(
+        thread.child("agent", "node").is_ok(),
+        "only the kind is reserved"
+    );
 }
 
 #[test]
@@ -66,8 +96,14 @@ fn accessors() {
     assert_eq!(a.kind(), Some("agent"));
     assert_eq!(a.id(), Some("7"));
     assert_eq!(a.depth(), 2);
-    assert_eq!(a.pairs().collect::<Vec<_>>(), [("thread", "42"), ("agent", "7")]);
-    assert_eq!(a.segments().collect::<Vec<_>>(), ["thread", "42", "agent", "7"]);
+    assert_eq!(
+        a.pairs().collect::<Vec<_>>(),
+        [("thread", "42"), ("agent", "7")]
+    );
+    assert_eq!(
+        a.segments().collect::<Vec<_>>(),
+        ["thread", "42", "agent", "7"]
+    );
     assert!(!a.is_node());
     assert_eq!(a.node_address().to_string(), "h7://you/laptop");
     let n = a.node_address();

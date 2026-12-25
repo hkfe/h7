@@ -23,11 +23,20 @@ fn abs(s: &str) -> AddrPattern {
 fn relative_patterns_mean_this_owner_and_node() {
     let agent = a("h7://you/laptop/thread/42/agent/7");
     let thread = a("h7://you/laptop/thread/42");
-    assert_eq!(rel("thread/42/**").to_string(), "h7://you/laptop/thread/42/**");
+    assert_eq!(
+        rel("thread/42/**").to_string(),
+        "h7://you/laptop/thread/42/**"
+    );
     assert!(rel("thread/42/**").matches(&agent));
-    assert!(rel("thread/42/**").matches(&thread), "** matches zero segments");
+    assert!(
+        rel("thread/42/**").matches(&thread),
+        "** matches zero segments"
+    );
     assert!(!rel("thread/43/**").matches(&agent));
-    assert!(!rel("thread/42/**").matches(&a("h7://you/desktop/thread/42")), "thread ids are per node");
+    assert!(
+        !rel("thread/42/**").matches(&a("h7://you/desktop/thread/42")),
+        "thread ids are per node"
+    );
     assert!(!rel("thread/42/**").matches(&a("h7://other/laptop/thread/42")));
     assert!(rel("thread/*/agent/7").matches(&agent));
     assert!(rel("thread/*").matches(&thread));
@@ -63,15 +72,25 @@ fn absolute_patterns() {
     assert!(abs("h7://*/*/thread/42/**").matches(&a("h7://other/desktop/thread/42")));
     assert!(abs("h7://you/laptop").matches(&agent.node_address()));
     assert!(!abs("h7://you/laptop").matches(&agent));
-    assert_eq!(AddrPattern::parse("h7://*/laptop/**", &base()).unwrap(), abs("h7://*/laptop/**"), "absolute ignores the base");
+    assert_eq!(
+        AddrPattern::parse("h7://*/laptop/**", &base()).unwrap(),
+        abs("h7://*/laptop/**"),
+        "absolute ignores the base"
+    );
 }
 
 #[test]
 fn exact_and_subtree() {
     let thread = a("h7://you/laptop/thread/42");
     let agent = thread.child("agent", "7").unwrap();
-    assert_eq!(AddrPattern::exact(&thread).to_string(), "h7://you/laptop/thread/42");
-    assert_eq!(AddrPattern::subtree(&thread).to_string(), "h7://you/laptop/thread/42/**");
+    assert_eq!(
+        AddrPattern::exact(&thread).to_string(),
+        "h7://you/laptop/thread/42"
+    );
+    assert_eq!(
+        AddrPattern::subtree(&thread).to_string(),
+        "h7://you/laptop/thread/42/**"
+    );
     assert!(AddrPattern::exact(&thread).matches(&thread));
     assert!(!AddrPattern::exact(&thread).matches(&agent));
     assert!(AddrPattern::subtree(&thread).matches(&agent));
@@ -95,7 +114,9 @@ fn display_round_trips() {
 fn many_globs_stay_fast() {
     // Exponential backtracking would hang here; the matcher is O(pattern x depth).
     let pattern = abs(&format!("h7://*/*/{}x/y", "**/a/".repeat(20)));
-    let deep = (0..40).fold(a("h7://you/laptop"), |x, i| x.child("a", &i.to_string()).unwrap());
+    let deep = (0..40).fold(a("h7://you/laptop"), |x, i| {
+        x.child("a", &i.to_string()).unwrap()
+    });
     assert!(!pattern.matches(&deep));
 }
 
@@ -117,7 +138,10 @@ fn rejects_bad() {
         ("h7://you/**", PatternError::ManyInHead),
         ("h7://you/laptop/", PatternError::Segment(String::new())),
         ("h7://you/laptop/thread", PatternError::OddPath),
-        ("h7://you/laptop/thread/4*", PatternError::Segment("4*".into())),
+        (
+            "h7://you/laptop/thread/4*",
+            PatternError::Segment("4*".into()),
+        ),
         ("h7://you/laptop/***", PatternError::Segment("***".into())),
     ];
     for (s, err) in absolute {

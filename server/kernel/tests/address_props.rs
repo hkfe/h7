@@ -19,7 +19,9 @@ fn pairs(max: usize) -> impl Strategy<Value = Vec<(String, String)>> {
 fn address() -> impl Strategy<Value = Address> {
     (SEG, SEG, pairs(5)).prop_map(|(owner, node, path)| {
         path.iter()
-            .fold(Address::new(&owner, &node).unwrap(), |a, (k, i)| a.child(k, i).unwrap())
+            .fold(Address::new(&owner, &node).unwrap(), |a, (k, i)| {
+                a.child(k, i).unwrap()
+            })
     })
 }
 
@@ -28,7 +30,11 @@ fn flat(a: &Address) -> Vec<String> {
 }
 
 fn pattern_segment() -> impl Strategy<Value = String> {
-    prop_oneof![SEG.prop_map(|s| s), Just("*".to_owned()), Just("**".to_owned())]
+    prop_oneof![
+        SEG.prop_map(|s| s),
+        Just("*".to_owned()),
+        Just("**".to_owned())
+    ]
 }
 
 proptest! {
