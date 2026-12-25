@@ -149,6 +149,50 @@ async fn with_draws_in_the_other_threads_windows() {
     }
 }
 
+/// What a command shows reaches its window before what the scripts show
+/// after it. It went from the request's thread once the plugins' thread
+/// had moved on, so a timer due at once (or the `background_ended` of a
+/// session the command started) could come first.
+#[tokio::test]
+async fn a_commands_notice_comes_before_what_runs_after_it() {
+    let server = Server::start();
+    home_script(
+        &server,
+        "order.luau",
+        r#"h7.command("order", "Order", function(args, ctx)
+  ctx.notify("first " .. args)
+  h7.after(0, function(c) c.notify("second " .. args) end)
+end)"#,
+    );
+    let dir = server.folder("chat", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await;
+    let run = |n: u32| {
+        json!({"type":"command.run","session_id":id,"cwd":dir,"name":"order",
+               "args":n.to_string()})
+    };
+    // Once the server loaded the script.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while client.request(run(0)).await.unwrap()["handled"] != true {
+        assert!(Instant::now() < deadline, "the script was not loaded");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for n in 0..50 {
+        if n > 0 {
+            client.request(run(n)).await.unwrap();
+        }
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            let message = client.next().await.expect("connection closed");
+            let text = message["piece"]["text"].as_str().unwrap_or_default();
+            if message["piece"]["kind"] == "notice" && text.ends_with(&format!(" {n}")) {
+                seen.push(text.to_string());
+            }
+        }
+        assert_eq!(seen, [format!("first {n}"), format!("second {n}")]);
+    }
+}
+
 /// A timer runs with no thread: what it shows reaches every window, and
 /// what it shows inside `h7.with` reaches that thread.
 #[tokio::test]
