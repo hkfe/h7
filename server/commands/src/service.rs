@@ -57,6 +57,7 @@ impl Commands {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
             Line::Version => Ok(builtin::version(&self.about, req.client.as_ref(), req.thread.as_deref())),
+            Line::Log(q) => crate::log::read(&self.log_dir, &q).map(builtin::show),
         }
     }
 }

@@ -16,6 +16,7 @@ pub const COMMANDS: &[Builtin] = &[
     Builtin { name: "help", summary: "Keys and commands", usage: "/help" },
     Builtin { name: "quit", summary: "Leave H7 (the server keeps running)", usage: "/quit" },
     Builtin { name: "version", summary: "H7's version and debug details", usage: "/version" },
+    Builtin { name: "log", summary: "The server's recent log records", usage: crate::log::USAGE },
 ];
 
 /// What /version says about the server.
