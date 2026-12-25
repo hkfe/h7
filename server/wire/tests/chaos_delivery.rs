@@ -189,7 +189,9 @@ impl Plan {
     }
 
     fn decode(s: &str) -> Plan {
-        let mut parts = s.trim().split('_');
+        // Accept the string as printed: quoted, maybe with proptest's full stop.
+        let s = s.trim().trim_end_matches('.').trim_matches('\'');
+        let mut parts = s.split('_');
         let head: Vec<u64> = parts
             .next()
             .unwrap()
@@ -831,7 +833,7 @@ fn plan(max_msgs: u16, max_tos: u8) -> impl Strategy<Value = Plan> {
 
 fn fail(plan: &Plan, what: &str, r: &Report) -> TestCaseError {
     TestCaseError::fail(format!(
-        "{what}\n  report: pushed {} delivered {} lost {} dups {} disorder {} overruns {} caps {} drained {} in {} of {} steps, kills {} timeouts {} refused {}\n  H7_CHAOS_REPLAY={}",
+        "{what}\n  report: pushed {} delivered {} lost {} dups {} disorder {} overruns {} caps {} drained {} in {} of {} steps, kills {} timeouts {} stale {} refused {}\n  H7_CHAOS_REPLAY='{}'\n",
         r.pushed,
         r.delivered,
         r.lost,
@@ -844,6 +846,7 @@ fn fail(plan: &Plan, what: &str, r: &Report) -> TestCaseError {
         r.drain_bound,
         r.kills,
         r.timeouts,
+        r.stale,
         r.refused,
         plan.encode()
     ))
@@ -1325,4 +1328,24 @@ fn ttl_expiry_with_frames_in_flight() {
     let disorder = mail.st.lock().unwrap().disorder.clone();
     eprintln!("seq 1 read after the ttl: {outcome:?}, {disorder:?}");
     assert_eq!(outcome, Outcome::Refused, "{disorder:?}");
+}
+
+/// FINDING (delivery-sim, stale busies vs peer_window_limit): with no fault
+/// at all, a stale busy (one for a follower, read after the sender already
+/// resent the lane) makes the Outbox resend the followers once more while
+/// the previous copies are still in flight, so one blocked lane can see
+/// about 2 x (lane_window - 1) refusals before its head comes back. With
+/// peer_window_limit == lane_window a compliant sender is closed with
+/// Overrun. The defaults (1024 vs 64) leave a wide margin, but nothing
+/// checks the ratio. Owner decision: validate peer_window_limit >=
+/// 2 x lane_window when Plan 11 maps `[limits]`, or ignore busies for an id
+/// that was resent after the busy's refusal. Found by i4 (shrunk case).
+#[test]
+#[ignore = "finding: stale busies exceed a tight peer_window_limit (owner decision)"]
+fn stale_busies_overrun_a_tight_budget() {
+    let p = Plan::decode("v1.0.2.1.1.9.3.3.1.3.1.20.50.100.3.1.1.2.1.50");
+    assert_eq!(p.peer_window_limit, u16::from(p.lane_window));
+    let r = Sim::new(p.clone()).run();
+    eprintln!("tight budget: overruns {:?}", r.overruns);
+    assert!(r.overruns.is_empty(), "{}", Report::first(&r.overruns));
 }
