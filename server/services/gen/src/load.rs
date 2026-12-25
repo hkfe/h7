@@ -13,7 +13,8 @@ pub fn load_dir(dir: &Path) -> Result<Vec<(String, SchemaFile)>, GenError> {
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(io)? {
         let path = entry.map_err(io)?.path();
-        if path.extension().is_some_and(|x| x == "toml") {
+        // `is_file` follows links and skips folders named `x.toml`.
+        if path.extension().is_some_and(|x| x == "toml") && path.is_file() {
             paths.push(path);
         }
     }

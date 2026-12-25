@@ -122,13 +122,15 @@ pub enum TypeError {
     MapKey(String),
 }
 
+/// Parses a field type. The grammar has one spelling: no spaces anywhere
+/// except one optional space after the comma in `map<string, T>`.
 pub fn parse_type(src: &str) -> Result<FieldType, TypeError> {
-    let s = src.trim();
-    if s.is_empty() {
+    let s = src;
+    if s.trim().is_empty() {
         return Err(TypeError::Empty);
     }
     let (body, optional) = match s.strip_suffix('?') {
-        Some(b) => (b.trim(), true),
+        Some(b) => (b, true),
         None => (s, false),
     };
     let ty = parse_inner(body, s)?;
@@ -140,16 +142,17 @@ pub fn parse_type(src: &str) -> Result<FieldType, TypeError> {
 
 fn parse_inner(s: &str, src: &str) -> Result<TypeRef, TypeError> {
     if let Some(rest) = s.strip_prefix("list<").and_then(|r| r.strip_suffix('>')) {
-        return Ok(TypeRef::List(Box::new(parse_element(rest.trim(), src)?)));
+        return Ok(TypeRef::List(Box::new(parse_element(rest, src)?)));
     }
     if let Some(rest) = s.strip_prefix("map<").and_then(|r| r.strip_suffix('>')) {
         let (key, value) = rest
             .split_once(',')
             .ok_or_else(|| TypeError::MapKey(src.to_string()))?;
-        if key.trim() != "string" {
+        if key != "string" {
             return Err(TypeError::MapKey(src.to_string()));
         }
-        return Ok(TypeRef::Map(Box::new(parse_element(value.trim(), src)?)));
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        return Ok(TypeRef::Map(Box::new(parse_element(value, src)?)));
     }
     parse_simple(s, src)
 }
@@ -207,19 +210,20 @@ impl fmt::Display for Rate {
     }
 }
 
+/// Parses `N/s` or `N/m`: digits, a slash and the unit, with no spaces or sign.
 pub fn parse_rate(src: &str) -> Result<Rate, String> {
     let (n, unit) = src
-        .trim()
         .split_once('/')
         .ok_or_else(|| format!("rate `{src}`: write N/s or N/m"))?;
-    let count: u32 = n
-        .trim()
-        .parse()
-        .map_err(|_| format!("rate `{src}`: N is a whole number"))?;
+    let whole = || format!("rate `{src}`: N is a whole number");
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(whole());
+    }
+    let count: u32 = n.parse().map_err(|_| whole())?;
     if count == 0 {
         return Err(format!("rate `{src}`: N is at least 1"));
     }
-    let per = match unit.trim() {
+    let per = match unit {
         "s" => Per::Second,
         "m" => Per::Minute,
         _ => return Err(format!("rate `{src}`: the unit is s or m")),

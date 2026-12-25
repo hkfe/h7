@@ -295,7 +295,10 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
     let mut diags = Vec::new();
     let mut services: Vec<Service> = Vec::new();
     let mut errors = Vec::new();
-    for (file, f) in files {
+    // Services sort by file name, whatever order the caller passes.
+    let mut sorted: Vec<&(String, SchemaFile)> = files.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    for (file, f) in sorted {
         match &f.service {
             None => {
                 let tables = [

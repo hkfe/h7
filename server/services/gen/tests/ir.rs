@@ -55,6 +55,26 @@ fn parses_field_types() {
 }
 
 #[test]
+fn field_types_have_one_spelling() {
+    assert!(parse_type("map<string,string>").is_ok());
+    for bad in [
+        "Item ?",
+        " Item",
+        "Item ",
+        "list< Item >",
+        "list<Item >",
+        "map< string, Item>",
+        "map<string,  Item>",
+        "map<string , Item>",
+    ] {
+        assert!(
+            matches!(parse_type(bad), Err(TypeError::Unknown(_) | TypeError::MapKey(_))),
+            "{bad:?} should be refused"
+        );
+    }
+}
+
+#[test]
 fn shows_field_types() {
     let t = parse_type("map<string, other.Blob>").unwrap();
     assert_eq!(t.display_in("sample"), "map<string, other.Blob>");
@@ -79,6 +99,9 @@ fn parses_rates() {
     assert!(parse_rate("0/s").is_err());
     assert!(parse_rate("5/h").is_err());
     assert!(parse_rate("x").is_err());
+    for bad in ["+5/s", "-5/s", " 5/s", "5 /s", "5/ s", "5/s ", "/s", "5/"] {
+        assert!(parse_rate(bad).is_err(), "{bad:?} should be refused");
+    }
 }
 
 #[test]
@@ -179,6 +202,69 @@ fn finds_secrets_through_types() {
     assert!(!ir.message_has_secret("sample", "KeyRotatedEvent"));
     assert!(!ir.message_has_secret("sample", "Item"));
     assert!(!ir.message_has_secret("sample", "CardView"));
+
+    let t = load::parse_str(
+        "t.toml",
+        &format!(
+            "{HEAD}[types.K.fields]\nkey = {{ n = 1, type = \"string\", secret = true }}\n\
+             [types.Plain.fields]\nx = {{ n = 1, type = \"string\" }}\n\
+             [types.Cyc.fields]\nnext = {{ n = 1, type = \"list<Cyc>\" }}\n\
+             [calls.store]\nargs = {{ keys = {{ n = 1, type = \"list<K>\" }} }}\nvault = true\n\
+             [calls.by_name]\nargs = {{ keys = {{ n = 1, type = \"map<string, K>\" }} }}\nvault = true\n\
+             [calls.remote_key]\nargs = {{ h = {{ n = 1, type = \"u.H?\" }} }}\nvault = true\n\
+             [calls.plain]\nargs = {{ p = {{ n = 1, type = \"list<Plain>\" }}, c = {{ n = 2, type = \"Cyc\" }} }}\n"
+        ),
+    )
+    .unwrap();
+    let u = load::parse_str(
+        "u.toml",
+        "[service]\nname = \"U\"\nkey = \"u\"\nversion = \"1.0.0\"\ndoc = \"u\"\n\
+         [types.H.fields]\nk = { n = 1, type = \"t.K\" }\n",
+    )
+    .unwrap();
+    let ir = ir::lower(&[t, u]).unwrap_or_else(|d| panic!("{d:?}"));
+    assert!(ir.message_has_secret("t", "K"));
+    assert!(ir.message_has_secret("t", "StoreRequest"));
+    assert!(ir.message_has_secret("t", "ByNameRequest"));
+    assert!(ir.message_has_secret("t", "RemoteKeyRequest"));
+    assert!(ir.message_has_secret("u", "H"));
+    assert!(!ir.message_has_secret("t", "PlainRequest"));
+    assert!(!ir.message_has_secret("t", "Cyc"));
+    assert!(ir.type_has_secret(&TypeRef::List(Box::new(named(Some("t"), "K")))));
+    assert!(ir.type_has_secret(&TypeRef::Map(Box::new(named(Some("u"), "H")))));
+    assert!(!ir.type_has_secret(&TypeRef::List(Box::new(named(Some("t"), "Cyc")))));
+    assert!(!ir.type_has_secret(&TypeRef::Scalar(Scalar::String)));
+}
+
+#[test]
+fn lowering_sorts_services_by_file_name() {
+    let svc = |file: &str, key: &str| {
+        load::parse_str(
+            file,
+            &format!(
+                "[service]\nname = \"S\"\nkey = \"{key}\"\nversion = \"1.0.0\"\ndoc = \"s\"\n"
+            ),
+        )
+        .unwrap()
+    };
+    let ir = ir::lower(&[svc("b.toml", "b"), svc("a.toml", "a"), svc("c.toml", "c")]).unwrap();
+    let files: Vec<_> = ir.services.iter().map(|s| s.file.as_str()).collect();
+    assert_eq!(files, ["a.toml", "b.toml", "c.toml"]);
+}
+
+#[test]
+fn load_dir_skips_folders_named_like_schemas() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("x.toml")).unwrap();
+    std::fs::write(
+        dir.path().join("a.toml"),
+        "[service]\nname = \"A\"\nkey = \"a\"\nversion = \"1.0.0\"\ndoc = \"a\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("notes.txt"), "not a schema").unwrap();
+    let files = load::load_dir(dir.path()).unwrap();
+    let names: Vec<_> = files.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a.toml"]);
 }
 
 const HEAD: &str = "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n";
