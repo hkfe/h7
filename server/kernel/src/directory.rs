@@ -29,8 +29,8 @@ pub(crate) struct Slot {
 /// A parking incarnation the next one must wait for.
 pub(crate) struct Pred {
     pub(crate) id: ActorId,
-    /// Fires once the parking incarnation's state has dropped and park has
-    /// flushed and evicted its log (park.rs): the next one waits for it.
+    /// Fires once the parking incarnation's state has dropped and park is
+    /// done with its log (park.rs): the next one waits for it.
     pub(crate) done: oneshot::Receiver<()>,
     /// Still counts the parking incarnation's queue; the next one inherits it.
     pub(crate) admission: Arc<Admission>,

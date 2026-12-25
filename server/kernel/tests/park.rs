@@ -14,7 +14,7 @@ use futures::stream::{self, StreamExt};
 use h7_kernel::budget::RestartPolicy;
 use h7_kernel::notice::codes;
 use h7_kernel::park::Parked;
-use h7_kernel::{ChainHead, Presence, SendError, verify_chain};
+use h7_kernel::{ChainHead, KernelError, Presence, SendError, verify_chain};
 
 #[tokio::test]
 async fn park_then_send_wakes_with_the_seq_restored() {
@@ -279,4 +279,134 @@ async fn concurrent_parks_and_sends_lose_nothing() {
         2_000,
         "one unbroken chain"
     );
+}
+
+#[tokio::test]
+async fn a_parking_busy_letter_never_reaches_the_gate() {
+    let gate = Arc::new(CountGate::default());
+    let fx = start_gated(
+        2,
+        RestartPolicy::default(),
+        Arc::new(MemStore::new()),
+        gate.clone(),
+    );
+    let t = thread(1);
+    let sem = hold(&fx.kernel, &t);
+    let queued = append(&fx.kernel, &t, "queued").unwrap();
+    let kernel = Arc::new(fx.kernel);
+    let parking = tokio::spawn({
+        let kernel = kernel.clone();
+        let t = t.clone();
+        async move { kernel.park(&t).await }
+    });
+    until("parking", || kernel.presence(&t) == Presence::Parking).await;
+    let seen = gate.seen.load(Ordering::SeqCst);
+    let err = append(&kernel, &t, "over").unwrap_err();
+    assert!(matches!(err, SendError::Busy { .. }));
+    assert_eq!(
+        gate.seen.load(Ordering::SeqCst),
+        seen,
+        "a busy answer comes before the gate (decision 4)"
+    );
+    assert_eq!(kernel.stats().live, 0, "the busy send woke nothing");
+    assert_eq!(kernel.presence(&t), Presence::Parking);
+    sem.add_permits(1);
+    assert_eq!(queued.await.unwrap(), 1);
+    parking.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn a_busy_flush_is_retried_then_evicts() {
+    let store = Arc::new(FaultStore::new());
+    let fx = start_with(64, RestartPolicy::default(), store.clone());
+    let t = thread(1);
+    append_ok(&fx.kernel, &t, "a").await;
+    store.busy_flushes(1);
+    assert_eq!(
+        fx.kernel.park(&t).await.unwrap(),
+        Parked::Parked { evicted: true },
+        "the second attempt flushed"
+    );
+    assert_eq!(store.inner.loaded(), 0);
+    let s = fx.kernel.stats();
+    assert_eq!((s.park_flush_failures, s.evictions), (0, 1));
+}
+
+#[tokio::test]
+async fn a_store_that_stays_busy_is_counted_and_keeps_the_log() {
+    let store = Arc::new(FaultStore::new());
+    let fx = start_with(64, RestartPolicy::default(), store.clone());
+    let t = thread(1);
+    append_ok(&fx.kernel, &t, "a").await;
+    store.busy_flushes(100);
+    assert_eq!(
+        fx.kernel.park(&t).await.unwrap(),
+        Parked::Parked { evicted: false }
+    );
+    assert_eq!(store.inner.loaded(), 1, "not evicted: unsynced entries");
+    assert_eq!(fx.kernel.stats().park_flush_failures, 1);
+    assert_eq!(fx.kernel.presence(&t), Presence::Parked);
+    store.busy_flushes(0);
+    assert_eq!(append_ok(&fx.kernel, &t, "b").await, 2);
+}
+
+#[tokio::test]
+async fn a_panicking_flush_does_not_wedge_the_address() {
+    let store = Arc::new(FaultStore::new());
+    let fx = start_with(64, RestartPolicy::default(), store.clone());
+    let t = thread(1);
+    append_ok(&fx.kernel, &t, "a").await;
+    store.panic_flushes(1);
+    let err = fx.kernel.park(&t).await.unwrap_err();
+    assert!(matches!(err, KernelError::Park { .. }), "{err:?}");
+    assert_eq!(
+        fx.kernel.presence(&t),
+        Presence::Parked,
+        "the drop guard removed the parking entry"
+    );
+    assert_eq!(
+        append_ok(&fx.kernel, &t, "b").await,
+        2,
+        "the next letter wakes it with the seq restored"
+    );
+}
+
+#[tokio::test]
+async fn a_successor_parked_before_the_first_drain_ends() {
+    let (fx, store) = start(64);
+    let census = fx.census.clone();
+    let t = thread(1);
+    let sem = hold(&fx.kernel, &t);
+    let kernel = Arc::new(fx.kernel);
+    let first = tokio::spawn({
+        let kernel = kernel.clone();
+        let t = t.clone();
+        async move { kernel.park(&t).await }
+    });
+    until("parking", || kernel.presence(&t) == Presence::Parking).await;
+    let reply = append(&kernel, &t, "second").unwrap();
+    assert_eq!(kernel.presence(&t), Presence::Live, "a successor waits");
+    let second = tokio::spawn({
+        let kernel = kernel.clone();
+        let t = t.clone();
+        async move { kernel.park(&t).await }
+    });
+    until("the successor is parking too", || {
+        kernel.presence(&t) == Presence::Parking && kernel.stats().live == 0
+    })
+    .await;
+    sem.add_permits(1);
+    assert_eq!(
+        first.await.unwrap().unwrap(),
+        Parked::Parked { evicted: false },
+        "a newer incarnation owns the log"
+    );
+    assert_eq!(reply.await.unwrap(), 1);
+    assert_eq!(
+        second.await.unwrap().unwrap(),
+        Parked::Parked { evicted: true }
+    );
+    assert_eq!(census.peak(), 1, "never two incarnations at once");
+    assert_eq!(store.loaded(), 0);
+    assert_eq!(kernel.presence(&t), Presence::Parked);
 }

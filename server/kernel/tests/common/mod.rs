@@ -248,6 +248,8 @@ pub struct FaultStore {
     panic_heads: AtomicU32,
     busy_appends: AtomicU32,
     fail_flushes: AtomicU32,
+    busy_flushes: AtomicU32,
+    panic_flushes: AtomicU32,
 }
 
 fn take(n: &AtomicU32) -> bool {
@@ -280,6 +282,14 @@ impl FaultStore {
 
     pub fn fail_flushes(&self, n: u32) {
         self.fail_flushes.store(n, Ordering::SeqCst);
+    }
+
+    pub fn busy_flushes(&self, n: u32) {
+        self.busy_flushes.store(n, Ordering::SeqCst);
+    }
+
+    pub fn panic_flushes(&self, n: u32) {
+        self.panic_flushes.store(n, Ordering::SeqCst);
     }
 }
 
@@ -322,6 +332,14 @@ impl ActorStore for FaultStore {
 
     fn flush<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<(), StoreFault>> {
         Box::pin(async move {
+            if take(&self.panic_flushes) {
+                panic!("injected panic in flush");
+            }
+            if take(&self.busy_flushes) {
+                return Err(StoreFault::Busy {
+                    retry_after: Duration::from_millis(2),
+                });
+            }
             if take(&self.fail_flushes) {
                 return Err(StoreFault::failed("h7/internal", Injected));
             }
@@ -344,6 +362,23 @@ impl Gate<Body> for AllowAll {
         env: Letter,
         _remote: Option<(u64, [u8; 32])>,
     ) -> Result<Letter, (&'static str, String)> {
+        Ok(env)
+    }
+}
+
+/// Lets everything through and counts what it saw.
+#[derive(Default)]
+pub struct CountGate {
+    pub seen: AtomicU64,
+}
+
+impl Gate<Body> for CountGate {
+    fn admit(
+        &self,
+        env: Letter,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
+        self.seen.fetch_add(1, Ordering::SeqCst);
         Ok(env)
     }
 }
@@ -528,8 +563,17 @@ pub struct Fx {
 }
 
 pub fn start_with(mailbox: usize, policy: RestartPolicy, store: Arc<dyn ActorStore>) -> Fx {
+    start_gated(mailbox, policy, store, Arc::new(AllowAll))
+}
+
+pub fn start_gated(
+    mailbox: usize,
+    policy: RestartPolicy,
+    store: Arc<dyn ActorStore>,
+    gate: Arc<dyn Gate<Body>>,
+) -> Fx {
     let notices = Arc::new(NoticeLog::default());
-    let cfg = KernelConfig::new(store, Arc::new(AllowAll))
+    let cfg = KernelConfig::new(store, gate)
         .with_mailbox(mailbox)
         .with_policy(policy)
         .with_notices(notices.clone());

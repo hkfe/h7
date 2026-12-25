@@ -23,10 +23,15 @@
 //! the drain task has seen `done`, flushed and evicted. A successor waits
 //! on the relay, so it never runs beside the old state, and its store reads
 //! never race the eviction.
+//!
+//! The relay is held through the flush, so a successor that wakes while the
+//! store syncs waits for that flush (and its busy retries) before its
+//! `pre_start` returns: a stalled store stalls the woken address, bounded by
+//! the admission count it inherits.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dashmap::mapref::entry::Entry;
 use ractor::ActorId;
@@ -45,9 +50,16 @@ pub enum Parked {
     /// Nothing was running at the address.
     NotLive,
     /// Drained and stopped. `evicted`: the store dropped the log from memory
-    /// (false when a new incarnation started meanwhile, or the flush failed).
+    /// (false when a new incarnation had already started before the flush,
+    /// or the flush failed). A successor that starts during the flush waits
+    /// for the eviction, so `evicted` can be true while the address is live.
     Parked { evicted: bool },
 }
+
+/// Flush attempts when the store answers busy (its unsynced tail is full).
+const FLUSH_TRIES: u32 = 3;
+/// Longest wait between busy flush attempts, whatever the store asks for.
+const FLUSH_RETRY_CAP: Duration = Duration::from_secs(1);
 
 /// Ends a park however the drain task ends (done, panic, runtime shutdown):
 /// drops the parking entry, then fires the relay a successor waits on, so
@@ -128,28 +140,7 @@ impl Kernel {
             shared.counters.parks.fetch_add(1, Ordering::Relaxed);
             // A successor removes our entry when it spawns.
             let alone = shared.dir.preds.get(target).is_some_and(|p| p.id == id);
-            let evicted = if alone {
-                match shared.store.flush(target).await {
-                    Ok(()) => shared.store.evict(target),
-                    Err(fault) => {
-                        shared
-                            .counters
-                            .park_flush_failures
-                            .fetch_add(1, Ordering::Relaxed);
-                        if let StoreFault::Failed { code, .. } = &fault {
-                            shared.notify(Notice::new(
-                                code,
-                                target.clone(),
-                                format!("park could not flush the log: {fault}"),
-                                "the actor stays parked; its log stays in memory until the store syncs it",
-                            ));
-                        }
-                        false
-                    }
-                }
-            } else {
-                false
-            };
+            let evicted = alone && flush_and_evict(shared, target, id).await;
             if evicted {
                 shared.counters.evictions.fetch_add(1, Ordering::Relaxed);
             }
@@ -161,5 +152,51 @@ impl Kernel {
             addr: addr.clone(),
             source,
         })
+    }
+}
+
+/// Flushes the log (retrying busy answers while no successor has started),
+/// then evicts it. Every way of not evicting is counted, noticed or logged.
+async fn flush_and_evict(shared: &Shared, target: &Address, id: ActorId) -> bool {
+    let mut tries = 0;
+    loop {
+        tries += 1;
+        match shared.store.flush(target).await {
+            Ok(()) => {
+                if shared.store.evict(target) {
+                    return true;
+                }
+                tracing::warn!(addr = %target, "park flushed the log but the store kept it in memory");
+                return false;
+            }
+            Err(StoreFault::Busy { retry_after }) if tries < FLUSH_TRIES => {
+                tokio::time::sleep(retry_after.min(FLUSH_RETRY_CAP)).await;
+                // A successor removes our entry when it spawns: the log is in
+                // use again, so there is nothing left to evict.
+                if !shared.dir.preds.get(target).is_some_and(|p| p.id == id) {
+                    return false;
+                }
+            }
+            Err(fault) => {
+                shared
+                    .counters
+                    .park_flush_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                match &fault {
+                    StoreFault::Failed { code, .. } => shared.notify(Notice::new(
+                        code,
+                        target.clone(),
+                        format!("park could not flush the log: {fault}"),
+                        "the actor stays parked; its log stays in memory until the store syncs it",
+                    )),
+                    StoreFault::Busy { .. } => tracing::warn!(
+                        addr = %target,
+                        tries,
+                        "park gave up flushing a busy store; the log stays in memory until the next park"
+                    ),
+                }
+                return false;
+            }
+        }
     }
 }
