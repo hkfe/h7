@@ -138,7 +138,7 @@ impl Kernel {
                             .fetch_add(1, Ordering::Relaxed);
                         if let StoreFault::Failed { code, .. } = &fault {
                             shared.notify(Notice::new(
-                                *code,
+                                code,
                                 target.clone(),
                                 format!("park could not flush the log: {fault}"),
                                 "the actor stays parked; its log stays in memory until the store syncs it",
