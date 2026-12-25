@@ -68,7 +68,9 @@ async fn switched_on_chats_get_subagent_text() {
         ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "1"),
         ("FAKE_CLAUDE_HELP_LOG", help_log.to_str().unwrap()),
     ]);
-    // One --help for forks at a message, one for this flag.
+    // One --help for forks at a message, one for this flag: asked once the
+    // server has started up, which it has when it serves a window.
+    server.client().await;
     wait_helps(&help_log, 2);
     // The server keeps the answer a moment after fake-claude logs it:
     // chats until then go without the flag.
@@ -106,6 +108,9 @@ async fn switched_off_nothing_asks_for_subagent_text() {
         ("H7_CLAUDE_FORWARD_SUBAGENT_TEXT", "0"),
         ("FAKE_CLAUDE_HELP_LOG", help_log.to_str().unwrap()),
     ]);
+    // Not before the server has started up (it serves a window then): the
+    // probe's wait counted the start of a server on a loaded machine.
+    server.client().await;
     wait_helps(&help_log, 1);
     let args = chat_args(&server, "chat").await;
     assert!(

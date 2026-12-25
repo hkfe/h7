@@ -178,7 +178,16 @@ async fn an_empty_thread_another_window_is_on_is_kept() {
 async fn a_reply_carries_the_seq_live_events_follow() {
     let server = Server::start();
     let dir = server.folder("chatty", "text.jsonl");
-    chatty(&dir, 20_000);
+    let deltas = 20_000;
+    chatty(&dir, deltas);
+    // Claude holds the rest of its answer after the last delta (the init
+    // line is the first) until B is on the thread: on a fast machine the
+    // turn could end before B opened it, and B would hear no turn_ended.
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        json!({"pause_after_lines": 1 + deltas}).to_string(),
+    )
+    .unwrap();
     let mut a = server.client().await;
     let opened = a
         .request(json!({"type":"session.open","cwd":dir}))
@@ -197,6 +206,7 @@ async fn a_reply_carries_the_seq_live_events_follow() {
         .unwrap();
     let seq = attached["seq"].as_u64().unwrap();
     assert!(seq > 0);
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
     // The events after the reply go on from its seq, none missing.
     let later = b.events_until("turn_ended").await;
     let seqs: Vec<u64> = (later.iter())
