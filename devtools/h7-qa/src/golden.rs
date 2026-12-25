@@ -619,11 +619,25 @@ pub fn unasked(logs: &[(String, String)], fixtures: &[(String, String)]) -> Opti
     None
 }
 
+/// `value` with every object's keys in sorted order, whatever serde_json's
+/// map order is in this build (see [`stable`]).
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        Value::Object(object) => {
+            let keys: BTreeMap<&String, &Value> = object.iter().collect();
+            Value::Object(keys.into_iter().map(|(k, v)| (k.clone(), sorted(v))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
 /// One line of the text render per captured line (one per event for a
 /// transcript).
 pub fn render(lines: &[Value]) -> String {
     let mut out = String::new();
     for line in lines {
+        let line = &sorted(line);
         let client = line["client"].as_str().unwrap_or("?");
         let session = line["session_id"].as_str().unwrap_or("-");
         match line["type"].as_str() {
