@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use h7_store::blob::BlobSpace;
 use h7_store::kernel::{Address, Bytes};
-use h7_store::log::NewEntry;
+use h7_store::log::{LogOptions, LogStore, NewEntry};
 use h7_store::search::{NullSearch, SearchDoc};
 use h7_store::store::Store;
 use h7_store::{StoreConfig, StoreError};
@@ -190,6 +190,9 @@ async fn a_snapshot_survives_a_crash_with_its_entries() {
     let s = Store::open(cfg(dir.path())).unwrap();
     let snap = s.latest_snapshot(&a).unwrap().unwrap();
     assert_eq!((snap.seq, snap.hash), (2, at.hash));
+    // TODO(Plan 2 Task 8/11): once `catch_up` lands, assert
+    // `logs().catch_up(&a, snap.seq, snap.hash, n)` is
+    // `CatchUp::Entries { entries: vec![], more: false }` (plan Task 10 test).
     // The log kept every entry up to the snapshot: it is never ahead of it.
     assert_eq!(s.logs().head(&a).await.unwrap(), (2, at.hash));
     assert_eq!(s.logs().verify(&a).await.unwrap(), (2, at.hash));
@@ -301,4 +304,92 @@ async fn close_flushes_everything_for_the_next_start() {
         s.index().thread(&a.to_string()).unwrap().unwrap().head_seq,
         1
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_behind_the_logs_after_a_crash_are_rebuilt_at_open() {
+    // A crash between a log sync and its hook leaves the row behind the
+    // log. Here: a run that never closes (the crash), then the logs move on
+    // with no hook at all; the next open must still catch the row up.
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(30);
+    {
+        let s = Store::open(cfg(dir.path())).unwrap();
+        s.logs().append(&a, ne(&a)).await.unwrap();
+        s.end_turn(&a).await.unwrap();
+        s.close().await.unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(Store::open(cfg(dir.path())).unwrap()); // crashed: no close
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let c = cfg(dir.path());
+    let last = {
+        let logs = LogStore::open(&c.logs_dir(), LogOptions::from(&c)).unwrap();
+        logs.append(&a, ne(&a)).await.unwrap();
+        let last = logs.append(&a, ne(&a)).await.unwrap();
+        logs.flush_all().await.unwrap();
+        last
+    };
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let s = Store::open(cfg(dir.path())).unwrap();
+    assert_eq!(s.logs().durable_head(&a).await.unwrap(), (3, last.hash));
+    let row = s.index().thread(&a.to_string()).unwrap().unwrap();
+    assert_eq!((row.head_seq, row.head_hash), (3, last.hash));
+    assert!(!s.index().clean_shutdown(), "open clears the marker");
+    s.close().await.unwrap();
+    assert!(s.index().clean_shutdown(), "a clean close sets it");
+}
+
+#[tokio::test]
+async fn a_rebuild_keeps_the_time_of_rows_that_did_not_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(31);
+    let b = addr(32);
+    {
+        let s = Store::open(cfg(dir.path())).unwrap();
+        s.logs().append(&a, ne(&a)).await.unwrap();
+        s.end_turn(&a).await.unwrap();
+        s.logs().append(&b, ne(&b)).await.unwrap();
+        s.end_turn(&b).await.unwrap();
+        let before = s.index().thread(&a.to_string()).unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        s.logs().append(&b, ne(&b)).await.unwrap();
+        assert_eq!(s.rebuild_index().await.unwrap(), 2);
+        assert_eq!(s.index().thread(&a.to_string()).unwrap().unwrap(), before);
+        assert_eq!(
+            s.index().thread(&b.to_string()).unwrap().unwrap().head_seq,
+            2
+        );
+        s.close().await.unwrap();
+    }
+    // A rebuild from nothing dates each row by its log file, not by now.
+    std::fs::remove_file(cfg(dir.path()).index_path()).unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let s = Store::open(cfg(dir.path())).unwrap();
+    let mtime = std::fs::metadata(s.logs().path_for(&a))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let row = s.index().thread(&a.to_string()).unwrap().unwrap();
+    assert_eq!((row.head_seq, row.updated_ms), (1, mtime));
+}
+
+#[tokio::test]
+async fn a_flush_point_on_an_evicted_thread_does_not_load_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(cfg(dir.path())).unwrap();
+    let a = addr(33);
+    let at = s.logs().append(&a, ne(&a)).await.unwrap();
+    s.end_turn(&a).await.unwrap();
+    assert!(s.logs().evict(&a));
+    assert!(!s.logs().is_loaded(&a));
+    s.before_tool(&a).await.unwrap();
+    s.end_turn(&a).await.unwrap();
+    assert!(!s.logs().is_loaded(&a));
+    assert_eq!(s.logs().loaded_threads(), 0);
+    let row = s.index().thread(&a.to_string()).unwrap().unwrap();
+    assert_eq!((row.head_seq, row.head_hash), (1, at.hash));
 }
