@@ -399,7 +399,7 @@ async fn quiet_pair_one_way_is_under_10x_spike() {
     let rtt = Stats::of(&quiet_pair(&k, 1, WARMUP, QUIET_ROUNDS).await);
     let one = rtt.half();
     println!(
-        "{}",
+        "\n{}",
         one.line(
             "quiet_pair_one_way",
             &format!(
@@ -442,7 +442,7 @@ async fn fifty_pairs_one_way_is_under_10x_spike() {
     all.sort();
     let one = Stats::of(&all).half();
     println!(
-        "{}",
+        "\n{}",
         one.line(
             "fifty_pairs_one_way",
             &format!(
@@ -562,7 +562,7 @@ async fn send_accepted_under_50_busy_is_under_10x_spike() {
         )
     };
     println!(
-        "{}",
+        "\n{}",
         s.line(
             "send_accepted_50_busy",
             &format!(
@@ -593,15 +593,19 @@ async fn fan_in_of_1000_is_under_10x_quiet_p99() {
     all.sort();
     let s = Stats::of(&all);
     let alarm = quiet.p99 * 10;
+    // Every sender keeps one call in flight, so a round trip waits behind
+    // about `FAN_IN` letters at the echo (Little's law): RTT p50 / FAN_IN
+    // estimates the echo's time per letter.
     println!(
-        "{}",
+        "\n{}",
         s.line(
             "fan_in_1000_rtt",
             &format!(
-                "\"quiet_rtt_p50_us\":{:.3},\"quiet_rtt_p99_us\":{:.3},\"alarm_us\":{:.3},\"senders\":{FAN_IN},\"busy\":{}",
+                "\"quiet_rtt_p50_us\":{:.3},\"quiet_rtt_p99_us\":{:.3},\"alarm_us\":{:.3},\"senders\":{FAN_IN},\"echo_us_per_letter\":{:.3},\"busy\":{}",
                 us(quiet.p50),
                 us(quiet.p99),
                 us(alarm),
+                us(s.p50) / FAN_IN as f64,
                 busy.load(Ordering::Relaxed)
             )
         )
