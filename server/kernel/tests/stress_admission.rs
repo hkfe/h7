@@ -373,6 +373,9 @@ async fn held_admission(cap: usize, senders: usize) -> (Vec<Duration>, usize, Du
 
     // Release: the refused letters get in on retry and nothing is lost.
     sem.add_permits(1);
+    // Drain first: the long Hold is the mean's first sample, so a retry
+    // into the draining queue would be told to wait up to `MAX_RETRY`.
+    within(60, "the held queue drains", drained(&k, &t)).await;
     let busy: Vec<Duration> = refused.iter().map(|(r, _, _)| *r).collect();
     within(60, "the refused letters get in", async {
         for (_, letter, sent) in refused {
@@ -469,6 +472,9 @@ async fn age_floor(cap: usize, senders: usize, age: Duration) -> (Vec<Duration>,
     assert_eq!(max_depth, cap);
 
     sem.add_permits(1);
+    // Drain first: the long Hold is the mean's first sample, so a retry
+    // into the draining queue would be told to wait up to `MAX_RETRY`.
+    within(60, "the held queue drains", drained(&k, &t)).await;
     let busy: Vec<Duration> = refused.iter().map(|(r, _, _)| *r).collect();
     within(60, "the refused letters get in", async {
         for (_, letter, sent) in refused {
