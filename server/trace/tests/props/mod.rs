@@ -15,10 +15,11 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Once, OnceLock};
 
 use h7_trace::cause::{CauseSpans, MsgId, trace_id_of, tree_root};
 use h7_trace::{LogRotation, RotatingLog};
@@ -260,6 +261,25 @@ pub fn spans_bytes(data: &[u8]) {
 
 // ---------------------------------------------------------------- RotatingLog
 
+thread_local! {
+    static PANICS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Panics on this thread so far, caught or not. `RotatingLog` catches
+/// `file-rotate`'s panics, but a caught panic still runs the process's
+/// panic hook (a crash record, stderr), so the log must not cause any.
+fn panics() -> usize {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let _ = PANICS.try_with(|n| n.set(n.get() + 1));
+            previous(info);
+        }));
+    });
+    PANICS.with(Cell::get)
+}
+
 /// The log's files, oldest first, as a model of the rotation predicts
 /// them: before a write, a `server.log` past `max_bytes` moves to `.1`
 /// (older ones shift) and at most `files.max(1)` old logs stay.
@@ -321,6 +341,7 @@ pub fn check_log(max_bytes: u64, files: usize, sizes: &[u16], reopen_at: Option<
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation { max_bytes, files };
     let writes = tagged_writes(sizes);
+    let before = panics();
     let mut log = RotatingLog::open(dir.path(), rotation).unwrap();
     for (i, w) in writes.iter().enumerate() {
         if reopen_at == Some(i) {
@@ -332,6 +353,7 @@ pub fn check_log(max_bytes: u64, files: usize, sizes: &[u16], reopen_at: Option<
         assert_eq!(n, w.len(), "a write is whole or an error");
     }
     log.flush().unwrap();
+    assert_eq!(panics(), before, "a panic inside RotatingLog");
     let on_disk = read_log(dir.path());
     assert_eq!(on_disk.len(), model_log(max_bytes, files, &writes).len());
     assert!(on_disk.len() <= files.max(1) + 1, "{} files", on_disk.len());
@@ -368,12 +390,13 @@ pub enum LogOp {
     Flush,
 }
 
-/// Folder faults: never a panic, a write is whole or an `Err`, the folder
-/// only ever holds `server.log*`, and once the faults stop the log writes
-/// again within two tries.
+/// Folder faults: never a panic (not even a caught one), a write is whole
+/// or an `Err`, the folder only ever holds `server.log*`, and once the
+/// faults stop the log writes again within three tries.
 pub fn check_log_faults(max_bytes: u64, files: usize, ops: &[LogOp]) {
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation { max_bytes, files };
+    let before = panics();
     let mut log = RotatingLog::open(dir.path(), rotation).unwrap();
     for (i, op) in ops.iter().enumerate() {
         match op {
@@ -401,6 +424,7 @@ pub fn check_log_faults(max_bytes: u64, files: usize, ops: &[LogOp]) {
     }
     let line = b"after the faults\n";
     let ok = (0..3).any(|_| log.write(line).is_ok());
+    assert_eq!(panics(), before, "a panic inside RotatingLog: {ops:?}");
     assert!(
         ok,
         "the log never recovered: max_bytes {max_bytes}, files {files}, {ops:?}"
