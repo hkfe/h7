@@ -167,8 +167,11 @@ mod props {
         ) {
             let cut = format!("{}-{hash}", &key[..KEY_CUT]);
             prop_assert!(is_project_folder(&cut, &key));
+            // Cut one short (unless that spells the key itself).
             let short = format!("{}-{hash}", &key[..KEY_CUT - 1]);
-            prop_assert!(!is_project_folder(&short, &key));
+            if !short.eq_ignore_ascii_case(&key) {
+                prop_assert!(!is_project_folder(&short, &key));
+            }
             let short_key = &key[..KEY_CUT];
             prop_assert!(!is_project_folder(&cut, short_key));
             let wrong = format!("{other}{}", &key[other.len()..]);
