@@ -10,6 +10,7 @@ members = [
     "server/kernel",
     "server/services/gen",
     "server/services/gen/sample",
+    "server/server-06",
     "server/trace",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
