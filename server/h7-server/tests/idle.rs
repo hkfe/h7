@@ -229,9 +229,11 @@ async fn a_session_waiting_for_an_approval_is_kept_without_clients() {
 // `claude` after another.
 #[tokio::test]
 async fn idle_sessions_resting_together_stop_side_by_side() {
-    // A moment, well inside the second the server gives a `claude` to
-    // exit before it is killed (a killed one never logs "exit").
-    const LINGER_MS: u64 = 400;
+    // A moment inside the second the server gives a `claude` to exit
+    // before it is killed (a killed one never logs "exit"), with room for
+    // a slow runner's start and exit; long enough that one stop after
+    // another shows.
+    const LINGER_MS: u64 = 600;
     let server = idle_server();
     // A window each: a window is on one thread at a time, and one that
     // opened the next thread left the last, which then went idle alone
