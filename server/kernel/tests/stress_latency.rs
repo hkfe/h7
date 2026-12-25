@@ -247,7 +247,12 @@ fn echo(i: usize) -> Address {
 
 /// Starts one batch of `rounds` on `from` against `to`; the receiver gets
 /// the samples.
-fn batch(k: &Kernel, from: &Address, to: &Address, rounds: usize) -> oneshot::Receiver<Vec<Duration>> {
+fn batch(
+    k: &Kernel,
+    from: &Address,
+    to: &Address,
+    rounds: usize,
+) -> oneshot::Receiver<Vec<Duration>> {
     let (tx, rx) = oneshot::channel();
     let start = Start {
         peer: to.clone(),
@@ -313,7 +318,7 @@ async fn quiet_pair(k: &Kernel, id: usize, warmup: usize, rounds: usize) -> Vec<
         .unwrap()
 }
 
-/// Nearest-rank percentile of sorted samples, `p` in parts per thousand.
+/// Nearest-rank percentile of sorted samples, in parts per thousand.
 fn pct(sorted: &[Duration], per_mille: usize) -> Duration {
     assert!(!sorted.is_empty(), "no samples");
     sorted[(sorted.len() * per_mille)
@@ -326,7 +331,7 @@ fn us(d: Duration) -> f64 {
     d.as_secs_f64() * 1e6
 }
 
-/// Percentiles of sorted samples, scaled by `scale` (0.5 for one-way).
+/// Percentiles of sorted samples.
 struct Stats {
     p50: Duration,
     p99: Duration,
