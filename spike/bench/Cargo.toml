@@ -1,0 +1,32 @@
+[package]
+name = "spike-bench"
+description = "Runs every spike measurement against one actor runtime and writes the results as JSON."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "spike-bench"
+path = "src/main.rs"
+
+[dependencies]
+spike-core.workspace = true
+actors-kameo = { path = "../actors-kameo" }
+actors-ractor = { path = "../actors-ractor" }
+spike-fakeback = { path = "../fakeback" }
+spike-gateway = { path = "../gateway" }
+spike-store = { path = "../store" }
+anyhow.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "fs"] }
+
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
