@@ -181,8 +181,13 @@ fn output_ending_mid_turn_fails_the_turn_and_withdraws_its_approvals() {
 "#);
     parser.feed(PERMISSION_5);
     let end = bodies(parser.finish());
-    assert!(matches!(&end[0], EventBody::ApprovalCancelled { request_id } if request_id == "acp-n5"));
-    assert!(end.iter().any(|e| matches!(e, EventBody::ToolResult { id, is_error: true, .. } if id == "c1")));
+    assert!(
+        matches!(&end[0], EventBody::ApprovalCancelled { request_id } if request_id == "acp-n5")
+    );
+    assert!(
+        end.iter()
+            .any(|e| matches!(e, EventBody::ToolResult { id, is_error: true, .. } if id == "c1"))
+    );
     assert!(end.iter().any(|e| matches!(e, EventBody::Notice { level: Level::Error, code: Some(c), text, .. } if c == codes::TURN_FAILED && text.contains("output ended"))));
     assert_eq!(ended(&end), Some(TurnStatus::Failed));
     // The pipe is gone: no cancelled answer is queued for it.
@@ -234,7 +239,10 @@ fn a_permission_for_another_session_is_refused() {
     assert!(parser.feed(br#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"other","toolCall":{"toolCallId":"c"}}}
 "#).is_empty());
     let sent = replies(&mut parser);
-    assert_eq!((sent[0]["id"].clone(), sent[0]["error"]["code"].clone()), (json!(7), json!(-32601)));
+    assert_eq!(
+        (sent[0]["id"].clone(), sent[0]["error"]["code"].clone()),
+        (json!(7), json!(-32601))
+    );
     assert!(parser.handler().pending("acp-n7").is_none());
 }
 
@@ -251,7 +259,9 @@ fn a_prompt_reply_with_no_stop_reason_fails_the_turn() {
 fn stop_reasons_that_cut_the_turn_short_are_coded_warnings() {
     for reason in ["refusal", "max_tokens", "max_turn_requests"] {
         let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
-        let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"stopReason\":\"{reason}\"}}}}\n");
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"stopReason\":\"{reason}\"}}}}\n"
+        );
         let events = bodies(parser.feed(line.as_bytes()));
         assert!(
             events.iter().any(|e| matches!(e, EventBody::Notice { level: Level::Warn, code: Some(c), text, .. } if c == codes::TURN_STOPPED && text.contains(reason))),
