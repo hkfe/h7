@@ -2,11 +2,11 @@
 
 mod support;
 
+use h7_kernel::Hash;
 use h7_statetree::image::{Mark, Src};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::{Change, DEFAULT_TOMBSTONES, StateTree, View};
 use h7_statetree::{TreeError, Value};
-use h7_kernel::Hash;
 use support::*;
 
 fn src(t: &str, seq: u64) -> Option<Src> {
@@ -19,9 +19,26 @@ const T2: &str = "h7://you/laptop/thread/2";
 #[test]
 fn set_creates_nodes_and_versions_only_real_changes() {
     let mut t = StateTree::new(types());
-    let c = t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap().unwrap();
-    assert_eq!(c, Change::Set { addr: a(T1), ty: "Thread", prop: "status", value: "running".into(), ver: 1, src: src(T1, 1) });
-    assert_eq!(t.set(&a(T1), "status", "running".into(), src(T1, 2)).unwrap(), None);
+    let c = t
+        .set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        c,
+        Change::Set {
+            addr: a(T1),
+            ty: "Thread",
+            prop: "status",
+            value: "running".into(),
+            ver: 1,
+            src: src(T1, 1)
+        }
+    );
+    assert_eq!(
+        t.set(&a(T1), "status", "running".into(), src(T1, 2))
+            .unwrap(),
+        None
+    );
     assert_eq!(t.version(), 1);
     assert_eq!(t.get(&a(T1), "status"), Some(&Value::from("running")));
     assert!(t.exists(&a(T1)));
@@ -32,11 +49,25 @@ fn set_creates_nodes_and_versions_only_real_changes() {
 #[test]
 fn schema_violations_are_typed_errors() {
     let mut t = StateTree::new(types());
-    assert_eq!(t.set(&a("h7://you/laptop/svc/files"), "x", Value::Null, None), Err(TreeError::UnknownType("h7://you/laptop/svc/files".into())));
-    assert_eq!(t.set(&a(T1), "nope", Value::Null, None), Err(TreeError::UnknownProp { ty: "Thread".into(), prop: "nope".into() }));
+    assert_eq!(
+        t.set(&a("h7://you/laptop/svc/files"), "x", Value::Null, None),
+        Err(TreeError::UnknownType("h7://you/laptop/svc/files".into()))
+    );
+    assert_eq!(
+        t.set(&a(T1), "nope", Value::Null, None),
+        Err(TreeError::UnknownProp {
+            ty: "Thread".into(),
+            prop: "nope".into()
+        })
+    );
     assert_eq!(
         t.set(&a(T1), "tokens", "many".into(), None),
-        Err(TreeError::WrongKind { ty: "Thread".into(), prop: "tokens".into(), want: "u64", got: "string" })
+        Err(TreeError::WrongKind {
+            ty: "Thread".into(),
+            prop: "tokens".into(),
+            want: "u64",
+            got: "string"
+        })
     );
     assert!(t.is_empty());
 }
@@ -44,13 +75,17 @@ fn schema_violations_are_typed_errors() {
 #[test]
 fn changes_after_filters_by_pattern_and_view_and_keeps_only_latest() {
     let mut t = StateTree::new(types());
-    t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap();
-    t.set(&a(T1), "session_id", "secret-ish".into(), src(T1, 1)).unwrap();
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
+    t.set(&a(T1), "session_id", "secret-ish".into(), src(T1, 1))
+        .unwrap();
     t.set(&a(T2), "status", "idle".into(), src(T2, 1)).unwrap();
     for n in 1..=10u64 {
-        t.set(&a(T1), "tokens", Value::U64(n), src(T1, 1 + n)).unwrap();
+        t.set(&a(T1), "tokens", Value::U64(n), src(T1, 1 + n))
+            .unwrap();
     }
-    t.set(&a("h7://you/laptop/vault/v"), "key", "k".into(), None).unwrap();
+    t.set(&a("h7://you/laptop/vault/v"), "key", "k".into(), None)
+        .unwrap();
     let only_t1 = pat("h7://you/laptop/thread/1/**");
     let scan = t.changes_after(0, &only_t1, View::Client, usize::MAX);
     assert!(scan.done && !scan.reset);
@@ -63,9 +98,19 @@ fn changes_after_filters_by_pattern_and_view_and_keeps_only_latest() {
             Change::Removed { .. } => panic!("no removals"),
         })
         .collect();
-    assert_eq!(props, vec![("status", Value::from("running")), ("tokens", Value::U64(10))]);
+    assert_eq!(
+        props,
+        vec![
+            ("status", Value::from("running")),
+            ("tokens", Value::U64(10))
+        ]
+    );
     let server = t.changes_after(0, &pat("h7://you/laptop/**"), View::Server, usize::MAX);
-    assert_eq!(server.changes.len(), 5, "status, session_id, status, tokens, key");
+    assert_eq!(
+        server.changes.len(),
+        5,
+        "status, session_id, status, tokens, key"
+    );
     let client = t.changes_after(0, &pat("h7://you/laptop/**"), View::Client, usize::MAX);
     assert_eq!(client.changes.len(), 3, "server-only prop and node hidden");
 }
@@ -75,9 +120,11 @@ fn chunked_scans_add_up_to_one_scan() {
     let mut t = StateTree::new(types());
     for i in 0..40u64 {
         let th = format!("h7://you/laptop/thread/{i}");
-        t.set(&a(&th), "status", "running".into(), src(&th, 1)).unwrap();
+        t.set(&a(&th), "status", "running".into(), src(&th, 1))
+            .unwrap();
         if i % 3 == 0 {
-            t.set(&a(&th), "tokens", Value::U64(i), src(&th, 2)).unwrap();
+            t.set(&a(&th), "tokens", Value::U64(i), src(&th, 2))
+                .unwrap();
         }
     }
     let p = pat("h7://you/laptop/thread/*");
@@ -93,7 +140,10 @@ fn chunked_scans_add_up_to_one_scan() {
         }
     }
     assert_eq!(after, t.version());
-    assert_eq!(all, t.changes_after(3, &p, View::Client, usize::MAX).changes);
+    assert_eq!(
+        all,
+        t.changes_after(3, &p, View::Client, usize::MAX).changes
+    );
 }
 
 #[test]
@@ -101,10 +151,19 @@ fn remove_takes_the_subtree_and_leaves_tombstones() {
     let mut t = StateTree::new(types());
     let agent = format!("{T1}/agent/7");
     let deep = format!("{T1}/agent/7/agent/3");
-    t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap();
-    t.set(&a(&agent), "status", "running".into(), src(T1, 2)).unwrap();
-    t.set(&a(&deep), "status", "running".into(), src(T1, 3)).unwrap();
-    t.set(&a("h7://you/laptop/thread/10"), "status", "idle".into(), src("h7://you/laptop/thread/10", 1)).unwrap();
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
+    t.set(&a(&agent), "status", "running".into(), src(T1, 2))
+        .unwrap();
+    t.set(&a(&deep), "status", "running".into(), src(T1, 3))
+        .unwrap();
+    t.set(
+        &a("h7://you/laptop/thread/10"),
+        "status",
+        "idle".into(),
+        src("h7://you/laptop/thread/10", 1),
+    )
+    .unwrap();
     let v = t.version();
     let gone = t.remove(&a(&agent), src(T1, 4));
     let addrs: Vec<String> = gone.iter().map(|c| c.addr().to_string()).collect();
@@ -112,10 +171,15 @@ fn remove_takes_the_subtree_and_leaves_tombstones() {
     assert!(!t.exists(&a(&agent)) && !t.exists(&a(&deep)) && t.exists(&a(T1)));
     let scan = t.changes_after(v, &pat("h7://you/laptop/**"), View::Client, usize::MAX);
     assert_eq!(scan.changes, gone);
-    assert!(matches!(&scan.changes[0], Change::Removed { ty: "Agent", src: Some(s), .. } if s.seq == 4));
+    assert!(
+        matches!(&scan.changes[0], Change::Removed { ty: "Agent", src: Some(s), .. } if s.seq == 4)
+    );
     let since = t.tombstones_since(&pat("h7://you/laptop/**"), View::Client, &a(T1), 3);
     assert_eq!(since.len(), 2);
-    assert!(t.tombstones_since(&pat("h7://you/laptop/**"), View::Client, &a(T1), 4).is_empty());
+    assert!(
+        t.tombstones_since(&pat("h7://you/laptop/**"), View::Client, &a(T1), 4)
+            .is_empty()
+    );
     assert_eq!(t.remove(&a("h7://you/laptop/thread/404"), None), vec![]);
 }
 
@@ -124,7 +188,8 @@ fn forgotten_tombstones_raise_floors_and_force_a_reset() {
     let mut t = StateTree::with_tombstones(types(), 2);
     for i in 1..=3u64 {
         let ag = format!("{T1}/agent/{i}");
-        t.set(&a(&ag), "status", "running".into(), src(T1, i)).unwrap();
+        t.set(&a(&ag), "status", "running".into(), src(T1, i))
+            .unwrap();
     }
     let before = t.version();
     for i in 1..=3u64 {
@@ -133,7 +198,12 @@ fn forgotten_tombstones_raise_floors_and_force_a_reset() {
     assert_eq!(t.floor(&a(T1)), 11, "the first removal was forgotten");
     let scan = t.changes_after(before, &pat("h7://you/laptop/**"), View::Client, usize::MAX);
     assert!(scan.reset);
-    let late = t.changes_after(t.version() - 1, &pat("h7://you/laptop/**"), View::Client, usize::MAX);
+    let late = t.changes_after(
+        t.version() - 1,
+        &pat("h7://you/laptop/**"),
+        View::Client,
+        usize::MAX,
+    );
     assert!(!late.reset);
 }
 
@@ -142,10 +212,13 @@ fn subtree_pages_add_up_to_the_subtree() {
     let mut t = StateTree::new(types());
     for i in 0..25u64 {
         let th = format!("h7://you/laptop/thread/{i}");
-        t.set(&a(&th), "status", "running".into(), src(&th, 1)).unwrap();
-        t.set(&a(&th), "session_id", "s".into(), src(&th, 1)).unwrap();
+        t.set(&a(&th), "status", "running".into(), src(&th, 1))
+            .unwrap();
+        t.set(&a(&th), "session_id", "s".into(), src(&th, 1))
+            .unwrap();
     }
-    t.set(&a("h7://you/laptop/vault/v"), "key", "k".into(), None).unwrap();
+    t.set(&a("h7://you/laptop/vault/v"), "key", "k".into(), None)
+        .unwrap();
     let p = pat("h7://you/laptop/**");
     let mut from: Option<String> = None;
     let mut all = Vec::new();
@@ -162,7 +235,9 @@ fn subtree_pages_add_up_to_the_subtree() {
     whole.sort_by_key(|c| c.addr().to_string());
     all.sort_by_key(|c| c.addr().to_string());
     assert_eq!(all, whole);
-    let odd = t.subtree_page(&p, View::Client, None, usize::MAX, &mut |c| c.src().unwrap().thread.id().unwrap().ends_with('1'));
+    let odd = t.subtree_page(&p, View::Client, None, usize::MAX, &mut |c| {
+        c.src().unwrap().thread.id().unwrap().ends_with('1')
+    });
     assert_eq!(odd.changes.len(), 3, "threads 1, 11, 21");
 }
 
@@ -170,32 +245,55 @@ fn subtree_pages_add_up_to_the_subtree() {
 fn drop_thread_removes_what_only_the_thread_set() {
     let mut t = StateTree::new(types());
     let agent = a(&format!("{T1}/agent/7"));
-    t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap();
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
     t.set(&a(T1), "title", "mine".into(), src(T2, 1)).unwrap();
     t.set(&agent, "tokens", Value::U64(3), src(T1, 2)).unwrap();
     let changes = t.drop_thread(&a(T1));
     assert_eq!(changes.len(), 2, "status cleared, agent/7 removed");
-    assert_eq!(t.get(&a(T1), "status"), Some(&Value::Null), "null means absent; T1 keeps its title");
+    assert_eq!(
+        t.get(&a(T1), "status"),
+        Some(&Value::Null),
+        "null means absent; T1 keeps its title"
+    );
     assert_eq!(t.get(&a(T1), "title"), Some(&Value::from("mine")));
     assert!(!t.exists(&agent), "no ghost node is left behind");
-    assert!(changes.iter().any(|c| matches!(c, Change::Removed { addr, .. } if *addr == agent)));
+    assert!(
+        changes
+            .iter()
+            .any(|c| matches!(c, Change::Removed { addr, .. } if *addr == agent))
+    );
 }
 
 #[test]
 fn from_image_raises_floors_to_positions() {
     let mut t = StateTree::new(types());
-    t.set(&a(T1), "status", "running".into(), src(T1, 3)).unwrap();
-    t.set_position(&a(T1), Mark { seq: 3, hash: Hash([3; 32]) });
+    t.set(&a(T1), "status", "running".into(), src(T1, 3))
+        .unwrap();
+    t.set_position(
+        &a(T1),
+        Mark {
+            seq: 3,
+            hash: Hash([3; 32]),
+        },
+    );
     let (back, skipped) = StateTree::from_image(types(), &t.image(1), 16);
     assert_eq!(skipped, 0);
-    assert_eq!(back.floor(&a(T1)), 3, "removals before the checkpoint are unknown");
+    assert_eq!(
+        back.floor(&a(T1)),
+        3,
+        "removals before the checkpoint are unknown"
+    );
 }
 
 #[test]
 fn positions_are_kept_per_thread() {
     let mut t = StateTree::new(types());
     assert_eq!(t.position(&a(T1)), None);
-    let m = Mark { seq: 4, hash: Hash([4; 32]) };
+    let m = Mark {
+        seq: 4,
+        hash: Hash([4; 32]),
+    };
     t.set_position(&a(T1), m);
     assert_eq!(t.position(&a(T1)), Some(m));
     assert_eq!(t.positions().count(), 1);
@@ -208,36 +306,78 @@ fn visit_reads_nodes_under_a_pattern() {
     let mut t = StateTree::new(types());
     t.set(&a(T1), "status", "running".into(), None).unwrap();
     t.set(&a(T1), "session_id", "s".into(), None).unwrap();
-    t.set(&a(&format!("{T1}/agent/1")), "tokens", Value::U64(5), None).unwrap();
+    t.set(&a(&format!("{T1}/agent/1")), "tokens", Value::U64(5), None)
+        .unwrap();
     let mut seen = Vec::new();
-    t.visit(&pat("h7://you/laptop/thread/1/**"), View::Client, &mut |n| {
-        seen.push((n.ty.name, n.get("status").cloned(), n.get("session_id").cloned()));
-    });
-    assert_eq!(seen, vec![("Thread", Some(Value::from("running")), None), ("Agent", None, None)]);
+    t.visit(
+        &pat("h7://you/laptop/thread/1/**"),
+        View::Client,
+        &mut |n| {
+            seen.push((
+                n.ty.name,
+                n.get("status").cloned(),
+                n.get("session_id").cloned(),
+            ));
+        },
+    );
+    assert_eq!(
+        seen,
+        vec![
+            ("Thread", Some(Value::from("running")), None),
+            ("Agent", None, None)
+        ]
+    );
 }
 
 #[test]
 fn images_round_trip_without_ephemeral_nodes() {
     let mut t = StateTree::new(types());
-    t.set(&a(T1), "status", "running".into(), src(T1, 3)).unwrap();
-    t.set(&a("h7://you/laptop/client/tui-1"), "typing", true.into(), None).unwrap();
-    t.set_position(&a(T1), Mark { seq: 3, hash: Hash([3; 32]) });
+    t.set(&a(T1), "status", "running".into(), src(T1, 3))
+        .unwrap();
+    t.set(
+        &a("h7://you/laptop/client/tui-1"),
+        "typing",
+        true.into(),
+        None,
+    )
+    .unwrap();
+    t.set_position(
+        &a(T1),
+        Mark {
+            seq: 3,
+            hash: Hash([3; 32]),
+        },
+    );
     let img = t.image(7);
     assert_eq!(img.rules, 7);
     assert_eq!(img.nodes.len(), 1, "presence is ephemeral");
     let (back, skipped) = StateTree::from_image(types(), &img, DEFAULT_TOMBSTONES);
     assert_eq!(skipped, 0);
     assert_eq!(back.get(&a(T1), "status"), Some(&Value::from("running")));
-    assert_eq!(back.position(&a(T1)), Some(Mark { seq: 3, hash: Hash([3; 32]) }));
+    assert_eq!(
+        back.position(&a(T1)),
+        Some(Mark {
+            seq: 3,
+            hash: Hash([3; 32])
+        })
+    );
     let again = back.image(7);
-    assert_eq!((again.nodes, again.positions), (img.nodes.clone(), img.positions.clone()));
-    assert_eq!(again.floors, vec![(a(T1), 3)], "from_image raised the floor to the position");
+    assert_eq!(
+        (again.nodes, again.positions),
+        (img.nodes.clone(), img.positions.clone())
+    );
+    assert_eq!(
+        again.floors,
+        vec![(a(T1), 3)],
+        "from_image raised the floor to the position"
+    );
 }
 
 #[test]
 fn drop_thread_never_leaves_an_all_null_node() {
     let mut t = StateTree::new(types());
-    t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap();
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
     t.set(&a(T1), "title", "mine".into(), src(T2, 1)).unwrap();
     let first = t.drop_thread(&a(T1));
     assert_eq!(first.len(), 1, "status cleared, title kept");
@@ -252,7 +392,8 @@ fn drop_thread_never_leaves_an_all_null_node() {
 #[test]
 fn zero_max_scan_still_makes_progress() {
     let mut t = StateTree::new(types());
-    t.set(&a(T1), "status", "running".into(), src(T1, 1)).unwrap();
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
     t.set(&a(T2), "status", "idle".into(), src(T2, 1)).unwrap();
     let p = pat("h7://you/laptop/**");
     let s = t.changes_after(0, &p, View::Client, 0);
