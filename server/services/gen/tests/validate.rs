@@ -1,0 +1,350 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use h7_services_gen::validate::{placeholders, validate};
+use h7_services_gen::{ir, load};
+
+fn problems(files: &[(&str, &str)]) -> Vec<String> {
+    let parsed: Vec<_> = files
+        .iter()
+        .map(|(n, t)| load::parse_str(n, t).unwrap())
+        .collect();
+    match ir::lower(&parsed) {
+        Err(d) => d.iter().map(ToString::to_string).collect(),
+        Ok(ir) => validate(&ir).iter().map(ToString::to_string).collect(),
+    }
+}
+
+const HEAD: &str = "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n";
+
+fn one(body: &str) -> Vec<String> {
+    problems(&[("t.toml", &format!("{HEAD}{body}"))])
+}
+
+#[track_caller]
+fn has(problems: &[String], path: &str, words: &str) {
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains(&format!(": {path}: ")) && p.contains(words)),
+        "no problem at {path} saying {words:?} in {problems:#?}"
+    );
+}
+
+#[test]
+fn the_sample_is_valid() {
+    assert_eq!(validate(&common::sample_ir()), vec![]);
+}
+
+#[test]
+fn names() {
+    let p = problems(&[(
+        "t.toml",
+        "[service]\nname = \"tee\"\nkey = \"T\"\nversion = \"one\"\ndoc = \"\"\n",
+    )]);
+    has(&p, "service.name", "PascalCase");
+    has(&p, "service.key", "snake_case");
+    has(&p, "service.version", "semver");
+    has(
+        &one("[types.item]\nfields = {}\n"),
+        "types.item",
+        "PascalCase",
+    );
+    has(&one("[calls.GetIt]\n"), "calls.GetIt", "snake_case");
+    has(
+        &one("[types.A.fields]\nBad = { n = 1, type = \"string\" }\n"),
+        "types.A.fields.Bad",
+        "snake_case",
+    );
+    has(
+        &one("[types.A.fields]\nself = { n = 1, type = \"string\" }\n"),
+        "types.A.fields.self",
+        "not self",
+    );
+    has(
+        &one("[enums.E]\nvalues = { a = 0 }\n"),
+        "enums.E.values.a",
+        "0 is reserved",
+    );
+    has(
+        &one("[enums.E]\nvalues = { a = 1, b = 1 }\n"),
+        "enums.E.values.b",
+        "used twice",
+    );
+    let dup = problems(&[
+        (
+            "a.toml",
+            "[service]\nname = \"T\"\nkey = \"a\"\nversion = \"1.0.0\"\ndoc = \"\"\n",
+        ),
+        (
+            "b.toml",
+            "[service]\nname = \"T\"\nkey = \"b\"\nversion = \"1.0.0\"\ndoc = \"\"\n",
+        ),
+    ]);
+    has(&dup, "service.name", "already");
+    has(
+        &problems(&[(
+            "c.toml",
+            "[service]\nname = \"C\"\nkey = \"common\"\nversion = \"1.0.0\"\ndoc = \"\"\n",
+        )]),
+        "service.key",
+        "common",
+    );
+}
+
+#[test]
+fn numbers() {
+    let p = one(
+        "[types.A.fields]\nx = { n = 1, type = \"string\" }\ny = { n = 1, type = \"string\" }\nz = { n = 19001, type = \"string\" }\nw = { n = 0, type = \"string\" }\n",
+    );
+    has(&p, "types.A.fields.y", "also `x`");
+    has(&p, "types.A.fields.z", "19000..=19999");
+    has(&p, "types.A.fields.w", "outside");
+}
+
+#[test]
+fn references() {
+    let p = one(
+        "[types.A.fields]\nb = { n = 1, type = \"B\" }\nc = { n = 2, type = \"zz.C\" }\nr = { n = 3, type = \"GetRequest\" }\n[calls.get]\n",
+    );
+    has(&p, "types.A.fields.b", "not a type or enum");
+    has(&p, "types.A.fields.c", "no service has key `zz`");
+    has(&p, "types.A.fields.r", "not a type or enum");
+}
+
+#[test]
+fn cycles_need_a_list() {
+    let p = one(
+        "[types.A.fields]\nb = { n = 1, type = \"B?\" }\n[types.B.fields]\na = { n = 1, type = \"A?\" }\n",
+    );
+    has(&p, "types.A", "holds itself");
+    assert_eq!(
+        one("[types.A.fields]\nkids = { n = 1, type = \"list<A>\" }\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn generated_names_collide() {
+    has(
+        &one("[types.GetRequest]\nfields = {}\n[calls.get]\n"),
+        "calls.get.args",
+        "already makes",
+    );
+}
+
+#[test]
+fn secrets_sit_only_in_vault_call_args() {
+    let secret = "{ k = { n = 1, type = \"string\", secret = true } }";
+    has(
+        &one(&format!(
+            "[events.e]\nvisibility = \"replicated\"\nfields = {secret}\n"
+        )),
+        "events.e.fields.k",
+        "never hold a secret",
+    );
+    has(
+        &one(&format!(
+            "[events.e]\nvisibility = \"server-only\"\nfields = {secret}\n"
+        )),
+        "events.e.fields.k",
+        "never hold a secret",
+    );
+    has(
+        &one(&format!("[calls.c]\nreturns = {secret}\n")),
+        "calls.c.returns.k",
+        "reply",
+    );
+    has(
+        &one(&format!("[calls.c]\nargs = {secret}\n")),
+        "calls.c.args.k",
+        "vault = true",
+    );
+    has(
+        &one(&format!(
+            "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nargs = {secret}\n"
+        )),
+        "remotes.r.args.k",
+        "remote",
+    );
+    has(
+        &one(&format!(
+            "[errors.e]\nmessage = \"x\"\nnext = \"y\"\nfields = {secret}\n"
+        )),
+        "errors.e.fields.k",
+        "never hold a secret",
+    );
+    has(
+        &one(&format!(
+            "[types.K]\nfields = {secret}\n[nodes.N]\npath = \"t/x\"\nvisibility = \"server-only\"\nprops = {{ k = {{ n = 1, type = \"K\", visibility = \"server-only\" }} }}\n"
+        )),
+        "nodes.N.props.k",
+        "never hold a secret",
+    );
+    has(
+        &one(&format!(
+            "[types.K]\nfields = {secret}\n[events.e]\nvisibility = \"server-only\"\nfields = {{ k = {{ n = 1, type = \"list<K>\" }} }}\n"
+        )),
+        "events.e.fields.k",
+        "never hold a secret",
+    );
+    assert_eq!(
+        one(&format!("[calls.c]\nvault = true\nargs = {secret}\n")),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        one(&format!(
+            "[types.K]\nfields = {secret}\n[calls.c]\nvault = true\nargs = {{ k = {{ n = 1, type = \"K\" }} }}\n"
+        )),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn node_properties_cannot_be_marked_secret() {
+    let body = "[nodes.N]\npath = \"t/x\"\nvisibility = \"server-only\"\nprops = { k = { n = 1, type = \"string\", visibility = \"server-only\", secret = true } }\n";
+    assert!(load::parse_str("t.toml", &format!("{HEAD}{body}")).is_err());
+}
+
+#[test]
+fn server_only_nodes_hold_server_only_props() {
+    has(
+        &one(
+            "[nodes.N]\npath = \"t/x\"\nvisibility = \"server-only\"\nprops = { a = { n = 1, type = \"string\", visibility = \"replicated\" } }\n",
+        ),
+        "nodes.N.props.a",
+        "server-only",
+    );
+}
+
+#[test]
+fn node_paths_and_children() {
+    let p = one("[nodes.N]\npath = \"t\"\nvisibility = \"replicated\"\nchildren = [\"M\"]\n");
+    has(&p, "nodes.N.path", "kind/id");
+    has(&p, "nodes.N.children", "`M`");
+    has(
+        &one("[nodes.N]\npath = \"node/x\"\nvisibility = \"replicated\"\n"),
+        "nodes.N.path",
+        "reserved address kind",
+    );
+}
+
+#[test]
+fn remotes() {
+    has(
+        &one("[remotes.r]\nkind = \"unreliable\"\ndirection = \"both\"\nrate = \"1/s\"\n"),
+        "remotes.r.coalesce",
+        "needs coalesce",
+    );
+    has(
+        &one(
+            "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\ncoalesce = \"drop\"\n",
+        ),
+        "remotes.r.coalesce",
+        "only an unreliable",
+    );
+    has(
+        &one("[remotes.r]\nkind = \"function\"\ndirection = \"both\"\nrate = \"1/s\"\n"),
+        "remotes.r.direction",
+        "leave out direction",
+    );
+    has(
+        &one("[remotes.r]\nkind = \"event\"\nrate = \"1/s\"\n"),
+        "remotes.r.direction",
+        "needs direction",
+    );
+    has(
+        &one("[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"fast\"\n"),
+        "remotes.r.rate",
+        "N/s",
+    );
+    has(
+        &one(
+            "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nreturns = { a = { n = 1, type = \"u32\" } }\n",
+        ),
+        "remotes.r.returns",
+        "one-way",
+    );
+}
+
+#[test]
+fn tools() {
+    has(
+        &one("[calls.c]\nrequires = { tool = \"Bad Tool\" }\n"),
+        "calls.c.requires.tool",
+        "area:name",
+    );
+    has(
+        &one(
+            "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",
+        ),
+        "remotes.r.requires.tool",
+        "area:name",
+    );
+}
+
+#[test]
+fn errors() {
+    has(
+        &one("[errors.e]\ncode = \"h7/busy\"\nmessage = \"x\"\nnext = \"y\"\n"),
+        "errors.e.code",
+        "built in",
+    );
+    has(
+        &one("[errors.e]\ncode = \"E1\"\nmessage = \"x\"\nnext = \"y\"\n"),
+        "errors.e.code",
+        "h7/snake_case",
+    );
+    has(
+        &one("[errors.e]\nmessage = \"no {nope}\"\nnext = \"y\"\n"),
+        "errors.e.message",
+        "names no field",
+    );
+    has(
+        &one(
+            "[errors.e]\nmessage = \"no {id}\"\nnext = \"y\"\nfields = { id = { n = 1, type = \"string?\" } }\n",
+        ),
+        "errors.e.message",
+        "required",
+    );
+    has(
+        &one(
+            "[errors.e]\nmessage = \"x\"\nnext = \"y\"\nfields = { item = { n = 1, type = \"list<string>\" } }\n",
+        ),
+        "errors.e.fields.item",
+        "scalars",
+    );
+    has(
+        &one(
+            "[errors.e]\nmessage = \"x\"\nnext = \"y\"\nfields = { source = { n = 1, type = \"string\" } }\n",
+        ),
+        "errors.e.fields.source",
+        "cannot name",
+    );
+    has(
+        &one("[errors.e]\nmessage = \"x\"\nnext = \" \"\n"),
+        "errors.e",
+        "next step",
+    );
+    let p = one("[calls.c]\nerrors = [\"h7/missing\", \"h7/missing\"]\n");
+    has(&p, "calls.c.errors", "not declared");
+    has(&p, "calls.c.errors", "listed twice");
+    assert_eq!(
+        one("[calls.c]\nerrors = [\"h7/busy\"]\n"),
+        Vec::<String>::new()
+    );
+    let twice = problems(&[
+        ("a.toml", "[errors.e]\nmessage = \"x\"\nnext = \"y\"\n"),
+        ("b.toml", "[errors.e]\nmessage = \"x\"\nnext = \"y\"\n"),
+    ]);
+    has(&twice, "errors.e.code", "declared twice");
+}
+
+#[test]
+fn placeholder_grammar() {
+    assert_eq!(placeholders("no {id} in {place}").unwrap(), ["id", "place"]);
+    assert!(placeholders("a } b").is_err());
+    assert!(placeholders("a { b").is_err());
+    assert!(placeholders("{Id}").is_err());
+}
