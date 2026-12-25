@@ -9,6 +9,7 @@ members = [
     "server/backends/contract",
     "server/config",
     "server/kernel",
+    "server/placement",
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
