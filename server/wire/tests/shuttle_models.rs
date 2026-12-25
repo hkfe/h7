@@ -39,12 +39,23 @@ fn iters() -> usize {
         .unwrap_or(10_000)
 }
 
-/// Runs `f` under random and PCT schedules, `iters()` each.
+/// Runs `f` under random and PCT schedules, `iters()` each, and checks
+/// that every schedule ran to the end.
 fn check(f: impl Fn() + Send + Sync + 'static) {
-    let f = Arc::new(f);
-    let g = f.clone();
-    shuttle::check_random(move || f(), iters());
-    shuttle::check_pct(move || g(), iters(), 3);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = {
+        let runs = runs.clone();
+        Arc::new(move || {
+            f();
+            runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
+    };
+    let m = model.clone();
+    shuttle::check_random(move || m(), iters());
+    shuttle::check_pct(move || model(), iters(), 3);
+    let n = runs.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(n, 2 * iters(), "schedules completed");
+    eprintln!("{n} schedules (random + pct), no violation");
 }
 
 fn addr(i: u8) -> Address {
@@ -141,11 +152,8 @@ fn mem_listen_dial_drop() {
                     };
                     let mut accepted = Vec::new();
                     let mut stop = stop_rx;
-                    loop {
-                        match select(l.accept(), &mut stop).await {
-                            Either::Left((c, _)) => accepted.push(c.unwrap()),
-                            Either::Right(_) => break,
-                        }
+                    while let Either::Left((c, _)) = select(l.accept(), &mut stop).await {
+                        accepted.push(c.unwrap());
                     }
                     drop(l);
                     dropped.store(true, Ordering::SeqCst);
@@ -194,10 +202,7 @@ fn mem_listen_dial_drop() {
         }
         // The name is free again.
         block_on(async {
-            assert_eq!(
-                t.dial("x").await.err().unwrap().code(),
-                "h7/wire_no_route"
-            );
+            assert_eq!(t.dial("x").await.err().unwrap().code(), "h7/wire_no_route");
             assert!(t.listen("x").await.is_ok());
         });
     });
@@ -376,7 +381,10 @@ fn chan_close_and_send_race() {
         drop(tx);
         let got = reader.join().unwrap();
         let from = |lo: u8, hi: u8| -> Vec<u8> {
-            got.iter().copied().filter(|t| (lo..hi).contains(t)).collect()
+            got.iter()
+                .copied()
+                .filter(|t| (lo..hi).contains(t))
+                .collect()
         };
         assert_eq!(from(1, 10), ok1, "writer 1: lost, extra or reordered");
         assert_eq!(from(11, 20), ok2, "writer 2: lost, extra or reordered");
