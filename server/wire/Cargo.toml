@@ -1,0 +1,42 @@
+[package]
+name = "h7-wire"
+description = "H7 ProtoWire: envelope codec, transports, handshake, at-least-once delivery"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+# Test helpers (`h7_wire::testing`): fake mailboxes, lane checks, the QUIC
+# mesh. Never on in production builds; other crates enable it in
+# [dev-dependencies] only.
+testing = []
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+h7-kernel = { path = "../kernel" }
+interprocess.workspace = true
+miette.workspace = true
+prost.workspace = true
+quinn.workspace = true
+rustls.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[build-dependencies]
+prost-build.workspace = true
+protox.workspace = true
+
+[dev-dependencies]
+# This crate's own integration tests use the test helpers.
+h7-wire = { path = ".", features = ["testing"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -1,0 +1,28 @@
+[package]
+name = "h7-services-gen"
+description = "The 0.6.0 service schema: parse, validate, lock field numbers, and generate Rust, Protobuf, Luau, TS and docs."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+heck.workspace = true
+miette = { workspace = true, features = ["derive"] }
+prettyplease.workspace = true
+prost.workspace = true
+prost-build.workspace = true
+prost-types.workspace = true
+protox.workspace = true
+schemars.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+syn.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true
