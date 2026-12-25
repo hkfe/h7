@@ -39,3 +39,25 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## Wire targets
+
+The `wire_*` targets fuzz what h7-wire adds on top of the kernel's
+envelope decoder: `wire_codec` (raw bytes into `codec::decode`: coded
+errors, stable re-encoding), `wire_codec_struct` (arbitrary envelopes up
+to 16 MiB tokens and payloads: round trip, `FrameCodec` refusing frames
+over the limit without writing, `Debug` hiding tokens, `ack_for`,
+`busy_for` and `busy_retry_after`), `wire_dump` (frame streams with a bad
+frame and junk after valid ones) and `wire_undump` (text with a BOM, CRLF,
+blank lines and invalid UTF-8). Their checks live in
+[server/wire/fuzz/codec.rs](../../server/wire/fuzz/codec.rs), which
+h7-wire's `tests/fuzz_codec_props.rs` also runs under proptest; that test
+replays `regressions/wire_<name>/` and the minimized corpora committed in
+`server/wire/fuzz/corpus/wire_<name>/`, and writes the seeds:
+
+```
+cargo test -p h7-wire --test fuzz_codec_props -- --ignored write_fuzz_seeds
+cargo +nightly fuzz run wire_<name> devtools/fuzz/corpus/wire_<name> server/wire/fuzz/corpus/wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz -- -rss_limit_mb=2048
+```
+
+They are not in the nightly matrix yet.
