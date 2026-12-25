@@ -15,6 +15,7 @@ use std::time::Duration;
 use h7_claude::{Event, Parser};
 use serde_json::{Value, json};
 use spike_core::{Address, LogStore};
+use tokio::time::Instant;
 
 /// The nominal time between two fixture lines at speed 1 (fixtures carry
 /// no timestamps).
@@ -22,6 +23,9 @@ pub const LINE_GAP: Duration = Duration::from_millis(20);
 
 /// The most of a tool's output a `tool_result` entry keeps.
 const MAX_OUTPUT: usize = 4096;
+
+/// The most of a foreground subagent's answer its `subagent_end` keeps.
+const MAX_RESULT: usize = 200;
 
 /// Tool calls that start a subagent (h7-core's `agents.rs` rules).
 const TASK_TOOLS: [&str; 2] = ["Task", "Agent"];
@@ -39,8 +43,10 @@ pub struct ReplayStats {
 }
 
 /// Replays `fixture` into `thread`'s log in `store`, pacing lines at
-/// `LINE_GAP / speed` (`f64::INFINITY`: no pacing). NaN, zero or a
-/// negative speed is an error.
+/// `LINE_GAP / speed` from the first line (`f64::INFINITY`: no pacing).
+/// NaN, zero, a negative speed or one so small the gap overflows is an
+/// error. Line `i` is due `i` gaps after the start, so timer overshoot
+/// does not add up over a long fixture.
 pub async fn replay(
     fixture: &Path,
     thread: &Address,
@@ -48,8 +54,16 @@ pub async fn replay(
     speed: f64,
 ) -> anyhow::Result<ReplayStats> {
     anyhow::ensure!(speed > 0.0, "speed must be above zero, not {speed}");
-    let gap = speed.is_finite().then(|| LINE_GAP.div_f64(speed));
-    let bytes = std::fs::read(fixture)?;
+    let gap = if speed.is_finite() {
+        Some(
+            Duration::try_from_secs_f64(LINE_GAP.as_secs_f64() / speed)
+                .map_err(|_| anyhow::anyhow!("speed {speed} makes the line gap overflow"))?,
+        )
+    } else {
+        None
+    };
+    let path = fixture.to_owned();
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path)).await??;
     let mut parser = Parser::new();
     let mut log = Log {
         thread,
@@ -61,12 +75,20 @@ pub async fn replay(
     };
     let mut agents = Agents::default();
     let mut turn = Turn::default();
-    for line in bytes.split(|b| *b == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        if let Some(gap) = gap.filter(|g| !g.is_zero()) {
-            tokio::time::sleep(gap).await;
+    let start = Instant::now();
+    let lines = bytes
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace));
+    for (index, line) in lines.enumerate() {
+        if let Some(gap) = gap.filter(|g| !g.is_zero() && index > 0) {
+            let due = u32::try_from(index)
+                .ok()
+                .and_then(|i| gap.checked_mul(i))
+                .and_then(|d| start.checked_add(d))
+                .ok_or_else(|| anyhow::anyhow!("pacing overflows at line {index}"))?;
+            if due > Instant::now() {
+                tokio::time::sleep_until(due).await;
+            }
         }
         // As the stdout reader does with invalid UTF-8.
         let events = parser.line(&String::from_utf8_lossy(line));
@@ -114,6 +136,8 @@ struct Turn {
 /// One open subagent.
 struct Sub {
     parent: Option<String>,
+    /// Runs outside turns: a background Task, or an agent first seen
+    /// between turns. A turn's end never ends it.
     background: bool,
     /// A forked skill or a subagent seen only through its messages: no
     /// tool result ends it, the turn's end does.
@@ -129,7 +153,9 @@ struct Agents {
 
 impl Agents {
     /// Starts `id` implicitly when messages name it before any start.
-    async fn ensure(&mut self, id: &str, log: &mut Log<'_>) -> anyhow::Result<()> {
+    /// One first seen inside a turn ends with it; one first seen between
+    /// turns runs in the background until a task notification ends it.
+    async fn ensure(&mut self, id: &str, in_turn: bool, log: &mut Log<'_>) -> anyhow::Result<()> {
         if !self.seen.insert(id.to_owned()) {
             return Ok(());
         }
@@ -142,8 +168,8 @@ impl Agents {
             id.to_owned(),
             Sub {
                 parent: None,
-                background: false,
-                ends_with_turn: true,
+                background: !in_turn,
+                ends_with_turn: in_turn,
             },
         );
         log.append(
@@ -151,6 +177,23 @@ impl Agents {
             json!({"id": id, "parent": null, "implicit": true, "kind": kind}),
         )
         .await
+    }
+
+    /// Whether `id` or an agent it runs under is a background one (its
+    /// foreground children outlive the turn too).
+    fn in_background(&self, id: &str) -> bool {
+        let mut at = Some(id);
+        // Bounded: parents form a tree, but never loop on bad input.
+        for _ in 0..=self.open.len() {
+            let Some(sub) = at.and_then(|id| self.open.get(id)) else {
+                return false;
+            };
+            if sub.background {
+                return true;
+            }
+            at = sub.parent.as_deref();
+        }
+        false
     }
 }
 
@@ -218,19 +261,29 @@ async fn map(
                 )
                 .await?;
             }
-            let mut ending: Vec<String> = agents
+            // Forked skills and implicit agents end with the turn. A
+            // foreground Task still open lost its turn (an error or a
+            // stop): it is not left running in the tree.
+            let mut ending: Vec<(String, &str)> = agents
                 .open
                 .iter()
-                .filter(|(_, sub)| sub.ends_with_turn)
-                .map(|(id, _)| id.clone())
+                .filter(|(id, _)| !agents.in_background(id))
+                .map(|(id, sub)| {
+                    let status = match (sub.ends_with_turn, is_error) {
+                        (true, _) => "completed",
+                        (false, true) => "failed",
+                        (false, false) => "interrupted",
+                    };
+                    (id.clone(), status)
+                })
                 .collect();
             ending.sort();
-            for id in ending {
+            for (id, status) in ending {
                 let sub = agents.open.remove(&id);
                 let parent = sub.and_then(|s| s.parent);
                 log.append(
                     "subagent_end",
-                    json!({"id": id, "status": "completed", "result": "", "agent": parent}),
+                    json!({"id": id, "status": status, "result": "", "agent": parent}),
                 )
                 .await?;
             }
@@ -265,7 +318,7 @@ async fn map(
             None => Ok(()),
         },
         Event::Nested { parent, event } => {
-            agents.ensure(&parent, log).await?;
+            agents.ensure(&parent, turn.open, log).await?;
             agent_event(*event, Some(&parent), log, agents, turn).await
         }
         event => agent_event(event, None, log, agents, turn).await,
@@ -298,9 +351,17 @@ async fn agent_event(
                 json!({"id": id, "name": name, "input": input, "agent": agent}),
             )
             .await?;
-            if task {
-                let background = input["run_in_background"].as_bool().unwrap_or(false);
-                agents.seen.insert(id.clone());
+            let background = input["run_in_background"].as_bool().unwrap_or(false);
+            if task && !agents.seen.insert(id.clone()) {
+                // Started already: implicitly by its messages, or by the
+                // same block repeated in a split message. The call says
+                // what it really is; no second start.
+                if let Some(sub) = agents.open.get_mut(&id) {
+                    sub.parent = agent.map(str::to_owned);
+                    sub.background = background;
+                    sub.ends_with_turn = false;
+                }
+            } else if task {
                 agents.open.insert(
                     id.clone(),
                     Sub {
@@ -339,7 +400,12 @@ async fn agent_event(
             let ends = matches!(agents.open.get(&id), Some(sub) if !sub.background);
             if ends && let Some(sub) = agents.open.remove(&id) {
                 let status = if is_error { "failed" } else { "completed" };
-                let result = output.lines().next().unwrap_or_default();
+                let result = output
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(|line| cut(line, MAX_RESULT))
+                    .unwrap_or_default();
                 log.append(
                     "subagent_end",
                     json!({"id": id, "status": status, "result": result, "agent": sub.parent}),

@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use spike_core::{Address, BoxFut, Hash, LogStore, entry_hash, pb};
 use spike_fakeback::replay;
 
@@ -243,7 +243,8 @@ async fn background_subagent_ends_on_task_notification() {
 #[tokio::test]
 async fn bad_speed_is_an_error() {
     let store = MemStore::default();
-    for speed in [f64::NAN, 0.0, -1.0] {
+    // 1e-30: positive, but the gap overflows a Duration (no panic).
+    for speed in [f64::NAN, 0.0, -1.0, 1e-30] {
         assert!(
             replay(&fixture("tool.jsonl"), &thread(), &store, speed)
                 .await
@@ -251,4 +252,191 @@ async fn bad_speed_is_an_error() {
         );
     }
     assert!(store.entries(&thread()).is_empty());
+}
+
+/// Writes `lines` to a fresh fixture file named for `name`.
+fn temp_fixture(name: &str, lines: &[Value]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "spike-fakeback-{}-{name}.jsonl",
+        std::process::id()
+    ));
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+async fn run_lines(name: &str, lines: &[Value]) -> Vec<(String, Value)> {
+    let path = temp_fixture(name, lines);
+    let store = MemStore::default();
+    replay(&path, &thread(), &store, f64::INFINITY)
+        .await
+        .unwrap();
+    std::fs::remove_file(&path).ok();
+    verify_chain(&store.entries(&thread())).unwrap();
+    decoded(&store)
+}
+
+fn assistant(parent: Option<&str>, content: Value) -> Value {
+    json!({
+        "type": "assistant",
+        "message": {
+            "model": "claude-haiku-5-5", "id": "msg", "type": "message",
+            "role": "assistant", "content": content,
+            "usage": {"input_tokens": 3, "output_tokens": 5},
+        },
+        "parent_tool_use_id": parent,
+        "session_id": "s",
+    })
+}
+
+fn task_call(id: &str, parent: Option<&str>) -> Value {
+    assistant(
+        parent,
+        json!([{"type": "tool_use", "id": id, "name": "Task",
+                "input": {"description": "d", "subagent_type": "general-purpose", "prompt": "p"}}]),
+    )
+}
+
+fn text(parent: Option<&str>, text: &str) -> Value {
+    assistant(parent, json!([{"type": "text", "text": text}]))
+}
+
+fn tool_result(id: &str, content: &str) -> Value {
+    json!({
+        "type": "user",
+        "message": {"role": "user", "content": [
+            {"tool_use_id": id, "type": "tool_result", "content": content, "is_error": false}
+        ]},
+        "parent_tool_use_id": null,
+        "session_id": "s",
+    })
+}
+
+fn result(is_error: bool) -> Value {
+    json!({
+        "type": "result",
+        "subtype": if is_error { "error_during_execution" } else { "success" },
+        "is_error": is_error, "duration_ms": 10, "session_id": "s",
+        "total_cost_usd": 0.001, "usage": {"input_tokens": 3, "output_tokens": 5},
+    })
+}
+
+fn kinds_for<'a>(log: &'a [(String, Value)], kind: &str, id: &str) -> Vec<&'a Value> {
+    log.iter()
+        .filter(|(k, p)| k == kind && p["id"] == id)
+        .map(|(_, p)| p)
+        .collect()
+}
+
+#[tokio::test]
+async fn top_level_forked_skill_ends_with_its_turn() {
+    let (store, stats) = run("subagents_forked_skill.jsonl").await;
+    assert_eq!(stats.subagents, 1);
+    let log = decoded(&store);
+    let start = position(&log, "subagent_start", "forked-command-7f3a");
+    assert_eq!(log[start].1["implicit"], true);
+    assert_eq!(log[start].1["kind"], "forked_skill");
+    assert_eq!(log[start].1["parent"], Value::Null);
+    let end = position(&log, "subagent_end", "forked-command-7f3a");
+    assert_eq!(log[end].1["status"], "completed");
+    let turn_end = log.iter().position(|(k, _)| k == "turn_end").unwrap();
+    assert!(start < end && end < turn_end);
+}
+
+#[tokio::test]
+async fn task_call_after_its_messages_starts_once() {
+    let log = run_lines(
+        "dup",
+        &[
+            text(Some("toolu_x"), "working"),
+            task_call("toolu_x", None),
+            task_call("toolu_x", None),
+            tool_result("toolu_x", "done"),
+            result(false),
+        ],
+    )
+    .await;
+    assert_eq!(kinds_for(&log, "subagent_start", "toolu_x").len(), 1);
+    let ends = kinds_for(&log, "subagent_end", "toolu_x");
+    assert_eq!(ends.len(), 1);
+    // The Task call made it a foreground agent: its result ends it.
+    assert_eq!(ends[0]["result"], "done");
+}
+
+#[tokio::test]
+async fn open_foreground_task_ends_with_a_lost_turn() {
+    for (is_error, status) in [(true, "failed"), (false, "interrupted")] {
+        let log = run_lines(
+            &format!("lost-{is_error}"),
+            &[task_call("toolu_fg", None), result(is_error)],
+        )
+        .await;
+        let ends = kinds_for(&log, "subagent_end", "toolu_fg");
+        assert_eq!(ends.len(), 1, "is_error {is_error}");
+        assert_eq!(ends[0]["status"], status);
+        let end = position(&log, "subagent_end", "toolu_fg");
+        let turn_end = log.iter().position(|(k, _)| k == "turn_end").unwrap();
+        assert!(end < turn_end);
+    }
+}
+
+#[tokio::test]
+async fn implicit_agent_between_turns_outlives_the_next_turn() {
+    let log = run_lines(
+        "between",
+        &[
+            text(None, "first"),
+            result(false),
+            // A background agent nobody saw start talks between turns.
+            text(Some("toolu_ghost"), "still going"),
+            text(None, "second"),
+            result(false),
+        ],
+    )
+    .await;
+    assert_eq!(kinds_for(&log, "subagent_start", "toolu_ghost").len(), 1);
+    assert!(kinds_for(&log, "subagent_end", "toolu_ghost").is_empty());
+    assert_eq!(log.iter().filter(|(k, _)| k == "turn_end").count(), 2);
+}
+
+#[tokio::test]
+async fn foreground_result_is_its_first_non_empty_line() {
+    let long = "x".repeat(500);
+    let log = run_lines(
+        "first-line",
+        &[
+            task_call("toolu_a", None),
+            tool_result("toolu_a", "\n  \n  The answer.\nMore."),
+            task_call("toolu_b", None),
+            tool_result("toolu_b", &long),
+            result(false),
+        ],
+    )
+    .await;
+    assert_eq!(
+        kinds_for(&log, "subagent_end", "toolu_a")[0]["result"],
+        "The answer."
+    );
+    let b = kinds_for(&log, "subagent_end", "toolu_b")[0]["result"]
+        .as_str()
+        .unwrap()
+        .len();
+    assert_eq!(b, 200);
+}
+
+#[tokio::test]
+async fn pacing_keeps_to_schedule() {
+    // 200 lines at speed 100 (0.2 ms apart) are due over 39.8 ms. Sleeping
+    // a gap per line would round each sleep up to the ~1 ms timer tick.
+    let lines: Vec<Value> = (0..200)
+        .map(|_| json!({"type": "system", "subtype": "status", "session_id": "s"}))
+        .collect();
+    let path = temp_fixture("pacing", &lines);
+    let store = MemStore::default();
+    let began = Instant::now();
+    replay(&path, &thread(), &store, 100.0).await.unwrap();
+    let took = began.elapsed();
+    std::fs::remove_file(&path).ok();
+    assert!(took >= Duration::from_micros(199 * 200), "{took:?}");
+    assert!(took < Duration::from_millis(150), "{took:?}");
 }
