@@ -73,7 +73,7 @@ fn pick<T: Clone>(v: &[T], i: u16) -> Option<T> {
 }
 
 fn fresh_number(used: &BTreeSet<u32>, c: u16) -> u32 {
-    if c % 16 == 0
+    if c.is_multiple_of(16)
         && let Some(n) = EDGE_NUMBERS.iter().find(|n| !used.contains(*n))
     {
         return *n;
@@ -441,7 +441,11 @@ impl Gen {
 
     fn add_message(&mut self, a: u16, b: u16, c: u16) {
         let id = self.id();
-        let home = if a % 2 == 0 { Home::Type } else { Home::Call };
+        let home = if a.is_multiple_of(2) {
+            Home::Type
+        } else {
+            Home::Call
+        };
         let name = match home {
             Home::Type => format!("M{id}"),
             Home::Call => format!("c{id}"),
@@ -771,7 +775,7 @@ type Forbidden = (Schema, String, String);
 
 fn forbid(g: &Gen, (kind, a, b, c): Op) -> Forbidden {
     for k in 0..9u8 {
-        if let Some(x) = forbid_kind(g, kind.wrapping_add(k) % 9, a, b, c) {
+        if let Some(x) = forbid_kind(g, (kind % 9 + k) % 9, a, b, c) {
             return x;
         }
     }
@@ -943,7 +947,7 @@ fn forbid_kind(g: &Gen, k: u8, a: u16, b: u16, c: u16) -> Option<Forbidden> {
             let old = g.hist_msg(&full);
             let ret: Vec<(String, (u32, String))> = old.retired.clone().into_iter().collect();
             let path = path_of(home, &name, &x);
-            if c % 2 == 0 {
+            if c.is_multiple_of(2) {
                 let (r, (n, _)) = pick(&ret, b)?;
                 let fields = [(x.clone(), (n, pick(&absent_types(), c)?))].into();
                 s.msgs.insert(name, Msg { home, fields });
@@ -966,7 +970,7 @@ fn forbid_kind(g: &Gen, k: u8, a: u16, b: u16, c: u16) -> Option<Forbidden> {
                 .collect();
             let enums = g.removed_enums();
             for variant in 0..2u16 {
-                if c.wrapping_add(variant) % 2 == 0 {
+                if c.wrapping_add(variant).is_multiple_of(2) {
                     if let Some(t) = pick(&types, a) {
                         s.enums.insert(t.clone(), [("one".to_string(), 1)].into());
                         return Some((s, format!("enums.{t}"), "was a message".into()));
