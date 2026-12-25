@@ -25,7 +25,10 @@ pub struct AcpParser {
 impl AcpParser {
     /// `session_id`: the session resumed, if known.
     pub fn new(session_id: Option<String>) -> AcpParser {
-        AcpParser { session_id, ..AcpParser::default() }
+        AcpParser {
+            session_id,
+            ..AcpParser::default()
+        }
     }
 
     /// The `session/prompt` request `id` was sent: its reply ends the turn.
@@ -69,7 +72,12 @@ impl AcpParser {
                     self.permission(id, &params)
                 } else {
                     // H7 offers no client file system or terminal.
-                    self.replies.push(rpc::error_response(&id, -32601, "not supported by H7", true));
+                    self.replies.push(rpc::error_response(
+                        &id,
+                        -32601,
+                        "not supported by H7",
+                        true,
+                    ));
                     Vec::new()
                 }
             }
@@ -101,7 +109,8 @@ impl AcpParser {
         }
         let mut events = self.mapper.flush();
         let (tool, input) = self.mapper.permission_tool(&params["toolCall"]);
-        self.permissions.insert(request_id.clone(), (id, map::permission_options(params)));
+        self.permissions
+            .insert(request_id.clone(), (id, map::permission_options(params)));
         events.push(EventBody::ApprovalNeeded {
             request_id,
             tool,
@@ -120,8 +129,11 @@ impl AcpParser {
             Err(error) => (error.message.clone(), true),
         };
         let mut events = Vec::new();
-        let mut open: Vec<(String, RpcId)> =
-            self.permissions.drain().map(|(request, (id, _))| (request, id)).collect();
+        let mut open: Vec<(String, RpcId)> = self
+            .permissions
+            .drain()
+            .map(|(request, (id, _))| (request, id))
+            .collect();
         open.sort_by(|a, b| a.0.cmp(&b.0));
         for (request_id, id) in open {
             self.replies.push(rpc::response(&id, cancelled(), true));
@@ -129,9 +141,18 @@ impl AcpParser {
         }
         events.extend(self.mapper.end_turn(&reason));
         if failed {
-            events.push(EventBody::error(codes::TURN_FAILED, format!("The turn failed: {reason}")));
-        } else if matches!(reason.as_str(), "refusal" | "max_tokens" | "max_turn_requests") {
-            events.push(EventBody::warn(codes::TURN_STOPPED, format!("The turn stopped: {reason}")));
+            events.push(EventBody::error(
+                codes::TURN_FAILED,
+                format!("The turn failed: {reason}"),
+            ));
+        } else if matches!(
+            reason.as_str(),
+            "refusal" | "max_tokens" | "max_turn_requests"
+        ) {
+            events.push(EventBody::warn(
+                codes::TURN_STOPPED,
+                format!("The turn stopped: {reason}"),
+            ));
         }
         let status = if failed {
             TurnStatus::Failed
