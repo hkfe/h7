@@ -18,8 +18,9 @@ pub enum WireError {
     BadVarint,
     #[error("a frame is not a valid ProtoWire message")]
     Decode(#[from] prost::DecodeError),
+    /// Never holds `DecodeError::Protobuf`: that is a bad frame (`Decode`).
     #[error("an envelope has a bad field")]
-    Envelope(#[from] h7_kernel::DecodeError),
+    Envelope(#[source] h7_kernel::DecodeError),
     #[error("a WebSocket text message arrived; ProtoWire uses binary messages")]
     TextFrame,
     #[error("no common ProtoWire version: ours {ours:?}, theirs {theirs:?}")]
@@ -85,6 +86,17 @@ pub enum WireError {
 impl From<tokio_tungstenite::tungstenite::Error> for WireError {
     fn from(e: tokio_tungstenite::tungstenite::Error) -> Self {
         WireError::Ws(Box::new(e))
+    }
+}
+
+/// Bad protobuf is a bad frame; a bad field value is a bad envelope. So
+/// `?` on `Envelope::decode` gives the same code as `codec::decode`.
+impl From<h7_kernel::DecodeError> for WireError {
+    fn from(e: h7_kernel::DecodeError) -> Self {
+        match e {
+            h7_kernel::DecodeError::Protobuf(p) => WireError::Decode(p),
+            other => WireError::Envelope(other),
+        }
     }
 }
 

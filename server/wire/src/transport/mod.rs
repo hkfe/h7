@@ -16,14 +16,20 @@ use tokio::sync::mpsc;
 use crate::{BoxFut, WireError, codec};
 
 pub trait EnvelopeTx: Send + 'static {
-    /// Writes one envelope, in order with every earlier one.
+    /// Writes one envelope, in order with every earlier one. Not cancel
+    /// safe: a send dropped before it completes may still deliver its
+    /// envelope (byte transports may flush it with the next send). After
+    /// `close` it fails with `WireError::Closed` on every transport.
     fn send(&mut self, env: Envelope) -> BoxFut<'_, Result<(), WireError>>;
     /// Flushes and closes the sending half; the peer's `recv` then gives `Ok(None)`.
     fn close(&mut self) -> BoxFut<'_, Result<(), WireError>>;
 }
 
 pub trait EnvelopeRx: Send + 'static {
-    /// The next envelope; `Ok(None)` when the peer closed cleanly. Cancel safe.
+    /// The next envelope; `Ok(None)` when the peer closed, or when it went
+    /// away without closing (its sender dropped, or end of stream). A clean
+    /// close and a crashed peer look the same here; the link layer tells
+    /// them apart (unacked envelopes). Cancel safe.
     fn recv(&mut self) -> BoxFut<'_, Result<Option<Envelope>, WireError>>;
 }
 
@@ -126,16 +132,29 @@ pub fn split_endpoint(endpoint: &str) -> Result<(&str, &str), WireError> {
 type FrameSink = Pin<Box<dyn Sink<Bytes, Error = WireError> + Send>>;
 type FrameStream = Pin<Box<dyn Stream<Item = Result<Bytes, WireError>> + Send>>;
 
-struct BytesTx(FrameSink);
+/// `closed` makes `send` after `close` give `Closed`, as `ChanTx` does,
+/// not whatever I/O error the closed sink returns.
+struct BytesTx {
+    sink: FrameSink,
+    closed: bool,
+}
 struct BytesRx(FrameStream);
 
 impl EnvelopeTx for BytesTx {
     fn send(&mut self, env: Envelope) -> BoxFut<'_, Result<(), WireError>> {
-        Box::pin(async move { self.0.send(codec::encode(&env)).await })
+        Box::pin(async move {
+            if self.closed {
+                return Err(WireError::Closed);
+            }
+            self.sink.send(codec::encode(&env)).await
+        })
     }
 
     fn close(&mut self) -> BoxFut<'_, Result<(), WireError>> {
-        Box::pin(async move { self.0.close().await })
+        Box::pin(async move {
+            self.closed = true;
+            self.sink.close().await
+        })
     }
 }
 
@@ -157,7 +176,10 @@ where
     R: Stream<Item = Result<Bytes, WireError>> + Send + 'static,
 {
     Conn {
-        tx: Box::new(BytesTx(Box::pin(sink))),
+        tx: Box::new(BytesTx {
+            sink: Box::pin(sink),
+            closed: false,
+        }),
         rx: Box::new(BytesRx(Box::pin(stream))),
         info,
         guard: None,

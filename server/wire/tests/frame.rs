@@ -187,3 +187,132 @@ async fn byte_conn_over_framed_duplex() {
     a.tx.close().await.unwrap();
     assert_eq!(b.rx.recv().await.unwrap(), None);
 }
+
+#[test]
+fn a_frame_of_exactly_max_passes_both_ways() {
+    let mut codec = FrameCodec::new(4);
+    let mut out = BytesMut::new();
+    codec.encode(Bytes::from_static(b"1234"), &mut out).unwrap();
+    assert_eq!(
+        codec.decode(&mut out).unwrap(),
+        Some(Bytes::from_static(b"1234"))
+    );
+    let mut buf = Vec::new();
+    write_frame(&mut buf, b"1234").unwrap();
+    assert_eq!(read_frame(&mut &buf[..], 4).unwrap().unwrap(), b"1234");
+}
+
+#[test]
+fn a_huge_prefix_with_an_unlimited_max_does_not_overflow() {
+    let mut codec = FrameCodec::new(usize::MAX);
+    let mut src = BytesMut::from(&[0xffu8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]);
+    let err = codec.decode(&mut src).unwrap_err();
+    assert_eq!(err.code(), "h7/wire_frame_too_large");
+}
+
+#[test]
+fn read_frame_refuses_an_oversized_prefix() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, b"12345").unwrap();
+    let err = read_frame(&mut &buf[..], 4).unwrap_err();
+    assert!(matches!(err, WireError::FrameTooLarge { len: 5, max: 4 }));
+}
+
+/// Fails every other read with `Interrupted`.
+struct Flaky<'a> {
+    data: &'a [u8],
+    interrupt: bool,
+}
+
+impl std::io::Read for Flaky<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.interrupt = !self.interrupt;
+        if self.interrupt {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        std::io::Read::read(&mut self.data, buf)
+    }
+}
+
+#[test]
+fn read_frame_retries_interrupted_reads() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, b"abc").unwrap();
+    let mut r = Flaky {
+        data: &buf,
+        interrupt: false,
+    };
+    assert_eq!(read_frame(&mut r, 64).unwrap().unwrap(), b"abc");
+    assert_eq!(read_frame(&mut r, 64).unwrap(), None);
+}
+
+#[test]
+fn bad_protobuf_is_a_bad_frame_and_a_bad_field_is_a_bad_envelope() {
+    let err = decode(&[0xff, 0xff, 0xff]).unwrap_err();
+    assert!(matches!(err, WireError::Decode(_)));
+    assert_eq!(err.code(), "h7/wire_bad_frame");
+
+    let mut bytes = encode(&env(Kind::Call, b"x")).to_vec();
+    bytes.extend_from_slice(&[0x10, 0x63]); // field 2 (kind) = 99, last wins
+    let err = decode(&bytes).unwrap_err();
+    assert!(matches!(err, WireError::Envelope(_)));
+    assert_eq!(err.code(), "h7/wire_bad_envelope");
+}
+
+#[test]
+fn question_mark_on_envelope_decode_matches_codec_decode() {
+    fn via_question_mark(bytes: &[u8]) -> Result<Envelope, WireError> {
+        Ok(Envelope::decode(bytes)?)
+    }
+    let err = via_question_mark(&[0xff, 0xff, 0xff]).unwrap_err();
+    assert_eq!(err.code(), "h7/wire_bad_frame");
+    let mut bytes = encode(&env(Kind::Call, b"x")).to_vec();
+    bytes.extend_from_slice(&[0x10, 0x63]);
+    assert_eq!(
+        via_question_mark(&bytes).unwrap_err().code(),
+        "h7/wire_bad_envelope"
+    );
+}
+
+#[test]
+fn busy_retry_after_refuses_non_busy_and_bad_payloads() {
+    let call = env(Kind::Call, b"x");
+    let err = busy_retry_after(&ack_for(&call)).unwrap_err();
+    assert_eq!(err.code(), "h7/wire_protocol");
+    let mut bad = busy_for(&call, Duration::from_millis(5));
+    bad.payload = Bytes::from_static(&[0xff, 0xff, 0xff]);
+    assert_eq!(busy_retry_after(&bad).unwrap_err().code(), "h7/wire_bad_frame");
+}
+
+fn test_info(r: &str) -> ConnInfo {
+    ConnInfo {
+        transport: "test",
+        remote: r.into(),
+        tls_peer_key: None,
+        channel_binding: None,
+    }
+}
+
+#[tokio::test]
+async fn byte_conn_send_after_close_is_closed() {
+    let (x, _y) = tokio::io::duplex(1 << 16);
+    let (sx, rx) = Framed::new(x, FrameCodec::new(1 << 20)).split();
+    let mut a = byte_conn(sx, rx, test_info("y"));
+    a.tx.close().await.unwrap();
+    assert!(matches!(
+        a.tx.send(env(Kind::Event, b"late")).await,
+        Err(WireError::Closed)
+    ));
+}
+
+#[tokio::test]
+async fn byte_conn_recv_surfaces_an_oversized_frame() {
+    let (x, y) = tokio::io::duplex(1 << 16);
+    let (sx, rx) = Framed::new(x, FrameCodec::new(1 << 20)).split();
+    let (sy, ry) = Framed::new(y, FrameCodec::new(8)).split();
+    let mut a = byte_conn(sx, rx, test_info("y"));
+    let mut b = byte_conn(sy, ry, test_info("x"));
+    a.tx.send(env(Kind::Event, b"more than eight bytes")).await.unwrap();
+    let err = b.rx.recv().await.unwrap_err();
+    assert_eq!(err.code(), "h7/wire_frame_too_large");
+}

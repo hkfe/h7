@@ -53,8 +53,11 @@ impl Decoder for FrameCodec {
             .ok()
             .filter(|l| *l <= max)
             .ok_or(WireError::FrameTooLarge { len, max })?;
-        if src.len() < head + len {
-            src.reserve(head + len - src.len());
+        let need = head
+            .checked_add(len)
+            .ok_or(WireError::FrameTooLarge { len: len as u64, max })?;
+        if src.len() < need {
+            src.reserve(need - src.len());
             return Ok(None);
         }
         src.advance(head);
@@ -85,7 +88,12 @@ pub fn read_frame<R: std::io::Read>(r: &mut R, max: usize) -> Result<Option<Vec<
     let mut prefix = Vec::with_capacity(10);
     loop {
         let mut byte = [0u8; 1];
-        if r.read(&mut byte)? == 0 {
+        let n = match r.read(&mut byte) {
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if n == 0 {
             if prefix.is_empty() {
                 return Ok(None);
             }
