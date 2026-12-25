@@ -30,5 +30,6 @@ __pycache__/
 /devtools/fuzz/coverage/
 /devtools/fuzz/target/
 /devtools/fuzz/Cargo.lock
+/spike/target/
 # Written by vercel link and vercel pull
 /.vercel/

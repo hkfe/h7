@@ -1,0 +1,41 @@
+// ProtoWire spike schema: the envelope every message travels in, and one
+// entry of a thread's hash-chained log.
+syntax = "proto3";
+package h7.protowire;
+
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  CALL = 1;
+  REPLY = 2;
+  EVENT = 3;
+  STREAM_OPEN = 4;
+  STREAM_CHUNK = 5;
+  STREAM_CLOSE = 6;
+  ACK = 7;
+  BUSY = 8;
+  CANCEL = 9;
+}
+
+message Envelope {
+  uint32 ver = 1;
+  Kind kind = 2;
+  // 128-bit message id (16 bytes): retries reuse it, receivers dedupe on it.
+  bytes id = 3;
+  string from = 4;
+  string to = 5;
+  bytes grant = 6;
+  bytes cause = 7;
+  bytes payload = 8;
+}
+
+message LogEntry {
+  uint64 seq = 1;
+  // blake3 of the previous entry (32 bytes; zero for the first).
+  bytes prev_hash = 2;
+  uint64 time_ms = 3;
+  bytes cause = 4;
+  string actor = 5;
+  string kind = 6;
+  uint32 taint = 7;
+  bytes payload = 8;
+}

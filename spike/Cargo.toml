@@ -1,0 +1,29 @@
+# The 0.6.0 spike: throwaway prototypes that measure the core shapes.
+# Excluded from the main workspace (root Cargo.toml), so GitHub ci does
+# not build it; the devbox run is the gate.
+[workspace]
+# Every folder here is a crate; later spike tasks add folders without
+# touching this list.
+members = ["*"]
+exclude = ["target"]
+resolver = "3"
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+spike-core = { path = "core" }
+anyhow = "1"
+blake3 = "1"
+prost = "0.14"
+prost-build = "0.14"
+protox = "0.9"
+thiserror = "2"
+tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
+
+[profile.dev.package."*"]
+opt-level = 1
