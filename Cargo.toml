@@ -50,6 +50,7 @@ heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
 libc = "0.2"
+lru = "0.18"
 miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
