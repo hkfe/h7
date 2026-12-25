@@ -163,6 +163,25 @@ describe("queue", function()
 		expect(started):toEqual({ "a", "b", "c", "a" })
 	end)
 
+	it("runs a key once more when it was asked for while it ran", function()
+		local q = Queue.new()
+		local ran = 0
+		local over: () -> ()
+		local function job(done: () -> ())
+			ran += 1
+			over = done
+		end
+		q.push("a", job)
+		expect(q.push("a", job)):toBe(true)
+		expect(q.push("a", job)):toBe(false)
+		expect(ran):toBe(1)
+		over()
+		expect(ran):toBe(2)
+		over()
+		expect(ran):toBe(2)
+		expect(q.running()):toBeNil()
+	end)
+
 	it("goes on after a job that is done at once", function()
 		local q = Queue.new()
 		local ran = 0
