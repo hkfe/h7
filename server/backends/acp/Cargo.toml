@@ -1,0 +1,14 @@
+[package]
+name = "h7-backend-acp"
+description = "H7's ACP backend: Agent Client Protocol agents' JSON-RPC as normalized events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../contract" }
+serde_json.workspace = true
+
+[lints]
+workspace = true
