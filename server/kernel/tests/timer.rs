@@ -332,7 +332,11 @@ async fn a_panicking_builder_stops_a_detached_timer_with_a_notice() {
     let failed = fx.notices.of(codes::ACTOR_FAILED);
     assert_eq!(failed.len(), 1, "exactly one coded notice");
     assert_eq!(failed[0].addr, client(), "about the sender of its letters");
-    assert!(failed[0].detail.contains("builder panic on call 2"), "{}", failed[0].detail);
+    assert!(
+        failed[0].detail.contains("builder panic on call 2"),
+        "{}",
+        failed[0].detail
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 2, "no build after the panic");
     assert_eq!(store.kinds(&t), ["send"], "the one good beat landed");
 }
@@ -379,8 +383,16 @@ async fn a_panicking_ctx_every_builder_is_announced_about_the_actor() {
     let failed = fx.notices.of(codes::ACTOR_FAILED);
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].addr, bad, "about the actor that set the timer");
-    assert!(failed[0].detail.contains("detached builder panic"), "{}", failed[0].detail);
-    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 0, "detached: no restart");
+    assert!(
+        failed[0].detail.contains("detached builder panic"),
+        "{}",
+        failed[0].detail
+    );
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_RESTARTED),
+        0,
+        "detached: no restart"
+    );
 }
 
 /// `start` sets a `timer_every` whose builder panics on its 2nd call ever
@@ -443,7 +455,11 @@ async fn a_panicking_incarnation_timer_builder_restarts_the_actor() {
         store.entries(&b).len() >= 3
     })
     .await;
-    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 1, "one panic, one restart");
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_RESTARTED),
+        1,
+        "one panic, one restart"
+    );
     assert_eq!(fx.notices.count(codes::ACTOR_FAILED), 0);
     assert_eq!(fx.kernel.presence(&b), Presence::Live);
 }
@@ -483,10 +499,16 @@ async fn incarnation_timers_never_pass_the_gate() {
     let b = a("h7://t/n/beat/1");
     kernel.ensure(&b).await.unwrap();
     // The gate does refuse a self-addressed letter sent through the router.
-    let refused = kernel
-        .router()
-        .send(Envelope::new(Kind::Event, b.clone(), b.clone(), Body::local("beat")));
-    assert!(matches!(refused, Err(SendError::Refused { .. })), "{refused:?}");
+    let refused = kernel.router().send(Envelope::new(
+        Kind::Event,
+        b.clone(),
+        b.clone(),
+        Body::local("beat"),
+    ));
+    assert!(
+        matches!(refused, Err(SendError::Refused { .. })),
+        "{refused:?}"
+    );
     until("three beats past the gate", || store.entries(&b).len() >= 3).await;
     assert_eq!(notices.count(codes::ACTOR_UNDELIVERED), 0);
 }
