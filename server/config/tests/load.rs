@@ -155,6 +155,71 @@ fn a_variable_that_is_not_text_is_an_error() {
     )];
     let e = Layer::env(bad).unwrap_err();
     assert!(matches!(&e, ConfigError::EnvNotText { var } if var == "H7_LIMITS_MAILBOX"));
+    assert_eq!(
+        e.next_step(),
+        "set H7_LIMITS_MAILBOX to plain text, or unset it"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_variable_that_is_not_text_is_an_error() {
+    use std::os::windows::ffi::OsStringExt;
+
+    let bad = vec![(
+        OsString::from("H7_LIMITS_MAILBOX"),
+        OsString::from_wide(&[0xD800]),
+    )];
+    let e = Layer::env(bad).unwrap_err();
+    assert!(matches!(&e, ConfigError::EnvNotText { var } if var == "H7_LIMITS_MAILBOX"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_matching_name_that_is_not_text_is_an_error() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let bad = vec![(
+        OsString::from_vec(b"h7_limits_\xff".to_vec()),
+        OsString::from("5"),
+    )];
+    let e = Layer::env(bad).unwrap_err();
+    assert!(matches!(&e, ConfigError::EnvNotText { var } if var.starts_with("h7_limits_")));
+    // Other names that are not text are none of H7's business.
+    let other = vec![(OsString::from_vec(b"X\xff".to_vec()), OsString::from("5"))];
+    assert_eq!(Layer::env(other).unwrap(), vec![]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_matching_name_that_is_not_text_is_an_error() {
+    use std::os::windows::ffi::OsStringExt;
+
+    let mut wide: Vec<u16> = "h7_limits_".encode_utf16().collect();
+    wide.push(0xD800);
+    let bad = vec![(OsString::from_wide(&wide), OsString::from("5"))];
+    let e = Layer::env(bad).unwrap_err();
+    assert!(matches!(&e, ConfigError::EnvNotText { var } if var.starts_with("h7_limits_")));
+    let other = vec![(OsString::from_wide(&[0x58, 0xD800]), OsString::from("5"))];
+    assert_eq!(Layer::env(other).unwrap(), vec![]);
+}
+
+#[test]
+fn a_config_path_that_cannot_be_read_is_an_error_naming_it() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config_path(home.path())).unwrap();
+    let e = Layer::file(&config_path(home.path())).unwrap_err();
+    assert!(
+        matches!(&e, ConfigError::Read { at: Source::File(p), .. } if *p == config_path(home.path()))
+    );
+    assert!(Config::load_with(home.path(), vars(&[]), HOST).is_err());
+}
+
+#[test]
+fn an_empty_value_is_a_bad_value_not_unset() {
+    let home = tempfile::tempdir().unwrap();
+    let e = Config::load_with(home.path(), vars(&[("H7_LIMITS_MAILBOX", "")]), HOST).unwrap_err();
+    assert!(e.to_string().contains("H7_LIMITS_MAILBOX"), "{e}");
 }
 
 // Windows variable names are case-insensitive, and `vars_os` keeps the

@@ -51,14 +51,22 @@ impl Layer {
     /// are case-insensitive). The rest of the name, lower-cased, is the
     /// key; nested tables such as `[limits.rate]` cannot be set one entry
     /// per variable. A value is read as one TOML value (`2048`, `"auto"`),
-    /// or else as plain text (`auto`, `I1`).
+    /// or else as plain text (`auto`, `I1`). An empty value is the text
+    /// `""`, not "unset", so it fails as a bad value naming the variable.
+    /// A matching name or value that is not valid text is an error.
     pub fn env(
         vars: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Vec<Layer>, ConfigError> {
         let mut found = Vec::new();
         for (name, value) in vars {
-            let Ok(name) = name.into_string() else {
-                continue;
+            let name = match name.into_string() {
+                Ok(name) => name,
+                Err(name) if has_env_prefix(name.as_encoded_bytes()) => {
+                    return Err(ConfigError::EnvNotText {
+                        var: name.to_string_lossy().into_owned(),
+                    });
+                }
+                Err(_) => continue,
             };
             let upper = name.to_ascii_uppercase();
             let (section, key) = if let Some(key) = upper.strip_prefix(ENV_LIMITS) {
@@ -86,6 +94,15 @@ impl Layer {
         found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found.into_iter().map(|(_, layer)| layer).collect())
     }
+}
+
+/// Whether a variable name starts with `H7_LIMITS_` or `H7_ISOLATION_`,
+/// in any case.
+fn has_env_prefix(name: &[u8]) -> bool {
+    [ENV_LIMITS, ENV_ISOLATION].iter().any(|prefix| {
+        name.get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+    })
 }
 
 /// `raw` as one TOML value, or as a string when it is not exactly one
@@ -165,8 +182,43 @@ pub fn config_path(home: &Path) -> PathBuf {
 /// H7's folder: `$H7_HOME` when set and not empty, else `~/.h7` (the same
 /// rule as 0.5; a relative `.h7` when there is no home folder).
 pub fn h7_home() -> PathBuf {
-    std::env::var_os("H7_HOME")
-        .filter(|v| !v.is_empty())
+    home_from(std::env::var_os("H7_HOME"), std::env::home_dir())
+}
+
+/// [`h7_home`] with `$H7_HOME` and the home folder given.
+fn home_from(var: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
+    var.filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".h7"))
+        .unwrap_or_else(|| home.unwrap_or_default().join(".h7"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn h7_home_set_wins() {
+        let got = home_from(Some("/x/h7".into()), Some("/home/u".into()));
+        assert_eq!(got, PathBuf::from("/x/h7"));
+    }
+
+    #[test]
+    fn h7_home_empty_or_unset_falls_back_to_dot_h7() {
+        let want = PathBuf::from("/home/u").join(".h7");
+        assert_eq!(home_from(Some("".into()), Some("/home/u".into())), want);
+        assert_eq!(home_from(None, Some("/home/u".into())), want);
+    }
+
+    #[test]
+    fn h7_home_without_a_home_folder_is_relative() {
+        assert_eq!(home_from(None, None), PathBuf::from(".h7"));
+    }
+
+    #[test]
+    fn the_prefix_test_ignores_case_and_needs_the_whole_prefix() {
+        assert!(has_env_prefix(b"H7_LIMITS_MAILBOX"));
+        assert!(has_env_prefix(b"h7_isolation_\xff"));
+        assert!(!has_env_prefix(b"H7_LIMITS"));
+        assert!(!has_env_prefix(b"H7_HOME"));
+    }
 }
