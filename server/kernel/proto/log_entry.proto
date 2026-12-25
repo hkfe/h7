@@ -9,7 +9,7 @@ message LogEntry {
   uint64 seq = 1;
   // blake3 of the previous entry's exact stored bytes (32 bytes), never of
   // a re-encoding. For seq 1: the thread's genesis hash,
-  // blake3::derive_key("h7 2026-12-25 log genesis v1", <thread address>).
+  // `blake3::derive_key("h7 2026-12-25 log genesis v1", thread address)`.
   bytes prev_hash = 2;
   // Unix time in milliseconds.
   uint64 time_ms = 3;
