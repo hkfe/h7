@@ -537,9 +537,10 @@ impl Harness {
                 .map(|a| a.1)
                 .max()
                 .unwrap_or(0);
-            self.stats.unacked_kept += d.head.seq.saturating_sub(max_ack.max(
-                self.known[i].map_or(0, |k| k.0),
-            ));
+            self.stats.unacked_kept += d
+                .head
+                .seq
+                .saturating_sub(max_ack.max(self.known[i].map_or(0, |k| k.0)));
             for (seq, tag) in &d.new_entries {
                 let want = Tag {
                     thread: i,
@@ -594,7 +595,11 @@ impl Harness {
         let mut want_heads: Vec<(String, u64)> = disks
             .iter()
             .zip(threads)
-            .filter_map(|(d, t)| d.as_ref().filter(|d| d.head.seq > 0).map(|d| (t.to_string(), d.head.seq)))
+            .filter_map(|(d, t)| {
+                d.as_ref()
+                    .filter(|d| d.head.seq > 0)
+                    .map(|d| (t.to_string(), d.head.seq))
+            })
             .collect();
         let mut got_heads: Vec<(String, u64)> = disk_heads
             .iter()
@@ -612,13 +617,17 @@ impl Harness {
             }
             let want = disks[i]
                 .as_ref()
-                .map_or((0, ChainStart::genesis(t).hash), |d| (d.head.seq, d.head.hash));
+                .map_or((0, ChainStart::genesis(t).hash), |d| {
+                    (d.head.seq, d.head.hash)
+                });
             let durable = store
                 .durable_head(t)
                 .await
                 .map_err(|e| format!("durable_head {t}: {e}"))?;
             if durable != want {
-                return Err(format!("{t}: durable_head {durable:?}, the file says {want:?}"));
+                return Err(format!(
+                    "{t}: durable_head {durable:?}, the file says {want:?}"
+                ));
             }
             let verified = store
                 .verify(t)
@@ -640,7 +649,10 @@ impl Harness {
                 .await
                 .map_err(|e| format!("parent append {t}: {e}"))?;
             if got.seq != seq {
-                return Err(format!("{t}: parent append got #{}, expected #{seq}", got.seq));
+                return Err(format!(
+                    "{t}: parent append got #{}, expected #{seq}",
+                    got.seq
+                ));
             }
             store
                 .flush(t)
@@ -654,8 +666,8 @@ impl Harness {
                 return Err(format!("{t}: after append verify {v:?}, appended {got:?}"));
             }
             let path = log_path(logs, t);
-            let prefix = read_range(&path, 0, Some(d.end))
-                .map_err(|e| format!("read {t} prefix: {e}"))?;
+            let prefix =
+                read_range(&path, 0, Some(d.end)).map_err(|e| format!("read {t} prefix: {e}"))?;
             if Hash::of(&prefix) != d.prefix {
                 return Err(format!("{t}: the durable prefix changed on write"));
             }
@@ -725,7 +737,9 @@ impl Harness {
 fn tail_of(path: &Path, max: usize) -> String {
     let s = std::fs::read_to_string(path).unwrap_or_default();
     let cut = s.len().saturating_sub(max);
-    let cut = (cut..=s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len());
+    let cut = (cut..=s.len())
+        .find(|&i| s.is_char_boundary(i))
+        .unwrap_or(s.len());
     s[cut..].to_string()
 }
 
