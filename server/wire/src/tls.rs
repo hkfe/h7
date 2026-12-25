@@ -36,6 +36,10 @@ pub const EXPORTER_LABEL: &[u8] = b"EXPORTER-h7-protowire-handshake";
 
 /// Our own ring provider, never the process default, so another crate
 /// installing a default provider cannot change or break these configs.
+/// rustls deprecates ring's provider for lacking post-quantum key exchange;
+/// aws-lc-rs has it but needs a heavier C toolchain on every platform H7
+/// builds for (the same choice as `h7-server`).
+#[allow(deprecated)]
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
