@@ -22,18 +22,19 @@ args = { n = 2, type = "list<string>" }
 cwd = { n = 3, type = "string?" }
 stdin = { n = 4, type = "bytes?" }
 timeout_ms = { n = 5, type = "u32?" }
-env = { n = 6, type = "map<string, string>" }
+env = { n = 6, type = "map<string, string>", doc = "Logged with the call: use the vault for secrets." }
 
 [calls.has]
 doc = "Whether a program is on PATH and allowed."
 args = { program = { n = 1, type = "string" } }
 returns = { found = { n = 1, type = "bool" } }
-requires = { tool = "exec:run" }
+# I0 like run: an I1 caller can never run a program, so it has no reason to probe PATH.
+requires = { tool = "exec:run", isolation = "I0" }
 
 [errors.exec_not_allowed]
 doc = "The grant does not name this program."
 message = "running {program} is not allowed"
-next = "ask for the exec:{program} permission"
+next = "ask for the exec:<program> permission"
 fields = { program = { n = 1, type = "string" } }
 
 [errors.exec_not_found]

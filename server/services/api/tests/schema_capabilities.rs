@@ -28,10 +28,15 @@ fn workspace_open_is_for_trusted_callers_only() {
         method("workspace", "describe").requires.workspace,
         rt::Workspace::Read
     ));
-    assert!(matches!(
-        method("workspace", "inside").requires.workspace,
-        rt::Workspace::None
-    ));
+    let inside = method("workspace", "inside");
+    assert_eq!(inside.requires.tool, "workspace:read");
+    assert!(matches!(inside.requires.workspace, rt::Workspace::None));
+    let list = method("workspace", "list");
+    assert_eq!(list.requires.tool, "workspace:read");
+    assert!(
+        matches!(list.requires.isolation, rt::Isolation::I0),
+        "every workspace root lies outside an I1 folder jail"
+    );
 }
 
 #[test]
@@ -52,6 +57,18 @@ fn git_reads_watch_and_writes() {
 }
 
 #[test]
+fn git_calls_that_run_repo_configured_programs_are_trusted_only() {
+    // add_worktree checks files out (smudge filters); fetch runs credential
+    // helpers and ssh. The repository's config can name any program.
+    for w in ["add_worktree", "fetch"] {
+        assert!(
+            matches!(method("git", w).requires.isolation, rt::Isolation::I0),
+            "git.{w} runs programs the repository's config names"
+        );
+    }
+}
+
+#[test]
 fn exec_and_net() {
     let run = method("exec", "run");
     assert_eq!(run.requires.tool, "exec:run");
@@ -60,22 +77,39 @@ fn exec_and_net() {
         matches!(run.requires.isolation, rt::Isolation::I0),
         "a program escapes the I1 folder jail"
     );
+    let has = method("exec", "has");
+    assert_eq!(has.requires.tool, "exec:run");
+    assert!(matches!(has.requires.isolation, rt::Isolation::I0));
     let req = method("net", "request");
     assert_eq!(req.requires.tool, "net:request");
     assert!(matches!(req.requires.workspace, rt::Workspace::None));
+    assert!(matches!(req.requires.isolation, rt::Isolation::I4));
 }
 
 #[test]
 fn declared_errors_and_types() {
     for code in [
         "h7/files_not_found",
+        "h7/files_is_dir",
+        "h7/files_not_text",
         "h7/files_too_large",
+        "h7/files_io",
+        "h7/workspace_not_a_folder",
         "h7/workspace_name_taken",
         "h7/git_failed",
+        "h7/git_not_repo",
+        "h7/git_missing",
         "h7/exec_not_allowed",
+        "h7/exec_not_found",
+        "h7/exec_timed_out",
         "h7/net_host_not_allowed",
+        "h7/net_private_address",
+        "h7/net_bad_url",
+        "h7/net_failed",
     ] {
-        assert!(registry::error(code).is_some(), "{code}");
+        let e = registry::error(code).unwrap_or_else(|| panic!("{code} missing"));
+        // `next` is shown as written: a brace would reach the user literally.
+        assert!(!e.next.contains('{'), "{code} next: {}", e.next);
     }
     let e = pb::files::DirEntry {
         name: "a".into(),
@@ -95,6 +129,14 @@ fn declared_errors_and_types() {
         detached: false,
     };
     assert!(!s.detached);
+    let w = pb::git::Worktree {
+        path: "/r".into(),
+        branch: None,
+        head: None,
+        bare: true,
+        locked: false,
+    };
+    assert!(w.head.is_none(), "a bare or unborn worktree has no head");
     let h = pb::net::Header {
         name: "accept".into(),
         value: "*/*".into(),

@@ -2,6 +2,9 @@
 # Files in the caller's workspace (spec 8: I1's folder jail is enforced
 # here). Every path is resolved by the Warden: relative paths are under
 # the grant's workspace folder, and at I1 nothing outside it is reachable.
+# At I1, write and remove also refuse any path with a .git component: a
+# repository's config names programs git runs (filters, hooks), which
+# would escape the jail (see git.toml).
 [service]
 name = "Files"
 key = "files"
@@ -13,7 +16,7 @@ doc = "One file or folder."
 fields = { name = { n = 1, type = "string" }, dir = { n = 2, type = "bool" }, size = { n = 3, type = "u64" }, modified_ms = { n = 4, type = "time" } }
 
 [calls.read]
-doc = "Reads a file's bytes, at most max_bytes (default 8 MiB)."
+doc = "Reads a file's bytes, at most max_bytes (default and maximum 8 MiB)."
 args = { path = { n = 1, type = "string" }, max_bytes = { n = 2, type = "u64?" } }
 returns = { content = { n = 1, type = "bytes" }, truncated = { n = 2, type = "bool" }, size = { n = 3, type = "u64" } }
 requires = { tool = "files:read", workspace = "read" }

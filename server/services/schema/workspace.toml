@@ -36,7 +36,8 @@ requires = { tool = "workspace:read" }
 [calls.list]
 doc = "Every workspace this node knows."
 returns = { workspaces = { n = 1, type = "list<WorkspaceInfo>" } }
-requires = { tool = "workspace:read" }
+# I0: the roots of every workspace lie outside an I1 caller's folder jail.
+requires = { tool = "workspace:read", isolation = "I0" }
 
 [calls.open]
 doc = "Names a folder as a workspace (or returns the handle that names it)."

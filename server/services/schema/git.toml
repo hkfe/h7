@@ -1,5 +1,10 @@
 #:schema ./schema.json
 # Git in a workspace folder. Runs the git program (never a console window).
+# A repository's config can name programs git runs: credential helpers,
+# ssh, hooks, fsmonitor and filter drivers (smudge on checkout, clean on
+# status). So calls that check files out or reach a remote are I0, and at
+# I1 files.write and files.remove refuse any path with a .git component
+# (see files.toml), so an I1 caller can never author repository config.
 [service]
 name = "Git"
 key = "git"
@@ -12,7 +17,7 @@ fields = { branch = { n = 1, type = "string?" }, ahead = { n = 2, type = "u32" }
 
 [types.Worktree]
 doc = "One worktree of a repository."
-fields = { path = { n = 1, type = "string" }, branch = { n = 2, type = "string?" }, head = { n = 3, type = "string" }, bare = { n = 4, type = "bool" }, locked = { n = 5, type = "bool" } }
+fields = { path = { n = 1, type = "string" }, branch = { n = 2, type = "string?" }, head = { n = 3, type = "string?" }, bare = { n = 4, type = "bool" }, locked = { n = 5, type = "bool" } }
 
 [calls.status]
 doc = "The repository's status, or none outside a repository."
@@ -40,7 +45,8 @@ errors = ["h7/git_failed", "h7/git_not_repo", "h7/git_missing"]
 doc = "Adds a worktree at path on a new branch (from `from`, default HEAD)."
 args = { folder = { n = 1, type = "string" }, branch = { n = 2, type = "string" }, path = { n = 3, type = "string" }, from = { n = 4, type = "string?" } }
 returns = { worktree = { n = 1, type = "Worktree" } }
-requires = { tool = "git:write", workspace = "write" }
+# I0: checking files out runs the filter drivers the repository's config names.
+requires = { tool = "git:write", workspace = "write", isolation = "I0" }
 errors = ["h7/git_failed", "h7/git_not_repo", "h7/git_missing"]
 
 [calls.remove_worktree]
@@ -74,7 +80,7 @@ requires = { tool = "git:write", workspace = "write", isolation = "I0" }
 errors = ["h7/git_failed", "h7/git_missing"]
 
 [errors.git_failed]
-doc = "git exited with an error."
+doc = "git exited with an error. stderr has credentials in URLs (user:token@) redacted."
 message = "{command} failed: {stderr}"
 next = "run the same git command in the folder to see why"
 fields = { command = { n = 1, type = "string" }, stderr = { n = 2, type = "string" } }
