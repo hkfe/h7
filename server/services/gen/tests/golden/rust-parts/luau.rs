@@ -10,6 +10,10 @@ pub mod luau {
     /// What the plugin runtime gives the bindings (Plan 10 implements it). It frames
     /// what it sends as `h7.svc.common` payloads: `Call { method: info.method, args: request }`
     /// for `call` and `stream`, unwrapping `Reply` and `StreamClose` before `decode`.
+    ///
+    /// Every service table function holds an `Arc` of the bridge inside the Lua
+    /// registry, so the bridge must not hold a strong `mlua::Lua` (use `mlua::WeakLua`),
+    /// or the VM never drops.
     pub trait LuauBridge: Send + Sync + 'static {
         /// Sends a call and returns the `Future` the plugin awaits; `decode` reads the reply.
         fn call(
@@ -39,9 +43,13 @@ pub mod luau {
     pub fn bad_argument(what: &str, why: impl std::fmt::Display) -> mlua::Error {
         mlua::Error::runtime(format!("h7/bad_argument: {what}: {why}"))
     }
-    /// A reply or event that does not decode: the server's fault, so `h7/internal`.
+    /// A reply that does not decode: the server's fault, so `h7/internal`.
     pub fn bad_reply(why: impl std::fmt::Display) -> mlua::Error {
         mlua::Error::runtime(format!("h7/internal: the reply does not decode: {why}"))
+    }
+    /// An event that does not decode: the server's fault, so `h7/internal`.
+    pub fn bad_event(why: impl std::fmt::Display) -> mlua::Error {
+        mlua::Error::runtime(format!("h7/internal: the event does not decode: {why}"))
     }
     pub fn arg<T: FromLua>(
         lua: &mlua::Lua,
@@ -49,6 +57,56 @@ pub mod luau {
         what: &str,
     ) -> mlua::Result<T> {
         T::from_lua(v, lua).map_err(|e| bad_argument(what, e))
+    }
+    /// A `boolean`: anything else (a string, a number, a table) is a bad argument, never `true`.
+    pub fn bool_arg(v: mlua::Value, what: &str) -> mlua::Result<bool> {
+        match v {
+            mlua::Value::Boolean(b) => Ok(b),
+            other => {
+                Err(
+                    bad_argument(
+                        what,
+                        format!("expected a boolean, got {}", other.type_name()),
+                    ),
+                )
+            }
+        }
+    }
+    /// A `string`: numbers are not coerced.
+    pub fn string_arg(
+        lua: &mlua::Lua,
+        v: mlua::Value,
+        what: &str,
+    ) -> mlua::Result<String> {
+        match v {
+            mlua::Value::String(_) => arg(lua, v, what),
+            other => {
+                Err(
+                    bad_argument(
+                        what,
+                        format!("expected a string, got {}", other.type_name()),
+                    ),
+                )
+            }
+        }
+    }
+    /// A `number`: numeric strings are not coerced; integer types still check range and wholeness.
+    pub fn number_arg<T: FromLua>(
+        lua: &mlua::Lua,
+        v: mlua::Value,
+        what: &str,
+    ) -> mlua::Result<T> {
+        match v {
+            mlua::Value::Integer(_) | mlua::Value::Number(_) => arg(lua, v, what),
+            other => {
+                Err(
+                    bad_argument(
+                        what,
+                        format!("expected a number, got {}", other.type_name()),
+                    ),
+                )
+            }
+        }
     }
     pub fn bytes_arg(v: mlua::Value, what: &str) -> mlua::Result<Vec<u8>> {
         match v {
@@ -90,7 +148,19 @@ pub mod luau {
             return Ok(Vec::new());
         }
         let t = table_arg(v, what)?;
-        t.sequence_values::<mlua::Value>().map(|x| each(lua, x?, what)).collect()
+        let mut out = Vec::new();
+        for (i, x) in t.sequence_values::<mlua::Value>().enumerate() {
+            out.push(each(lua, x?, &format!("{what}[{}]", i + 1))?);
+        }
+        let mut keys = 0usize;
+        for kv in t.pairs::<mlua::Value, mlua::Value>() {
+            kv?;
+            keys += 1;
+        }
+        if keys != out.len() {
+            return Err(bad_argument(what, "expected a list: keys 1 to n with no holes"));
+        }
+        Ok(out)
     }
     pub fn map_arg<T>(
         lua: &mlua::Lua,
@@ -102,12 +172,27 @@ pub mod luau {
             return Ok(BTreeMap::new());
         }
         let t = table_arg(v, what)?;
-        t.pairs::<String, mlua::Value>()
-            .map(|kv| {
-                let (k, x) = kv?;
-                Ok((k, each(lua, x, what)?))
-            })
-            .collect()
+        let mut out = BTreeMap::new();
+        for kv in t.pairs::<mlua::Value, mlua::Value>() {
+            let (k, x) = kv?;
+            let k: String = match k {
+                mlua::Value::String(_) => arg(lua, k, what)?,
+                other => {
+                    return Err(
+                        bad_argument(
+                            what,
+                            format!(
+                                "expected a map with string keys, got a {} key", other
+                                .type_name()
+                            ),
+                        ),
+                    );
+                }
+            };
+            let x = each(lua, x, &format!("{what}[{k:?}]"))?;
+            out.insert(k, x);
+        }
+        Ok(out)
     }
     pub fn list_value<T>(
         lua: &mlua::Lua,
@@ -156,7 +241,11 @@ pub mod luau {
             },
             size: {
                 let v = t.raw_get::<mlua::Value>("Size")?;
-                if v.is_nil() { Default::default() } else { arg::<u64>(lua, v, "Size")? }
+                if v.is_nil() {
+                    Default::default()
+                } else {
+                    number_arg::<u64>(lua, v, "Size")?
+                }
             },
         })
     }
@@ -173,8 +262,9 @@ pub mod luau {
         v: mlua::Value,
         what: &str,
     ) -> mlua::Result<i32> {
-        let s: String = arg(lua, v, what)?;
+        let s = string_arg(lua, v, what)?;
         match s.as_str() {
+            "unspecified" => Ok(0),
             "idle" => Ok(1),
             "running" => Ok(2),
             "done" => Ok(3),
@@ -241,38 +331,34 @@ pub mod luau {
         Ok(pb::sample::Item {
             id: {
                 let v = t.raw_get::<mlua::Value>("Id")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Id")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Id")? }
             },
             flag: {
                 let v = t.raw_get::<mlua::Value>("Flag")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<bool>(lua, v, "Flag")?
-                }
+                if v.is_nil() { Default::default() } else { bool_arg(v, "Flag")? }
             },
             small: {
                 let v = t.raw_get::<mlua::Value>("Small")?;
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<i32>(lua, v, "Small")?
+                    number_arg::<i32>(lua, v, "Small")?
                 }
             },
             big: {
                 let v = t.raw_get::<mlua::Value>("Big")?;
-                if v.is_nil() { Default::default() } else { arg::<i64>(lua, v, "Big")? }
+                if v.is_nil() {
+                    Default::default()
+                } else {
+                    number_arg::<i64>(lua, v, "Big")?
+                }
             },
             count: {
                 let v = t.raw_get::<mlua::Value>("Count")?;
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u32>(lua, v, "Count")?
+                    number_arg::<u32>(lua, v, "Count")?
                 }
             },
             total: {
@@ -280,7 +366,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u64>(lua, v, "Total")?
+                    number_arg::<u64>(lua, v, "Total")?
                 }
             },
             ratio: {
@@ -288,7 +374,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<f64>(lua, v, "Ratio")?
+                    number_arg::<f64>(lua, v, "Ratio")?
                 }
             },
             data: {
@@ -300,12 +386,16 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Owner")?
+                    string_arg(lua, v, "Owner")?
                 }
             },
             at: {
                 let v = t.raw_get::<mlua::Value>("At")?;
-                if v.is_nil() { Default::default() } else { arg::<u64>(lua, v, "At")? }
+                if v.is_nil() {
+                    Default::default()
+                } else {
+                    number_arg::<u64>(lua, v, "At")?
+                }
             },
             phase: {
                 let v = t.raw_get::<mlua::Value>("Phase")?;
@@ -317,15 +407,15 @@ pub mod luau {
             },
             note: {
                 let v = t.raw_get::<mlua::Value>("Note")?;
-                if v.is_nil() { None } else { Some(arg::<String>(lua, v, "Note")?) }
+                if v.is_nil() { None } else { Some(string_arg(lua, v, "Note")?) }
             },
             tags: {
                 let v = t.raw_get::<mlua::Value>("Tags")?;
-                list_arg(lua, v, "Tags", |lua, x, what| arg::<String>(lua, x, what))?
+                list_arg(lua, v, "Tags", |lua, x, what| string_arg(lua, x, what))?
             },
             labels: {
                 let v = t.raw_get::<mlua::Value>("Labels")?;
-                map_arg(lua, v, "Labels", |lua, x, what| arg::<String>(lua, x, what))?
+                map_arg(lua, v, "Labels", |lua, x, what| string_arg(lua, x, what))?
             },
             blob: {
                 let v = t.raw_get::<mlua::Value>("Blob")?;
@@ -363,11 +453,7 @@ pub mod luau {
         Ok(pb::sample::GetRequest {
             id: {
                 let v = t.raw_get::<mlua::Value>("Id")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Id")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Id")? }
             },
         })
     }
@@ -420,18 +506,14 @@ pub mod luau {
         Ok(pb::sample::RenameRequest {
             id: {
                 let v = t.raw_get::<mlua::Value>("Id")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Id")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Id")? }
             },
             title: {
                 let v = t.raw_get::<mlua::Value>("Title")?;
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Title")?
+                    string_arg(lua, v, "Title")?
                 }
             },
         })
@@ -468,11 +550,7 @@ pub mod luau {
         Ok(pb::sample::SetKeyRequest {
             key: {
                 let v = t.raw_get::<mlua::Value>("Key")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Key")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Key")? }
             },
         })
     }
@@ -514,7 +592,7 @@ pub mod luau {
         Ok(pb::sample::WatchRequest {
             prefix: {
                 let v = t.raw_get::<mlua::Value>("Prefix")?;
-                if v.is_nil() { None } else { Some(arg::<String>(lua, v, "Prefix")?) }
+                if v.is_nil() { None } else { Some(string_arg(lua, v, "Prefix")?) }
             },
         })
     }
@@ -569,7 +647,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Fingerprint")?
+                    string_arg(lua, v, "Fingerprint")?
                 }
             },
         })
@@ -592,18 +670,14 @@ pub mod luau {
         Ok(pb::sample::RenamedEvent {
             id: {
                 let v = t.raw_get::<mlua::Value>("Id")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Id")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Id")? }
             },
             title: {
                 let v = t.raw_get::<mlua::Value>("Title")?;
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Title")?
+                    string_arg(lua, v, "Title")?
                 }
             },
         })
@@ -628,7 +702,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Thread")?
+                    string_arg(lua, v, "Thread")?
                 }
             },
         })
@@ -650,11 +724,7 @@ pub mod luau {
         Ok(pb::sample::MeasureRemote {
             text: {
                 let v = t.raw_get::<mlua::Value>("Text")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Text")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Text")? }
             },
         })
     }
@@ -678,7 +748,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u32>(lua, v, "Width")?
+                    number_arg::<u32>(lua, v, "Width")?
                 }
             },
         })
@@ -703,7 +773,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u64>(lua, v, "Nonce")?
+                    number_arg::<u64>(lua, v, "Nonce")?
                 }
             },
         })
@@ -728,7 +798,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Thread")?
+                    string_arg(lua, v, "Thread")?
                 }
             },
         })
@@ -756,7 +826,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Title")?
+                    string_arg(lua, v, "Title")?
                 }
             },
             phase: {
@@ -772,7 +842,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u64>(lua, v, "Tokens")?
+                    number_arg::<u64>(lua, v, "Tokens")?
                 }
             },
             grant: {
@@ -803,7 +873,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Title")?
+                    string_arg(lua, v, "Title")?
                 }
             },
             phase: {
@@ -819,7 +889,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<u64>(lua, v, "Tokens")?
+                    number_arg::<u64>(lua, v, "Tokens")?
                 }
             },
         })
@@ -906,7 +976,7 @@ pub mod luau {
                 if v.is_nil() {
                     Default::default()
                 } else {
-                    arg::<String>(lua, v, "Fingerprint")?
+                    string_arg(lua, v, "Fingerprint")?
                 }
             },
         })
@@ -928,11 +998,7 @@ pub mod luau {
         Ok(pb::sample::SampleMissingDetails {
             id: {
                 let v = t.raw_get::<mlua::Value>("Id")?;
-                if v.is_nil() {
-                    Default::default()
-                } else {
-                    arg::<String>(lua, v, "Id")?
-                }
+                if v.is_nil() { Default::default() } else { string_arg(lua, v, "Id")? }
             },
         })
     }
@@ -987,7 +1053,7 @@ pub mod luau {
         bytes: &[u8],
     ) -> mlua::Result<mlua::MultiValue> {
         let m = <pb::sample::KeyRotatedEvent as prost::Message>::decode(bytes)
-            .map_err(bad_reply)?;
+            .map_err(bad_event)?;
         Ok(mlua::MultiValue::from_vec(vec![(& m.fingerprint).as_str().into_lua(lua) ?]))
     }
     pub fn decode_sample_renamed_event(
@@ -995,7 +1061,7 @@ pub mod luau {
         bytes: &[u8],
     ) -> mlua::Result<mlua::MultiValue> {
         let m = <pb::sample::RenamedEvent as prost::Message>::decode(bytes)
-            .map_err(bad_reply)?;
+            .map_err(bad_event)?;
         Ok(
             mlua::MultiValue::from_vec(
                 vec![
@@ -1016,17 +1082,26 @@ pub mod luau {
             let f = lua
                 .create_function(move |lua, args: mlua::MultiValue| {
                     let mut args = args.into_iter();
-                    let _self = args.next();
+                    if !matches!(args.next(), Some(mlua::Value::Table(_))) {
+                        return Err(
+                            bad_argument("self", "call it with a colon: Sample:Get(..)"),
+                        );
+                    }
                     let req = pb::sample::GetRequest {
                         id: {
                             let v = args.next().unwrap_or(mlua::Value::Nil);
                             if v.is_nil() {
                                 Default::default()
                             } else {
-                                arg::<String>(lua, v, "id")?
+                                string_arg(lua, v, "id")?
                             }
                         },
                     };
+                    if args.any(|x| !x.is_nil()) {
+                        return Err(
+                            bad_argument("args", "expected at most 1 argument(s)"),
+                        );
+                    }
                     bridge
                         .call(
                             lua,
@@ -1042,14 +1117,21 @@ pub mod luau {
             let f = lua
                 .create_function(move |lua, args: mlua::MultiValue| {
                     let mut args = args.into_iter();
-                    let _self = args.next();
+                    if !matches!(args.next(), Some(mlua::Value::Table(_))) {
+                        return Err(
+                            bad_argument(
+                                "self",
+                                "call it with a colon: Sample:Rename(..)",
+                            ),
+                        );
+                    }
                     let req = pb::sample::RenameRequest {
                         id: {
                             let v = args.next().unwrap_or(mlua::Value::Nil);
                             if v.is_nil() {
                                 Default::default()
                             } else {
-                                arg::<String>(lua, v, "id")?
+                                string_arg(lua, v, "id")?
                             }
                         },
                         title: {
@@ -1057,10 +1139,15 @@ pub mod luau {
                             if v.is_nil() {
                                 Default::default()
                             } else {
-                                arg::<String>(lua, v, "title")?
+                                string_arg(lua, v, "title")?
                             }
                         },
                     };
+                    if args.any(|x| !x.is_nil()) {
+                        return Err(
+                            bad_argument("args", "expected at most 2 argument(s)"),
+                        );
+                    }
                     bridge
                         .call(
                             lua,
@@ -1076,17 +1163,29 @@ pub mod luau {
             let f = lua
                 .create_function(move |lua, args: mlua::MultiValue| {
                     let mut args = args.into_iter();
-                    let _self = args.next();
+                    if !matches!(args.next(), Some(mlua::Value::Table(_))) {
+                        return Err(
+                            bad_argument(
+                                "self",
+                                "call it with a colon: Sample:SetKey(..)",
+                            ),
+                        );
+                    }
                     let req = pb::sample::SetKeyRequest {
                         key: {
                             let v = args.next().unwrap_or(mlua::Value::Nil);
                             if v.is_nil() {
                                 Default::default()
                             } else {
-                                arg::<String>(lua, v, "key")?
+                                string_arg(lua, v, "key")?
                             }
                         },
                     };
+                    if args.any(|x| !x.is_nil()) {
+                        return Err(
+                            bad_argument("args", "expected at most 1 argument(s)"),
+                        );
+                    }
                     bridge
                         .call(
                             lua,
@@ -1102,17 +1201,29 @@ pub mod luau {
             let f = lua
                 .create_function(move |lua, args: mlua::MultiValue| {
                     let mut args = args.into_iter();
-                    let _self = args.next();
+                    if !matches!(args.next(), Some(mlua::Value::Table(_))) {
+                        return Err(
+                            bad_argument(
+                                "self",
+                                "call it with a colon: Sample:Watch(..)",
+                            ),
+                        );
+                    }
                     let req = pb::sample::WatchRequest {
                         prefix: {
                             let v = args.next().unwrap_or(mlua::Value::Nil);
                             if v.is_nil() {
                                 None
                             } else {
-                                Some(arg::<String>(lua, v, "prefix")?)
+                                Some(string_arg(lua, v, "prefix")?)
                             }
                         },
                     };
+                    if args.any(|x| !x.is_nil()) {
+                        return Err(
+                            bad_argument("args", "expected at most 1 argument(s)"),
+                        );
+                    }
                     bridge
                         .stream(
                             lua,
