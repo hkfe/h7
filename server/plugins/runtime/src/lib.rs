@@ -1,0 +1,20 @@
+//! Plugin API v2 runtime (spec 12). No kernel types: a VM reaches the
+//! outside world only through its plugin's [`outbox::Outbox`], and the host
+//! answers by posting jobs to the VM ([`rt::VmHandle::post`]).
+
+pub mod bridge;
+pub mod error;
+pub mod exports;
+pub mod fault;
+pub mod faults;
+pub mod future;
+pub mod glue;
+pub mod loader;
+pub mod outbox;
+pub mod rt;
+pub mod stdlib;
+pub mod stream;
+pub mod tasks;
+pub mod types;
+pub mod ui;
+pub mod view;

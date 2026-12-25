@@ -9,6 +9,8 @@ members = [
     "server/backends/contract",
     "server/config",
     "server/kernel",
+    "server/plugins/runtime",
+    "server/plugins/host",
     "server/services/gen",
     "server/services/gen/sample",
     "server/trace",
@@ -29,9 +31,11 @@ rust-version = "1.95"
 blake3 = "1"
 bytes = "1"
 file-rotate = "0.9"
+flate2 = "1"
 futures-core = "0.3"
 heck = "0.5"
 hex = "0.4"
+memchr = "2"
 miette = "7"
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
@@ -44,10 +48,14 @@ prost-build = "0.14"
 prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
+regex-lite = "0.1"
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
 syn = { version = "2", features = ["full"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tempfile = "3"
@@ -61,6 +69,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 
 [workspace.lints.clippy]

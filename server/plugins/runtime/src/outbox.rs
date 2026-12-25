@@ -1,0 +1,170 @@
+//! What a plugin's VM asks of the outside world. The VM never blocks on
+//! it and never refuses for lack of room (spec 10.1: "Waiting replaces
+//! refusing everywhere"): what does not fit waits in the VM's backlog until
+//! the actor drains it. Only a runaway past `BACKLOG` is refused.
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+
+use crate::error::{BUSY, INTERNAL, thrown};
+
+/// A request's id, unique within one plugin.
+pub type CallId = u64;
+
+/// Items a plugin's outbox holds before `send` hands one back.
+pub const OUTBOX: usize = 1024;
+
+/// Items that wait inside the VM while the outbox is full. Only a plugin
+/// that asks in a loop gets near it, so past it `post` throws `h7/busy`.
+pub const BACKLOG: usize = 4096;
+
+/// Why an exported call this VM served failed (spec 10.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnswerError {
+    pub code: String,
+    pub message: String,
+    pub next: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outgoing {
+    /// A unary call to a schema service: `request` is the encoded `<Call>Request`.
+    Call {
+        id: CallId,
+        service: &'static str,
+        method: &'static str,
+        request: Vec<u8>,
+    },
+    /// A stream call.
+    Open {
+        id: CallId,
+        service: &'static str,
+        method: &'static str,
+        request: Vec<u8>,
+    },
+    /// Close the stream `id` early.
+    Close { id: CallId },
+    /// Start delivering a service event to this plugin.
+    Subscribe {
+        service: &'static str,
+        event: &'static str,
+    },
+    /// Call another plugin's exported function; `args` is a JSON array.
+    Invoke {
+        id: CallId,
+        plugin: String,
+        function: String,
+        args: String,
+        depth: u32,
+    },
+    /// Fetch another plugin's export list.
+    Exports { id: CallId, plugin: String },
+    /// Wake this plugin after `after` with timer `id`.
+    Timer { id: CallId, after: Duration },
+    /// A surface changed; `tree` None = it was removed.
+    View {
+        surface: String,
+        title: String,
+        place: String,
+        order: f64,
+        tree: Option<serde_json::Value>,
+    },
+    /// The answer to the incoming `plugin.invoke` the host numbered `id`:
+    /// the JSON result, or the error.
+    Answer {
+        id: CallId,
+        result: Result<String, AnswerError>,
+    },
+}
+
+/// What waits in the VM while the outbox is full (app data).
+#[derive(Default)]
+struct Backlog(RefCell<VecDeque<Outgoing>>);
+
+#[derive(Clone, Debug)]
+pub struct Outbox {
+    tx: mpsc::Sender<Outgoing>,
+    next: Arc<AtomicU64>,
+}
+
+impl Outbox {
+    pub fn channel(cap: usize) -> (Outbox, mpsc::Receiver<Outgoing>) {
+        let (tx, rx) = mpsc::channel(cap.max(1));
+        (
+            Outbox {
+                tx,
+                next: Arc::new(AtomicU64::new(1)),
+            },
+            rx,
+        )
+    }
+
+    pub fn next_id(&self) -> CallId {
+        self.next.fetch_add(1, Ordering::Relaxed)
+    }
+
+    pub fn send(&self, out: Outgoing) -> Result<(), Outgoing> {
+        self.tx.try_send(out).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(out) | mpsc::error::TrySendError::Closed(out) => out,
+        })
+    }
+
+    pub fn install(self, lua: &mlua::Lua) {
+        lua.set_app_data(self);
+        lua.set_app_data(Backlog::default());
+    }
+
+    pub fn of(lua: &mlua::Lua) -> mlua::Result<Outbox> {
+        lua.app_data_ref::<Outbox>()
+            .map(|o| o.clone())
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no outbox"))
+    }
+
+    /// Sends `out`, or keeps it in the backlog when the outbox is full
+    /// (spec 10.1: waiting, not refusing). Order holds: once anything
+    /// waits, later items wait behind it. A closed outbox (the host is
+    /// stopping this incarnation) also keeps it; it goes with the VM.
+    pub fn post(lua: &mlua::Lua, out: Outgoing) -> mlua::Result<()> {
+        let outbox = Outbox::of(lua)?;
+        let backlog = lua
+            .app_data_ref::<Backlog>()
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
+        let mut waiting = backlog.0.borrow_mut();
+        if waiting.is_empty() {
+            if let Err(back) = outbox.send(out) {
+                waiting.push_back(back);
+            }
+            return Ok(());
+        }
+        if waiting.len() >= BACKLOG {
+            return Err(thrown(
+                BUSY,
+                format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),
+            ));
+        }
+        waiting.push_back(out);
+        Ok(())
+    }
+
+    /// Moves waiting items into the outbox, oldest first, while it has
+    /// room. The actor calls it after every letter. Returns how many wait.
+    pub fn drain(lua: &mlua::Lua) -> mlua::Result<usize> {
+        let outbox = Outbox::of(lua)?;
+        let backlog = lua
+            .app_data_ref::<Backlog>()
+            .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
+        let mut waiting = backlog.0.borrow_mut();
+        while let Some(out) = waiting.pop_front() {
+            if let Err(back) = outbox.send(out) {
+                waiting.push_front(back);
+                break;
+            }
+        }
+        Ok(waiting.len())
+    }
+}
