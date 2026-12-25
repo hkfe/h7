@@ -235,7 +235,9 @@ pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
 fn held_open(error: &io::Error) -> bool {
     const HELD: &[i32] = &[5, 32, 33]; // ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
     error.kind() == io::ErrorKind::PermissionDenied
-        || error.raw_os_error().is_some_and(|code| HELD.contains(&code))
+        || error
+            .raw_os_error()
+            .is_some_and(|code| HELD.contains(&code))
 }
 
 #[cfg(test)]
