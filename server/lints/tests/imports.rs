@@ -415,13 +415,13 @@ fn code_lines(text: &str) -> Vec<(usize, String)> {
         if let Some(depth) = skip {
             let opened = depth > 0 || code.contains('{');
             let depth = depth + depth_of(code);
-            skip = if opened && depth <= 0 {
-                None
-            } else if !opened && code.trim_end().ends_with(';') {
-                None // `mod tests;` split over lines
+            // The body closed, or `mod tests;` split over lines ended.
+            let done = if opened {
+                depth <= 0
             } else {
-                Some(depth)
+                code.trim_end().ends_with(';')
             };
+            skip = (!done).then_some(depth);
             continue;
         }
         let t = line.trim_start();
