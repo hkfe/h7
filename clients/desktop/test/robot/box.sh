@@ -19,7 +19,11 @@ desktop=$PWD
 target=${CARGO_TARGET_DIR:-$desktop/../../target}
 (cd ../.. && cargo build --locked -q -p h7-server -p fake-claude) || exit 1
 bun install --frozen-lockfile >/dev/null 2>&1 || bun install >/dev/null || exit 1
-bun run build --debug --config '{"build":{"beforeBuildCommand":"bun run build:page"}}' 2>&1 | tail -3
+# What `tauri build --debug` does; its own program is one for node, which the box has not.
+step() { "$@" >"$log" 2>&1 || { echo "failed: $*"; tail -40 "$log"; exit 1; }; }
+log=$(mktemp)
+step bun --bun run build:page
+step cargo build --locked --manifest-path src-tauri/Cargo.toml --bin h7-desktop --features tauri/custom-protocol
 export H7_SERVER=$target/debug/h7-server
 export H7_APP=${CARGO_TARGET_DIR:-$desktop/src-tauri/target}/debug/h7-desktop
 if [ -z "${WEBKIT_DRIVER:-}" ]; then
@@ -42,7 +46,7 @@ echo "disk: 50 small files take $( { TIMEFORMAT=%Rs; time for i in $(seq 50); do
 end=$((SECONDS + ${MINUTES:-0} * 60)) round=0 bad=0
 while :; do
   round=$((round + 1))
-  xvfb-run -a -s "-screen 0 1400x1000x24" bun test --timeout 60000 "${files[@]}" >"$out/$round.log" 2>&1 || bad=$((bad + 1))
+  xvfb-run -a -s "-screen 0 1400x1000x24" node_modules/.bin/bun test --timeout 60000 "${files[@]}" >"$out/$round.log" 2>&1 || bad=$((bad + 1))
   echo "round $round: $(grep -E '^ *[0-9]+ (pass|fail|skip)' "$out/$round.log" | tr -s ' \n' ' ')"
   grep -aE "^\(fail\)" "$out/$round.log" | sed 's/ \[.*//' | tee -a "$out/failed"
   [ $round = 1 ] && grep -aE "error:|says:" -A25 "$out/$round.log" | head -${LINES_SAID:-400}
