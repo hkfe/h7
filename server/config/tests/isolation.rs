@@ -154,3 +154,36 @@ fn each_refusal_has_its_code_and_next_step() {
         "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)"
     );
 }
+
+#[test]
+fn above_max_is_checked_before_unavailable() {
+    assert_eq!(
+        spec_defaults().child(Level::I0, Some(Level::I4), V),
+        Err(IsolationError::AboveMax {
+            asked: Level::I4,
+            max: Level::I3
+        })
+    );
+}
+
+#[test]
+fn looser_is_checked_before_above_max() {
+    assert_eq!(
+        spec_defaults().child(Level::I4, Some(Level::I0), V),
+        Err(IsolationError::Looser {
+            parent: Level::I4,
+            asked: Level::I0
+        })
+    );
+}
+
+#[test]
+fn a_swarm_parent_above_max_is_refused() {
+    assert_eq!(
+        spec_defaults().swarm_worker(Level::I4, V),
+        Err(IsolationError::AboveMax {
+            asked: Level::I4,
+            max: Level::I3
+        })
+    );
+}
