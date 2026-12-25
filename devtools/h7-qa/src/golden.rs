@@ -626,7 +626,11 @@ fn sorted(value: &Value) -> Value {
         Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
         Value::Object(object) => {
             let keys: BTreeMap<&String, &Value> = object.iter().collect();
-            Value::Object(keys.into_iter().map(|(k, v)| (k.clone(), sorted(v))).collect())
+            Value::Object(
+                keys.into_iter()
+                    .map(|(k, v)| (k.clone(), sorted(v)))
+                    .collect(),
+            )
         }
         other => other.clone(),
     }

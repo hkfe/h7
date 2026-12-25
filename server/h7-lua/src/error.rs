@@ -314,7 +314,10 @@ mod tests {
         // `preserve_order` too.
         assert!(std::mem::size_of::<H7Error>() <= 128);
         let error = H7Error::new(Code::BadArgument, "x").detail("host", "example.com");
-        assert_eq!(error.details.as_deref().map(|d| &d["host"]), Some(&"example.com".into()));
+        assert_eq!(
+            error.details.as_deref().map(|d| &d["host"]),
+            Some(&"example.com".into())
+        );
     }
 
     #[test]

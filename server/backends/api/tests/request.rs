@@ -203,7 +203,10 @@ fn empty_messages_and_empty_text_are_refused() {
         build(&empty_user).unwrap_err(),
         BuildError::EmptyMessage(0)
     ));
-    let empty_text = turn(vec![ApiMessage::User(vec![hi(), UserBlock::Text(String::new())])]);
+    let empty_text = turn(vec![ApiMessage::User(vec![
+        hi(),
+        UserBlock::Text(String::new()),
+    ])]);
     assert!(matches!(
         build(&empty_text).unwrap_err(),
         BuildError::EmptyMessage(0)
@@ -231,10 +234,7 @@ fn empty_messages_and_empty_text_are_refused() {
         is_error: false,
     }])]);
     assert!(build(&quiet).is_ok());
-    assert_eq!(
-        BuildError::EmptyMessage(0).code(),
-        "h7/backend_api_request"
-    );
+    assert_eq!(BuildError::EmptyMessage(0).code(), "h7/backend_api_request");
 }
 
 #[test]
