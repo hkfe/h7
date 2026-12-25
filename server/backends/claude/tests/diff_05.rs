@@ -15,10 +15,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "diff_05/canon.rs"]
 mod canon;
+#[path = "diff_05/fixtures.rs"]
 mod fixtures;
+#[path = "diff_05/mutate.rs"]
 mod mutate;
+#[path = "diff_05/pair.rs"]
 mod pair;
+#[path = "diff_05/synthetic.rs"]
 mod synthetic;
 
 use std::collections::BTreeMap;
@@ -428,10 +433,10 @@ fn a_line_over_the_default_limit_is_one_warning() {
     let mut bytes = Vec::new();
     for (len, end) in [
         (max + 1, &b"\n"[..]),
-        (max, b"\n"),
-        (max, b"\r\n"),
-        (max + 1, b"\r\n"),
-        (max + 2, b"\n"),
+        (max, &b"\n"[..]),
+        (max, &b"\r\n"[..]),
+        (max + 1, &b"\r\n"[..]),
+        (max + 2, &b"\n"[..]),
     ] {
         bytes.extend(text_line(len));
         bytes.extend_from_slice(end);

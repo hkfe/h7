@@ -273,9 +273,19 @@ pub fn explain(old: &[Value], new: &[Value]) -> String {
         let mark = if a == b { "  " } else { "!!" };
         out.push_str(&format!(
             "{mark} #{i}\n     0.5: {}\n     0.6: {}\n",
-            a.map_or("-".into(), Value::to_string),
-            b.map_or("-".into(), Value::to_string)
+            a.map_or("-".into(), short),
+            b.map_or("-".into(), short)
         ));
     }
     out
+}
+
+/// `value` as JSON, cut to 600 characters.
+fn short(value: &Value) -> String {
+    let text = value.to_string();
+    if text.len() <= 600 {
+        return text;
+    }
+    let cut: String = text.chars().take(600).collect();
+    format!("{cut}... ({} bytes)", text.len())
 }
