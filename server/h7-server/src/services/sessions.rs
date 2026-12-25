@@ -432,6 +432,16 @@ pub struct SessionsService {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
+/// `UsageLimits`, as plugins read it.
+pub fn limits_table(lua: &Lua, limits: &Limits) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.set("Session", limits.session)?;
+    t.set("Weekly", limits.weekly)?;
+    t.set("ResetsAtMs", limits.resets_at_ms)?;
+    t.set("Limited", limits.limited)?;
+    Ok(t)
+}
+
 /// A live field of a Session handle.
 #[derive(Clone, Copy, Debug)]
 enum Field {
@@ -1165,14 +1175,7 @@ impl SessionsService {
             Field::Windows => Value::Integer(i64::from(info.attached_clients)),
             Field::Limits => match &live.limits {
                 None => Value::Nil,
-                Some(l) => {
-                    let t = lua.create_table()?;
-                    t.set("Session", l.session)?;
-                    t.set("Weekly", l.weekly)?;
-                    t.set("ResetsAtMs", l.resets_at_ms)?;
-                    t.set("Limited", l.limited)?;
-                    Value::Table(t)
-                }
+                Some(l) => Value::Table(limits_table(lua, l)?),
             },
             Field::Queued => {
                 let list = lua.create_table()?;

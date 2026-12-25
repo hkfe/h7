@@ -20,5 +20,7 @@ export default {
     // The manager's full screen (plugin API v2), its list from Plugins.All.
     await s.until(() => s.app.views.screens().some((v) => v.view.startsWith("manager/plugins#")), "the manager")
     await s.until(() => JSON.stringify(s.app.views.screens()).includes("motion"), "the plugin list")
+    // The registry read ends: the stage names no index, so Browse says "?".
+    await s.until(() => JSON.stringify(s.app.views.screens()).includes('"badge":"?"'), "the registry read")
   },
 } satisfies Scene

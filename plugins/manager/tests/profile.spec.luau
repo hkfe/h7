@@ -122,6 +122,52 @@ describe("Profile", function()
 	end)
 end)
 
+-- What H7 0.5.0's Plugins:Costs gives: no Trigger, Calls, P95Ms,
+-- TotalMs or RecomputesPerSec, and entries without TotalMs. The Profile
+-- shows those as unknown rather than failing.
+local COSTS_050: { [string]: PluginCost } = {
+	agents = ({
+		LoadMs = 4.1,
+		MemoryBytes = 2411724,
+		MemoryLimit = 67108864,
+		Entries = {
+			{ Kind = "event", Name = "Sessions.Opened", Count = 1000, P95Ms = 1, MaxMs = 11 },
+			{ Kind = "render", Name = "threads", Count = 204, MaxMs = 6 },
+		},
+		Errors = 0,
+		Overruns = 0,
+	} :: any) :: PluginCost,
+	worktrees = (
+			{ MemoryBytes = 0, MemoryLimit = 67108864, Entries = {}, Errors = 0, Overruns = 0 } :: any
+		) :: PluginCost,
+}
+
+describe("Profile on H7 0.5.0", function()
+	it("writes the numbers 0.5.0 does not give as unknown", function()
+		for _, sort in Profile.SORTS do
+			expect(names(Profile.rows(COSTS_050, sort))):toEqual({ "agents", "worktrees" })
+		end
+		local agents = Profile.rows(COSTS_050, "load")[1]
+		expect(agents.Load):toBe("4.1 ms")
+		expect(agents.Trigger):toBe("—")
+		expect(agents.Calls):toBe("—")
+		expect(agents.P95):toBe("—")
+		expect(agents.Max):toBe("11 ms")
+		expect(agents.Heap):toBe("2.3 MiB")
+		expect(agents.Recomputes):toBe("—")
+		local idle = Profile.rows(COSTS_050, "load")[2]
+		expect(idle.Trigger):toBe("not loaded")
+		expect(Profile.startup(COSTS_050)):toBe(nil)
+	end)
+
+	it("lists the handlers without their total time, by name", function()
+		local list = Profile.handlers(COSTS_050.agents)
+		expect(#list):toBe(2)
+		expect(list[1].Name):toBe("Sessions.Opened")
+		expect(list[2].Name):toBe("threads")
+	end)
+end)
+
 describe("Logs", function()
 	local LINES: { LogEntry } = {
 		{ AtMs = 3, Seq = 3, Level = "error", Plugin = "my-weather", Text = "the host is down" },

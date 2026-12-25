@@ -93,6 +93,20 @@ A plugin that is not one of H7's own can do the same only if you approved its [`
 
 **Going back to an older H7.** H7 0.4.0 and older do not know these threads, so they are not in its threads list. H7 leaves their files alone, and the threads are back after you update again. Until then, the part of the conversation that was held with Claude is an ordinary Claude chat in `/resume`, without what was said with Codex. If you go on in that chat in the older H7, it may be a thread of its own after the update. A build of `staging` from after Codex support and before this feature does list them, but it can lose what H7 kept: for a thread that is on Claude, the part held with Codex.
 
+### At a usage limit
+
+When the agent of a thread has used 90% of its plan's 5-hour or weekly limit, and again when it reaches a limit, H7 offers to change the thread to the other one: Codex for a thread on Claude Code, Claude Code for one on Codex. The offer says which limit it is, how much the other agent has left if that is known, and to whom the conversation goes. Nothing changes unless you choose it; then it is the same as `/backend <id>`, and the conversation goes to the other provider with your next message.
+
+- **When it comes.** Between turns, in a window that shows the thread. With no window on it, the offer waits for one.
+- **At most one offer when a limit is near and one when it is reached**, until it resets. The limit is your account's, so this counts for all threads together: the first one asks, and the others stay quiet, whatever you answered. Use `/backend <id>` to change those too. H7 remembers it across restarts. If H7 does not know the reset time, which it never does while a limit is only near, the offer counts for as long as the window lasts: five hours, or seven days for the weekly limit.
+- **No offer** if the other agent is off or used up as well. If it cannot say how much is left (signed out, an old version, no answer within ten seconds), the offer comes without a figure.
+- **If H7 refuses the change** you chose, it says why; Codex, for one, starts only in a folder you trust.
+- To know what Codex has left, H7 starts its program for that one question, only if Codex is enabled. Claude Code cannot be asked: H7 goes by what it last said in any thread.
+- **If you stay**, a thread that a limit stopped still waits for the reset and then continues by itself, as before. Changing the agent ends that wait.
+- **No real limit has been recorded yet, from either CLI.** H7 reads the fields that both document: `rate_limit_event` in the Claude Agent SDK's documentation, and `account/rateLimits/*` and `usageLimitExceeded` in Codex's app-server schema. All of it is tested with fake agents only, so a real limit may look different or bring no offer.
+
+To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["backend"]`); `/backend` goes with it. Plugins read a thread's limits from `Session.Limits` and ask for an agent's with [`Backends:Usage`](plugins/api/backends.md).
+
 ### In a new thread
 
 `--new` opens a new, empty thread on that backend in the same folder and shows it in the window. Between Claude Code and Codex it keeps the thread's permission mode (plan mode included, bypass not); Gemini, OpenCode and other ACP agents name their own modes, so a switch to or from one starts in that agent's default mode. It does not keep the model or effort, and it carries no transcript over. The previous thread is kept: it stays in the threads list (`ctrl+b`), and if it was working it goes on in the background.

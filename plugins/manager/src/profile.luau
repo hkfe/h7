@@ -15,6 +15,14 @@ local M = {}
 M.SORTS = { "load", "total", "p95", "heap" }
 
 local EAGER = "start (eager)"
+-- What a number H7 does not give shows as (H7 0.5.0's Costs has no
+-- Trigger, Calls, P95Ms, TotalMs or RecomputesPerSec yet).
+local UNKNOWN = "—"
+
+-- x when it is a number, else nil: a field this H7 leaves out.
+local function num(x: any): number?
+	return if type(x) == "number" then x else nil
+end
 
 export type Row = {
 	Name: string,
@@ -33,15 +41,21 @@ function M.nextSort(s: string): string
 	return M.SORTS[at % #M.SORTS + 1]
 end
 
---- A count with its thousands apart: "1 204".
-function M.count(n: number): string
+--- A count with its thousands apart: "1 204"; "—" for none.
+function M.count(n: number?): string
+	if n == nil then
+		return UNKNOWN
+	end
 	local s = tostring(math.floor(n))
 	local out = string.reverse((string.gsub(string.reverse(s), "(%d%d%d)", "%1 ")))
 	return (string.gsub(out, "^ ", ""))
 end
 
---- A rate: one decimal under 10, else a whole number.
-function M.rate(n: number): string
+--- A rate: one decimal under 10, else a whole number; "—" for none.
+function M.rate(n: number?): string
+	if n == nil then
+		return UNKNOWN
+	end
 	-- Round to one decimal first, so 9.96 reads "10", not "10.0".
 	local r = math.floor(n * 10 + 0.5) / 10
 	if r < 10 and r ~= math.floor(r) then
@@ -50,16 +64,20 @@ function M.rate(n: number): string
 	return tostring(math.floor(n + 0.5))
 end
 
---- Bytes in MiB, one decimal.
-function M.mib(bytes: number): string
+--- Bytes in MiB, one decimal; "—" for none.
+function M.mib(bytes: number?): string
+	if bytes == nil then
+		return UNKNOWN
+	end
 	return string.format("%.1f MiB", bytes / 1048576)
 end
 
 local function maxOf(c: PluginCost): number?
 	local most: number? = nil
-	for _, e in c.Entries do
-		if most == nil or e.MaxMs > most then
-			most = e.MaxMs
+	for _, e in c.Entries or {} do
+		local max = num(e.MaxMs)
+		if max and (most == nil or max > most) then
+			most = max
 		end
 	end
 	return most
@@ -67,14 +85,15 @@ end
 
 -- The number a sort compares; nil sorts last.
 local function key(c: PluginCost, sort: string): number?
+	local raw: any = c
 	if sort == "total" then
-		return c.TotalMs
+		return num(raw.TotalMs)
 	elseif sort == "p95" then
-		return c.P95Ms
+		return num(raw.P95Ms)
 	elseif sort == "heap" then
-		return c.MemoryBytes
+		return num(raw.MemoryBytes)
 	end
-	return c.LoadMs
+	return num(raw.LoadMs)
 end
 
 --- Every plugin's row, highest first by sort ("load", "total", "p95" or
@@ -97,15 +116,22 @@ function M.rows(costs: { [string]: PluginCost }, sort: string): { Row }
 	local out: { Row } = {}
 	for _, name in names do
 		local c = costs[name]
+		local raw: any = c
+		local load = num(raw.LoadMs)
+		-- No trigger: not loaded yet, or an H7 that does not say.
+		local trigger = if type(raw.Trigger) == "string"
+			then raw.Trigger
+			elseif load ~= nil then UNKNOWN
+			else "not loaded"
 		table.insert(out, {
 			Name = name,
-			Load = Rows.ms(c.LoadMs),
-			Trigger = c.Trigger or "not loaded",
-			Calls = M.count(c.Calls),
-			P95 = Rows.ms(c.P95Ms),
+			Load = Rows.ms(load),
+			Trigger = trigger,
+			Calls = M.count(num(raw.Calls)),
+			P95 = Rows.ms(num(raw.P95Ms)),
 			Max = Rows.ms(maxOf(c)),
-			Heap = M.mib(c.MemoryBytes),
-			Recomputes = M.rate(c.RecomputesPerSec),
+			Heap = M.mib(num(raw.MemoryBytes)),
+			Recomputes = M.rate(num(raw.RecomputesPerSec)),
 		})
 	end
 	return out
@@ -116,8 +142,8 @@ end
 function M.startup(costs: { [string]: PluginCost }): string?
 	local total, n = 0, 0
 	for _, c in costs do
-		if c.Trigger == EAGER then
-			total += c.LoadMs or 0
+		if (c :: any).Trigger == EAGER then
+			total += num((c :: any).LoadMs) or 0
 			n += 1
 		end
 	end
@@ -127,12 +153,17 @@ function M.startup(costs: { [string]: PluginCost }): string?
 	return "startup: " .. Rows.ms(total) .. " (eager " .. n .. ")"
 end
 
---- A plugin's entries, the most time spent first, then by name.
+--- A plugin's entries, the most time spent first (those without a
+--- total last), then by name.
 function M.handlers(c: PluginCost): { EntryCost }
-	local out = table.clone(c.Entries)
+	local out = table.clone(c.Entries or {})
 	table.sort(out, function(a: EntryCost, b: EntryCost): boolean
-		if a.TotalMs ~= b.TotalMs then
-			return a.TotalMs > b.TotalMs
+		local ta, tb = num((a :: any).TotalMs), num((b :: any).TotalMs)
+		if ta ~= tb then
+			if ta == nil or tb == nil then
+				return tb == nil
+			end
+			return ta > tb
 		end
 		return a.Name < b.Name
 	end)

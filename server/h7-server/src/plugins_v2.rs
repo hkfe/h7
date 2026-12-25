@@ -48,6 +48,7 @@ mod ports;
 mod power;
 mod reach;
 mod rows;
+mod settings_keys;
 mod system;
 mod views;
 pub mod wired;
@@ -570,8 +571,12 @@ impl Inner {
     /// each v2 action's (plugin, action) by id. What is wrong in it for v2
     /// is logged, once.
     fn keymap(&self, v1: &[KeyBinding]) -> (Keymap, BTreeMap<String, (String, String)>) {
-        let user = (self.hub.upgrade())
-            .and_then(|hub| hub.core.setting("keys"))
+        // With no hub (unit tests), config.toml is read from the home.
+        let keys = match self.hub.upgrade() {
+            Some(hub) => hub.core.setting("keys"),
+            None => h7_core::config::get(&self.home, &["keys"]).ok().flatten(),
+        };
+        let user = keys
             .map(|keys| Overrides::read(&keys).0)
             .unwrap_or_default();
         let mut state = self.state();
@@ -1706,22 +1711,6 @@ fn discover(home: &Path, disabled: &[String]) -> (Vec<Plugin>, Vec<String>) {
 
 /// The schema 3 plugin in `dir`, its manifest read and its grant made
 /// from the consent `record`; or why not, each problem logged already.
-/// Reads a plugin folder's manifest. H7 0.5.0 fences the Tools service
-/// off (`h7_manifest` refuses `[tools]`) until plugin tools are lifted
-/// for users, but the Tools host and its MCP transport are built: unit
-/// tests read manifests as if Tools were served so they stay tested, and
-/// so does a testkit build run with `H7_TEST_SERVE_TOOLS=1` (the end to
-/// end tests through fake-claude). The fence itself is tested in
-/// `h7-manifest` and through the binary.
-fn parse_manifest(dir: &Path) -> Result<h7_manifest::Manifest, Vec<h7_manifest::Problem>> {
-    let testkit = h7_core::testkit::ON && std::env::var_os("H7_TEST_SERVE_TOOLS").is_some();
-    if cfg!(test) || testkit {
-        h7_manifest::parse_dir_serving_tools(dir)
-    } else {
-        h7_manifest::parse_dir(dir)
-    }
-}
-
 fn read_folder(
     home: &Path,
     record: &consent::Record,
@@ -1732,7 +1721,7 @@ fn read_folder(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let manifest = match parse_manifest(&dir) {
+    let manifest = match h7_manifest::parse_dir(&dir) {
         Ok(m) => m,
         Err(problems) => {
             for problem in &problems {
@@ -2137,27 +2126,32 @@ end })
     }
 
     #[test]
-    fn an_unwired_manage_member_is_refused_or_unavailable() {
+    fn a_manage_member_is_refused_without_the_scope_or_to_a_community_plugin() {
         let dir = tempfile::tempdir().unwrap();
         let scripts = dir.path().join("scripts");
         let probe = |want: &str| {
-            // All is wired: an official manager reads it, the others are refused.
+            // An official manager reads All and calls Detail; the others
+            // are refused each manage member.
             let all = match want {
-                "h7/unavailable" => {
+                "" => {
                     "local names = {}\n\
                      for _, p in Plugins.All:Get() do names[p.Name] = p.State .. \" \" .. p.Tier end\n\
                      assert(string.find(tostring(names.mgr), \" official$\"), tostring(names.mgr))\n\
                      assert(string.find(tostring(names.com), \" community$\"), tostring(names.com))\n\
                      assert(names.com ~= nil and names.other ~= nil)\n\
-                     assert(Plugins.All == Plugins.All)\n"
+                     assert(Plugins.All == Plugins.All)\n\
+                     assert(Plugins:Detail(\"x\") ~= nil, \"Detail is wired\")\n"
                 }
-                _ => "table.insert(errs, thrown(function() return Plugins.All end))\n",
+                _ => {
+                    "table.insert(errs, thrown(function() return Plugins.All end))\n\
+                      table.insert(errs, thrown(function() return Plugins:Detail(\"x\") end))\n\
+                      table.insert(errs, thrown(function() return Plugins:Revoke(\"x\", \"r\") end))\n"
+                }
             };
             format!(
                 "local Plugins = h7:GetService(\"Plugins\")\n\
                  local function thrown(f) local ok, err = pcall(f) assert(not ok) return tostring(err) end\n\
-                 local errs = {{ thrown(function() return Plugins:Detail(\"x\") end),\n\
-                   thrown(function() return Plugins:Revoke(\"x\", \"r\") end) }}\n\
+                 local errs = {{}}\n\
                  {all}\
                  for _, e in errs do\n\
                    assert(string.find(e, \"{want}\", 1, true), e)\n\
@@ -2167,8 +2161,8 @@ end })
         };
         let manage =
             "plugins = { version = \"^2.0\", scopes = [\"manage\"] }\n[load]\neager = true\n";
-        // Official, with manage: the member is not wired yet.
-        coded(&scripts, "mgr", manage, &probe("h7/unavailable"));
+        // Official, with manage: every member works.
+        coded(&scripts, "mgr", manage, &probe(""));
         // A community plugin with manage: refused, as the wired ones are.
         coded(&scripts, "com", manage, &probe("h7/scope_denied"));
         // No manage scope at all: refused.

@@ -1039,5 +1039,112 @@ fn head(kind: Kind, part: &Part, first: bool, asked: Option<&Part>) -> String {
     format!("Also {verb} {} {version} ({tier}), for {asked}:", part.name)
 }
 
+/// `Permission` in `apis/plugins/Plugins.d.luau`: one line of the install
+/// prompt, for a plugin's detail page (`Plugins:Detail`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Permission {
+    /// The service's manifest key (`git`), or `basic` for the line the
+    /// basic services share.
+    pub service: String,
+    /// Its scopes and parameters as declared (`read`, `net.hosts`); for
+    /// the basic line, the keys of the services in it.
+    pub scopes: Vec<String>,
+    /// In plain words, as the prompt says it.
+    pub text: String,
+    pub sensitivity: Sensitivity,
+}
+
+/// How a permission differs between two versions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Delta {
+    Added,
+    Removed,
+    Changed,
+}
+
+/// `PermissionChange`: a permission added, removed or changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PermissionChange {
+    pub change: Delta,
+    pub permission: Permission,
+}
+
+/// What `grants` may do, one [`Permission`] per prompt line: the basic
+/// services together first, then one per other service, in the
+/// catalogue's order.
+pub fn permissions(grants: &Grants) -> Vec<Permission> {
+    let (mut basic_rows, mut basic_keys) = (Vec::new(), Vec::new());
+    let mut out = Vec::new();
+    for item in seen(grants) {
+        let line = line_of(&item, Change::Same);
+        let key = item.svc.map_or(item.key, |s| s.key).to_string();
+        if line.sensitivity == Basic {
+            basic_rows.extend(line.rows);
+            basic_keys.push(key);
+            continue;
+        }
+        let mut scopes: Vec<String> = (grants.services.get(item.key))
+            .map(|g| g.scopes.clone())
+            .unwrap_or_default();
+        scopes.extend(
+            (item.params.iter())
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(param, _)| format!("{key}.{param}")),
+        );
+        out.push(Permission {
+            service: key,
+            scopes,
+            text: line.rows.join("; "),
+            sensitivity: line.sensitivity,
+        });
+    }
+    if !basic_rows.is_empty() {
+        let text = (basic_rows.iter().enumerate())
+            .map(|(i, r)| if i == 0 { r.clone() } else { lower_first(r) })
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.insert(
+            0,
+            Permission {
+                service: "basic".into(),
+                scopes: basic_keys,
+                text,
+                sensitivity: Basic,
+            },
+        );
+    }
+    out
+}
+
+/// What changed from `old` to `new`, by service: added and changed ones
+/// in `new`'s order, then the removed ones in `old`'s.
+pub fn permission_diff(old: &[Permission], new: &[Permission]) -> Vec<PermissionChange> {
+    let mut out = Vec::new();
+    for n in new {
+        let change = match old.iter().find(|o| o.service == n.service) {
+            None => Delta::Added,
+            Some(o) if o != n => Delta::Changed,
+            Some(_) => continue,
+        };
+        out.push(PermissionChange {
+            change,
+            permission: n.clone(),
+        });
+    }
+    for o in old
+        .iter()
+        .filter(|o| !new.iter().any(|n| n.service == o.service))
+    {
+        out.push(PermissionChange {
+            change: Delta::Removed,
+            permission: o.clone(),
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests;
