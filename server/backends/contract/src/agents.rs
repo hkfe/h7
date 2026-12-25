@@ -102,7 +102,11 @@ impl AgentTree {
         };
         self.open.insert(
             id.clone(),
-            Sub { parent: None, background: !in_turn, ends_with_turn: in_turn },
+            Sub {
+                parent: None,
+                background: !in_turn,
+                ends_with_turn: in_turn,
+            },
         );
         vec![BackendEvent::main(EventBody::SubagentSpawned {
             id: id.clone(),
@@ -123,25 +127,44 @@ impl AgentTree {
         let Some(sub) = self.open.remove(id) else {
             return Vec::new();
         };
-        let status = if is_error { SubagentStatus::Failed } else { SubagentStatus::Completed };
+        let status = if is_error {
+            SubagentStatus::Failed
+        } else {
+            SubagentStatus::Completed
+        };
         vec![finished(id.clone(), sub.parent, status, first_line(output))]
     }
 
     /// Its task ended (a task notification, a closed peer agent). Every
     /// agent still open under it ends first, as `Interrupted`, deepest
     /// first: nothing outlives the agent that started it.
-    pub fn task_ended(&mut self, id: &AgentId, status: SubagentStatus, summary: &str) -> Vec<BackendEvent> {
+    pub fn task_ended(
+        &mut self,
+        id: &AgentId,
+        status: SubagentStatus,
+        summary: &str,
+    ) -> Vec<BackendEvent> {
         if !self.open.contains_key(id) {
             return Vec::new();
         }
         let mut out = Vec::new();
         for child in self.descendants(id) {
             if let Some(sub) = self.open.remove(&child) {
-                out.push(finished(child, sub.parent, SubagentStatus::Interrupted, String::new()));
+                out.push(finished(
+                    child,
+                    sub.parent,
+                    SubagentStatus::Interrupted,
+                    String::new(),
+                ));
             }
         }
         if let Some(sub) = self.open.remove(id) {
-            out.push(finished(id.clone(), sub.parent, status, cut(summary, MAX_RESULT).to_owned()));
+            out.push(finished(
+                id.clone(),
+                sub.parent,
+                status,
+                cut(summary, MAX_RESULT).to_owned(),
+            ));
         }
         out
     }
@@ -150,7 +173,10 @@ impl AgentTree {
         match self.open.get(id) {
             Some(sub) => vec![BackendEvent::of(
                 sub.parent.clone(),
-                EventBody::SubagentProgress { id: id.clone(), summary: summary.to_owned() },
+                EventBody::SubagentProgress {
+                    id: id.clone(),
+                    summary: summary.to_owned(),
+                },
             )],
             None => Vec::new(),
         }
@@ -203,7 +229,10 @@ impl AgentTree {
         let mut found: Vec<(usize, AgentId)> = self
             .open
             .keys()
-            .filter_map(|other| self.depth_under(other, id).map(|depth| (depth, other.clone())))
+            .filter_map(|other| {
+                self.depth_under(other, id)
+                    .map(|depth| (depth, other.clone()))
+            })
             .collect();
         found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         found.into_iter().map(|(_, other)| other).collect()
@@ -239,7 +268,12 @@ impl AgentTree {
     }
 }
 
-fn finished(id: AgentId, parent: Option<AgentId>, status: SubagentStatus, result: String) -> BackendEvent {
+fn finished(
+    id: AgentId,
+    parent: Option<AgentId>,
+    status: SubagentStatus,
+    result: String,
+) -> BackendEvent {
     BackendEvent::of(parent, EventBody::SubagentFinished { id, status, result })
 }
 
