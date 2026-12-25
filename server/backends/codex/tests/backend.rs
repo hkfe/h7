@@ -15,7 +15,10 @@ fn the_manifest_loads_and_says_what_codex_can_do() {
     assert_eq!(m.capabilities.subagents, SubagentSupport::Mirrored);
     assert!(m.models.is_empty(), "codex lists its models live");
     assert!(m.modes.iter().any(|mode| mode.bypass));
-    assert_eq!(m.check_version("codex-cli 0.178.0"), VersionCheck::Supported);
+    assert_eq!(
+        m.check_version("codex-cli 0.178.0"),
+        VersionCheck::Supported
+    );
 }
 
 #[test]
@@ -44,7 +47,10 @@ fn its_parser_reads_a_recorded_turn() {
 #[test]
 fn the_manifest_constant_is_what_the_backend_holds() {
     let backend = CodexBackend::new().unwrap();
-    assert_eq!(&BackendManifest::parse(MANIFEST).unwrap(), backend.manifest());
+    assert_eq!(
+        &BackendManifest::parse(MANIFEST).unwrap(),
+        backend.manifest()
+    );
 }
 
 #[test]
