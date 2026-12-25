@@ -314,6 +314,15 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
         self.assertIn("rust", runs(paths + ["server/h7-core/src/lib.rs"]))
 
+    def test_the_ts_sdk_is_gated_on_the_devbox_but_its_generated_half_runs_rust(self):
+        # sdk/ts/scripts/check.sh on the devbox gates the SDK; GitHub ci runs
+        # h7-services-gen's sdk_ts_fresh on the generated sources.
+        for path in ["sdk/ts/src/address.ts", "sdk/ts/package.json", "sdk/ts/scripts/gen.sh"]:
+            self.assertEqual(runs([path]), set(), path)
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+        self.assertIn("rust", runs(["sdk/ts/src/gen/index.ts"]))
+        self.assertIn("rust", runs(["server/services/schema/thread.toml"]))
+
     def test_h7_snap_runs_rust(self):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))
