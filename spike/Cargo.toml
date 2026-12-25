@@ -19,6 +19,9 @@ publish = false
 spike-core = { path = "core" }
 anyhow = "1"
 blake3 = "1"
+dashmap = "6"
+futures = "0.3"
+kameo = { version = "0.22.2", default-features = false }
 prost = "0.14"
 prost-build = "0.14"
 protox = "0.9"
