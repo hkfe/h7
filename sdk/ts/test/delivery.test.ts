@@ -177,6 +177,60 @@ test("a busy pause holds an envelope pushed later on the same lane", () => {
   expect(nums(out.ready(100))).toEqual([1, 2])
 })
 
+test("a paused lane survives its last ack, so a later push still waits", () => {
+  const out = new Outbox(wireConfig())
+  const a = env(gw, 1)
+  out.push(a)
+  out.ready(0)
+  out.busy(idHex(a.id), 100, 0)
+  expect(out.ack(idHex(a.id))).toBe(true)
+  out.push(env(gw, 2))
+  expect(out.ready(50)).toEqual([])
+  expect(out.nextWakeAt(50)).toBe(100)
+  expect(nums(out.ready(100))).toEqual([2])
+})
+
+test("a NaN or infinite maxRetryAfterMs falls back to the default cap", () => {
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    const out = new Outbox(wireConfig({ maxRetryAfterMs: bad }))
+    const a = env(gw, 1)
+    out.push(a)
+    out.ready(0)
+    out.busy(idHex(a.id), 1e9, 10)
+    expect(out.nextWakeAt(10)).toBe(10 + 60_000)
+    expect(out.ready(60_009)).toEqual([])
+    expect(nums(out.ready(60_010))).toEqual([1])
+  }
+})
+
+test("blocked lanes are capped: the oldest block goes when a new lane blocks", () => {
+  const inbox = new Inbox(wireConfig({ laneBlockTtlMs: 1000, dedupeSenders: 2 }), gen)
+  const third = Address.parse("h7://o/n/svc/y")
+  const full = () => false
+  const open = () => true
+  for (const [i, to] of [gw, svc, third].entries()) {
+    expect(inbox.receive(env(to, i), full, i).kind).toBe("busy")
+  }
+  expect(inbox.receive(env(gw, 10), open, 3).kind).toBe("delivered")
+  expect(inbox.receive(env(svc, 11), open, 3).kind).toBe("busy")
+  expect(inbox.receive(env(third, 12), open, 3).kind).toBe("busy")
+})
+
+test("at the blocked-lane cap, expired blocks go before live ones", () => {
+  const inbox = new Inbox(wireConfig({ laneBlockTtlMs: 100, dedupeSenders: 2 }), gen)
+  const third = Address.parse("h7://o/n/svc/y")
+  const full = () => false
+  const open = () => true
+  const a = env(gw, 1)
+  expect(inbox.receive(a, full, 0).kind).toBe("busy")
+  expect(inbox.receive(env(svc, 2), full, 10).kind).toBe("busy")
+  // Refusing gw's id again refreshes its block to 150; svc's ends at 110.
+  expect(inbox.receive(a, full, 50).kind).toBe("busy")
+  expect(inbox.receive(env(third, 3), full, 120).kind).toBe("busy")
+  expect(inbox.receive(env(gw, 4), open, 130).kind).toBe("busy")
+  expect(inbox.receive(env(svc, 5), open, 130).kind).toBe("delivered")
+})
+
 test("a long busy pause does not count toward the ack timeout", () => {
   const out = new Outbox(wireConfig())
   const a = env(gw, 1)

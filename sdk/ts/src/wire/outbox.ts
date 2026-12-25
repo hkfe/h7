@@ -17,7 +17,7 @@
 
 import { type Envelope, isControl, laneOf } from "../envelope.js"
 import { idHex } from "../msgid.js"
-import type { WireConfig } from "./config.js"
+import { DEFAULT_WIRE, type WireConfig } from "./config.js"
 
 interface Inflight {
   env: Envelope
@@ -56,7 +56,11 @@ export class Outbox {
 
   constructor(cfg: WireConfig) {
     this.window = Math.max(1, Math.floor(cfg.laneWindow) || 0)
-    this.maxRetryAfterMs = Math.max(0, cfg.maxRetryAfterMs)
+    // A broken config (NaN, Infinity) falls back to the default, so a
+    // pause always ends at a finite time.
+    this.maxRetryAfterMs = Number.isFinite(cfg.maxRetryAfterMs)
+      ? Math.max(0, cfg.maxRetryAfterMs)
+      : DEFAULT_WIRE.maxRetryAfterMs
   }
 
   /** Queues `env` on its lane; drops a control kind or an id already queued (see the contract). */

@@ -1,11 +1,12 @@
 // The receiving side of a link (Plan 3 decisions 4 to 6): dedupe, the
 // lane gate that keeps order after a busy, and the ack or busy answer.
 //
-// Not ported from h7-wire's Inbox, on purpose: the peer window limit and
-// the cap on blocked lanes. They defend the server against a peer that
-// ignores busy; the SDK's only peer is the server, whose outbox honours
-// busy, and a client has a handful of lanes. The busy hint is
-// `cfg.busyHintMs` (Plan 3 decision 4), not a mailbox estimate.
+// Not ported from h7-wire's Inbox, on purpose: the peer window limit. It
+// defends the server against a peer that ignores busy; the SDK's only
+// peer is the server, whose outbox honours busy. Blocked lanes are capped
+// at `cfg.dedupeSenders` (expired blocks go first, then the oldest), so a
+// lane that is never sent on again cannot hold memory forever. The busy
+// hint is `cfg.busyHintMs` (Plan 3 decision 4), not a mailbox estimate.
 
 import { ackFor, busyFor, type Envelope, isControl, laneOf } from "../envelope.js"
 import { H7Error } from "../errors.js"
@@ -44,12 +45,27 @@ export class Inbox {
     }
     if (block && block.id !== id) return this.busy(env)
     if (!deliver(env)) {
-      this.blocked.set(lane, { id, until: nowMs + this.cfg.laneBlockTtlMs })
+      this.block(lane, id, nowMs)
       return this.busy(env)
     }
     this.dedupe.record(from, id)
     if (block) this.blocked.delete(lane)
     return { kind: "delivered", reply: ackFor(env, this.gen) }
+  }
+
+  /** Blocks `lane` on `id`, making room first if the cap is reached. */
+  private block(lane: string, id: string, nowMs: number): void {
+    const cap = Math.max(1, Math.floor(this.cfg.dedupeSenders) || 0)
+    if (!this.blocked.has(lane) && this.blocked.size >= cap) {
+      for (const [key, b] of this.blocked) {
+        if (b.until <= nowMs) this.blocked.delete(key)
+      }
+      if (this.blocked.size >= cap) {
+        const oldest = this.blocked.keys().next()
+        if (!oldest.done) this.blocked.delete(oldest.value)
+      }
+    }
+    this.blocked.set(lane, { id, until: nowMs + this.cfg.laneBlockTtlMs })
   }
 
   private busy(env: Envelope): Outcome {
