@@ -147,11 +147,12 @@ impl RactorRuntime {
             started: started_tx,
             done: done_tx,
         };
-        let (actor, _join) = ActorRuntime::spawn_linked_instant(None, ThreadActor, args, self.sup.get_cell())
-            .map_err(|err| {
-                tracing::warn!(code = "h7/actor_spawn_failed", thread = %addr, %err);
-                SendError::Gone
-            })?;
+        let (actor, _join) =
+            ActorRuntime::spawn_linked_instant(None, ThreadActor, args, self.sup.get_cell())
+                .map_err(|err| {
+                    tracing::warn!(code = "h7/actor_spawn_failed", thread = %addr, %err);
+                    SendError::Gone
+                })?;
         self.shared.by_id.insert(actor.get_id(), addr.clone());
         Ok(Slot {
             actor,
@@ -165,7 +166,8 @@ impl RactorRuntime {
 impl Shared {
     /// Drops the slot for `addr` if it is still incarnation `id`.
     fn forget(&self, addr: &Address, id: ActorId) {
-        self.slots.remove_if(addr, |_, slot| slot.actor.get_id() == id);
+        self.slots
+            .remove_if(addr, |_, slot| slot.actor.get_id() == id);
         self.by_id.remove(&id);
     }
 }
@@ -301,7 +303,12 @@ impl ThreadState {
 
     async fn append(&mut self, kind: &str, payload: Vec<u8>) -> Option<u64> {
         self.load().await?;
-        match self.shared.store.append(&self.addr, kind, &[], payload).await {
+        match self
+            .shared
+            .store
+            .append(&self.addr, kind, &[], payload)
+            .await
+        {
             Ok(seq) => {
                 self.seq = Some(seq);
                 Some(seq)
@@ -318,7 +325,8 @@ impl ThreadState {
     async fn apply(&mut self, msg: Msg) {
         match msg {
             Msg::Send { text, reply } => {
-                if let (Some(seq), Some(reply)) = (self.append("send", text.into_bytes()).await, reply)
+                if let (Some(seq), Some(reply)) =
+                    (self.append("send", text.into_bytes()).await, reply)
                 {
                     let _ = reply.send(seq);
                 }

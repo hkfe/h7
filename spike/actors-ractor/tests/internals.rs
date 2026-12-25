@@ -13,7 +13,13 @@ use spike_core::{Address, BoxFut, Hash, LogStore, Msg, Runtime, RuntimeConfig, p
 struct CountStore(AtomicU64);
 
 impl LogStore for CountStore {
-    fn append(&self, _: &Address, _: &str, _: &[u8], _: Vec<u8>) -> BoxFut<'_, anyhow::Result<u64>> {
+    fn append(
+        &self,
+        _: &Address,
+        _: &str,
+        _: &[u8],
+        _: Vec<u8>,
+    ) -> BoxFut<'_, anyhow::Result<u64>> {
         let seq = self.0.fetch_add(1, Ordering::SeqCst) + 1;
         Box::pin(async move { Ok(seq) })
     }

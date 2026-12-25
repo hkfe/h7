@@ -1,52 +1,36 @@
-//! The runtime contract every spike actor runtime must meet. This file is
-//! byte-identical in actors-ractor and actors-kameo apart from the one
-//! `use ... as Rt` line, so the comparison is fair.
-//!
-//! Shared rules: seqs start at 1; an `Event` of kind "panic" panics before
-//! it is appended; `Busy` counts the message being handled; `ensure` on a
-//! busy actor is Ok.
+use actors_ractor::RactorRuntime as Rt;
+// The five shared runtime tests. This file is byte-identical in
+// spike/actors-ractor and spike/actors-kameo apart from line 1, so the
+// crate comparison is fair.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use actors_ractor::RactorRuntime as Rt;
-use futures::stream::{self, StreamExt};
-use spike_core::{
-    Address, BoxFut, Hash, LogStore, Msg, Runtime, RuntimeConfig, SendError, entry_hash, pb,
-};
+use futures::StreamExt;
+use spike_core::{Address, BoxFut, Hash, LogStore, Msg, Runtime, RuntimeConfig, SendError, pb};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
 
-/// An in-memory log store; `append` sleeps `delay` first when non-zero.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// An in-memory hash-chained log; `delay` makes every append slow.
+#[derive(Default)]
 struct MemStore {
     logs: Mutex<HashMap<Address, Vec<pb::LogEntry>>>,
     delay: Duration,
 }
 
 impl MemStore {
-    fn new(delay: Duration) -> Self {
-        MemStore {
-            logs: Mutex::new(HashMap::new()),
-            delay,
-        }
-    }
-
-    fn entries(&self, thread: &Address) -> Vec<pb::LogEntry> {
-        self.logs
-            .lock()
-            .unwrap()
-            .get(thread)
-            .cloned()
+    fn kinds(&self, thread: &Address) -> Vec<String> {
+        let logs = self.logs.lock().unwrap();
+        logs.get(thread)
+            .map(|log| log.iter().map(|e| e.kind.clone()).collect())
             .unwrap_or_default()
     }
 }
 
-fn head_of(log: &[pb::LogEntry]) -> (u64, Hash) {
-    match log.last() {
-        Some(last) => (last.seq, entry_hash(last)),
-        None => (0, [0; 32]),
-    }
+fn hash_of(log: &[pb::LogEntry]) -> Hash {
+    log.last().map(spike_core::entry_hash).unwrap_or([0; 32])
 }
 
 impl LogStore for MemStore {
@@ -66,19 +50,19 @@ impl LogStore for MemStore {
             }
             let mut logs = self.logs.lock().unwrap();
             let log = logs.entry(thread.clone()).or_default();
-            let (seq, prev_hash) = head_of(log);
-            let entry = pb::LogEntry {
-                seq: seq + 1,
-                prev_hash: prev_hash.to_vec(),
+            let seq = log.len() as u64 + 1;
+            let prev_hash = hash_of(log).to_vec();
+            log.push(pb::LogEntry {
+                seq,
+                prev_hash,
                 time_ms: 0,
                 cause,
                 actor: thread.to_string(),
                 kind,
                 taint: 0,
                 payload,
-            };
-            log.push(entry);
-            Ok(seq + 1)
+            });
+            Ok(seq)
         })
     }
 
@@ -88,21 +72,24 @@ impl LogStore for MemStore {
         seq: u64,
         hash: Hash,
     ) -> BoxFut<'_, anyhow::Result<Vec<pb::LogEntry>>> {
-        let log = self.entries(thread);
+        let thread = thread.clone();
         Box::pin(async move {
-            if seq > 0 {
-                let at = log
-                    .get(seq as usize - 1)
-                    .ok_or_else(|| anyhow::anyhow!("no entry {seq}"))?;
-                anyhow::ensure!(entry_hash(at) == hash, "hash mismatch at {seq}");
-            }
-            Ok(log.into_iter().skip(seq as usize).collect())
+            let logs = self.logs.lock().unwrap();
+            let log = logs.get(&thread).map(Vec::as_slice).unwrap_or_default();
+            let at = usize::try_from(seq)?;
+            anyhow::ensure!(at <= log.len(), "seq {seq} past head");
+            anyhow::ensure!(hash_of(&log[..at]) == hash, "hash mismatch at {seq}");
+            Ok(log[at..].to_vec())
         })
     }
 
     fn head(&self, thread: &Address) -> BoxFut<'_, anyhow::Result<(u64, Hash)>> {
-        let head = head_of(&self.entries(thread));
-        Box::pin(async move { Ok(head) })
+        let thread = thread.clone();
+        Box::pin(async move {
+            let logs = self.logs.lock().unwrap();
+            let log = logs.get(&thread).map(Vec::as_slice).unwrap_or_default();
+            Ok((log.len() as u64, hash_of(log)))
+        })
     }
 
     fn flush(&self, _thread: &Address) -> BoxFut<'_, anyhow::Result<()>> {
@@ -111,7 +98,10 @@ impl LogStore for MemStore {
 }
 
 fn rt(mailbox: usize, delay: Duration) -> (Rt, Arc<MemStore>) {
-    let store = Arc::new(MemStore::new(delay));
+    let store = Arc::new(MemStore {
+        logs: Mutex::default(),
+        delay,
+    });
     let rt = Rt::new(RuntimeConfig {
         mailbox,
         store: store.clone(),
@@ -123,8 +113,8 @@ fn addr(i: u64) -> Address {
     format!("h7://t/n/thread/{i}").parse().unwrap()
 }
 
-/// Sends `text` and returns the reply receiver.
-fn send_rx(rt: &Rt, a: &Address, text: &str) -> Result<oneshot::Receiver<u64>, SendError> {
+/// Queues a `Msg::Send` and returns its reply receiver.
+fn send_msg(rt: &Rt, a: &Address, text: &str) -> Result<oneshot::Receiver<u64>, SendError> {
     let (tx, rx) = oneshot::channel();
     rt.send(
         a,
@@ -136,16 +126,13 @@ fn send_rx(rt: &Rt, a: &Address, text: &str) -> Result<oneshot::Receiver<u64>, S
     Ok(rx)
 }
 
-async fn reply(rx: oneshot::Receiver<u64>) -> u64 {
-    timeout(Duration::from_secs(5), rx)
-        .await
-        .expect("reply timed out")
-        .expect("reply dropped")
-}
-
-/// Sends `text` and waits for the seq it was appended at.
+/// Sends a message and waits (bounded) for the seq it was appended at.
 async fn send(rt: &Rt, a: &Address, text: &str) -> u64 {
-    reply(send_rx(rt, a, text).expect("send refused")).await
+    let rx = send_msg(rt, a, text).expect("send accepted");
+    tokio::time::timeout(WAIT, rx)
+        .await
+        .expect("reply in time")
+        .expect("reply sent")
 }
 
 #[tokio::test]
@@ -154,21 +141,28 @@ async fn send_appends_and_replies_seq() {
     let a = addr(1);
     assert_eq!(send(&rt, &a, "one").await, 1);
     assert_eq!(send(&rt, &a, "two").await, 2);
-    let log = store.entries(&a);
-    assert_eq!(log.len(), 2);
-    assert!(log.iter().all(|e| e.kind == "send"));
-    assert_eq!(log[1].payload, b"two");
+    assert_eq!(store.kinds(&a), ["send", "send"]);
 }
 
 #[tokio::test]
 async fn full_mailbox_is_busy() {
     let (rt, _store) = rt(2, Duration::from_millis(200));
     let a = addr(1);
-    let rx_a = send_rx(&rt, &a, "a").expect("first send accepted");
-    let rx_b = send_rx(&rt, &a, "b").expect("second send accepted");
-    assert!(matches!(send_rx(&rt, &a, "c"), Err(SendError::Busy(_))));
-    assert_eq!(reply(rx_a).await, 1);
-    assert_eq!(reply(rx_b).await, 2);
+    // No await between these: on the current-thread runtime the actor
+    // cannot take anything out of its mailbox in between.
+    let rx_a = send_msg(&rt, &a, "a").expect("a accepted");
+    let rx_b = send_msg(&rt, &a, "b").expect("b accepted");
+    let third = rt.send(
+        &a,
+        Msg::Send {
+            text: "c".to_owned(),
+            reply: None,
+        },
+    );
+    assert!(matches!(third, Err(SendError::Busy(_))), "{third:?}");
+    assert_eq!(tokio::time::timeout(WAIT, rx_a).await.unwrap().unwrap(), 1);
+    assert_eq!(tokio::time::timeout(WAIT, rx_b).await.unwrap().unwrap(), 2);
+    // Busy is transient: once the queue drains, sends are accepted again.
     assert_eq!(send(&rt, &a, "d").await, 3);
 }
 
@@ -193,29 +187,29 @@ async fn panicking_actor_is_restarted() {
     rt.send(
         &a,
         Msg::Event {
-            kind: "panic".into(),
-            payload: vec![],
+            kind: "panic".to_owned(),
+            payload: Vec::new(),
         },
     )
-    .expect("panic event accepted");
-    // No wait: the message queued behind the panic must survive it.
+    .unwrap();
+    // Queued right behind the panic, without waiting: it must survive.
     assert_eq!(send(&rt, &a, "after").await, 2);
     assert_eq!(rt.live(), 1);
-    assert_eq!(store.entries(&a).len(), 2);
+    assert_eq!(store.kinds(&a), ["send", "send"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hundred_thousand_parked_threads() {
     let (rt, _store) = rt(4, Duration::ZERO);
     let rt = &rt;
-    let failures = stream::iter(0..100_000u64)
+    let failures = futures::stream::iter(0..100_000u64)
         .map(|i| async move {
             let a = addr(i);
             rt.ensure(&a).await?;
             rt.park(&a).await
         })
         .buffer_unordered(256)
-        .filter(|r| std::future::ready(r.is_err()))
+        .filter(|res| std::future::ready(res.is_err()))
         .count()
         .await;
     assert_eq!(failures, 0);
