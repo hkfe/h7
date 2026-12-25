@@ -79,9 +79,12 @@ async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     send_retry(&fx.kernel, *letter).await;
 }
 
+/// Where a letter came from: `None` locally, else (link, peer key).
+type Origin = Option<(u64, [u8; 32])>;
+
 struct Spy {
     refuse: Address,
-    seen: Mutex<Vec<Option<(u64, [u8; 32])>>>,
+    seen: Mutex<Vec<Origin>>,
 }
 
 impl Gate<Body> for Spy {
@@ -242,8 +245,10 @@ async fn concurrent_senders_keep_their_own_order() {
 }
 
 /// Admits everything and keeps (kind, to, cause, has a grant) of each letter.
+type Seen = (Kind, Address, Option<MsgId>, bool);
+
 #[derive(Default)]
-struct Keep(Mutex<Vec<(Kind, Address, Option<MsgId>, bool)>>);
+struct Keep(Mutex<Vec<Seen>>);
 
 impl Gate<Body> for Keep {
     fn admit(
