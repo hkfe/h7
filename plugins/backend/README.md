@@ -25,6 +25,13 @@ thread on or from one starts in the agent's default. This thread is kept:
 it stays in the thread list, and a turn that is running finishes in the
 background.
 
+When Claude Code or Codex has used 90% of its 5-hour or weekly limit, and
+again when it reaches it, H7 offers to change the thread to the other one,
+between turns. It asks once for each until the limit resets, in one thread
+for all, and nothing changes unless you choose it. There is no offer if the
+other agent is off or used up as well. How much Codex has left is asked of
+Codex at that moment.
+
 Agents are turned on in `config.toml`'s `[backends]`.
 
 Screenshot: `assets/backend.png`.

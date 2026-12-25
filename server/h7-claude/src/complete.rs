@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -33,31 +34,49 @@ pub const NO_HOOKS: &str = r#"{"disableAllHooks":true}"#;
 /// How long one call may take, writing the prompt included.
 pub const TIMEOUT: Duration = Duration::from_secs(60);
 /// How many calls may run at once, for all plugins together. A call
-/// beyond that is refused at once, before any `claude` starts.
+/// beyond that waits for a place, at most [`MAX_WAIT`] (and never past
+/// its own time limit), before any `claude` starts; then it is refused.
 pub const MAX_IN_FLIGHT: usize = 4;
+/// The longest a call waits for one of the [`MAX_IN_FLIGHT`] places.
+pub const MAX_WAIT: Duration = Duration::from_secs(30);
 
-static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+static IN_FLIGHT: Mutex<usize> = Mutex::new(0);
+static FREED: Condvar = Condvar::new();
 
 /// One of the [`MAX_IN_FLIGHT`] places for a running call, given back
 /// when it drops.
 struct Slot;
 
 impl Slot {
+    #[cfg(test)]
     fn take() -> Option<Slot> {
-        let mut n = IN_FLIGHT.load(Ordering::SeqCst);
-        while n < MAX_IN_FLIGHT {
-            match IN_FLIGHT.compare_exchange(n, n + 1, Ordering::SeqCst, Ordering::SeqCst) {
-                Ok(_) => return Some(Slot),
-                Err(now) => n = now,
+        Slot::wait(Duration::ZERO)
+    }
+
+    /// A place, waiting at most `most` for one to come free.
+    fn wait(most: Duration) -> Option<Slot> {
+        let deadline = Instant::now() + most;
+        let mut n = IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+        while *n >= MAX_IN_FLIGHT {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
             }
+            n = FREED
+                .wait_timeout(n, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
-        None
+        *n += 1;
+        Some(Slot)
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
+        let mut n = IN_FLIGHT.lock().unwrap_or_else(|p| p.into_inner());
+        *n -= 1;
+        FREED.notify_one();
     }
 }
 
@@ -163,8 +182,13 @@ impl std::fmt::Display for AskError {
     }
 }
 
-/// The variable that caps the tokens the model may write.
+/// The variable that caps the tokens the model may write. It is a hard
+/// cap: past it the call fails (and is billed), and a model that always
+/// thinks spends it on thinking. So an ask sets it to at least
+/// [`OUTPUT_FLOOR`], and `max_tokens` only cuts the text.
 pub const MAX_OUTPUT_TOKENS: &str = "CLAUDE_CODE_MAX_OUTPUT_TOKENS";
+/// The least [`MAX_OUTPUT_TOKENS`] an ask sets, whatever its `max_tokens`.
+pub const OUTPUT_FLOOR: u32 = 4096;
 /// The variable that caps thinking. An ask sets it to 0: the user's
 /// settings may turn thinking on, and it would spend the small
 /// [`MAX_OUTPUT_TOKENS`] budget and leave no text.
@@ -197,10 +221,22 @@ pub fn ask_args(ask: &Ask, system: Option<&Path>) -> Vec<String> {
     args
 }
 
+/// The variables an ask runs `claude` with: the output cap, never under
+/// [`OUTPUT_FLOOR`], and no thinking.
+fn ask_env(ask: &Ask) -> [(&'static str, String); 2] {
+    [
+        (
+            MAX_OUTPUT_TOKENS,
+            ask.max_tokens.max(OUTPUT_FLOOR).to_string(),
+        ),
+        (MAX_THINKING_TOKENS, "0".to_string()),
+    ]
+}
+
 /// Asks `program` (the `claude` executable) in `cwd`, as [`complete`]
-/// does, and tells what the answer cost. The model may write at most
-/// `max_tokens` ([`MAX_OUTPUT_TOKENS`]), and the text is cut to about
-/// that too.
+/// does, and tells what the answer cost. The answer is cut to about
+/// `max_tokens`; the model's own cap is at least [`OUTPUT_FLOOR`] (see
+/// [`MAX_OUTPUT_TOKENS`]).
 ///
 /// The system prompt goes in a file: an npm install on Windows is a
 /// `claude.cmd`, run through cmd.exe, which takes no line break in an
@@ -214,10 +250,7 @@ pub fn ask(program: &Path, cwd: &Path, ask: &Ask, timeout: Duration) -> Result<R
         None => None,
     };
     let args = ask_args(ask, system.as_ref().map(SystemFile::path));
-    let env = [
-        (MAX_OUTPUT_TOKENS, ask.max_tokens.max(1).to_string()),
-        (MAX_THINKING_TOKENS, "0".to_string()),
-    ];
+    let env = ask_env(ask);
     let out = run(program, cwd, args, &env, &ask.prompt, timeout)?;
     let mut reply = reply(&out)?;
     reply.text = cut(reply.text, ask.max_tokens);
@@ -283,8 +316,9 @@ fn run(
     prompt: &str,
     timeout: Duration,
 ) -> Result<String, AskError> {
-    let _slot = Slot::take().ok_or(AskError::Busy)?;
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
+    let _slot = Slot::wait(MAX_WAIT.min(timeout)).ok_or(AskError::Busy)?;
+    let deadline = started + timeout;
     let mut command = command(program, cwd, args);
     command.envs(env.iter().map(|(key, value)| (key, value)));
     let child =
@@ -449,13 +483,40 @@ mod tests {
         assert!(answer("").is_err());
     }
 
+    // One test for the places: they are process-wide, and tests run at once.
     #[test]
-    fn at_most_max_in_flight_calls_run_at_once() {
-        let slots: Vec<Slot> = (0..MAX_IN_FLIGHT).map_while(|_| Slot::take()).collect();
+    fn at_most_max_in_flight_calls_run_at_once_and_the_next_waits_for_a_place() {
+        let mut slots: Vec<Slot> = (0..MAX_IN_FLIGHT).map_while(|_| Slot::take()).collect();
         assert_eq!(slots.len(), MAX_IN_FLIGHT);
         assert!(Slot::take().is_none());
+        // Full for longer than the wait: refused after it.
+        let at = Instant::now();
+        assert!(Slot::wait(Duration::from_millis(50)).is_none());
+        assert!(at.elapsed() >= Duration::from_millis(50));
+        // A place freed while it waits: it gets it.
+        let waiter = thread::spawn(|| Slot::wait(Duration::from_secs(10)).is_some());
+        thread::sleep(Duration::from_millis(50));
+        slots.pop();
+        assert!(waiter.join().unwrap());
         drop(slots);
         assert!(Slot::take().is_some());
+    }
+
+    #[test]
+    fn an_ask_caps_the_output_no_lower_than_the_floor_and_turns_thinking_off() {
+        let mut ask = Ask {
+            model: "opus".into(),
+            prompt: "p".into(),
+            system: None,
+            max_tokens: 24,
+        };
+        let env = ask_env(&ask);
+        assert_eq!(env[0], (MAX_OUTPUT_TOKENS, OUTPUT_FLOOR.to_string()));
+        assert_eq!(env[1], (MAX_THINKING_TOKENS, "0".to_string()));
+        ask.max_tokens = 10_000;
+        assert_eq!(ask_env(&ask)[0], (MAX_OUTPUT_TOKENS, "10000".to_string()));
+        // The text is still cut to about max_tokens.
+        assert_eq!(cut("a".repeat(500), 24).len(), 96);
     }
 
     #[cfg(windows)]

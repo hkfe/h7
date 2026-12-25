@@ -1328,7 +1328,7 @@ fn make_input(lua: &Lua, grant: &Arc<Grant>, me: Weak<Inner>) -> mlua::Result<Ta
 
 /// A read value of `plugin`'s bindings (`Input.Bindings`), each a
 /// `Binding` table.
-fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
+pub(super) fn bindings_value(lua: &Lua, rt: &Weak<Inner>, plugin: &str) -> mlua::Result<Value> {
     let (rt, plugin) = (rt.clone(), plugin.to_string());
     let get = lua.create_function(move |lua, ()| {
         let list = rt.upgrade().map(|rt| rt.bindings_of(&plugin));
@@ -1868,6 +1868,61 @@ mod tests {
         assert_eq!(node.c[0].p["text"], "hi");
         assert_eq!(node.c[0].p["bold"], true);
         assert!(to_node(&lua, &Value::Nil, 0).unwrap().is_none());
+    }
+
+    /// The innermost text of an error a call raised: a callback's cause.
+    fn raised(err: &mlua::Error) -> String {
+        match err {
+            mlua::Error::CallbackError { cause, .. } => raised(cause),
+            mlua::Error::RuntimeError(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    /// qa/fixtures/ui-refusals.json on the real UI table: each case is
+    /// refused with its message, or taken (with no server behind it, a
+    /// taken call may say the server is stopping). h7-lua's
+    /// tests/harness_ui.rs runs the same cases on the H7Test mock.
+    #[test]
+    fn the_ui_refuses_what_the_shared_cases_list() {
+        use h7_api::rt::{Vm, VmConfig};
+
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../qa/fixtures/ui-refusals.json")).unwrap();
+        let mut vm = Vm::new("probe", VmConfig::default()).unwrap();
+        let wrong = vm
+            .run(Entry::Load, |lua| {
+                let ui = make_ui(lua, &Arc::new(Grant::new("probe")), Weak::new())?;
+                lua.globals().set("UI", ui)?;
+                let session = lua.create_table()?;
+                session.raw_set("Id", "s1")?;
+                lua.globals().set("S", session)?;
+                let mut wrong = Vec::new();
+                for case in cases["cases"].as_array().unwrap() {
+                    let name = case["name"].as_str().unwrap();
+                    let code = case["code"].as_str().unwrap();
+                    let got = lua
+                        .load(code)
+                        .set_name(name)
+                        .exec()
+                        .err()
+                        .map(|e| raised(&e));
+                    let ok = match (case["error"].as_str(), &got) {
+                        (Some(want), Some(got)) => got == want,
+                        (None, None) => true,
+                        (None, Some(got)) => {
+                            got.starts_with("h7/unavailable: the server is stopping")
+                        }
+                        (Some(_), None) => false,
+                    };
+                    if !ok {
+                        wrong.push(format!("{name}: {got:?}"));
+                    }
+                }
+                Ok(wrong)
+            })
+            .unwrap();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[test]

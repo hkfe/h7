@@ -871,6 +871,17 @@ fn entry_event(entry: Entry) -> Event {
             pre_tokens: 0,
             post_tokens: 0,
         },
+        Entry::TaskEnded {
+            task_id,
+            tool_use_id,
+            status,
+            summary,
+        } => Event::TaskEnded {
+            task_id,
+            tool_use_id,
+            status,
+            summary,
+        },
     }
 }
 
