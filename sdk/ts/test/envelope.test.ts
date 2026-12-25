@@ -59,3 +59,11 @@ test("ack and busy answer the envelope they refer to", () => {
   expect(busyRetryAfter(decodeEnvelope(encodeEnvelope(busy)))).toBe(250)
   expect(laneOf(env)).toBe("h7://o/n h7://o/n/svc/x")
 })
+
+test("busy clamps a negative, NaN or infinite retry to 0 and rounds up", () => {
+  const env = envelope("call", me, svc, new Uint8Array(), gen)
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -5]) {
+    expect(busyRetryAfter(busyFor(env, bad, gen))).toBe(0)
+  }
+  expect(busyRetryAfter(busyFor(env, 1.2, gen))).toBe(2)
+})

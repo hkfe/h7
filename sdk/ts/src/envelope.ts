@@ -108,8 +108,10 @@ export function ackFor(env: Envelope, gen: MsgIdGen): Envelope {
   return answer(env, "ack", new Uint8Array(), gen)
 }
 
+/** A busy answer. A negative, NaN or infinite `retryAfterMs` sends 0. */
 export function busyFor(env: Envelope, retryAfterMs: number, gen: MsgIdGen): Envelope {
-  const body = toBinary(BusySchema, create(BusySchema, { retryAfterMs: BigInt(Math.max(0, Math.ceil(retryAfterMs))) }))
+  const ms = Number.isFinite(retryAfterMs) ? Math.max(0, Math.ceil(retryAfterMs)) : 0
+  const body = toBinary(BusySchema, create(BusySchema, { retryAfterMs: BigInt(ms) }))
   return answer(env, "busy", body, gen)
 }
 

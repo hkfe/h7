@@ -4,7 +4,9 @@
 #
 # Freshness compares src/gen before and after gen.sh, not against git: the
 # devbox may receive the work as uncommitted changes, so git's view of
-# src/gen depends on how they were applied.
+# src/gen depends on how they were applied. So a regenerated file that is
+# in the working tree but not committed passes here: run the gate on a
+# clean, committed tree.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 # One Node for gen.sh and this script.
@@ -14,7 +16,17 @@ rm -rf work-check
 trap 'rm -rf "$here/work-check"' EXIT
 mkdir -p work-check/before
 if [ -d src/gen ]; then cp -R src/gen/. work-check/before/; fi
+# A pb file whose proto is gone must not survive generation (buf.gen.yaml
+# has clean: true); plant one and require gen.sh to remove it.
+orphan=src/gen/pb/h7/svc/zz_orphan_pb.ts
+mkdir -p "$(dirname "$orphan")"
+echo "// orphan" > "$orphan"
 bash "$here/scripts/gen.sh"
+if [ -e "$orphan" ]; then
+  echo "check: gen.sh left an orphan pb file behind ($orphan)" >&2
+  rm -f "$orphan"
+  exit 1
+fi
 # git diff --no-index: the devbox has git but no diffutils.
 if ! git diff --no-index --stat --exit-code work-check/before src/gen; then
   echo "check: src/gen is stale; run scripts/gen.sh and commit it" >&2

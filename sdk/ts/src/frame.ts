@@ -23,6 +23,7 @@ export function encodeFrame(msg: Uint8Array): Uint8Array {
  * Reads frames out of a byte stream cut anywhere. Chunks are kept as they
  * came and each byte is copied once, into the frame it belongs to, so a
  * large frame read in many small chunks costs its size, not its square.
+ * Chunks are retained: do not reuse a buffer after pushing it.
  */
 export class FrameReader {
   private chunks: Uint8Array[] = []
