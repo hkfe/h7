@@ -226,8 +226,11 @@ fn lex(src: &str) -> Lexed {
                 let Some(c) = src[i + 1..].chars().next() else {
                     break;
                 };
+                // An escape: the closing quote comes after the escaped char.
                 let end = if c == '\\' {
-                    src[i + 2..].find('\'').map(|e| i + 2 + e + 1)
+                    src.get(i + 3..)
+                        .and_then(|r| r.find('\''))
+                        .map(|e| i + 3 + e + 1)
                 } else {
                     let after = i + 1 + c.len_utf8();
                     (b.get(after) == Some(&b'\'')).then_some(after + 1)
@@ -251,11 +254,11 @@ fn lex(src: &str) -> Lexed {
 fn find_at_depth0(src: &str, lx: &Lexed, from: usize, stops: &[u8]) -> Option<usize> {
     let b = src.as_bytes();
     let mut depth: i32 = 0;
-    for i in from..b.len() {
+    for (i, &byte) in b.iter().enumerate().skip(from) {
         if !lx.code[i] {
             continue;
         }
-        match b[i] {
+        match byte {
             c if depth == 0 && stops.contains(&c) => return Some(i),
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
@@ -831,4 +834,13 @@ fn incomplete_specs_are_caught() {
         let problems = spec_problems(&bad).join("; ");
         assert!(problems.contains(want), "{bad:?}: {problems}");
     }
+}
+
+#[test]
+fn the_lexer_keeps_strings_chars_and_comments_apart() {
+    let src = "let a = '\\''; let b = '\"'; const X: &str = \"h7/a\\\"b\"; \
+               let l: &'static str = r##\"x\"# \"##; // \"h7/c\"\n/* \"h7/d\" */ let e = \"h7/e\";\n";
+    let lx = lex(src);
+    let strs: Vec<&str> = lx.strs.iter().map(|(_, s)| s.as_str()).collect();
+    assert_eq!(strs, vec!["h7/a\\\"b", "x\"# ", "h7/e"]);
 }
