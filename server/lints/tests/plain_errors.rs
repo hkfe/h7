@@ -187,40 +187,48 @@ fn the_lint_sees_the_core_crates() {
 
 #[test]
 fn each_rule_catches_its_pattern() {
+    const RESULT: &str = "Result with a text or boxed error";
+    const ERR: &str = "Err built from text";
+    const TO_TEXT: &str = "error turned into text";
+    const REPLACED: &str = "error replaced by text";
+    const ANYHOW: &str = "anyhow or eyre";
+    const IO: &str = "io::Error from text";
+    const CATCH_ALL: &str = "catch-all text variant";
+    const ALIAS: &str = "text or boxed error alias";
     let rules = rules();
     for (rule, bad) in [
-        ("Result with a text or boxed error", "fn f() -> Result<(), String> {"),
-        ("Result with a text or boxed error", "pub fn g() -> Result<Vec<u8>, &'static str> {"),
-        ("Result with a text or boxed error", "fn h() -> Result<u8, Box<dyn std::error::Error>> {"),
-        ("Result with a text or boxed error", "fn i() -> io::Result<u8>; fn j() -> Result<T, Box<dyn Error + Send + Sync>>"),
-        ("Result with a text or boxed error", "fn k() -> Result<(u8, u16), String> {"),
-        ("Result with a text or boxed error", "fn l() -> Result<Vec<Vec<u8>>, String> {"),
-        ("Result with a text or boxed error", "fn m() -> Result<T, std::string::String> {"),
-        ("Result with a text or boxed error", "fn n() -> Result<T, Box<dyn core::error::Error>> {"),
-        ("Result with a text or boxed error", "fn o() -> Result<HashMap<u32, String>, String> {"),
-        ("Err built from text", r#"return Err("nope".into());"#),
-        ("Err built from text", r#"Err(format!("bad {x}"))"#),
-        ("Err built from text", "Err(why.to_string())"),
-        ("Err built from text", "Err(self.name.to_string())"),
-        ("error turned into text", ".map_err(|e| e.to_string())?;"),
-        ("error turned into text", ".map_err(|e| e.source.to_string())?;"),
-        ("error replaced by text", r#".map_err(|_| "no")?;"#),
-        ("error replaced by text", r#".map_err(|e| format!("read: {e}"))?;"#),
-        ("error replaced by text", r#".map_err(|_| String::from("x"))?;"#),
-        ("anyhow or eyre", r#"anyhow::bail!("x")"#),
-        ("anyhow or eyre", r#"let e = anyhow!("x");"#),
-        ("anyhow or eyre", "use color_eyre::Result;"),
-        ("io::Error from text", r#"return Err(std::io::Error::other(format!("x")));"#),
-        ("io::Error from text", r#".ok_or_else(|| io::Error::other("not open"))?;"#),
-        ("io::Error from text", r#"return Err(Error::other("x"));"#),
-        ("catch-all text variant", "    Other(String),"),
-        ("catch-all text variant", "    Message(String),"),
-        ("catch-all text variant", "    Unknown(String),"),
-        ("catch-all text variant", "    Other(&'static str),"),
-        ("catch-all text variant", "    Other { message: String },"),
-        ("text or boxed error alias", "type BoxError = Box<dyn std::error::Error + Send + Sync>;"),
-        ("text or boxed error alias", "type ErrMsg = String;"),
-        ("text or boxed error alias", "pub type Error = std::string::String;"),
+        (RESULT, "fn f() -> Result<(), String> {"),
+        (RESULT, "pub fn g() -> Result<Vec<u8>, &'static str> {"),
+        (RESULT, "fn h() -> Result<u8, Box<dyn std::error::Error>> {"),
+        (RESULT, "fn i() -> io::Result<u8>; fn j() -> Result<T, Box<dyn Error + Send + Sync>>"),
+        (RESULT, "fn k() -> Result<(u8, u16), String> {"),
+        (RESULT, "fn l() -> Result<Vec<Vec<u8>>, String> {"),
+        (RESULT, "fn m() -> Result<T, std::string::String> {"),
+        (RESULT, "fn n() -> Result<T, Box<dyn core::error::Error>> {"),
+        (RESULT, "fn o() -> Result<HashMap<u32, String>, String> {"),
+        (ERR, r#"return Err("nope".into());"#),
+        (ERR, r#"Err(format!("bad {x}"))"#),
+        (ERR, "Err(why.to_string())"),
+        (ERR, "Err(self.name.to_string())"),
+        (TO_TEXT, ".map_err(|e| e.to_string())?;"),
+        (TO_TEXT, ".map_err(|e| e.source.to_string())?;"),
+        (REPLACED, r#".map_err(|_| "no")?;"#),
+        (REPLACED, r#".map_err(|e| format!("read: {e}"))?;"#),
+        (REPLACED, r#".map_err(|_| String::from("x"))?;"#),
+        (ANYHOW, r#"anyhow::bail!("x")"#),
+        (ANYHOW, r#"let e = anyhow!("x");"#),
+        (ANYHOW, "use color_eyre::Result;"),
+        (IO, r#"return Err(std::io::Error::other(format!("x")));"#),
+        (IO, r#".ok_or_else(|| io::Error::other("not open"))?;"#),
+        (IO, r#"return Err(Error::other("x"));"#),
+        (CATCH_ALL, "    Other(String),"),
+        (CATCH_ALL, "    Message(String),"),
+        (CATCH_ALL, "    Unknown(String),"),
+        (CATCH_ALL, "    Other(&'static str),"),
+        (CATCH_ALL, "    Other { message: String },"),
+        (ALIAS, "type BoxError = Box<dyn std::error::Error + Send + Sync>;"),
+        (ALIAS, "type ErrMsg = String;"),
+        (ALIAS, "pub type Error = std::string::String;"),
     ] {
         assert!(
             scan(bad, &rules).iter().any(|(_, r)| *r == rule),
