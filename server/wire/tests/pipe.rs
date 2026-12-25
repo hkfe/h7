@@ -41,6 +41,15 @@ async fn the_unix_socket_lives_in_a_private_directory() {
     );
 }
 
+/// A 0700 directory inside `tmp` (temp dirs themselves may be 0755).
+#[cfg(unix)]
+fn private_dir(tmp: &tempfile::TempDir) -> std::path::PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = tmp.path().join("run");
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    dir
+}
+
 /// This user's uid, from a file this process just created.
 #[cfg(unix)]
 fn my_uid() -> u32 {
@@ -92,7 +101,8 @@ async fn a_socket_directory_others_can_reach_is_refused() {
 async fn a_stale_socket_left_by_a_dead_server_is_reclaimed() {
     let t = PipeTransport::new(1 << 20);
     let tmp = tempfile::tempdir().unwrap();
-    let sock = tmp.path().join("s.sock");
+    let run = private_dir(&tmp);
+    let sock = run.join("s.sock");
     // std's listener leaves its socket file behind, like a crashed server.
     drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
     assert!(sock.exists());
@@ -107,7 +117,10 @@ async fn a_stale_socket_left_by_a_dead_server_is_reclaimed() {
 async fn a_live_servers_socket_is_not_taken() {
     let t = PipeTransport::new(1 << 20);
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("s.sock").to_string_lossy().into_owned();
+    let path = private_dir(&tmp)
+        .join("s.sock")
+        .to_string_lossy()
+        .into_owned();
     let mut first = t.listen(&path).await.unwrap();
     // The probe connection lands on the first listener; take it.
     let (second, probe) = tokio::join!(t.listen(&path), first.accept());
