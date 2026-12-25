@@ -46,7 +46,11 @@ fn envelope_invariants(e: &Envelope) {
     let json = e.to_canonical_json();
     let from_json = Envelope::from_canonical_json(&json).expect("canonical JSON decodes");
     assert_eq!(&from_json, e, "canonical JSON round trip");
-    assert_eq!(from_json.to_canonical_json(), json, "canonical JSON is stable");
+    assert_eq!(
+        from_json.to_canonical_json(),
+        json,
+        "canonical JSON is stable"
+    );
 
     assert_eq!(e.from.to_string().parse::<Address>().as_ref(), Ok(&e.from));
     assert_eq!(e.to.to_string().parse::<Address>().as_ref(), Ok(&e.to));
@@ -157,9 +161,16 @@ fn log_entry_invariants(e: &LogEntry) {
     let json = e.to_canonical_json();
     let from_json = LogEntry::from_canonical_json(&json).expect("canonical JSON decodes");
     assert_eq!(&from_json, e, "canonical JSON round trip");
-    assert_eq!(from_json.to_canonical_json(), json, "canonical JSON is stable");
+    assert_eq!(
+        from_json.to_canonical_json(),
+        json,
+        "canonical JSON is stable"
+    );
 
-    assert_eq!(e.actor.to_string().parse::<Address>().as_ref(), Ok(&e.actor));
+    assert_eq!(
+        e.actor.to_string().parse::<Address>().as_ref(),
+        Ok(&e.actor)
+    );
     let _ = genesis_hash(&e.actor);
 }
 
@@ -199,7 +210,11 @@ pub fn address_text(data: &[u8]) {
     let s = text(data);
     let parsed = s.parse::<Address>();
     let via_serde = serde_json::from_value::<Address>(serde_json::Value::String(s.clone()));
-    assert_eq!(parsed.is_ok(), via_serde.is_ok(), "serde agrees with FromStr");
+    assert_eq!(
+        parsed.is_ok(),
+        via_serde.is_ok(),
+        "serde agrees with FromStr"
+    );
     if let Ok(a) = parsed {
         assert_eq!(a.to_string(), s, "an accepted address is canonical");
         address_invariants(&a);
@@ -224,8 +239,14 @@ fn address_invariants(a: &Address) {
     let subtree = AddrPattern::subtree(a);
     assert!(exact.matches(a));
     assert!(subtree.matches(a));
-    assert_eq!(exact.to_string().parse::<AddrPattern>().as_ref(), Ok(&exact));
-    assert_eq!(subtree.to_string().parse::<AddrPattern>().as_ref(), Ok(&subtree));
+    assert_eq!(
+        exact.to_string().parse::<AddrPattern>().as_ref(),
+        Ok(&exact)
+    );
+    assert_eq!(
+        subtree.to_string().parse::<AddrPattern>().as_ref(),
+        Ok(&subtree)
+    );
 
     let mut up = a.parent();
     while let Some(parent) = up {
@@ -259,7 +280,11 @@ pub fn pattern_text(data: &[u8]) {
         .unwrap_or_else(|_| Address::new("me", "here").expect("a valid base"));
     if let Ok(p) = AddrPattern::parse(&pat, &base) {
         let text = p.to_string();
-        assert_eq!(text.parse::<AddrPattern>().as_ref(), Ok(&p), "resolved patterns round-trip");
+        assert_eq!(
+            text.parse::<AddrPattern>().as_ref(),
+            Ok(&p),
+            "resolved patterns round-trip"
+        );
         if !pat.starts_with(h7_kernel::SCHEME) {
             // A short form is sugar for an absolute pattern on the base.
             let absolute = match pat.strip_prefix("node/") {
@@ -269,7 +294,11 @@ pub fn pattern_text(data: &[u8]) {
             assert_eq!(absolute.parse::<AddrPattern>().as_ref(), Ok(&p));
         }
         if let Ok(a) = addr.parse::<Address>() {
-            assert_eq!(p.matches(&a), reference_matches(&text, &a), "matches {text} {a}");
+            assert_eq!(
+                p.matches(&a),
+                reference_matches(&text, &a),
+                "matches {text} {a}"
+            );
         }
     }
 }
@@ -342,7 +371,13 @@ fn satisfiable_iff_accepted(pat: &str) {
 /// zero or one `x`. Parity is all that matters for where kinds fall, so
 /// trying 0 or 1 per `**` covers every case.
 fn find_witness(owner: &str, node: &str, path: &[&str]) -> Option<Address> {
-    let fill = |s: &str| if s == "*" { "x".to_owned() } else { s.to_owned() };
+    let fill = |s: &str| {
+        if s == "*" {
+            "x".to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
     let manys = path.iter().filter(|s| **s == "**").count();
     for mask in 0u32..(1 << manys) {
         let mut out = Vec::new();
@@ -425,12 +460,12 @@ pub fn msgid_gen(data: &[u8]) {
         raw[..chunk.len() - 1].copy_from_slice(&chunk[1..]);
         let value = u64::from_le_bytes(raw);
         clock = match op % 6 {
-            0 => clock,                                      // stall
-            1 => clock.saturating_add(value % 1_000),        // small step forward
-            2 => clock.saturating_sub(value % 1_000),        // small step back
-            3 => clock.saturating_sub(value % 86_400_000),   // up to a day back
-            4 => clock.saturating_add(value % 86_400_000),   // up to a day forward
-            _ => value,                                      // anything at all
+            0 => clock,                                    // stall
+            1 => clock.saturating_add(value % 1_000),      // small step forward
+            2 => clock.saturating_sub(value % 1_000),      // small step back
+            3 => clock.saturating_sub(value % 86_400_000), // up to a day back
+            4 => clock.saturating_add(value % 86_400_000), // up to a day forward
+            _ => value,                                    // anything at all
         };
         let repeats = 1 + usize::from(op / 6 % 4);
         for _ in 0..repeats {
@@ -438,7 +473,10 @@ pub fn msgid_gen(data: &[u8]) {
             assert!(!id.is_nil());
             assert_eq!((id.as_u128() >> 76) & 0xf, 7, "UUID version 7");
             if let Some(prev) = last {
-                assert!(id > prev, "ids must strictly increase: {prev} then {id} at {clock}");
+                assert!(
+                    id > prev,
+                    "ids must strictly increase: {prev} then {id} at {clock}"
+                );
             }
             last = Some(id);
         }

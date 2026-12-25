@@ -84,7 +84,9 @@ fn address() -> impl Strategy<Value = Address> {
             pairs
                 .iter()
                 .filter(|(k, _)| k != "node")
-                .fold(Address::new(&o, &n).unwrap(), |a, (k, i)| a.child(k, i).unwrap())
+                .fold(Address::new(&o, &n).unwrap(), |a, (k, i)| {
+                    a.child(k, i).unwrap()
+                })
         })
 }
 
@@ -130,16 +132,18 @@ fn log_entry() -> impl Strategy<Value = LogEntry> {
         any::<u32>(),
         prop::collection::vec(any::<u8>(), 0..32),
     )
-        .prop_map(|(seq, prev, time_ms, cause, actor, kind, taint, payload)| LogEntry {
-            seq,
-            prev_hash: Hash(prev),
-            time_ms,
-            cause: cause.map(MsgId::from_u128),
-            actor,
-            kind,
-            taint,
-            payload: Bytes::from(payload),
-        })
+        .prop_map(
+            |(seq, prev, time_ms, cause, actor, kind, taint, payload)| LogEntry {
+                seq,
+                prev_hash: Hash(prev),
+                time_ms,
+                cause: cause.map(MsgId::from_u128),
+                actor,
+                kind,
+                taint,
+                payload: Bytes::from(payload),
+            },
+        )
 }
 
 /// One edit to a byte string: overwrite, insert, delete or truncate at a
@@ -373,7 +377,10 @@ fn write_fuzz_seeds() {
     ] {
         seeds.push(("id_text", s.into_bytes()));
     }
-    seeds.push(("msgid_gen", vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]));
+    seeds.push((
+        "msgid_gen",
+        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+    ));
     for (n, (target, bytes)) in seeds.iter().enumerate() {
         let dir = fuzz_dir().join("seeds").join(target);
         std::fs::create_dir_all(&dir).unwrap();

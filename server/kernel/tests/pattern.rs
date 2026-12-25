@@ -106,6 +106,10 @@ fn node_literal_with_many_still_parses() {
     assert!(rel("thread/node").matches(&a("h7://you/laptop/thread/node")));
     assert!(rel("**/node/**").matches(&a("h7://you/laptop/host/node/x/1")));
     assert!(rel("thread/*/**/node").matches(&a("h7://you/laptop/thread/1/host/node")));
+    // Same parity in one run between two `**`: both land on ids.
+    assert!(rel("**/node/*/node/**").matches(&a("h7://you/laptop/x/node/y/node")));
+    // A `**` between the two lets each pick its own parity.
+    assert!(rel("**/node/**/node/**").matches(&a("h7://you/laptop/x/node/y/node")));
 }
 
 #[test]
@@ -160,6 +164,12 @@ fn rejects_bad() {
         ("h7://*/*/thread/*/node/*", PatternError::NodeKind),
         ("h7://*/*/**/node/x", PatternError::NodeKind),
         ("h7://*/*/node/x/**/y/*", PatternError::NodeKind),
+        // Found by fuzzing: between two `**`, two `node` at odd distance
+        // in one run always put one at a kind position.
+        ("h7://a/a/**/node/node/**", PatternError::NodeKind),
+        ("h7://*/*/**/node/*/*/node/**", PatternError::NodeKind),
+        ("h7://*/*/x/**/node/node/**/y/z", PatternError::NodeKind),
+        ("h7://*/*/**/a/**/node/node/**/b/**", PatternError::NodeKind),
     ];
     for (s, err) in absolute {
         assert_eq!(s.parse::<AddrPattern>(), Err(err), "{s:?}");
