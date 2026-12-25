@@ -1,6 +1,7 @@
 --!strict
 local Title = require("../src/title")
 local Keep = require("../src/keep")
+local Queue = require("../src/queue")
 
 local RULES = { EveryPrompts = 6, EveryMinutes = 30 }
 
@@ -131,6 +132,51 @@ describe("keep", function()
 	end)
 end)
 
+describe("queue", function()
+	it("runs one job at a time, in order, once per key", function()
+		local q = Queue.new()
+		local started: { string } = {}
+		local dones: { [string]: () -> () } = {}
+		local function job(key: string): Queue.Job
+			return function(done: () -> ())
+				table.insert(started, key)
+				dones[key] = done
+			end
+		end
+		expect(q.push("a", job("a"))):toBe(true)
+		expect(q.push("b", job("b"))):toBe(true)
+		expect(q.push("c", job("c"))):toBe(true)
+		-- b waits already: asked again, it is not queued twice.
+		expect(q.push("b", job("b"))):toBe(false)
+		expect(started):toEqual({ "a" })
+		expect(q.running()):toBe("a")
+		expect(q.waiting()):toBe(2)
+		dones.a()
+		dones.a() -- a second done changes nothing
+		expect(started):toEqual({ "a", "b" })
+		dones.b()
+		dones.c()
+		expect(started):toEqual({ "a", "b", "c" })
+		expect(q.running()):toBeNil()
+		-- Over: a can be queued again.
+		expect(q.push("a", job("a"))):toBe(true)
+		expect(started):toEqual({ "a", "b", "c", "a" })
+	end)
+
+	it("goes on after a job that is done at once", function()
+		local q = Queue.new()
+		local ran = 0
+		for i = 1, 50 do
+			q.push("k" .. i, function(done: () -> ())
+				ran += 1
+				done()
+			end)
+		end
+		expect(ran):toBe(50)
+		expect(q.running()):toBeNil()
+	end)
+end)
+
 describe("the plugin", function()
 	local h: H7TestHarness
 	local s: FakeSession
@@ -162,6 +208,8 @@ describe("the plugin", function()
 		expect(h:NameOf(s)):toBe("Fix the login button")
 		expect(#h.Model.Calls):toBe(1)
 		expect(h.Model.Calls[1].Model):toBe("sonnet")
+		-- Room for a model that thinks: 0.5.0 fails a call past its cap.
+		expect((h.Model.Calls[1].MaxTokens or 0) >= 1024):toBe(true)
 		expect(h.Model.Calls[1].Prompt):toContain("User: the login button does nothing on Safari")
 	end)
 
@@ -350,30 +398,88 @@ describe("the plugin", function()
 		expect(h:NameOf(s)):toBe("mine")
 	end)
 
-	it("logs a problem and asks again next time when the model fails", function()
-		replies = { "!rate limited", "Fix the login button" }
+	it("asks once more a minute after the model fails, with no notice", function()
+		replies = { "!too many model calls at once (at most 4); try again later", "Fix the login button" }
 		prompt("the login button does nothing")
 		expect(h:NameOf(s)):toBeNil()
-		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
-		prompt("still broken")
+		expect(#h.Problems):toBe(0)
+		expect(table.concat(h.Logs, "\n")):toContain("warn: the model gave no title")
+		h.Clock:Advance(60000)
+		expect(#h.Model.Calls):toBe(2)
 		expect(h:NameOf(s)):toBe("Fix the login button")
+		expect(#h.Problems):toBe(0)
 	end)
 
-	it("asks again after a failed title only once you sent something new", function()
+	it("shows one notice in all when titles keep failing", function()
+		replies = {}
+		local other = h:Session({
+			Cwd = "/repo",
+			ChatId = "chat-2",
+			Transcript = { { Type = "user", Id = "u1", Text = "the cookies expire" } },
+		})
+		prompt("the login button does nothing")
+		h:Fire("Sessions.UserSent", other, { Text = "the cookies expire", Attachments = 0, From = "user" })
+		h:Fire("Sessions.TurnEnded", other, { Id = "t", AtMs = 0, IsError = false, Interrupted = false })
+		h.Clock:Advance(60000)
+		expect(#h.Model.Calls):toBe(4)
+		expect(#h.Problems):toBe(1)
+		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
+		prompt("still broken")
+		h.Clock:Advance(60000)
+		expect(#h.Problems):toBe(1)
+	end)
+
+	it("asks the model about one chat at a time when many are due at once", function()
+		local late = H7Test.new()
+		local chats: { FakeSession } = {}
+		-- Each call starts only once the one before it named its chat.
+		local overlap = 0
+		late.Model:Reply(function(_spec: CompleteSpec): string
+			local named = 0
+			for _, c in chats do
+				if late:NameOf(c) ~= nil then
+					named += 1
+				end
+			end
+			overlap = math.max(overlap, #late.Model.Calls - 1 - named)
+			return "Chat number " .. #late.Model.Calls
+		end)
+		for i = 1, 6 do
+			table.insert(
+				chats,
+				late:Session({
+					Cwd = "/repo",
+					ChatId = "chat-" .. i,
+					Transcript = { { Type = "user", Id = "u1", Text = "topic " .. i } },
+				})
+			)
+		end
+		late:Start()
+		expect(#late.Model.Calls):toBe(6)
+		expect(overlap):toBe(0)
+		for _, c in chats do
+			expect(late:NameOf(c)):toMatch("^Chat number")
+		end
+	end)
+
+	it("asks again after a failed retry only once you sent something new", function()
 		h:SetSetting("every_prompts", 0)
 		h:SetSetting("every_minutes", 30)
-		replies = { "Fix the login button", "!rate limited", "Login button and session cookies" }
+		replies = { "Fix the login button", "!rate limited", "!rate limited", "Login button and session cookies" }
 		prompt("the login button does nothing")
 		send("now the cookie")
 		h.Clock:Advance(30 * 60000)
 		expect(#h.Model.Calls):toBe(2)
+		expect(#h.Problems):toBe(0)
+		h.Clock:Advance(60000)
+		expect(#h.Model.Calls):toBe(3)
 		expect(h.Problems[1]):toMatch("^autotitle/no_answer")
 		-- An idle chat costs nothing, also after a failure.
 		h.Clock:Advance(120 * 60000)
-		expect(#h.Model.Calls):toBe(2)
+		expect(#h.Model.Calls):toBe(3)
 		send("and the session")
 		h.Clock:Advance(30 * 60000)
-		expect(#h.Model.Calls):toBe(3)
+		expect(#h.Model.Calls):toBe(4)
 		expect(h:NameOf(s)):toBe("Login button and session cookies")
 	end)
 

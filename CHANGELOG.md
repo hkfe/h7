@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **autotitle no longer floods notices.** It caught up every open chat at
+  once as it loaded, past H7's limit on model calls, and its 24-token cap
+  failed on models that think. autotitle 0.5.3 asks for one title at a
+  time with room to think, retries a failed one once, and shows at most
+  one notice per run.
 - **`/plugin` alone shows a short help, as one notice.** In a window it
   printed `h7 plugin`'s whole usage as about 55 notices, one per row,
   commands a window cannot run included. It now lists the commands a
