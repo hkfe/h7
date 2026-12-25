@@ -5,6 +5,7 @@ members = [
     "server/h7-acp", "server/h7-api", "server/h7-backend", "server/h7-claude", "server/h7-codex", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
+    "server/backends/acp",
     "server/backends/api",
     "server/backends/claude",
     "server/backends/contract",
@@ -48,6 +49,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
+libc = "0.2"
 memchr = "2"
 miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
