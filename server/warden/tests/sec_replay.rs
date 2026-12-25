@@ -161,7 +161,10 @@ fn assert_no_secrets(entries: &[AuditEntry], secrets: &[&[u8]], refs: &[u64]) {
         let shown = format!("{e:?}");
         for s in secrets {
             let hex: String = s.iter().map(|b| format!("{b:02x}")).collect();
-            assert!(!shown.contains(&hex[..32.min(hex.len())]), "token hex in audit: {shown}");
+            assert!(
+                !shown.contains(&hex[..32.min(hex.len())]),
+                "token hex in audit: {shown}"
+            );
             let lossy = String::from_utf8_lossy(s);
             assert!(
                 lossy.len() < 16 || !shown.contains(lossy.as_ref()),
@@ -191,7 +194,9 @@ fn a_ref_sent_on_another_link_is_unknown() {
     let err = call(&f, remote(&f, 2), REMOTE_THREAD, &r).unwrap_err();
     assert_eq!(err, Refusal::GrantUnknownRef);
     assert_eq!(err.code(), "h7/grant_unknown_ref");
-    let Grant::Token(bytes) = &g else { unreachable!() };
+    let Grant::Token(bytes) = &g else {
+        unreachable!()
+    };
     assert_audited(&f, &err, &[bytes], &[rv]);
     assert_eq!(f.audit.last().unwrap().grant, GrantSeen::Ref);
 }
@@ -270,7 +275,9 @@ fn a_token_replayed_by_another_node_is_a_sender_mismatch() {
     let err = call(&f, attic_link, REMOTE_THREAD, &g).unwrap_err();
     assert_eq!(err, Refusal::GrantSenderMismatch("desk".into()));
     assert_eq!(err.code(), "h7/grant_sender_mismatch");
-    let Grant::Token(bytes) = &g else { unreachable!() };
+    let Grant::Token(bytes) = &g else {
+        unreachable!()
+    };
     assert_audited(&f, &err, &[bytes], &[]);
     // The ref is refused the same way: binding runs before the cache.
     let (r, _) = reference(&g);
@@ -350,7 +357,16 @@ fn spawn_limits(children: u32) -> Limits {
 }
 
 fn spawn(f: &Fx, id: MsgId, g: &Grant) -> Result<Admitted, Refusal> {
-    req_check(f, id, Origin::Local, THREAD, FILES, g, &Action::Spawn, NOW_MS)
+    req_check(
+        f,
+        id,
+        Origin::Local,
+        THREAD,
+        FILES,
+        g,
+        &Action::Spawn,
+        NOW_MS,
+    )
 }
 
 #[test]
@@ -397,7 +413,10 @@ fn release_returns_the_slot_once() {
     // Releasing the first again must not free the second's slot.
     f.warden.release(&first);
     assert!(
-        matches!(spawn(&f, MsgId::generate(), &g), Err(Refusal::Concurrency(1))),
+        matches!(
+            spawn(&f, MsgId::generate(), &g),
+            Err(Refusal::Concurrency(1))
+        ),
         "a double release frees a slot it does not own"
     );
     f.warden.release(&second);
@@ -555,7 +574,13 @@ fn a_missing_or_broken_grant_is_coded() {
     assert_eq!(err.code(), "h7/grant_missing");
     assert_audited(&f, &err, &[], &[]);
     let junk = vec![0xA5u8; 200];
-    let err = call(&f, Origin::Local, THREAD, &Grant::Token(Bytes::from(junk.clone()))).unwrap_err();
+    let err = call(
+        &f,
+        Origin::Local,
+        THREAD,
+        &Grant::Token(Bytes::from(junk.clone())),
+    )
+    .unwrap_err();
     assert_eq!(err.code(), "h7/grant_invalid");
     assert_audited(&f, &err, &[&junk], &[]);
     let stranger = Keypair::from_seed(KeyKind::Node, &[9; 32]);
@@ -627,25 +652,54 @@ fn a_follow_up_to_a_closed_cause_is_refused() {
     }
     let s = open(&f, Kind::StreamOpen);
     send(&f, env(Kind::StreamClose, FILES, THREAD).caused_by(s)).unwrap();
-    for kind in [Kind::StreamChunk, Kind::Event, Kind::StreamClose, Kind::Cancel] {
+    for kind in [
+        Kind::StreamChunk,
+        Kind::Event,
+        Kind::StreamClose,
+        Kind::Cancel,
+    ] {
         refused_unknown_cause(&f, env(kind, FILES, THREAD).caused_by(s), "after close");
     }
     let c = open(&f, Kind::Call);
     send(&f, env(Kind::Cancel, THREAD, FILES).caused_by(c)).unwrap();
-    refused_unknown_cause(&f, env(Kind::Reply, FILES, THREAD).caused_by(c), "after cancel");
+    refused_unknown_cause(
+        &f,
+        env(Kind::Reply, FILES, THREAD).caused_by(c),
+        "after cancel",
+    );
 }
 
 #[test]
 fn a_follow_up_in_the_wrong_direction_is_refused() {
     let f = fx();
     let c = open(&f, Kind::Call);
-    refused_unknown_cause(&f, env(Kind::Reply, THREAD, FILES).caused_by(c), "reply by caller");
-    refused_unknown_cause(&f, env(Kind::Cancel, FILES, THREAD).caused_by(c), "cancel by callee");
+    refused_unknown_cause(
+        &f,
+        env(Kind::Reply, THREAD, FILES).caused_by(c),
+        "reply by caller",
+    );
+    refused_unknown_cause(
+        &f,
+        env(Kind::Cancel, FILES, THREAD).caused_by(c),
+        "cancel by callee",
+    );
     let s = open(&f, Kind::StreamOpen);
-    refused_unknown_cause(&f, env(Kind::Event, THREAD, FILES).caused_by(s), "event by subscriber");
-    refused_unknown_cause(&f, env(Kind::Reply, FILES, THREAD).caused_by(s), "reply to a stream");
+    refused_unknown_cause(
+        &f,
+        env(Kind::Event, THREAD, FILES).caused_by(s),
+        "event by subscriber",
+    );
+    refused_unknown_cause(
+        &f,
+        env(Kind::Reply, FILES, THREAD).caused_by(s),
+        "reply to a stream",
+    );
     // A chunk on a plain call is not a stream.
-    refused_unknown_cause(&f, env(Kind::StreamChunk, FILES, THREAD).caused_by(c), "chunk on a call");
+    refused_unknown_cause(
+        &f,
+        env(Kind::StreamChunk, FILES, THREAD).caused_by(c),
+        "chunk on a call",
+    );
 }
 
 #[test]
@@ -661,9 +715,21 @@ fn a_follow_up_from_a_third_actor_is_refused() {
         (Kind::StreamClose, s),
         (Kind::Event, s),
     ] {
-        refused_unknown_cause(&f, env(kind, third, THREAD).caused_by(cause), "third to caller");
-        refused_unknown_cause(&f, env(kind, OTHER_THREAD, FILES).caused_by(cause), "third to callee");
-        refused_unknown_cause(&f, env(kind, FILES, OTHER_THREAD).caused_by(cause), "callee to third");
+        refused_unknown_cause(
+            &f,
+            env(kind, third, THREAD).caused_by(cause),
+            "third to caller",
+        );
+        refused_unknown_cause(
+            &f,
+            env(kind, OTHER_THREAD, FILES).caused_by(cause),
+            "third to callee",
+        );
+        refused_unknown_cause(
+            &f,
+            env(kind, FILES, OTHER_THREAD).caused_by(cause),
+            "callee to third",
+        );
     }
     // The real reply still goes through after all that.
     send(&f, env(Kind::Reply, FILES, THREAD).caused_by(c)).unwrap();

@@ -110,8 +110,16 @@ fn every_refusal_is_listed_and_has_a_next_step() {
     assert_eq!(codes, Refusal::CODES.into_iter().collect::<BTreeSet<_>>());
     for r in &all {
         assert!(is_code(r.code()), "{}", r.code());
-        assert!(!r.next_step().trim().is_empty(), "{} has no next step", r.code());
-        assert!(!r.to_string().trim().is_empty(), "{} has no message", r.code());
+        assert!(
+            !r.next_step().trim().is_empty(),
+            "{} has no next step",
+            r.code()
+        );
+        assert!(
+            !r.to_string().trim().is_empty(),
+            "{} has no message",
+            r.code()
+        );
     }
 }
 
@@ -244,9 +252,13 @@ fn a_parent_level_refuses_with_its_own_code() {
     let chain = [root, child];
     b.admit(&chain, Charge::SpawnChild, 0).unwrap();
     assert_eq!(
-        b.admit(&[root, level(3, BudgetCaps::default())], Charge::SpawnChild, 1)
-            .unwrap_err()
-            .code(),
+        b.admit(
+            &[root, level(3, BudgetCaps::default())],
+            Charge::SpawnChild,
+            1
+        )
+        .unwrap_err()
+        .code(),
         "h7/budget_concurrency",
         "a sibling chain shares the root's slots"
     );
@@ -323,7 +335,10 @@ fn a_reference_collision_keeps_the_first_grant() {
     let c: SenderCache<Sender, u32> = SenderCache::new(2, 2);
     let a: Sender = (1, "t");
     assert!(c.insert(&a, 5, Arc::new(1)));
-    assert!(!c.insert(&a, 5, Arc::new(2)), "a second token with the same ref is not cached");
+    assert!(
+        !c.insert(&a, 5, Arc::new(2)),
+        "a second token with the same ref is not cached"
+    );
     assert_eq!(by_ref(&c, &a, 5), Ok(1), "the first token still answers");
 }
 
@@ -382,7 +397,9 @@ fn vault_errors(dir: &Path) -> Vec<(&'static str, VaultError, &'static str)> {
         ),
         (
             "empty env key",
-            vault.inject(&[("", &name("API_KEY"))], &mut cmd).unwrap_err(),
+            vault
+                .inject(&[("", &name("API_KEY"))], &mut cmd)
+                .unwrap_err(),
             "h7/vault_bad_env_key",
         ),
         (
@@ -569,12 +586,12 @@ fn jail_errors(dir: &Path) -> Vec<(&'static str, JailError)> {
     std::fs::write(dir.join("outside"), "x").unwrap();
     let jail = Jail::new(&dir.join("ws")).unwrap();
     let mut out = vec![
-        (
-            "missing root",
-            Jail::new(&dir.join("nope")).unwrap_err(),
-        ),
+        ("missing root", Jail::new(&dir.join("nope")).unwrap_err()),
         ("file as root", Jail::new(&dir.join("ws/file")).unwrap_err()),
-        ("dot-dot", jail.resolve(Path::new("../outside")).unwrap_err()),
+        (
+            "dot-dot",
+            jail.resolve(Path::new("../outside")).unwrap_err(),
+        ),
         (
             "dot-dot above the top",
             jail.resolve(Path::new("../../../../../../../../../../etc"))
@@ -590,7 +607,10 @@ fn jail_errors(dir: &Path) -> Vec<(&'static str, JailError)> {
     }
     #[cfg(windows)]
     {
-        out.push(("drive-relative", jail.resolve(Path::new("C:x")).unwrap_err()));
+        out.push((
+            "drive-relative",
+            jail.resolve(Path::new("C:x")).unwrap_err(),
+        ));
         out.push((
             "root-relative",
             jail.resolve(Path::new(r"\Windows")).unwrap_err(),
