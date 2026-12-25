@@ -1,0 +1,297 @@
+//! The chats Claude Code keeps: `<claude dir>/projects/<project key>/<session id>.jsonl`.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufReader};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+use serde_json::Value;
+
+use crate::history::transcript::{each_line, user_text};
+use crate::history::{is_project_folder, project_key};
+
+/// What the chat list shows about one chat.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatSummary {
+    /// Claude's session id (the file name).
+    pub id: String,
+    pub title: String,
+    /// The folder the chat ran in, from its first user message.
+    pub cwd: Option<PathBuf>,
+    /// When the file last changed.
+    pub modified: SystemTime,
+    pub path: PathBuf,
+    /// Whether the chat belongs to the folder the list was made for.
+    pub here: bool,
+}
+
+/// All chats, those of `cwd` first, each group newest first. Files with no
+/// user message are left out.
+pub fn list_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
+    let here_key = project_key(cwd);
+    let mut chats = Vec::new();
+    for project in subdirs(&claude_dir.join("projects")) {
+        let here = project
+            .file_name()
+            .is_some_and(|n| is_project_folder(&n.to_string_lossy(), &here_key));
+        for file in jsonl_files(&project) {
+            chats.extend(summarize(&file, here, false));
+        }
+    }
+    chats.sort_by(|a, b| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
+    chats
+}
+
+/// Only the chats of `cwd`, newest first: the other projects' folders are
+/// not even listed.
+pub fn list_folder_chats(claude_dir: &Path, cwd: &Path) -> Vec<ChatSummary> {
+    let key = project_key(cwd);
+    let mut chats: Vec<_> = subdirs(&claude_dir.join("projects"))
+        .filter(|project| {
+            (project.file_name()).is_some_and(|n| is_project_folder(&n.to_string_lossy(), &key))
+        })
+        .flat_map(|project| jsonl_files(&project).collect::<Vec<_>>())
+        .filter_map(|file| summarize(&file, true, false))
+        .collect();
+    chats.sort_by_key(|c| std::cmp::Reverse(c.modified));
+    chats
+}
+
+/// The chat with session id `id`, in any project. Found even with no user
+/// message to title it (the lists leave such a chat out): it is titled by
+/// its id, and its folder is unknown. An id that is not a plain file name
+/// (empty, or with `/`, `\`, `:` or `..`) finds nothing, so no caller can
+/// reach a file outside the projects folder.
+pub fn find_chat(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
+    if !is_chat_id(id) {
+        return None;
+    }
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects"))
+        .map(|project| project.join(&name))
+        .find(|path| path.is_file())
+        .and_then(|path| summarize(&path, false, true))
+}
+
+/// Whether Claude has stored chat `id`, in any folder: one look in each
+/// project, no listing, nothing read. An id that is not a plain file
+/// name has none (see [`find_chat`]).
+pub fn has_chat(claude_dir: &Path, id: &str) -> bool {
+    if !is_chat_id(id) {
+        return false;
+    }
+    let name = format!("{id}.jsonl");
+    subdirs(&claude_dir.join("projects")).any(|project| project.join(&name).is_file())
+}
+
+/// A chat id is a plain file name: it cannot climb out of a project
+/// folder or replace it with an absolute path.
+fn is_chat_id(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['/', '\\', ':']) && !id.contains("..")
+}
+
+/// The ids of every chat stored in Claude's folder, in any folder: one
+/// listing per project, nothing read. An error, not an empty set, when
+/// the projects folder is missing or a listing fails: a caller that drops
+/// what is not listed must not drop everything.
+pub fn chat_ids(claude_dir: &Path) -> io::Result<std::collections::HashSet<String>> {
+    let mut ids = std::collections::HashSet::new();
+    for entry in fs::read_dir(claude_dir.join("projects"))? {
+        let project = entry?.path();
+        if !project.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&project)? {
+            let path = entry?.path();
+            if path.is_file()
+                && path.extension().is_some_and(|e| e == "jsonl")
+                && let Some(stem) = path.file_stem()
+            {
+                ids.insert(stem.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// A chat file's summary. One with no user message is `None`, unless
+/// `untitled` asks for it anyway.
+fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
+    let id = path.file_stem()?.to_string_lossy().into_owned();
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let stamp = (modified, metadata.len());
+    let titled = match cached(path, stamp) {
+        Some(read) => read,
+        None => {
+            let read = read_title(path, &id)?;
+            remember(path, stamp, read.clone());
+            read
+        }
+    };
+    let (title, cwd) = match titled {
+        Some(titled) => titled,
+        None if untitled => (id.clone(), None),
+        None => return None,
+    };
+    Some(ChatSummary {
+        id,
+        title,
+        cwd,
+        modified,
+        path: path.to_path_buf(),
+        here,
+    })
+}
+
+/// A chat file's title and folder; `None` inside when it has no user
+/// message. `None` outside when it cannot be opened.
+type Titled = Option<(String, Option<PathBuf>)>;
+
+/// When a file was last changed and how long it was.
+type Stamp = (SystemTime, u64);
+
+/// What was read from each chat file, with the stamp it had then. A chat
+/// file only grows, and its stamp changes when it does, so a file whose
+/// stamp is unchanged is not read again: a list costs one look at each
+/// file's metadata, not a read of every chat ever stored.
+fn titles_read() -> &'static Mutex<HashMap<PathBuf, (Stamp, Titled)>> {
+    static READ: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Titled)>>> = OnceLock::new();
+    READ.get_or_init(Default::default)
+}
+
+fn cached(path: &Path, stamp: Stamp) -> Option<Titled> {
+    let read = titles_read().lock().unwrap_or_else(|e| e.into_inner());
+    read.get(path)
+        .filter(|(was, _)| *was == stamp)
+        .map(|(_, title)| title.clone())
+}
+
+fn remember(path: &Path, stamp: Stamp, title: Titled) {
+    titles_read()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(path.to_path_buf(), (stamp, title));
+}
+
+fn read_title(path: &Path, id: &str) -> Option<Titled> {
+    let mut titles = Titles::default();
+    let mut cwd = None;
+    // A line that is not UTF-8 skips only itself; a read error keeps what
+    // was read before it.
+    let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
+        titles.read(line, &mut cwd);
+    });
+    Some(titles.best(id).map(|title| (title, cwd)))
+}
+
+/// Title candidates, best first: a name the user gave (`/rename`), Claude
+/// Code's generated title, a `summary` line, the first user message.
+#[derive(Default)]
+struct Titles {
+    custom: Option<String>,
+    ai: Option<String>,
+    summary: Option<String>,
+    first_message: Option<String>,
+    /// A user line was seen, even one with nothing to show as a title.
+    any_user: bool,
+}
+
+impl Titles {
+    fn read(&mut self, line: &str, cwd: &mut Option<PathBuf>) {
+        let wanted = line.contains("\"custom-title\"")
+            || line.contains("\"ai-title\"")
+            || line.contains("\"summary\"")
+            || (self.first_message.is_none() && line.contains("\"user\""));
+        if !wanted {
+            return;
+        }
+        let Some(value) = crate::history::transcript::parse_line(line) else {
+            return;
+        };
+        match value["type"].as_str().unwrap_or_default() {
+            "custom-title" => self.custom = text(&value["customTitle"]),
+            "ai-title" => self.ai = text(&value["aiTitle"]),
+            "summary" => self.summary = self.summary.take().or(text(&value["summary"])),
+            "user" if self.first_message.is_none() && value["isSidechain"] != true => {
+                if let Some(message) = user_text(&value) {
+                    // What the user typed, not the chips that went with it.
+                    let typed = crate::history::context::split_context(&message).1;
+                    self.first_message = Some(typed.to_owned());
+                    *cwd = value["cwd"].as_str().map(PathBuf::from);
+                } else if !self.any_user && value["isMeta"] != true {
+                    *cwd = value["cwd"].as_str().map(PathBuf::from);
+                }
+                self.any_user |= value["isMeta"] != true;
+            }
+            _ => {}
+        }
+    }
+
+    /// `None` when the chat has no user line: nothing to show. One whose
+    /// user lines have no text to show (CLI output only) is titled by its
+    /// id.
+    fn best(self, id: &str) -> Option<String> {
+        if self.first_message.is_none() && !self.any_user {
+            return None;
+        }
+        let given = self.custom.or(self.ai).or(self.summary);
+        let title = given
+            .or(self.first_message)
+            .unwrap_or_else(|| id.to_string());
+        Some(one_line(&title))
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// A title for one row: the first line with text, control characters
+/// gone, runs of spaces made one, and cut to 80 characters as a person
+/// sees them (an emoji or an accented letter is never split), with `…`.
+pub fn one_line(text: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default();
+    let clean: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let words: Vec<&str> = clean.split_whitespace().collect();
+    let line = words.join(" ");
+    let graphemes: Vec<&str> = line.graphemes(true).collect();
+    if graphemes.len() <= MAX_TITLE {
+        return line;
+    }
+    let mut title = graphemes[..MAX_TITLE].concat();
+    title.push('…');
+    title
+}
+
+/// The longest title, in graphemes.
+const MAX_TITLE: usize = 80;
+
+/// The folders directly under `dir`.
+pub(crate) fn subdirs(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    entries(dir).filter(|p| p.is_dir())
+}
+
+/// The chat files directly under a project folder.
+pub(crate) fn jsonl_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    entries(dir).filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "jsonl"))
+}
+
+fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+}

@@ -816,6 +816,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-backend-claude"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "h7-backend-contract"
 version = "0.5.0"
 dependencies = [
