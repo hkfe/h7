@@ -16,23 +16,28 @@ use crate::service::Caller;
 /// How many times a send waits out `Busy` before it gives up.
 const BUSY_TRIES: u32 = 50;
 
+/// One awaited reply: the address the call went to, and where its body goes.
+type Waiter = (Address, oneshot::Sender<Body>);
+
 /// Replies awaited by their call's id.
 #[derive(Clone, Default)]
 pub struct Pending {
-    waiting: Arc<Mutex<HashMap<MsgId, oneshot::Sender<Body>>>>,
+    waiting: Arc<Mutex<HashMap<MsgId, Waiter>>>,
 }
 
 impl Pending {
     /// A poisoned lock still holds a usable map: a waiter is never dropped
     /// because another task panicked.
-    fn map(&self) -> MutexGuard<'_, HashMap<MsgId, oneshot::Sender<Body>>> {
+    fn map(&self) -> MutexGuard<'_, HashMap<MsgId, Waiter>> {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn wait(&self, id: MsgId) -> oneshot::Receiver<Body> {
+    /// Waits for the reply to call `id`, sent to `to`. The guard forgets the
+    /// call when it drops, so a cancelled call never leaves an entry behind.
+    fn wait(&self, id: MsgId, to: Address) -> (Waiting<'_>, oneshot::Receiver<Body>) {
         let (tx, rx) = oneshot::channel();
-        self.map().insert(id, tx);
-        rx
+        self.map().insert(id, (to, tx));
+        (Waiting { pending: self, id }, rx)
     }
 
     fn forget(&self, id: &MsgId) {
@@ -40,10 +45,30 @@ impl Pending {
     }
 
     /// Hands a reply body to the task waiting for `cause`; false when none waits.
+    /// It does not check who replied: only the owner of the caller's `from`
+    /// address may use it (a test, or a detached caller's owner). The actor
+    /// uses [`Pending::complete_from`].
     pub fn complete(&self, cause: MsgId, body: Body) -> bool {
-        let tx = self.map().remove(&cause);
-        match tx {
-            Some(tx) => tx.send(body).is_ok(),
+        let waiter = self.map().remove(&cause);
+        match waiter {
+            Some((_, tx)) => tx.send(body).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Like [`Pending::complete`], but only for a reply from the address the
+    /// call went to. A reply from anyone else with a matching `cause` is
+    /// ignored (false) and the call keeps waiting for the real one.
+    pub fn complete_from(&self, from: &Address, cause: MsgId, body: Body) -> bool {
+        let waiter = {
+            let mut map = self.map();
+            match map.get(&cause) {
+                Some((to, _)) if to == from => map.remove(&cause),
+                _ => None,
+            }
+        };
+        match waiter {
+            Some((_, tx)) => tx.send(body).is_ok(),
             None => false,
         }
     }
@@ -55,6 +80,19 @@ impl Pending {
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// Forgets its call when dropped: on success, error, timeout, or when the
+/// call's future is dropped before it ends (cancelled task, shutdown).
+struct Waiting<'a> {
+    pending: &'a Pending,
+    id: MsgId,
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.pending.forget(&self.id);
     }
 }
 
@@ -104,17 +142,27 @@ impl LetterCaller {
         LetterCaller { out: Out::Router { router, from }, grant, cause: None, pending, timeout }
     }
 
+    /// Caused by `cause` (one trace, spec 10.3), for a detached caller that
+    /// acts for a letter.
+    pub fn caused_by(mut self, cause: MsgId) -> LetterCaller {
+        self.cause = Some(cause);
+        self
+    }
+
+    /// Sends, waiting out `Busy` at most [`BUSY_TRIES`] times in all (the
+    /// same budget as the actor's replies); the last `Busy` is returned.
     async fn send_waiting(&self, mut letter: Letter) -> Result<(), SendError> {
-        for _ in 0..BUSY_TRIES {
+        let mut tries = 1;
+        loop {
             match self.out.send(letter) {
-                Err(SendError::Busy { retry_after, letter: back }) => {
+                Err(SendError::Busy { retry_after, letter: back }) if tries < BUSY_TRIES => {
+                    tries += 1;
                     tokio::time::sleep(retry_after).await;
                     letter = *back;
                 }
                 other => return other,
             }
         }
-        self.out.send(letter)
     }
 }
 
@@ -135,22 +183,24 @@ impl Caller for LetterCaller {
             if let Some(cause) = self.cause {
                 letter = letter.caused_by(cause);
             }
-            let id = letter.id;
-            // Wait before sending, so a fast reply cannot race past us.
-            let rx = self.pending.wait(id);
+            // Wait before sending, so a fast reply cannot race past us. The
+            // guard forgets the call on every way out, a dropped future too.
+            let (_waiting, rx) = self.pending.wait(letter.id, letter.to.clone());
             if let Err(e) = self.send_waiting(letter).await {
-                self.pending.forget(&id);
                 return Err(match e {
                     SendError::Refused { code, message } => ServiceError::new(code, message, "check the grant"),
-                    _ => failed(service, method),
+                    other => {
+                        // No route (the service is not running), still busy, or
+                        // the kernel stopped: the person sees "did not answer",
+                        // the log says why. Never the payload or the grant.
+                        tracing::debug!(service, method, error = %other, "command call not sent");
+                        failed(service, method)
+                    }
                 });
             }
             let body = match tokio::time::timeout(self.timeout, rx).await {
                 Ok(Ok(body)) => body,
-                _ => {
-                    self.pending.forget(&id);
-                    return Err(failed(service, method));
-                }
+                _ => return Err(failed(service, method)),
             };
             let reply = match body.get::<Reply>() {
                 Some(r) => r.clone(),

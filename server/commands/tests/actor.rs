@@ -62,27 +62,64 @@ impl Behaviour for FakePlugins {
     }
 }
 
+/// A plugins service that holds each call and hands it to the test, which
+/// replies when it chooses (through the actor's own `Ctx`).
+struct Holder(mpsc::UnboundedSender<(Ctx, Letter)>);
+impl Behaviour for Holder {
+    fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+        let _ = self.0.send((ctx.clone(), letter));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn one_plugin() -> Body {
+    let list = ListReply {
+        plugins: vec![PluginInfo {
+            name: "manager".into(),
+            version: "1.2.0".into(),
+            status: "running".into(),
+            runs: "lazy".into(),
+            origin: "registry".into(),
+            restarts: 0,
+            code: String::new(),
+            message: String::new(),
+        }],
+    };
+    Body::wire(Reply { result: Some(ReplyResult::Ok(list.encode_to_vec())) }.encode_to_vec())
+}
+
 struct Fx {
     kernel: Kernel,
     node: Address,
     probe: Address,
     replies: mpsc::UnboundedReceiver<Letter>,
+    /// The commands actor's shared `Pending`.
+    pending: h7_commands::calls::Pending,
     _store: h7_store::Store,
     _home: tempfile::TempDir,
 }
 
 async fn start(timeout: Duration) -> Fx {
+    start_with(timeout, h7_commands::actor::DEFAULT_MAX_RUNNING).await
+}
+
+async fn start_with(timeout: Duration, max_running: usize) -> Fx {
     let home = tempfile::tempdir().unwrap();
     let store = h7_store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
     let kernel = Kernel::start(KernelConfig::new(Arc::new(store.logs().clone()), Arc::new(AllowAll))).unwrap();
     let node = Address::new("o", "n").unwrap();
     let svc = Arc::new(Commands::new(About::of_this_build("0.6.0"), home.path().join("logs")));
     let commands = address(&node).unwrap();
-    kernel.register(AddrPattern::exact(&commands), Arc::new(CommandsFactory::new(svc).with_call_timeout(timeout)));
+    let factory = CommandsFactory::new(svc).with_call_timeout(timeout).with_max_running(max_running);
+    let pending = factory.pending();
+    kernel.register(AddrPattern::exact(&commands), Arc::new(factory));
     let probe = node.child("client", "probe").unwrap();
     let (tx, replies) = mpsc::unbounded_channel();
     kernel.register(AddrPattern::exact(&probe), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }));
-    Fx { kernel, node, probe, replies, _store: store, _home: home }
+    Fx { kernel, node, probe, replies, pending, _store: store, _home: home }
 }
 
 fn call(fx: &Fx, method: &str, args: Vec<u8>, grant: Grant) -> h7_kernel::MsgId {
@@ -180,4 +217,92 @@ async fn calls_out_carry_the_callers_grant_and_get_their_reply() {
     assert_eq!(ListReply::decode(bytes.as_slice()).unwrap().plugins[0].name, "manager");
     assert_eq!(grants.recv().await.unwrap(), Grant::Token(Bytes::from_static(b"alice")));
     assert_eq!(pending.len(), 0);
+}
+
+#[tokio::test]
+async fn past_the_cap_a_call_is_answered_busy() {
+    let mut fx = start_with(Duration::from_secs(5), 0).await;
+    let id = call(&fx, "run", run_args("/version"), Grant::None);
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    assert_eq!(e.code, "h7/busy");
+}
+
+#[tokio::test]
+async fn a_finished_call_frees_its_slot() {
+    let mut fx = start_with(Duration::from_secs(5), 1).await;
+    for _ in 0..3 {
+        let id = call(&fx, "run", run_args("/version"), Grant::None);
+        let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else { panic!("not ok") };
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_call_leaves_no_waiter() {
+    use h7_commands::calls::{LetterCaller, Pending};
+    use h7_commands::service::Caller;
+    let fx = start(Duration::from_secs(5)).await;
+    let silent = fx.node.child("svc", "silent").unwrap();
+    let (tx, mut seen) = mpsc::unbounded_channel();
+    fx.kernel.register(AddrPattern::exact(&silent), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }));
+    let pending = Pending::default();
+    let caller = LetterCaller::detached(fx.kernel.router(), fx.probe.clone(), Grant::None, pending.clone(), Duration::from_secs(30));
+    {
+        let fut = caller.call("silent", "list", Vec::new());
+        tokio::pin!(fut);
+        // Drive it until the call is out and waiting, then drop it.
+        tokio::select! {
+            _ = &mut fut => panic!("the silent service answered"),
+            got = seen.recv() => assert!(got.is_some()),
+        }
+        assert_eq!(pending.len(), 1);
+    }
+    assert!(pending.is_empty());
+}
+
+#[tokio::test]
+async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across_a_park() {
+    use h7_commands::calls::LetterCaller;
+    use h7_commands::service::Caller;
+    let mut fx = start(Duration::from_secs(10)).await;
+    let commands = address(&fx.node).unwrap();
+    let (htx, mut held) = mpsc::unbounded_channel();
+    let plugins = fx.node.child("svc", "plugins").unwrap();
+    fx.kernel.register(AddrPattern::exact(&plugins), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Holder(htx.clone())) }));
+    // Wake svc/commands, so there is an incarnation to park later.
+    let id = call(&fx, "run", run_args("/version"), Grant::None);
+    let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else { panic!("not ok") };
+
+    // A call out from the actor's address, as a command makes it for a
+    // client's letter: the client's grant, caused by the client's letter.
+    let client_letter = h7_kernel::MsgId::generate();
+    let caller = LetterCaller::detached(
+        fx.kernel.router(),
+        commands.clone(),
+        Grant::Token(Bytes::from_static(b"alice")),
+        fx.pending.clone(),
+        Duration::from_secs(10),
+    )
+    .caused_by(client_letter);
+    let out = tokio::spawn(async move { caller.call("plugins", "list", Vec::new()).await });
+    let (pctx, letter) = tokio::time::timeout(Duration::from_secs(10), held.recv()).await.unwrap().unwrap();
+    assert_eq!(letter.kind, Kind::Call);
+    assert_eq!(letter.from, commands);
+    assert_eq!(letter.grant, Grant::Token(Bytes::from_static(b"alice")));
+    assert_eq!(letter.cause, Some(client_letter));
+    assert_eq!(fx.pending.len(), 1);
+
+    // A reply with the right cause from someone else is ignored.
+    let spoof = Envelope::new(Kind::Reply, fx.probe.clone(), commands.clone(), Body::wire(Vec::new())).caused_by(letter.id);
+    fx.kernel.router().send(spoof).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(fx.pending.len(), 1);
+    assert!(!out.is_finished());
+
+    // Park svc/commands mid-call; the real reply wakes a new incarnation,
+    // which shares the waiting call.
+    let _ = fx.kernel.park(&commands).await.unwrap();
+    pctx.reply(&letter, one_plugin()).unwrap();
+    let bytes = tokio::time::timeout(Duration::from_secs(10), out).await.unwrap().unwrap().unwrap();
+    assert_eq!(ListReply::decode(bytes.as_slice()).unwrap().plugins[0].name, "manager");
+    assert!(fx.pending.is_empty());
 }
