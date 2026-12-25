@@ -4,7 +4,7 @@ mod common;
 
 use std::path::Path;
 
-use h7_services_gen::{ir, load, validate};
+use h7_services_gen::{build, ir, load, lock, validate};
 
 fn schema_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema")
@@ -44,8 +44,15 @@ fn the_readme_examples_parse_lower_and_validate() {
     assert_eq!(validate::validate(&ir), vec![]);
 }
 
+/// Schema tasks rerun the generator with `--write-lock`; a lock that is
+/// behind the schema (or was edited by hand) fails here.
 #[test]
-fn the_real_lock_starts_empty() {
-    let text = std::fs::read_to_string(schema_dir().join("fields.lock")).unwrap();
-    assert!(toml::from_str::<toml::Table>(&text).unwrap().is_empty());
+fn the_real_lock_is_current() {
+    let ir = build::load_valid(&schema_dir()).unwrap();
+    let old = lock::read(&schema_dir().join("fields.lock")).unwrap();
+    let new = lock::check(&ir, &old).unwrap();
+    assert!(
+        new == old,
+        "fields.lock is stale: rerun h7-services-gen with --write-lock"
+    );
 }
