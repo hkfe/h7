@@ -32,15 +32,25 @@ async fn a_failed_wake_takes_the_actor_failed_path() {
     store.fail_heads(1);
     // Queued before the actor first runs (current-thread runtime): all
     // three wait behind the failing wake.
-    let replies: Vec<_> = (0..3).map(|i| append(&fx.kernel, &t, &format!("{i}")).unwrap()).collect();
+    let replies: Vec<_> = (0..3)
+        .map(|i| append(&fx.kernel, &t, &format!("{i}")).unwrap())
+        .collect();
     for rx in replies {
         assert!(rx.await.is_err(), "dropped with the failed incarnation");
     }
     assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
     let failed = &fx.notices.of(codes::ACTOR_FAILED)[0];
     assert_eq!(failed.addr, t);
-    assert!(failed.detail.contains("could not rebuild its state"), "{}", failed.detail);
-    assert!(failed.detail.contains("injected store fault"), "{}", failed.detail);
+    assert!(
+        failed.detail.contains("could not rebuild its state"),
+        "{}",
+        failed.detail
+    );
+    assert!(
+        failed.detail.contains("injected store fault"),
+        "{}",
+        failed.detail
+    );
     assert!(fx.notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
     let lost = &fx.notices.of(codes::ACTOR_UNDELIVERED)[0];
     assert!(lost.detail.starts_with("3 "), "{}", lost.detail);
@@ -49,10 +59,21 @@ async fn a_failed_wake_takes_the_actor_failed_path() {
         s.failures == 1 && s.undelivered == 3
     })
     .await;
-    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 0, "an escape is not a restart in place");
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_RESTARTED),
+        0,
+        "an escape is not a restart in place"
+    );
     until("forgotten", || fx.kernel.presence(&t) == Presence::Parked).await;
-    assert_eq!(append_ok(&fx.kernel, &t, "healed").await, 1, "the next letter wakes a fresh incarnation");
-    until("supervisor bookkeeping settles", || fx.kernel.stats().tracked == 1).await;
+    assert_eq!(
+        append_ok(&fx.kernel, &t, "healed").await,
+        1,
+        "the next letter wakes a fresh incarnation"
+    );
+    until("supervisor bookkeeping settles", || {
+        fx.kernel.stats().tracked == 1
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -64,8 +85,16 @@ async fn a_panicking_wake_is_caught_and_reported() {
     assert!(rx.await.is_err());
     assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
     let failed = &fx.notices.of(codes::ACTOR_FAILED)[0];
-    assert!(failed.detail.contains("panicked while rebuilding"), "{}", failed.detail);
-    assert!(failed.detail.contains("injected panic in head"), "{}", failed.detail);
+    assert!(
+        failed.detail.contains("panicked while rebuilding"),
+        "{}",
+        failed.detail
+    );
+    assert!(
+        failed.detail.contains("injected panic in head"),
+        "{}",
+        failed.detail
+    );
     until("forgotten", || fx.kernel.presence(&t) == Presence::Parked).await;
     assert_eq!(append_ok(&fx.kernel, &t, "healed").await, 1);
 }
@@ -82,11 +111,23 @@ async fn a_failed_rebuild_after_a_panic_escapes_and_is_charged_once() {
     let queued = append(&fx.kernel, &t, "b").unwrap();
     assert!(queued.await.is_err(), "queued behind the failed rebuild");
     assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
-    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 1, "the panic restarted in place first");
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_RESTARTED),
+        1,
+        "the panic restarted in place first"
+    );
     assert!(fx.notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
     until("forgotten", || fx.kernel.presence(&t) == Presence::Parked).await;
-    assert_eq!(fx.notices.count(codes::ACTOR_COLD), 0, "one failure, one charge");
-    assert_eq!(append_ok(&fx.kernel, &t, "c").await, 2, "rebuilt from the store: only `a` was written");
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_COLD),
+        0,
+        "one failure, one charge"
+    );
+    assert_eq!(
+        append_ok(&fx.kernel, &t, "c").await,
+        2,
+        "rebuilt from the store: only `a` was written"
+    );
 }
 
 #[tokio::test]
@@ -100,7 +141,10 @@ async fn repeated_escapes_hold_the_address() {
         assert!(fx.notices.wait_for(codes::ACTOR_FAILED, n).await);
         until("forgotten", || fx.kernel.presence(&t) != Presence::Live).await;
     }
-    assert!(fx.notices.wait_for(codes::ACTOR_COLD, 1).await, "the second escape is past a budget of 1");
+    assert!(
+        fx.notices.wait_for(codes::ACTOR_COLD, 1).await,
+        "the second escape is past a budget of 1"
+    );
     assert!(matches!(fx.kernel.presence(&t), Presence::Cold { .. }));
     let err = append(&fx.kernel, &t, "held").unwrap_err();
     assert!(matches!(err, SendError::Busy { retry_after, .. } if retry_after <= MIN_HOLD));
