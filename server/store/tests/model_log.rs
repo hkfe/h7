@@ -442,8 +442,16 @@ impl Run {
             s.bad_logs(),
             s.last_bad_log()
         );
-        ensure!(s.idx_errors() == 0, "after {op:?}: idx_errors {}", s.idx_errors());
-        ensure!(s.torn_tails() == 0, "after {op:?}: torn_tails {}", s.torn_tails());
+        ensure!(
+            s.idx_errors() == 0,
+            "after {op:?}: idx_errors {}",
+            s.idx_errors()
+        );
+        ensure!(
+            s.torn_tails() == 0,
+            "after {op:?}: torn_tails {}",
+            s.torn_tails()
+        );
         ensure!(
             s.checkpoint_loads() == self.cp_loads,
             "after {op:?}: checkpoint_loads {}, model expects {}",
@@ -465,7 +473,10 @@ impl Run {
             let a = &self.addrs[t];
             let got = self.s().head(a).await.map_err(|e| format!("head: {e}"))?;
             let want = self.model[t].head(a);
-            ensure!(got == want, "{what}: head of {a} is {got:?}, model {want:?}");
+            ensure!(
+                got == want,
+                "{what}: head of {a} is {got:?}, model {want:?}"
+            );
             let got = self
                 .s()
                 .durable_head(a)
@@ -487,8 +498,8 @@ impl Run {
                 taint,
                 with_cause,
             } => {
-                let mut new = NewEntry::new(actor(), "user", Bytes::from(payload.clone()))
-                    .with_taint(*taint);
+                let mut new =
+                    NewEntry::new(actor(), "user", Bytes::from(payload.clone())).with_taint(*taint);
                 if *with_cause {
                     let n = self.model[*t].entries.len() as u8;
                     new = new.caused_by(MsgId::from_bytes([n.wrapping_add(1); 16]));
@@ -512,7 +523,10 @@ impl Run {
                 self.read_touch(*t);
                 let got = self.s().durable_head(&a).await.map_err(|e| e.to_string())?;
                 let want = self.model[*t].durable_head(&a);
-                ensure!(got == want, "after flush, durable head of {a} {got:?} != {want:?}");
+                ensure!(
+                    got == want,
+                    "after flush, durable head of {a} {got:?} != {want:?}"
+                );
             }
             Op::FlushAll => {
                 self.s()
@@ -553,7 +567,10 @@ impl Run {
                     .await
                     .map_err(|e| format!("durable_head: {e}"))?;
                 let want = self.model[*t].durable_head(a);
-                ensure!(got == want, "durable head of {a} is {got:?}, model {want:?}");
+                ensure!(
+                    got == want,
+                    "durable head of {a} is {got:?}, model {want:?}"
+                );
             }
             Op::Verify { t } => {
                 self.read_touch(*t);
@@ -605,11 +622,7 @@ impl Run {
                 for t in 0..THREADS {
                     let a = self.addrs[t].clone();
                     self.read_touch(t);
-                    let (seq, hash) = self
-                        .s()
-                        .head(&a)
-                        .await
-                        .map_err(|e| format!("head: {e}"))?;
+                    let (seq, hash) = self.s().head(&a).await.map_err(|e| format!("head: {e}"))?;
                     let m = &self.model[t];
                     let n = seq as usize;
                     ensure!(
@@ -653,7 +666,9 @@ fn run_case(case: &Case) -> Result<u64, String> {
     rt.block_on(async {
         let mut run = Run::new(case)?;
         for (i, op) in case.ops.iter().enumerate() {
-            run.step(op).await.map_err(|e| format!("op {i} {op:?}: {e}"))?;
+            run.step(op)
+                .await
+                .map_err(|e| format!("op {i} {op:?}: {e}"))?;
         }
         Ok::<u64, String>(run.busy)
     })
@@ -689,7 +704,9 @@ fn log_store_matches_its_model() {
             ran.load(Ordering::Relaxed),
             busy.load(Ordering::Relaxed)
         ),
-        Err(TestError::Fail(why, case)) => panic!("log model failed: {why}\nshrunk case: {case:#?}"),
+        Err(TestError::Fail(why, case)) => {
+            panic!("log model failed: {why}\nshrunk case: {case:#?}")
+        }
         Err(e) => panic!("log model: {e}"),
     }
 }
