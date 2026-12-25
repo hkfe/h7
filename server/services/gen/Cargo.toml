@@ -24,5 +24,9 @@ tempfile.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+prost-reflect.workspace = true
+
 [lints]
 workspace = true
