@@ -1,0 +1,401 @@
+//! `<home>/plugins/lock.json`: what is installed from the registry.
+//! Ported from 0.5's `server/h7-server/src/seed.rs` without seeding: H7
+//! ships no plugins (spec 12).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+/// What 0.5 recorded its seeded defaults as. 0.6 ships none, but a lock
+/// carried over from 0.5 may name it.
+const FROM_DEFAULTS: &str = "default";
+
+/// What is installed, and the defaults a 0.5 user removed.
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct Lock {
+    #[serde(default = "lock_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub plugins: BTreeMap<String, Entry>,
+    /// Defaults the user removed in 0.5. Kept as written.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// Keys a newer H7 wrote, kept as they are.
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
+}
+
+/// A lockfile without `version` is the first format.
+fn lock_version() -> u32 {
+    1
+}
+
+/// The lockfile format this H7 writes. Version 2 adds optional fields per
+/// entry (`explicit`, `installed_at`, `pinned`, `dependencies`, `commit`,
+/// `api`, `registry`); a version-1 reader ignores them and keeps them.
+pub const LOCK_VERSION: u32 = 2;
+
+/// What a version-1 lock is read as: an installed plugin that is not a
+/// default was asked for by the user (a version-1 lock cannot tell), at an
+/// unknown time.
+pub const UNKNOWN_TIME: &str = "1970-01-01T00:00:00Z";
+
+/// Fields of an entry that describe where its files came from: they go
+/// when the files are replaced.
+const OF_THE_FILES: &[&str] = &["commit", "registry", "dependencies", "api", "pinned"];
+
+impl Lock {
+    /// A version-1 lock, as version 2.
+    fn upgrade(&mut self) {
+        if self.version >= LOCK_VERSION {
+            return;
+        }
+        for entry in self.plugins.values_mut() {
+            if entry.source != FROM_DEFAULTS {
+                entry.other.entry("explicit".into()).or_insert(true.into());
+            }
+            (entry.other.entry("installed_at".into())).or_insert(UNKNOWN_TIME.into());
+        }
+        self.version = LOCK_VERSION;
+    }
+
+    /// Records `name` as `fresh` describes it, keeping what the old entry
+    /// had that is not about its old files (fields a newer H7 wrote, say).
+    pub fn record(&mut self, name: String, fresh: Entry) {
+        let mut entry = fresh;
+        let mut when = now_rfc3339();
+        if let Some(old) = self.plugins.remove(&name) {
+            let mut kept = old.other;
+            kept.retain(|k, _| !OF_THE_FILES.contains(&k.as_str()));
+            kept.extend(std::mem::take(&mut entry.other));
+            entry.other = kept;
+            // Written by an older H7: when is unknown.
+            when = UNKNOWN_TIME.into();
+        }
+        (entry.other.entry("installed_at".into())).or_insert(when.into());
+        self.plugins.insert(name, entry);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Entry {
+    #[serde(default)]
+    pub version: String,
+    /// A hash of the files as installed; empty when none was taken.
+    #[serde(default)]
+    pub hash: String,
+    /// `registry` (or `default`, in a lock 0.5 wrote).
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
+}
+
+impl Entry {
+    /// Kept at the version it has.
+    pub fn pinned(&self) -> bool {
+        self.other.get("pinned").and_then(|v| v.as_bool()) == Some(true)
+    }
+}
+
+/// The time now as `2026-12-18T03:04:05Z`.
+pub fn now_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    utc(secs)
+}
+
+/// Seconds since 1970 as an RFC 3339 time in UTC.
+fn utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        rest / 3_600,
+        rest % 3_600 / 60,
+        rest % 60
+    )
+}
+
+/// `<home>/plugins`: installed plugins and `lock.json`; dot folders are
+/// the installer's.
+pub fn plugins_dir(home: &Path) -> PathBuf {
+    home.join("plugins")
+}
+
+fn lock_path(home: &Path) -> PathBuf {
+    plugins_dir(home).join("lock.json")
+}
+
+/// The lockfile; a missing one is empty.
+/// A version-1 lock is read as version 2.
+pub fn read(home: &Path) -> io::Result<Lock> {
+    match fs::read_to_string(lock_path(home)) {
+        Ok(text) => {
+            let mut lock: Lock = serde_json::from_str(&text).map_err(io::Error::other)?;
+            lock.upgrade();
+            Ok(lock)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        }),
+        Err(e) => Err(e),
+    }
+}
+
+/// The lockfile, or a fresh one: one that does not parse is moved aside
+/// as `lock.json.bad`, with a line saying so.
+pub fn read_or_recover(home: &Path) -> io::Result<(Lock, Option<String>)> {
+    match read(home) {
+        Ok(lock) => Ok((lock, None)),
+        Err(e) if matches!(e.kind(), io::ErrorKind::Other | io::ErrorKind::InvalidData) => {
+            let bad = plugins_dir(home).join("lock.json.bad");
+            fs::rename(lock_path(home), &bad)?;
+            let lock = Lock {
+                version: LOCK_VERSION,
+                ..Lock::default()
+            };
+            let note = format!(
+                "lock.json could not be read ({e}): it is now lock.json.bad, and a new one was made"
+            );
+            Ok((lock, Some(note)))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Writes the lockfile whole (see [`h7_store::atomic::write`]): a reader,
+/// or a crash, never leaves half of it, and a full disk shows as for any
+/// write. Called with the plugins lock held, so the temporary files of
+/// lockfile writers killed before their rename are removed first.
+pub fn write(home: &Path, lock: &Lock) -> io::Result<()> {
+    let path = lock_path(home);
+    fs::create_dir_all(plugins_dir(home))?;
+    remove_lock_temps(&plugins_dir(home));
+    let mut text = serde_json::to_string_pretty(lock).map_err(io::Error::other)?;
+    text.push('\n');
+    h7_store::atomic::write(&path, text.as_bytes())
+}
+
+/// Removes the lockfile's temporary files in `dir` that killed writers
+/// of this server left: `lock.json.<pid>-<n>.tmp`, and
+/// `lock.json.<pid>.<n>.tmp` of earlier versions. No other file.
+fn remove_lock_temps(dir: &Path) {
+    h7_store::atomic::remove_temps(dir, |name| name == "lock.json");
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let earlier = (name.strip_prefix("lock.json."))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(pid, n)| digits(pid) && digits(n));
+        if earlier {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn home() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn entry(version: &str) -> Entry {
+        Entry {
+            version: version.into(),
+            hash: String::new(),
+            source: "registry".into(),
+            requires: Vec::new(),
+            other: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_lockfile_is_written_whole_and_killed_writers_temps_go() {
+        let home = home();
+        let dir = plugins_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        // Left by writers killed before their rename, this version's and
+        // an earlier one's; the others are not this server's.
+        let ours = ["lock.json.41-0.tmp", "lock.json.42.7.tmp"];
+        let theirs = [
+            "lock.json.43-ab12cd34.tmp",
+            "notes.json.44-0.tmp",
+            "lock.json.x.1.tmp",
+        ];
+        for name in ours.iter().chain(&theirs) {
+            fs::write(dir.join(name), "{").unwrap();
+        }
+        let lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        write(home.path(), &lock).unwrap();
+        assert_eq!(read(home.path()).unwrap().version, LOCK_VERSION);
+        let mut left: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        let mut want: Vec<String> = theirs.iter().map(|s| s.to_string()).collect();
+        want.push("lock.json".into());
+        want.sort();
+        assert_eq!(left, want);
+    }
+
+    #[test]
+    fn an_entry_without_hash_or_source_still_reads() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        fs::write(
+            lock_path(home.path()),
+            r#"{"version":1,"plugins":{"mine":{"version":"1"}}}"#,
+        )
+        .unwrap();
+        let lock = read(home.path()).unwrap();
+        assert_eq!(lock.plugins["mine"].source, "");
+        assert_eq!(lock.plugins["mine"].hash, "");
+    }
+
+    #[test]
+    fn a_version_1_lock_reads_as_version_2() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        let v1 = r#"{"plugins": {
+            "motion": {"version": "1.0.0", "hash": "x", "source": "default"},
+            "mine": {"version": "0.1.0", "hash": "y", "source": "registry", "requires": []},
+            "dep": {"version": "0.2.0", "hash": "z", "source": "registry", "explicit": false}
+        }, "removed": []}"#;
+        fs::write(lock_path(home.path()), v1).unwrap();
+        let lock = read(home.path()).unwrap();
+        assert_eq!(lock.version, 2);
+        let mine = &lock.plugins["mine"].other;
+        assert_eq!(mine["explicit"], true);
+        assert_eq!(mine["installed_at"], UNKNOWN_TIME);
+        assert!(!lock.plugins["motion"].other.contains_key("explicit"));
+        // What a version-1 lock already said stays.
+        assert_eq!(lock.plugins["dep"].other["explicit"], false);
+    }
+
+    #[test]
+    fn utc_times() {
+        assert_eq!(utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(utc(1_797_564_645), "2026-12-18T03:30:45Z");
+    }
+
+    #[test]
+    fn an_unknown_key_in_the_lockfile_survives() {
+        let home = home();
+        fs::create_dir_all(plugins_dir(home.path())).unwrap();
+        let path = lock_path(home.path());
+        fs::write(
+            &path,
+            r#"{"version": 2, "registry": "somewhere",
+                "plugins": {"git": {"version": "1.0.0", "source": "registry", "ref": "master"}}}"#,
+        )
+        .unwrap();
+        let lock = read(home.path()).unwrap();
+        write(home.path(), &lock).unwrap();
+        let after: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["registry"], "somewhere");
+        assert_eq!(after["plugins"]["git"]["ref"], "master");
+    }
+
+    #[test]
+    fn a_lockfile_that_does_not_parse_is_set_aside_and_a_new_one_made() {
+        let home = home();
+        let dir = plugins_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(lock_path(home.path()), "{\"plugins\": {").unwrap();
+        assert!(read(home.path()).is_err());
+        let (lock, note) = read_or_recover(home.path()).unwrap();
+        assert_eq!(
+            lock,
+            Lock {
+                version: LOCK_VERSION,
+                ..Lock::default()
+            }
+        );
+        let note = note.unwrap();
+        assert!(note.starts_with("lock.json could not be read"), "{note}");
+        assert!(dir.join("lock.json.bad").is_file());
+        assert!(!lock_path(home.path()).exists());
+        // A good one reads with no note.
+        write(home.path(), &lock).unwrap();
+        assert_eq!(read_or_recover(home.path()).unwrap().1, None);
+    }
+
+    #[test]
+    fn recording_keeps_unknown_fields_and_drops_those_of_the_old_files() {
+        let mut lock = Lock {
+            version: LOCK_VERSION,
+            ..Lock::default()
+        };
+        lock.record("fresh".into(), entry("1.0.0"));
+        let when = lock.plugins["fresh"].other["installed_at"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(when, UNKNOWN_TIME);
+        assert!(
+            when.ends_with('Z') && when.len() == UNKNOWN_TIME.len(),
+            "{when}"
+        );
+
+        let mut old = entry("1.0.0");
+        old.other.insert("ref".into(), "master".into());
+        old.other.insert("commit".into(), "abc".into());
+        old.other.insert("pinned".into(), true.into());
+        old.other
+            .insert("installed_at".into(), "2026-01-01T00:00:00Z".into());
+        lock.plugins.insert("git".into(), old);
+        assert!(lock.plugins["git"].pinned());
+        let mut fresh = entry("2.0.0");
+        fresh.other.insert("explicit".into(), true.into());
+        lock.record("git".into(), fresh);
+        let git = &lock.plugins["git"];
+        assert_eq!(git.version, "2.0.0");
+        assert_eq!(git.other["ref"], "master");
+        assert_eq!(git.other["explicit"], true);
+        assert_eq!(git.other["installed_at"], "2026-01-01T00:00:00Z");
+        assert!(!git.other.contains_key("commit"));
+        assert!(!git.pinned());
+
+        // An old entry without a time is from an older H7: unknown.
+        lock.plugins.insert("older".into(), entry("0.1.0"));
+        lock.record("older".into(), entry("0.2.0"));
+        assert_eq!(lock.plugins["older"].other["installed_at"], UNKNOWN_TIME);
+    }
+
+    #[test]
+    fn the_plugins_folder_is_plugins_in_the_home() {
+        let home = Path::new("h");
+        assert_eq!(plugins_dir(home), home.join("plugins"));
+        assert_eq!(lock_path(home), home.join("plugins").join("lock.json"));
+    }
+}
