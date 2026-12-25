@@ -6,8 +6,10 @@ use std::fmt::Write as _;
 
 use heck::ToUpperCamelCase;
 
-use crate::emit::{HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident};
-use crate::ir::{BUILTIN_ERRORS, ErrorInfo, IrField, Ir, Requires, Service, package};
+use crate::emit::{
+    HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident,
+};
+use crate::ir::{BUILTIN_ERRORS, ErrorInfo, Ir, IrField, Requires, Service, package};
 use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
 use crate::types::{FieldType, Per, Scalar, TypeRef};
 
@@ -295,7 +297,11 @@ fn visibility(v: Visibility) -> &'static str {
 }
 
 fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
-    let refs = items.iter().map(|i| format!("&{i}")).collect::<Vec<_>>().join(", ");
+    let refs = items
+        .iter()
+        .map(|i| format!("&{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let _ = writeln!(o, "    pub static {name}: &[&{ty}] = &[{refs}];");
 }
 
@@ -303,11 +309,17 @@ fn registry(ir: &Ir) -> String {
     let mut o = String::from(
         "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, error and secret field.\n    use super::rt::*;\n\n",
     );
-    let (mut methods, mut events, mut remotes, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut methods, mut events, mut remotes, mut nodes) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for s in &ir.services {
         for c in &s.calls {
             let name = method_static(&s.key, &c.name);
-            let errors = c.errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(", ");
+            let errors = c
+                .errors
+                .iter()
+                .map(|e| format!("{e:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             let _ = writeln!(
                 o,
                 "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?} }};",
@@ -371,7 +383,12 @@ fn registry(ir: &Ir) -> String {
         }
         for n in &s.nodes {
             let name = node_static(&s.key, &n.name);
-            let children = n.children.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", ");
+            let children = n
+                .children
+                .iter()
+                .map(|c| format!("{c:?}"))
+                .collect::<Vec<_>>()
+                .join(", ");
             let view = n.view.as_ref().map(|v| full(s, v));
             let _ = writeln!(
                 o,
@@ -391,13 +408,26 @@ fn registry(ir: &Ir) -> String {
     list(&mut o, "EVENTS", "EventInfo", &events);
     list(&mut o, "REMOTES", "RemoteInfo", &remotes);
     list(&mut o, "NODES", "NodeInfo", &nodes);
-    let mut errs: Vec<(String, String, String, Option<String>)> =
-        BUILTIN_ERRORS.iter().map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None)).collect();
-    errs.extend(ir.errors.iter().map(|e| (e.code.clone(), e.message.clone(), e.next.clone(), e.service.clone())));
+    let mut errs: Vec<(String, String, String, Option<String>)> = BUILTIN_ERRORS
+        .iter()
+        .map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None))
+        .collect();
+    errs.extend(ir.errors.iter().map(|e| {
+        (
+            e.code.clone(),
+            e.message.clone(),
+            e.next.clone(),
+            e.service.clone(),
+        )
+    }));
     errs.sort();
     o.push_str("\n    /// Every error: built in and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
     for (code, message, next, service) in &errs {
-        let _ = writeln!(o, "        ErrorInfo {{ code: {code:?}, message: {message:?}, next: {next:?}, service: {} }},", some_str(service.as_deref()));
+        let _ = writeln!(
+            o,
+            "        ErrorInfo {{ code: {code:?}, message: {message:?}, next: {next:?}, service: {} }},",
+            some_str(service.as_deref())
+        );
     }
     o.push_str("    ];\n\n    /// Fields that hold a secret, as (message, field): logs and the replicator redact them.\n    pub static SECRET_FIELDS: &[(&str, &str)] = &[\n");
     for s in &ir.services {
@@ -423,9 +453,16 @@ fn scalar_rust(ft: &FieldType) -> String {
         TypeRef::Scalar(Scalar::U64 | Scalar::Time) => "u64",
         TypeRef::Scalar(Scalar::F64) => "f64",
         TypeRef::Scalar(Scalar::String | Scalar::Address) => "String",
-        TypeRef::Scalar(Scalar::Bytes) | TypeRef::Named { .. } | TypeRef::List(_) | TypeRef::Map(_) => "Vec<u8>",
+        TypeRef::Scalar(Scalar::Bytes)
+        | TypeRef::Named { .. }
+        | TypeRef::List(_)
+        | TypeRef::Map(_) => "Vec<u8>",
     };
-    if ft.optional { format!("Option<{base}>") } else { base.to_string() }
+    if ft.optional {
+        format!("Option<{base}>")
+    } else {
+        base.to_string()
+    }
 }
 
 fn details<'a>(ir: &'a Ir, e: &ErrorInfo) -> Option<&'a [IrField]> {
@@ -441,7 +478,9 @@ fn errors(ir: &Ir) -> String {
         let declared = s.errors(ir);
         let en = error_enum(&s.name);
         let _ = writeln!(o, "    /// What {}'s calls fail with.", s.name);
-        o.push_str("    #[derive(Debug, Clone, PartialEq, thiserror::Error, miette::Diagnostic)]\n");
+        o.push_str(
+            "    #[derive(Debug, Clone, PartialEq, thiserror::Error, miette::Diagnostic)]\n",
+        );
         let _ = writeln!(o, "    pub enum {en} {{");
         for e in &declared {
             let v = e.name.to_upper_camel_case();
@@ -450,10 +489,18 @@ fn errors(ir: &Ir) -> String {
             }
             let help = e.next.replace('{', "{{").replace('}', "}}");
             let _ = writeln!(o, "        #[error({:?})]", e.message);
-            let _ = writeln!(o, "        #[diagnostic(code({:?}), help({help:?}))]", e.code);
+            let _ = writeln!(
+                o,
+                "        #[diagnostic(code({:?}), help({help:?}))]",
+                e.code
+            );
             match details(ir, e) {
                 Some(fields) => {
-                    let fs = fields.iter().map(|f| format!("{}: {}", rust_ident(&f.name), scalar_rust(&f.ty))).collect::<Vec<_>>().join(", ");
+                    let fs = fields
+                        .iter()
+                        .map(|f| format!("{}: {}", rust_ident(&f.name), scalar_rust(&f.ty)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let _ = writeln!(o, "        {v} {{ {fs} }},");
                 }
                 None => {
@@ -462,32 +509,64 @@ fn errors(ir: &Ir) -> String {
             }
         }
         o.push_str("        /// Any other failure, already coded: bad request, denied, busy, internal.\n        #[error(\"{0}\")]\n        Other(rt::ServiceError),\n    }\n\n");
-        let _ = writeln!(o, "    impl {en} {{\n        /// Its code.\n        pub fn code(&self) -> &str {{\n            match self {{");
+        let _ = writeln!(
+            o,
+            "    impl {en} {{\n        /// Its code.\n        pub fn code(&self) -> &str {{\n            match self {{"
+        );
         for e in &declared {
             let v = e.name.to_upper_camel_case();
-            let pat = if details(ir, e).is_some() { format!("Self::{v} {{ .. }}") } else { format!("Self::{v}") };
+            let pat = if details(ir, e).is_some() {
+                format!("Self::{v} {{ .. }}")
+            } else {
+                format!("Self::{v}")
+            };
             let _ = writeln!(o, "                {pat} => {:?},", e.code);
         }
         o.push_str("                Self::Other(e) => &e.code,\n            }\n        }\n\n");
         o.push_str("        /// The same error with a cause (spec 10.2): what went wrong underneath.\n        pub fn with_cause(self, cause: impl Into<String>) -> Self {\n            Self::Other(rt::ServiceError::from(self).with_cause(cause))\n        }\n    }\n\n");
-        let _ = writeln!(o, "    impl From<{en}> for rt::ServiceError {{\n        fn from(e: {en}) -> Self {{\n            match e {{");
+        let _ = writeln!(
+            o,
+            "    impl From<{en}> for rt::ServiceError {{\n        fn from(e: {en}) -> Self {{\n            match e {{"
+        );
         for e in &declared {
             let v = e.name.to_upper_camel_case();
             match (details(ir, e), e.service.as_deref(), e.details.as_deref()) {
                 (Some(fields), Some(svc), Some(det)) => {
-                    let names = fields.iter().map(|f| rust_ident(&f.name)).collect::<Vec<_>>().join(", ");
+                    let names = fields
+                        .iter()
+                        .map(|f| rust_ident(&f.name))
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let _ = writeln!(o, "                {en}::{v} {{ {names} }} => {{");
-                    let _ = writeln!(o, "                    let message = format!({:?});", e.message);
-                    let _ = writeln!(o, "                    let details = prost::Message::encode_to_vec(&pb::{svc}::{det} {{ {names} }});");
-                    let _ = writeln!(o, "                    rt::ServiceError {{ details, ..rt::ServiceError::new({:?}, message, {:?}) }}", e.code, e.next);
+                    let _ = writeln!(
+                        o,
+                        "                    let message = format!({:?});",
+                        e.message
+                    );
+                    let _ = writeln!(
+                        o,
+                        "                    let details = prost::Message::encode_to_vec(&pb::{svc}::{det} {{ {names} }});"
+                    );
+                    let _ = writeln!(
+                        o,
+                        "                    rt::ServiceError {{ details, ..rt::ServiceError::new({:?}, message, {:?}) }}",
+                        e.code, e.next
+                    );
                     o.push_str("                }\n");
                 }
                 _ => {
-                    let _ = writeln!(o, "                {en}::{v} => rt::ServiceError::new({:?}, {:?}, {:?}),", e.code, e.message, e.next);
+                    let _ = writeln!(
+                        o,
+                        "                {en}::{v} => rt::ServiceError::new({:?}, {:?}, {:?}),",
+                        e.code, e.message, e.next
+                    );
                 }
             }
         }
-        let _ = writeln!(o, "                {en}::Other(e) => e,\n            }}\n        }}\n    }}\n");
+        let _ = writeln!(
+            o,
+            "                {en}::Other(e) => e,\n            }}\n        }}\n    }}\n"
+        );
     }
     o.push_str("}\n\n");
     o

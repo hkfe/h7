@@ -34,10 +34,15 @@ fn errors_are_typed() {
     assert!(src.contains("    pub enum SampleError {\n"));
     assert!(src.contains("        #[error(\"no item {id}\")]\n        #[diagnostic(code(\"h7/sample_missing\"), help(\"list items with Sample:Watch\"))]\n        SampleMissing { id: String },\n"));
     assert!(src.contains("        #[error(\"it changed while you edited it\")]\n        #[diagnostic(code(\"h7/conflict\"), help(\"reload it and try again\"))]\n        Conflict,\n"));
-    assert!(src.contains("let details = prost::Message::encode_to_vec(&pb::sample::SampleMissingDetails { id });"));
+    assert!(src.contains(
+        "let details = prost::Message::encode_to_vec(&pb::sample::SampleMissingDetails { id });"
+    ));
     assert!(src.contains("SampleError::Conflict => rt::ServiceError::new(\"h7/conflict\", \"it changed while you edited it\", \"reload it and try again\"),"));
     assert!(src.contains("        pub fn with_cause(self, cause: impl Into<String>) -> Self {\n            Self::Other(rt::ServiceError::from(self).with_cause(cause))\n        }\n"));
-    assert!(!src.contains("OtherError"), "a service without calls has no error enum");
+    assert!(
+        !src.contains("OtherError"),
+        "a service without calls has no error enum"
+    );
 }
 
 #[test]
@@ -45,7 +50,10 @@ fn error_specs_list_declared_errors_for_h7_errors() {
     let src = rust_registry::error_specs(&common::sample_ir());
     assert!(src.contains("    h7_errors::ErrorSpec { code: h7_errors::Code::new(\"h7/sample_missing\"), title: \"no item {id}\", next: \"list items with Sample:Watch\", doc: \"The item does not exist.\" },\n"));
     assert!(src.contains("h7_errors::Code::new(\"h7/conflict\")"));
-    assert!(!src.contains("h7/busy"), "built-in codes live in h7_errors::BUILTIN");
+    assert!(
+        !src.contains("h7/busy"),
+        "built-in codes live in h7_errors::BUILTIN"
+    );
     format_rust(&src).unwrap();
 }
 
