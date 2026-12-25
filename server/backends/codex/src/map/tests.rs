@@ -356,3 +356,20 @@ fn compaction_and_a_failed_turn_without_usage() {
         }]
     );
 }
+
+#[test]
+fn an_interrupted_turn_ends_interrupted() {
+    let mut mapper = Mapper::new();
+    let interrupted = json!({"threadId":"t","turn":{"id":"c","items":[],"status":"interrupted"}});
+    assert_eq!(
+        mapper.notification("turn/completed", &interrupted),
+        [Event::TurnEnded {
+            status: TurnStatus::Interrupted,
+            usage: usage_of(&json!({})),
+            cost_usd: None,
+            duration_ms: 0,
+            context_tokens: 0,
+            context_window: 0,
+        }]
+    );
+}

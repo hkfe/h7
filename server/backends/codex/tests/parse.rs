@@ -91,3 +91,38 @@ fn junk_is_a_coded_warning() {
         matches!(&events[..], [EventBody::Notice { code: Some(c), .. }] if c == codes::BAD_LINE)
     );
 }
+
+#[test]
+fn the_thread_comes_from_thread_started_when_not_given() {
+    let mut parser = stream(None);
+    parser.feed(b"{\"method\":\"thread/started\",\"params\":{\"thread\":{\"id\":\"t3\"}}}\n");
+    assert_eq!(parser.handler().thread_id(), Some("t3"));
+    assert!(parser.feed(b"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"x\",\"itemId\":\"m\",\"delta\":\"x\"}}\n").is_empty());
+}
+
+#[test]
+fn the_first_named_thread_is_adopted_when_not_given() {
+    let mut parser = stream(None);
+    let first = parser.feed(b"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"t4\",\"itemId\":\"m\",\"delta\":\"a\"}}\n");
+    assert_eq!(
+        bodies(first),
+        [
+            EventBody::TurnStarted,
+            EventBody::TextDelta { text: "a".into() }
+        ]
+    );
+    assert_eq!(parser.handler().thread_id(), Some("t4"));
+    assert!(parser.feed(b"{\"method\":\"item/agentMessage/delta\",\"params\":{\"threadId\":\"t5\",\"itemId\":\"m\",\"delta\":\"b\"}}\n").is_empty());
+}
+
+#[test]
+fn requests_are_not_thread_filtered() {
+    let mut parser = stream(Some("t"));
+    let request = br#"{"id":11,"method":"item/commandExecution/requestApproval","params":{"threadId":"other","itemId":"c11","command":"ls"}}
+"#;
+    let events = bodies(parser.feed(request));
+    assert!(
+        events.iter().any(|e| matches!(e, EventBody::ApprovalNeeded { request_id, .. } if request_id == "codex-n11")),
+        "{events:?}"
+    );
+}
