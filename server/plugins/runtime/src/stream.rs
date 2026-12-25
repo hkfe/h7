@@ -9,13 +9,13 @@ use std::rc::Rc;
 use h7_services_api::luau::DecodeFn;
 use mlua::{AnyUserData, Function, Lua, MetaMethod, UserData, UserDataMethods, Value};
 
-use crate::error::{BUSY, INTERNAL, thrown};
+use crate::error::{INTERNAL, STREAM_OVERRUN, thrown};
 use crate::future::{Failure, h7_error};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::Signal;
 
 /// Unread items a stream holds. One more means the plugin is not reading:
-/// the stream ends with `h7/busy` and the service is told to stop
+/// the stream ends with `h7/stream_overrun` and the service is told to stop
 /// (`Outgoing::Close`), so no item is ever dropped without the plugin
 /// knowing (spec 1.2: no silent failures).
 pub const STREAM_QUEUE: usize = 256;
@@ -109,8 +109,9 @@ pub(crate) fn decoder(lua: &Lua, id: CallId) -> Option<DecodeFn> {
     streams(lua).ok()?.open.borrow().get(&id).map(|s| s.decode)
 }
 
-/// Queues an item. A full queue ends the stream with `h7/busy` and tells
-/// the service to stop. An unknown or ended stream ignores it.
+/// Queues an item. A full queue ends the stream with `h7/stream_overrun`
+/// and tells the service to stop. Not `h7/busy`, which means "wait and
+/// retry": this stream is closed. An unknown or ended stream ignores it.
 pub fn push(lua: &Lua, id: CallId, item: Value) -> mlua::Result<()> {
     let Some(st) = get(lua, id)? else {
         return Ok(());
@@ -118,7 +119,7 @@ pub fn push(lua: &Lua, id: CallId, item: Value) -> mlua::Result<()> {
     if st.queue.borrow().len() >= STREAM_QUEUE {
         Outbox::post(lua, Outgoing::Close { id })?;
         let failure = Failure {
-            code: BUSY.to_string(),
+            code: STREAM_OVERRUN.to_string(),
             message: format!(
                 "the plugin did not read {STREAM_QUEUE} items of this stream, so it was closed"
             ),

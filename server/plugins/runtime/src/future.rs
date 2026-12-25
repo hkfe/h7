@@ -205,7 +205,7 @@ impl UserData for Future {
         methods.add_method("Cancel", |lua, this, ()| {
             // Its reply, if one ever comes, finds nothing to settle. The map
             // is released before settling: a handler may make a call.
-            {
+            let cancelled = {
                 let fs = futures(lua)?;
                 let mut calls = fs.calls.borrow_mut();
                 let id = calls
@@ -215,6 +215,11 @@ impl UserData for Future {
                 if let Some(id) = id {
                     calls.remove(&id);
                 }
+                id
+            };
+            // Nothing waits for the reply now, so its decoder goes too.
+            if let Some(id) = cancelled {
+                crate::bridge::forget(lua, id);
             }
             let failure = Failure {
                 code: CANCELLED.to_string(),

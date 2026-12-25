@@ -12,7 +12,7 @@ use h7_services_api::rt::{EventInfo, MethodInfo};
 use mlua::{Lua, MultiValue, RegistryKey, Table, Value};
 use prost::Message;
 
-use crate::error::{INTERNAL, SERVICE_UNDECLARED, thrown};
+use crate::error::{INTERNAL, SERVICE_UNDECLARED, bad_argument, thrown};
 use crate::future::{self, Failure};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::{GetService, Signal};
@@ -47,6 +47,22 @@ fn wires(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Wires>> {
         .ok_or_else(|| thrown(INTERNAL, "the bridge has no state in this VM"))
 }
 
+/// Drops call `id`'s reply decoder: the call was cancelled, or never went
+/// out. A VM without the bridge's state has nothing to drop.
+pub(crate) fn forget(lua: &Lua, id: CallId) {
+    if let Some(w) = lua.app_data_ref::<Wires>() {
+        w.decoders.borrow_mut().remove(&id);
+    }
+}
+
+/// How many call replies the bridge holds a decoder for: calls sent and
+/// not yet answered or cancelled.
+pub fn awaiting(lua: &Lua) -> usize {
+    lua.app_data_ref::<Wires>()
+        .map(|w| w.decoders.borrow().len())
+        .unwrap_or(0)
+}
+
 fn internal(message: impl Into<String>) -> Failure {
     Failure {
         code: INTERNAL.to_string(),
@@ -63,8 +79,17 @@ impl LuauBridge for Bridge {
         request: Vec<u8>,
         decode: DecodeFn,
     ) -> mlua::Result<Value> {
+        // Everything the reply needs is in place before the call goes out,
+        // so a call never leaves without a Future and a decoder to settle.
         let id = Outbox::of(lua)?.next_id();
-        let fut = future::pending(lua, id)?;
+        wires(lua)?.decoders.borrow_mut().insert(id, decode);
+        let fut = match future::pending(lua, id) {
+            Ok(fut) => fut,
+            Err(e) => {
+                forget(lua, id);
+                return Err(e);
+            }
+        };
         let call = Outgoing::Call {
             id,
             service: info.service,
@@ -73,9 +98,9 @@ impl LuauBridge for Bridge {
         };
         if let Err(e) = Outbox::post(lua, call) {
             future::forget(lua, id);
+            forget(lua, id);
             return Err(e);
         }
-        wires(lua)?.decoders.borrow_mut().insert(id, decode);
         lua.create_userdata(fut).map(Value::UserData)
     }
 
@@ -230,7 +255,9 @@ pub fn close(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
 }
 
 /// Fires the signal of `service`'s `event`, if the plugin subscribed to
-/// it. A body that does not decode is the decoder's coded error.
+/// it. A body that does not decode is the decoder's coded error: a
+/// service bug, which the host logs as `h7/internal` and does not count
+/// as the plugin's fault.
 pub fn event(lua: &Lua, service: &str, event: &str, body: &[u8]) -> mlua::Result<()> {
     let found = wires(lua)?
         .signals
@@ -260,10 +287,19 @@ pub fn get_service(allowed: BTreeSet<String>, locals: Vec<(&'static str, LocalFn
         lua.set_app_data(Wires::default());
         let allowed = Arc::clone(&allowed);
         let locals = Arc::clone(&locals);
-        lua.create_function(move |lua, (this, name): (Value, String)| {
+        lua.create_function(move |lua, (this, name): (Value, Value)| {
             if !this.is_table() {
                 return Err(crate::glue::colon("h7", "GetService"));
             }
+            let name = match name {
+                Value::String(s) => s.to_str()?.to_string(),
+                other => {
+                    return Err(bad_argument(format!(
+                        "h7:GetService takes a service name, not a {}",
+                        other.type_name()
+                    )));
+                }
+            };
             let cached = match wires(lua)?.tables.borrow().get(&name) {
                 Some(key) => Some(lua.registry_value::<Value>(key)?),
                 None => None,
@@ -282,12 +318,14 @@ pub fn get_service(allowed: BTreeSet<String>, locals: Vec<(&'static str, LocalFn
                 (None, Some(t)) => t,
                 (None, None) => {
                     if service_table(lua, &name, Arc::new(Probe))?.is_some() {
-                        return Err(thrown(
-                            SERVICE_UNDECLARED,
+                        let message = if name == "Plugin" {
+                            "Plugin is H7's own service and is never handed to plugins".to_string()
+                        } else {
                             format!(
                                 "{name} is not declared: add it under [services] in plugin.toml"
-                            ),
-                        ));
+                            )
+                        };
+                        return Err(thrown(SERVICE_UNDECLARED, message));
                     }
                     return Ok(Value::Nil);
                 }

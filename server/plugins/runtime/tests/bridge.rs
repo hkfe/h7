@@ -107,6 +107,7 @@ fn plugin_is_never_handed_out() {
         })
         .unwrap_err();
     assert!(err.to_string().contains("h7/service_undeclared"), "{err}");
+    assert!(err.to_string().contains("never handed to plugins"), "{err}");
 }
 
 #[test]
@@ -141,6 +142,15 @@ fn a_call_posts_the_request_and_its_reply_settles_the_future() {
         .run(Entry::Event, |lua| lua.load("return F:State()").eval())
         .unwrap();
     assert_eq!(state, "done");
+    vm.run(Entry::Event, |lua| {
+        lua.load("V = nil; F:Then(function(v) V = v end)").exec()
+    })
+    .unwrap();
+    vm.deliver();
+    let kind: String = vm
+        .run(Entry::Event, |lua| lua.load("return type(V)").eval())
+        .unwrap();
+    assert_eq!(kind, "table", "the Future settles with the decoded reply");
 }
 
 #[test]
@@ -277,7 +287,7 @@ fn a_stream_queues_items_then_ends() {
 }
 
 #[test]
-fn a_stream_nobody_reads_ends_with_busy_and_closes_instead_of_dropping() {
+fn a_stream_nobody_reads_ends_with_stream_overrun_and_closes_instead_of_dropping() {
     let (mut vm, mut rx) = vm_with(&[], vec![]);
     fn decode(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
         Ok(mlua::MultiValue::from_vec(vec![mlua::Value::String(
@@ -302,7 +312,7 @@ fn a_stream_nobody_reads_ends_with_busy_and_closes_instead_of_dropping() {
         .unwrap();
     assert_eq!(
         (items, code.as_str()),
-        (stream::STREAM_QUEUE as i64, "h7/busy")
+        (stream::STREAM_QUEUE as i64, "h7/stream_overrun")
     );
 }
 
@@ -310,7 +320,7 @@ fn a_stream_nobody_reads_ends_with_busy_and_closes_instead_of_dropping() {
 fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
     let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
     vm.run(Entry::Event, |lua| lua.load(
-        "N = nil; h7:GetService('Plugins').Started:Connect(function(name) N = name end); local _ = h7:GetService('Plugins')"
+        "N = nil; STOPS = 0; h7:GetService('Plugins').Started:Connect(function(name) N = name end); h7:GetService('Plugins').Stopped:Connect(function() STOPS += 1 end)"
     ).exec()).unwrap();
     let mut subs = Vec::new();
     while let Ok(out) = rx.try_recv() {
@@ -343,9 +353,186 @@ fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
         bridge::event(lua, "plugins", "started", &started.encode_to_vec())
     })
     .unwrap();
+    vm.run(Entry::Event, |lua| {
+        bridge::event(lua, "plugins", "no_such_event", b"")
+    })
+    .unwrap();
     vm.deliver();
-    let n: String = vm
-        .run(Entry::Event, |lua| lua.load("return N").eval())
+    let (n, stops): (String, i64) = vm
+        .run(Entry::Event, |lua| lua.load("return N, STOPS").eval())
         .unwrap();
-    assert_eq!(n, "git", "only the subscribed event fired");
+    assert_eq!((n.as_str(), stops), ("git", 1), "each event fired its own signal once");
+}
+
+fn bytes_item(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
+    Ok(mlua::MultiValue::from_vec(vec![mlua::Value::String(
+        lua.create_string(b)?,
+    )]))
+}
+
+fn ok_reply(body: &[u8]) -> Vec<u8> {
+    Reply {
+        result: Some(reply::Result::Ok(body.to_vec())),
+    }
+    .encode_to_vec()
+}
+
+#[test]
+fn a_local_gets_the_generated_table_when_allowed() {
+    let (mut vm, _rx) = vm_with(&["Plugins"], vec![("Plugins", echo_local())]);
+    let has: bool = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService('Plugins').HasGenerated")
+                .eval()
+        })
+        .unwrap();
+    assert!(has);
+}
+
+#[test]
+fn get_service_without_a_colon_or_with_a_non_string_name_is_a_bad_argument() {
+    let (mut vm, _rx) = vm_with(&[], vec![("UI", echo_local())]);
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7.GetService('UI')")
+                .eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("h7/bad_argument: call h7:GetService with a colon"),
+        "{err}"
+    );
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("return h7:GetService({})").eval::<mlua::Value>()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(err.to_string().contains("not a table"), "{err}");
+}
+
+#[test]
+fn a_cancelled_call_drops_its_decoder_and_ignores_a_late_reply() {
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.load("F = h7:GetService('Plugins'):List()").exec()
+    })
+    .unwrap();
+    let Outgoing::Call { id, .. } = next_call(&mut rx) else {
+        panic!("not a call")
+    };
+    assert_eq!(
+        vm.run(Entry::Event, |lua| Ok(bridge::awaiting(lua)))
+            .unwrap(),
+        1
+    );
+    vm.run(Entry::Event, |lua| lua.load("F:Cancel()").exec())
+        .unwrap();
+    let counts = vm
+        .run(Entry::Event, |lua| {
+            Ok((future::in_flight(lua), bridge::awaiting(lua)))
+        })
+        .unwrap();
+    assert_eq!(counts, (0, 0), "no Future and no decoder is left behind");
+    vm.run(Entry::Event, |lua| bridge::reply(lua, id, &ok_reply(b"")))
+        .unwrap();
+    // A reply to an id that was never sent is ignored too.
+    vm.run(Entry::Event, |lua| bridge::reply(lua, 4242, &ok_reply(b"")))
+        .unwrap();
+    let state: String = vm
+        .run(Entry::Event, |lua| lua.load("return F:State()").eval())
+        .unwrap();
+    assert_eq!(state, "cancelled");
+}
+
+#[test]
+fn a_call_in_a_vm_without_the_bridge_state_posts_nothing() {
+    use h7_services_api::luau::LuauBridge;
+    // No `with_get_service`: the VM has no bridge state.
+    let mut vm = Vm::new("p", VmConfig::new(Budgets::default())).unwrap();
+    let (outbox, mut rx) = Outbox::channel(16);
+    vm.run(Entry::Load, |lua| {
+        outbox.install(lua);
+        future::install(lua)
+    })
+    .unwrap();
+    let info = h7_services_api::rt::method("plugins", "list").unwrap();
+    let err = vm
+        .run(Entry::Event, |lua| {
+            bridge::Bridge.call(lua, info, Vec::new(), bytes_item)
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/internal"), "{err}");
+    assert!(rx.try_recv().is_err(), "the call did not go out");
+    assert_eq!(
+        vm.run(Entry::Event, |lua| Ok(future::in_flight(lua)))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn then_on_a_settled_future_runs_each_handler_once() {
+    let (mut vm, mut rx) = vm_with(&["Plugins"], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.load("A = 0; B = 0; F = h7:GetService('Plugins'):List(); F:Then(function() A += 1 end)")
+            .exec()
+    })
+    .unwrap();
+    let Outgoing::Call { id, .. } = next_call(&mut rx) else {
+        panic!("not a call")
+    };
+    vm.run(Entry::Event, |lua| bridge::reply(lua, id, &ok_reply(b"")))
+        .unwrap();
+    for _ in 0..2 {
+        vm.run(Entry::Event, |lua| {
+            lua.load("F:Then(function() B += 1 end)").exec()
+        })
+        .unwrap();
+        vm.deliver();
+    }
+    let counts: (i64, i64) = vm
+        .run(Entry::Event, |lua| lua.load("return A, B").eval())
+        .unwrap();
+    assert_eq!(counts, (1, 2));
+}
+
+#[test]
+fn closing_a_stream_posts_one_close_and_ignores_later_chunks() {
+    let (mut vm, mut rx) = vm_with(&[], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.globals().set("S", stream::open(lua, 7, bytes_item)?)?;
+        lua.load("S:Close(); S:Close()").exec()?;
+        bridge::chunk(lua, 7, &ok_reply(b"a"))
+    })
+    .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), Outgoing::Close { id: 7 });
+    assert!(rx.try_recv().is_err(), "the second Close posts nothing");
+    let done: bool = vm
+        .run(Entry::Event, |lua| {
+            lua.load("local a, e = S:Next(); return a == nil and e == nil")
+                .eval()
+        })
+        .unwrap();
+    assert!(done, "the late chunk was ignored");
+}
+
+#[test]
+fn a_stream_item_that_does_not_decode_ends_the_stream_with_internal() {
+    fn bad(_: &mlua::Lua, _: &[u8]) -> mlua::Result<mlua::MultiValue> {
+        Err(mlua::Error::runtime("nope"))
+    }
+    let (mut vm, _rx) = vm_with(&[], vec![]);
+    vm.run(Entry::Event, |lua| {
+        lua.globals().set("S", stream::open(lua, 9, bad)?)?;
+        bridge::chunk(lua, 9, &ok_reply(b"a"))
+    })
+    .unwrap();
+    let code: String = vm
+        .run(Entry::Event, |lua| {
+            lua.load("local a, e = S:Next(); return e.code").eval()
+        })
+        .unwrap();
+    assert_eq!(code, "h7/internal");
 }
