@@ -21,7 +21,10 @@ fn config_defaults_and_layout() {
     assert_eq!(c.index_path(), h.join("store").join("index.redb"));
     assert_eq!(c.search_dir(), h.join("store").join("search"));
     assert_eq!(c.blobs_dir(), h.join("blobs"));
-    assert_eq!(c.with_sync_window_ms(10).sync_window, Duration::from_millis(10));
+    assert_eq!(
+        c.with_sync_window_ms(10).sync_window,
+        Duration::from_millis(10)
+    );
 }
 
 #[test]
@@ -30,13 +33,23 @@ fn errors_have_unique_codes_and_next_steps() {
         StoreError::HashMismatch { seq: 1 },
         StoreError::SeqAhead { seq: 2, head: 1 },
         StoreError::BadChain { seq: 1 },
-        StoreError::Corrupt { path: PathBuf::from("x"), offset: 0 },
-        StoreError::Busy { retry_after: Duration::from_millis(50) },
+        StoreError::Corrupt {
+            path: PathBuf::from("x"),
+            offset: 0,
+        },
+        StoreError::Busy {
+            retry_after: Duration::from_millis(50),
+        },
         StoreError::TooLarge { size: 2, max: 1 },
-        StoreError::Locked { path: PathBuf::from("x") },
+        StoreError::Locked {
+            path: PathBuf::from("x"),
+        },
         StoreError::NotEmpty { thread: "t".into() },
         StoreError::BlobCorrupt { hash: "ab".into() },
-        StoreError::WorkspaceMismatch { path: PathBuf::from("x"), found: "ws://o/n/other".into() },
+        StoreError::WorkspaceMismatch {
+            path: PathBuf::from("x"),
+            found: "ws://o/n/other".into(),
+        },
         StoreError::Index("i".into()),
         StoreError::Search("s".into()),
         StoreError::Task("t".into()),
@@ -68,20 +81,53 @@ fn kernel_log_entry_has_the_frozen_fields() {
         taint: 0,
         payload: Bytes::from_static(&[4]),
     };
-    assert_eq!((e.seq, e.time_ms, e.taint), (1, 2, 0));
+    // The store keeps these exact bytes, so the encoding must roundtrip.
+    assert_eq!(LogEntry::decode(&e.encode_to_vec()).unwrap(), e);
     assert_eq!(hash_entry(&e), Hash::of(&e.encode_to_vec()));
     assert_eq!(entry_hash(b"x"), Hash::of(b"x"));
     assert_ne!(genesis_hash(&thread), Hash::ZERO);
 }
 
+/// Every `h7-*` crate a manifest depends on, in any spelling: `h7-x = ...`,
+/// `[dependencies.h7-x]` tables, and renames via `package = "h7-x"`.
+fn h7_deps(toml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in toml.lines().map(str::trim) {
+        if line.starts_with("h7-") {
+            if let Some(name) = line.split([' ', '=']).next() {
+                out.push(name.to_string());
+            }
+        } else if line.starts_with('[') {
+            let header = line.trim_matches(['[', ']']);
+            if let Some(name) = header.split('.').find(|s| s.starts_with("h7-")) {
+                out.push(name.to_string());
+            }
+        }
+        if let Some(rest) = line.split("package").nth(1) {
+            let rest = rest.trim_start_matches([' ', '=']).trim_start_matches('"');
+            if rest.starts_with("h7-") {
+                let name = rest.split('"').next().unwrap_or(rest);
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn h7_deps_sees_tables_and_renames() {
+    let toml = "[package]\nname = \"x\"\n[dependencies]\nh7-kernel = { path = \"k\" }\n\
+        core = { package = \"h7-core\", path = \"c\" }\n\
+        [dependencies.h7-history]\npath = \"h\"\n\
+        [target.'cfg(unix)'.dependencies.h7-lua]\npath = \"l\"\n";
+    assert_eq!(
+        h7_deps(toml),
+        ["h7-kernel", "h7-core", "h7-history", "h7-lua"]
+    );
+}
+
 #[test]
 fn store_depends_on_no_h7_crate_but_the_kernel() {
     let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-    let h7: Vec<&str> = toml
-        .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with("h7-"))
-        .filter_map(|l| l.split([' ', '=']).next())
-        .collect();
-    assert_eq!(h7, ["h7-kernel"]);
+    assert_eq!(h7_deps(&toml), ["h7-kernel"]);
 }
