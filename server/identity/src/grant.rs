@@ -87,7 +87,9 @@ impl fmt::Debug for GrantToken {
 pub enum GrantError {
     #[error("h7/grant_invalid: {0}")]
     Invalid(String),
-    #[error("h7/grant_unknown_version: a block is written in grant format {0:?}, which this H7 does not know")]
+    #[error(
+        "h7/grant_unknown_version: a block is written in grant format {0:?}, which this H7 does not know"
+    )]
     UnknownVersion(String),
     #[error("h7/grant_untrusted: the issuer key is not trusted here")]
     Untrusted,
@@ -191,7 +193,9 @@ fn decode_context(text: &str, owner: &str) -> Result<Limits, GrantError> {
                 .strip_prefix("h7-grant/")
                 .and_then(|rest| rest.split(' ').next())
                 .ok_or_else(|| GrantError::Invalid("a block has no h7 limits".into()))?;
-            return Err(GrantError::UnknownVersion(version.chars().take(32).collect()));
+            return Err(GrantError::UnknownVersion(
+                version.chars().take(32).collect(),
+            ));
         }
     };
     let limits: Limits = serde_json::from_str(json)
@@ -209,7 +213,9 @@ pub fn mint(issuer: &Keypair, limits: &Limits) -> Result<GrantToken, GrantError>
     let root = biscuit_private(issuer)?;
     let expiry = secs_to_time(limits.expires_at)?;
     let mut b = Biscuit::builder().root_key_id(root_key_id(&issuer.public()));
-    b = b.fact(fact("owner", &[string(&limits.owner)])).map_err(tok)?;
+    b = b
+        .fact(fact("owner", &[string(&limits.owner)]))
+        .map_err(tok)?;
     match &limits.tools {
         Tools::All => b = b.fact(fact("tool", &[string(ALL_TOOLS)])).map_err(tok)?,
         Tools::Only(names) => {
@@ -220,21 +226,35 @@ pub fn mint(issuer: &Keypair, limits: &Limits) -> Result<GrantToken, GrantError>
     }
     if let Some(ws) = &limits.workspace {
         b = b
-            .fact(fact("workspace", &[string(&ws.handle.to_string()), string(&ws.subdir_path())]))
+            .fact(fact(
+                "workspace",
+                &[string(&ws.handle.to_string()), string(&ws.subdir_path())],
+            ))
             .map_err(tok)?;
-        b = b.fact(fact("read_only", &[boolean(ws.read_only)])).map_err(tok)?;
+        b = b
+            .fact(fact("read_only", &[boolean(ws.read_only)]))
+            .map_err(tok)?;
     }
     if let Some(n) = limits.token_budget {
-        b = b.fact(fact("token_budget", &[int(to_i64(n))])).map_err(tok)?;
+        b = b
+            .fact(fact("token_budget", &[int(to_i64(n))]))
+            .map_err(tok)?;
     }
     if let Some(n) = limits.wall_budget_ms {
-        b = b.fact(fact("wall_budget_ms", &[int(to_i64(n))])).map_err(tok)?;
+        b = b
+            .fact(fact("wall_budget_ms", &[int(to_i64(n))]))
+            .map_err(tok)?;
     }
     if let Some(n) = limits.concurrency {
-        b = b.fact(fact("concurrency", &[int(i64::from(n))])).map_err(tok)?;
+        b = b
+            .fact(fact("concurrency", &[int(i64::from(n))]))
+            .map_err(tok)?;
     }
     b = b
-        .fact(fact("isolation", &[int(i64::from(level_code(limits.isolation)))]))
+        .fact(fact(
+            "isolation",
+            &[int(i64::from(level_code(limits.isolation)))],
+        ))
         .map_err(tok)?;
     b = b
         .fact(fact("expiry", &[date(&expiry)]))
@@ -418,7 +438,9 @@ fn run_limits() -> AuthorizerLimits {
 fn one<T>(mut facts: Vec<T>, what: &str) -> Result<T, GrantError> {
     match (facts.len(), facts.pop()) {
         (1, Some(fact)) => Ok(fact),
-        (n, _) => Err(GrantError::Invalid(format!("expected one {what} fact, found {n}"))),
+        (n, _) => Err(GrantError::Invalid(format!(
+            "expected one {what} fact, found {n}"
+        ))),
     }
 }
 

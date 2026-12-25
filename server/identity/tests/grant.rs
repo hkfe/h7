@@ -67,7 +67,10 @@ fn attenuation_narrows_and_keeps_the_parent_level() {
     assert_eq!(v.chain.len(), 2);
     assert_eq!(v.chain[0].limits, base());
     let pv = verify(parent.as_bytes(), &trusted(), NOW).unwrap();
-    assert_eq!(v.chain[0].id, pv.chain[0].id, "the parent level keeps its id");
+    assert_eq!(
+        v.chain[0].id, pv.chain[0].id,
+        "the parent level keeps its id"
+    );
     assert_ne!(v.chain[0].id, v.chain[1].id);
     assert_ne!(child.reference(), parent.reference());
     assert_eq!(child.reference(), grant_ref(child.as_bytes()));
@@ -76,24 +79,41 @@ fn attenuation_narrows_and_keeps_the_parent_level() {
 #[test]
 fn an_unknown_context_version_or_field_is_refused() {
     let token = mint(&issuer(), &base()).unwrap();
-    let v2 = encode_context(&narrow()).unwrap().replacen("h7-grant/1 ", "h7-grant/2 ", 1);
+    let v2 = encode_context(&narrow())
+        .unwrap()
+        .replacen("h7-grant/1 ", "h7-grant/2 ", 1);
     let hostile = hand_append(token.as_bytes(), BlockBuilder::new().context(v2));
-    assert!(matches!(verify(&hostile, &trusted(), NOW), Err(GrantError::UnknownVersion(_))));
-    let extra = encode_context(&narrow()).unwrap().replacen('{', "{\"new_narrowing\":1,", 1);
+    assert!(matches!(
+        verify(&hostile, &trusted(), NOW),
+        Err(GrantError::UnknownVersion(_))
+    ));
+    let extra = encode_context(&narrow())
+        .unwrap()
+        .replacen('{', "{\"new_narrowing\":1,", 1);
     let hostile = hand_append(token.as_bytes(), BlockBuilder::new().context(extra));
-    assert!(matches!(verify(&hostile, &trusted(), NOW), Err(GrantError::Invalid(_))), "fail closed");
+    assert!(
+        matches!(
+            verify(&hostile, &trusted(), NOW),
+            Err(GrantError::Invalid(_))
+        ),
+        "fail closed"
+    );
 }
 
 #[test]
 fn trusted_issuers_come_from_the_keyrings_node_keys() {
     let home = tempfile::tempdir().unwrap();
     let mut ring = Keyring::open(home.path()).unwrap();
-    ring.add(issuer().public(), KeyKind::Node, "laptop").unwrap();
+    ring.add(issuer().public(), KeyKind::Node, "laptop")
+        .unwrap();
     let client = Keypair::from_seed(KeyKind::Client, &[5; 32]);
     ring.add(client.public(), KeyKind::Client, "tui-1").unwrap();
     let t = TrustedIssuers::from_keyring(&ring);
     assert!(t.is_trusted(&issuer().public()));
-    assert!(!t.is_trusted(&client.public()), "only node keys issue grants");
+    assert!(
+        !t.is_trusted(&client.public()),
+        "only node keys issue grants"
+    );
 }
 
 #[test]
@@ -101,20 +121,32 @@ fn widening_or_changing_the_owner_is_refused() {
     let parent = mint(&issuer(), &base()).unwrap();
     let mut wide = base();
     wide.token_budget = None;
-    assert_eq!(attenuate(&parent, &trusted(), &wide, NOW), Err(GrantError::Widens));
+    assert_eq!(
+        attenuate(&parent, &trusted(), &wide, NOW),
+        Err(GrantError::Widens)
+    );
     let mut later = base();
     later.expires_at = 2_000;
-    assert_eq!(attenuate(&parent, &trusted(), &later, NOW), Err(GrantError::Widens));
+    assert_eq!(
+        attenuate(&parent, &trusted(), &later, NOW),
+        Err(GrantError::Widens)
+    );
     let mut other = base();
     other.owner = "mallory".into();
-    assert_eq!(attenuate(&parent, &trusted(), &other, NOW), Err(GrantError::OwnerChanged));
+    assert_eq!(
+        attenuate(&parent, &trusted(), &other, NOW),
+        Err(GrantError::OwnerChanged)
+    );
 }
 
 #[test]
 fn an_untrusted_issuer_is_refused() {
     let stranger = Keypair::from_seed(KeyKind::Node, &[2; 32]);
     let token = mint(&stranger, &base()).unwrap();
-    assert_eq!(verify(token.as_bytes(), &trusted(), NOW), Err(GrantError::Untrusted));
+    assert_eq!(
+        verify(token.as_bytes(), &trusted(), NOW),
+        Err(GrantError::Untrusted)
+    );
     assert!(!trusted().is_trusted(&stranger.public()));
     assert!(trusted().is_trusted(&issuer().public()));
 }
@@ -131,12 +163,21 @@ fn a_tampered_token_is_refused() {
 fn expiry_is_inclusive_then_refused() {
     let token = mint(&issuer(), &base()).unwrap();
     assert!(verify(token.as_bytes(), &trusted(), 1_000).is_ok());
-    assert_eq!(verify(token.as_bytes(), &trusted(), 1_001), Err(GrantError::Expired));
+    assert_eq!(
+        verify(token.as_bytes(), &trusted(), 1_001),
+        Err(GrantError::Expired)
+    );
 }
 
 #[test]
 fn a_hand_made_block_cannot_widen_or_add_facts() {
-    let child = attenuate(&mint(&issuer(), &base()).unwrap(), &trusted(), &narrow(), NOW).unwrap();
+    let child = attenuate(
+        &mint(&issuer(), &base()).unwrap(),
+        &trusted(),
+        &narrow(),
+        NOW,
+    )
+    .unwrap();
     let block = BlockBuilder::new()
         .context(encode_context(&base()).unwrap())
         .fact(fact("tool", &[string("Bash")]))
@@ -151,7 +192,10 @@ fn a_hand_made_block_cannot_widen_or_add_facts() {
 fn a_block_without_h7_limits_is_refused() {
     let token = mint(&issuer(), &base()).unwrap();
     let bare = hand_append(token.as_bytes(), BlockBuilder::new());
-    assert!(matches!(verify(&bare, &trusted(), NOW), Err(GrantError::Invalid(_))));
+    assert!(matches!(
+        verify(&bare, &trusted(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
 }
 
 #[test]
@@ -161,15 +205,24 @@ fn a_hand_made_block_cannot_change_the_owner() {
     other.owner = "mallory".into();
     let block = BlockBuilder::new().context(encode_context(&other).unwrap());
     let hostile = hand_append(token.as_bytes(), block);
-    assert_eq!(verify(&hostile, &trusted(), NOW), Err(GrantError::OwnerChanged));
+    assert_eq!(
+        verify(&hostile, &trusted(), NOW),
+        Err(GrantError::OwnerChanged)
+    );
 }
 
 #[test]
 fn oversized_tokens_and_bad_limits_are_refused() {
-    assert_eq!(verify(&vec![0u8; MAX_GRANT_BYTES + 1], &trusted(), NOW), Err(GrantError::TooLarge));
+    assert_eq!(
+        verify(&vec![0u8; MAX_GRANT_BYTES + 1], &trusted(), NOW),
+        Err(GrantError::TooLarge)
+    );
     let mut bad = base();
     bad.tools = Tools::only(["*"]);
-    assert!(matches!(mint(&issuer(), &bad), Err(GrantError::BadLimits(_))));
+    assert!(matches!(
+        mint(&issuer(), &bad),
+        Err(GrantError::BadLimits(_))
+    ));
 }
 
 #[test]
