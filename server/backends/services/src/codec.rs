@@ -35,6 +35,65 @@ fn live_only(what: &'static str) -> CodecError {
     CodecError::Encode(Box::new(LiveOnly(what)))
 }
 
+/// A body asked to be stored under a kind whose schema message it is not.
+/// Writing it would store bytes that decode as the wrong message.
+#[derive(Debug)]
+struct KindMismatch {
+    asked: &'static str,
+    body: &'static str,
+}
+
+impl std::fmt::Display for KindMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a {} body cannot be stored as {}", self.body, self.asked)
+    }
+}
+
+impl std::error::Error for KindMismatch {}
+
+/// The record kind whose schema message `encode` writes for `body`, or
+/// `None` for a live-only body.
+fn natural_kind(body: &RecordBody) -> Option<&'static str> {
+    Some(match body {
+        RecordBody::Event(e) => match e {
+            EventBody::Started { .. } => kinds::SESSION_STARTED,
+            EventBody::TurnStarted => kinds::TURN_STARTED,
+            EventBody::TurnEnded { .. } => kinds::TURN_ENDED,
+            EventBody::Text { .. } => kinds::TEXT,
+            EventBody::Thinking { .. } => kinds::THINKING,
+            EventBody::ToolCall { .. } => kinds::TOOL_CALL,
+            EventBody::ToolResult { .. } => kinds::TOOL_RESULT,
+            EventBody::ApprovalNeeded { .. } => kinds::APPROVAL_NEEDED,
+            EventBody::Question { .. } => kinds::QUESTION,
+            EventBody::ApprovalCancelled { .. } => kinds::APPROVAL_CANCELLED,
+            EventBody::TaskEnded { .. } => kinds::TASK_ENDED,
+            EventBody::SubagentSpawned { .. } => kinds::AGENT_STARTED,
+            EventBody::SubagentProgress { .. } => kinds::AGENT_PROGRESS,
+            EventBody::SubagentFinished { .. } => kinds::AGENT_ENDED,
+            EventBody::SubagentUsage { .. } => kinds::AGENT_USAGE,
+            EventBody::Usage { .. } => kinds::USAGE,
+            EventBody::Limits(_) => kinds::LIMITS,
+            EventBody::Compacted { .. } => kinds::COMPACTED,
+            EventBody::ModelChanged { .. } => kinds::MODEL_CHANGED,
+            EventBody::ModeChanged { .. } => kinds::MODE_CHANGED,
+            EventBody::Goal { .. } => kinds::GOAL,
+            EventBody::Hook { .. } => kinds::HOOK,
+            EventBody::Notice { .. } => kinds::NOTICE,
+            EventBody::TextDelta { .. }
+            | EventBody::ThinkingStarted
+            | EventBody::ThinkingDelta { .. }
+            | EventBody::ToolOutput { .. }
+            | EventBody::ModelsOffered { .. } => return None,
+        },
+        RecordBody::AgentStarted { .. } => kinds::AGENT_STARTED,
+        RecordBody::AgentReopened { .. } => kinds::AGENT_REOPENED,
+        RecordBody::AgentEnded { .. } => kinds::AGENT_ENDED,
+        RecordBody::UserMessage { .. } => kinds::USER_MESSAGE,
+        RecordBody::Approval { .. } => kinds::APPROVAL,
+        RecordBody::Answer { .. } => kinds::ANSWER,
+    })
+}
+
 fn json(v: &serde_json::Value) -> String {
     v.to_string()
 }
@@ -375,6 +434,8 @@ impl EntryCodec for SchemaCodec {
             .encode_to_vec(),
             RecordBody::UserMessage { text, images } => t::UserMessageEvent {
                 text: text.clone(),
+                // Saturates on purpose: the count is display metadata and a
+                // message with more than u32::MAX images cannot exist.
                 images: u32::try_from(*images).unwrap_or(u32::MAX),
             }
             .encode_to_vec(),
@@ -408,6 +469,10 @@ impl EntryCodec for SchemaCodec {
         format!("thread.{record_kind}")
     }
 
+    /// Encodes `body` for storage under `record_kind`, so the stored bytes
+    /// always decode as the message `thread.<record_kind>` names. Folded
+    /// subagent lifecycle events become `AgentProgressEvent`; any other body
+    /// asked to be stored under a kind that is not its own is refused.
     fn encode_as(&self, record_kind: &'static str, body: &RecordBody) -> Result<Bytes, CodecError> {
         if record_kind == kinds::AGENT_PROGRESS
             && let RecordBody::Event(e) = body
@@ -415,6 +480,14 @@ impl EntryCodec for SchemaCodec {
         {
             return Ok(Bytes::from(progress.encode_to_vec()));
         }
-        self.encode(body)
+        match natural_kind(body) {
+            // Live-only bodies: `encode` returns the typed refusal.
+            None => self.encode(body),
+            Some(own) if own == record_kind => self.encode(body),
+            Some(own) => Err(CodecError::Encode(Box::new(KindMismatch {
+                asked: record_kind,
+                body: own,
+            }))),
+        }
     }
 }

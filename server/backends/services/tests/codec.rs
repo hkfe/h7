@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use h7_backend_contract::{AgentId, EventBody, Level, SubagentStatus, TurnStatus, Usage};
+use h7_backend_contract::{
+    AgentId, EventBody, Level, Limits, Question, QuestionOption, SubagentKind, SubagentStatus,
+    TurnStatus, Usage,
+};
 use h7_backend_runtime::codec::EntryCodec;
 use h7_backend_runtime::mirror::{RecordBody, kinds};
 use h7_backend_services::SchemaCodec;
@@ -39,6 +42,8 @@ const ALL_KINDS: &[&str] = &[
     kinds::USER_MESSAGE,
     kinds::APPROVAL,
     kinds::ANSWER,
+    // No `RecordBody` encodes `file_diff`: Plan 9 writes those entries
+    // itself. Listed so the kind name stays a schema event.
     kinds::FILE_DIFF,
 ];
 
@@ -220,4 +225,307 @@ fn a_folded_subagent_event_is_written_as_progress() {
         codec.encode_as(kinds::AGENT_ENDED, &ended).unwrap(),
         codec.encode(&ended).unwrap()
     );
+}
+
+fn addr(path: &str) -> Address {
+    format!("h7://you/laptop/thread/1/{path}").parse().unwrap()
+}
+
+/// Every logged body, with the kind the mirror (or the thread actor) stores
+/// it under and a check that decodes the stored bytes as the message the
+/// schema names for that kind.
+type Check = fn(&[u8]) -> bool;
+
+fn row(kind: &'static str, body: RecordBody, check: Check) -> (&'static str, RecordBody, Check) {
+    (kind, body, check)
+}
+
+fn table() -> Vec<(&'static str, RecordBody, Check)> {
+    use pb::thread as t;
+    let ev = RecordBody::Event;
+    vec![
+        row(
+            kinds::SESSION_STARTED,
+            ev(EventBody::Started {
+                session_id: "s1".into(),
+                model: "m".into(),
+                cwd: "/w".into(),
+                mode: "default".into(),
+                tools: vec!["Bash".into()],
+                mcp_servers: Vec::new(),
+                slash_commands: Vec::new(),
+            }),
+            |b| t::SessionStartedEvent::decode(b).is_ok_and(|e| e.session_id == "s1"),
+        ),
+        row(
+            kinds::TURN_STARTED,
+            ev(EventBody::TurnStarted),
+            |b| t::TurnStartedEvent::decode(b).is_ok(),
+        ),
+        row(
+            kinds::TURN_ENDED,
+            ev(EventBody::TurnEnded {
+                status: TurnStatus::Failed,
+                usage: Usage::default(),
+                context_tokens: 1,
+                context_window: 2,
+                cost_usd: None,
+                duration_ms: 77,
+            }),
+            |b| t::TurnEndedEvent::decode(b).is_ok_and(|e| e.duration_ms == 77),
+        ),
+        row(
+            kinds::TEXT,
+            ev(EventBody::Text { text: "hello".into() }),
+            |b| t::TextEvent::decode(b).is_ok_and(|e| e.text == "hello"),
+        ),
+        row(
+            kinds::THINKING,
+            ev(EventBody::Thinking { text: "hmm".into() }),
+            |b| t::ThinkingEvent::decode(b).is_ok_and(|e| e.text == "hmm"),
+        ),
+        row(
+            kinds::TOOL_CALL,
+            ev(EventBody::ToolCall {
+                id: "t1".into(),
+                name: "Bash".into(),
+                input: json!({}),
+            }),
+            |b| t::ToolCallEvent::decode(b).is_ok_and(|e| e.name == "Bash"),
+        ),
+        row(
+            kinds::TOOL_RESULT,
+            ev(EventBody::ToolResult {
+                id: "t1".into(),
+                output: "out".into(),
+                is_error: true,
+            }),
+            |b| t::ToolResultEvent::decode(b).is_ok_and(|e| e.is_error && e.output == "out"),
+        ),
+        row(
+            kinds::APPROVAL_NEEDED,
+            ev(EventBody::ApprovalNeeded {
+                request_id: "r1".into(),
+                tool: "Write".into(),
+                input: json!({}),
+                tool_use_id: None,
+            }),
+            |b| t::ApprovalNeededEvent::decode(b).is_ok_and(|e| e.tool == "Write"),
+        ),
+        row(
+            kinds::QUESTION,
+            ev(EventBody::Question {
+                request_id: "r2".into(),
+                questions: vec![Question {
+                    question: "which?".into(),
+                    header: "h".into(),
+                    multi_select: false,
+                    options: vec![QuestionOption {
+                        label: "a".into(),
+                        description: "d".into(),
+                    }],
+                }],
+                input: json!({}),
+                tool_use_id: None,
+            }),
+            |b| {
+                t::QuestionEvent::decode(b)
+                    .is_ok_and(|e| e.questions.first().is_some_and(|q| q.options.len() == 1))
+            },
+        ),
+        row(
+            kinds::APPROVAL_CANCELLED,
+            ev(EventBody::ApprovalCancelled {
+                request_id: "r3".into(),
+            }),
+            |b| t::ApprovalCancelledEvent::decode(b).is_ok_and(|e| e.request_id == "r3"),
+        ),
+        row(
+            kinds::TASK_ENDED,
+            ev(EventBody::TaskEnded {
+                task_id: "k1".into(),
+                tool_use_id: None,
+                status: "done".into(),
+                summary: "s".into(),
+            }),
+            |b| t::TaskEndedEvent::decode(b).is_ok_and(|e| e.task_id == "k1"),
+        ),
+        row(
+            kinds::AGENT_STARTED,
+            RecordBody::AgentStarted {
+                child: addr("agent/a"),
+                parent: addr("agent/root"),
+                kind: SubagentKind::Workflow,
+                description: "d".into(),
+                subagent_type: None,
+                background: true,
+                implicit: false,
+                opaque: false,
+            },
+            |b| {
+                t::AgentStartedEvent::decode(b)
+                    .is_ok_and(|e| e.kind == t::AgentKind::Workflow as i32 && e.background)
+            },
+        ),
+        row(
+            kinds::AGENT_PROGRESS,
+            ev(EventBody::SubagentProgress {
+                id: AgentId::new("a"),
+                summary: "half".into(),
+            }),
+            |b| t::AgentProgressEvent::decode(b).is_ok_and(|e| e.summary == "half"),
+        ),
+        row(
+            kinds::AGENT_ENDED,
+            RecordBody::AgentEnded {
+                child: addr("agent/a"),
+                status: SubagentStatus::Interrupted,
+                result: "r".into(),
+            },
+            |b| {
+                t::AgentEndedEvent::decode(b)
+                    .is_ok_and(|e| e.status == t::AgentStatus::Interrupted as i32)
+            },
+        ),
+        row(
+            kinds::AGENT_USAGE,
+            ev(EventBody::SubagentUsage {
+                id: AgentId::new("a"),
+                total_tokens: 900,
+                duration_ms: 5,
+            }),
+            |b| t::AgentUsageEvent::decode(b).is_ok_and(|e| e.total_tokens == 900),
+        ),
+        row(
+            kinds::AGENT_REOPENED,
+            RecordBody::AgentReopened {
+                child: addr("agent/b"),
+            },
+            |b| t::AgentReopenedEvent::decode(b).is_ok_and(|e| e.child.ends_with("agent/b")),
+        ),
+        row(
+            kinds::USAGE,
+            ev(EventBody::Usage { output_tokens: 42 }),
+            |b| t::UsageEvent::decode(b).is_ok_and(|e| e.output_tokens == 42),
+        ),
+        row(
+            kinds::LIMITS,
+            ev(EventBody::Limits(Limits {
+                session: Some(0.25),
+                weekly: None,
+                resets_at_ms: Some(9),
+                limited: true,
+            })),
+            |b| t::LimitsEvent::decode(b).is_ok_and(|e| e.limited && e.resets_at_ms == Some(9)),
+        ),
+        row(
+            kinds::COMPACTED,
+            ev(EventBody::Compacted {
+                pre_tokens: 10,
+                post_tokens: 3,
+            }),
+            |b| t::CompactedEvent::decode(b).is_ok_and(|e| e.post_tokens == 3),
+        ),
+        row(
+            kinds::MODEL_CHANGED,
+            ev(EventBody::ModelChanged { model: "opus".into() }),
+            |b| t::ModelChangedEvent::decode(b).is_ok_and(|e| e.model == "opus"),
+        ),
+        row(
+            kinds::MODE_CHANGED,
+            ev(EventBody::ModeChanged { mode: "plan".into() }),
+            |b| t::ModeChangedEvent::decode(b).is_ok_and(|e| e.mode == "plan"),
+        ),
+        row(
+            kinds::GOAL,
+            ev(EventBody::Goal {
+                condition: "c".into(),
+                state: "met".into(),
+                reason: None,
+            }),
+            |b| t::GoalEvent::decode(b).is_ok_and(|e| e.state == "met"),
+        ),
+        row(
+            kinds::HOOK,
+            ev(EventBody::Hook {
+                event: "PreToolUse".into(),
+                input: json!({}),
+                tool_use_id: None,
+            }),
+            |b| t::HookEvent::decode(b).is_ok_and(|e| e.event == "PreToolUse"),
+        ),
+        row(
+            kinds::NOTICE,
+            ev(EventBody::error("x/y", "bad".into())),
+            |b| t::NoticeEvent::decode(b).is_ok_and(|e| e.level == t::Level::Error as i32),
+        ),
+        row(
+            kinds::USER_MESSAGE,
+            RecordBody::UserMessage {
+                text: "hi".into(),
+                images: 0,
+            },
+            |b| t::UserMessageEvent::decode(b).is_ok_and(|e| e.text == "hi"),
+        ),
+        row(
+            kinds::APPROVAL,
+            RecordBody::Approval {
+                request_id: "r1".into(),
+                decision: "allow".into(),
+                edited: None,
+                reason: None,
+                mode: None,
+            },
+            |b| t::ApprovalEvent::decode(b).is_ok_and(|e| e.decision == "allow"),
+        ),
+        row(
+            kinds::ANSWER,
+            RecordBody::Answer {
+                request_id: "r2".into(),
+                answers: BTreeMap::new(),
+            },
+            |b| t::AnswerEvent::decode(b).is_ok_and(|e| e.request_id == "r2"),
+        ),
+    ]
+}
+
+/// What is written for a kind decodes as that kind's schema message, for
+/// every logged body (review item: encode and kind must agree).
+#[test]
+fn every_logged_body_decodes_as_its_kinds_message() {
+    let codec = SchemaCodec::new();
+    let rows = table();
+    // Every kind but `file_diff` (Plan 9 encodes it) has a row.
+    assert_eq!(rows.len(), ALL_KINDS.len() - 1);
+    for (kind, body, check) in rows {
+        assert!(
+            registry::event_by_log_kind(&codec.kind(kind)).is_some(),
+            "{kind} has no schema event"
+        );
+        let bytes = codec.encode_as(kind, &body).unwrap();
+        assert!(check(bytes.as_ref()), "{kind}: stored bytes do not decode as its message");
+        assert_eq!(bytes, codec.encode(&body).unwrap(), "{kind}");
+    }
+}
+
+/// A body stored under a kind that is not its own (and is not a folded
+/// subagent event) is refused instead of written as the wrong message.
+#[test]
+fn a_body_under_a_foreign_kind_is_refused() {
+    let codec = SchemaCodec::new();
+    let text = RecordBody::Event(EventBody::Text { text: "x".into() });
+    assert!(codec.encode_as(kinds::TURN_ENDED, &text).is_err());
+    let spawned = RecordBody::Event(EventBody::SubagentSpawned {
+        id: AgentId::new("a"),
+        kind: SubagentKind::Task,
+        description: "d".into(),
+        subagent_type: None,
+        background: false,
+        implicit: false,
+    });
+    assert!(codec.encode_as(kinds::AGENT_ENDED, &spawned).is_err());
+    assert!(codec.encode_as(kinds::AGENT_PROGRESS, &spawned).is_ok());
+    // Live-only bodies keep their own refusal under any kind.
+    let delta = RecordBody::Event(EventBody::TextDelta { text: "x".into() });
+    assert!(codec.encode_as(kinds::TEXT, &delta).is_err());
 }
