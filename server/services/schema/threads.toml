@@ -1,0 +1,61 @@
+#:schema ./schema.json
+# The thread directory (svc/threads): create, list, find, read. What a
+# thread does is the thread service (thread.toml) at the thread's address.
+[service]
+name = "Threads"
+key = "threads"
+version = "1.0.0"
+doc = "The threads on this node: create, list and read them."
+
+[types.ThreadInfo]
+doc = "A thread as the store index knows it."
+fields = { address = { n = 1, type = "address" }, head_seq = { n = 2, type = "u64" }, updated_ms = { n = 3, type = "time" } }
+
+[types.TranscriptEntry]
+doc = "One log entry. json is its canonical JSON (empty for an unknown kind); hash continues the next page; cause is the message id (hex) that led to it; taint is its h7_warden::Taint bits (spec 6 entry format)."
+fields = { seq = { n = 1, type = "u64" }, hash = { n = 2, type = "bytes" }, kind = { n = 3, type = "string" }, time_ms = { n = 4, type = "time" }, actor = { n = 5, type = "address" }, payload = { n = 6, type = "bytes" }, json = { n = 7, type = "string" }, cause = { n = 8, type = "string?" }, taint = { n = 9, type = "u32" } }
+
+[calls.create]
+doc = "Creates a thread in a folder."
+args = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" } }
+returns = { thread = { n = 1, type = "address" } }
+requires = { tool = "threads:create", workspace = "read" }
+errors = ["h7/threads_bad_cwd"]
+
+[calls.list]
+doc = "Lists threads under an address (default: every thread of this node), newest index order."
+args = { prefix = { n = 1, type = "address?" }, limit = { n = 2, type = "u32" } }
+returns = { threads = { n = 1, type = "list<ThreadInfo>" } }
+requires = { tool = "threads:read" }
+
+[calls.get]
+doc = "One thread's index entry."
+args = { thread = { n = 1, type = "address" } }
+returns = { info = { n = 1, type = "ThreadInfo?" } }
+requires = { tool = "threads:read" }
+
+[calls.transcript]
+doc = "Streams a thread's log entries after (after_seq, after_hash); after_hash is required past 0."
+args = { thread = { n = 1, type = "address" }, after_seq = { n = 2, type = "u64" }, after_hash = { n = 3, type = "bytes?" }, limit = { n = 4, type = "u32" } }
+returns = { entry = { n = 1, type = "TranscriptEntry" } }
+stream = true
+requires = { tool = "threads:read" }
+errors = ["h7/threads_not_found", "h7/threads_bad_position"]
+
+[errors.threads_not_found]
+doc = "No thread has this address."
+message = "no thread {thread}"
+next = "list threads with threads.list"
+fields = { thread = { n = 1, type = "string" } }
+
+[errors.threads_bad_cwd]
+doc = "The folder for a new thread is not an existing folder."
+message = "{cwd} is not a folder"
+next = "pick an existing folder"
+fields = { cwd = { n = 1, type = "string" } }
+
+[errors.threads_bad_position]
+doc = "The transcript position is not on the thread's log."
+message = "entry {seq} with that hash is not on this thread's log"
+next = "read again from 0, or from a position a page returned"
+fields = { seq = { n = 1, type = "u64" } }
