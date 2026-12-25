@@ -63,3 +63,60 @@ fn help_text_braces_are_escaped() {
     let ir = h7_services_gen::ir::lower(&[f]).unwrap();
     assert!(rust_registry::emit(&ir).contains("help(\"run {{this}}\")"));
 }
+
+#[test]
+fn a_service_error_is_a_diagnostic_and_keeps_it_through_with_cause() {
+    assert!(rust_registry::RT.contains("impl miette::Diagnostic for ServiceError {"));
+    assert!(rust_registry::RT.contains("Some(Box::new(&self.code))"));
+    assert!(rust_registry::RT.contains(
+        "if self.next.is_empty() { None } else { Some(Box::new(&self.next)) }"
+    ));
+    assert!(
+        !rust_registry::RT.contains("#[error(\"{code}: {message}\")]"),
+        "the code shows through miette, not in the message"
+    );
+    let src = rust_registry::emit(&common::sample_ir());
+    assert!(src.contains(
+        "        #[error(transparent)]\n        #[diagnostic(transparent)]\n        Other(rt::ServiceError),\n"
+    ));
+}
+
+#[test]
+fn dynamic_built_in_messages_start_with_the_registry_text() {
+    let text = |code: &str| {
+        h7_services_gen::ir::BUILTIN_ERRORS
+            .iter()
+            .find(|(c, _, _)| *c == code)
+            .map(|(_, m, _)| *m)
+            .unwrap()
+    };
+    let bad = text("h7/bad_request");
+    let unknown = text("h7/unknown_method");
+    assert!(rust_registry::RT.contains(&format!("format!(\"{bad}: {{why}}\")")));
+    assert!(rust_registry::RT.contains(&format!(
+        "format!(\"{unknown}: {{service}} has no method {{method}}\")"
+    )));
+    assert!(rust_registry::RT.contains(&format!(
+        "format!(\"{unknown}: {{service}} has no remote {{remote}}\")"
+    )));
+}
+
+#[test]
+fn schema_doc_lines_never_become_doctests() {
+    let f = h7_services_gen::load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.c]\nerrors = [\"h7/e\"]\n[errors.e]\ndoc = \"Prose.\\n```\\nlet x = 1;\\n```\\n    indented\\n~~~\"\nmessage = \"x\"\nnext = \"y\"\n").unwrap();
+    let ir = h7_services_gen::ir::lower(&[f]).unwrap();
+    let src = rust_registry::emit(&ir);
+    assert!(src.contains("        /// Prose.\n        /// \\```\n        /// let x = 1;\n        /// \\```\n        /// indented\n        /// \\~~~\n"));
+    assert!(!src.contains("///     indented"));
+    format_rust(&src).unwrap();
+}
+
+#[test]
+fn a_keyword_service_key_is_escaped_in_detail_paths() {
+    let f = h7_services_gen::load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"type\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.c]\nerrors = [\"h7/e\"]\n[errors.e]\nmessage = \"no {id}\"\nnext = \"y\"\nfields = { id = { n = 1, type = \"string\" } }\n").unwrap();
+    let ir = h7_services_gen::ir::lower(&[f]).unwrap();
+    let src = rust_registry::emit(&ir);
+    assert!(src.contains("prost::Message::encode_to_vec(&pb::r#type::"));
+    assert!(!src.contains("&pb::type::"));
+    format_rust(&src).unwrap();
+}

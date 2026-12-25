@@ -118,8 +118,8 @@ pub mod rt {
     }
 
     /// A failed call as it travels (spec 10.2): code, message, next step, cause, details.
-    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-    #[error("{code}: {message}")]
+    /// It shows as its message (and cause); miette shows its code and next step.
+    #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct ServiceError {
         pub code: String,
         pub message: String,
@@ -135,22 +135,44 @@ pub mod rt {
 
         /// `h7/bad_request`: the payload does not decode as the method's request.
         pub fn bad_request(why: impl std::fmt::Display) -> Self {
-            Self::new("h7/bad_request", format!("the arguments do not decode: {why}"), "check the call's arguments against the service docs")
+            Self::new("h7/bad_request", format!("the call's arguments do not decode: {why}"), "check the call's arguments against the service docs")
         }
 
         /// `h7/unknown_method`.
         pub fn unknown_method(service: &str, method: &str) -> Self {
-            Self::new("h7/unknown_method", format!("{service} has no method {method}"), "update the client, or check the method name")
+            Self::new("h7/unknown_method", format!("the service has no such method: {service} has no method {method}"), "update the client, or check the method name")
         }
 
         /// `h7/unknown_method`, for a remote name.
         pub fn unknown_remote(service: &str, remote: &str) -> Self {
-            Self::new("h7/unknown_method", format!("{service} has no remote {remote}"), "update the client, or check the remote name")
+            Self::new("h7/unknown_method", format!("the service has no such method: {service} has no remote {remote}"), "update the client, or check the remote name")
         }
 
         pub fn with_cause(mut self, cause: impl Into<String>) -> Self {
             self.cause = cause.into();
             self
+        }
+    }
+
+    impl std::fmt::Display for ServiceError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)?;
+            if !self.cause.is_empty() {
+                write!(f, ": {}", self.cause)?;
+            }
+            Ok(())
+        }
+    }
+
+    impl std::error::Error for ServiceError {}
+
+    impl miette::Diagnostic for ServiceError {
+        fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+            Some(Box::new(&self.code))
+        }
+
+        fn help<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+            if self.next.is_empty() { None } else { Some(Box::new(&self.next)) }
         }
     }
 
@@ -485,7 +507,7 @@ fn errors(ir: &Ir) -> String {
         for e in &declared {
             let v = e.name.to_upper_camel_case();
             for line in e.doc.lines() {
-                let _ = writeln!(o, "        /// {line}");
+                let _ = writeln!(o, "        /// {}", rustdoc_line(line));
             }
             let help = e.next.replace('{', "{{").replace('}', "}}");
             let _ = writeln!(o, "        #[error({:?})]", e.message);
@@ -508,7 +530,7 @@ fn errors(ir: &Ir) -> String {
                 }
             }
         }
-        o.push_str("        /// Any other failure, already coded: bad request, denied, busy, internal.\n        #[error(\"{0}\")]\n        Other(rt::ServiceError),\n    }\n\n");
+        o.push_str("        /// Any other failure, already coded: bad request, denied, busy, internal.\n        #[error(transparent)]\n        #[diagnostic(transparent)]\n        Other(rt::ServiceError),\n    }\n\n");
         let _ = writeln!(
             o,
             "    impl {en} {{\n        /// Its code.\n        pub fn code(&self) -> &str {{\n            match self {{"
@@ -545,7 +567,8 @@ fn errors(ir: &Ir) -> String {
                     );
                     let _ = writeln!(
                         o,
-                        "                    let details = prost::Message::encode_to_vec(&pb::{svc}::{det} {{ {names} }});"
+                        "                    let details = prost::Message::encode_to_vec(&pb::{}::{det} {{ {names} }});",
+                        rust_ident(svc)
                     );
                     let _ = writeln!(
                         o,
@@ -570,4 +593,16 @@ fn errors(ir: &Ir) -> String {
     }
     o.push_str("}\n\n");
     o
+}
+
+/// One schema doc line as rustdoc prose: never an indented code block or a
+/// fence, so `cargo test --doc` in a crate that includes the generated code
+/// never runs schema prose as a doctest.
+pub fn rustdoc_line(line: &str) -> String {
+    let line = line.trim_start();
+    if line.starts_with("```") || line.starts_with("~~~") {
+        format!("\\{line}")
+    } else {
+        line.to_string()
+    }
 }
