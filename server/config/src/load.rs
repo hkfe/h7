@@ -1,0 +1,172 @@
+//! Loading settings: built-in defaults, then `<H7_HOME>/config.toml`,
+//! then one layer per `H7_LIMITS_*` / `H7_ISOLATION_*` variable. Later
+//! layers win key by key.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::{ConfigError, Host, Isolation, Limits, Origins, Partial, Source};
+
+/// `H7_LIMITS_MAILBOX=2048` sets `limits.mailbox`.
+pub const ENV_LIMITS: &str = "H7_LIMITS_";
+/// `H7_ISOLATION_DEFAULT=I1` sets `isolation.default`.
+pub const ENV_ISOLATION: &str = "H7_ISOLATION_";
+
+/// One layer: a TOML table and where it came from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    pub at: Source,
+    pub root: toml::Table,
+}
+
+impl Layer {
+    /// The file at `path`, or `None` when there is none.
+    pub fn file(path: &Path) -> Result<Option<Layer>, ConfigError> {
+        let at = Source::File(path.to_path_buf());
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(ConfigError::Read { at, error }),
+        };
+        let root = toml::from_str(&text).map_err(|error| ConfigError::Toml {
+            at: at.clone(),
+            error: Box::new(error),
+        })?;
+        Ok(Some(Layer { at, root }))
+    }
+
+    /// A layer from TOML text, named `name` in errors and origins.
+    pub fn inline(name: &'static str, text: &str) -> Result<Layer, ConfigError> {
+        let at = Source::Inline(name);
+        let root = toml::from_str(text).map_err(|error| ConfigError::Toml {
+            at: at.clone(),
+            error: Box::new(error),
+        })?;
+        Ok(Layer { at, root })
+    }
+
+    /// One layer per `H7_LIMITS_*` / `H7_ISOLATION_*` variable, sorted by
+    /// name (byte order, so on Unix `H7_LIMITS_X` comes before, and loses
+    /// to, `h7_limits_x`). The prefix matches in any case (Windows names
+    /// are case-insensitive). The rest of the name, lower-cased, is the
+    /// key; nested tables such as `[limits.rate]` cannot be set one entry
+    /// per variable. A value is read as one TOML value (`2048`, `"auto"`),
+    /// or else as plain text (`auto`, `I1`).
+    pub fn env(
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+    ) -> Result<Vec<Layer>, ConfigError> {
+        let mut found = Vec::new();
+        for (name, value) in vars {
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            let upper = name.to_ascii_uppercase();
+            let (section, key) = if let Some(key) = upper.strip_prefix(ENV_LIMITS) {
+                ("limits", key.to_ascii_lowercase())
+            } else if let Some(key) = upper.strip_prefix(ENV_ISOLATION) {
+                ("isolation", key.to_ascii_lowercase())
+            } else {
+                continue;
+            };
+            let Ok(value) = value.into_string() else {
+                return Err(ConfigError::EnvNotText { var: name });
+            };
+            let mut inner = toml::Table::new();
+            inner.insert(key, env_value(&value));
+            let mut root = toml::Table::new();
+            root.insert(section.to_string(), toml::Value::Table(inner));
+            found.push((
+                name.clone(),
+                Layer {
+                    at: Source::Env(name),
+                    root,
+                },
+            ));
+        }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(found.into_iter().map(|(_, layer)| layer).collect())
+    }
+}
+
+/// `raw` as one TOML value, or as a string when it is not exactly one
+/// (so `1\nfoo = 2` is not half read).
+fn env_value(raw: &str) -> toml::Value {
+    toml::from_str::<toml::Table>(&format!("v = {raw}"))
+        .ok()
+        .filter(|t| t.len() == 1)
+        .and_then(|mut t| t.remove("v"))
+        .unwrap_or_else(|| toml::Value::String(raw.to_string()))
+}
+
+/// The settings the 0.6 core runs with. Load once at start; share as
+/// `Arc<Config>`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    limits: Limits,
+    isolation: Isolation,
+    origins: Origins,
+}
+
+impl Config {
+    /// Merges `layers` in order over the defaults, then checks every value.
+    pub fn from_layers(layers: &[Layer], host: Host) -> Result<Config, ConfigError> {
+        let mut merged = Partial::default();
+        let mut origins = Origins::default();
+        for layer in layers {
+            let partial = Partial::from_root(&layer.root, &layer.at)?;
+            merged.merge(partial, &layer.at, &mut origins);
+        }
+        let (limits, isolation) = merged.resolve(&origins, host)?;
+        Ok(Config {
+            limits,
+            isolation,
+            origins,
+        })
+    }
+
+    /// Defaults, `<home>/config.toml`, then this process's environment.
+    pub fn load(home: &Path) -> Result<Config, ConfigError> {
+        Config::load_with(home, std::env::vars_os(), Host::detect())
+    }
+
+    /// [`Config::load`] with the variables and host given.
+    pub fn load_with(
+        home: &Path,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+        host: Host,
+    ) -> Result<Config, ConfigError> {
+        let mut layers = Vec::new();
+        if let Some(file) = Layer::file(&config_path(home))? {
+            layers.push(file);
+        }
+        layers.extend(Layer::env(vars)?);
+        Config::from_layers(&layers, host)
+    }
+
+    pub fn limits(&self) -> &Limits {
+        &self.limits
+    }
+
+    pub fn isolation(&self) -> &Isolation {
+        &self.isolation
+    }
+
+    /// The layer that set `key` (`"limits.mailbox"`).
+    pub fn origin(&self, key: &str) -> Source {
+        self.origins.of(key)
+    }
+}
+
+/// `<home>/config.toml`.
+pub fn config_path(home: &Path) -> PathBuf {
+    home.join("config.toml")
+}
+
+/// H7's folder: `$H7_HOME` when set and not empty, else `~/.h7` (the same
+/// rule as 0.5; a relative `.h7` when there is no home folder).
+pub fn h7_home() -> PathBuf {
+    std::env::var_os("H7_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::home_dir().unwrap_or_default().join(".h7"))
+}
