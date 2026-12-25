@@ -15,6 +15,7 @@ members = [
     "server/identity",
     "server/kernel",
     "server/wire",
+    "server/wire-chaos",
     "server/services/gen",
     "server/services/gen/sample",
     "server/statetree",
