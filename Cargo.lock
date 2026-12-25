@@ -1132,6 +1132,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "sysinfo",
