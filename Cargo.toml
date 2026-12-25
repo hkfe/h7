@@ -8,6 +8,7 @@ members = [
     "server/backends/acp",
     "server/backends/api",
     "server/backends/claude",
+    "server/backends/codex",
     "server/backends/contract",
     "server/config",
     "server/errors",
