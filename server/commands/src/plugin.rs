@@ -52,6 +52,12 @@ async fn call<C: Caller + ?Sized, M: Message + Default>(caller: &C, method: &str
     decode(&bytes, method)
 }
 
+/// Plugin-authored text as plain text: control characters (ANSI escapes included) become spaces,
+/// so a plugin cannot drive the client terminal (spec 10: replies are plain text).
+pub fn plain(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
     let base = format!("{:name_w$}  {}  {:status_w$}", p.name, p.version, p.status);
     if p.code.is_empty() { base.trim_end().to_string() } else { format!("{base}  {}", p.code) }
@@ -62,8 +68,8 @@ pub fn table(plugins: &[PluginInfo]) -> String {
     if plugins.is_empty() {
         return "no plugins installed".to_string();
     }
-    let name_w = plugins.iter().map(|p| p.name.len()).max().unwrap_or(0);
-    let status_w = plugins.iter().map(|p| p.status.len()).max().unwrap_or(0);
+    let name_w = plugins.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
+    let status_w = plugins.iter().map(|p| p.status.chars().count()).max().unwrap_or(0);
     plugins.iter().map(|p| row(p, name_w, status_w)).collect::<Vec<_>>().join("\n")
 }
 
@@ -96,7 +102,7 @@ pub async fn run<C: Caller + ?Sized>(verb: PluginVerb, caller: &C) -> Result<Str
                 return Ok(format!("{name} has logged nothing"));
             }
             let start = r.lines.len().saturating_sub(lines as usize);
-            Ok(r.lines[start..].iter().map(|l| format!("{}  {}  {}", l.at, l.level, l.text)).collect::<Vec<_>>().join("\n"))
+            Ok(r.lines[start..].iter().map(|l| format!("{}  {}  {}", l.at, plain(&l.level), plain(&l.text))).collect::<Vec<_>>().join("\n"))
         }
     }
 }
