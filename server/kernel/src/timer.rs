@@ -61,7 +61,9 @@ impl Router {
             tokio::time::sleep(delay).await;
             router.timer_send(letter).await;
         });
-        Timer { task: task.abort_handle() }
+        Timer {
+            task: task.abort_handle(),
+        }
     }
 
     /// Sends `make()` every `period`, until cancelled or a letter fails.
@@ -79,7 +81,9 @@ impl Router {
                 }
             }
         });
-        Timer { task: task.abort_handle() }
+        Timer {
+            task: task.abort_handle(),
+        }
     }
 
     /// Sends, waiting out busy answers (spec 10.1); any other answer comes
@@ -89,7 +93,10 @@ impl Router {
         let mut letter = letter;
         loop {
             match self.send(letter) {
-                Err(SendError::Busy { retry_after, letter: back }) => {
+                Err(SendError::Busy {
+                    retry_after,
+                    letter: back,
+                }) => {
                     letter = *back;
                     tokio::time::sleep(retry_after).await;
                 }
