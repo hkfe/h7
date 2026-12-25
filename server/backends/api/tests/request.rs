@@ -45,8 +45,7 @@ async fn a_plain_turn_sets_model_effort_and_adaptive_thinking() {
     assert_eq!(body["thinking"]["type"], "adaptive");
     assert_eq!(body["thinking"]["display"], "summarized");
     assert_eq!(body["output_config"]["effort"], "medium");
-    let system = body["system"].to_string();
-    assert!(system.contains("Be brief."), "{system}");
+    assert_eq!(body["system"], "Be brief.");
     assert_eq!(body["messages"][0]["role"], "user");
     assert_eq!(body["messages"][0]["content"][0]["type"], "text");
     assert_eq!(body["messages"][0]["content"][0]["text"], "hi");
@@ -58,8 +57,11 @@ async fn history_replays_thinking_tool_calls_and_results_in_order() {
         ApiMessage::User(vec![UserBlock::Text("list files".into())]),
         ApiMessage::Assistant(vec![
             AssistantBlock::Thinking {
-                thinking: "".into(),
+                thinking: "The user wants a listing.".into(),
                 signature: "sig".into(),
+            },
+            AssistantBlock::RedactedThinking {
+                data: "EmwKAhgBEgy3va".into(),
             },
             AssistantBlock::Text("Looking.".into()),
             AssistantBlock::ToolUse {
@@ -82,15 +84,47 @@ async fn history_replays_thinking_tool_calls_and_results_in_order() {
     let assistant = &body["messages"][1];
     assert_eq!(assistant["role"], "assistant");
     assert_eq!(assistant["content"][0]["type"], "thinking");
+    assert_eq!(
+        assistant["content"][0]["thinking"],
+        "The user wants a listing."
+    );
     assert_eq!(assistant["content"][0]["signature"], "sig");
-    assert_eq!(assistant["content"][1]["text"], "Looking.");
-    assert_eq!(assistant["content"][2]["type"], "tool_use");
-    assert_eq!(assistant["content"][2]["id"], "toolu_1");
-    assert_eq!(assistant["content"][2]["input"], json!({"command": "ls"}));
+    assert_eq!(
+        assistant["content"][1],
+        json!({"type": "redacted_thinking", "data": "EmwKAhgBEgy3va"})
+    );
+    assert_eq!(assistant["content"][2]["text"], "Looking.");
+    assert_eq!(assistant["content"][3]["type"], "tool_use");
+    assert_eq!(assistant["content"][3]["id"], "toolu_1");
+    assert_eq!(assistant["content"][3]["input"], json!({"command": "ls"}));
     let user = &body["messages"][2];
     assert_eq!(user["content"][0]["type"], "tool_result");
     assert_eq!(user["content"][0]["tool_use_id"], "toolu_1");
+    assert_eq!(user["content"][0]["content"], "a\nb");
+    assert_eq!(user["content"][0]["is_error"], false);
     assert_eq!(user["content"][1]["text"], "and be quick");
+}
+
+#[tokio::test]
+async fn a_failed_tool_result_is_sent_as_an_error() {
+    let body = sent(&turn(vec![
+        ApiMessage::User(vec![UserBlock::Text("run it".into())]),
+        ApiMessage::Assistant(vec![AssistantBlock::ToolUse {
+            id: "toolu_1".into(),
+            name: "Bash".into(),
+            input: json!({"command": "false"}),
+        }]),
+        ApiMessage::User(vec![UserBlock::ToolResult {
+            tool_use_id: "toolu_1".into(),
+            content: "exit 1".into(),
+            is_error: true,
+        }]),
+    ]))
+    .await;
+    let result = &body["messages"][2]["content"][0];
+    assert_eq!(result["type"], "tool_result");
+    assert_eq!(result["is_error"], true);
+    assert_eq!(result["content"], "exit 1");
 }
 
 #[tokio::test]
@@ -159,6 +193,48 @@ fn bad_turns_are_refused_with_a_code() {
     // The SDK's reason is kept as the source, not flattened into text.
     assert!(std::error::Error::source(&error).is_some());
     assert_eq!(BuildError::NoMessages.code(), "h7/backend_api_request");
+}
+
+#[test]
+fn empty_messages_and_empty_text_are_refused() {
+    let hi = || UserBlock::Text("hi".into());
+    let empty_user = turn(vec![ApiMessage::User(vec![])]);
+    assert!(matches!(
+        build(&empty_user).unwrap_err(),
+        BuildError::EmptyMessage(0)
+    ));
+    let empty_text = turn(vec![ApiMessage::User(vec![hi(), UserBlock::Text(String::new())])]);
+    assert!(matches!(
+        build(&empty_text).unwrap_err(),
+        BuildError::EmptyMessage(0)
+    ));
+    let empty_assistant = turn(vec![
+        ApiMessage::User(vec![hi()]),
+        ApiMessage::Assistant(vec![]),
+    ]);
+    assert!(matches!(
+        build(&empty_assistant).unwrap_err(),
+        BuildError::EmptyMessage(1)
+    ));
+    let empty_assistant_text = turn(vec![
+        ApiMessage::User(vec![hi()]),
+        ApiMessage::Assistant(vec![AssistantBlock::Text(String::new())]),
+    ]);
+    assert!(matches!(
+        build(&empty_assistant_text).unwrap_err(),
+        BuildError::EmptyMessage(1)
+    ));
+    // An empty tool result is fine: a command can print nothing.
+    let quiet = turn(vec![ApiMessage::User(vec![UserBlock::ToolResult {
+        tool_use_id: "toolu_1".into(),
+        content: String::new(),
+        is_error: false,
+    }])]);
+    assert!(build(&quiet).is_ok());
+    assert_eq!(
+        BuildError::EmptyMessage(0).code(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]

@@ -3,8 +3,9 @@
 use anthropic::error::ParseJsonError;
 use anthropic::types::messages::{
     Base64ImageSourceMediaType, ContentBlockParam, EffortLevel, ImageBlockParam,
-    MessageCreateParams, MessageParam, OutputConfig, ThinkingBlockParam, ThinkingConfigAdaptive,
-    ThinkingDisplayMode, Tool, ToolInputSchema, ToolResultBlockParam, ToolUseBlockParam,
+    MessageCreateParams, MessageParam, OutputConfig, RedactedThinkingBlockParam,
+    ThinkingBlockParam, ThinkingConfigAdaptive, ThinkingDisplayMode, Tool, ToolInputSchema,
+    ToolResultBlockParam, ToolUseBlockParam,
 };
 use serde_json::Value;
 
@@ -49,6 +50,10 @@ pub enum AssistantBlock {
     Thinking {
         thinking: String,
         signature: String,
+    },
+    /// A thinking block the API sent encrypted; passed back unchanged too.
+    RedactedThinking {
+        data: String,
     },
     ToolUse {
         id: String,
@@ -96,6 +101,10 @@ pub enum BuildError {
     FirstNotUser,
     #[error("max_tokens must be above zero")]
     MaxTokens,
+    /// A message with no blocks, or a text block with no text: the API
+    /// refuses both.
+    #[error("message {0} is empty or has an empty text block")]
+    EmptyMessage(usize),
     #[error("image type {0} is not one the API takes (png, jpeg, gif, webp)")]
     ImageType(String),
     #[error("tool {name} has a bad input schema")]
@@ -114,11 +123,20 @@ impl BuildError {
 }
 
 /// The SDK request for `turn`. It holds no credential.
+///
+/// Send it with the SDK's streaming call (`create_stream`), as Plan 6B
+/// does: the SDK refuses a non-streaming `create` with `max_tokens` above
+/// 21,333 unless the call sets a timeout.
 pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
     if turn.max_tokens == 0 {
         return Err(BuildError::MaxTokens);
     }
     let mut messages = turn.messages.iter();
+    for (index, message) in turn.messages.iter().enumerate() {
+        if is_empty(message) {
+            return Err(BuildError::EmptyMessage(index));
+        }
+    }
     let first = match messages.next() {
         Some(ApiMessage::User(blocks)) => user(blocks)?,
         Some(ApiMessage::Assistant(_)) => return Err(BuildError::FirstNotUser),
@@ -151,6 +169,23 @@ pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
         );
     }
     Ok(params)
+}
+
+fn is_empty(message: &ApiMessage) -> bool {
+    match message {
+        ApiMessage::User(blocks) => {
+            blocks.is_empty()
+                || blocks
+                    .iter()
+                    .any(|block| matches!(block, UserBlock::Text(text) if text.is_empty()))
+        }
+        ApiMessage::Assistant(blocks) => {
+            blocks.is_empty()
+                || blocks
+                    .iter()
+                    .any(|block| matches!(block, AssistantBlock::Text(text) if text.is_empty()))
+        }
+    }
 }
 
 /// A user message; tool results first, as the API requires.
@@ -191,6 +226,9 @@ fn assistant(blocks: &[AssistantBlock]) -> MessageParam {
                 .thinking(thinking.as_str())
                 .build()
                 .into(),
+            AssistantBlock::RedactedThinking { data } => {
+                RedactedThinkingBlockParam::new(data.as_str()).into()
+            }
             AssistantBlock::ToolUse { id, name, input } => ToolUseBlockParam::builder()
                 .id(id.as_str())
                 .name(name.as_str())

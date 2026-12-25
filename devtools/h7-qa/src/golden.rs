@@ -145,14 +145,14 @@ pub fn normalize(message: &Value, paths: &[(&str, String)], names: &mut Names) -
     if out["event"]["kind"] == "session_updated"
         && let Some(session) = out["event"]["session"].as_object_mut()
     {
-        session.remove("busy");
-        session.remove("rev");
+        session.shift_remove("busy");
+        session.shift_remove("rev");
     }
     // A request's id says nothing about what was shown.
     if let Some(object) = out.as_object_mut()
         && message["type"] == "transcript"
     {
-        object.remove("id");
+        object.shift_remove("id");
     }
     out
 }
@@ -165,8 +165,15 @@ fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
         }
         Value::Object(object) => {
             let kind = object.get("kind").and_then(Value::as_str);
-            let mut out = Map::new();
-            for (k, v) in object {
+            // Keys in sorted order, both ways: serde_json keeps insertion
+            // order when any crate in the build turns on its
+            // `preserve_order` feature (the `anthropic` SDK does), and the
+            // golden text and the `<id N>` numbering must not depend on
+            // which packages a build has.
+            let mut entries: Vec<(&String, &Value)> = object.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = BTreeMap::new();
+            for (k, v) in entries {
                 let v = if v.is_number() && is_clock(k, kind) {
                     Value::from(0)
                 } else {
@@ -174,7 +181,7 @@ fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
                 };
                 out.insert(ids(&with_placeholders(k, paths), names), v);
             }
-            Value::Object(out)
+            Value::Object(out.into_iter().collect::<Map<String, Value>>())
         }
         other => other.clone(),
     }
@@ -316,7 +323,7 @@ impl Threads {
             .map(|record| {
                 let mut record = record.clone();
                 if let Some(object) = record.as_object_mut() {
-                    object.remove("rev");
+                    object.shift_remove("rev");
                 }
                 record
             })
@@ -633,7 +640,7 @@ pub fn render(lines: &[Value]) -> String {
                 // `behavior` (allow, deny) as the kind.
                 let mut answer = line["answer"].clone();
                 if let Some(object) = answer.as_object_mut()
-                    && let Some(behavior) = object.remove("behavior")
+                    && let Some(behavior) = object.shift_remove("behavior")
                 {
                     object.insert("kind".into(), behavior);
                 }
@@ -652,7 +659,7 @@ pub fn render(lines: &[Value]) -> String {
                 for mut record in sessions {
                     let id = record["session_id"].as_str().unwrap_or("?").to_string();
                     if let Some(object) = record.as_object_mut() {
-                        object.remove("session_id");
+                        object.shift_remove("session_id");
                     }
                     out.push_str(&format!("{client}  threads  {id}  {record}\n"));
                 }
@@ -678,7 +685,7 @@ pub fn render(lines: &[Value]) -> String {
 fn row(client: &str, at: &str, item: &Value) -> String {
     let kind = item["kind"].as_str().unwrap_or("?");
     let mut rest = item.as_object().cloned().unwrap_or_default();
-    rest.remove("kind");
+    rest.shift_remove("kind");
     let rest = match (rest.len(), rest.get("text")) {
         (0, _) => String::new(),
         (1, Some(text)) => text.to_string(),
@@ -1177,6 +1184,24 @@ mod tests {
                 "piece":{"anim":{"delay_ms":120},"after_ms":300000},
                 "thinking":{"kind":"thinking","duration_ms":0},
                 "agent":{"updated_at":0,"ended_at":0}})
+        );
+    }
+
+    #[test]
+    fn the_text_and_id_numbers_do_not_depend_on_key_order() {
+        // `json!` keeps this order when serde_json's `preserve_order` is
+        // on (a workspace build with the `anthropic` SDK turns it on);
+        // dropping a transcript's `id` must not move `z` either.
+        let line = normalize(
+            &json!({"type":"transcript","id":7,"title":"x",
+                "z":"96eca617-4572-4af3-8deb-2a2fec6e5c6b",
+                "a":"11111111-2222-4333-8444-555555555555","since_ms":5}),
+            &[],
+            &mut Names::default(),
+        );
+        assert_eq!(
+            line.to_string(),
+            r#"{"a":"<id 1>","since_ms":0,"title":"x","type":"transcript","z":"<id 2>"}"#
         );
     }
 
