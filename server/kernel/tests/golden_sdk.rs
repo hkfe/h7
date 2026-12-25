@@ -97,14 +97,14 @@ fn expand(s: &str) -> String {
     let mut out = String::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        if b[i] == b'{' {
-            if let Some((unit, count, used)) = run_at(&b[i..]) {
-                for _ in 0..count {
-                    out.push_str(unit);
-                }
-                i += used;
-                continue;
+        if b[i] == b'{'
+            && let Some((unit, count, used)) = run_at(&b[i..])
+        {
+            for _ in 0..count {
+                out.push_str(unit);
             }
+            i += used;
+            continue;
         }
         out.push(char::from(b[i]));
         i += 1;
