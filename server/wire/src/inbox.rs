@@ -29,6 +29,9 @@ pub struct Refused {
 /// or cancel would be checked twice and refused. Tests use small fakes.
 pub trait Deliver: Send + Sync + 'static {
     /// Puts `env` in its mailbox, or gives it back when the mailbox is full.
+    // The refused envelope comes back by value so the inbox can answer
+    // busy without a copy; boxing it would add an allocation per refusal.
+    #[allow(clippy::result_large_err)]
     fn try_deliver(&self, env: Envelope) -> Result<(), Refused>;
 }
 
