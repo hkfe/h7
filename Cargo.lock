@@ -1433,6 +1433,7 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml",
  "tracing",
  "tracing-appender",
