@@ -30,7 +30,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::StoreError;
 use crate::kernel::{Address, Bytes, Hash, LogEntry, entry_hash, genesis_hash, hash_entry};
@@ -502,7 +502,7 @@ pub fn read_range(path: &Path, from: u64, to: Option<u64>) -> Result<Vec<u8>, St
 
 /// A new file for bytes cut at `start`: `<file>.torn-<start>`, or
 /// `<file>.torn-<start>-<n>` when that exists. Never overwrites a kept copy.
-fn torn_file(path: &Path, start: u64) -> io::Result<File> {
+fn torn_file(path: &Path, start: u64) -> io::Result<(PathBuf, File)> {
     let mut n = 0u32;
     loop {
         let mut name = path.as_os_str().to_owned();
@@ -513,14 +513,19 @@ fn torn_file(path: &Path, start: u64) -> io::Result<File> {
         });
         match OpenOptions::new().write(true).create_new(true).open(&name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
-            other => return other,
+            other => return other.map(|f| (PathBuf::from(name), f)),
         }
     }
 }
 
 /// Writes `frames` at byte `start`, then `sync_data`. Bytes past `start` (a
 /// torn tail) are first copied to a new `<file>.torn-<start>[-n]` and synced,
-/// so cutting them never destroys data. Returns the number of fsyncs done.
+/// so cutting them never destroys data. Bytes past `start` that are the
+/// start of `frames` (what an earlier failed write of the same frames left,
+/// say on a full disk) are written over in place: they are not copied, so a
+/// write retried on a full disk does not leave a copy per try. A copy that
+/// fails is removed: the log still holds those bytes. Returns the number of
+/// fsyncs done.
 pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let existed = path.exists();
     let mut f = OpenOptions::new()
@@ -536,12 +541,18 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
             path.display()
         )));
     }
-    if len > start {
+    if len > start && starts_frames(path, start, len, frames)? {
+        // The earlier write may have made the file: make its name durable.
+        syncs += sync_parent(path)?;
+    } else if len > start {
         let mut r = File::open(path)?;
         r.seek(SeekFrom::Start(start))?;
-        let mut k = torn_file(path, start)?;
-        io::copy(&mut r, &mut k)?;
-        k.sync_data()?;
+        let (name, mut k) = torn_file(path, start)?;
+        if let Err(e) = io::copy(&mut r, &mut k).and_then(|_| k.sync_data()) {
+            drop(k);
+            let _ = std::fs::remove_file(name);
+            return Err(e);
+        }
         syncs += 1;
         // The kept copy is a new file: make its name durable before the cut.
         syncs += sync_parent(path)?;
@@ -551,10 +562,26 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     f.write_all(frames)?;
     f.sync_data()?;
     syncs += 1;
-    if !existed {
+    // An empty file at 0 is one an earlier write made and could not fill.
+    if !existed || len == 0 {
         syncs += sync_parent(path)?;
     }
     Ok(syncs)
+}
+
+/// Whether bytes `[start, len)` of `path` are the first bytes of `frames`.
+fn starts_frames(path: &Path, start: u64, len: u64, frames: &[u8]) -> io::Result<bool> {
+    let Some(want) = usize::try_from(len - start)
+        .ok()
+        .and_then(|n| frames.get(..n))
+    else {
+        return Ok(false);
+    };
+    let mut r = File::open(path)?;
+    r.seek(SeekFrom::Start(start))?;
+    let mut found = vec![0; want.len()];
+    r.read_exact(&mut found)?;
+    Ok(found == want)
 }
 
 /// On unix, fsyncs the folder holding `path` so a newly created file's name

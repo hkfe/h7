@@ -231,17 +231,35 @@ fn write_frames_appends_and_keeps_every_torn_tail_aside() {
     )
     .unwrap();
     // A second torn tail at the same offset never overwrites the first copy.
+    let cut = |at: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(at)
+            .unwrap()
+    };
+    cut(ends[0]);
     std::fs::OpenOptions::new()
-        .write(true)
+        .append(true)
         .open(&path)
         .unwrap()
-        .set_len(ends[0] + 3)
-        .unwrap();
+        .write_all_garbage();
+    write_frames(
+        &path,
+        ends[0],
+        &data[ends[0] as usize..ends[0] as usize + 5],
+    )
+    .unwrap();
+    // Bytes that start the frames being written (what a failed write of the
+    // same frames left) are written over in place, not copied.
+    cut(ends[0] + 3);
     write_frames(&path, ends[0], &data[ends[0] as usize..]).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), data);
     let torn = |name: String| std::fs::read(dir.path().join(name)).unwrap();
     assert_eq!(torn(format!("t.log.torn-{}", ends[0])), [7, 7, 7]);
-    assert_eq!(torn(format!("t.log.torn-{}-1", ends[0])).len(), 3);
+    assert_eq!(torn(format!("t.log.torn-{}-1", ends[0])), [7, 7, 7]);
+    assert!(!dir.path().join(format!("t.log.torn-{}-2", ends[0])).exists());
     assert_eq!(
         read_range(&path, ends[0], None).unwrap(),
         &data[ends[0] as usize..]
