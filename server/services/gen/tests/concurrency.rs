@@ -100,7 +100,7 @@ fn a_reader_never_sees_a_half_written_output() {
     });
     // `--check` also fails on any file the generator does not own, so a
     // temporary file left in an output folder would show here.
-    let mut check = sample_opts(out, false);
+    let mut check = sample_opts(out, true);
     check.check = true;
     assert!(matches!(generate::run(&check), Ok(Outcome::Current(17))));
 }
