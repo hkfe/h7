@@ -30,10 +30,10 @@ fn coded(err: &WireError, code: &str) {
     assert!(!err.to_string().is_empty());
 }
 
-fn env(payload: impl Into<Bytes>) -> Envelope {
+fn env(payload: &[u8]) -> Envelope {
     let a: Address = "h7://o/a/thread/1".parse().unwrap();
     let b: Address = "h7://o/b/thread/2".parse().unwrap();
-    Envelope::new(Kind::Event, a, b, payload.into())
+    Envelope::new(Kind::Event, a, b, Bytes::copy_from_slice(payload))
 }
 
 /// `Conn` is not `Debug`, so `unwrap_err` does not apply to dial results.
@@ -61,7 +61,10 @@ fn frame_too_large_from_the_codec_both_ways_and_from_read_frame() {
     coded(&err, "h7/wire_frame_too_large");
 
     let err = read_frame(&mut &[200u8, 1][..], 64).unwrap_err();
-    assert!(matches!(err, WireError::FrameTooLarge { len: 200, max: 64 }));
+    assert!(matches!(
+        err,
+        WireError::FrameTooLarge { len: 200, max: 64 }
+    ));
     coded(&err, "h7/wire_frame_too_large");
 }
 
@@ -276,12 +279,8 @@ async fn ws_text_frame_variant() {
             .await
             .unwrap();
         // Pings and pongs are skipped; the text after them is refused.
-        ws.send(Message::Ping(vec![1u8].into()))
-            .await
-            .unwrap();
-        ws.send(Message::Pong(vec![2u8].into()))
-            .await
-            .unwrap();
+        ws.send(Message::Ping(vec![1u8].into())).await.unwrap();
+        ws.send(Message::Pong(vec![2u8].into())).await.unwrap();
         ws.send(Message::text("{}")).await.unwrap();
         ws
     };
@@ -395,7 +394,7 @@ async fn ws_frame_too_large_on_send_carries_both_sizes() {
     let (mut listener, addr) = ws_listener(&t).await;
     let (dialed, accepted) = tokio::join!(t.dial(&addr), listener.accept());
     let (mut d, _a) = (dialed.unwrap(), accepted.unwrap());
-    let err = d.tx.send(env(vec![7u8; 4096])).await.unwrap_err();
+    let err = d.tx.send(env(&[7u8; 4096])).await.unwrap_err();
     assert!(matches!(err, WireError::FrameTooLarge { len, max: 1024 } if len > 4096));
     coded(&err, "h7/wire_frame_too_large");
 }
