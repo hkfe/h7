@@ -47,7 +47,10 @@ fn rejects_bad() {
         ("h7://you/laptop/node/1", AddressError::NodeKind),
         ("h7://you/../thread/1", AddressError::Segment("..".into())),
         ("h7://./laptop/thread/1", AddressError::Segment(".".into())),
-        ("h7://you/laptop/thread/.", AddressError::Segment(".".into())),
+        (
+            "h7://you/laptop/thread/.",
+            AddressError::Segment(".".into()),
+        ),
         ("h7://you/laptop/../1", AddressError::Segment("..".into())),
         ("h7://you/laptop/thread/1/node/2", AddressError::NodeKind),
     ];

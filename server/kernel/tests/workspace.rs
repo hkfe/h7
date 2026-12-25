@@ -47,7 +47,10 @@ fn rejects_bad() {
         ("ws://you//h7", WorkspaceError::Segment(String::new())),
         ("ws://you/laptop/..", WorkspaceError::Segment("..".into())),
         ("ws://you/laptop/.", WorkspaceError::Segment(".".into())),
-        ("ws://you/laptop/h7@..", WorkspaceError::Segment("..".into())),
+        (
+            "ws://you/laptop/h7@..",
+            WorkspaceError::Segment("..".into()),
+        ),
         ("ws://../laptop/h7", WorkspaceError::Segment("..".into())),
     ];
     for (s, err) in cases {

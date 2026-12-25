@@ -134,7 +134,12 @@ impl AddrPattern {
             None => &[],
         };
         if head.iter().step_by(2).any(|seg| *seg == reserved)
-            || tail.iter().rev().skip(1).step_by(2).any(|seg| *seg == reserved)
+            || tail
+                .iter()
+                .rev()
+                .skip(1)
+                .step_by(2)
+                .any(|seg| *seg == reserved)
         {
             return Err(PatternError::NodeKind);
         }
