@@ -749,4 +749,3 @@ fn a_utilization_out_of_range_is_clamped() {
     let seen = limits(parser.line(&rate_limit("allowed", Some(-1.0))));
     assert_eq!(seen[0].session, Some(0.0));
 }
-
