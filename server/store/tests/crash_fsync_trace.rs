@@ -253,7 +253,9 @@ fn parse_trace(text: &str) -> Vec<Raw> {
         }
         if let Some((first, more)) = rest.split_once(' ')
             && first.contains(':')
-            && first.bytes().all(|b| b.is_ascii_digit() || b == b':' || b == b'.')
+            && first
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b':' || b == b'.')
         {
             rest = more.trim_start();
         }
@@ -344,9 +346,7 @@ fn resolve(raws: &[Raw]) -> Vec<Ev> {
                     fds.remove(&fd);
                 }
             }
-            "write" | "pwrite64" | "writev" | "pwritev" | "pwritev2" | "sendfile"
-                if r.ret >= 0 =>
-            {
+            "write" | "pwrite64" | "writev" | "pwritev" | "pwritev2" | "sendfile" if r.ret >= 0 => {
                 out.push(Ev::Write {
                     fd: fd0.unwrap_or(-1),
                     path: path_of(&fds, fd0),
@@ -495,7 +495,9 @@ struct Counts {
 fn check_flush(seg: &[Ev], op: &str, log: &str, logs: &str, new: bool) -> Counts {
     let idx = format!("{}.idx", log.strip_suffix(".log").unwrap());
     let w = writes_to(seg, log);
-    let last_w = *w.last().unwrap_or_else(|| panic!("{op}: no write to {log}"));
+    let last_w = *w
+        .last()
+        .unwrap_or_else(|| panic!("{op}: no write to {log}"));
     let s = sync_after(seg, log, last_w, op);
     let dir = syncs_of(seg, logs);
     if new {
@@ -521,7 +523,11 @@ fn check_flush(seg: &[Ev], op: &str, log: &str, logs: &str, new: bool) -> Counts
     }
     Counts {
         log_writes: w.len(),
-        log_datasyncs: syncs_of(seg, log).len(),
+        log_datasyncs: find(
+            seg,
+            |e| matches!(e, Ev::Sync { path, data: true, .. } if path == log),
+        )
+        .len(),
         dir_fsyncs: dir.len(),
         idx_writes: iw.len(),
     }
@@ -576,7 +582,11 @@ fn run_once(strace: &str, iter: usize) -> Vec<String> {
         &evs,
         |e| matches!(e, Ev::Sync { path, .. } if path.ends_with(".idx")),
     );
-    assert!(idx_syncs.is_empty(), "a .idx was fsynced: {:?}", evs[idx_syncs[0]]);
+    assert!(
+        idx_syncs.is_empty(),
+        "a .idx was fsynced: {:?}",
+        evs[idx_syncs[0]]
+    );
 
     let seg = segment(&evs, "flush-new-1");
     let c = check_flush(seg, "flush-new", &p.a, &p.logs, true);
@@ -588,10 +598,9 @@ fn run_once(strace: &str, iter: usize) -> Vec<String> {
     lines.push(report("flush-new", &c));
 
     let seg = segment(&evs, "flush-empty-2");
-    let busy = find(
-        seg,
-        |e| matches!(e, Ev::Write { .. } | Ev::Sync { .. } | Ev::Trunc { .. }),
-    );
+    let busy = find(seg, |e| {
+        matches!(e, Ev::Write { .. } | Ev::Sync { .. } | Ev::Trunc { .. })
+    });
     assert!(
         busy.is_empty(),
         "flush-empty: nothing unsynced but did {:?}",
@@ -614,10 +623,7 @@ fn run_once(strace: &str, iter: usize) -> Vec<String> {
         .iter()
         .find(|&&d| d > ts)
         .unwrap_or_else(|| panic!("flush-torn: no fsync of {} after the copy's", p.logs));
-    let cuts = find(
-        seg,
-        |e| matches!(e, Ev::Trunc { path, .. } if *path == p.a),
-    );
+    let cuts = find(seg, |e| matches!(e, Ev::Trunc { path, .. } if *path == p.a));
     assert_eq!(cuts.len(), 1, "flush-torn: expected one cut of {}", p.a);
     let tr = cuts[0];
     assert!(
