@@ -8,6 +8,7 @@ use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::WithExportConfig;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use h7_errors::Code;
 use tracing::Dispatch;
 use tracing_log::AsLog;
 use tracing_subscriber::layer::SubscriberExt;
@@ -17,7 +18,7 @@ use crate::{LogRotation, RotatingLog};
 
 pub const ENV_TRACE: &str = "H7_TRACE";
 pub const ENV_LOG: &str = "H7_LOG";
-pub const TRACE_SETUP: &str = "h7/trace_setup";
+pub const TRACE_SETUP: Code = Code::new("h7/trace_setup");
 /// The thread that writes server.log.
 pub const LOG_THREAD: &str = "h7-server-log";
 
@@ -64,7 +65,7 @@ pub enum TraceError {
 }
 
 impl TraceError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         TRACE_SETUP
     }
 

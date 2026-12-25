@@ -1077,6 +1077,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "h7-errors",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1184,6 +1185,7 @@ dependencies = [
 name = "h7-lints"
 version = "0.5.0"
 dependencies = [
+ "h7-errors",
  "regex",
  "walkdir",
 ]
@@ -1366,6 +1368,8 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "file-rotate",
+ "h7-config",
+ "h7-errors",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",
