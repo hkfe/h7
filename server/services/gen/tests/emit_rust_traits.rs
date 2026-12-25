@@ -22,8 +22,14 @@ fn one_trait_and_dispatch_per_service_with_calls() {
     assert!(src.contains("        fn watch<'a>(&'a self, ctx: &'a Ctx, req: pb::sample::WatchRequest) -> rt::BoxStream<'a, Result<pb::sample::WatchReply, SampleError>>;\n"));
     assert!(src.contains("    pub fn dispatch<'a, Ctx: ?Sized + Sync>(svc: &'a dyn SampleService<Ctx>, ctx: &'a Ctx, method: &str, payload: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {\n"));
     assert!(src.contains("                let req = <pb::sample::GetRequest as prost::Message>::decode(payload).map_err(rt::ServiceError::bad_request)?;\n"));
-    assert!(src.contains("                Ok(rt::Dispatched::Stream(rt::encode_stream(svc.watch(ctx, req))))\n"));
-    assert!(src.contains("            _ => Err(rt::ServiceError::unknown_method(\"sample\", method)),\n"));
+    assert!(src.contains(
+        "                Ok(rt::Dispatched::Stream(rt::encode_stream(svc.watch(ctx, req))))\n"
+    ));
+    assert!(
+        src.contains(
+            "            _ => Err(rt::ServiceError::unknown_method(\"sample\", method)),\n"
+        )
+    );
     assert!(src.contains("`Ctx` is what the service host passes with each call"));
     assert!(!src.contains("kernel"));
 }
@@ -35,13 +41,26 @@ fn remotes_get_a_trait_a_dispatch_and_senders() {
     assert!(src.contains("        fn measure<'a>(&'a self, ctx: &'a Ctx, args: pb::sample::MeasureRemote) -> rt::BoxFuture<'a, Result<pb::sample::MeasureRemoteReply, rt::ServiceError>>;\n"));
     assert!(src.contains("        fn typing<'a>(&'a self, ctx: &'a Ctx, args: pb::sample::TypingRemote) -> rt::BoxFuture<'a, ()>;\n"));
     assert!(src.contains("        fn ping<'a>("));
-    assert!(!src.contains("        fn flash<'a>("), "flash only goes to clients");
+    assert!(
+        !src.contains("        fn flash<'a>("),
+        "flash only goes to clients"
+    );
     assert!(src.contains("    pub fn dispatch_remote<'a, Ctx: ?Sized + Sync>(svc: &'a dyn SampleRemotes<Ctx>, ctx: &'a Ctx, remote: &str, payload: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {\n"));
     assert!(src.contains("                Ok(rt::Dispatched::OneWay(svc.typing(ctx, args)))\n"));
-    assert!(src.contains("            _ => Err(rt::ServiceError::unknown_remote(\"sample\", remote)),\n"));
-    assert!(src.contains("    pub fn send_flash(args: &pb::sample::FlashRemote) -> pb::common::Event {\n"));
+    assert!(
+        src.contains(
+            "            _ => Err(rt::ServiceError::unknown_remote(\"sample\", remote)),\n"
+        )
+    );
+    assert!(src.contains(
+        "    pub fn send_flash(args: &pb::sample::FlashRemote) -> pb::common::Event {\n"
+    ));
     assert!(src.contains("        pb::common::Event { name: Some(pb::common::event::Name::Remote(\"flash\".to_string())), body: prost::Message::encode_to_vec(args) }\n"));
-    assert!(src.contains("    pub fn send_ping(") && !src.contains("send_typing") && !src.contains("send_measure"));
+    assert!(
+        src.contains("    pub fn send_ping(")
+            && !src.contains("send_typing")
+            && !src.contains("send_measure")
+    );
 }
 
 #[test]
@@ -60,7 +79,11 @@ fn a_service_with_only_remotes_gets_no_service_trait() {
 
 #[test]
 fn keyword_call_names_become_raw_identifiers() {
-    let f = load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.move]\n").unwrap();
+    let f = load::parse_str(
+        "t.toml",
+        "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n[calls.move]\n",
+    )
+    .unwrap();
     let src = rust_traits::emit(&ir::lower(&[f]).unwrap());
     assert!(src.contains("fn r#move<'a>("));
     assert!(src.contains("\"move\" => {"));

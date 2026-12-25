@@ -11,7 +11,11 @@ use crate::model::{Direction, RemoteKind};
 
 pub fn emit(ir: &Ir) -> String {
     let mut o = String::new();
-    for s in ir.services.iter().filter(|s| !s.calls.is_empty() || !s.remotes.is_empty()) {
+    for s in ir
+        .services
+        .iter()
+        .filter(|s| !s.calls.is_empty() || !s.remotes.is_empty())
+    {
         service(&mut o, s);
     }
     o
@@ -19,12 +23,14 @@ pub fn emit(ir: &Ir) -> String {
 
 /// The client sends it: a function, or an event or unreliable remote going client-to-server or both ways.
 fn from_client(r: &Remote) -> bool {
-    r.kind == RemoteKind::Function || matches!(r.direction, Direction::ClientToServer | Direction::Both)
+    r.kind == RemoteKind::Function
+        || matches!(r.direction, Direction::ClientToServer | Direction::Both)
 }
 
 /// The server sends it: an event or unreliable remote going server-to-client or both ways.
 fn to_client(r: &Remote) -> bool {
-    r.kind != RemoteKind::Function && matches!(r.direction, Direction::ServerToClient | Direction::Both)
+    r.kind != RemoteKind::Function
+        && matches!(r.direction, Direction::ServerToClient | Direction::Both)
 }
 
 fn doc(o: &mut String, indent: &str, text: &str) {
@@ -34,8 +40,18 @@ fn doc(o: &mut String, indent: &str, text: &str) {
 }
 
 fn service(o: &mut String, s: &Service) {
-    let _ = writeln!(o, "#[allow(dead_code, unused_imports, clippy::all)]\npub mod {} {{", s.key);
-    let _ = writeln!(o, "    //! {} {}: {}", s.name, s.version, first_line(&s.doc));
+    let _ = writeln!(
+        o,
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod {} {{",
+        s.key
+    );
+    let _ = writeln!(
+        o,
+        "    //! {} {}: {}",
+        s.name,
+        s.version,
+        first_line(&s.doc)
+    );
     o.push_str("    use super::errors::*;\n    use super::{pb, rt};\n\n");
     if !s.calls.is_empty() {
         calls(o, s);
@@ -51,7 +67,11 @@ fn calls(o: &mut String, s: &Service) {
     let _ = writeln!(o, "    pub trait {tr}<Ctx: ?Sized + Sync>: Send + Sync {{");
     for c in &s.calls {
         doc(o, "        ", &c.doc);
-        let ret = if c.stream { "rt::BoxStream" } else { "rt::BoxFuture" };
+        let ret = if c.stream {
+            "rt::BoxStream"
+        } else {
+            "rt::BoxFuture"
+        };
         let _ = writeln!(
             o,
             "        fn {}<'a>(&'a self, ctx: &'a Ctx, req: pb::{key}::{}) -> {ret}<'a, Result<pb::{key}::{}, {en}>>;",
@@ -61,8 +81,12 @@ fn calls(o: &mut String, s: &Service) {
         );
     }
     o.push_str("    }\n\n");
-    o.push_str("    /// Decodes `payload` as `method`'s request, calls `svc` and encodes the reply.\n");
-    o.push_str("    /// The service host passes `Call.method` and `Call.args` after the Warden has\n");
+    o.push_str(
+        "    /// Decodes `payload` as `method`'s request, calls `svc` and encodes the reply.\n",
+    );
+    o.push_str(
+        "    /// The service host passes `Call.method` and `Call.args` after the Warden has\n",
+    );
     o.push_str("    /// checked the call against `registry::method`, and frames the result with\n");
     o.push_str("    /// `rt::reply` and `rt::stream_close`.\n");
     let _ = writeln!(
@@ -79,14 +103,20 @@ fn calls(o: &mut String, s: &Service) {
             c.request
         );
         if c.stream {
-            let _ = writeln!(o, "                Ok(rt::Dispatched::Stream(rt::encode_stream(svc.{m}(ctx, req))))");
+            let _ = writeln!(
+                o,
+                "                Ok(rt::Dispatched::Stream(rt::encode_stream(svc.{m}(ctx, req))))"
+            );
         } else {
             let _ = writeln!(o, "                let fut = svc.{m}(ctx, req);");
             o.push_str("                Ok(rt::Dispatched::Unary(Box::pin(async move { fut.await.map(|r| prost::Message::encode_to_vec(&r)).map_err(rt::ServiceError::from) })))\n");
         }
         o.push_str("            }\n");
     }
-    let _ = writeln!(o, "            _ => Err(rt::ServiceError::unknown_method({key:?}, method)),");
+    let _ = writeln!(
+        o,
+        "            _ => Err(rt::ServiceError::unknown_method({key:?}, method)),"
+    );
     o.push_str("        }\n    }\n\n");
 }
 
@@ -95,7 +125,11 @@ fn remotes(o: &mut String, s: &Service) {
     let incoming: Vec<&Remote> = s.remotes.iter().filter(|r| from_client(r)).collect();
     if !incoming.is_empty() {
         let tr = format!("{}Remotes", s.name);
-        let _ = writeln!(o, "    /// The server side of {}'s remotes that clients send (spec 9.3).", s.name);
+        let _ = writeln!(
+            o,
+            "    /// The server side of {}'s remotes that clients send (spec 9.3).",
+            s.name
+        );
         let _ = writeln!(o, "    pub trait {tr}<Ctx: ?Sized + Sync>: Send + Sync {{");
         for r in &incoming {
             doc(o, "        ", &r.doc);
@@ -109,13 +143,19 @@ fn remotes(o: &mut String, s: &Service) {
                     );
                 }
                 _ => {
-                    let _ = writeln!(o, "        fn {m}<'a>(&'a self, ctx: &'a Ctx, args: pb::{key}::{}) -> rt::BoxFuture<'a, ()>;", r.args);
+                    let _ = writeln!(
+                        o,
+                        "        fn {m}<'a>(&'a self, ctx: &'a Ctx, args: pb::{key}::{}) -> rt::BoxFuture<'a, ()>;",
+                        r.args
+                    );
                 }
             }
         }
         o.push_str("    }\n\n");
         o.push_str("    /// Decodes `payload` as `remote`'s args and calls `svc`. The gateway passes the\n");
-        o.push_str("    /// `Call.remote` or `Event.remote` name after checking the remote's grant and\n");
+        o.push_str(
+            "    /// `Call.remote` or `Event.remote` name after checking the remote's grant and\n",
+        );
         o.push_str("    /// rate against `registry::remote`.\n");
         let _ = writeln!(
             o,
@@ -134,17 +174,27 @@ fn remotes(o: &mut String, s: &Service) {
                 let _ = writeln!(o, "                let fut = svc.{m}(ctx, args);");
                 o.push_str("                Ok(rt::Dispatched::Unary(Box::pin(async move { fut.await.map(|r| prost::Message::encode_to_vec(&r)) })))\n");
             } else {
-                let _ = writeln!(o, "                Ok(rt::Dispatched::OneWay(svc.{m}(ctx, args)))");
+                let _ = writeln!(
+                    o,
+                    "                Ok(rt::Dispatched::OneWay(svc.{m}(ctx, args)))"
+                );
             }
             o.push_str("            }\n");
         }
-        let _ = writeln!(o, "            _ => Err(rt::ServiceError::unknown_remote({key:?}, remote)),");
+        let _ = writeln!(
+            o,
+            "            _ => Err(rt::ServiceError::unknown_remote({key:?}, remote)),"
+        );
         o.push_str("        }\n    }\n\n");
     }
     for r in s.remotes.iter().filter(|r| to_client(r)) {
         doc(o, "    ", &r.doc);
         o.push_str("    ///\n    /// Frames it as the `KIND_EVENT` payload the gateway sends to clients.\n");
-        let _ = writeln!(o, "    pub fn send_{}(args: &pb::{key}::{}) -> pb::common::Event {{", r.name, r.args);
+        let _ = writeln!(
+            o,
+            "    pub fn send_{}(args: &pb::{key}::{}) -> pb::common::Event {{",
+            r.name, r.args
+        );
         let _ = writeln!(
             o,
             "        pb::common::Event {{ name: Some(pb::common::event::Name::Remote({:?}.to_string())), body: prost::Message::encode_to_vec(args) }}",
