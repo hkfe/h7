@@ -14,7 +14,10 @@ fn the_manifest_loads_and_needs_a_command() {
     let m = backend.manifest();
     assert_eq!(backend.id(), "acp");
     assert_eq!(m.backend.protocol, "acp");
-    assert!(!m.capabilities.resume, "until session/load is proven per agent");
+    assert!(
+        !m.capabilities.resume,
+        "until session/load is proven per agent"
+    );
     assert_eq!(m.capabilities.subagents, SubagentSupport::None);
     assert!(m.install.is_none() && m.models.is_empty());
     assert!(m.settings["command"].required);
