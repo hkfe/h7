@@ -5,9 +5,11 @@
 //! child process environment.
 
 mod action;
+mod audit;
 mod refusal;
 mod taint;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
+pub use audit::{AuditEntry, AuditSink, Decision, GrantSeen, MemoryAudit, NullAudit, action_label};
 pub use refusal::Refusal;
 pub use taint::Taint;
