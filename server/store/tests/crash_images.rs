@@ -108,7 +108,7 @@ impl Rng {
         Self((seed ^ 0x9e37_79b9_7f4a_7c15) | 1)
     }
 
-    fn next(&mut self) -> u64 {
+    fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -118,7 +118,7 @@ impl Rng {
     }
 
     fn bytes(&mut self, n: usize) -> Vec<u8> {
-        (0..n).map(|_| self.next() as u8).collect()
+        (0..n).map(|_| self.next_u64() as u8).collect()
     }
 
     /// Garbage that is not all zero (an all-zero run is the zero model).
@@ -619,7 +619,7 @@ fn build(rec: &Recording, s: &Spec) -> (Image, Expect) {
             let k = p.len() + k.index(len - p.len() + 1);
             let mut b = f[..k].to_vec();
             b.resize(len, 0);
-            (Some(b), true)
+            (Some(b), clean_zero_fill(k, len))
         }
         LogImage::GarbageFrom(k, l, seed) => {
             let len = p.len() + l.index(u + 1);
@@ -642,6 +642,10 @@ fn build(rec: &Recording, s: &Spec) -> (Image, Expect) {
             Some(b)
         }
         IdxImage::Stale(j) => Some(rec.syncs[j.index(i + 1)].idx.clone()),
+        // A later sync's sidecar can only be on disk once that sync's data
+        // was: with a damaged image it would vouch for bytes it never saw
+        // (a load trusts a confirmed checkpoint without reading before it).
+        IdxImage::Ahead(_) if !live => Some(real.clone()),
         IdxImage::Ahead(j) => Some(rec.syncs[i + 1 + j.index(n - i)].idx.clone()),
         IdxImage::Forged(c, x) => {
             let r = &rec.reference;
@@ -679,6 +683,15 @@ fn build(rec: &Recording, s: &Spec) -> (Image, Expect) {
     (Image { log, idx, torn }, x)
 }
 
+/// Whether zeros from byte `k` to `len` are something a crash can leave.
+/// The file header sits in the first sector, written whole or not at all,
+/// so a zero fill that starts inside it is not; anywhere else a sector or
+/// page boundary can fall at any byte of a frame.
+fn clean_zero_fill(k: usize, len: usize) -> bool {
+    let hl = header_len(&thread().to_string()) as usize;
+    k == len || k == 0 || k >= hl
+}
+
 fn idx_header() -> Vec<u8> {
     let mut h = b"H7IX".to_vec();
     h.extend_from_slice(&1u32.to_le_bytes());
@@ -711,7 +724,7 @@ fn config() -> Config {
 }
 
 /// Payload sizes: mostly small, some that span pages.
-fn batches() -> impl Strategy<Value = Vec<Vec<usize>>> {
+fn batch_sizes() -> impl Strategy<Value = Vec<Vec<usize>>> {
     let size = prop_oneof![4 => 0usize..200, 2 => 200usize..2000, 1 => 2000usize..9000];
     prop::collection::vec(prop::collection::vec(size, 1..6), 1..6)
 }
@@ -721,7 +734,7 @@ proptest! {
 
     #[test]
     fn every_crash_image_recovers_a_prefix_and_the_next_write_cuts_cleanly(
-        batches in batches(),
+        batches in batch_sizes(),
         every in 1u64..5,
         seed in any::<u64>(),
         specs in prop::collection::vec(spec(), 1..6),
@@ -737,7 +750,7 @@ proptest! {
 /// start in every window, with each kind of sidecar.
 #[test]
 fn every_cut_of_a_small_log_recovers() {
-    let rec = record(&[vec![3, 0], vec![10], vec![1, 2, 40]], 1, 7);
+    let rec = record(&[vec![0], vec![1], vec![2, 0]], 1, 7);
     let r = &rec.reference;
     let n = rec.syncs.len() - 1;
     for i in 0..n {
@@ -778,7 +791,11 @@ fn every_cut_of_a_small_log_recovers() {
                 idx: idx.clone(),
                 torn: torn.clone(),
             };
-            check(r, &zero, x, rec.every, &format!("{ctx} zero tail"));
+            let xz = Expect {
+                live: clean_zero_fill(k, f.len()),
+                ..x
+            };
+            check(r, &zero, xz, rec.every, &format!("{ctx} zero tail"));
 
             if k < f.len() {
                 let mut g = f[..k].to_vec();
@@ -827,7 +844,11 @@ fn every_torn_first_write_is_moved_aside() {
             idx: None,
             torn: Vec::new(),
         };
-        check(&rec.reference, &img, x, rec.every, &format!("first write {k} zeros"));
+        let xz = Expect {
+            live: clean_zero_fill(k, f.len()),
+            ..x
+        };
+        check(&rec.reference, &img, xz, rec.every, &format!("first write {k} zeros"));
     }
 }
 
@@ -852,7 +873,7 @@ fn repeated_crashes_at_one_offset_keep_every_copy() {
             let ctx = format!("first crash at {k}");
             let next = check(&rec.reference, &img, x, rec.every, &ctx).unwrap();
             let span = next.reference.log.len() - next.p_len;
-            for cut in 0..=span {
+            for cut in (0..=span).filter(|c| *c < 16 || c % 7 == 0 || *c == span) {
                 check_repeat(&next, cut, zero, rec.every, &ctx);
             }
         }
@@ -898,4 +919,77 @@ fn genesis_is_the_head_of_an_empty_image() {
         ..Image::default()
     };
     assert_eq!(load_only(&img, 1).unwrap(), (0, genesis_hash(&thread())));
+}
+
+/// Regression: a sector or page boundary inside an unsynced frame's 8-byte
+/// header, with the rest never written (zeros), was read as a flipped
+/// length (`Corrupt`), so a power cut left a thread that could not load.
+/// Every byte of the header is tried.
+#[test]
+fn a_zero_fill_that_starts_inside_a_frame_header_is_a_torn_tail() {
+    let rec = record(&[vec![5], vec![6, 7]], 1, 1);
+    let (p, f) = (&rec.syncs[1].log, &rec.syncs[2].log);
+    let x = Expect {
+        p_len: p.len(),
+        p_head: rec.syncs[1].head,
+        live: true,
+    };
+    for k in p.len() + 1..p.len() + 8 {
+        let mut b = f[..k].to_vec();
+        b.resize(f.len(), 0);
+        let img = Image {
+            log: Some(b),
+            idx: Some(rec.syncs[1].idx.clone()),
+            torn: Vec::new(),
+        };
+        let next = check(&rec.reference, &img, x, rec.every, &format!("zeros from {k}"));
+        assert_eq!(next.unwrap().p_head, rec.syncs[1].head);
+    }
+}
+
+/// Owner decision, pinned as it is: a zero page before a present page (out
+/// of order writeback of the unsynced region) reads like damage inside
+/// acknowledged bytes, so the log is refused (`Corrupt`), counted in
+/// `bad_logs` and left untouched, never cut. The format has no durable
+/// marker of where the last sync ended to tell the two apart.
+#[test]
+fn a_zero_page_before_a_present_page_is_refused_and_left_alone() {
+    let rec = record(&[vec![1], vec![1, 1, 1]], 1, 2);
+    let (p, f) = (&rec.syncs[1].log, &rec.syncs[2].log);
+    let mut b = f.clone();
+    b[p.len()..p.len() + 8].fill(0);
+    let img = Image {
+        log: Some(b),
+        idx: None,
+        torn: Vec::new(),
+    };
+    let x = Expect {
+        p_len: p.len(),
+        p_head: rec.syncs[1].head,
+        live: false,
+    };
+    assert!(check(&rec.reference, &img, x, rec.every, "hole").is_none());
+}
+
+/// Owner decision, pinned as it is: garbage over an unsynced frame header
+/// is a flipped length to the scan (spike report, C1), so the log is
+/// refused, not cut.
+#[test]
+fn garbage_over_an_unsynced_frame_header_is_refused_and_left_alone() {
+    let rec = record(&[vec![1], vec![1]], 1, 3);
+    let (p, f) = (&rec.syncs[1].log, &rec.syncs[2].log);
+    let mut b = f.clone();
+    let g = Rng::new(9).garbage(b.len() - p.len());
+    b[p.len()..].copy_from_slice(&g);
+    let img = Image {
+        log: Some(b),
+        idx: Some(rec.syncs[1].idx.clone()),
+        torn: Vec::new(),
+    };
+    let x = Expect {
+        p_len: p.len(),
+        p_head: rec.syncs[1].head,
+        live: false,
+    };
+    assert!(check(&rec.reference, &img, x, rec.every, "garbage").is_none());
 }

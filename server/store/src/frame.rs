@@ -9,8 +9,10 @@
 //! A frame's `check` is the first 4 bytes of blake3 of the 4 `len` bytes, so a
 //! flipped length reads as corrupt instead of as a torn tail. A torn tail is a
 //! header shorter than 8 bytes, a valid header with a short body, an all-zero
-//! tail, or a frame whose trailer does not match its body with no frame that
-//! passes its own checks after it. The last case is a crash before fsync that
+//! tail (which may start inside a frame header: a sector or page boundary
+//! can fall there, and the unwritten part reads as zeros), or a frame whose
+//! trailer does not match its body with no frame that passes its own checks
+//! after it. The last case is a crash before fsync that
 //! flushed a frame's header page but not its body page; the scan cannot tell
 //! it from a flipped byte in the very last frame, so both read as torn, and
 //! `write_frames` moves those bytes aside instead of dropping them. A bad
@@ -363,7 +365,9 @@ fn scan_reader<R: Read>(
         let mut len = [0u8; LEN];
         len.copy_from_slice(&header[..LEN]);
         if header[LEN..] != len_check(len) {
-            if header.iter().all(|&b| b == 0) && rest_is_zero(r, left - HEADER as u64)? {
+            // Zeros from inside this header to the end of the file: the
+            // write stopped at a sector or page boundary inside the header.
+            if header[HEADER - 1] == 0 && rest_is_zero(r, left - HEADER as u64)? {
                 scan.torn = true;
                 break;
             }
