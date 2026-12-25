@@ -64,7 +64,8 @@ pub fn class(e: &WireError) -> End {
         WireError::Io(io) if io.kind() == io::ErrorKind::UnexpectedEof => End::Truncated,
         // tokio-util's default `decode_eof`: bytes left after the last frame.
         WireError::Io(io)
-            if io.kind() == io::ErrorKind::Other && io.to_string() == "bytes remaining on stream" =>
+            if io.kind() == io::ErrorKind::Other
+                && io.to_string() == "bytes remaining on stream" =>
         {
             End::Truncated
         }
@@ -92,7 +93,11 @@ pub fn reference(stream: &[u8], max: usize) -> Outcome {
             Err(_) => {
                 // prost does not tell a short prefix from a bad one.
                 let short = rest.len() < 10 && rest.iter().all(|b| b & 0x80 != 0);
-                let end = if short { End::Truncated } else { End::BadVarint };
+                let end = if short {
+                    End::Truncated
+                } else {
+                    End::BadVarint
+                };
                 return Outcome { frames, end };
             }
         };
@@ -146,7 +151,10 @@ pub fn via_codec(stream: &[u8], max: usize, chunks: &[usize]) -> Outcome {
         if pos == stream.len() {
             break;
         }
-        let size = chunks.get(step % chunks.len().max(1)).copied().unwrap_or(usize::MAX);
+        let size = chunks
+            .get(step % chunks.len().max(1))
+            .copied()
+            .unwrap_or(usize::MAX);
         let n = size.max(1).min(stream.len() - pos);
         src.extend_from_slice(&stream[pos..pos + n]);
         pos += n;
@@ -177,7 +185,11 @@ pub fn via_codec(stream: &[u8], max: usize, chunks: &[usize]) -> Outcome {
 /// doubling and for the bytes already split off the front (`fed`).
 fn check_growth(src: &BytesMut, cap_before: usize, len_before: usize, fed: usize, max: usize) {
     let cap = src.capacity();
-    assert_eq!(src.len(), len_before, "decode consumed bytes without a frame");
+    assert_eq!(
+        src.len(),
+        len_before,
+        "decode consumed bytes without a frame"
+    );
     if cap <= cap_before {
         return;
     }
@@ -307,7 +319,7 @@ fn frames(u: &mut Unstructured, max_body: usize) -> Result<Vec<Vec<u8>>> {
 pub fn stream(u: &mut Unstructured, max: usize) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     match u.int_in_range(0..=2u8)? {
-        0 => out.extend_from_slice(u.take_rest()),
+        0 => out.extend_from_slice(rest(u)?),
         1 => {
             for body in frames(u, 300)? {
                 let width = u.int_in_range(0..=10)?;
@@ -315,7 +327,7 @@ pub fn stream(u: &mut Unstructured, max: usize) -> Result<Vec<u8>> {
                 out.extend_from_slice(&body);
             }
             if u.arbitrary::<bool>()? {
-                out.extend_from_slice(u.take_rest());
+                out.extend_from_slice(rest(u)?);
             }
         }
         _ => {
@@ -331,10 +343,16 @@ pub fn stream(u: &mut Unstructured, max: usize) -> Result<Vec<u8>> {
             };
             let width = u.int_in_range(0..=10)?;
             varint(len, width, &mut out);
-            out.extend_from_slice(u.take_rest());
+            out.extend_from_slice(rest(u)?);
         }
     }
     Ok(out)
+}
+
+/// Everything left in `u`.
+fn rest<'a>(u: &mut Unstructured<'a>) -> Result<&'a [u8]> {
+    let n = u.len();
+    u.bytes(n)
 }
 
 fn chunk_sizes(u: &mut Unstructured) -> Result<Vec<usize>> {
@@ -372,7 +390,11 @@ pub fn codec(data: &[u8]) {
     };
     let want = reference(&stream, max);
     assert_eq!(via_codec(&stream, max, &chunks), want, "codec, max {max}");
-    assert_eq!(via_read(io::Cursor::new(&stream), max), want, "read_frame, max {max}");
+    assert_eq!(
+        via_read(io::Cursor::new(&stream), max),
+        want,
+        "read_frame, max {max}"
+    );
 }
 
 /// `wire_frame_read`: `read_frame` through a reader with short reads,
@@ -425,7 +447,11 @@ pub fn round_trip(frames: &[Vec<u8>], max: usize) {
         let before = dst.clone();
         match codec.encode(Bytes::from(frame.clone()), &mut dst) {
             Ok(()) => {
-                assert!(frame.len() <= max, "encoded a {} byte frame over {max}", frame.len());
+                assert!(
+                    frame.len() <= max,
+                    "encoded a {} byte frame over {max}",
+                    frame.len()
+                );
                 write_frame(&mut written, frame).unwrap();
                 kept.push(frame.clone());
             }

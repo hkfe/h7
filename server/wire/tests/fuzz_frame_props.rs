@@ -63,7 +63,11 @@ proptest! {
 fn all(stream: &[u8], max: usize) -> Outcome {
     let want = reference(stream, max);
     for chunks in [&[][..], &[1][..], &[2, 5, 1][..]] {
-        assert_eq!(via_codec(stream, max, chunks), want, "codec, chunks {chunks:?}");
+        assert_eq!(
+            via_codec(stream, max, chunks),
+            want,
+            "codec, chunks {chunks:?}"
+        );
     }
     assert_eq!(via_read(Cursor::new(stream), max), want, "read_frame");
     want
@@ -163,7 +167,11 @@ fn a_prefix_alone_reserves_at_most_the_frame() {
         let p = prefix(max as u64, 0);
         let mut src = BytesMut::from(&p[..]);
         assert_eq!(FrameCodec::new(max).decode(&mut src).unwrap(), None);
-        assert!(src.capacity() <= max + 10, "reserved {} for {max}", src.capacity());
+        assert!(
+            src.capacity() <= max + 10,
+            "reserved {} for {max}",
+            src.capacity()
+        );
         let r = read_frame(&mut Cursor::new(&p), max).unwrap_err();
         assert!(matches!(r, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
     }
@@ -179,7 +187,11 @@ fn a_prefix_under_a_huge_limit_is_not_allocated() {
             let p = prefix(len, 0);
             let mut src = BytesMut::from(&p[..]);
             assert_eq!(FrameCodec::new(*max).decode(&mut src).unwrap(), None);
-            assert!(src.capacity() <= 1 << 20, "reserved {} for {len}", src.capacity());
+            assert!(
+                src.capacity() <= 1 << 20,
+                "reserved {} for {len}",
+                src.capacity()
+            );
             ends(&p, *max, End::Truncated);
         }
     }
@@ -218,7 +230,10 @@ fn corpus_and_regressions_replay() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     for (target, check) in TARGETS {
         replay(&root.join("fuzz/corpus").join(target), check);
-        replay(&root.join("../../devtools/fuzz/regressions").join(target), check);
+        replay(
+            &root.join("../../devtools/fuzz/regressions").join(target),
+            check,
+        );
     }
 }
 
@@ -230,9 +245,15 @@ fn write_fuzz_seeds() {
     let seeds: [&[u8]; 6] = [
         b"",
         &[0, 0, 0, 0, 1, 1, 3, b'a', b'b', b'c'],
-        &[0xff, 0, 0, 0, 2, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
-        &[0x40, 0, 0, 0, 0, 0, 2, 6, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 2, 3],
-        &[0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 0x05, 1, 2, 3, 4, 5, 0x80, 0x00],
+        &[
+            0xff, 0, 0, 0, 2, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+        ],
+        &[
+            0x40, 0, 0, 0, 0, 0, 2, 6, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 2, 3,
+        ],
+        &[
+            0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 0x05, 1, 2, 3, 4, 5, 0x80, 0x00,
+        ],
         &[0x10; 64],
     ];
     for (target, _) in TARGETS {
