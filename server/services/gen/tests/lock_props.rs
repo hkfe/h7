@@ -331,7 +331,12 @@ impl Gen {
     }
 
     fn editable(&self) -> Vec<String> {
-        self.s.msgs.keys().filter(|k| *k != "Leaf").cloned().collect()
+        self.s
+            .msgs
+            .keys()
+            .filter(|k| *k != "Leaf")
+            .cloned()
+            .collect()
     }
 
     fn full(&self, name: &str) -> String {
@@ -481,7 +486,12 @@ impl Gen {
         let ty = pick(&absent_types(), b).unwrap();
         let n = fresh_number(&self.used(&name), c);
         let f = format!("f{}", self.id());
-        self.s.msgs.get_mut(&name).unwrap().fields.insert(f, (n, ty));
+        self.s
+            .msgs
+            .get_mut(&name)
+            .unwrap()
+            .fields
+            .insert(f, (n, ty));
         true
     }
 
@@ -536,7 +546,14 @@ impl Gen {
             return false;
         };
         let f = pick(&required(&self.s.msgs[&name]), b).unwrap();
-        let field = self.s.msgs.get_mut(&name).unwrap().fields.get_mut(&f).unwrap();
+        let field = self
+            .s
+            .msgs
+            .get_mut(&name)
+            .unwrap()
+            .fields
+            .get_mut(&f)
+            .unwrap();
         field.1 = format!("{}?", field.1);
         true
     }
@@ -555,7 +572,13 @@ impl Gen {
     }
 
     fn remove_enum(&mut self, a: u16) -> bool {
-        let es: Vec<String> = self.s.enums.keys().filter(|e| *e != "Kind").cloned().collect();
+        let es: Vec<String> = self
+            .s
+            .enums
+            .keys()
+            .filter(|e| *e != "Kind")
+            .cloned()
+            .collect();
         let Some(e) = pick(&es, a) else {
             return false;
         };
@@ -687,13 +710,23 @@ fn reserved_ok(ir: &Ir, lock: &Lock) {
         for m in &s.messages {
             assert_eq!(m.reserved, want(lock.messages.get(&m.full)), "{}", m.full);
             for f in &m.fields {
-                assert!(!m.reserved.contains(&f.n), "{} reserves live {}", m.full, f.n);
+                assert!(
+                    !m.reserved.contains(&f.n),
+                    "{} reserves live {}",
+                    m.full,
+                    f.n
+                );
             }
         }
         for e in &s.enums {
             assert_eq!(e.reserved, want(lock.enums.get(&e.full)), "{}", e.full);
             for v in &e.values {
-                assert!(!e.reserved.contains(&v.n), "{} reserves live {}", e.full, v.n);
+                assert!(
+                    !e.reserved.contains(&v.n),
+                    "{} reserves live {}",
+                    e.full,
+                    v.n
+                );
             }
         }
     }
@@ -711,12 +744,14 @@ fn run(versions: &[Vec<Op>]) -> Vec<(Gen, Lock)> {
             g.apply(*op);
         }
         let mut ir = g.s.ir();
-        let next = lock::check(&ir, &prev).unwrap_or_else(|d| {
-            panic!("an allowed change was refused: {d:#?}\n{}", g.s.text())
-        });
+        let next = lock::check(&ir, &prev)
+            .unwrap_or_else(|d| panic!("an allowed change was refused: {d:#?}\n{}", g.s.text()));
         g.h.step(&g.s);
         assert_eq!(next, g.h.lock(), "the lock is not what the history implies");
-        assert!(lock::check(&ir, &next) == Ok(next.clone()), "not a fixpoint");
+        assert!(
+            lock::check(&ir, &next) == Ok(next.clone()),
+            "not a fixpoint"
+        );
         monotonic(&prev, &next);
         let text = lock::render(&next).unwrap();
         assert_eq!(lock::parse("fields.lock", &text).unwrap(), next, "{text}");
@@ -804,13 +839,19 @@ fn forbid_kind(g: &Gen, k: u8, a: u16, b: u16, c: u16) -> Option<Forbidden> {
             let m = pick(&with_retired, a)?;
             let (r, (n, ty)) = pick(&g.retired_absent(&m), b)?;
             let n2 = fresh_number(&g.used(&m), c);
-            s.msgs.get_mut(&m)?.fields.insert(r.clone(), (n2, optionalize(&ty)));
+            s.msgs
+                .get_mut(&m)?
+                .fields
+                .insert(r.clone(), (n2, optionalize(&ty)));
             Some((s, g.path(&m, &r), format!("was retired as number {n}")))
         }
         // A field's type changes, live or as it comes back.
         4 => {
             let bad = |t: &str| -> Vec<String> {
-                all_types().into_iter().filter(|x| !change_ok(t, x)).collect()
+                all_types()
+                    .into_iter()
+                    .filter(|x| !change_ok(t, x))
+                    .collect()
             };
             if c % 2 == 1
                 && let Some(m) = pick(&with_retired, a)
@@ -1121,7 +1162,11 @@ impl Edit {
     fn apply(&self, s: &mut Schema) {
         match self {
             Edit::AddField(m, f, n, t) | Edit::ReviveField(m, f, n, t) => {
-                s.msgs.get_mut(m).unwrap().fields.insert(f.clone(), (*n, t.clone()));
+                s.msgs
+                    .get_mut(m)
+                    .unwrap()
+                    .fields
+                    .insert(f.clone(), (*n, t.clone()));
             }
             Edit::RemoveField(m, f) => {
                 s.msgs.get_mut(m).unwrap().fields.remove(f);
@@ -1338,7 +1383,10 @@ fn every_type_change_but_making_optional_is_refused() {
             let was = format!("was `{old}`");
             match lock::check(&ir, &l1) {
                 Ok(_) => assert!(change_ok(old, new), "{old} -> {new} was accepted"),
-                Err(d) => assert!(!change_ok(old, new) && names(&d, &was), "{old} -> {new}: {d:#?}"),
+                Err(d) => assert!(
+                    !change_ok(old, new) && names(&d, &was),
+                    "{old} -> {new}: {d:#?}"
+                ),
             }
             match lock::check(&ir, &l2) {
                 Ok(_) => assert!(
@@ -1412,7 +1460,11 @@ fn a_lock_with_a_name_as_both_message_and_enum_is_refused() {
 /// was free for any new field.
 #[test]
 fn a_deleted_retired_line_is_refused() {
-    let l1 = lock::check(&ir_of("[types.A.fields]\nx = { n = 1, type = \"u32\" }\n"), &Lock::default()).unwrap();
+    let l1 = lock::check(
+        &ir_of("[types.A.fields]\nx = { n = 1, type = \"u32\" }\n"),
+        &Lock::default(),
+    )
+    .unwrap();
     let mut l2 = lock::check(&ir_of("[types.A]\n"), &l1).unwrap();
     let text = lock::render(&l2).unwrap();
     let edited: String = text
