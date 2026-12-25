@@ -11,6 +11,8 @@
 #   SAN_TARGET_SUFFIX    appended to the target dir name (e.g. "-loom"), so
 #                        builds with different cfgs keep separate caches
 #   SAN_TEST_ARGS    passed after `--` to every test binary
+#   SAN_SYMBOLIZER   llvm-symbolizer path (default: found in the nightly
+#                    sysroot's llvm-tools, PATH or /usr)
 set -euo pipefail
 
 usage() {
@@ -43,6 +45,27 @@ if ! rustup +nightly component list --installed 2>/dev/null | grep -q '^rust-src
   exit 2
 fi
 
+# Reports need a symbolizer for readable stacks, and suppressions match
+# function names, so they only work on symbolized stacks.
+if [ -z "${SAN_SYMBOLIZER:-}" ]; then
+  sysroot="$(rustc +nightly --print sysroot)"
+  for c in "$sysroot/lib/rustlib/$triple/bin/llvm-symbolizer" "$(command -v llvm-symbolizer || true)" \
+    /usr/bin/llvm-symbolizer-* /usr/lib/llvm-*/bin/llvm-symbolizer; do
+    if [ -n "$c" ] && [ -x "$c" ]; then
+      SAN_SYMBOLIZER="$c"
+      break
+    fi
+  done
+fi
+if [ -n "${SAN_SYMBOLIZER:-}" ]; then
+  echo "run.sh: symbolizer $SAN_SYMBOLIZER"
+  sym=" external_symbolizer_path=$SAN_SYMBOLIZER"
+else
+  echo "run.sh: warning: no llvm-symbolizer found (rustup component add llvm-tools --toolchain nightly);" \
+    "stacks stay raw addresses and suppressions cannot match" >&2
+  sym=""
+fi
+
 export CARGO_TARGET_DIR="$root/target-$kind${SAN_TARGET_SUFFIX:-}"
 # --target keeps these flags off build scripts and proc macros (host code).
 flags="-Zsanitizer=$san -Cforce-frame-pointers=yes${SAN_EXTRA_RUSTFLAGS:+ $SAN_EXTRA_RUSTFLAGS}"
@@ -51,10 +74,10 @@ export RUSTDOCFLAGS="$flags"
 # Cargo runs each test binary from its package directory, so the
 # suppression paths must be absolute.
 if [ "$kind" = tsan ]; then
-  export TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1 print_suppressions=1 suppressions=$here/tsan.supp"
+  export TSAN_OPTIONS="halt_on_error=1 second_deadlock_stack=1 print_suppressions=1 suppressions=$here/tsan.supp$sym"
 else
-  export ASAN_OPTIONS="detect_leaks=1 detect_stack_use_after_return=1"
-  export LSAN_OPTIONS="print_suppressions=1 suppressions=$here/lsan.supp"
+  export ASAN_OPTIONS="detect_leaks=1 detect_stack_use_after_return=1$sym"
+  export LSAN_OPTIONS="print_suppressions=1 suppressions=$here/lsan.supp$sym"
 fi
 # A sanitizer report in a test's child process need not fail the parent
 # test, so the logs are scanned as well as the exit status.
