@@ -10,5 +10,10 @@ publish = false
 h7-backend-contract = { path = "../contract" }
 serde_json.workspace = true
 
+[dev-dependencies]
+h7-acp = { path = "../../h7-acp" }
+h7-backend = { path = "../../h7-backend" }
+proptest.workspace = true
+
 [lints]
 workspace = true
