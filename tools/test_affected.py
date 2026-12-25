@@ -74,6 +74,12 @@ class AffectedTest(unittest.TestCase):
             ["fake-claude", "h7-claude", "h7-core", "h7-fuzz-targets", "h7-lua", "h7-server"],
         )
 
+    def test_core_folders_run_the_core_lints(self):
+        # h7-lints scans the 0.6 core folders; nothing depends on it.
+        for path in ["server/store/src/log.rs", "server/config/src/lib.rs"]:
+            self.assertIn("h7-lints", self.check([path]), path)
+        self.assertNotIn("h7-lints", self.check(["server/h7-server/src/main.rs"]))
+
     def test_fuzz_regressions_run_the_replay(self):
         self.assertEqual(self.check(["devtools/fuzz/regressions/scrub/case"]), ["h7-fuzz-targets"])
 

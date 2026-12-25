@@ -10,6 +10,7 @@ members = [
     "server/config",
     "server/errors",
     "server/kernel",
+    "server/lints",
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
@@ -52,6 +53,7 @@ prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+regex = "1"
 redb = "5"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
@@ -75,6 +77,7 @@ tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+walkdir = "2"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
