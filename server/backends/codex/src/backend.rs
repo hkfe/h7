@@ -29,6 +29,8 @@ impl Backend for CodexBackend {
         &self.manifest
     }
 
+    /// `options.now_ms` is unused: Codex stamps its own times
+    /// (`startedAtMs`, `durationMs`), so the parser reads no clock.
     fn parser(&self, options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
         let parser = CodexParser::new(options.session_id.clone(), options.context_tokens);
         Some(Box::new(Lines::new(parser)))

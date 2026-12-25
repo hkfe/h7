@@ -94,6 +94,55 @@ fn its_effort_setting_defaults_to_medium() {
         serde_json::json!(["none", "minimal", "low", "medium", "high", "xhigh"])
     );
     assert!(schema.get("required").is_none());
+    // The setting offers exactly the efforts the capabilities declare.
+    let m = backend.manifest();
+    assert_eq!(m.settings["effort"].choices, m.capabilities.efforts);
+}
+
+#[test]
+fn its_parser_keeps_the_resumed_context_until_codex_reports_usage() {
+    let backend = CodexBackend::new().unwrap();
+    let mut parser = backend
+        .parser(&ParserOptions {
+            session_id: Some("t".into()),
+            context_tokens: 12345,
+            ..ParserOptions::default()
+        })
+        .unwrap();
+    let turn = concat!(
+        r#"{"method":"turn/started","params":{"threadId":"t","turn":{"id":"a","items":[],"status":"inProgress"}}}"#,
+        "\n",
+        r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"a","items":[],"status":"completed","durationMs":5}}}"#,
+        "\n",
+    );
+    let events = bodies(replay(parser.as_mut(), turn.as_bytes(), 512));
+    assert!(
+        matches!(
+            events.last().unwrap(),
+            EventBody::TurnEnded {
+                context_tokens: 12345,
+                duration_ms: 5,
+                ..
+            }
+        ),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn chunk_size_does_not_change_the_parsed_turn() {
+    let backend = CodexBackend::new().unwrap();
+    let bytes = include_bytes!("fixtures/codex-0.178.0/turn.jsonl");
+    let options = ParserOptions {
+        session_id: Some("t".into()),
+        ..ParserOptions::default()
+    };
+    let mut small = backend.parser(&options).unwrap();
+    let mut large = backend.parser(&options).unwrap();
+    let a = bodies(replay(small.as_mut(), bytes, 1));
+    let b = bodies(replay(large.as_mut(), bytes, 4096));
+    assert!(a.len() > 3);
+    assert_eq!(format!("{a:?}"), format!("{b:?}"));
 }
 
 #[test]

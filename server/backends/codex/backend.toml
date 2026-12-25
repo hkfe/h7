@@ -58,6 +58,8 @@ checked_version = "0.178.0"
 version_args = ["--version"]
 hint = "Install the Codex CLI: npm install -g @openai/codex"
 
+# Plan 6B: send this only when the user set it. Otherwise send the live
+# model's own default effort (model/list defaultReasoningEffort), as 0.5 did.
 [settings.effort]
 type = "enum"
 description = "Reasoning effort for each turn"
