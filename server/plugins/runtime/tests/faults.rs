@@ -203,10 +203,16 @@ fn late_faults_after_a_stop_are_logged_and_totalled_but_never_stop_it_again() {
         file: Some("src/init.luau".into()),
     };
     for _ in 0..6 {
-        assert_eq!(book.record(&error("src/a.luau:3: boom"), t), Verdict::Ignored);
+        assert_eq!(
+            book.record(&error("src/a.luau:3: boom"), t),
+            Verdict::Ignored
+        );
         assert_eq!(book.record(&slow, t), Verdict::Ignored);
     }
-    assert_eq!(book.record(&Fault::Handled("x".into()), t), Verdict::Ignored);
+    assert_eq!(
+        book.record(&Fault::Handled("x".into()), t),
+        Verdict::Ignored
+    );
     assert_eq!(book.record(&Fault::OutOfMemory, t), Verdict::Ignored);
     assert_eq!(book.restarts(), 1, "one stop is counted once");
     assert!(book.take_unnoticed().is_none(), "no second notice");
