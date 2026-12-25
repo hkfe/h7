@@ -1,0 +1,20 @@
+[package]
+name = "h7-statetree"
+description = "H7 0.6.0 state tree: typed nodes derived from thread logs, checkpoints, summaries."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+h7-kernel = { path = "../kernel" }
+prost.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
