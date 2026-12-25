@@ -10,7 +10,9 @@ publish = false
 blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
+serde.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]

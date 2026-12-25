@@ -3,9 +3,11 @@
 //! grants (later tasks add those modules).
 
 mod error;
+mod keyring;
 mod keys;
 mod store;
 
 pub use error::IdentityError;
+pub use keyring::{Keyring, KnownKey};
 pub use keys::{Fingerprint, KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
 pub use store::KeyStore;
