@@ -12,10 +12,15 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "diff_05/canon.rs"]
 mod canon;
+#[path = "diff_05/harness.rs"]
 mod harness;
+#[path = "diff_05/mutate.rs"]
 mod mutate;
+#[path = "diff_05/reference.rs"]
 mod reference;
+#[path = "diff_05/strategies.rs"]
 mod strategies;
 
 use std::collections::HashSet;
