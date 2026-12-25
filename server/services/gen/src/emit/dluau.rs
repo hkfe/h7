@@ -1,1 +1,235 @@
-//! The .d.luau files (Task 6).
+//! The `.d.luau` files: plugin API v2 types for every service (spec 12).
+//! Plugins are server-side, so they see calls and every event (validation
+//! keeps secrets out of events); remotes and nodes are for clients and are
+//! not shown here.
+
+use std::fmt::Write as _;
+
+use heck::ToUpperCamelCase;
+
+use crate::emit::{HEADER_LINE, OutFile, first_line};
+use crate::ir::{Event, Ir, Message, Origin, Service};
+use crate::model::{Isolation, WorkspaceAccess};
+use crate::types::{FieldType, Scalar, TypeRef};
+
+const LUAU_KEYWORDS: &[&str] = &[
+    "and", "break", "continue", "do", "else", "elseif", "end", "export", "false", "for",
+    "function", "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
+    "type", "typeof", "until", "while",
+];
+
+pub fn emit(ir: &Ir) -> Vec<OutFile> {
+    let head = format!("--!strict\n-- {HEADER_LINE}\n");
+    let mut bundle = format!("{head}-- Every service, for luau-lsp --definitions.\n\n");
+    let mut out = Vec::new();
+    let mut global = format!(
+        "{head}-- The h7:GetService overloads for the generated services. Plan 10 merges\n-- these lines into the plugin API's hand-written Global.d.luau.\n\ndeclare extern type H7 with\n"
+    );
+    let mut overloads = 0;
+    for s in &ir.services {
+        let body = body(ir, s);
+        bundle.push_str(&body);
+        out.push(OutFile {
+            path: format!("luau/{}.d.luau", s.name),
+            contents: format!("{head}\n{body}"),
+        });
+        if !s.calls.is_empty() || !plugin_events(ir, s).is_empty() {
+            if overloads == 0 {
+                global.push_str("\t--- The service named.\n");
+            }
+            overloads += 1;
+            let _ = writeln!(
+                global,
+                "\tfunction GetService(self, name: \"{0}\"): {0}",
+                s.name
+            );
+        }
+    }
+    global.push_str("end\n\ndeclare h7: H7\n");
+    out.push(OutFile {
+        path: "luau/h7-services.d.luau".to_string(),
+        contents: bundle,
+    });
+    out.push(OutFile {
+        path: "luau/Global.d.luau".to_string(),
+        contents: global,
+    });
+    out
+}
+
+/// Every event whose message holds no secret (validation already refuses
+/// secrets in events). Task 11's Luau bindings must use the same filter.
+pub fn plugin_events<'a>(ir: &Ir, s: &'a Service) -> Vec<&'a Event> {
+    s.events
+        .iter()
+        .filter(|e| !ir.message_has_secret(&s.key, &e.message))
+        .collect()
+}
+
+pub fn luau_type(ir: &Ir, ft: &FieldType) -> String {
+    let mut t = base(ir, &ft.ty);
+    if ft.optional {
+        t.push('?');
+    }
+    t
+}
+
+fn base(ir: &Ir, t: &TypeRef) -> String {
+    match t {
+        TypeRef::Scalar(Scalar::Bool) => "boolean".to_string(),
+        TypeRef::Scalar(Scalar::String | Scalar::Address) => "string".to_string(),
+        TypeRef::Scalar(Scalar::Bytes) => "buffer".to_string(),
+        TypeRef::Scalar(_) => "number".to_string(),
+        TypeRef::Named { service, name } => {
+            let k = service.as_deref().unwrap_or_default();
+            let svc = ir.service(k).map(|s| s.name.as_str()).unwrap_or(k);
+            format!("{svc}{name}")
+        }
+        TypeRef::List(i) => format!("{{ {} }}", base(ir, i)),
+        TypeRef::Map(i) => format!("{{ [string]: {} }}", base(ir, i)),
+    }
+}
+
+/// `nil` for an empty reply, the one field's type, or `<Service><Reply>`.
+pub fn reply_type(ir: &Ir, s: &Service, reply: &Message) -> String {
+    match reply.fields.as_slice() {
+        [] => "nil".to_string(),
+        [f] => luau_type(ir, &f.ty),
+        _ => format!("{}{}", s.name, reply.name),
+    }
+}
+
+fn param(name: &str) -> String {
+    if LUAU_KEYWORDS.contains(&name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
+}
+
+fn doc(o: &mut String, indent: &str, text: &str) {
+    for line in text.lines() {
+        let line = format!("{indent}--- {line}");
+        let _ = writeln!(o, "{}", line.trim_end());
+    }
+}
+
+fn since(s: &Service) -> String {
+    semver::Version::parse(&s.version)
+        .map(|v| format!("{}.{}", v.major, v.minor))
+        .unwrap_or_else(|_| s.version.clone())
+}
+
+fn isolation(i: Isolation) -> &'static str {
+    match i {
+        Isolation::I0 => "I0",
+        Isolation::I1 => "I1",
+        Isolation::I2 => "I2",
+        Isolation::I3 => "I3",
+        Isolation::I4 => "I4",
+    }
+}
+
+fn body(ir: &Ir, s: &Service) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "-- {} {}: {}\n", s.name, s.version, first_line(&s.doc));
+    for e in &s.enums {
+        doc(&mut o, "", &e.doc);
+        let values = e
+            .values
+            .iter()
+            .map(|v| format!("\"{}\"", v.name))
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let _ = writeln!(o, "export type {}{} = {values}\n", s.name, e.name);
+    }
+    for m in s
+        .messages
+        .iter()
+        .filter(|m| m.origin == Origin::Type || (m.origin == Origin::Reply && m.fields.len() > 1))
+    {
+        doc(&mut o, "", &m.doc);
+        let _ = writeln!(o, "export type {}{} = {{", s.name, m.name);
+        for f in &m.fields {
+            doc(&mut o, "\t", &f.doc);
+            let _ = writeln!(
+                o,
+                "\t{}: {},",
+                f.name.to_upper_camel_case(),
+                luau_type(ir, &f.ty)
+            );
+        }
+        o.push_str("}\n\n");
+    }
+    let events = plugin_events(ir, s);
+    if s.calls.is_empty() && events.is_empty() {
+        return o;
+    }
+    let _ = writeln!(o, "declare extern type {} with", s.name);
+    for c in &s.calls {
+        let (Some(req), Some(rep)) = (s.message(&c.request), s.message(&c.reply)) else {
+            continue;
+        };
+        doc(&mut o, "\t", &c.doc);
+        let _ = writeln!(o, "\t--- @tool {}", c.requires.tool);
+        match c.requires.workspace {
+            WorkspaceAccess::None => {}
+            WorkspaceAccess::Read => o.push_str("\t--- @workspace read\n"),
+            WorkspaceAccess::Write => o.push_str("\t--- @workspace write\n"),
+        }
+        if c.requires.tokens {
+            o.push_str("\t--- @tokens\n");
+        }
+        if c.requires.wall_clock {
+            o.push_str("\t--- @wall_clock\n");
+        }
+        if c.requires.spawns {
+            o.push_str("\t--- @spawns\n");
+        }
+        if c.requires.isolation != Isolation::I4 {
+            let _ = writeln!(o, "\t--- @isolation {}", isolation(c.requires.isolation));
+        }
+        if c.vault {
+            o.push_str("\t--- @vault\n");
+        }
+        for code in &c.errors {
+            let _ = writeln!(o, "\t--- @error {code}");
+        }
+        if c.stream {
+            o.push_str("\t--- @stream\n");
+        }
+        let _ = writeln!(o, "\t--- @since {}", since(s));
+        let params: String = req
+            .fields
+            .iter()
+            .map(|f| format!(", {}: {}", param(&f.name), luau_type(ir, &f.ty)))
+            .collect();
+        let wrap = if c.stream { "Stream" } else { "Future" };
+        let _ = writeln!(
+            o,
+            "\tfunction {}(self{params}): {wrap}<{}>",
+            c.name.to_upper_camel_case(),
+            reply_type(ir, s, rep)
+        );
+    }
+    for e in events {
+        let Some(m) = s.message(&e.message) else {
+            continue;
+        };
+        doc(&mut o, "\t", &e.doc);
+        o.push_str("\t--- @signal\n");
+        let _ = writeln!(o, "\t--- @since {}", since(s));
+        let types = if m.fields.is_empty() {
+            "()".to_string()
+        } else {
+            m.fields
+                .iter()
+                .map(|f| luau_type(ir, &f.ty))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let _ = writeln!(o, "\t{}: Signal<{types}>", e.name.to_upper_camel_case());
+    }
+    o.push_str("end\n\n");
+    o
+}
