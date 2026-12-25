@@ -338,3 +338,15 @@ fn the_registry_is_the_permission_list() {
         2
     );
 }
+
+#[test]
+fn debug_never_prints_a_secret() {
+    let req = pb::sample::SetKeyRequest {
+        key: "s3cr3t".into(),
+    };
+    let shown = format!("{req:?}");
+    assert!(!shown.contains("s3cr3t"), "{shown}");
+    assert!(shown.contains("SetKeyRequest") && shown.contains("<redacted>"), "{shown}");
+    let get = pb::sample::GetRequest { id: "visible".into() };
+    assert!(format!("{get:?}").contains("visible"));
+}

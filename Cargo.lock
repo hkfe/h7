@@ -878,6 +878,7 @@ dependencies = [
  "prettyplease 0.2.37",
  "prost",
  "prost-build",
+ "prost-types",
  "protox",
  "schemars",
  "semver",

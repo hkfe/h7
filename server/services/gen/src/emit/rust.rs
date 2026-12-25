@@ -4,10 +4,12 @@
 
 use std::path::Path;
 
-use crate::emit::{HEADER_LINE, proto, rust_luau, rust_registry, rust_traits};
+use prost_types::FileDescriptorSet;
+
+use crate::emit::{HEADER_LINE, proto, rust_ident, rust_luau, rust_registry, rust_traits};
 use crate::error::GenError;
 use crate::fmt::format_rust;
-use crate::ir::Ir;
+use crate::ir::{Ir, Message};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RustOptions {
@@ -16,14 +18,15 @@ pub struct RustOptions {
 }
 
 pub fn emit(ir: &Ir, opts: &RustOptions) -> Result<String, GenError> {
+    let (_dir, fds) = compile(ir)?;
     let mut src = String::from(
         "#[allow(dead_code, clippy::all, clippy::pedantic, missing_docs, unused_qualifications, unused_imports)]\npub mod pb {\n    //! Protobuf types, one module per package (`h7.svc.<key>`).\n",
     );
     src.push_str(&format!(
         "    /// The encoded FileDescriptorSet of every generated .proto, for reflection\n    /// (canonical JSON, `h7 wire dump`).\n    pub static DESCRIPTORS: &[u8] = &{:?};\n",
-        descriptor_set(ir)?
+        encode_descriptors(fds.clone())
     ));
-    for (key, code) in prost_modules(ir)? {
+    for (key, code) in prost_from(ir, fds)? {
         src.push_str(&format!("    pub mod {key} {{\n{code}\n    }}\n"));
     }
     src.push_str("}\n");
@@ -60,39 +63,101 @@ fn write_protos(ir: &Ir) -> Result<(tempfile::TempDir, Vec<String>), GenError> {
     Ok((dir, names))
 }
 
-/// The encoded `FileDescriptorSet` of every emitted `.proto`. Source info
-/// (comments, spans) is dropped: reflection does not need it, and comment-only
-/// schema edits then leave `DESCRIPTORS` unchanged.
-pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
+/// Compiles the emitted `.proto` files in-process. The returned folder holds
+/// them and must outlive any use of their paths.
+fn compile(ir: &Ir) -> Result<(tempfile::TempDir, FileDescriptorSet), GenError> {
     let (dir, names) = write_protos(ir)?;
-    let mut fds =
-        protox::compile(&names, [dir.path()]).map_err(|e| GenError::Proto(e.to_string()))?;
+    let fds = protox::compile(&names, [dir.path()]).map_err(|e| GenError::Proto(e.to_string()))?;
+    Ok((dir, fds))
+}
+
+/// Source info (comments, spans) is dropped: reflection does not need it,
+/// and comment-only schema edits then leave `DESCRIPTORS` unchanged.
+fn encode_descriptors(mut fds: FileDescriptorSet) -> Vec<u8> {
     for f in &mut fds.file {
         f.source_code_info = None;
     }
-    Ok(prost::Message::encode_to_vec(&fds))
+    prost::Message::encode_to_vec(&fds)
 }
 
+/// The encoded `FileDescriptorSet` of every emitted `.proto`, without source info.
+pub fn descriptor_set(ir: &Ir) -> Result<Vec<u8>, GenError> {
+    let (_dir, fds) = compile(ir)?;
+    Ok(encode_descriptors(fds))
+}
+
+/// The prost code of each package, as (key, code): `common` first, then each
+/// service. A message with a secret field gets a hand-written `Debug` that
+/// prints the secret as `<redacted>` (spec 8: secrets never reach a log).
 pub fn prost_modules(ir: &Ir) -> Result<Vec<(String, String)>, GenError> {
-    let (dir, names) = write_protos(ir)?;
-    let fds = protox::compile(&names, [dir.path()]).map_err(|e| GenError::Proto(e.to_string()))?;
-    let out = dir.path().join("rust");
-    std::fs::create_dir_all(&out).map_err(io(&out))?;
+    let (_dir, fds) = compile(ir)?;
+    prost_from(ir, fds)
+}
+
+fn prost_from(ir: &Ir, fds: FileDescriptorSet) -> Result<Vec<(String, String)>, GenError> {
+    let out = tempfile::tempdir().map_err(|source| GenError::Io {
+        path: "a temporary folder".to_string(),
+        source,
+    })?;
+    let secret: Vec<&Message> = ir
+        .services
+        .iter()
+        .flat_map(|s| &s.messages)
+        .filter(|m| m.fields.iter().any(|f| f.secret))
+        .collect();
     prost_build::Config::new()
-        .out_dir(&out)
+        .out_dir(out.path())
         .btree_map(["."])
+        .skip_debug(secret.iter().map(|m| format!(".{}", m.full)))
         .compile_fds(fds)
         .map_err(|e| GenError::Proto(e.to_string()))?;
     let mut mods = Vec::new();
-    for key in std::iter::once("common").chain(ir.services.iter().map(|s| s.key.as_str())) {
-        let path = out.join(format!("h7.svc.{key}.rs"));
-        let code = match std::fs::read_to_string(&path) {
+    let services = ir.services.iter().map(|s| (s.key.as_str(), Some(s)));
+    for (key, service) in std::iter::once(("common", None)).chain(services) {
+        let path = out.path().join(format!("h7.svc.{key}.rs"));
+        let mut code = match std::fs::read_to_string(&path) {
             Ok(code) => code,
             // prost-build writes no file for a package without messages or enums.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && service.is_none_or(|s| s.messages.is_empty() && s.enums.is_empty()) =>
+            {
+                String::new()
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(GenError::Proto(format!(
+                    "prost wrote no module for h7.svc.{key}"
+                )));
+            }
             Err(e) => return Err(io(&path)(e)),
         };
+        for m in service.iter().flat_map(|s| &s.messages) {
+            if m.fields.iter().any(|f| f.secret) {
+                redacted_debug(&mut code, m);
+            }
+        }
         mods.push((key.to_string(), code));
     }
     Ok(mods)
+}
+
+/// `Debug` for a message prost was told not to derive it for: every field
+/// as usual, secret ones as `<redacted>`.
+fn redacted_debug(o: &mut String, m: &Message) {
+    o.push_str(&format!(
+        "impl ::core::fmt::Debug for {} {{\n    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {{\n        f.debug_struct({:?})",
+        m.name, m.name
+    ));
+    for field in &m.fields {
+        if field.secret {
+            o.push_str(&format!("\n            .field({:?}, &\"<redacted>\")", field.name));
+        } else {
+            o.push_str(&format!(
+                "\n            .field({:?}, &self.{})",
+                field.name,
+                rust_ident(&field.name)
+            ));
+        }
+    }
+    o.push_str("\n            .finish()\n    }\n}\n");
 }

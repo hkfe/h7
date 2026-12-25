@@ -37,3 +37,13 @@ fn luau_is_optional() {
     assert!(src.contains("pub mod registry"));
     assert!(!src.contains("pub mod luau"));
 }
+
+#[test]
+fn secret_fields_get_a_redacting_debug() {
+    let mods = rust::prost_modules(&common::sample_ir()).unwrap();
+    let sample = &mods[2].1;
+    assert!(sample.contains("impl ::core::fmt::Debug for SetKeyRequest"));
+    assert!(sample.contains(r#".field("key", &"<redacted>")"#));
+    // Messages without secrets keep prost's derived Debug.
+    assert!(!sample.contains("impl ::core::fmt::Debug for GetRequest"));
+}
