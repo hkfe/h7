@@ -33,3 +33,65 @@ fn unescape_attr(text: &str) -> String {
         .replace("&gt;", ">")
         .replace("&amp;", "&")
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::text;
+    use proptest::prelude::*;
+
+    // As h7-core's `chips::with_context` writes a block.
+    fn escape_attr(text: &str) -> String {
+        text.replace('&', "&amp;")
+            .replace('"', "&quot;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    fn escape_close(body: &str) -> String {
+        let mut out = String::new();
+        let mut rest = body;
+        while let Some(at) = rest.to_ascii_lowercase().find("</context") {
+            out.push_str(&rest[..at]);
+            out.push_str("&lt;");
+            rest = &rest[at + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    proptest! {
+        #[test]
+        fn splitting_never_panics_and_leaves_a_suffix(s in text()) {
+            let (_, rest) = split_context(&s);
+            prop_assert!(s.ends_with(rest));
+        }
+
+        #[test]
+        fn splitting_any_string_never_panics(s in any::<String>()) {
+            let (_, rest) = split_context(&s);
+            prop_assert!(s.ends_with(rest));
+        }
+
+        // What `with_context` writes reads back as its sources and text.
+        #[test]
+        fn written_blocks_read_back(
+            chips in prop::collection::vec(("[^\n]{0,12}|(&|\"|<|>|;|amp|quot|lt|gt){0,6}", text()), 0..4),
+            typed in "[^<].{0,20}|",
+        ) {
+            let mut message = String::new();
+            for (source, body) in &chips {
+                message.push_str("<context source=\"");
+                message.push_str(&escape_attr(source));
+                message.push_str("\">\n");
+                message.push_str(&escape_close(body));
+                message.push_str("\n</context>\n\n");
+            }
+            message.push_str(&typed);
+            let (sources, rest) = split_context(&message);
+            let want: Vec<String> = chips.iter().map(|(s, _)| s.clone()).collect();
+            prop_assert_eq!(sources, want);
+            prop_assert_eq!(rest, typed.as_str());
+        }
+    }
+}

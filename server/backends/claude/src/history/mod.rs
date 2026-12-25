@@ -7,6 +7,8 @@
 mod chats;
 mod commands;
 mod context;
+#[cfg(test)]
+mod fuzz;
 mod scan;
 mod transcript;
 mod usage;
@@ -111,5 +113,55 @@ mod tests {
         let matches = is_project_folder("C--code-app", "c--code-app");
         assert_eq!(matches, cfg!(any(windows, target_os = "macos")));
         assert!(is_project_folder("C--code-app", "C--code-app"));
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_project_key_is_one_ascii_character_per_utf16_unit(path in any::<String>()) {
+            let key = project_key(Path::new(&path));
+            prop_assert_eq!(key.len(), path.encode_utf16().count());
+            prop_assert!(key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+            prop_assert!(is_project_folder(&key, &key));
+        }
+
+        // Folder names come from the disk and keys from callers: neither
+        // may be ASCII, and a cut inside a character used to panic.
+        #[test]
+        fn matching_any_folder_and_key_never_panics(
+            folder in any::<String>(),
+            key in any::<String>(),
+            pad in 190usize..210,
+        ) {
+            let _ = is_project_folder(&folder, &key);
+            let long_folder = format!("{}{folder}", "a".repeat(pad));
+            let long_key = format!("{}{key}", "a".repeat(pad));
+            let _ = is_project_folder(&long_folder, &long_key);
+            let _ = is_project_folder(&long_key, &long_folder);
+        }
+
+        #[test]
+        fn a_long_key_matches_a_cut_folder_and_no_other(
+            key in "[A-Za-z0-9-]{201,260}",
+            hash in "[a-z0-9]{1,8}",
+            other in "[A-Za-z0-9-]{1,10}",
+        ) {
+            let cut = format!("{}-{hash}", &key[..KEY_CUT]);
+            prop_assert!(is_project_folder(&cut, &key));
+            let short = format!("{}-{hash}", &key[..KEY_CUT - 1]);
+            prop_assert!(!is_project_folder(&short, &key));
+            let short_key = &key[..KEY_CUT];
+            prop_assert!(!is_project_folder(&cut, short_key));
+            let wrong = format!("{other}{}", &key[other.len()..]);
+            if !wrong[..KEY_CUT].eq_ignore_ascii_case(&key[..KEY_CUT]) {
+                let cut_wrong = format!("{}-{hash}", &wrong[..KEY_CUT]);
+                prop_assert!(!is_project_folder(&cut_wrong, &key));
+            }
+        }
     }
 }

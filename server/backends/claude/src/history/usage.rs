@@ -334,3 +334,70 @@ mod tests {
         assert!(usage(dir.path(), None).unwrap().is_empty());
     }
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{line, value};
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn any_time_has_a_day(ms in any::<u64>()) {
+            let day = day_of(ms);
+            prop_assert!(day.len() >= 10, "{}", day);
+        }
+
+        // `day_of` and `rfc3339_ms` agree: a time's day is its date in UTC.
+        #[test]
+        fn a_time_falls_on_its_own_date(
+            y in 1970i64..=9999,
+            mo in 1u32..=12,
+            d in 1u32..=28,
+            h in 0u32..24,
+            mi in 0u32..60,
+            s in 0u32..60,
+        ) {
+            let date = format!("{y:04}-{mo:02}-{d:02}");
+            let ms = rfc3339_ms(&format!("{date}T{h:02}:{mi:02}:{s:02}Z")).unwrap();
+            prop_assert_eq!(day_of(ms), date);
+        }
+
+        #[test]
+        fn any_line_folds_into_replies(lines in prop::collection::vec(
+            prop_oneof![line(), value()],
+            0..8,
+        )) {
+            let mut replies = HashMap::new();
+            let mut anonymous = Vec::new();
+            for line in &lines {
+                read_reply(line, &mut replies, &mut anonymous);
+            }
+        }
+
+        // A reply repeated on many lines is counted once, with the most
+        // tokens any line reports and the earliest time.
+        #[test]
+        fn a_repeated_reply_counts_once(
+            reports in prop::collection::vec((any::<u64>(), 0u32..60), 1..6),
+        ) {
+            let mut replies = HashMap::new();
+            let mut anonymous = Vec::new();
+            for (tokens, second) in &reports {
+                let line = serde_json::json!({
+                    "type": "assistant",
+                    "timestamp": format!("2026-12-17T10:00:{second:02}Z"),
+                    "message": {"id": "m1", "model": "x", "usage": {"input_tokens": tokens}},
+                });
+                read_reply(&line, &mut replies, &mut anonymous);
+            }
+            prop_assert!(anonymous.is_empty());
+            prop_assert_eq!(replies.len(), 1);
+            let reply = &replies["message:m1"];
+            prop_assert_eq!(reply.input, reports.iter().map(|r| r.0).max().unwrap());
+            let first = reports.iter().map(|r| r.1).min().unwrap();
+            let want = rfc3339_ms(&format!("2026-12-17T10:00:{first:02}Z")).unwrap();
+            prop_assert_eq!(reply.at, want);
+        }
+    }
+}
