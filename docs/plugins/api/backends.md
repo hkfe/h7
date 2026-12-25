@@ -9,7 +9,7 @@ efforts come from here, never from a plugin's own list of Claude names.
 
 | | |
 |---|---|
-| Version | 2.0.0 |
+| Version | 2.1.0 |
 | Set | extra |
 | Stability | preview |
 | Sensitivity | basic: listed together |
@@ -57,6 +57,16 @@ function ModelLabel(self, backend: string, model: string): string
 A short label for a model id ("claude-opus-5-5[1m]" -> "opus 5.5").
 
 Since 2.0.
+
+### `Backends:Usage`
+
+```luau
+function Usage(self, id: string): Future<UsageLimits?>
+```
+
+How much of its plan a backend has used, without a thread on it. Codex is asked now, which can take a few seconds; for another backend, and one that is off, it is what one of its threads last reported. nil if nothing is known. It fails with h7/unavailable, saying why, when the backend gives no answer (signed out, an older CLI, too slow).
+
+Since 2.1.
 
 ### `Backends.Hook`
 

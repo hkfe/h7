@@ -20,7 +20,7 @@ use crate::Mapper;
 use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Prompt};
 use crate::models;
 
-const GRACE: Duration = Duration::from_secs(1);
+pub(crate) const GRACE: Duration = Duration::from_secs(1);
 const REVIEWER: &str = "user";
 
 /// How long a message may wait for Codex to read it before the session is
@@ -330,6 +330,13 @@ fn unknown_mode(mode: &str) -> io::Error {
     )
 }
 
+pub(crate) fn initialize_params() -> Value {
+    json!({
+        "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")},
+        "capabilities": {"experimentalApi": true}
+    })
+}
+
 fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
     let peer = &watch.peer;
     let request = |method: &str, params| {
@@ -340,13 +347,7 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
             .ok_or_else(|| io::Error::other(format!("{method}: connection closed")))?
             .map_err(|error| io::Error::other(format!("{method}: {}", error.message)))
     };
-    request(
-        "initialize",
-        json!({
-            "clientInfo": {"name": "h7", "title": "H7", "version": env!("CARGO_PKG_VERSION")},
-            "capabilities": {"experimentalApi": true}
-        }),
-    )?;
+    request("initialize", initialize_params())?;
     peer.notify("initialized", json!({}))?;
     let (approval, sandbox, expected) = policy(mode).ok_or_else(|| unknown_mode(mode))?;
     let mut params = json!({
@@ -737,7 +738,7 @@ impl Drop for CodexDriver {
     }
 }
 
-fn reap(mut child: Child, tree: Tree, grace: Duration) -> bool {
+pub(crate) fn reap(mut child: Child, tree: Tree, grace: Duration) -> bool {
     let start = Instant::now();
     let mut killed = false;
     while let Ok(None) = child.try_wait() {

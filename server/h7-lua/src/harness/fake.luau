@@ -669,29 +669,94 @@ local function settledNow(sched, value)
 	return f
 end
 
--- Does v fit a setting of type kind (item: a list's item rules)? h7.null
--- fits any: SaveSettings' unset rules are not checked here.
-local function fits(kind: string?, item: any, v: any): boolean
-	if type(v) == "table" and tostring(v) == "null" then
-		return true
-	elseif kind == "bool" then
+local function isNull(v: any): boolean
+	return type(v) == "table" and tostring(v) == "null"
+end
+
+-- Does v pass the rules of a SettingField or SettingItem f, as the host's
+-- validate_value checks them (a float takes a whole number too)? Patterns
+-- are not checked here.
+local function fitsRules(f: any, v: any): boolean
+	local kind = f.Type
+	if kind == "bool" then
 		return type(v) == "boolean"
-	elseif kind == "int" then
-		return type(v) == "number" and v == math.floor(v)
-	elseif kind == "float" then
-		return type(v) == "number"
+	elseif kind == "int" or kind == "float" then
+		if type(v) ~= "number" or (kind == "int" and v ~= math.floor(v)) then
+			return false
+		end
+		return (f.Min == nil or v >= f.Min) and (f.Max == nil or v <= f.Max)
+	elseif kind == "enum" then
+		if type(v) ~= "string" then
+			return false
+		end
+		for _, c in f.Choices or {} do
+			if c.Value == v then
+				return true
+			end
+		end
+		return false
 	elseif kind == "list" then
 		if type(v) ~= "table" then
 			return false
 		end
+		local item = f.Item or { Type = "string" }
+		local seen = {}
 		for _, x in v do
-			if not fits(if item then item.Type else "string", nil, x) then
+			if not fitsRules(item, x) then
 				return false
 			end
+			local k = tostring(x)
+			if f.Unique and seen[k] then
+				return false
+			end
+			seen[k] = true
 		end
+		return (f.MinItems == nil or #v >= f.MinItems) and (f.MaxItems == nil or #v <= f.MaxItems)
+	end
+	if type(v) ~= "string" then
+		return false
+	end
+	local n = utf8.len(v) or #v
+	return (f.MinLen == nil or n >= f.MinLen) and (f.MaxLen == nil or n <= f.MaxLen)
+end
+
+local function sameValue(a: any, b: any): boolean
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	if #a ~= #b then
+		return false
+	end
+	for i = 1, #a do
+		if a[i] ~= b[i] then
+			return false
+		end
+	end
+	return true
+end
+
+-- Keys H7 keeps (h7_manifest::keys): in every mode, and outside a
+-- plugin's own surface.
+local CORE_KEYS = { "ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w",
+	"ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end" }
+local INPUT_KEYS = { "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left",
+	"right", "home", "end", "pageup", "pagedown", "backspace", "delete" }
+
+-- Is key one no action of mode may have, as the key map decides: H7's own
+-- first key, the bare leader, or esc or ctrl+c after the first key?
+local function reservedKey(key: string, mode: string?, leader: string): boolean
+	local parts = string.split(string.lower(key), " ")
+	local first = parts[1] or ""
+	for i = 2, #parts do
+		local k = parts[i]
+		if k == "esc" or string.sub(k, -4) == "+esc" or k == "ctrl+c" then
+			return true
+		end
+	end
+	if string.lower(key) == leader or table.find(CORE_KEYS, first) then
 		return true
 	end
-	return type(v) == "string"
+	return mode ~= "surface" and (table.find(INPUT_KEYS, first) ~= nil or utf8.len(first) == 1)
 end
 
 function Future:_settle(value, err, state: string?)
@@ -3379,21 +3444,58 @@ local function newInstance(h)
 				if form == nil or form.Rev ~= rev then
 					return failed(sched, "h7/stale_form", "config.toml changed since the form was read")
 				end
-				for _, f in form.Fields do
-					local v = values[f.Key]
-					if v ~= nil and not fits(f.Type, f.Item, v) then
-						return failed(sched, "h7/setting_invalid", tostring(f.Key) .. " is not a " .. tostring(f.Type))
+				-- As the host checks them: reset, then values by key.
+				local function find(key)
+					for _, f in form.Fields do
+						if f.Key == key then
+							return f
+						end
+					end
+					return nil
+				end
+				local function setting(key)
+					local f = find(key)
+					if f == nil then
+						return nil, failed(sched, "h7/setting_invalid", tostring(key) .. " is not a setting of " .. tostring(name))
+					elseif f.Type == "secret" then
+						return nil, failed(sched, "h7/setting_secret", tostring(key) .. " is a secret")
+					end
+					return f, nil
+				end
+				local unset = {}
+				for _, k in reset or {} do
+					if values[k] ~= nil then
+						return failed(sched, "h7/setting_invalid", tostring(k) .. " is in both values and reset")
+					end
+					local _, err = setting(k)
+					if err then
+						return err
+					end
+				end
+				for _, k in keys do
+					local f, err = setting(k)
+					if err then
+						return err
+					end
+					local v = values[k]
+					if isNull(v) then
+						local text = f.Type == "string" or f.Type == "path" or f.Type == "model"
+						if not f.Optional or (f.Default ~= nil and not text) then
+							return failed(sched, "h7/setting_invalid", tostring(k) .. " cannot be unset")
+						end
+						unset[k] = if f.Default ~= nil then "" else "remove"
+					elseif not fitsRules(f, v) then
+						return failed(sched, "h7/setting_invalid", tostring(k) .. " is not a " .. tostring(f.Type))
 					end
 				end
 				for _, f in form.Fields do
 					local v = values[f.Key]
-					if table.find(reset or {}, f.Key) then
+					if table.find(reset or {}, f.Key) or unset[f.Key] == "remove" then
 						f.Value, f.IsSet = nil, false
+					elseif unset[f.Key] == "" then
+						f.Value, f.IsSet = "", true
 					elseif v ~= nil then
-						if type(v) == "table" and tostring(v) == "null" then
-							v = ""
-						end
-						if v == f.Default then
+						if sameValue(v, f.Default) then
 							f.Value, f.IsSet = nil, false
 						else
 							f.Value, f.IsSet = copy(v), true
@@ -3416,6 +3518,16 @@ local function newInstance(h)
 				if err then
 					h.Plugins._fails.Rebind = nil
 					return failed(sched, err.code, err.message or err.code)
+				end
+				local leader = string.lower(native.keymap.Leader or "ctrl+space")
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						for _, k in if b.Action == action then keys or {} else {} do
+							if reservedKey(k, b.Mode, leader) then
+								return failed(sched, "h7/key_reserved", tostring(k) .. " is a key H7 keeps for itself")
+							end
+						end
+					end
 				end
 				for name, list in h._pluginKeys do
 					for _, b in list do
@@ -4284,6 +4396,16 @@ local function newInstance(h)
 				end
 				return modelLabel(tostring(backend), tostring(model))
 			end,
+			Usage = function(_self, id)
+				if not get(id) then
+					error("h7/bad_argument: Backends:Usage: no backend " .. tostring(id), 2)
+				end
+				local usage = mock._usage[id]
+				if type(usage) == "string" then
+					return failed(sched, "h7/unavailable", usage)
+				end
+				return done(sched, copy(usage))
+			end,
 		})
 	end
 
@@ -4397,22 +4519,159 @@ local function newInstance(h)
 				return { _node = name, props = props or {} }
 			end
 		end
+		-- The host's checks (plugins_v2/views.rs and rows.rs, surfaces.rs),
+		-- with its messages: qa/fixtures/ui-refusals.json holds the cases
+		-- both must refuse alike (tests/harness_ui.rs here, views.rs there).
+		local function refuse(text: string)
+			error("h7/bad_argument: " .. text, 3)
+		end
+		local function specTable(spec, call: string, example: string)
+			if type(spec) ~= "table" then
+				error("h7/bad_argument: " .. call .. " takes a table: " .. call .. "(" .. example .. ")", 3)
+			end
+			return spec
+		end
+		-- A spec's field as h7_api::glue::field reads it: mlua's conversion,
+		-- its error after "Record.Key: ". kind is "String", "f64", "u32",
+		-- "bool" or "function"; nil is taken when optional.
+		local function field(spec, record: string, key: string, kind: string, optional: boolean?)
+			local v = spec[key]
+			if v == nil and optional then
+				return nil
+			end
+			local got, expected = nil, nil
+			if kind == "String" then
+				got = if type(v) == "string" then v elseif type(v) == "number" then tostring(v) else nil
+				expected = " (expected string or number)"
+			elseif kind == "f64" or kind == "u32" then
+				-- mlua takes a string that reads as a number too.
+				got = if type(v) == "number" then v elseif type(v) == "string" then tonumber(v) else nil
+				if kind == "u32" and got ~= nil and (got < 0 or got > 4294967295 or got ~= got) then
+					got = nil
+				end
+				expected = " (expected number or string coercible to number)"
+			elseif kind == "bool" then
+				got = if type(v) == "boolean" then v else nil
+				expected = ""
+			else
+				got = if type(v) == "function" then v else nil
+				expected = ""
+			end
+			if got == nil then
+				error(string.format("h7/bad_argument: %s.%s: error converting Lua %s to %s%s", record, key, type(v), kind, expected), 3)
+			end
+			return got
+		end
+		-- A view's id as views.rs takes it (bars: the decoration and custom
+		-- row ids, which also key a row).
+		local function viewId(id: string, bars: boolean): boolean
+			return #id > 0 and #id <= 64 and not string.find(id, if bars then "[/#|]" else "[/#]")
+		end
+		local BARS = { "top", "status", "composer.left", "composer.right", "winbar" }
+		local PLACES = { "replace", "below", "label", "gutter" }
+		local ROW_KINDS = { "user", "assistant", "thinking", "tool", "notice", "custom" }
+		local TOOL_KINDS = { "run", "look", "edit", "create", "web", "agent", "plan", "mcp", "other" }
+		local function level(call: string, lvl)
+			if lvl == nil or lvl == "info" or lvl == "warn" or lvl == "error" then
+				return
+			end
+			local shown = if type(lvl) == "string" then '"' .. lvl .. '"' else tostring(lvl)
+			error("h7/bad_argument: " .. call .. "'s level is \"info\", \"warn\" or \"error\", not " .. shown, 3)
+		end
+		-- The thread a Session argument names (rows.rs session_id): a
+		-- session, or a table with its Id (a row's Session without
+		-- sessions.read). nil for a thread the harness does not hold.
+		local function sessionOf(value, call: string)
+			if type(value) == "table" and rawget(value, "_rows") then
+				return value
+			end
+			local id = if type(value) == "table" then rawget(value, "Id") else nil
+			if type(id) ~= "string" then
+				error("h7/bad_argument: " .. call .. " takes a Session", 3)
+			end
+			for _, s in h._sessions do
+				if s.Id == id then
+					return s
+				end
+			end
+			return nil
+		end
 		function ui.Segment(_self, spec)
-			assert(type(spec.Id) == "string" and type(spec.Bar) == "string", "a segment needs Id and Bar")
-			assert(type(spec.Render) == "function", "a segment needs Render")
+			spec = specTable(spec, "UI:Segment", '{ Id = "x", Bar = "status", Render = ... }')
+			field(spec, "SegmentSpec", "Id", "String")
+			local bar = field(spec, "SegmentSpec", "Bar", "String")
+			field(spec, "SegmentSpec", "Order", "f64", true)
+			if not table.find(BARS, bar) then
+				refuse(string.format("Bar %q is one of %s", bar, table.concat(BARS, ", ")))
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a segment needs Render = function(scope, win) ... end", 2)
+			end
 			table.insert(inst.segments, spec)
 			return handle(removeFrom(inst.segments, spec))
 		end
 		function ui.Decorate(_self, spec)
-			assert(type(spec.Id) == "string" and spec.Rows ~= nil, "a decoration needs Id and Rows")
-			assert(type(spec.Render) == "function", "a decoration needs Render")
+			spec = specTable(spec, "UI:Decorate", '{ Id = "x", Rows = "tool", Place = "below", Render = ... }')
+			local id = field(spec, "DecorationSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("DecorationSpec.Id %q cannot name a view", id))
+			end
+			local rows = {}
+			if type(spec.Rows) == "string" then
+				rows = { spec.Rows }
+			elseif type(spec.Rows) == "table" then
+				for _, kind in ipairs(spec.Rows) do
+					table.insert(rows, tostring(kind))
+				end
+			else
+				refuse("DecorationSpec.Rows is a row kind or a list of them")
+			end
+			local toolKinds = spec.ToolKinds
+			if toolKinds ~= nil and type(toolKinds) ~= "table" then
+				field(spec, "DecorationSpec", "ToolKinds", "Vec<String>")
+			end
+			local place = field(spec, "DecorationSpec", "Place", "String")
+			-- check_decoration, in its order.
+			if not table.find(PLACES, place) then
+				refuse(string.format("place %q is not one of %s", place, table.concat(PLACES, ", ")))
+			elseif #rows == 0 then
+				refuse("it is on no kind of row")
+			elseif table.find(rows, "custom") then
+				refuse("decorations on custom rows are not drawn yet")
+			elseif table.find(rows, "batch") then
+				refuse("folded batches are the client's: decorate their tool rows")
+			end
+			for _, kind in rows do
+				if not table.find(ROW_KINDS, kind) then
+					refuse(string.format("row kind %q is not one of %s", kind, table.concat(ROW_KINDS, ", ")))
+				end
+			end
+			for _, kind in toolKinds or {} do
+				if not table.find(TOOL_KINDS, kind) then
+					refuse(string.format("tool kind %q is not one of %s", tostring(kind), table.concat(TOOL_KINDS, ", ")))
+				end
+			end
+			if type(spec.Render) ~= "function" then
+				error("h7/bad_argument: a decoration needs Render = function(scope, row, win) ... end", 2)
+			end
 			table.insert(inst.decorations, spec)
 			return handle(removeFrom(inst.decorations, spec))
 		end
 		function ui.InsertRow(_self, session, spec)
-			local row = { Id = spec.Id, Kind = "custom", Session = session, _spec = spec, _owner = inst }
-			table.insert(session._rows, row)
-			return handle(removeFrom(session._rows, row))
+			local s = sessionOf(session, "UI:InsertRow")
+			spec = specTable(spec, "UI:InsertRow", 'session, { Id = "x", Render = ... }')
+			local id = field(spec, "CustomRowSpec", "Id", "String")
+			if not viewId(id, true) then
+				refuse(string.format("CustomRowSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "CustomRowSpec", "After", "String", true)
+			field(spec, "CustomRowSpec", "Render", "function")
+			if s == nil then
+				return handle(function() end)
+			end
+			local row = { Id = id, Kind = "custom", Session = s, _spec = spec, _owner = inst }
+			table.insert(s._rows, row)
+			return handle(removeFrom(s._rows, row))
 		end
 		local function openable(kind, spec)
 			local o = { Closed = newSignal(sched) }
@@ -4445,23 +4704,57 @@ local function newInstance(h)
 			return o
 		end
 		function ui.Split(_self, spec)
+			spec = specTable(spec, "UI:Split", '{ Id = "x", Side = "right", Size = 40, Render = ... }')
+			local id = field(spec, "SplitSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("SplitSpec.Id %q cannot name a view", id))
+			end
+			local side = field(spec, "SplitSpec", "Side", "String")
+			if side ~= "left" and side ~= "right" and side ~= "bottom" then
+				refuse(string.format('SplitSpec.Side is "left", "right" or "bottom", not %q', side))
+			end
+			local size = field(spec, "SplitSpec", "Size", "f64")
+			if size ~= size or size == math.huge or size <= 0 then
+				refuse("SplitSpec.Size is a number of columns, or a fraction below 1, not " .. tostring(size))
+			end
+			field(spec, "SplitSpec", "MinColumns", "u32", true)
 			return openable("split", spec)
 		end
 		function ui.Float(_self, spec)
+			spec = specTable(spec, "UI:Float", '{ Id = "x", Render = ... }')
+			local id = field(spec, "FloatSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("FloatSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "FloatSpec", "Anchor", "String", true)
+			field(spec, "FloatSpec", "Width", "u32", true)
+			field(spec, "FloatSpec", "Height", "u32", true)
+			field(spec, "FloatSpec", "Focus", "bool", true)
 			return openable("float", spec)
 		end
 		function ui.Screen(_self, spec)
+			spec = specTable(spec, "UI:Screen", '{ Id = "x", Render = ... }')
+			local id = field(spec, "ScreenSpec", "Id", "String")
+			if not viewId(id, false) then
+				refuse(string.format("ScreenSpec.Id %q cannot name a view", id))
+			end
+			field(spec, "ScreenSpec", "AnyKeyCloses", "bool", true)
 			return openable("screen", spec)
 		end
-		function ui.Toast(_self, target, text, _level)
+		function ui.Toast(_self, target, text, lvl)
+			level("UI:Toast", lvl)
 			for _, w in h._windows do
 				if target == nil or target == w or target == w._shown() then
 					table.insert(w.Toasts, text)
 				end
 			end
 		end
-		function ui.Notice(_self, session, text, _level)
-			table.insert(session._rows, { Id = "notice-" .. #session._rows + 1, Kind = "notice", Session = session, Text = text })
+		function ui.Notice(_self, session, text, lvl)
+			local s = sessionOf(session, "UI:Notice")
+			level("UI:Notice", lvl)
+			if s then
+				table.insert(s._rows, { Id = "notice-" .. #s._rows + 1, Kind = "notice", Session = s, Text = text })
+			end
 		end
 		function ui.SetWorkingWords(_self, words, opts)
 			h._workingWords = copy(words)
@@ -4507,6 +4800,31 @@ local function newInstance(h)
 				end
 			end
 		end
+		-- A plugin H7 has installed: one h.Plugins:Set lists, or one the
+		-- test gave data of (its table in given).
+		local function installed(method: string, name: string, given)
+			for _, p in h._plugins do
+				if p.Name == name then
+					return
+				end
+			end
+			if given[name] == nil then
+				refuse("h7/not_found", "Plugins:" .. method .. ": no plugin is named " .. name)
+			end
+		end
+		local function strings(method: string, what: string, list)
+			if list == nil then
+				return
+			end
+			if type(list) ~= "table" then
+				refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. what .. " is a list of strings, or nil")
+			end
+			for _, v in list do
+				if type(v) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:" .. method .. ": " .. what .. " lists strings")
+				end
+			end
+		end
 		local checks = {
 			Install = function(name)
 				named("Install", name)
@@ -4549,6 +4867,69 @@ local function newInstance(h)
 			end,
 			Health = function(name)
 				named("Health", name)
+			end,
+			-- The host parses version as semver: "1.2.0", "1.2.0-rc.1".
+			Detail = function(name, version)
+				named("Detail", name)
+				if version == nil then
+					return
+				end
+				if type(version) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Detail: version is a string like \"1.2.0\", not a " .. typeof(version))
+				end
+				local core, rest = string.match(version, "^(%d+%.%d+%.%d+)(.*)$")
+				local tidy = core ~= nil
+					and string.match(core, "^0%d") == nil
+					and string.find(core, "%.0%d") == nil
+					and (rest == "" or string.match(rest, "^[%-%+][%w%.%-%+]+$") ~= nil)
+				if not tidy then
+					refuse("h7/bad_argument", "Plugins:Detail: " .. string.format("%q", version) .. " is not a version like 1.2.0")
+				end
+			end,
+			SettingsOf = function(name)
+				named("SettingsOf", name)
+				installed("SettingsOf", name, h._pluginSettings)
+			end,
+			SaveSettings = function(name, values, rev, reset)
+				named("SaveSettings", name)
+				if type(values) ~= "table" then
+					refuse("h7/bad_argument", "Plugins:SaveSettings: values is a table of setting keys")
+				end
+				if type(rev) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:SaveSettings: rev is the form's Rev, a string")
+				end
+				strings("SaveSettings", "reset", reset)
+				installed("SaveSettings", name, h._pluginSettings)
+			end,
+			KeysOf = function(name, win)
+				named("KeysOf", name)
+				if win ~= nil and type(win) ~= "table" then
+					refuse("h7/bad_argument", "Plugins:KeysOf: win is a Window, or nil")
+				end
+				installed("KeysOf", name, h._pluginKeys)
+			end,
+			Rebind = function(action, keys)
+				if type(action) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Rebind: the action is a string, \"<plugin>.<name>\"")
+				end
+				strings("Rebind", "keys", keys)
+				for _, list in h._pluginKeys do
+					for _, b in list do
+						if b.Action == action then
+							return
+						end
+					end
+				end
+				refuse("h7/not_found", "Plugins:Rebind: no plugin declares the action " .. action)
+			end,
+			Grants = function(name)
+				named("Grants", name)
+			end,
+			Revoke = function(name, rule)
+				named("Revoke", name)
+				if type(rule) ~= "string" then
+					refuse("h7/bad_argument", "Plugins:Revoke: the rule is a string")
+				end
 			end,
 		}
 		return setmetatable({}, {
@@ -5249,6 +5630,31 @@ function H7TestHarness:Window(spec)
 		return out
 	end
 
+	-- A ChatRow as H7 hands it to a decoration (rows.rs row_value): Id,
+	-- Kind, Session, AgentId and Live for every plugin; Tool and Result
+	-- (tool rows) and Thinking only with sessions read, without which
+	-- Session is a table with only its Id.
+	local function rowView(row)
+		local reads = h:_holds("sessions", "read")
+		local s = row.Session
+		if row._live == nil then
+			row._live = row.Live or state(sched, false)
+		end
+		local view = {
+			Id = row.Id,
+			Kind = row.Kind,
+			Session = if reads then s else { Id = s.Id },
+			AgentId = row.AgentId,
+			Live = row._live,
+		}
+		if reads and row.Kind == "tool" then
+			view.Tool, view.Result = row.Tool, row.Result
+		elseif reads and row.Kind == "thinking" then
+			view.Thinking = row.Thinking
+		end
+		return view
+	end
+
 	local function rowLines(row): { string }
 		local cols = width()
 		if row.Kind == "custom" then
@@ -5263,7 +5669,7 @@ function H7TestHarness:Window(spec)
 		local replaced = false
 		for _, deco in decorationsFor(row) do
 			local scope = newScope(sched)
-			local drawn = draw(deco.Render(scope, row, w), cols)
+			local drawn = draw(deco.Render(scope, rowView(row), w), cols)
 			scope:Destroy()
 			if #drawn > 0 then
 				if deco.Place == "replace" and not replaced then
@@ -5467,7 +5873,8 @@ function H7TestHarness:Window(spec)
 	end
 
 	local function invocation(args)
-		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = focused() }
+		local row = focused()
+		return { Window = w, Session = w.Session:Get(), Args = args or "", Row = if row then rowView(row) else nil }
 	end
 
 	-- A key's or command's Run, marked as invoked in this window while it
@@ -5528,7 +5935,7 @@ function H7TestHarness:Window(spec)
 		if key == "enter" and row and inst and not surface then
 			for _, deco in decorationsFor(row) do
 				if deco.OnActivate then
-					sched.spawn(deco.OnActivate, row, w)
+					sched.spawn(deco.OnActivate, rowView(row), w)
 					sched.settle()
 					return
 				end
@@ -6605,6 +7012,10 @@ local function newHarness()
 	}
 	h.Backends = {
 		_all = { claudeBackend() },
+		_usage = {},
+		SetUsage = function(self, id, usage)
+			self._usage[id] = usage
+		end,
 		Set = function(self, info)
 			assert(type(info) == "table" and type(info.Id) == "string", "Set needs a BackendInfo with an Id")
 			for i, had in self._all do

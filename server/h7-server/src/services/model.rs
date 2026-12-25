@@ -199,6 +199,15 @@ impl PlanLimits {
         limits.limited && now_ms < until
     }
 
+    /// What `backend` last reported, unless a limit in it is over by now.
+    pub fn last(&self, backend: &str, now_ms: u64) -> Option<Limits> {
+        let limited = self.limited_at(backend, now_ms);
+        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        (all.get(backend))
+            .map(|(limits, _)| limits.clone())
+            .filter(|limits| limits.limited == limited)
+    }
+
     /// The check for [`ModelHost::new`], on the real clock.
     pub fn check(&self) -> Limited {
         let limits = self.clone();

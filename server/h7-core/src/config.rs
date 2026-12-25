@@ -1017,6 +1017,41 @@ pub fn set_plugin_settings(
     })
 }
 
+/// Binds key action `action` (`<plugin>.<name>`) to `keys` in `[keys]`,
+/// written as one quoted key (`"git.panel" = ["ctrl+g"]`); an empty list
+/// unbinds it. `None` removes the override, back to the plugin's
+/// defaults. The same action written as a nested table
+/// (`[keys.git] panel = ...`) goes too, so the file has one place for it.
+pub fn set_key_override(
+    home: &Path,
+    action: &str,
+    keys: Option<&[String]>,
+) -> Result<Rev, ConfigError> {
+    let parts: Vec<&str> = action.split('.').collect();
+    edit(home, None, |doc| {
+        if let Some(keys_table) = existing_table(doc, &["keys"]) {
+            remove_keeping_comments(keys_table, action);
+        }
+        if let Some((last, parents)) = parts.split_last()
+            && !parents.is_empty()
+        {
+            let mut at = vec!["keys"];
+            at.extend_from_slice(parents);
+            if let Some(nested) = existing_table(doc, &at) {
+                remove_keeping_comments(nested, last);
+            }
+        }
+        if let Some(keys) = keys {
+            let mut list = toml_edit::Array::new();
+            for key in keys {
+                list.push(key.as_str());
+            }
+            table_at(doc, &["keys"])?.insert(action, Item::Value(list.into()));
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -1410,6 +1445,28 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn a_key_override_is_one_quoted_key_and_replaces_a_nested_one() {
+        let home = home("[keys]\nleader = \"ctrl+a\"\n\n[keys.git]\npanel = \"ctrl+x\"\n");
+        let keys = vec!["ctrl+g".to_string()];
+        set_key_override(home.path(), "git.panel", Some(&keys)).unwrap();
+        let written = text(&home);
+        assert!(
+            written.contains("\"git.panel\" = [\"ctrl+g\"]"),
+            "{written}"
+        );
+        assert!(!written.contains("ctrl+x"), "{written}");
+        assert!(written.contains("leader"), "{written}");
+        set_key_override(home.path(), "git.panel", Some(&[])).unwrap();
+        assert!(
+            text(&home).contains("\"git.panel\" = []"),
+            "{}",
+            text(&home)
+        );
+        set_key_override(home.path(), "git.panel", None).unwrap();
+        assert!(!text(&home).contains("git.panel"), "{}", text(&home));
     }
 
     fn home(text: &str) -> tempfile::TempDir {
