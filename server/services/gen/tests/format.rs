@@ -44,8 +44,14 @@ fn the_readme_examples_parse_lower_and_validate() {
     assert_eq!(validate::validate(&ir), vec![]);
 }
 
+/// The committed lock parses and matches the committed schema: no drift, so
+/// `--write-lock` would leave it unchanged.
 #[test]
-fn the_real_lock_starts_empty() {
-    let text = std::fs::read_to_string(schema_dir().join("fields.lock")).unwrap();
-    assert!(toml::from_str::<toml::Table>(&text).unwrap().is_empty());
+fn the_real_lock_matches_the_real_schema() {
+    let path = schema_dir().join("fields.lock");
+    let ir = h7_services_gen::build::load_valid(&schema_dir()).unwrap();
+    let old = h7_services_gen::lock::read(&path).unwrap();
+    let new = h7_services_gen::lock::check(&ir, &old).unwrap();
+    assert!(new == old, "fields.lock is out of date: rerun --write-lock");
+    h7_services_gen::build::load_checked(&schema_dir(), &path).unwrap();
 }

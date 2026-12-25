@@ -25,7 +25,7 @@ returns = { limits = { n = 1, type = "LimitsInfo" }, isolation = { n = 2, type =
 requires = { tool = "config:read" }
 
 [calls.plugin_settings]
-doc = "A plugin's saved settings as TOML, and their revision (empty when none are saved)."
+doc = "A plugin's saved settings as TOML, and their revision (empty when none are saved). A caller below I0 may read only its own plugin's settings."
 args = { plugin = { n = 1, type = "string" } }
 returns = { values_toml = { n = 1, type = "string" }, rev = { n = 2, type = "string" } }
 requires = { tool = "config:read" }

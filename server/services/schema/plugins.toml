@@ -95,7 +95,7 @@ requires = { tool = "plugins:read" }
 errors = ["h7/plugins_unknown"]
 
 [calls.log]
-doc = "The last limit lines of a plugin's log (default 200)."
+doc = "The last limit lines of a plugin's log (limit 0 means 200)."
 args = { name = { n = 1, type = "string" }, limit = { n = 2, type = "u32" } }
 returns = { lines = { n = 1, type = "list<LogLine>" } }
 requires = { tool = "plugins:read" }

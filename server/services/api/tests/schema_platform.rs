@@ -47,6 +47,11 @@ fn the_secret_goes_only_to_the_vault() {
         1
     );
     assert!(!method("secrets", "names").vault);
+    assert_eq!(
+        registry::METHODS.iter().filter(|m| m.vault).count(),
+        1,
+        "secrets.set is the only vault call"
+    );
 }
 
 #[test]
@@ -60,10 +65,15 @@ fn logged_events_of_platform_services() {
     ] {
         assert!(registry::event_by_log_kind(kind).is_some(), "{kind}");
     }
-    assert!(matches!(
-        registry::event("storage", "stored").unwrap().visibility,
-        rt::Visibility::ServerOnly
-    ));
+    for name in ["stored", "removed"] {
+        assert!(
+            matches!(
+                registry::event("storage", name).unwrap().visibility,
+                rt::Visibility::ServerOnly
+            ),
+            "storage.{name}"
+        );
+    }
 }
 
 #[test]
