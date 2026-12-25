@@ -22,6 +22,7 @@ import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "../view/text"
 import { shortModel } from "./chrome"
+import { agentTag } from "./picker"
 import { ease, glow, resolve } from "../view/motion"
 import { mix } from "../view/palette"
 
@@ -137,13 +138,15 @@ function recentRows(app: App, w: number, now: number): Line[] {
     const when = ago(chat.updated_at, now)
     const head: Line = [span(String(i + 1), ACC), span("   ")]
     const pin = chat.pinned ? " · pinned" : ""
-    const room = Math.max(4, w - width(plain(head)) - width(when) - width(pin) - 4)
-    const title = cutTo(chatTitle(chat) || "(untitled)", room)
-    const used = width(plain(head)) + width(title) + width(pin)
+    const room = w - width(plain(head)) - width(when) - width(pin) - 4
+    const agent = agentTag(chat, room)
+    const title = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, room - width(agent)))
+    const used = width(plain(head)) + width(title) + width(agent) + width(pin)
     const leaders = Math.max(0, w - used - width(when) - 3)
     return [
       ...head,
       span(title, on ? { fg: "t0b", bold: true } : i === 0 ? T0 : T1),
+      ...(agent ? [span(agent, T3)] : []),
       ...(pin ? [span(pin, T3)] : []),
       span(" "),
       span("·".repeat(leaders), HAIR),
