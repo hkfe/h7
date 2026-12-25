@@ -5,6 +5,7 @@ members = [
     "server/h7-acp", "server/h7-api", "server/h7-backend", "server/h7-claude", "server/h7-codex", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
+    "server/backends/acp",
     "server/backends/api",
     "server/backends/claude",
     "server/backends/contract",
