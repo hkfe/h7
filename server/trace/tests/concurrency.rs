@@ -206,9 +206,31 @@ fn a_small_cache_under_contention_stays_bounded_and_in_trace() {
     assert!(causes.len() <= 64, "{} entries", causes.len());
 }
 
+/// `RotatingLog` that reports when the worker thread drops it, which is
+/// only after the worker has written and flushed everything it was sent.
+struct Tracked {
+    log: RotatingLog,
+    _dropped: std::sync::mpsc::Sender<()>,
+}
+
+impl Write for Tracked {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.log.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.log.flush()
+    }
+}
+
 // server.log behind tracing_appender's non-blocking worker, written by many
 // threads at once with small rotations: every line arrives exactly once and
 // no line is split across files or interleaved with another.
+//
+// Dropping the `WorkerGuard` waits at most about a second for the worker to
+// drain, then returns with lines still queued, so the test waits for the
+// worker to drop the log instead (a slow run, such as under Miri, lost
+// lines when it trusted the guard).
 #[test]
 fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
     const MAX_BYTES: u64 = if cfg!(miri) { 300 } else { 4096 };
@@ -222,9 +244,13 @@ fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
         },
     )
     .unwrap();
+    let (dropped, worker_done) = std::sync::mpsc::channel();
     let (writer, guard) = tracing_appender::non_blocking::NonBlockingBuilder::default()
         .lossy(false)
-        .finish(log);
+        .finish(Tracked {
+            log,
+            _dropped: dropped,
+        });
     let barrier = Arc::new(Barrier::new(THREADS));
     let handles: Vec<_> = (0..THREADS)
         .map(|t| {
@@ -243,6 +269,8 @@ fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
     }
     drop(writer);
     drop(guard);
+    // Disconnected once the worker has dropped the log.
+    assert!(worker_done.recv().is_err());
 
     let mut seen = BTreeMap::new();
     for entry in std::fs::read_dir(dir.path()).unwrap() {
