@@ -9,6 +9,7 @@ members = [
     "server/backends/contract",
     "server/kernel",
     "server/services/gen",
+    "server/statetree",
     "server/trace",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
