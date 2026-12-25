@@ -32,6 +32,9 @@ tokio-tungstenite.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [build-dependencies]
 prost-build.workspace = true
 protox.workspace = true
@@ -40,4 +43,5 @@ protox.workspace = true
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
