@@ -2,3 +2,322 @@
 # Commit it with the schema. Never edit it: a number is never reused, a
 # removed field moves to `retired`.
 
+[messages."h7.svc.plugin.ActionReply".live]
+
+[messages."h7.svc.plugin.ActionReply".retired]
+
+[messages."h7.svc.plugin.ActionRequest".live]
+kind = 3
+path = 2
+surface = 1
+value = 4
+
+[messages."h7.svc.plugin.ActionRequest".retired]
+
+[messages."h7.svc.plugin.ActionRequest".types]
+kind = "string"
+path = "string"
+surface = "string"
+value = "string"
+
+[messages."h7.svc.plugin.CommandReply".live]
+ran = 1
+
+[messages."h7.svc.plugin.CommandReply".retired]
+
+[messages."h7.svc.plugin.CommandReply".types]
+ran = "bool"
+
+[messages."h7.svc.plugin.CommandRequest".live]
+args = 2
+name = 1
+thread = 3
+
+[messages."h7.svc.plugin.CommandRequest".retired]
+
+[messages."h7.svc.plugin.CommandRequest".types]
+args = "string"
+name = "string"
+thread = "address?"
+
+[messages."h7.svc.plugin.ExportsReply".live]
+data = 3
+functions = 2
+version = 1
+
+[messages."h7.svc.plugin.ExportsReply".retired]
+
+[messages."h7.svc.plugin.ExportsReply".types]
+data = "string"
+functions = "list<string>"
+version = "string"
+
+[messages."h7.svc.plugin.ExportsRequest".live]
+
+[messages."h7.svc.plugin.ExportsRequest".retired]
+
+[messages."h7.svc.plugin.InvokeReply".live]
+result = 1
+
+[messages."h7.svc.plugin.InvokeReply".retired]
+
+[messages."h7.svc.plugin.InvokeReply".types]
+result = "string"
+
+[messages."h7.svc.plugin.InvokeRequest".live]
+args = 2
+depth = 3
+function = 1
+
+[messages."h7.svc.plugin.InvokeRequest".retired]
+
+[messages."h7.svc.plugin.InvokeRequest".types]
+args = "string"
+depth = "u32"
+function = "string"
+
+[messages."h7.svc.plugin.KeyReply".live]
+ran = 1
+
+[messages."h7.svc.plugin.KeyReply".retired]
+
+[messages."h7.svc.plugin.KeyReply".types]
+ran = "bool"
+
+[messages."h7.svc.plugin.KeyRequest".live]
+action = 1
+thread = 2
+
+[messages."h7.svc.plugin.KeyRequest".retired]
+
+[messages."h7.svc.plugin.KeyRequest".types]
+action = "string"
+thread = "address?"
+
+[messages."h7.svc.plugin.PluginStoppedDetails".live]
+name = 1
+
+[messages."h7.svc.plugin.PluginStoppedDetails".retired]
+
+[messages."h7.svc.plugin.PluginStoppedDetails".types]
+name = "string"
+
+[messages."h7.svc.plugins.InstallReply".live]
+version = 1
+
+[messages."h7.svc.plugins.InstallReply".retired]
+
+[messages."h7.svc.plugins.InstallReply".types]
+version = "string"
+
+[messages."h7.svc.plugins.InstallRequest".live]
+name = 1
+version = 2
+
+[messages."h7.svc.plugins.InstallRequest".retired]
+
+[messages."h7.svc.plugins.InstallRequest".types]
+name = "string"
+version = "string?"
+
+[messages."h7.svc.plugins.ListReply".live]
+plugins = 1
+
+[messages."h7.svc.plugins.ListReply".retired]
+
+[messages."h7.svc.plugins.ListReply".types]
+plugins = "list<PluginInfo>"
+
+[messages."h7.svc.plugins.ListRequest".live]
+
+[messages."h7.svc.plugins.ListRequest".retired]
+
+[messages."h7.svc.plugins.LogLine".live]
+at = 1
+level = 2
+text = 3
+
+[messages."h7.svc.plugins.LogLine".retired]
+
+[messages."h7.svc.plugins.LogLine".types]
+at = "time"
+level = "string"
+text = "string"
+
+[messages."h7.svc.plugins.LogReply".live]
+lines = 1
+
+[messages."h7.svc.plugins.LogReply".retired]
+
+[messages."h7.svc.plugins.LogReply".types]
+lines = "list<LogLine>"
+
+[messages."h7.svc.plugins.LogRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.LogRequest".retired]
+
+[messages."h7.svc.plugins.LogRequest".types]
+name = "string"
+
+[messages."h7.svc.plugins.PluginDeclinedDetails".live]
+name = 1
+
+[messages."h7.svc.plugins.PluginDeclinedDetails".retired]
+
+[messages."h7.svc.plugins.PluginDeclinedDetails".types]
+name = "string"
+
+[messages."h7.svc.plugins.PluginInfo".live]
+code = 7
+message = 8
+name = 1
+next = 9
+origin = 5
+restarts = 6
+retry_ms = 10
+runs = 4
+status = 3
+version = 2
+
+[messages."h7.svc.plugins.PluginInfo".retired]
+
+[messages."h7.svc.plugins.PluginInfo".types]
+code = "string"
+message = "string"
+name = "string"
+next = "string"
+origin = "string"
+restarts = "u32"
+retry_ms = "u64?"
+runs = "string"
+status = "string"
+version = "string"
+
+[messages."h7.svc.plugins.PluginInstallDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.plugins.PluginInstallDetails".retired]
+
+[messages."h7.svc.plugins.PluginInstallDetails".types]
+name = "string"
+why = "string"
+
+[messages."h7.svc.plugins.PluginNode".live]
+cause = 7
+code = 5
+message = 6
+restarts = 4
+runs = 3
+status = 2
+version = 1
+
+[messages."h7.svc.plugins.PluginNode".retired]
+
+[messages."h7.svc.plugins.PluginNode".types]
+cause = "string"
+code = "string"
+message = "string"
+restarts = "u32"
+runs = "string"
+status = "string"
+version = "string"
+
+[messages."h7.svc.plugins.PluginUnknownDetails".live]
+name = 1
+
+[messages."h7.svc.plugins.PluginUnknownDetails".retired]
+
+[messages."h7.svc.plugins.PluginUnknownDetails".types]
+name = "string"
+
+[messages."h7.svc.plugins.PluginView".live]
+cause = 7
+code = 5
+message = 6
+restarts = 4
+runs = 3
+status = 2
+version = 1
+
+[messages."h7.svc.plugins.PluginView".retired]
+
+[messages."h7.svc.plugins.PluginView".types]
+cause = "string"
+code = "string"
+message = "string"
+restarts = "u32"
+runs = "string"
+status = "string"
+version = "string"
+
+[messages."h7.svc.plugins.ReloadReply".live]
+
+[messages."h7.svc.plugins.ReloadReply".retired]
+
+[messages."h7.svc.plugins.ReloadRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.ReloadRequest".retired]
+
+[messages."h7.svc.plugins.ReloadRequest".types]
+name = "string"
+
+[messages."h7.svc.plugins.RemoveReply".live]
+
+[messages."h7.svc.plugins.RemoveReply".retired]
+
+[messages."h7.svc.plugins.RemoveRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.RemoveRequest".retired]
+
+[messages."h7.svc.plugins.RemoveRequest".types]
+name = "string"
+
+[messages."h7.svc.plugins.StartedEvent".live]
+name = 1
+runs = 3
+version = 2
+
+[messages."h7.svc.plugins.StartedEvent".retired]
+
+[messages."h7.svc.plugins.StartedEvent".types]
+name = "string"
+runs = "string"
+version = "string"
+
+[messages."h7.svc.plugins.StoppedEvent".live]
+cause = 4
+code = 2
+message = 3
+name = 1
+restarts = 5
+
+[messages."h7.svc.plugins.StoppedEvent".retired]
+
+[messages."h7.svc.plugins.StoppedEvent".types]
+cause = "string"
+code = "string"
+message = "string"
+name = "string"
+restarts = "u32"
+
+[messages."h7.svc.plugins.UpdateReply".live]
+updated = 1
+
+[messages."h7.svc.plugins.UpdateReply".retired]
+
+[messages."h7.svc.plugins.UpdateReply".types]
+updated = "list<string>"
+
+[messages."h7.svc.plugins.UpdateRequest".live]
+name = 1
+
+[messages."h7.svc.plugins.UpdateRequest".retired]
+
+[messages."h7.svc.plugins.UpdateRequest".types]
+name = "string?"
+
+[enums]
