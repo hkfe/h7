@@ -487,7 +487,7 @@ fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
                 .is_some_and(is_snake)
     };
     let ok = segs.len() >= 2
-        && segs.len() % 2 == 0
+        && segs.len().is_multiple_of(2)
         && segs
             .chunks(2)
             .all(|p| matches!(p, [kind, id] if is_snake(kind) && id_ok(id)));
