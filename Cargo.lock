@@ -1038,6 +1038,7 @@ dependencies = [
 name = "h7-backend-contract"
 version = "0.5.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
@@ -1127,6 +1128,7 @@ dependencies = [
 name = "h7-fuzz-targets"
 version = "0.5.0"
 dependencies = [
+ "h7-backend-contract",
  "h7-claude",
  "h7-core",
  "h7-lua",
