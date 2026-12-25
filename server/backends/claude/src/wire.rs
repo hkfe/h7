@@ -69,6 +69,7 @@ pub fn hook_answer(request_id: &str) -> String {
     .to_string()
 }
 
+/// A plain text message from the user.
 pub fn user_message(text: &str) -> String {
     json!({"type": "user", "message": {"role": "user", "content": text}}).to_string()
 }
@@ -88,6 +89,7 @@ pub fn user_message_with(text: &str, images: &[Image]) -> String {
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
+/// The answer to a `can_use_tool` request: allow, allow edited, or deny.
 pub fn approval(request_id: &str, input: &Value, approval: &Approval) -> String {
     approval_setting_mode(request_id, input, approval, None)
 }
@@ -155,6 +157,8 @@ fn control_response(request_id: &str, decision: Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
     use super::*;
 
     fn parsed(line: String) -> Value {
@@ -191,6 +195,9 @@ mod tests {
         );
         let all = parsed(initialize(HookEvent::ALL));
         assert_eq!(all["request"]["hooks"].as_object().unwrap().len(), 8);
+        // H7 closes stdin to stop `claude`, so it could never answer SessionEnd.
+        assert!(!HookEvent::ALL.contains(&HookEvent::SessionEnd));
+        assert!(all["request"]["hooks"].get("SessionEnd").is_none());
     }
 
     #[test]
@@ -289,5 +296,21 @@ mod tests {
         let updated = &line["response"]["response"]["updatedInput"];
         assert_eq!(updated["answers"]["Which?"], "Blue");
         assert!(updated["questions"].is_array());
+    }
+
+    #[test]
+    fn answer_replaces_a_non_object_input_and_any_old_answers() {
+        let answers = BTreeMap::from([("Which?".to_string(), "Blue".to_string())]);
+        let line = parsed(answer("q1", &json!(null), &answers));
+        assert_eq!(
+            line["response"]["response"]["updatedInput"],
+            json!({"answers": {"Which?": "Blue"}})
+        );
+        let stale = json!({"questions": [], "answers": {"Old?": "Red"}});
+        let line = parsed(answer("q1", &stale, &answers));
+        assert_eq!(
+            line["response"]["response"]["updatedInput"]["answers"],
+            json!({"Which?": "Blue"})
+        );
     }
 }
