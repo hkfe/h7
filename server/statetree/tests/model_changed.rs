@@ -39,7 +39,10 @@ use shuttle::thread;
 // ---------------------------------------------------------------- harness
 
 fn iters() -> usize {
-    std::env::var("SHUTTLE_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(10_000)
+    std::env::var("SHUTTLE_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000)
 }
 
 /// Random and PCT exploration; panics on the first violation.
@@ -60,7 +63,10 @@ where
 {
     let r = catch_unwind(AssertUnwindSafe(|| shuttle::check_random(f, n)));
     r.err().map(|e| {
-        e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default()
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default()
     })
 }
 
@@ -87,8 +93,16 @@ struct Fixes {
 }
 
 impl Fixes {
-    const PLAN: Fixes = Fixes { live_stall: false, wake_dedupe: false, monotone_signal: false };
-    const ALL: Fixes = Fixes { live_stall: true, wake_dedupe: true, monotone_signal: true };
+    const PLAN: Fixes = Fixes {
+        live_stall: false,
+        wake_dedupe: false,
+        monotone_signal: false,
+    };
+    const ALL: Fixes = Fixes {
+        live_stall: true,
+        wake_dedupe: true,
+        monotone_signal: true,
+    };
 }
 
 // ------------------------------------------- port: StateTree (Task 3)
@@ -132,17 +146,31 @@ impl Tree {
     fn changes_after(&self, after: u64, prefix: &str, max_scan: usize) -> Scan {
         let mut changes = Vec::new();
         let mut cursor = after;
-        for (scanned, (ver, (addr, prop))) in self.by_ver.range(after.saturating_add(1)..).enumerate() {
+        for (scanned, (ver, (addr, prop))) in
+            self.by_ver.range(after.saturating_add(1)..).enumerate()
+        {
             if scanned == max_scan {
-                return Scan { changes, cursor, done: false };
+                return Scan {
+                    changes,
+                    cursor,
+                    done: false,
+                };
             }
             cursor = *ver;
             if addr.starts_with(prefix) {
                 let (value, _) = self.nodes[addr][prop];
-                changes.push(Change { addr: addr.clone(), prop: *prop, value });
+                changes.push(Change {
+                    addr: addr.clone(),
+                    prop: *prop,
+                    value,
+                });
             }
         }
-        Scan { changes, cursor: self.version.max(after), done: true }
+        Scan {
+            changes,
+            cursor: self.version.max(after),
+            done: true,
+        }
     }
 
     fn matching(&self, prefix: &str) -> BTreeMap<(String, &'static str), u64> {
@@ -178,9 +206,14 @@ impl TreeSub {
         let mut changes = Vec::new();
         for _ in 0..LIVE_SCANS {
             let before = self.watermark;
-            let scan = tree.changes_after(self.watermark, &self.prefix, page.max(1).saturating_mul(4));
+            let scan =
+                tree.changes_after(self.watermark, &self.prefix, page.max(1).saturating_mul(4));
             self.watermark = scan.cursor;
-            assert!(self.watermark >= before, "the watermark went backwards: {before} -> {}", self.watermark);
+            assert!(
+                self.watermark >= before,
+                "the watermark went backwards: {before} -> {}",
+                self.watermark
+            );
             changes.extend(scan.changes);
             if scan.done {
                 return (changes, true);
@@ -214,7 +247,11 @@ struct Watch {
 impl Watch {
     /// `Replicator::signal` (`send_if_modified`).
     fn signal(&mut self, version: u64, fix: Fixes) -> bool {
-        let moved = if fix.monotone_signal { version > self.value } else { self.value != version };
+        let moved = if fix.monotone_signal {
+            version > self.value
+        } else {
+            self.value != version
+        };
         if moved {
             self.value = version;
             self.seq += 1;
@@ -277,7 +314,11 @@ impl World {
         let mut hub = self.hub.lock().unwrap();
         let before = hub.tree.value;
         if hub.tree.signal(version, self.fix) {
-            assert!(hub.tree.value >= before, "the changed signal went backwards: {before} -> {}", hub.tree.value);
+            assert!(
+                hub.tree.value >= before,
+                "the changed signal went backwards: {before} -> {}",
+                hub.tree.value
+            );
             self.cv.notify_all();
         }
     }
@@ -287,8 +328,13 @@ impl World {
     fn quiesce_and_stop(&self) {
         let mut hub = self.hub.lock().unwrap();
         loop {
-            let watchers = (0..hub.logs.len()).all(|i| hub.watcher_idle[i] && hub.watcher_seen[i] == hub.logs[i].seq);
-            if hub.session_idle && hub.session_tree_seen == hub.tree.seq && hub.wake.is_empty() && watchers {
+            let watchers = (0..hub.logs.len())
+                .all(|i| hub.watcher_idle[i] && hub.watcher_seen[i] == hub.logs[i].seq);
+            if hub.session_idle
+                && hub.session_tree_seen == hub.tree.seq
+                && hub.wake.is_empty()
+                && watchers
+            {
                 break;
             }
             hub = self.cv.wait(hub).unwrap();
@@ -314,7 +360,8 @@ struct Entry {
 }
 
 fn hash_of(thread: usize, seq: u64, prev: u64) -> u64 {
-    prev.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(seq * 131 + thread as u64 + 1)
+    prev.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        .wrapping_add(seq * 131 + thread as u64 + 1)
 }
 
 enum Page {
@@ -328,7 +375,10 @@ fn catch_up(store: &[Entry], have: Mark, page: usize) -> Page {
         return Page::Fork;
     }
     let end = (at + page).min(store.len());
-    Page::Entries { entries: store[at..end].to_vec(), more: end < store.len() }
+    Page::Entries {
+        entries: store[at..end].to_vec(),
+        more: end < store.len(),
+    }
 }
 
 struct LogPage {
@@ -352,12 +402,23 @@ impl LogSub {
         match page {
             Page::Entries { entries, more } => {
                 let last = entries.last()?;
-                self.have = Mark { seq: last.seq, hash: last.hash };
-                Some(LogPage { entries, reset: false, live: !more })
+                self.have = Mark {
+                    seq: last.seq,
+                    hash: last.hash,
+                };
+                Some(LogPage {
+                    entries,
+                    reset: false,
+                    live: !more,
+                })
             }
             Page::Fork => {
                 self.have = Mark { seq: 0, hash: 0 };
-                Some(LogPage { entries: Vec::new(), reset: true, live: false })
+                Some(LogPage {
+                    entries: Vec::new(),
+                    reset: true,
+                    live: false,
+                })
             }
         }
     }
@@ -369,7 +430,11 @@ fn append(w: &World, thread: usize) {
         let mut store = w.store.lock().unwrap();
         let log = &mut store[thread];
         let (seq, prev) = log.last().map_or((1, 0), |e| (e.seq + 1, e.hash));
-        log.push(Entry { seq, prev, hash: hash_of(thread, seq, prev) });
+        log.push(Entry {
+            seq,
+            prev,
+            hash: hash_of(thread, seq, prev),
+        });
     }
     let mut hub = w.hub.lock().unwrap();
     let s = &mut hub.logs[thread];
@@ -405,7 +470,10 @@ fn watcher(w: Arc<World>, id: usize, cap: usize) {
         if w.fix.wake_dedupe {
             if !hub.queued[id] {
                 hub.queued[id] = true;
-                assert!(hub.wake.len() < cap, "a deduplicated wake channel never fills");
+                assert!(
+                    hub.wake.len() < cap,
+                    "a deduplicated wake channel never fills"
+                );
                 hub.wake.push_back(id);
             }
         } else if hub.wake.len() < cap {
@@ -469,7 +537,9 @@ impl Session {
         if !self.logs_dirty.is_empty() {
             let ids: Vec<usize> = self.logs_dirty.drain().collect();
             for id in ids {
-                let Some(p) = self.logs[id].next(&self.w) else { continue };
+                let Some(p) = self.logs[id].next(&self.w) else {
+                    continue;
+                };
                 if !p.live {
                     self.logs_dirty.insert(id);
                 }
@@ -534,12 +604,24 @@ fn session(w: &Arc<World>, prefix: Option<&str>, logs: usize, page: usize) -> Se
     Session {
         w: w.clone(),
         tree_seen: 0,
-        trees: prefix.map(|p| TreeSub { prefix: p.to_owned(), watermark: 0 }).into_iter().collect(),
+        trees: prefix
+            .map(|p| TreeSub {
+                prefix: p.to_owned(),
+                watermark: 0,
+            })
+            .into_iter()
+            .collect(),
         tree_dirty: prefix.is_some(),
         replica: BTreeMap::new(),
         page,
         budget: 4,
-        logs: (0..logs).map(|t| LogSub { thread: t, have: Mark { seq: 0, hash: 0 }, page }).collect(),
+        logs: (0..logs)
+            .map(|t| LogSub {
+                thread: t,
+                have: Mark { seq: 0, hash: 0 },
+                page,
+            })
+            .collect(),
         logs_dirty: (0..logs).collect(),
         received: vec![Vec::new(); logs],
     }
@@ -561,12 +643,18 @@ fn tree_pull(fix: Fixes) {
     let w1 = w.clone();
     let mine = thread::spawn(move || {
         w1.write_page(&[("h7://you/laptop/thread/1/agent/1", "tokens", 1)]);
-        w1.write_page(&[("h7://you/laptop/thread/1/agent/1", "tokens", 2), ("h7://you/laptop/thread/1", "state", 1)]);
+        w1.write_page(&[
+            ("h7://you/laptop/thread/1/agent/1", "tokens", 2),
+            ("h7://you/laptop/thread/1", "state", 1),
+        ]);
     });
     let w2 = w.clone();
     let others = thread::spawn(move || {
-        let addrs: Vec<String> = (0..LIVE_SCANS * 4 + 1).map(|i| format!("h7://you/laptop/thread/9/agent/{i}")).collect();
-        let page: Vec<(&str, &'static str, u64)> = addrs.iter().map(|a| (a.as_str(), "tokens", 7)).collect();
+        let addrs: Vec<String> = (0..LIVE_SCANS * 4 + 1)
+            .map(|i| format!("h7://you/laptop/thread/9/agent/{i}"))
+            .collect();
+        let page: Vec<(&str, &'static str, u64)> =
+            addrs.iter().map(|a| (a.as_str(), "tokens", 7)).collect();
         w2.write_page(&page);
     });
     mine.join().unwrap();
@@ -574,7 +662,10 @@ fn tree_pull(fix: Fixes) {
     w.quiesce_and_stop();
     let s = sess.join().unwrap();
     let want = w.tree.read().unwrap().matching(MINE);
-    assert_eq!(s.replica, want, "the session did not converge to the latest values (missed update)");
+    assert_eq!(
+        s.replica, want,
+        "the session did not converge to the latest values (missed update)"
+    );
 }
 
 /// Three writers race their signals: the pump's workers and a session's
@@ -597,7 +688,10 @@ fn signal_order(fix: Fixes) {
     w.quiesce_and_stop();
     let s = sess.join().unwrap();
     let want = w.tree.read().unwrap().matching(MINE);
-    assert_eq!(s.replica, want, "the session did not converge to the latest values (missed update)");
+    assert_eq!(
+        s.replica, want,
+        "the session did not converge to the latest values (missed update)"
+    );
 }
 
 /// Two log subscriptions in one session (`max_subs` = 2, the wake
@@ -632,7 +726,10 @@ fn log_pull(fix: Fixes) {
     for t in 0..SUBS {
         let got: Vec<u64> = s.received[t].iter().map(|e| e.seq).collect();
         let want: Vec<u64> = store[t].iter().map(|e| e.seq).collect();
-        assert_eq!(got, want, "log {t} skipped entries: the session never paged them");
+        assert_eq!(
+            got, want,
+            "log {t} skipped entries: the session never paged them"
+        );
     }
 }
 
@@ -658,21 +755,45 @@ fn log_pages_are_never_skipped_or_duplicated() {
 /// clears `tree_dirty`, and the matching change waits for the next signal.
 #[test]
 fn plan_as_written_stalls_a_live_scan() {
-    expect_violation(|| tree_pull(Fixes { live_stall: false, ..Fixes::ALL }), "missed update");
+    expect_violation(
+        || {
+            tree_pull(Fixes {
+                live_stall: false,
+                ..Fixes::ALL
+            })
+        },
+        "missed update",
+    );
 }
 
 /// Regression for finding B2: as written, a busy thread's watcher fills
 /// the shared wake channel and another thread's wake is dropped.
 #[test]
 fn plan_as_written_drops_a_log_wake() {
-    expect_violation(|| log_pull(Fixes { wake_dedupe: false, ..Fixes::ALL }), "skipped entries");
+    expect_violation(
+        || {
+            log_pull(Fixes {
+                wake_dedupe: false,
+                ..Fixes::ALL
+            })
+        },
+        "skipped entries",
+    );
 }
 
 /// Regression for finding B3: as written, `signal` stores whatever
 /// version a writer read, so racing writers move the watch value back.
 #[test]
 fn plan_as_written_moves_the_signal_back() {
-    expect_violation(|| signal_order(Fixes { monotone_signal: false, ..Fixes::ALL }), "went backwards");
+    expect_violation(
+        || {
+            signal_order(Fixes {
+                monotone_signal: false,
+                ..Fixes::ALL
+            })
+        },
+        "went backwards",
+    );
 }
 
 /// The plan as written fails at least one of the invariants above.

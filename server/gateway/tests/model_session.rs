@@ -38,7 +38,10 @@ use shuttle::thread::{self, JoinHandle};
 // ---------------------------------------------------------------- harness
 
 fn iters() -> usize {
-    std::env::var("SHUTTLE_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(10_000)
+    std::env::var("SHUTTLE_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000)
 }
 
 fn explore<F>(f: F)
@@ -57,7 +60,10 @@ where
 {
     let r = catch_unwind(AssertUnwindSafe(|| shuttle::check_random(f, n)));
     r.err().map(|e| {
-        e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned())).unwrap_or_default()
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default()
     })
 }
 
@@ -102,7 +108,14 @@ enum SendErr {
 
 impl Mailbox {
     fn new() -> Arc<Mailbox> {
-        Arc::new(Mailbox { st: Mutex::new(MailboxState { senders: 1, receiver: true, ..Default::default() }), cv: Condvar::new() })
+        Arc::new(Mailbox {
+            st: Mutex::new(MailboxState {
+                senders: 1,
+                receiver: true,
+                ..Default::default()
+            }),
+            cv: Condvar::new(),
+        })
     }
 
     fn try_send(&self, m: Msg, cap: usize) -> Result<(), SendErr> {
@@ -177,8 +190,14 @@ struct GwFixes {
 }
 
 impl GwFixes {
-    const PLAN: GwFixes = GwFixes { cleanup_under_lock: false, gone_by_session: false };
-    const ALL: GwFixes = GwFixes { cleanup_under_lock: true, gone_by_session: true };
+    const PLAN: GwFixes = GwFixes {
+        cleanup_under_lock: false,
+        gone_by_session: false,
+    };
+    const ALL: GwFixes = GwFixes {
+        cleanup_under_lock: true,
+        gone_by_session: true,
+    };
 }
 
 struct Gateway {
@@ -227,7 +246,8 @@ impl Gateway {
                 None => return Err(true),
             }
         };
-        tx.try_send(msg, MAILBOX).map_err(|e| matches!(e, SendErr::Closed))
+        tx.try_send(msg, MAILBOX)
+            .map_err(|e| matches!(e, SendErr::Closed))
     }
 
     /// `Gateway::start`: the session task and its supervisor task.
@@ -465,19 +485,41 @@ fn reconnect(fix: GwFixes, how: OldEnd) {
         let live = gw.sessions.lock().unwrap().get(&CLIENT).map(|h| h.id);
         let st = gw.state.lock().unwrap();
         assert_eq!(live, Some(newest), "the newest session owns the client");
-        assert_eq!(st.presence, Some(newest), "the old supervisor removed the newer session's presence (I10)");
-        assert_eq!(st.grant, Some(newest), "the old supervisor forgot the newer session's grant (I10)");
+        assert_eq!(
+            st.presence,
+            Some(newest),
+            "the old supervisor removed the newer session's presence (I10)"
+        );
+        assert_eq!(
+            st.grant,
+            Some(newest),
+            "the old supervisor forgot the newer session's grant (I10)"
+        );
     }
-    let failed = gw.notices.lock().unwrap().iter().filter(|n| n.starts_with(SESSION_FAILED)).count();
+    let failed = gw
+        .notices
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|n| n.starts_with(SESSION_FAILED))
+        .count();
     let panicked = matches!(how, OldEnd::Panic | OldEnd::PanicThenGone);
-    assert_eq!(failed, usize::from(panicked), "exactly one {SESSION_FAILED} per panic, none otherwise");
+    assert_eq!(
+        failed,
+        usize::from(panicked),
+        "exactly one {SESSION_FAILED} per panic, none otherwise"
+    );
     assert_eq!(gw.stats.lock().unwrap().failed, u64::from(panicked));
 
     // Now the newest session ends with no newer one: its cleanup runs.
     gw.client_gone(CLIENT, newest);
     assert_eq!(gw.join_supervisors(), 2);
     let st = gw.state.lock().unwrap();
-    assert_eq!((st.presence, st.grant), (None, None), "with no newer session, the cleanup removes presence and grant");
+    assert_eq!(
+        (st.presence, st.grant),
+        (None, None),
+        "with no newer session, the cleanup removes presence and grant"
+    );
     let s = gw.stats.lock().unwrap();
     assert_eq!((s.started, s.ended), (2, 2));
     assert_eq!(s.last_failure.is_some(), panicked);
@@ -570,7 +612,11 @@ impl HoldSession {
                 Err(wait) => self.held.push_back((ev, now + wait)),
             }
         }
-        assert!(self.held.len() <= HELD_CAP, "held {} reliable events, more than held_cap", self.held.len());
+        assert!(
+            self.held.len() <= HELD_CAP,
+            "held {} reliable events, more than held_cap",
+            self.held.len()
+        );
     }
 
     /// `Session::run`: pump (the queue is always empty here: inbound
@@ -601,7 +647,10 @@ impl HoldSession {
             };
             let now = st.clock;
             if let Some(ev) = msg {
-                assert!(self.held.len() < HELD_CAP, "the session read its mailbox with held_cap events waiting");
+                assert!(
+                    self.held.len() < HELD_CAP,
+                    "the session read its mailbox with held_cap events waiting"
+                );
                 st.accepted.push(ev);
                 self.h.cv.notify_all();
                 drop(st);
@@ -614,8 +663,19 @@ impl HoldSession {
 /// A client sends `EVENTS` reliable events, retrying each busy answer;
 /// the remote allows one event per 2 ticks.
 fn held_events(fixed: bool) {
-    let h = Arc::new(Hold { fixed, st: Mutex::new(HoldState::default()), cv: Condvar::new() });
-    let s = HoldSession { h: h.clone(), limiter: Limiter { next_free: 0, period: 2 }, held: VecDeque::new() };
+    let h = Arc::new(Hold {
+        fixed,
+        st: Mutex::new(HoldState::default()),
+        cv: Condvar::new(),
+    });
+    let s = HoldSession {
+        h: h.clone(),
+        limiter: Limiter {
+            next_free: 0,
+            period: 2,
+        },
+        held: VecDeque::new(),
+    };
     let sess = thread::spawn(move || s.run());
 
     let hc = h.clone();
@@ -676,8 +736,14 @@ fn held_events(fixed: bool) {
     assert_eq!(st.accepted, want, "the session accepted every event");
     let mut sorted = st.dispatched.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, want, "a held reliable event was dropped or dispatched twice");
-    assert_eq!(st.dispatched, st.accepted, "a reliable event overtook a held one (reliable events wait in order)");
+    assert_eq!(
+        sorted, want,
+        "a held reliable event was dropped or dispatched twice"
+    );
+    assert_eq!(
+        st.dispatched, st.accepted,
+        "a reliable event overtook a held one (reliable events wait in order)"
+    );
 }
 
 // ------------------------------------------------------------------ tests
@@ -712,7 +778,10 @@ fn held_reliable_events_are_bounded_ordered_and_never_dropped() {
 #[test]
 #[ignore = "port of Plan 8 Task 17: enable when server/gateway/src/session.rs lands"]
 fn plan_as_written_loses_the_new_presence_on_a_quick_reconnect() {
-    let fix = GwFixes { cleanup_under_lock: false, ..GwFixes::ALL };
+    let fix = GwFixes {
+        cleanup_under_lock: false,
+        ..GwFixes::ALL
+    };
     expect_violation(move || reconnect(fix, OldEnd::LinkGone), "(I10)");
     expect_violation(move || reconnect(fix, OldEnd::Panic), "(I10)");
 }
@@ -723,8 +792,14 @@ fn plan_as_written_loses_the_new_presence_on_a_quick_reconnect() {
 #[test]
 #[ignore = "port of Plan 8 Task 17: enable when server/gateway/src/session.rs lands"]
 fn plan_as_written_lets_a_late_client_gone_end_the_new_session() {
-    let fix = GwFixes { gone_by_session: false, ..GwFixes::ALL };
-    expect_violation(move || reconnect(fix, OldEnd::PanicThenGone), "newest session owns the client");
+    let fix = GwFixes {
+        gone_by_session: false,
+        ..GwFixes::ALL
+    };
+    expect_violation(
+        move || reconnect(fix, OldEnd::PanicThenGone),
+        "newest session owns the client",
+    );
 }
 
 /// The plan as written fails at least one supervision invariant.
