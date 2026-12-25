@@ -125,7 +125,7 @@ fn append(c: &mut Criterion) {
 
     let (_dir, s) = open(&rt, 50);
     let a = addr(1);
-    g.bench_function("append/1", |b| {
+    g.bench_function(BenchmarkId::new("append", 1), |b| {
         b.iter_custom(|iters| rt.block_on(append_loop(&s, &a, iters)));
     });
     drop(s);
