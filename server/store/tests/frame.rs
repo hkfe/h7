@@ -480,7 +480,10 @@ fn a_torn_sidecar_record_never_hides_later_checkpoints() {
     zeros.extend_from_slice(&[0; CHECKPOINT_LEN + 20]);
     std::fs::write(&idx, zeros).unwrap();
     append_checkpoints(&idx, &[cp(3), cp(3), cp(2), cp(4)]).unwrap();
-    assert_eq!(read_checkpoints(&idx).unwrap(), [cp(1), cp(2), cp(3), cp(4)]);
+    assert_eq!(
+        read_checkpoints(&idx).unwrap(),
+        [cp(1), cp(2), cp(3), cp(4)]
+    );
     assert_eq!(
         std::fs::metadata(&idx).unwrap().len(),
         (IDX_HEADER_LEN + 4 * CHECKPOINT_LEN) as u64
