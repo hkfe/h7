@@ -140,20 +140,46 @@ proptest! {
 
 #[derive(Debug, Clone)]
 enum Op {
-    Spawn { id: u8, parent: Option<u8>, background: bool, ends_with_turn: bool },
-    Touch { id: u8, in_turn: bool },
-    Result { id: u8, is_error: bool },
-    TaskEnded { id: u8 },
-    Progress { id: u8 },
-    TurnEnded { is_error: bool },
+    Spawn {
+        id: u8,
+        parent: Option<u8>,
+        background: bool,
+        ends_with_turn: bool,
+    },
+    Touch {
+        id: u8,
+        in_turn: bool,
+    },
+    Result {
+        id: u8,
+        is_error: bool,
+    },
+    TaskEnded {
+        id: u8,
+    },
+    Progress {
+        id: u8,
+    },
+    TurnEnded {
+        is_error: bool,
+    },
 }
 
 fn op() -> impl Strategy<Value = Op> {
     let id = 0u8..6;
     prop_oneof![
-        (id.clone(), prop::option::of(0u8..6), any::<bool>(), any::<bool>()).prop_map(
-            |(id, parent, background, ends_with_turn)| Op::Spawn { id, parent, background, ends_with_turn }
-        ),
+        (
+            id.clone(),
+            prop::option::of(0u8..6),
+            any::<bool>(),
+            any::<bool>()
+        )
+            .prop_map(|(id, parent, background, ends_with_turn)| Op::Spawn {
+                id,
+                parent,
+                background,
+                ends_with_turn
+            }),
         (id.clone(), any::<bool>()).prop_map(|(id, in_turn)| Op::Touch { id, in_turn }),
         (id.clone(), any::<bool>()).prop_map(|(id, is_error)| Op::Result { id, is_error }),
         id.clone().prop_map(|id| Op::TaskEnded { id }),

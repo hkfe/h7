@@ -52,14 +52,8 @@ fn a_lone_low_surrogate_is_replaced_wherever_it_is() {
 
 #[test]
 fn surrogates_after_a_pair_are_still_seen() {
-    assert_eq!(
-        lenient(r"\ud83d\ude00\ud83d"),
-        r"\ud83d\ude00\ufffd"
-    );
-    assert_eq!(
-        parsed(r#"{"t":"\ud83d\ude00\ud83d"}"#),
-        "\u{1f600}\u{fffd}"
-    );
+    assert_eq!(lenient(r"\ud83d\ude00\ud83d"), r"\ud83d\ude00\ufffd");
+    assert_eq!(parsed(r#"{"t":"\ud83d\ude00\ud83d"}"#), "\u{1f600}\u{fffd}");
 }
 
 #[test]
@@ -169,10 +163,7 @@ fn the_trait_defaults_hand_over_nothing() {
     // The default end adds nothing after the last line.
     assert_eq!(
         bodies(events),
-        [
-            EventBody::TurnStarted,
-            EventBody::Text { text: "a".into() }
-        ]
+        [EventBody::TurnStarted, EventBody::Text { text: "a".into() }]
     );
     assert!(stream.take_replies().is_empty());
     assert!(stream.take_responses().is_empty());
@@ -226,7 +217,9 @@ fn replay_with_a_zero_chunk_still_feeds_everything() {
 fn a_turn_gate_reports_whether_a_turn_is_open() {
     let mut gate = TurnGate::default();
     assert!(!gate.is_open());
-    gate.pass(vec![BackendEvent::main(EventBody::Text { text: "x".into() })]);
+    gate.pass(vec![BackendEvent::main(EventBody::Text {
+        text: "x".into(),
+    })]);
     assert!(gate.is_open());
     // A subagent's turn end does not close the main turn.
     let end = EventBody::TurnEnded {

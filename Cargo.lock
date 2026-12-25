@@ -944,6 +944,7 @@ dependencies = [
 name = "h7-backend-contract"
 version = "0.5.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "thiserror",
