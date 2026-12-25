@@ -520,7 +520,10 @@ fn torn_file(path: &Path, start: u64) -> io::Result<File> {
 
 /// Writes `frames` at byte `start`, then `sync_data`. Bytes past `start` (a
 /// torn tail) are first copied to a new `<file>.torn-<start>[-n]` and synced,
-/// so cutting them never destroys data. Returns the number of fsyncs done.
+/// so cutting them never destroys data. A file's first write (`start` 0)
+/// also fsyncs its folder, so its name survives a power cut even when an
+/// empty file was already there (a writer killed before its first write
+/// never synced the folder for it). Returns the number of fsyncs done.
 pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let existed = path.exists();
     let mut f = OpenOptions::new()
@@ -530,6 +533,8 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
         .open(path)?;
     let len = f.metadata()?.len();
     let mut syncs = 0;
+    // Whether the folder still needs an fsync for this file's name.
+    let mut name_unsynced = !existed || start == 0;
     if len < start {
         return Err(io::Error::other(format!(
             "{} is {len} bytes, expected at least {start}",
@@ -545,13 +550,14 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
         syncs += 1;
         // The kept copy is a new file: make its name durable before the cut.
         syncs += sync_parent(path)?;
+        name_unsynced = false;
         f.set_len(start)?;
     }
     f.seek(SeekFrom::Start(start))?;
     f.write_all(frames)?;
     f.sync_data()?;
     syncs += 1;
-    if !existed {
+    if name_unsynced {
         syncs += sync_parent(path)?;
     }
     Ok(syncs)
