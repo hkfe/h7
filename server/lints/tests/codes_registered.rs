@@ -179,6 +179,27 @@ fn code_only(text: &str) -> String {
     out
 }
 
+/// The line of the `mod` that the `#[cfg(test)]` on line `at` (followed
+/// by `rest` there) applies to: on that line or below it, past other
+/// attributes and blank or comment lines. `None` for any other item.
+fn test_module_line(lines: &[String], at: usize, rest: &str) -> Option<usize> {
+    let mut rest = rest.trim();
+    while let Some(after) = rest.strip_prefix("#[") {
+        rest = after.split_once(']').map_or("", |(_, r)| r).trim_start();
+    }
+    if is_mod(rest) {
+        return Some(at);
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let below = (at + 1..lines.len()).find(|&j| {
+        let t = lines[j].trim();
+        !(t.is_empty() || (t.starts_with("#[") && t.ends_with(']')))
+    })?;
+    is_mod(lines[below].trim()).then_some(below)
+}
+
 /// The last line of the block that opens on line `from` (the line where
 /// its braces balance again), or the last line if they never do.
 fn block_end(lines: &[String], from: usize) -> usize {
@@ -204,8 +225,9 @@ fn block_end(lines: &[String], from: usize) -> usize {
 
 /// Every code literal in `text` as (line number, code). Comment lines are
 /// skipped. A `#[cfg(test)]` inline test module is skipped up to its
-/// closing brace (braces counted outside literals and comments), and the
-/// code after it is still checked; one on a single item or a `mod x;`
+/// closing brace (braces counted outside literals and comments; other
+/// attributes may sit between it and the `mod`), and the code after it is
+/// still checked; one on a single item or a `mod x;`
 /// declaration skips that line.
 fn codes_in(text: &str, re: &Regex) -> Vec<(usize, String)> {
     let lines: Vec<&str> = text.lines().collect();
@@ -217,17 +239,9 @@ fn codes_in(text: &str, re: &Regex) -> Vec<(usize, String)> {
             continue;
         }
         let trimmed = line.trim_start();
-        if let Some(rest) = trimmed.strip_prefix("#[cfg(test)]") {
-            let next = lines.get(n + 1).map_or("", |l| l.trim_start());
-            let rest = rest.trim_start();
-            let module = if is_mod(rest) {
-                Some(n)
-            } else if rest.is_empty() && is_mod(next) {
-                Some(n + 1)
-            } else {
-                None
-            };
-            if let Some(m) = module.filter(|&m| !lines[m].trim_end().ends_with(';')) {
+        if let Some(rest) = code[n].trim_start().strip_prefix("#[cfg(test)]") {
+            let module = test_module_line(&code, n, rest);
+            if let Some(m) = module.filter(|&m| !code[m].trim_end().ends_with(';')) {
                 resume = block_end(&code, m) + 1;
             }
             continue;
@@ -327,6 +341,15 @@ fn codes_after_a_test_module_are_still_checked() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn attributes_between_cfg_test_and_the_module_are_skipped() {
+    let text = "#[cfg(test)]\n#[allow(clippy::unwrap_used)]\nmod tests {\n    const T: &str = \"h7/test_only\";\n}\nconst A: Code = Code::new(\"h7/after\");\n";
+    assert_eq!(
+        codes_in(text, &code_literal()),
+        vec![(6, "h7/after".to_string())]
+    );
 }
 
 /// The first line of the file's test module, found without `codes_in`:

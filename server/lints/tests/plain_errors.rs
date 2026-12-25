@@ -196,6 +196,27 @@ fn code_only(text: &str) -> String {
     out
 }
 
+/// The line of the `mod` that the `#[cfg(test)]` on line `at` (followed
+/// by `rest` there) applies to: on that line or below it, past other
+/// attributes and blank or comment lines. `None` for any other item.
+fn test_module_line(lines: &[String], at: usize, rest: &str) -> Option<usize> {
+    let mut rest = rest.trim();
+    while let Some(after) = rest.strip_prefix("#[") {
+        rest = after.split_once(']').map_or("", |(_, r)| r).trim_start();
+    }
+    if is_mod(rest) {
+        return Some(at);
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    let below = (at + 1..lines.len()).find(|&j| {
+        let t = lines[j].trim();
+        !(t.is_empty() || (t.starts_with("#[") && t.ends_with(']')))
+    })?;
+    is_mod(lines[below].trim()).then_some(below)
+}
+
 /// The last line of the block that opens on line `from` (the line where
 /// its braces balance again), or the last line if they never do.
 fn block_end(lines: &[String], from: usize) -> usize {
@@ -222,7 +243,8 @@ fn block_end(lines: &[String], from: usize) -> usize {
 /// Every hit in `text` as (line number, rule name), in line order.
 /// Comments and literal contents never hit. A `#[cfg(test)]` inline test
 /// module is skipped up to its closing brace, and the code after it is
-/// still linted; a `#[cfg(test)]` on a single item (`#[cfg(test)] use
+/// still linted (other attributes may sit between `#[cfg(test)]` and the
+/// `mod`); a `#[cfg(test)]` on a single item (`#[cfg(test)] use
 /// ...`) or on a `mod x;` declaration skips only that line. A hit is
 /// allowed by a mark on one of its lines or on a comment line just above.
 fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str)> {
@@ -234,15 +256,7 @@ fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str
             i += 1;
             continue;
         };
-        let rest = rest.trim();
-        let next = lines.get(i + 1).map_or("", |l| l.trim());
-        let module = if is_mod(rest) {
-            Some(i)
-        } else if rest.is_empty() && is_mod(next) {
-            Some(i + 1)
-        } else {
-            None
-        };
+        let module = test_module_line(&lines, i, rest);
         // An inline test module runs to its closing brace; a `mod x;`
         // declaration or a single item is one line.
         let last = match module {
@@ -644,6 +658,22 @@ fn lookalikes_pass() {
         }
     }
     assert!(hit.is_empty(), "false hits:\n{hit}");
+}
+
+#[test]
+fn attributes_between_cfg_test_and_the_module_are_skipped() {
+    let rules = rules();
+    for text in [
+        "#[cfg(test)]\n#[allow(clippy::unwrap_used, clippy::expect_used)]\nmod tests {\n    fn t() -> Result<(), String> { Ok(()) }\n}\nfn bad() -> Result<(), String> { Ok(()) }\n",
+        "#[cfg(test)]\n/// Tests.\nmod tests {\n    fn t() -> Result<(), String> { Ok(()) }\n}\nfn bad() -> Result<(), String> { Ok(()) }\n",
+        "#[cfg(test)] #[allow(dead_code)] mod tests {\n    fn t() -> Result<(), String> { Ok(()) }\n}\nfn bad() -> Result<(), String> { Ok(()) }\n",
+    ] {
+        let line = text.lines().count();
+        assert_eq!(scan(text, &rules), vec![(line, RESULT_RULE)], "{text}");
+    }
+    // An attribute then a non-module item: only the attribute line is skipped.
+    let item = "#[cfg(test)]\n#[allow(dead_code)]\nfn helper() -> Result<(), String> { Ok(()) }\n";
+    assert_eq!(scan(item, &rules), vec![(3, RESULT_RULE)]);
 }
 
 #[test]
