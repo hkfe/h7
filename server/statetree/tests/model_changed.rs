@@ -387,8 +387,12 @@ fn watcher(w: Arc<World>, id: usize, cap: usize) {
         {
             let mut hub = w.hub.lock().unwrap();
             while hub.logs[id].seq == hub.watcher_seen[id] && !hub.stop {
-                hub.watcher_idle[id] = true;
-                w.cv.notify_all();
+                // Notify only on the way into idle: waiters that notify on
+                // every wake would wake each other forever.
+                if !hub.watcher_idle[id] {
+                    hub.watcher_idle[id] = true;
+                    w.cv.notify_all();
+                }
                 hub = w.cv.wait(hub).unwrap();
             }
             hub.watcher_idle[id] = false;
@@ -514,11 +518,13 @@ impl Session {
                     drop(hub);
                     return self;
                 }
-                hub.session_idle = true;
-                self.w.cv.notify_all();
+                if !hub.session_idle {
+                    hub.session_idle = true;
+                    self.w.cv.notify_all();
+                }
                 hub = self.w.cv.wait(hub).unwrap();
-                hub.session_idle = false;
             }
+            hub.session_idle = false;
             self.w.cv.notify_all();
         }
     }

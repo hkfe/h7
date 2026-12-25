@@ -583,10 +583,8 @@ impl HoldSession {
             let wake = self.held.front().map(|(_, due)| *due);
             let mut st = self.h.st.lock().unwrap();
             let msg = loop {
-                if room {
-                    if let Some(ev) = st.mailbox.pop_front() {
-                        break Some(ev);
-                    }
+                if room && let Some(ev) = st.mailbox.pop_front() {
+                    break Some(ev);
                 }
                 if wake.is_some_and(|w| st.clock >= w) {
                     break None;
@@ -652,11 +650,11 @@ fn held_events(fixed: bool) {
             if st.stop {
                 return;
             }
-            if let Some(due) = st.waiting_for {
-                if st.clock < due {
-                    st.clock = due;
-                    hk.cv.notify_all();
-                }
+            if let Some(due) = st.waiting_for
+                && st.clock < due
+            {
+                st.clock = due;
+                hk.cv.notify_all();
             }
             st = hk.cv.wait(st).unwrap();
         }
