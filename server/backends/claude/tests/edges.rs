@@ -494,9 +494,7 @@ fn a_tool_result_line_is_not_read_for_task_notes() {
 #[test]
 fn wrapped_text_alone_is_nothing_and_images_alone_are_an_image() {
     let temp = tempfile::tempdir().unwrap();
-    let blocks = |content: serde_json::Value| {
-        json!({"type":"user","message":{"role":"user","content":content}})
-    };
+    let blocks = |content: serde_json::Value| json!({"type":"user","message":{"role":"user","content":content}});
     let path = write_chat(
         temp.path(),
         Path::new("/w"),
