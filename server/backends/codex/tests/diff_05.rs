@@ -67,7 +67,9 @@ impl Rng {
     }
 
     fn chunks(&mut self, max: usize) -> Vec<usize> {
-        (0..1 + self.below(8)).map(|_| 1 + self.below(max)).collect()
+        (0..1 + self.below(8))
+            .map(|_| 1 + self.below(max))
+            .collect()
     }
 }
 
@@ -140,7 +142,11 @@ fn mapper_diff(bytes: &[u8]) -> Vec<(String, Vec<Value>, Vec<Value>)> {
 fn both_mappers_agree_on_every_fixture_message() {
     for (name, bytes) in FIXTURES {
         let diff = mapper_diff(bytes);
-        assert_eq!(diff.len(), lines_of(bytes).len(), "{name}: every line is a message");
+        assert_eq!(
+            diff.len(),
+            lines_of(bytes).len(),
+            "{name}: every line is a message"
+        );
         for (line, old, new) in &diff {
             assert_eq!(old, new, "{name}: {line}");
         }
@@ -180,7 +186,11 @@ fn the_stream_parser_gives_the_05_mapper_stream_however_the_bytes_are_cut() {
         assert_eq!(replay_06(None, bytes, &[bytes.len()]), one_shot, "{name}");
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ seed as u64);
         for size in 1..=8 {
-            assert_eq!(replay_06(Some(THREAD), bytes, &[size]), one_shot, "{name}: {size}");
+            assert_eq!(
+                replay_06(Some(THREAD), bytes, &[size]),
+                one_shot,
+                "{name}: {size}"
+            );
         }
         for _ in 0..500 {
             let chunks = rng.chunks(97);
@@ -423,7 +433,12 @@ fn every_entry_of_the_allowlist_cites_its_plan_line() {
     let mut ids = std::collections::BTreeSet::new();
     for entry in normalize::KNOWN_DIVERGENCES {
         assert!(ids.insert(entry.id), "{} twice", entry.id);
-        assert!(entry.plan.starts_with("plan-6a:"), "{}: {}", entry.id, entry.plan);
+        assert!(
+            entry.plan.starts_with("plan-6a:"),
+            "{}: {}",
+            entry.id,
+            entry.plan
+        );
         assert!(!entry.what.is_empty(), "{}", entry.id);
     }
 }
@@ -440,7 +455,11 @@ fn the_fixtures_as_recorded_match_with_no_coded_warning() {
         assert_eq!(report.coded, 0, "{name}");
         // A resumed thread's context holds until Codex reports usage.
         let resumed = run(&ops, 5_000);
-        assert!(resumed.diverged.is_empty(), "{name}: {:#?}", resumed.diverged);
+        assert!(
+            resumed.diverged.is_empty(),
+            "{name}: {:#?}",
+            resumed.diverged
+        );
     }
 }
 
@@ -471,7 +490,10 @@ fn every_mutation_of_the_fixtures_matches_05_or_is_a_coded_warning() {
                 Ok((report, chunked)) => {
                     coded += report.coded;
                     if chunked != report.events {
-                        failures.push(format!("{name}, {}: chunks {chunks:?} change the events", case.name));
+                        failures.push(format!(
+                            "{name}, {}: chunks {chunks:?} change the events",
+                            case.name
+                        ));
                     }
                     for diverged in report.diverged {
                         failures.push(format!("{name}, {}: {diverged:#?}", case.name));
@@ -502,10 +524,26 @@ fn lines_at_and_over_the_limit() {
         .collect();
     let ended = |line: Vec<u8>, end: &[u8]| [line, end.to_vec()].concat();
     let variants: Vec<(&str, Vec<u8>, usize)> = vec![
-        ("delta of the limit", ended(mutate::delta_of_len(max), b"\n"), 0),
-        ("delta of the limit, CRLF", ended(mutate::delta_of_len(max), b"\r\n"), 0),
-        ("delta one over", ended(mutate::delta_of_len(max + 1), b"\n"), 1),
-        ("delta one over, CRLF", ended(mutate::delta_of_len(max + 1), b"\r\n"), 1),
+        (
+            "delta of the limit",
+            ended(mutate::delta_of_len(max), b"\n"),
+            0,
+        ),
+        (
+            "delta of the limit, CRLF",
+            ended(mutate::delta_of_len(max), b"\r\n"),
+            0,
+        ),
+        (
+            "delta one over",
+            ended(mutate::delta_of_len(max + 1), b"\n"),
+            1,
+        ),
+        (
+            "delta one over, CRLF",
+            ended(mutate::delta_of_len(max + 1), b"\r\n"),
+            1,
+        ),
         ("junk one over", ended(vec![b'x'; max + 1], b"\n"), 1),
         ("junk far over", ended(vec![b'{'; 2 * max + 3], b"\n"), 1),
     ];
@@ -515,9 +553,17 @@ fn lines_at_and_over_the_limit() {
             lines.insert(at, line.clone());
             let ops: Vec<Op> = lines.into_iter().map(Op::Line).collect();
             let report = run(&ops, 0);
-            assert!(report.diverged.is_empty(), "{name} at {at}: {:#?}", report.diverged);
+            assert!(
+                report.diverged.is_empty(),
+                "{name} at {at}: {:#?}",
+                report.diverged
+            );
             assert_eq!(report.coded, *coded, "{name} at {at}");
-            assert_eq!(rechunk(&ops, 0, &[65_536, 4_093, 7]), report.events, "{name} at {at}");
+            assert_eq!(
+                rechunk(&ops, 0, &[65_536, 4_093, 7]),
+                report.events,
+                "{name} at {at}"
+            );
         }
     }
     // The last line, with no line end.
@@ -536,7 +582,10 @@ fn one_line_per_message_kind_shows_each_class() {
     // Lines 0.5 read and 0.6 reads the same way, and lines of each class
     // of `bad-line-where-05-was-silent`.
     let cases: &[(&str, usize)] = &[
-        (r#"{"id":1.5,"method":"item/tool/requestUserInput","params":{}}"#, 1),
+        (
+            r#"{"id":1.5,"method":"item/tool/requestUserInput","params":{}}"#,
+            1,
+        ),
         (r#"{"id":true,"method":"x","params":{}}"#, 1),
         (r#"{"id":18446744073709551615,"method":"x","params":{}}"#, 1),
         (r#"{"method":5,"params":{}}"#, 1),
@@ -545,9 +594,15 @@ fn one_line_per_message_kind_shows_each_class() {
         (r#"not json"#, 1),
         (r#"{"id":"s","result":{}}"#, 0),
         (r#"{"id":4,"error":{"code":1,"message":"no"}}"#, 0),
-        (r#"{"id":null,"method":"item/agentMessage/delta","params":{"delta":"x"}}"#, 0),
+        (
+            r#"{"id":null,"method":"item/agentMessage/delta","params":{"delta":"x"}}"#,
+            0,
+        ),
         (r#"{"id":9,"method":"attestation/generate","params":{}}"#, 0),
-        (r#"{"id":"q","method":"item/commandExecution/requestApproval","params":{"kind":"writeStdin"}}"#, 0),
+        (
+            r#"{"id":"q","method":"item/commandExecution/requestApproval","params":{"kind":"writeStdin"}}"#,
+            0,
+        ),
     ];
     for (line, coded) in cases {
         let ops = vec![Op::Line(format!("{line}\n").into_bytes())];
@@ -568,7 +623,10 @@ fn a_declined_request_gets_the_05_reply() {
     assert!(report.diverged.is_empty(), "{:#?}", report.diverged);
     assert!(matches!(
         &report.events[..],
-        [BackendEvent { agent: None, body: EventBody::Notice { .. } }]
+        [BackendEvent {
+            agent: None,
+            body: EventBody::Notice { .. }
+        }]
     ));
 }
 

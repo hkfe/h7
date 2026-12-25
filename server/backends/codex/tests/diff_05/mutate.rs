@@ -155,13 +155,22 @@ pub fn line_variants(line: &str) -> Vec<(String, Vec<u8>)> {
         let at_path = name(&path);
         let node = at(&value, &path);
         push(format!("{at_path} dropped"), removed(&value, &path));
-        push(format!("{at_path} null"), replaced(&value, &path, Value::Null));
+        push(
+            format!("{at_path} null"),
+            replaced(&value, &path, Value::Null),
+        );
         push(
             format!("{at_path} wrong type"),
             replaced(&value, &path, wrong_type(node)),
         );
         if node.is_number() {
-            for number in [json!(-1), json!(1.5), json!(0), json!(1e300), json!(u64::MAX)] {
+            for number in [
+                json!(-1),
+                json!(1.5),
+                json!(0),
+                json!(1e300),
+                json!(u64::MAX),
+            ] {
                 push(
                     format!("{at_path} = {number}"),
                     replaced(&value, &path, number),
@@ -181,7 +190,11 @@ pub fn line_variants(line: &str) -> Vec<(String, Vec<u8>)> {
     if value["method"].is_string() {
         push(
             "unknown method".into(),
-            replaced(&value, &[Step::Key("method".into())], json!("codex/unknownMethod")),
+            replaced(
+                &value,
+                &[Step::Key("method".into())],
+                json!("codex/unknownMethod"),
+            ),
         );
         push(
             "empty method".into(),
@@ -244,7 +257,10 @@ pub fn cases(fixture: &[String]) -> Vec<Case> {
             });
         }
     }
-    let crlf: Vec<Vec<u8>> = fixture.iter().map(|l| ended(l.as_bytes(), b"\r\n")).collect();
+    let crlf: Vec<Vec<u8>> = fixture
+        .iter()
+        .map(|l| ended(l.as_bytes(), b"\r\n"))
+        .collect();
     out.push(Case {
         name: "CRLF throughout".into(),
         lines: crlf,
@@ -263,7 +279,8 @@ pub fn cases(fixture: &[String]) -> Vec<Case> {
 /// A line of exactly `len` bytes that is a valid `item/agentMessage/delta`
 /// of thread `t` (`len` at least 80).
 pub fn delta_of_len(len: usize) -> Vec<u8> {
-    let head = br#"{"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":"m","delta":""#;
+    let head =
+        br#"{"method":"item/agentMessage/delta","params":{"threadId":"t","itemId":"m","delta":""#;
     let tail = br#""}}"#;
     let pad = len - head.len() - tail.len();
     let mut line = Vec::with_capacity(len);
@@ -422,7 +439,10 @@ fn changes() -> BoxedStrategy<Value> {
     prop::collection::vec(
         fields(vec![
             ("path", text_value()),
-            ("kind", fields(vec![("type", pick(&["add", "delete", "update"]))])),
+            (
+                "kind",
+                fields(vec![("type", pick(&["add", "delete", "update"]))]),
+            ),
             ("diff", text_value()),
         ]),
         0..3,
@@ -456,7 +476,10 @@ fn item() -> BoxedStrategy<Value> {
             "status",
             pick(&["inProgress", "completed", "failed", "declined"]),
         ),
-        ("exitCode", prop_oneof![Just(json!(0)), Just(json!(1)), number()].boxed()),
+        (
+            "exitCode",
+            prop_oneof![Just(json!(0)), Just(json!(1)), number()].boxed(),
+        ),
         ("aggregatedOutput", text_value()),
         ("changes", changes()),
         ("server", text_value()),
@@ -473,10 +496,16 @@ fn window() -> BoxedStrategy<Value> {
     fields(vec![
         (
             "usedPercent",
-            prop_oneof![(0u64..=250).prop_map(Value::from), (-10.0f64..250.0).prop_map(Value::from)]
-                .boxed(),
+            prop_oneof![
+                (0u64..=250).prop_map(Value::from),
+                (-10.0f64..250.0).prop_map(Value::from)
+            ]
+            .boxed(),
         ),
-        ("windowDurationMins", prop_oneof![Just(json!(300)), Just(json!(10080)), Just(json!(60))].boxed()),
+        (
+            "windowDurationMins",
+            prop_oneof![Just(json!(300)), Just(json!(10080)), Just(json!(60))].boxed(),
+        ),
         (
             "resetsAt",
             prop_oneof![
@@ -492,7 +521,10 @@ fn window() -> BoxedStrategy<Value> {
 fn turn() -> BoxedStrategy<Value> {
     fields(vec![
         ("id", pick(&["a", "b"])),
-        ("status", pick(&["completed", "failed", "interrupted", "inProgress"])),
+        (
+            "status",
+            pick(&["completed", "failed", "interrupted", "inProgress"]),
+        ),
         ("durationMs", number()),
         (
             "error",
@@ -504,7 +536,10 @@ fn turn() -> BoxedStrategy<Value> {
     ])
 }
 
-fn notification(method: BoxedStrategy<Value>, params: BoxedStrategy<Value>) -> BoxedStrategy<Value> {
+fn notification(
+    method: BoxedStrategy<Value>,
+    params: BoxedStrategy<Value>,
+) -> BoxedStrategy<Value> {
     let thread = prop_oneof![
         4 => Just(Some(json!("t"))),
         1 => Just(Some(json!("other"))),
@@ -605,7 +640,10 @@ fn notifications() -> BoxedStrategy<Value> {
                 ])
             )])
         ),
-        named("serverRequest/resolved", fields(vec![("requestId", request_id())])),
+        named(
+            "serverRequest/resolved",
+            fields(vec![("requestId", request_id())])
+        ),
         named(
             "thread/started",
             fields(vec![("thread", fields(vec![("id", pick(&["t", "t2"]))]))])
@@ -635,7 +673,10 @@ fn requests() -> BoxedStrategy<Value> {
             fields(vec![
                 ("itemId", item_id()),
                 ("kind", pick(&["writeStdin", "exec"])),
-                ("networkApprovalContext", prop_oneof![3 => Just(Value::Null), 1 => any_json()].boxed()),
+                (
+                    "networkApprovalContext",
+                    prop_oneof![3 => Just(Value::Null), 1 => any_json()].boxed()
+                ),
                 ("command", text_value()),
                 ("cwd", text_value()),
                 ("reason", text_value()),
@@ -645,7 +686,10 @@ fn requests() -> BoxedStrategy<Value> {
             approval("item/fileChange/requestApproval"),
             fields(vec![
                 ("itemId", item_id()),
-                ("grantRoot", prop_oneof![3 => Just(Value::Null), 1 => text_value()].boxed()),
+                (
+                    "grantRoot",
+                    prop_oneof![3 => Just(Value::Null), 1 => text_value()].boxed()
+                ),
                 ("reason", text_value()),
             ])
         ),
@@ -684,7 +728,10 @@ fn requests() -> BoxedStrategy<Value> {
                 ),
             ])
         ),
-        request(pick(&["attestation/generate", "item/agentMessage/delta"]), any_json()),
+        request(
+            pick(&["attestation/generate", "item/agentMessage/delta"]),
+            any_json()
+        ),
     ]
     .boxed()
 }
