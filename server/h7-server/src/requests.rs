@@ -496,6 +496,7 @@ pub(crate) fn chat(c: h7_core::ChatSummary, extra: h7_core::ChatExtras) -> Chat 
         title: c.title,
         pinned: extra.pinned,
         name: extra.name,
+        backend: None,
     }
 }
 

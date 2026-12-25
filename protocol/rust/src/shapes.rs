@@ -2,7 +2,19 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A chat in the chat list: one of Claude Code's sessions.
+/// The agent CLI a chat or thread runs on, when it is not Claude Code
+/// (protocol 8).
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendTag {
+    /// Its id, as in `backends.list`: `codex`.
+    pub id: String,
+    /// The name to show: `Codex`.
+    pub name: String,
+}
+
+/// A chat in the chat list: one of Claude Code's sessions, or a thread of
+/// another agent that H7 keeps.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[cfg_attr(test, ts(optional_fields))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -19,6 +31,9 @@ pub struct Chat {
     /// The name given in H7, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Protocol 8: the agent it runs on; none for Claude Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<BackendTag>,
 }
 
 /// A session the server holds. The server owns it: every change goes out
@@ -50,6 +65,10 @@ pub struct SessionInfo {
     #[serde(default)]
     pub pinned: bool,
     pub cwd: String,
+    /// Protocol 8: the agent it runs on; none for Claude Code. It changes
+    /// when another agent takes over the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<BackendTag>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub mode: String,

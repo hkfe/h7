@@ -144,6 +144,11 @@ in
         which
         procps
         util-linux
+        # A screen for the desktop app's window, and hands for the system's
+        # dialogs in its tests.
+        xorg.xorgserver
+        xvfb-run
+        xdotool
       ]
       ++ lib.optional (cfg.justrustPackage != null) cfg.justrustPackage;
 
