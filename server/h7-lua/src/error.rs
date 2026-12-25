@@ -134,7 +134,10 @@ pub struct H7Error {
     pub message: String,
     pub retry: Option<bool>,
     pub after_ms: Option<u64>,
-    pub details: Option<serde_json::Value>,
+    /// Boxed: a `serde_json::Value` is three times bigger when a build
+    /// turns on serde_json's `preserve_order` (the `anthropic` SDK does),
+    /// and every `Result<_, H7Error>` would carry that size.
+    pub details: Option<Box<serde_json::Value>>,
 }
 
 impl H7Error {
@@ -159,8 +162,8 @@ impl H7Error {
     pub fn detail(mut self, key: &str, value: impl Into<serde_json::Value>) -> H7Error {
         let details = self
             .details
-            .get_or_insert_with(|| serde_json::Value::Object(Default::default()));
-        if let serde_json::Value::Object(map) = details {
+            .get_or_insert_with(|| Box::new(serde_json::Value::Object(Default::default())));
+        if let serde_json::Value::Object(map) = &mut **details {
             map.insert(key.to_string(), value.into());
         }
         self
@@ -265,7 +268,7 @@ pub fn plugin_h7error(lua: &Lua, plugin: &str, code: &str, vars: Option<Table>) 
             }
             error.message = fill(&error.message, map);
         }
-        error.details = Some(details);
+        error.details = Some(Box::new(details));
     }
     Ok(error)
 }
@@ -303,6 +306,16 @@ pub fn fill(template: &str, vars: &serde_json::Map<String, serde_json::Value>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_stays_small_whatever_the_map_order() {
+        // clippy's `result_large_err` limit: every `Result<_, H7Error>`
+        // carries this size, in a build with serde_json's
+        // `preserve_order` too.
+        assert!(std::mem::size_of::<H7Error>() <= 128);
+        let error = H7Error::new(Code::BadArgument, "x").detail("host", "example.com");
+        assert_eq!(error.details.as_deref().map(|d| &d["host"]), Some(&"example.com".into()));
+    }
 
     #[test]
     fn codes_have_the_contract_format() {
