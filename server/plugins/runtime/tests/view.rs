@@ -282,10 +282,17 @@ fn a_key_that_is_not_a_string_is_an_error() {
 
 /// A chain of `depth` nested nodes, built without recursion (serde_json's
 /// parser would stop at 128 levels; a `Value` built in code has no limit).
+/// Not with `json!`: it would serialize the inner value again each level.
 fn chain(depth: usize) -> Value {
-    let mut v = json!({"t": "box"});
+    let boxed = |c: Vec<Value>| {
+        let mut m = serde_json::Map::new();
+        m.insert("t".into(), Value::from("box"));
+        m.insert("c".into(), Value::Array(c));
+        Value::Object(m)
+    };
+    let mut v = boxed(Vec::new());
     for _ in 1..depth {
-        v = json!({"t": "box", "c": [v]});
+        v = boxed(vec![v]);
     }
     v
 }
@@ -298,9 +305,8 @@ fn a_tree_deeper_than_the_limit_is_refused() {
         Node::from_json(&deep).unwrap_err(),
         format!("a view node is nested deeper than {MAX_DEPTH}")
     );
-    // Far past the limit, the refusal comes before any stack trouble. A
-    // level takes over 1 KiB of stack in a debug build, so without the
-    // limit 100 000 levels would overflow this 8 MiB stack many times.
+    // Far past the limit, the refusal comes before any stack trouble:
+    // without it, walking 100 000 levels would overflow this stack.
     let refused = std::thread::Builder::new()
         .name("deep-view".into())
         .stack_size(8 * 1024 * 1024)
