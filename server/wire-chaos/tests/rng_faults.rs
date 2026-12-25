@@ -197,7 +197,7 @@ fn the_applied_fault_follows_the_precedence() {
             d.delay.map(Fault::Delay)
         };
         assert_eq!(fault, want);
-        let key = std::mem::discriminant(&fault);
+        let key = fault.map(|f| std::mem::discriminant(&f));
         *seen.entry(key).or_insert(0u64) += 1;
     }
     // None plus six kinds.
