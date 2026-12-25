@@ -3,9 +3,15 @@
 //! frozen log entry. No async and no runtime: the actor wrapper, router and
 //! supervisor build on these in Plan 1B.
 
+mod address;
 mod hash;
 mod hexstr;
+mod pattern;
 pub mod pb;
 mod text;
+mod workspace;
 
+pub use address::{Address, AddressError, MAX_SEGMENT, NODE_KIND, SCHEME};
 pub use hash::{Hash, HashError};
+pub use pattern::{AddrPattern, PatternError, PatternSegment};
+pub use workspace::{WS_SCHEME, WorkspaceError, WorkspaceRef};
