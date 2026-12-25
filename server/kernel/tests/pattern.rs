@@ -104,6 +104,8 @@ fn node_literal_with_many_still_parses() {
     assert!(p.matches(&a("h7://you/laptop/host/node")));
     assert!(!p.matches(&a("h7://you/laptop/host/x")));
     assert!(rel("thread/node").matches(&a("h7://you/laptop/thread/node")));
+    assert!(rel("**/node/**").matches(&a("h7://you/laptop/host/node/x/1")));
+    assert!(rel("thread/*/**/node").matches(&a("h7://you/laptop/thread/1/host/node")));
 }
 
 #[test]
@@ -156,6 +158,8 @@ fn rejects_bad() {
         ("h7://you/../**", PatternError::Segment("..".into())),
         ("h7://you/laptop/node/x", PatternError::NodeKind),
         ("h7://*/*/thread/*/node/*", PatternError::NodeKind),
+        ("h7://*/*/**/node/x", PatternError::NodeKind),
+        ("h7://*/*/node/x/**/y/*", PatternError::NodeKind),
     ];
     for (s, err) in absolute {
         assert_eq!(s.parse::<AddrPattern>(), Err(err), "{s:?}");

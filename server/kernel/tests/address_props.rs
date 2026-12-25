@@ -147,11 +147,14 @@ proptest! {
         let tail: String = segs.iter().map(|s| format!("/{s}")).collect();
         let s = format!("h7://{owner}/{node}{tail}");
         let has_many = segs.iter().any(|x| x == "**");
-        let node_kind = segs.iter().step_by(2).any(|x| x == "node");
+        let first = segs.iter().position(|x| x == "**").unwrap_or(segs.len());
+        let last = segs.iter().rposition(|x| x == "**").map_or(segs.len(), |i| i + 1);
+        let node_kind = segs[..first].iter().step_by(2).any(|x| x == "node")
+            || segs[last..].iter().rev().skip(1).step_by(2).any(|x| x == "node");
         match s.parse::<AddrPattern>() {
             Ok(parsed) => prop_assert_eq!(parsed.to_string(), s),
             Err(PatternError::OddPath) => prop_assert!(!has_many && segs.len() % 2 == 1),
-            Err(PatternError::NodeKind) => prop_assert!(!has_many && node_kind),
+            Err(PatternError::NodeKind) => prop_assert!(node_kind),
             Err(e) => return Err(TestCaseError::fail(format!("unexpected {e:?}"))),
         }
     }

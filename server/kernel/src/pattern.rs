@@ -120,16 +120,23 @@ impl AddrPattern {
             .iter()
             .map(|seg| PatternSegment::parse(seg))
             .collect::<Result<_, _>>()?;
-        if !path.contains(&PatternSegment::Many) {
-            if !path.len().is_multiple_of(2) {
-                return Err(PatternError::OddPath);
-            }
-            // Without `**` the kind positions are fixed, and no address has
-            // the kind `node`.
-            let reserved = PatternSegment::literal(NODE_KIND);
-            if path.iter().step_by(2).any(|seg| *seg == reserved) {
-                return Err(PatternError::NodeKind);
-            }
+        if !path.contains(&PatternSegment::Many) && !path.len().is_multiple_of(2) {
+            return Err(PatternError::OddPath);
+        }
+        // No address has the kind `node`. Kind positions are fixed before
+        // the first `**` (even offsets from the start) and after the last
+        // one (even offsets from the end); between two `**` they are not.
+        let reserved = PatternSegment::literal(NODE_KIND);
+        let first = path.iter().position(|seg| *seg == PatternSegment::Many);
+        let head = &path[..first.unwrap_or(path.len())];
+        let tail = match path.iter().rposition(|seg| *seg == PatternSegment::Many) {
+            Some(last) => &path[last + 1..],
+            None => &[],
+        };
+        if head.iter().step_by(2).any(|seg| *seg == reserved)
+            || tail.iter().rev().skip(1).step_by(2).any(|seg| *seg == reserved)
+        {
+            return Err(PatternError::NodeKind);
         }
         Ok(AddrPattern { owner, node, path })
     }
