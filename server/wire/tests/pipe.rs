@@ -166,9 +166,12 @@ async fn round_trips_envelopes_both_ways() {
     let e = env(b"hello".to_vec());
     d.tx.send(e.clone()).await.unwrap();
     assert_eq!(soon(a.rx.recv()).await.unwrap(), Some(e));
+    // A frame larger than the socket buffer (8 KiB on macOS) only finishes
+    // sending while the peer reads, so send and receive together.
     let r = env(vec![7; 100_000]);
-    a.tx.send(r.clone()).await.unwrap();
-    assert_eq!(soon(d.rx.recv()).await.unwrap(), Some(r));
+    let (sent, got) = soon(async { tokio::join!(a.tx.send(r.clone()), d.rx.recv()) }).await;
+    sent.unwrap();
+    assert_eq!(got.unwrap(), Some(r));
     d.tx.close().await.unwrap();
     assert_eq!(soon(a.rx.recv()).await.unwrap(), None);
 }
