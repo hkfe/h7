@@ -19,6 +19,10 @@
 //! The pipe cases need Unix sockets (the proxy is a `tokio` Unix listener);
 //! Windows named pipes are covered by `tests/pipe.rs` only.
 //!
+//! Besides the exact faults, `ChaosIo` (h7-wire-chaos) sits on the dialer's
+//! socket for seeded random byte faults: short reads and writes, stalls,
+//! cuts and kills.
+//!
 //! `random_faults_soak` (ignored) picks faults at random for
 //! `H7_CHAOS_SECS` seconds (default 30) on several connections at once;
 //! `H7_CHAOS_SEED` replays a run.
@@ -35,6 +39,7 @@ use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::transport::split_endpoint;
 use h7_wire::transport::ws::WsTransport;
 use h7_wire::{Conn, EnvelopeRx, EnvelopeTx, Listener, Transport, WireError, codec};
+use h7_wire_chaos::{ChaosCtl, ChaosIo, IoFaults, Rng, seed_from_env};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -283,6 +288,9 @@ enum Plan {
     /// Accept and never answer (an accept loop that is gone while its
     /// socket stays open).
     Hang,
+    /// Connect to the real listener and forward, with `ChaosIo` on the
+    /// dialer's socket drawing random byte faults from `seed`.
+    Chaos { seed: u64 },
 }
 
 const CLEAN: Plan = Plan::Through {
@@ -293,7 +301,7 @@ const CLEAN: Plan = Plan::Through {
 
 impl Plan {
     fn reaches_listener(self) -> bool {
-        matches!(self, Plan::Through { .. })
+        matches!(self, Plan::Through { .. } | Plan::Chaos { .. })
     }
 }
 
@@ -417,6 +425,32 @@ async fn handle(client: (Rd, Wr), plan: Plan, back: Back, http: bool) {
                 pump(sr, cw, down, skip, kill),
             );
         }
+        Plan::Chaos { seed } => {
+            let Ok((sr, sw)) = back.connect().await else {
+                return;
+            };
+            let ctl = ChaosCtl::new(seed);
+            let chaos = ChaosIo::new(tokio::io::join(cr, cw), byte_faults(), Rng::new(seed), &ctl);
+            let (cr, cw) = tokio::io::split(chaos);
+            let (kill, _) = watch::channel(false);
+            let kill = Arc::new(kill);
+            tokio::join!(
+                pump(Box::new(cr), sw, Act::Pass, false, kill.clone()),
+                pump(sr, Box::new(cw), Act::Pass, false, kill),
+            );
+        }
+    }
+}
+
+/// Rates for `Plan::Chaos`: most connections see splits and stalls, about
+/// one in three is cut or killed somewhere.
+fn byte_faults() -> IoFaults {
+    IoFaults {
+        split: 0.5,
+        stall: 0.1,
+        max_stall: Duration::from_millis(30),
+        truncate: 0.01,
+        kill: 0.005,
     }
 }
 
@@ -599,10 +633,6 @@ impl Rig {
         }
     }
 
-    fn listener(&mut self) -> &mut Box<dyn Listener> {
-        self.listener.as_mut().expect("the rig has a listener")
-    }
-
     /// Dials through the proxy with `plan` for this connection. The accept
     /// side runs only when the plan reaches the real listener.
     async fn open(&mut self, plan: Plan) -> (Result<Conn, WireError>, Option<Result<Conn, WireError>>) {
@@ -738,6 +768,57 @@ async fn dial_dies(rig: &mut Rig, plan: Plan) {
     }
 }
 
+/// `ChaosIo` on the dialer's socket: both ways, every envelope that
+/// arrives is the next one sent, whole; then the stream ends cleanly or
+/// with a coded error.
+async fn byte_chaos(rig: &mut Rig, seed: u64, sizes: &[usize]) {
+    let (d, a) = rig.open(Plan::Chaos { seed }).await;
+    let (d, a) = match (d, a) {
+        (Ok(d), Some(Ok(a))) => (d, a),
+        (d, a) => {
+            if let Err(e) = &d {
+                coded(e);
+            }
+            if let Some(Err(e)) = &a {
+                coded(e);
+            }
+            return;
+        }
+    };
+    let up = batch(sizes);
+    let down = batch(sizes);
+    // Async blocks capture whole variables: take the halves apart first.
+    let Conn {
+        tx: mut d_tx,
+        rx: mut d_rx,
+        guard: _d_guard,
+        ..
+    } = d;
+    let Conn {
+        tx: mut a_tx,
+        rx: mut a_rx,
+        guard: _a_guard,
+        ..
+    } = a;
+    let ((), (up_got, _), (), (down_got, _)) = tokio::join!(
+        async {
+            send_until_error(&mut d_tx, &up).await;
+            if let Err(e) = d_tx.close().await {
+                coded(&e);
+            }
+        },
+        read_to_end(&mut a_rx, &up),
+        async {
+            send_until_error(&mut a_tx, &down).await;
+            if let Err(e) = a_tx.close().await {
+                coded(&e);
+            }
+        },
+        read_to_end(&mut d_rx, &down),
+    );
+    assert!(up_got <= up.len() && down_got <= down.len());
+}
+
 /// The real listener goes away while a dial waits in its backlog (never
 /// accepted); a new listener on the same endpoint then serves new dials.
 async fn listener_dies_with_a_dial_queued(rig: &mut Rig) {
@@ -836,30 +917,21 @@ async fn a_half_close_at_a_frame_boundary_reads_as_the_end_and_the_other_way_liv
             let sizes = [40, 3000, 100];
             let ends = frame_ends(rig.via, dir, &batch(&sizes));
             let (mut s, mut r) = cut(rig, dir, &sizes, Act::Eof { at: ends[1] }, Want::ExactlyThenClean(2)).await;
-            // The reverse direction is untouched: the reader can still talk.
+            // The reverse direction is untouched. A Unix socket half-closes,
+            // so the reader can still talk. WebSocket has no half-close: an
+            // end of stream without a Close frame ends the whole socket for
+            // tungstenite, so the reader's sends fail with a code; once it
+            // drops the connection, the far end reads the end.
             let back = batch(&[10, 2000, 30]);
-            let (sent, (got, end)) = tokio::join!(
-                send_until_error(&mut r.tx, &back),
-                async {
-                    let mut got = 0;
-                    for w in &back {
-                        match s.rx.recv().await {
-                            Ok(Some(e)) => {
-                                assert!(same(&e, w), "reverse envelope {got} is wrong");
-                                got += 1;
-                            }
-                            Ok(None) => return (got, End::Clean),
-                            Err(e) => return (got, End::Failed(coded(&e))),
-                        }
-                    }
-                    (got, End::Clean)
-                }
-            );
-            assert_eq!(
-                (sent, got),
-                (back.len(), back.len()),
-                "the other direction broke after a half-close ({end:?})"
-            );
+            let sent = send_until_error(&mut r.tx, &back).await;
+            if is_pipe(rig.via) {
+                assert_eq!(sent, back.len(), "a pipe half-close broke the other way");
+                read_all(&mut s.rx, &back).await;
+            } else {
+                drop(r);
+                let (got, _end) = read_to_end(&mut s.rx, &back).await;
+                assert_eq!(got, sent, "sent {sent} back, {got} arrived");
+            }
         })
     })
     .await;
@@ -950,42 +1022,37 @@ async fn a_ws_dial_to_a_listener_that_never_upgrades_times_out() {
     assert_eq!(coded(&err), "h7/wire_timeout");
 }
 
-// ------------------------------------------------------------ random soak
-
-/// SplitMix64.
-struct Rng(u64);
-
-impl Rng {
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    /// Uniform in `0..n` (`n > 0`).
-    fn below(&mut self, n: usize) -> usize {
-        (self.next_u64() % n as u64) as usize
-    }
-
-    fn range(&mut self, lo: usize, hi: usize) -> usize {
-        lo + self.below(hi - lo)
+/// Seeded `ChaosIo` faults between a real dialer and a real listener,
+/// 40 connections per transport, each followed by a clean exchange.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seeded_byte_chaos_between_real_transports() {
+    let seed = seed_from_env();
+    let mut rng = Rng::new(seed);
+    for via in vias() {
+        let mut rig = Rig::new(via).await;
+        for i in 0..40 {
+            let conn_seed = rng.next_u64();
+            let sizes: Vec<usize> = (0..between(&mut rng, 1, 30))
+                .map(|_| random_size(&mut rng).min(300 << 10))
+                .collect();
+            let what = format!("seed {seed} {via:?} connection {i} (seed {conn_seed}) {sizes:?}");
+            let _trail = Trail(what.clone());
+            watchdog(&what, byte_chaos(&mut rig, conn_seed, &sizes)).await;
+            watchdog(&what, rig.clean_exchange(if i % 10 == 0 { 1000 } else { 50 })).await;
+        }
     }
 }
 
-fn seed() -> u64 {
-    let seed = std::env::var("H7_CHAOS_SEED")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(7)
-        });
-    eprintln!("h7-chaos seed={seed}");
-    seed
+// ------------------------------------------------------------ random soak
+
+/// Uniform in `0..n` (`n > 0`).
+fn below(rng: &mut Rng, n: usize) -> usize {
+    rng.below(n as u64) as usize
+}
+
+/// Uniform in `lo..hi` (`hi > lo`).
+fn between(rng: &mut Rng, lo: usize, hi: usize) -> usize {
+    lo + below(rng, hi - lo)
 }
 
 /// Prints the case being run when a test panics inside it.
@@ -1000,10 +1067,10 @@ impl Drop for Trail {
 }
 
 fn random_size(rng: &mut Rng) -> usize {
-    match rng.below(100) {
-        0..70 => rng.range(1, 2048),
-        70..95 => rng.range(2048, 256 << 10),
-        _ => rng.range(1 << 20, BIG + 1),
+    match below(rng, 100) {
+        0..70 => between(rng, 1, 2048),
+        70..95 => between(rng, 2048, 256 << 10),
+        _ => between(rng, 1 << 20, BIG + 1),
     }
 }
 
@@ -1017,35 +1084,39 @@ enum Pick {
     Bytewise { sizes: Vec<usize> },
     DiesMidAccept(Plan),
     ListenerDies,
+    ByteChaos { seed: u64 },
 }
 
 /// One random fault on `rig`, then a clean exchange on a new dial.
 async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
-    let dir = if rng.below(2) == 0 { Dir::Up } else { Dir::Down };
-    let n = rng.range(1, 5);
+    let dir = if below(rng, 2) == 0 { Dir::Up } else { Dir::Down };
+    let n = between(rng, 1, 5);
     let sizes: Vec<usize> = (0..n).map(|_| random_size(rng)).collect();
     let ends = frame_ends(rig.via, dir, &batch(&sizes));
     let total = *ends.last().unwrap();
     let (start, end) = last_frame(&ends);
-    let pick = match rng.below(100) {
-        0..20 => Pick::Truncate {
-            at: rng.range(start + 1, end),
+    let pick = match below(rng, 100) {
+        0..15 => Pick::Truncate {
+            at: between(rng, start + 1, end),
         },
-        20..30 => Pick::HalfClose,
-        30..55 => Pick::Kill {
-            at: rng.below(total),
+        15..25 => Pick::HalfClose,
+        25..50 => Pick::Kill {
+            at: below(rng, total),
         },
-        55..70 => Pick::Stall {
-            at: rng.below(total),
-            pause: Duration::from_millis(rng.range(50, 1500) as u64),
-            patience: Duration::from_millis(rng.range(10, 300) as u64),
+        50..65 => Pick::Stall {
+            at: below(rng, total),
+            pause: Duration::from_millis(between(rng, 50, 1500) as u64),
+            patience: Duration::from_millis(between(rng, 10, 300) as u64),
         },
-        70..80 => Pick::Bytewise {
-            sizes: (0..rng.range(1, 8)).map(|_| rng.range(1, 4096)).collect(),
+        65..72 => Pick::Bytewise {
+            sizes: (0..between(rng, 1, 8)).map(|_| between(rng, 1, 4096)).collect(),
         },
-        80..95 => Pick::DiesMidAccept(if rig.via == Via::Ws && rng.below(2) == 0 {
-            let at = rng.below(200);
-            match rng.below(3) {
+        72..88 => Pick::ByteChaos {
+            seed: rng.next_u64(),
+        },
+        88..97 => Pick::DiesMidAccept(if rig.via == Via::Ws && below(rng, 2) == 0 {
+            let at = below(rng, 200);
+            match below(rng, 3) {
                 0 => Plan::Through {
                     up: Act::Kill { at },
                     down: Act::Pass,
@@ -1064,7 +1135,7 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
             }
         } else {
             Plan::DieMidAccept {
-                read: rng.below(80),
+                read: below(rng, 80),
             }
         }),
         _ => Pick::ListenerDies,
@@ -1095,6 +1166,7 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
         Pick::Bytewise { sizes } => bytewise(rig, dir, &sizes).await,
         Pick::DiesMidAccept(plan) => dial_dies(rig, plan).await,
         Pick::ListenerDies => listener_dies_with_a_dial_queued(rig).await,
+        Pick::ByteChaos { seed } => byte_chaos(rig, seed, &sizes).await,
     }
     let exchange = if iteration % 25 == 0 { 1000 } else { 100 };
     rig.clean_exchange(exchange).await;
@@ -1108,13 +1180,13 @@ async fn random_faults_soak() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(30);
-    let seed = seed();
+    let seed = seed_from_env();
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut workers = JoinSet::new();
     for w in 0..4u64 {
         let via = vias()[w as usize % vias().len()];
         workers.spawn(async move {
-            let mut rng = Rng(seed ^ w.wrapping_mul(0xA076_1D64_78BD_642F));
+            let mut rng = Rng::new(seed ^ w.wrapping_mul(0xA076_1D64_78BD_642F));
             let mut rig = Rig::new(via).await;
             let mut i = 0;
             while Instant::now() < deadline {
