@@ -17,7 +17,9 @@ use crate::error::StoreError;
 use crate::kernel::{Hash, WorkspaceRef};
 
 /// Temp file counter, shared by every `BlobStore` in the process so two
-/// stores on one space never pick the same temp name.
+/// stores on one space never pick the same temp name (a name that exists
+/// anyway, say left by another process with a reused pid, is skipped up to
+/// [`TEMP_RETRIES`] times).
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
 /// How many times a temp name that exists already is skipped.
@@ -27,6 +29,11 @@ const TEMP_RETRIES: u32 = 3;
 const KEY_FILE: &str = "WORKSPACE";
 
 /// Whose blobs: a workspace (all its revisions), or imported 0.5 data by path.
+///
+/// `Imported` is keyed by the path's text as given: `/a/b` and `/a/b/` (or
+/// `C:\A` and `c:\a` on Windows) are separate spaces, and two non-UTF-8
+/// paths that differ only in invalid bytes share one. The importer (Plan 13)
+/// must pass a canonical path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlobSpace {
     Workspace(WorkspaceRef),
@@ -51,8 +58,13 @@ pub fn workspace_key(space: &BlobSpace) -> String {
 }
 
 /// The blobs of one space. Keep one per space per process (the `Store`
-/// facade caches them): `open` clears `tmp/`, which would fail the write
-/// of another live store on the same space.
+/// facade caches them): `open` clears `tmp/`, which would fail a write that
+/// another live store on the same space has in flight at that moment. Two
+/// stores opened before either writes do not collide (the temp counter is
+/// process-wide).
+///
+/// On Unix blobs are created `0600` and the folders `0700`: blobs hold
+/// snapshots of user files, some of which (keys, `.env`) are private.
 #[derive(Debug)]
 pub struct BlobStore {
     root: PathBuf,
@@ -65,12 +77,24 @@ impl BlobStore {
         let key = space.key_text();
         let root = blobs_dir.join(workspace_key(space));
         let tmp = root.join("tmp");
-        fs::create_dir_all(&tmp)?;
+        let new_blobs_dir = make_dirs(blobs_dir)?;
+        make_dirs(&tmp)?;
         let name = root.join(KEY_FILE);
         match fs::read_to_string(&name) {
             Ok(found) if found == key => {}
             Ok(found) => return Err(StoreError::WorkspaceMismatch { path: root, found }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => atomic::write(&name, key.as_bytes())?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                // A new space: make `WORKSPACE`, `tmp/` and the space's own
+                // folder entry durable, up to a `blobs_dir` made just now.
+                atomic::write(&name, key.as_bytes())?;
+                sync_dir(&root)?;
+                sync_dir(blobs_dir)?;
+                if new_blobs_dir
+                    && let Some(parent) = blobs_dir.parent().filter(|p| !p.as_os_str().is_empty())
+                {
+                    sync_dir(parent)?;
+                }
+            }
             Err(e) => return Err(e.into()),
         }
         for entry in fs::read_dir(&tmp)?.flatten() {
@@ -90,6 +114,10 @@ impl BlobStore {
         self.root.join(&h[..2]).join(&h[2..])
     }
 
+    /// Whether a file exists for `hash`. It says nothing of the file's
+    /// health: a truncated blob counts, though [`BlobStore::put`] would
+    /// write it again and [`BlobStore::get`] would fail. To make sure a blob
+    /// is whole, `put` it (cheap when it is) instead of checking `has` first.
     pub fn has(&self, hash: &Hash) -> bool {
         self.path_of(hash).is_file()
     }
@@ -125,7 +153,8 @@ impl BlobStore {
         Ok(hash)
     }
 
-    /// The blob's bytes, checked against its hash; `None` if absent.
+    /// The blob's bytes, checked against its hash; `None` if absent. Reads
+    /// the whole blob into memory (a streaming reader may come later).
     pub fn get(&self, hash: &Hash) -> Result<Option<Vec<u8>>, StoreError> {
         let bytes = match fs::read(self.path_of(hash)) {
             Ok(b) => b,
@@ -154,7 +183,11 @@ impl BlobStore {
                 .root
                 .join("tmp")
                 .join(format!("{}-{n}.tmp", std::process::id()));
-            match File::options().write(true).create_new(true).open(&path) {
+            let mut options = File::options();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            match options.open(&path) {
                 Ok(f) => return Ok((path, f)),
                 Err(e) if retries < TEMP_RETRIES && e.kind() == io::ErrorKind::AlreadyExists => {
                     retries += 1;
@@ -188,14 +221,43 @@ impl BlobStore {
         let Some(dir) = dest.parent() else {
             return Err(io::Error::other("blob path has no folder"));
         };
-        fs::create_dir_all(dir)?;
+        let fresh = make_dirs(dir)?;
         match atomic::replace(tmp, &dest) {
             // Another writer of the same hash won the rename.
             Err(_) if self.is_settled(hash, len) => Ok(()),
             Err(e) => Err(e),
-            Ok(()) => atomic::sync_dir(dir),
+            Ok(()) => {
+                sync_dir(dir)?;
+                // The first blob of a prefix also needs the prefix folder's
+                // entry in the root to survive a crash.
+                if fresh {
+                    sync_dir(&self.root)?;
+                }
+                Ok(())
+            }
         }
     }
+}
+
+/// Creates `dir` and its missing parents (`0700` on Unix); true when `dir`
+/// did not exist before.
+fn make_dirs(dir: &Path) -> io::Result<bool> {
+    if dir.is_dir() {
+        return Ok(false);
+    }
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)?;
+    Ok(true)
+}
+
+/// [`atomic::sync_dir`], recorded for the tests of this module.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::SYNCED.with(|s| s.borrow_mut().push(dir.to_path_buf()));
+    atomic::sync_dir(dir)
 }
 
 /// Copies `input` to `out` in 64 KiB chunks, feeding `hasher` too, then
@@ -217,4 +279,96 @@ fn copy_hashing(input: &mut File, out: &mut File, hasher: &mut blake3::Hasher) -
     }
     out.sync_all()?;
     Ok(total)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The folders [`sync_dir`] synced on this thread.
+        pub(super) static SYNCED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn take_synced() -> Vec<PathBuf> {
+        SYNCED.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    fn space() -> BlobSpace {
+        BlobSpace::Workspace("ws://o/n/w".parse().unwrap())
+    }
+
+    #[test]
+    fn opening_a_new_space_syncs_its_folder_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = dir.path().join("blobs");
+        take_synced();
+        let b = BlobStore::open(&blobs, &space()).unwrap();
+        let synced = take_synced();
+        assert!(synced.contains(&b.root().to_path_buf()), "{synced:?}");
+        assert!(synced.contains(&blobs), "{synced:?}");
+        assert!(synced.contains(&dir.path().to_path_buf()), "{synced:?}");
+        // Reopening an existing space syncs nothing.
+        drop(b);
+        BlobStore::open(&blobs, &space()).unwrap();
+        assert!(take_synced().is_empty());
+    }
+
+    #[test]
+    fn the_first_blob_of_a_prefix_syncs_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = BlobStore::open(dir.path(), &space()).unwrap();
+        let first = b"first".as_slice();
+        let prefix = &Hash::of(first).to_string()[..2];
+        // Another blob with the same 2-hex prefix.
+        let second = (0u32..)
+            .map(|i| format!("other {i}").into_bytes())
+            .find(|c| &Hash::of(c).to_string()[..2] == prefix)
+            .unwrap();
+        take_synced();
+        b.put(first).unwrap();
+        let synced = take_synced();
+        assert!(synced.contains(&b.root().join(prefix)), "{synced:?}");
+        assert!(synced.contains(&b.root().to_path_buf()), "{synced:?}");
+        b.put(&second).unwrap();
+        assert_eq!(take_synced(), vec![b.root().join(prefix)]);
+        // A dedupe hit syncs nothing.
+        b.put(first).unwrap();
+        assert!(take_synced().is_empty());
+    }
+
+    #[test]
+    fn a_temp_name_that_exists_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = BlobStore::open(dir.path(), &space()).unwrap();
+        let next = NEXT.load(Ordering::Relaxed);
+        let pid = std::process::id();
+        for n in next..next + u64::from(TEMP_RETRIES) {
+            fs::write(b.root().join("tmp").join(format!("{pid}-{n}.tmp")), b"x").unwrap();
+        }
+        let h = b.put(b"skips taken names").unwrap();
+        assert_eq!(b.get(&h).unwrap().unwrap(), b"skips taken names");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blobs_and_their_folders_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = dir.path().join("blobs");
+        let b = BlobStore::open(&blobs, &space()).unwrap();
+        let h = b.put(b"secret").unwrap();
+        let src = dir.path().join("src");
+        fs::write(&src, b"secret too").unwrap();
+        let h2 = b.put_file(&src).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&b.path_of(&h)), 0o600);
+        assert_eq!(mode(&b.path_of(&h2)), 0o600);
+        assert_eq!(mode(b.path_of(&h).parent().unwrap()), 0o700);
+        assert_eq!(mode(b.root()), 0o700);
+        assert_eq!(mode(&b.root().join("tmp")), 0o700);
+        assert_eq!(mode(&blobs), 0o700);
+    }
 }
