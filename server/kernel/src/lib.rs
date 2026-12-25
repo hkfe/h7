@@ -5,7 +5,9 @@
 
 mod hash;
 mod hexstr;
+mod msgid;
 pub mod pb;
 mod text;
 
 pub use hash::{Hash, HashError};
+pub use msgid::{MsgId, MsgIdError, MsgIdGen};
