@@ -80,12 +80,15 @@ fn check(runtime: &str) {
     // The burst outlasts several sync windows: the syncer ran inside it,
     // yet almost no send shared a window's fsync.
     let in_burst = v["syncs_in_burst"].as_f64().unwrap();
-    assert!(in_burst > 0.0, "{runtime}: the syncer never ran in the burst");
+    assert!(
+        in_burst > 0.0,
+        "{runtime}: the syncer never ran in the burst"
+    );
     assert!(v["burst_windows"].as_f64().unwrap() >= 4.0);
     let syncs = v["syncs_on_send_path"].as_f64().unwrap();
     assert!(syncs < 0.05, "{runtime}: {syncs} syncs per send");
     assert_eq!(
-        v["meta"]["measure_thread"], "tokio-runtime-worker",
+        v["meta"]["measure_thread"], "bench-worker",
         "{runtime}: phases must measure from a worker, not the block_on thread"
     );
     assert!(v["startup_ms"].as_f64().unwrap() > 0.0);

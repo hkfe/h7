@@ -38,6 +38,9 @@ const PHASES: &[&str] = &[
     "startup",
 ];
 
+/// Name of the runtime's worker threads, recorded as `meta.measure_thread`.
+const WORKER: &str = "bench-worker";
+
 /// The busy-thread counts `send_accepted_*` is measured at.
 const BUSY: [usize; 3] = [1, 10, 50];
 
@@ -117,6 +120,7 @@ fn main() -> ExitCode {
     };
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .thread_name(WORKER)
         .build()
     {
         Ok(rt) => rt,
@@ -175,7 +179,7 @@ async fn run(args: Args) -> anyhow::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let load_start = rig::proc_line("/proc/loadavg");
-    // Which thread the phases measure from ("tokio-runtime-worker", not "main").
+    // Which thread the phases measure from (`WORKER`, not "main").
     let measure_thread = std::thread::current().name().map(str::to_owned);
     let rss = if rig::rss_kb().is_some() {
         "VmRSS after malloc_trim(0)"

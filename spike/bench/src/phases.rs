@@ -686,7 +686,10 @@ mod tests {
         }
         let stop = Arc::new(AtomicBool::new(false));
         assert!(bail_early(&stop).is_err());
-        assert!(stop.load(Ordering::Relaxed), "load tasks would keep running");
+        assert!(
+            stop.load(Ordering::Relaxed),
+            "load tasks would keep running"
+        );
     }
 
     #[test]
