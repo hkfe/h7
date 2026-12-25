@@ -143,7 +143,10 @@ pub fn emit(ir: &Ir) -> String {
 
 /// Every event: validation refuses secrets in events, and the filter stays as a second guard.
 fn plugin_events<'a>(ir: &Ir, s: &'a Service) -> Vec<&'a Event> {
-    s.events.iter().filter(|e| !ir.message_has_secret(&s.key, &e.message)).collect()
+    s.events
+        .iter()
+        .filter(|e| !ir.message_has_secret(&s.key, &e.message))
+        .collect()
 }
 
 fn has_table(ir: &Ir, s: &Service) -> bool {
@@ -198,7 +201,9 @@ fn is_message(ir: &Ir, t: &TypeRef) -> bool {
 /// An expression of type `mlua::Result<mlua::Value>`; `r` is an expression of type `&T`.
 fn value_of(ir: &Ir, t: &TypeRef, r: &str) -> String {
     match t {
-        TypeRef::Scalar(Scalar::String | Scalar::Address) => format!("({r}).as_str().into_lua(lua)"),
+        TypeRef::Scalar(Scalar::String | Scalar::Address) => {
+            format!("({r}).as_str().into_lua(lua)")
+        }
         TypeRef::Scalar(Scalar::Bytes) => format!("bytes_value(lua, {r})"),
         TypeRef::Scalar(_) => format!("(*{r}).into_lua(lua)"),
         TypeRef::Named { service, name } => {
@@ -218,7 +223,10 @@ fn value_of(ir: &Ir, t: &TypeRef, r: &str) -> String {
 fn field_to(ir: &Ir, f: &IrField) -> String {
     let access = format!("m.{}", rust_ident(&f.name));
     if f.ty.optional || is_message(ir, &f.ty.ty) {
-        format!("match &{access} {{ Some(x) => {}?, None => mlua::Value::Nil }}", value_of(ir, &f.ty.ty, "x"))
+        format!(
+            "match &{access} {{ Some(x) => {}?, None => mlua::Value::Nil }}",
+            value_of(ir, &f.ty.ty, "x")
+        )
     } else {
         format!("{}?", value_of(ir, &f.ty.ty, &format!("&{access}")))
     }
@@ -237,8 +245,14 @@ fn arg_of(ir: &Ir, t: &TypeRef, v: &str, what: &str) -> String {
                 format!("{}(lua, {v}, {what})", from_lua_fn(k, name))
             }
         }
-        TypeRef::List(i) => format!("list_arg(lua, {v}, {what}, |lua, x, what| {})", arg_of(ir, i, "x", "what")),
-        TypeRef::Map(i) => format!("map_arg(lua, {v}, {what}, |lua, x, what| {})", arg_of(ir, i, "x", "what")),
+        TypeRef::List(i) => format!(
+            "list_arg(lua, {v}, {what}, |lua, x, what| {})",
+            arg_of(ir, i, "x", "what")
+        ),
+        TypeRef::Map(i) => format!(
+            "map_arg(lua, {v}, {what}, |lua, x, what| {})",
+            arg_of(ir, i, "x", "what")
+        ),
     }
 }
 
@@ -256,45 +270,91 @@ fn field_from(ir: &Ir, f: &IrField, v: &str, what: &str) -> String {
 }
 
 fn enum_fns(o: &mut String, s: &Service, e: &Enum) {
-    let names = e.values.iter().map(|v| v.name.as_str()).collect::<Vec<_>>().join(", ");
-    let _ = writeln!(o, "    pub fn {}(v: i32) -> &'static str {{\n        match v {{", enum_str_fn(&s.key, &e.name));
+    let names = e
+        .values
+        .iter()
+        .map(|v| v.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(
+        o,
+        "    pub fn {}(v: i32) -> &'static str {{\n        match v {{",
+        enum_str_fn(&s.key, &e.name)
+    );
     for v in &e.values {
         let _ = writeln!(o, "            {} => {:?},", v.n, v.name);
     }
     o.push_str("            _ => \"unspecified\",\n        }\n    }\n\n");
-    let _ = writeln!(o, "    pub fn {}(lua: &mlua::Lua, v: mlua::Value, what: &str) -> mlua::Result<i32> {{", enum_from_fn(&s.key, &e.name));
+    let _ = writeln!(
+        o,
+        "    pub fn {}(lua: &mlua::Lua, v: mlua::Value, what: &str) -> mlua::Result<i32> {{",
+        enum_from_fn(&s.key, &e.name)
+    );
     o.push_str("        let s: String = arg(lua, v, what)?;\n        match s.as_str() {\n");
     for v in &e.values {
         let _ = writeln!(o, "            {:?} => Ok({}),", v.name, v.n);
     }
-    let _ = writeln!(o, "            other => Err(bad_argument(what, format!(\"`{{other}}` is not one of {names}\"))),");
+    let _ = writeln!(
+        o,
+        "            other => Err(bad_argument(what, format!(\"`{{other}}` is not one of {names}\"))),"
+    );
     o.push_str("        }\n    }\n\n");
 }
 
 fn to_lua(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
-    let _ = writeln!(o, "    pub fn {}(lua: &mlua::Lua, m: &pb::{}::{}) -> mlua::Result<mlua::Value> {{", to_lua_fn(&s.key, &m.name), s.key, m.name);
+    let _ = writeln!(
+        o,
+        "    pub fn {}(lua: &mlua::Lua, m: &pb::{}::{}) -> mlua::Result<mlua::Value> {{",
+        to_lua_fn(&s.key, &m.name),
+        s.key,
+        m.name
+    );
     o.push_str("        let t = lua.create_table()?;\n");
     for f in &m.fields {
-        let _ = writeln!(o, "        t.raw_set({:?}, {})?;", lua_name(&f.name), field_to(ir, f));
+        let _ = writeln!(
+            o,
+            "        t.raw_set({:?}, {})?;",
+            lua_name(&f.name),
+            field_to(ir, f)
+        );
     }
     o.push_str("        Ok(mlua::Value::Table(t))\n    }\n\n");
 }
 
 fn from_lua(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
-    let _ = writeln!(o, "    pub fn {}(lua: &mlua::Lua, v: mlua::Value, what: &str) -> mlua::Result<pb::{}::{}> {{", from_lua_fn(&s.key, &m.name), s.key, m.name);
+    let _ = writeln!(
+        o,
+        "    pub fn {}(lua: &mlua::Lua, v: mlua::Value, what: &str) -> mlua::Result<pb::{}::{}> {{",
+        from_lua_fn(&s.key, &m.name),
+        s.key,
+        m.name
+    );
     o.push_str("        let t = table_arg(v, what)?;\n");
     let _ = writeln!(o, "        Ok(pb::{}::{} {{", s.key, m.name);
     for f in &m.fields {
         let key = lua_name(&f.name);
         let value = format!("t.raw_get::<mlua::Value>({key:?})?");
-        let _ = writeln!(o, "            {}: {},", rust_ident(&f.name), field_from(ir, f, &value, &format!("{key:?}")));
+        let _ = writeln!(
+            o,
+            "            {}: {},",
+            rust_ident(&f.name),
+            field_from(ir, f, &value, &format!("{key:?}"))
+        );
     }
     o.push_str("        })\n    }\n\n");
 }
 
 fn decode_head(o: &mut String, s: &Service, m: &Message) {
-    let _ = writeln!(o, "    pub fn {}(lua: &mlua::Lua, bytes: &[u8]) -> mlua::Result<mlua::MultiValue> {{", decode_fn(&s.key, &m.name));
-    let _ = writeln!(o, "        let m = <pb::{}::{} as prost::Message>::decode(bytes).map_err(bad_reply)?;", s.key, m.name);
+    let _ = writeln!(
+        o,
+        "    pub fn {}(lua: &mlua::Lua, bytes: &[u8]) -> mlua::Result<mlua::MultiValue> {{",
+        decode_fn(&s.key, &m.name)
+    );
+    let _ = writeln!(
+        o,
+        "        let m = <pb::{}::{} as prost::Message>::decode(bytes).map_err(bad_reply)?;",
+        s.key, m.name
+    );
 }
 
 fn reply_decoder(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
@@ -305,7 +365,11 @@ fn reply_decoder(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
             let _ = writeln!(o, "        Ok(one({}))", field_to(ir, f));
         }
         _ => {
-            let _ = writeln!(o, "        Ok(one({}(lua, &m)?))", to_lua_fn(&s.key, &m.name));
+            let _ = writeln!(
+                o,
+                "        Ok(one({}(lua, &m)?))",
+                to_lua_fn(&s.key, &m.name)
+            );
         }
     }
     o.push_str("    }\n\n");
@@ -313,25 +377,51 @@ fn reply_decoder(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
 
 fn event_decoder(o: &mut String, ir: &Ir, s: &Service, m: &Message) {
     decode_head(o, s, m);
-    let values = m.fields.iter().map(|f| field_to(ir, f)).collect::<Vec<_>>().join(", ");
+    let values = m
+        .fields
+        .iter()
+        .map(|f| field_to(ir, f))
+        .collect::<Vec<_>>()
+        .join(", ");
     let _ = writeln!(o, "        Ok(mlua::MultiValue::from_vec(vec![{values}]))");
     o.push_str("    }\n\n");
 }
 
 fn table(o: &mut String, ir: &Ir, s: &Service) {
-    let _ = writeln!(o, "    /// The table `h7:GetService({:?})` returns.", s.name);
-    let _ = writeln!(o, "    pub fn {}_table(lua: &mlua::Lua, bridge: Arc<dyn LuauBridge>) -> mlua::Result<mlua::Table> {{", s.key);
+    let _ = writeln!(
+        o,
+        "    /// The table `h7:GetService({:?})` returns.",
+        s.name
+    );
+    let _ = writeln!(
+        o,
+        "    pub fn {}_table(lua: &mlua::Lua, bridge: Arc<dyn LuauBridge>) -> mlua::Result<mlua::Table> {{",
+        s.key
+    );
     o.push_str("        let t = lua.create_table()?;\n");
     for c in &s.calls {
-        let Some(req) = s.message(&c.request) else { continue };
+        let Some(req) = s.message(&c.request) else {
+            continue;
+        };
         let verb = if c.stream { "stream" } else { "call" };
         o.push_str("        {\n            let bridge = Arc::clone(&bridge);\n");
-        o.push_str("            let f = lua.create_function(move |lua, args: mlua::MultiValue| {\n");
+        o.push_str(
+            "            let f = lua.create_function(move |lua, args: mlua::MultiValue| {\n",
+        );
         o.push_str("                let mut args = args.into_iter();\n                let _self = args.next();\n");
-        let _ = writeln!(o, "                let req = pb::{}::{} {{", s.key, c.request);
+        let _ = writeln!(
+            o,
+            "                let req = pb::{}::{} {{",
+            s.key, c.request
+        );
         for f in &req.fields {
             let what = format!("{:?}", f.name);
-            let _ = writeln!(o, "                    {}: {},", rust_ident(&f.name), field_from(ir, f, "args.next().unwrap_or(mlua::Value::Nil)", &what));
+            let _ = writeln!(
+                o,
+                "                    {}: {},",
+                rust_ident(&f.name),
+                field_from(ir, f, "args.next().unwrap_or(mlua::Value::Nil)", &what)
+            );
         }
         o.push_str("                };\n");
         let _ = writeln!(
@@ -341,7 +431,11 @@ fn table(o: &mut String, ir: &Ir, s: &Service) {
             decode_fn(&s.key, &c.reply)
         );
         o.push_str("            })?;\n");
-        let _ = writeln!(o, "            t.raw_set({:?}, f)?;", c.name.to_upper_camel_case());
+        let _ = writeln!(
+            o,
+            "            t.raw_set({:?}, f)?;",
+            c.name.to_upper_camel_case()
+        );
         o.push_str("        }\n");
     }
     for e in plugin_events(ir, s) {
@@ -360,7 +454,11 @@ fn service_table_fn(o: &mut String, ir: &Ir) {
     o.push_str("    /// `h7:GetService(name)`: the service's table, or None when no service has that name.\n");
     o.push_str("    pub fn service_table(lua: &mlua::Lua, name: &str, bridge: Arc<dyn LuauBridge>) -> mlua::Result<Option<mlua::Table>> {\n        match name {\n");
     for s in ir.services.iter().filter(|s| has_table(ir, s)) {
-        let _ = writeln!(o, "            {:?} => {}_table(lua, bridge).map(Some),", s.name, s.key);
+        let _ = writeln!(
+            o,
+            "            {:?} => {}_table(lua, bridge).map(Some),",
+            s.name, s.key
+        );
     }
     o.push_str("            _ => Ok(None),\n        }\n    }\n");
 }
