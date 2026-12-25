@@ -348,3 +348,139 @@ fn placeholder_grammar() {
     assert!(placeholders("a { b").is_err());
     assert!(placeholders("{Id}").is_err());
 }
+
+#[track_caller]
+fn says(problems: &[String], words: &str) {
+    assert!(
+        problems.iter().any(|p| p.contains(words)),
+        "no problem saying {words:?} in {problems:#?}"
+    );
+}
+
+#[test]
+fn names_that_generate_the_same_identifier() {
+    says(
+        &one(
+            "[types.A.fields]\nfoo_1 = { n = 1, type = \"string\" }\nfoo1 = { n = 2, type = \"string\" }\n",
+        ),
+        "both become `Foo1`",
+    );
+    says(
+        &one("[enums.E]\nvalues = { a_1 = 1, a1 = 2 }\n"),
+        "both become `A1`",
+    );
+    let p = one(
+        "[errors.x_1]\nmessage = \"x\"\nnext = \"y\"\n[errors.x1]\nmessage = \"x\"\nnext = \"y\"\n[calls.c]\nerrors = [\"h7/x_1\", \"h7/x1\"]\n",
+    );
+    says(&p, "both become `X1`");
+    has(
+        &one("[errors.other]\nmessage = \"x\"\nnext = \"y\"\n[calls.c]\nerrors = [\"h7/other\"]\n"),
+        "errors.other",
+        "catch-all",
+    );
+}
+
+#[test]
+fn every_rule_has_a_test() {
+    has(
+        &one("[enums.e]\nvalues = { a = 1 }\n"),
+        "enums.e",
+        "PascalCase",
+    );
+    has(
+        &one("[nodes.n]\npath = \"t/x\"\nvisibility = \"replicated\"\n"),
+        "nodes.n",
+        "PascalCase",
+    );
+    has(
+        &one("[events.E]\nvisibility = \"server-only\"\n"),
+        "events.E",
+        "snake_case",
+    );
+    has(
+        &one("[remotes.R]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\n"),
+        "remotes.R",
+        "snake_case",
+    );
+    has(
+        &one("[errors.E]\nmessage = \"x\"\nnext = \"y\"\n"),
+        "errors.E",
+        "snake_case",
+    );
+    has(
+        &one("[types.A]\nfields = {}\n[enums.A]\nvalues = { a = 1 }\n"),
+        "enums.A",
+        "share",
+    );
+    has(
+        &one(
+            "[errors.e]\nmessage = \"x\"\nnext = \"y\"\nfields = { type = { n = 1, type = \"string\" } }\n",
+        ),
+        "errors.e.fields.type",
+        "cannot name",
+    );
+    has(
+        &one(
+            "[errors.e]\nmessage = \"no {b}\"\nnext = \"y\"\nfields = { b = { n = 1, type = \"bytes\" } }\n",
+        ),
+        "errors.e.message",
+        "not bytes",
+    );
+    has(
+        &one("[errors.e]\nmessage = \" \"\nnext = \"y\"\n"),
+        "errors.e",
+        "a message and a next step",
+    );
+    has(
+        &one("[nodes.N]\npath = \"T/x\"\nvisibility = \"replicated\"\n"),
+        "nodes.N.path",
+        "kind/id",
+    );
+    has(
+        &one("[nodes.N]\npath = \"t/{Bad}\"\nvisibility = \"replicated\"\n"),
+        "nodes.N.path",
+        "kind/id",
+    );
+}
+
+#[test]
+fn node_paths_are_unambiguous() {
+    has(
+        &one("[nodes.N]\npath = \"t/{id}/u/{id}\"\nvisibility = \"replicated\"\n"),
+        "nodes.N.path",
+        "appears twice",
+    );
+    says(
+        &one(
+            "[nodes.M]\npath = \"t/{id}\"\nvisibility = \"replicated\"\n[nodes.N]\npath = \"t/{key}\"\nvisibility = \"replicated\"\n",
+        ),
+        "matches the same addresses as node",
+    );
+    let two = problems(&[
+        (
+            "a.toml",
+            "[service]\nname = \"A\"\nkey = \"a\"\nversion = \"1.0.0\"\ndoc = \"\"\n[nodes.N]\npath = \"x/{id}\"\nvisibility = \"replicated\"\n",
+        ),
+        (
+            "b.toml",
+            "[service]\nname = \"B\"\nkey = \"b\"\nversion = \"1.0.0\"\ndoc = \"\"\n[nodes.N]\npath = \"x/{id}\"\nvisibility = \"replicated\"\n",
+        ),
+    ]);
+    has(&two, "nodes.N.path", "node `a.N`");
+}
+
+#[test]
+fn a_call_and_a_remote_do_not_share_a_tool() {
+    let remote = "[remotes.ping]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\n";
+    has(
+        &one(&format!("[calls.ping]\n{remote}")),
+        "remotes.ping.requires.tool",
+        "same tool `t:ping`",
+    );
+    assert_eq!(
+        one(&format!(
+            "[calls.ping]\nrequires = {{ tool = \"t:call_ping\" }}\n{remote}"
+        )),
+        Vec::<String>::new()
+    );
+}

@@ -24,7 +24,34 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
         service(ir, s, &mut d);
     }
     cycles(ir, &mut d);
+    node_paths_unique(ir, &mut d);
     d
+}
+
+/// Names that differ only where heck drops an underscore (`foo_1`, `foo1`)
+/// become one generated name (`Foo1`): a Luau key, a prost variant, an error
+/// variant. Report each later one against the first.
+fn pascal_unique<'a>(
+    file: &str,
+    names: impl IntoIterator<Item = (&'a str, String)>,
+    d: &mut Vec<Diag>,
+) {
+    let mut made: BTreeMap<String, &str> = BTreeMap::new();
+    for (name, at) in names {
+        let pascal = name.to_upper_camel_case();
+        match made.get(pascal.as_str()) {
+            Some(prev) => d.push(Diag::new(
+                file,
+                at,
+                format!(
+                    "`{name}` and `{prev}` both become `{pascal}` in generated code; rename one"
+                ),
+            )),
+            None => {
+                made.insert(pascal, name);
+            }
+        }
+    }
 }
 
 pub fn is_pascal(s: &str) -> bool {
@@ -121,6 +148,13 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 f,
                 format!("errors.{}", e.name),
                 "error names are snake_case",
+            ));
+        }
+        if e.name.to_upper_camel_case() == "Other" {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "`other` is the generated catch-all error variant; pick another name",
             ));
         }
         if !e.code.strip_prefix("h7/").is_some_and(is_snake) {
@@ -232,6 +266,16 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                 d.push(Diag::new(f, at, format!("number {} is used twice", v.n)));
             }
         }
+        pascal_unique(
+            f,
+            e.values.iter().map(|v| {
+                (
+                    v.name.as_str(),
+                    format!("enums.{}.values.{}", e.name, v.name),
+                )
+            }),
+            d,
+        );
     }
     for n in &s.nodes {
         if !is_pascal(&n.name) {
@@ -313,6 +357,27 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     format!("`{code}` is not declared in any schema file"),
                 ));
             }
+        }
+    }
+    pascal_unique(
+        f,
+        s.errors(ir)
+            .into_iter()
+            .map(|e| (e.name.as_str(), format!("errors.{}", e.name))),
+        d,
+    );
+    for c in &s.calls {
+        if let Some(r) = s.remotes.iter().find(|r| r.name == c.name)
+            && c.requires.tool == r.requires.tool
+        {
+            d.push(Diag::new(
+                f,
+                format!("remotes.{}.requires.tool", r.name),
+                format!(
+                    "call `{}` has the same tool `{}`, so a grant for one allows the other; set a tool on one",
+                    c.name, r.requires.tool
+                ),
+            ));
         }
     }
     for m in &s.messages {
@@ -437,6 +502,13 @@ fn fields(ir: &Ir, file: &str, m: &Message, d: &mut Vec<Diag>) {
         }
         resolve(ir, file, &at, &fl.ty.ty, d);
     }
+    pascal_unique(
+        file,
+        m.fields
+            .iter()
+            .map(|fl| (fl.name.as_str(), format!("{}.{}", m.schema_path(), fl.name))),
+        d,
+    );
 }
 
 fn resolve(ir: &Ir, file: &str, at: &str, t: &TypeRef, d: &mut Vec<Diag>) {
@@ -504,6 +576,50 @@ fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
             format!("nodes.{}.path", n.name),
             "`node` is a reserved address kind (it names a machine, Plan 1A); pick another kind",
         ));
+    }
+    let mut names = BTreeSet::new();
+    for id in segs.iter().skip(1).step_by(2) {
+        if let Some(p) = id.strip_prefix('{').and_then(|x| x.strip_suffix('}'))
+            && !names.insert(p)
+        {
+            d.push(Diag::new(
+                file,
+                format!("nodes.{}.path", n.name),
+                format!("`{{{p}}}` appears twice in `{}`", n.path),
+            ));
+        }
+    }
+}
+
+/// An address maps to one node: no two nodes, in any service, may share a
+/// path pattern once placeholder names are ignored (spec 9.2).
+fn node_paths_unique(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for s in &ir.services {
+        for n in &s.nodes {
+            let pattern = n
+                .path
+                .split('/')
+                .map(|seg| {
+                    if seg.starts_with('{') && seg.ends_with('}') {
+                        "{}"
+                    } else {
+                        seg
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            let here = format!("{}.{}", s.key, n.name);
+            if let Some(prev) = seen.get(&pattern) {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("nodes.{}.path", n.name),
+                    format!("`{}` matches the same addresses as node `{prev}`", n.path),
+                ));
+            } else {
+                seen.insert(pattern, here);
+            }
+        }
     }
 }
 
