@@ -95,6 +95,8 @@ fn an_answered_permission_is_not_cancelled_at_the_end() {
             ..
         }
     ));
+    // Answered by the user: the parser must not answer it a second time.
+    assert!(parser.take_replies().is_empty());
 }
 
 #[test]
@@ -151,6 +153,110 @@ fn a_failed_or_stopped_prompt_says_why() {
 fn junk_is_a_coded_warning() {
     let events = bodies(Lines::new(AcpParser::new(None)).feed(b"{oops\n"));
     assert!(
-        matches!(&events[..], [EventBody::Notice { code: Some(c), .. }] if c == codes::BAD_LINE)
+        matches!(&events[..], [EventBody::Notice { code: Some(c), cause: Some(cause), .. }] if c == codes::BAD_LINE && cause.contains("not JSON"))
     );
+}
+
+const PERMISSION_5: &[u8] = br#"{"jsonrpc":"2.0","id":5,"method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1"},"options":[{"optionId":"a","kind":"allow_once"}]}}
+"#;
+
+fn ended(events: &[EventBody]) -> Option<TurnStatus> {
+    events.iter().find_map(|e| match e {
+        EventBody::TurnEnded { status, .. } => Some(*status),
+        _ => None,
+    })
+}
+
+fn has_code(events: &[EventBody], code: &str) -> bool {
+    events
+        .iter()
+        .any(|e| matches!(e, EventBody::Notice { code: Some(c), .. } if c == code))
+}
+
+#[test]
+fn output_ending_mid_turn_fails_the_turn_and_withdraws_its_approvals() {
+    let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+    parser.feed(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","title":"cat notes","kind":"execute","status":"pending","rawInput":{"command":"cat notes"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}
+"#);
+    parser.feed(PERMISSION_5);
+    let end = bodies(parser.finish());
+    assert!(matches!(&end[0], EventBody::ApprovalCancelled { request_id } if request_id == "acp-n5"));
+    assert!(end.iter().any(|e| matches!(e, EventBody::ToolResult { id, is_error: true, .. } if id == "c1")));
+    assert!(end.iter().any(|e| matches!(e, EventBody::Notice { level: Level::Error, code: Some(c), text, .. } if c == codes::TURN_FAILED && text.contains("output ended"))));
+    assert_eq!(ended(&end), Some(TurnStatus::Failed));
+    // The pipe is gone: no cancelled answer is queued for it.
+    assert!(parser.take_replies().is_empty());
+    assert!(parser.handler().pending("acp-n5").is_none());
+}
+
+#[test]
+fn output_ending_after_a_prompt_with_no_reply_fails_the_turn() {
+    let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+    parser.handler_mut().prompt_sent(RpcId::Num(2));
+    let end = bodies(parser.finish());
+    assert!(matches!(&end[0], EventBody::TurnStarted));
+    assert!(has_code(&end, codes::TURN_FAILED));
+    assert_eq!(ended(&end), Some(TurnStatus::Failed));
+}
+
+#[test]
+fn output_ending_between_turns_says_nothing() {
+    let mut idle = Lines::new(AcpParser::new(Some("s1".into())));
+    assert!(idle.finish().is_empty());
+    let mut done = Lines::new(AcpParser::new(Some("s1".into())));
+    done.feed(br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}}
+{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}
+"#);
+    assert!(done.finish().is_empty());
+}
+
+#[test]
+fn an_open_permission_is_pending_and_a_duplicate_is_cancelled_unseen() {
+    let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+    parser.feed(PERMISSION_5);
+    let (id, options) = parser.handler().pending("acp-n5").unwrap();
+    assert_eq!((id, options[0].id.as_str()), (&RpcId::Num(5), "a"));
+    assert!(parser.handler().pending("acp-n6").is_none());
+    assert!(parser.take_replies().is_empty());
+    // The same JSON-RPC id again while it is open: answered, not shown.
+    assert!(parser.feed(PERMISSION_5).is_empty());
+    assert_eq!(
+        replies(&mut parser),
+        [json!({"jsonrpc": "2.0", "id": 5, "result": {"outcome": {"outcome": "cancelled"}}})]
+    );
+    assert!(parser.handler().pending("acp-n5").is_some());
+}
+
+#[test]
+fn a_permission_for_another_session_is_refused() {
+    let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+    assert!(parser.feed(br#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"other","toolCall":{"toolCallId":"c"}}}
+"#).is_empty());
+    let sent = replies(&mut parser);
+    assert_eq!((sent[0]["id"].clone(), sent[0]["error"]["code"].clone()), (json!(7), json!(-32601)));
+    assert!(parser.handler().pending("acp-n7").is_none());
+}
+
+#[test]
+fn a_prompt_reply_with_no_stop_reason_fails_the_turn() {
+    let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+    parser.handler_mut().prompt_sent(RpcId::Num(2));
+    let events = bodies(parser.feed(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n"));
+    assert!(has_code(&events, codes::TURN_FAILED));
+    assert_eq!(ended(&events), Some(TurnStatus::Failed));
+}
+
+#[test]
+fn stop_reasons_that_cut_the_turn_short_are_coded_warnings() {
+    for reason in ["refusal", "max_tokens", "max_turn_requests"] {
+        let mut parser = Lines::new(AcpParser::new(Some("s1".into())));
+        let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"stopReason\":\"{reason}\"}}}}\n");
+        let events = bodies(parser.feed(line.as_bytes()));
+        assert!(
+            events.iter().any(|e| matches!(e, EventBody::Notice { level: Level::Warn, code: Some(c), text, .. } if c == codes::TURN_STOPPED && text.contains(reason))),
+            "{reason}"
+        );
+        assert_eq!(ended(&events), Some(TurnStatus::Completed), "{reason}");
+    }
 }

@@ -20,6 +20,8 @@ pub struct AcpParser {
     replies: Vec<String>,
     /// Replies to H7's own requests, for Plan 6B.
     responses: Vec<RpcResponse>,
+    /// The agent streamed something of a turn that has not ended.
+    streaming: bool,
 }
 
 impl AcpParser {
@@ -59,7 +61,9 @@ impl AcpParser {
         match message {
             RpcMessage::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
-                    self.mapper.update(&params["update"])
+                    let events = self.mapper.update(&params["update"]);
+                    self.streaming |= !events.is_empty();
+                    events
                 } else {
                     Vec::new()
                 }
@@ -107,6 +111,7 @@ impl AcpParser {
             self.replies.push(rpc::response(&id, cancelled(), true));
             return Vec::new();
         }
+        self.streaming = true;
         let mut events = self.mapper.flush();
         let (tool, input) = self.mapper.permission_tool(&params["toolCall"]);
         self.permissions
@@ -128,6 +133,7 @@ impl AcpParser {
             },
             Err(error) => (error.message.clone(), true),
         };
+        self.streaming = false;
         let mut events = Vec::new();
         let mut open: Vec<(String, RpcId)> = self
             .permissions
@@ -185,12 +191,33 @@ impl LineHandler for AcpParser {
         }
         let bodies = match rpc::parse(line) {
             Ok(message) => self.message(message),
-            Err(_) => vec![EventBody::warn(
-                codes::BAD_LINE,
-                "skipped a line from the ACP agent that is not JSON-RPC".into(),
-            )],
+            Err(error) => vec![
+                EventBody::warn(
+                    codes::BAD_LINE,
+                    "skipped a line from the ACP agent that is not JSON-RPC".into(),
+                )
+                .with_cause(error.to_string()),
+            ],
         };
         bodies.into_iter().map(BackendEvent::main).collect()
+    }
+
+    /// The agent's output ended mid-turn: the turn fails, its open
+    /// approvals are withdrawn and its open tool calls end as errors.
+    fn end(&mut self) -> Vec<BackendEvent> {
+        if self.prompt.is_none() && self.permissions.is_empty() && !self.streaming {
+            return Vec::new();
+        }
+        self.prompt = None;
+        let queued = self.replies.len();
+        let events = self.finish_turn(Err(RpcError {
+            code: -32000,
+            message: "the agent's output ended".into(),
+            data: None,
+        }));
+        // The pipe is gone: nothing can carry the cancelled answers.
+        self.replies.truncate(queued);
+        events.into_iter().map(BackendEvent::main).collect()
     }
 
     fn take_replies(&mut self) -> Vec<String> {
