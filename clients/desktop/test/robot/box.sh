@@ -5,6 +5,10 @@
 #
 #   test/robot/box.sh [file ...]     from clients/desktop
 set -uo pipefail
+for tool in xvfb-run xdotool; do
+  # Before anything is built.
+  command -v $tool >/dev/null || { echo "no $tool here: the robot needs a screen and hands"; exit 1; }
+done
 cd "$(dirname "$0")/../.."
 desktop=$PWD
 target=${CARGO_TARGET_DIR:-$desktop/../../target}
@@ -23,10 +27,6 @@ if [ -z "${WEBKIT_DRIVER:-}" ]; then
 fi
 export WEBKIT_DRIVER
 echo "app: $(ls -la "$H7_APP"); driver: ${WEBKIT_DRIVER:-none}; xdotool: $(command -v xdotool || echo none)"
-if ! command -v xdotool >/dev/null && command -v nix >/dev/null; then
-  tool=$(nix build --no-link --print-out-paths nixpkgs#xdotool 2>/dev/null | head -1)
-  [ -n "$tool" ] && export PATH=$tool/bin:$PATH
-fi
 [ -x "${WEBKIT_DRIVER:-}" ] || { echo "no WebKitWebDriver here"; exit 1; }
 out=$(mktemp -d)
 files=("$@")
