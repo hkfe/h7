@@ -1,7 +1,9 @@
 //! What a plugin's VM asks of the outside world. The VM never blocks on
 //! it and never refuses for lack of room (spec 10.1: "Waiting replaces
 //! refusing everywhere"): what does not fit waits in the VM's backlog until
-//! the actor drains it. Only a runaway past `BACKLOG` is refused.
+//! the actor drains it. Only a runaway past `BACKLOG` is refused. Once the
+//! host closes the outbox (it is stopping this incarnation), items are
+//! dropped: nobody will read them.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -11,7 +13,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::error::{BUSY, INTERNAL, thrown};
+use crate::error::{INTERNAL, PLUGIN_FLOOD, thrown};
 
 /// A request's id, unique within one plugin.
 pub type CallId = u64;
@@ -20,7 +22,8 @@ pub type CallId = u64;
 pub const OUTBOX: usize = 1024;
 
 /// Items that wait inside the VM while the outbox is full. Only a plugin
-/// that asks in a loop gets near it, so past it `post` throws `h7/busy`.
+/// that asks in a loop gets near it, so past it `post` throws
+/// `h7/plugin_flood`.
 pub const BACKLOG: usize = 4096;
 
 /// Why an exported call this VM served failed (spec 10.2).
@@ -82,6 +85,12 @@ pub enum Outgoing {
     },
 }
 
+enum Offer {
+    Sent,
+    Full(Outgoing),
+    Closed,
+}
+
 /// What waits in the VM while the outbox is full (app data).
 #[derive(Default)]
 struct Backlog(RefCell<VecDeque<Outgoing>>);
@@ -114,6 +123,16 @@ impl Outbox {
         })
     }
 
+    /// `send`, telling a full outbox (keep the item) from a closed one
+    /// (drop it).
+    fn offer(&self, out: Outgoing) -> Offer {
+        match self.tx.try_send(out) {
+            Ok(()) => Offer::Sent,
+            Err(mpsc::error::TrySendError::Full(out)) => Offer::Full(out),
+            Err(mpsc::error::TrySendError::Closed(_)) => Offer::Closed,
+        }
+    }
+
     pub fn install(self, lua: &mlua::Lua) {
         lua.set_app_data(self);
         lua.set_app_data(Backlog::default());
@@ -128,22 +147,28 @@ impl Outbox {
     /// Sends `out`, or keeps it in the backlog when the outbox is full
     /// (spec 10.1: waiting, not refusing). Order holds: once anything
     /// waits, later items wait behind it. A closed outbox (the host is
-    /// stopping this incarnation) also keeps it; it goes with the VM.
+    /// stopping this incarnation) drops `out` and the backlog: nobody
+    /// will read them, and the plugin is not told it asks in a loop.
     pub fn post(lua: &mlua::Lua, out: Outgoing) -> mlua::Result<()> {
         let outbox = Outbox::of(lua)?;
         let backlog = lua
             .app_data_ref::<Backlog>()
             .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
         let mut waiting = backlog.0.borrow_mut();
+        if outbox.tx.is_closed() {
+            waiting.clear();
+            return Ok(());
+        }
         if waiting.is_empty() {
-            if let Err(back) = outbox.send(out) {
-                waiting.push_back(back);
+            match outbox.offer(out) {
+                Offer::Sent | Offer::Closed => {}
+                Offer::Full(back) => waiting.push_back(back),
             }
             return Ok(());
         }
         if waiting.len() >= BACKLOG {
             return Err(thrown(
-                BUSY,
+                PLUGIN_FLOOD,
                 format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),
             ));
         }
@@ -153,6 +178,7 @@ impl Outbox {
 
     /// Moves waiting items into the outbox, oldest first, while it has
     /// room. The actor calls it after every letter. Returns how many wait.
+    /// A closed outbox drops them all.
     pub fn drain(lua: &mlua::Lua) -> mlua::Result<usize> {
         let outbox = Outbox::of(lua)?;
         let backlog = lua
@@ -160,9 +186,13 @@ impl Outbox {
             .ok_or_else(|| thrown(INTERNAL, "this VM has no backlog"))?;
         let mut waiting = backlog.0.borrow_mut();
         while let Some(out) = waiting.pop_front() {
-            if let Err(back) = outbox.send(out) {
-                waiting.push_front(back);
-                break;
+            match outbox.offer(out) {
+                Offer::Sent => {}
+                Offer::Full(back) => {
+                    waiting.push_front(back);
+                    break;
+                }
+                Offer::Closed => waiting.clear(),
             }
         }
         Ok(waiting.len())

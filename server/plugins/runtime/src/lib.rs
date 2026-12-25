@@ -1,6 +1,6 @@
 //! Plugin API v2 runtime (spec 12). No kernel types: a VM reaches the
 //! outside world only through its plugin's [`outbox::Outbox`], and the host
-//! answers by posting jobs to the VM ([`rt::VmHandle::post`]).
+//! answers by posting jobs to the VM (`rt::VmHandle::post`).
 
 pub mod bridge;
 pub mod error;
