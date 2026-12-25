@@ -165,12 +165,11 @@ impl StateTree {
     ) -> (Vec<Delta>, u64, bool) {
         let mut out = Vec::new();
         let mut cursor = after;
-        let mut scanned = 0;
-        for (ver, (key, prop)) in self.by_ver.range(after.saturating_add(1)..) {
+        let changes = self.by_ver.range(after.saturating_add(1)..);
+        for (scanned, (ver, (key, prop))) in changes.enumerate() {
             if scanned == max_scan {
                 return (out, cursor, false);
             }
-            scanned += 1;
             cursor = *ver;
             let Some(node) = self.nodes.get(key) else {
                 continue;
@@ -296,7 +295,7 @@ impl Pattern {
 /// Segment `i` of `addr`'s flat path: kind, id, kind, id...
 fn seg(addr: &Address, i: usize) -> &str {
     let (kind, id) = &addr.path[i / 2];
-    if i % 2 == 0 { kind } else { id }
+    if i.is_multiple_of(2) { kind } else { id }
 }
 
 fn glob(pat: &[String], addr: &Address, i: usize) -> bool {

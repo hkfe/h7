@@ -492,10 +492,16 @@ async fn restart_ignores_last_seq_of_old_epoch() {
     let store = Arc::new(MemStore::default());
     let (t1, t2) = (th(1), th(2));
     for _ in 0..20 {
-        store.append(&t2, "tokens", &[], b"1".to_vec()).await.unwrap();
+        store
+            .append(&t2, "tokens", &[], b"1".to_vec())
+            .await
+            .unwrap();
     }
     store.append(&t1, "send", &[], vec![]).await.unwrap();
-    store.append(&t1, "tokens", &[], b"5".to_vec()).await.unwrap();
+    store
+        .append(&t1, "tokens", &[], b"5".to_vec())
+        .await
+        .unwrap();
 
     // Old lifetime hydrates thread 2 first.
     let old = Gateway::new(store.clone());
@@ -670,7 +676,7 @@ async fn half_closed_client_still_gets_its_reply() {
     };
     wr.send(Bytes::from(call.encode_to_vec())).await.unwrap();
     // Half-close: no more calls, but still reading.
-    wr.close().await.unwrap();
+    SinkExt::<Bytes>::close(&mut wr).await.unwrap();
 
     let frame = timeout(WAIT, rd.next())
         .await
