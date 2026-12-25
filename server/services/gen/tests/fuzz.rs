@@ -794,7 +794,7 @@ fn path_ok(path: &str) -> bool {
     let segs: Vec<&str> = path.split('/').collect();
     let mut names = BTreeSet::new();
     segs.len() >= 2
-        && segs.len() % 2 == 0
+        && segs.len().is_multiple_of(2)
         && segs.chunks(2).all(|p| {
             let (kind, id) = (p[0], p[1]);
             let named = id.strip_prefix('{').and_then(|x| x.strip_suffix('}'));
