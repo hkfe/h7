@@ -31,7 +31,12 @@ pub fn resolve_home(arg: Option<&Path>) -> PathBuf {
 /// Refuses a home a 0.5 server wrote.
 pub fn check_home(home: &Path) -> Result<(), ServerError> {
     for marker in OLD_HOME_MARKERS {
-        if home.join(marker).exists() {
+        // try_exists: an unreadable home is a start error, not a fresh one.
+        let found = home
+            .join(marker)
+            .try_exists()
+            .map_err(|e| ServerError::start("the home folder", e))?;
+        if found {
             return Err(ServerError::OldHome {
                 home: home.to_path_buf(),
                 marker,

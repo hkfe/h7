@@ -57,3 +57,15 @@ fn a_bad_config_is_the_config_code() {
     let err = boot(home.path(), false).unwrap_err();
     assert_eq!(h7_errors::Coded::code(&err), "h7/config_invalid");
 }
+
+#[test]
+fn a_refused_05_home_gets_no_logs_folder() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(OLD_HOME_MARKERS[0]), "{}").unwrap();
+    let err = boot(home.path(), false).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_old_home");
+    assert!(
+        !home.path().join("logs").exists(),
+        "boot must not touch a 0.5 home"
+    );
+}

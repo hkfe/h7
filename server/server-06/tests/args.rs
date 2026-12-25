@@ -30,3 +30,13 @@ fn bad_arguments_are_coded_with_the_usage() {
     assert!(p(&["check", "--home"]).is_err());
     assert!(USAGE.contains("h7-server-06 check"));
 }
+
+#[test]
+fn short_aliases_and_extra_arguments() {
+    assert_eq!(p(&["-h"]), Ok(Command::Help));
+    assert_eq!(p(&["-V"]), Ok(Command::Version));
+    assert!(p(&[]).is_err());
+    let err = parse(["check", "--home", "d", "extra"].map(String::from)).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
+    assert!(err.to_string().contains("extra"));
+}
