@@ -274,7 +274,16 @@ async fn rule1_a_mode_change_does_not_keep_an_empty_thread() {
 async fn rule2_attach_gets_history_then_everything_new_in_order() {
     let server = Server::start();
     let dir = server.folder("chatty", "text.jsonl");
-    chatty(&dir, 5_000);
+    let deltas = 5_000;
+    chatty(&dir, deltas);
+    // Claude holds the rest of its answer after the last delta (the init
+    // line is the first) until B is on the thread: on a fast machine the
+    // turn could end before B opened it, and B would hear no turn_ended.
+    fs::write(
+        dir.join("fake-claude.chaos.json"),
+        json!({"pause_after_lines": 1 + deltas}).to_string(),
+    )
+    .unwrap();
     let mut a = server.client().await;
     let id = open(&mut a, json!({"cwd":dir})).await;
     send(&mut a, &id, "hi").await;
@@ -288,6 +297,7 @@ async fn rule2_attach_gets_history_then_everything_new_in_order() {
     let seq = attached["seq"].as_u64().unwrap();
     assert!(seq > 0);
     assert_eq!(attached["transcript"][0]["kind"], "user");
+    fs::write(dir.join("fake-claude.go"), "").unwrap();
 
     let seen_by_a = of(&a.events_until("turn_ended").await, &id);
     let seen_by_b = of(&b.events_until("turn_ended").await, &id);
