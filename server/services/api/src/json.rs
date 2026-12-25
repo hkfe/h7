@@ -11,7 +11,9 @@
 use std::fmt::Write as _;
 
 use heck::ToShoutySnakeCase;
-use prost_reflect::{DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, Value};
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, ReflectMessage, Value,
+};
 
 /// Why a payload has no canonical JSON.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
