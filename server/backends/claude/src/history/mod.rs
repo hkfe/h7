@@ -8,7 +8,7 @@ mod chats;
 mod commands;
 mod context;
 #[cfg(test)]
-mod fuzz;
+pub(crate) mod fuzz;
 mod scan;
 mod transcript;
 mod usage;
