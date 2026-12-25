@@ -2,6 +2,7 @@
 //! backend in, normalized [`BackendEvent`]s out. Pure: no processes and no
 //! I/O. Only `server/backends/` names an agent (spec 11, 15).
 
+pub mod agents;
 pub mod codes;
 mod event;
 pub mod lenient;
@@ -9,6 +10,7 @@ mod lines;
 mod parser;
 pub mod rpc;
 
+pub use agents::{AgentTree, SpawnRequest};
 pub use event::*;
 pub use lines::{Line, LineBuffer};
 pub use parser::{
