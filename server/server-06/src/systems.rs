@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture};
-use h7_kernel::{Body, Kernel, Letter};
+use h7_kernel::{Body, Kernel, Kind, Letter};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::{registry, rt};
 use h7_statetree::derive::Derivers;
@@ -125,9 +125,34 @@ pub enum Route {
     Kind(&'static str, &'static str),
 }
 
+/// What a schema classifier answers for an envelope at an address it owns but cannot judge
+/// (an unknown or unreadable method, a remote, a non-call kind, a nested `svc` pair).
+/// Refused at I1 like [`UNKNOWN_TOOL`], but it is not the fall-through sentinel: the chain
+/// stops here, so no later classifier judges an address this one owns.
+pub const UNREADABLE_TOOL: &str = "h7:unreadable";
+
+fn refused() -> Action {
+    Action::Tool {
+        name: UNREADABLE_TOOL.to_string(),
+        paths: Paths::Unknown,
+        web: false,
+    }
+}
+
 /// A classifier straight from the schema registry, for services whose calls name no paths.
+/// For an address it owns it never answers [`unknown()`], so a [`ChainClassify`] stops at it.
 pub struct SchemaClassify {
     routes: &'static [Route],
+}
+
+/// Whether a route owns an address, and if so whether the address is the service itself.
+enum Owned {
+    /// Not this classifier's address: answer [`unknown()`].
+    No,
+    /// The service's address: judge the call.
+    Service(&'static str),
+    /// Owned, but not an address the service answers (`svc/commands/x/y`, `thread/1/svc/commands`).
+    Malformed,
 }
 
 impl SchemaClassify {
@@ -135,15 +160,28 @@ impl SchemaClassify {
         SchemaClassify { routes }
     }
 
-    /// The service key of the address's first pair. `Address::kind` is the last pair's,
-    /// so `plugin/manager/view/x` would miss `Route::Kind("plugin", ..)`; the first is the rule.
-    fn key_of(&self, env: &Letter) -> Option<&'static str> {
-        let (kind, id) = env.to.pairs().next()?;
-        self.routes.iter().find_map(|r| match r {
-            Route::Svc(key) if kind == "svc" && id == *key => Some(*key),
-            Route::Kind(k, key) if kind == *k => Some(*key),
-            _ => None,
-        })
+    /// A `Kind` route reads the address's first pair (`Address::kind` is the last pair's, so
+    /// `plugin/manager/view/x` would miss `Route::Kind("plugin", ..)`). A `Svc` route owns any
+    /// address with its `svc/<key>` pair, at any depth (as Plan 7's `HostClassify` reads it),
+    /// but only `<node>/svc/<key>` itself is the service.
+    fn owner(&self, env: &Letter) -> Owned {
+        let first = env.to.pairs().next();
+        for r in self.routes {
+            match r {
+                Route::Kind(k, key) if first.is_some_and(|(kind, _)| kind == *k) => {
+                    return Owned::Service(*key);
+                }
+                Route::Svc(key) if env.to.pairs().any(|(kind, id)| kind == "svc" && id == *key) => {
+                    return if env.to.depth() == 1 {
+                        Owned::Service(*key)
+                    } else {
+                        Owned::Malformed
+                    };
+                }
+                _ => {}
+            }
+        }
+        Owned::No
     }
 }
 
@@ -163,21 +201,40 @@ fn method_of(body: &Body) -> Option<String> {
     }
 }
 
+/// The action for one call to a schema service, from its registry entry (`None`: unknown,
+/// unreadable or a remote). Never [`unknown()`]: the classifier owns the address.
+fn decide(info: Option<&rt::MethodInfo>) -> Action {
+    match info {
+        Some(info) if info.requires.spawns => Action::Spawn,
+        Some(info) if matches!(info.requires.workspace, rt::Workspace::None) => Action::Tool {
+            name: info.requires.tool.to_string(),
+            paths: Paths::None,
+            web: false,
+        },
+        // A call that touches a workspace needs its paths, which only Plan 7's HostClassify
+        // computes. This classifier cannot list them: refused at I1, and the chain stops.
+        Some(info) => Action::Tool {
+            name: info.requires.tool.to_string(),
+            paths: Paths::Unknown,
+            web: false,
+        },
+        None => refused(),
+    }
+}
+
 impl Classify<Body> for SchemaClassify {
     fn action(&self, env: &Letter) -> Action {
-        let Some(key) = self.key_of(env) else {
-            return unknown();
+        let key = match self.owner(env) {
+            Owned::No => return unknown(),
+            Owned::Malformed => return refused(),
+            Owned::Service(key) => key,
         };
-        match method_of(&env.payload).and_then(|m| registry::method(key, &m)) {
-            Some(info) if info.requires.spawns => Action::Spawn,
-            Some(info) if matches!(info.requires.workspace, rt::Workspace::None) => Action::Tool {
-                name: info.requires.tool.to_string(),
-                paths: Paths::None,
-                web: false,
-            },
-            // A call that touches a workspace needs its paths; only Plan 7's HostClassify computes them.
-            _ => unknown(),
+        // The Warden classifies only calls and stream opens (Plan 7 decision 4); prost decodes
+        // leniently, so any other body must not be read as a call.
+        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) {
+            return refused();
         }
+        decide(method_of(&env.payload).and_then(|m| registry::method(key, &m)))
     }
 }
 
@@ -207,34 +264,64 @@ pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
 }
 
 #[cfg(test)]
-#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
-    /// Any schema method that asks for workspace access is never judged here,
-    /// whichever schemas are merged (vacuous until one is).
+    fn info(workspace: rt::Workspace, spawns: bool) -> rt::MethodInfo {
+        rt::MethodInfo {
+            service: "fake",
+            method: "touch",
+            requires: rt::Requires {
+                tool: "fake:touch",
+                workspace,
+                tokens: false,
+                wall_clock: false,
+                spawns,
+                isolation: rt::Isolation::I1,
+            },
+            errors: &[],
+            stream: false,
+            vault: false,
+            request: "",
+            reply: "",
+        }
+    }
+
+    fn tool(name: &str, paths: Paths) -> Action {
+        Action::Tool {
+            name: name.to_string(),
+            paths,
+            web: false,
+        }
+    }
+
     #[test]
-    fn a_method_with_workspace_access_is_never_judged() {
-        let Some(info) = registry::METHODS
-            .iter()
-            .find(|m| !matches!(m.requires.workspace, rt::Workspace::None) && !m.requires.spawns)
-        else {
-            return;
-        };
-        let routes: &'static [Route] = Box::leak(Box::new([Route::Svc(info.service)]));
-        let to: h7_kernel::Address = format!("h7://o/n/svc/{}", info.service)
-            .parse()
-            .expect("an address");
-        let body = Call {
-            target: Some(Target::Method(info.method.to_string())),
-            args: Vec::new(),
-        };
-        let env = h7_kernel::Envelope::new(
-            h7_kernel::Kind::Call,
-            "h7://o/n/client/t".parse().expect("an address"),
-            to,
-            Body::wire(bytes::Bytes::from(body.encode_to_vec())),
-        );
-        assert!(is_unknown(&SchemaClassify::new(routes).action(&env)));
+    fn a_method_without_workspace_access_is_its_tool_with_no_paths() {
+        let i = info(rt::Workspace::None, false);
+        assert_eq!(decide(Some(&i)), tool("fake:touch", Paths::None));
+    }
+
+    #[test]
+    fn a_method_with_workspace_access_is_never_judged_as_touching_no_paths() {
+        for ws in [rt::Workspace::Read, rt::Workspace::Write] {
+            let i = info(ws, false);
+            let a = decide(Some(&i));
+            assert_eq!(a, tool("fake:touch", Paths::Unknown), "{ws:?}");
+            assert!(!is_unknown(&a), "the chain must stop at the owner");
+        }
+    }
+
+    #[test]
+    fn a_spawning_method_is_a_spawn() {
+        for ws in [rt::Workspace::None, rt::Workspace::Read] {
+            assert_eq!(decide(Some(&info(ws, true))), Action::Spawn);
+        }
+    }
+
+    #[test]
+    fn an_unknown_method_is_refused_not_passed_on() {
+        let a = decide(None);
+        assert_eq!(a, tool(UNREADABLE_TOOL, Paths::Unknown));
+        assert!(!is_unknown(&a));
     }
 }
