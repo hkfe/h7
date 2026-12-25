@@ -138,9 +138,9 @@ fn payload_types_exist_with_their_fields() {
         taint: 0,
     };
     assert_eq!(entry.seq, 1);
-    let bad = h7_services_api::ThreadsError::ThreadsBadPosition { seq: 0 };
+    let bad = h7_services_api::errors::ThreadsError::ThreadsBadPosition { seq: 0 };
     assert!(matches!(
         bad,
-        h7_services_api::ThreadsError::ThreadsBadPosition { seq: 0 }
+        h7_services_api::errors::ThreadsError::ThreadsBadPosition { seq: 0 }
     ));
 }
