@@ -3,7 +3,7 @@
 // (./composer.tsx), and as its foot, that the link is down, or the model and
 // the mode; under the box, the folder and the plugins' segments: the status
 // plugin says the model, the context and the cost, and the window says them
-// itself without it, and the git plugin the branch.
+// itself without it, and the git plugin the branch; last, the coding agent.
 // The `status` bar is there on every screen: the smoke run waits for it
 // with no thread shown.
 
@@ -12,6 +12,7 @@ import { createMemo, Show } from "solid-js"
 import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
+import { agentName } from "../state/threads"
 import { clock, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Composer, SendButton, StopButton } from "./composer"
@@ -215,6 +216,13 @@ export function Foot(props: { app: App; start: Start }) {
             </svg>
           </Show>
           <Segments app={app} bar="top" />
+          <Show when={info() && agentName(info()!)}>
+            {(name) => (
+              <span class="under-agent" title={`Coding agent: ${name()}`}>
+                {name()}
+              </span>
+            )}
+          </Show>
         </span>
       </div>
     </footer>

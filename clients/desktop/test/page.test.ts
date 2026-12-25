@@ -524,9 +524,12 @@ test("the sidebar, the home screen, the chats and the top bar name the agent tha
   await w.open("s1")
   await w.settle()
   expect(w.text(".topbar .backend")).toBe("Codex")
+  expect(w.text(".under-agent")).toBe("Codex")
   await w.open("s2")
   await w.settle()
   expect(w.has(".topbar .backend")).toBe(false)
+  // Under the box it is said of Claude Code too.
+  expect(w.text(".under-agent")).toBe("Claude Code")
 })
 
 test("when another agent takes over the thread, every place says so at once", async () => {
@@ -536,7 +539,7 @@ test("when another agent takes over the thread, every place says so at once", as
   await w.settle()
   w.mock.update("s2", { backend: { id: "own", name: "Ours" } })
   await w.settle()
-  expect([w.side().two, w.picker().two, w.text(".topbar .backend")]).toEqual(["Ours", "Ours", "Ours"])
+  expect([w.side().two, w.picker().two, w.text(".topbar .backend"), w.text(".under-agent")]).toEqual(["Ours", "Ours", "Ours", "Ours"])
   w.mock.update("s2", { backend: undefined })
   await w.settle()
   expect([w.side().two, w.picker().two, w.has(".topbar .backend")]).toEqual([undefined, undefined, false])

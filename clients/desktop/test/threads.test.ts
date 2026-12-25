@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 
 import type { Link } from "../src/connection/link"
 import type { Agent, Chat, SessionInfo } from "../src/protocol"
-import { chatTitle, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
+import { agentName, chatTitle, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
 import { sessionInfo } from "./helpers"
 
 const NOW = 10_000_000
@@ -350,4 +350,11 @@ test("a name that would turn the row around, or break it, reads in its own order
   const agent = { id: "a", n: 1, name: "\u202eaudit", kind: "", state: "running" as const, action: "Run \u202ex", started_at: 0, tools: 0, tokens: 0, todos: [] }
   const line = linesOf([group!], { sessionId: "s", agents: [agent], unfolded: false }).at(-1)
   expect(line).toMatchObject({ title: "audit", note: "Run <U+202E>x" })
+})
+
+test("a thread's agent is said as the server names it, and as Claude Code only where no model says otherwise", () => {
+  expect(agentName({ backend: { id: "codex", name: "Codex CLI" }, model: "gpt-5.2-codex" })).toBe("Codex CLI")
+  expect(agentName({ model: "claude-opus-5-5" })).toBe("Claude Code")
+  expect(agentName({})).toBe("Claude Code")
+  expect(agentName({ model: "gpt-5.2-codex" })).toBe("")
 })

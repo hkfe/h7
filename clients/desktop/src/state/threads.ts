@@ -20,6 +20,10 @@ export const chatTitle = (chat: Chat) => oneLine(chat.name || chat.title) || "(u
 /** What a chat or thread says of the coding agent it runs on; nothing for Claude Code. */
 export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(backend?.name ?? "")
 
+/** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
+export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
+  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : "Claude Code")
+
 /** What the mark before a thread's row says; a subagent's row uses the same. */
 export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "dormant"
 

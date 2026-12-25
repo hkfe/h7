@@ -559,6 +559,16 @@ button.key:disabled {
   max-width: 50%;
 }
 
+/* A name from the user's config may be long. */
+.under-agent {
+  flex: none;
+  max-width: 112px;
+  margin-left: 8px;
+  overflow: hidden;
+  color: var(--color-t1);
+  text-overflow: ellipsis;
+}
+
 .branch-mark {
   flex: none;
   margin-left: 8px;
