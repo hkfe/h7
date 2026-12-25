@@ -55,25 +55,53 @@ struct Durable {
 /// checkpoint at or before `have_seq`, or from the first frame if there is
 /// none or the sidecar record does not verify (the scan fails, is torn, or
 /// stops short of the durable head without hitting `limit`).
-fn read_after(d: &Durable, have_seq: u64, limit: usize) -> Result<frame::Scan, StoreError> {
+///
+/// A scan that fails past the checkpoint's own frame is real damage, not a
+/// bad record: that frame chained onto the record and confirmed it, so the
+/// error is returned without reading the log again from the first frame.
+/// The second value is true when the sidecar could not be read or a record
+/// was rejected (the caller counts it in `idx_errors`).
+fn read_after(d: &Durable, have_seq: u64, limit: usize) -> Result<(frame::Scan, bool), StoreError> {
     let scan_from = |from: u64, start: ChainStart| {
         frame::scan_file(&d.path, from, Some(d.end), start, Some(have_seq), limit)
     };
-    let cps = frame::read_checkpoints(&d.idx).unwrap_or_default();
+    let (cps, mut idx_error) = match frame::read_checkpoints(&d.idx) {
+        Ok(cps) => (cps, false),
+        Err(_) => (Vec::new(), true),
+    };
     if let Some(cp) = frame::best_checkpoint(&cps, have_seq, d.end)
         && cp.end > d.first_at
-        && let Ok(scan) = scan_from(cp.end, cp.start())
-        && !scan.torn
-        && (scan.limited || (scan.head == d.head && scan.end == d.end))
     {
-        return Ok(scan);
+        match scan_from(cp.end, cp.start()) {
+            Ok(scan)
+                if !scan.torn && (scan.limited || (scan.head == d.head && scan.end == d.end)) =>
+            {
+                return Ok((scan, idx_error));
+            }
+            Err(e) if confirmed_before(&e, &cp) => return Err(e),
+            _ => idx_error = true,
+        }
     }
-    scan_from(d.first_at, d.genesis)
+    Ok((scan_from(d.first_at, d.genesis)?, idx_error))
+}
+
+/// Whether a scan from `cp` failed after at least one frame verified
+/// against it (so the record is right and the log itself is damaged).
+fn confirmed_before(e: &StoreError, cp: &frame::Checkpoint) -> bool {
+    match e {
+        StoreError::HashMismatch { seq } => *seq > cp.seq.saturating_add(1),
+        StoreError::Corrupt { offset, .. } => *offset > cp.end,
+        _ => false,
+    }
 }
 
 impl LogStore {
     /// "I have up to #`have_seq` with hash `have_hash`": the entries after
     /// it (at most `max`), or `Fork` / `Ahead`. See the module docs.
+    ///
+    /// `max` is not clamped here: a page holds up to `max` entries in one
+    /// `Vec`, so callers serving remote peers must clamp it to their own page
+    /// limit first.
     pub async fn catch_up(
         &self,
         thread: &Address,
@@ -82,7 +110,7 @@ impl LogStore {
         max: usize,
     ) -> Result<CatchUp, StoreError> {
         let genesis = ChainStart::genesis(thread);
-        let Some(view) = self.view(thread, have_seq).await? else {
+        let Some(view) = self.view(thread, have_seq, max).await? else {
             return Ok(if have_seq > 0 {
                 CatchUp::Ahead { head: 0 }
             } else if have_hash != genesis.hash {
@@ -118,9 +146,13 @@ impl LogStore {
             // At least one entry is read, so the checkpoint used (and
             // #have_seq's hash) is confirmed by a frame.
             let limit = max.max(1);
-            let scan = tokio::task::spawn_blocking(move || read_after(&d, have_seq, limit))
-                .await
-                .map_err(StoreError::from_task)??;
+            let (scan, idx_error) =
+                tokio::task::spawn_blocking(move || read_after(&d, have_seq, limit))
+                    .await
+                    .map_err(StoreError::from_task)??;
+            if idx_error {
+                self.note_idx_error();
+            }
             if !scan.limited && (scan.head != view.durable || scan.end != view.durable_end) {
                 return Err(StoreError::Corrupt {
                     path: view.path,

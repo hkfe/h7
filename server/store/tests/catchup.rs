@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use h7_store::catchup::*;
-use h7_store::frame::{ChainStart, IDX_HEADER_LEN, verify_stored};
+use h7_store::frame::{CHECKPOINT_LEN, ChainStart, Checkpoint, IDX_HEADER_LEN, verify_stored};
 use h7_store::kernel::{Address, Hash, genesis_hash};
 use h7_store::log::*;
 
@@ -72,18 +72,19 @@ async fn returns_only_missing_entries_from_tail_file_and_both() {
             seqs(&s.catch_up(&a, 5, ap[4].hash, 100).await.unwrap()),
             Vec::<u64>::new()
         );
-        if let CatchUp::Entries { entries, .. } = s.catch_up(&a, 2, ap[1].hash, 100).await.unwrap()
-        {
-            verify_stored(
-                ChainStart {
-                    seq: 2,
-                    hash: ap[1].hash,
-                },
-                &entries,
-            )
-            .unwrap();
-            assert_eq!(entries[0].hash, ap[2].hash);
-        }
+        let CatchUp::Entries { entries, .. } = s.catch_up(&a, 2, ap[1].hash, 100).await.unwrap()
+        else {
+            panic!("expected entries")
+        };
+        verify_stored(
+            ChainStart {
+                seq: 2,
+                hash: ap[1].hash,
+            },
+            &entries,
+        )
+        .unwrap();
+        assert_eq!(entries[0].hash, ap[2].hash);
     }
 }
 
@@ -192,7 +193,11 @@ async fn tampering_is_an_error_not_a_fork_and_a_stale_sidecar_falls_back() {
     // A sidecar record pointing into the middle of a frame: catch-up still works.
     let idx = path.with_extension("idx");
     let mut cps = std::fs::read(&idx).unwrap();
-    cps[IDX_HEADER_LEN + 8] = cps[IDX_HEADER_LEN + 8].wrapping_sub(3); // end offset of the #2 record
+    let rec = IDX_HEADER_LEN..IDX_HEADER_LEN + CHECKPOINT_LEN;
+    let mut cp = Checkpoint::decode(cps[rec.clone()].try_into().unwrap());
+    assert_eq!(cp.seq, 2);
+    cp.end -= 3;
+    cps[rec].copy_from_slice(&cp.encode());
     std::fs::write(&idx, &cps).unwrap();
     {
         let s = LogStore::open(dir.path(), opts(2)).unwrap();
@@ -200,6 +205,8 @@ async fn tampering_is_an_error_not_a_fork_and_a_stale_sidecar_falls_back() {
             seqs(&s.catch_up(&a, 2, ap[1].hash, 100).await.unwrap()),
             [3, 4, 5]
         );
+        assert_eq!(s.checkpoint_loads(), 1, "load used #4, not the bad #2");
+        assert_eq!(s.idx_errors(), 1, "the rejected #2 record is counted");
     }
     // A flipped payload byte in #1: reading from the start errors.
     let mut bytes = std::fs::read(&path).unwrap();
@@ -209,4 +216,124 @@ async fn tampering_is_an_error_not_a_fork_and_a_stale_sidecar_falls_back() {
     let _ = std::fs::remove_file(&idx);
     let s = LogStore::open(dir.path(), opts(2)).unwrap();
     assert!(s.catch_up(&a, 0, genesis_hash(&a), 100).await.is_err());
+}
+
+/// Five flushed entries (checkpoints at #2 and #4) with one payload byte of
+/// `#n` flipped and the sidecar kept, reopened.
+async fn damaged(dir: &std::path::Path, a: &Address, n: usize) -> (LogStore, Vec<Appended>) {
+    let (path, ap) = {
+        let s = LogStore::open(dir, opts(2)).unwrap();
+        let ap = five(&s, a, 5).await;
+        (s.path_for(a), ap)
+    };
+    let mut bytes = std::fs::read(&path).unwrap();
+    let needle = format!("m{n}").into_bytes();
+    let at = bytes.windows(2).position(|w| w == needle).unwrap();
+    bytes[at + 1] ^= 0x01;
+    std::fs::write(&path, bytes).unwrap();
+    (LogStore::open(dir, opts(2)).unwrap(), ap)
+}
+
+#[tokio::test]
+async fn damage_before_the_checkpoint_is_an_error_not_a_fork() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(5);
+    let (s, ap) = damaged(dir.path(), &a, 1).await;
+    // Load starts at checkpoint #4 and never sees #1, so these errors come
+    // from catch-up's own read.
+    assert_eq!(
+        seqs(&s.catch_up(&a, 4, ap[3].hash, 100).await.unwrap()),
+        [5]
+    );
+    assert_eq!(s.checkpoint_loads(), 1);
+    assert!(s.catch_up(&a, 0, genesis_hash(&a), 100).await.is_err());
+    assert!(s.catch_up(&a, 0, Hash([7; 32]), 100).await.is_err());
+    assert!(s.catch_up(&a, 1, ap[0].hash, 100).await.is_err());
+    assert!(
+        s.catch_up(&a, 1, Hash([7; 32]), 100).await.is_err(),
+        "not a Fork"
+    );
+}
+
+#[tokio::test]
+async fn damage_after_a_confirmed_checkpoint_is_not_blamed_on_the_sidecar() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(6);
+    // #4 is damaged; #3 verifies against checkpoint #2, so the record is right.
+    let (s, ap) = damaged(dir.path(), &a, 4).await;
+    assert_eq!(
+        seqs(&s.catch_up(&a, 4, ap[3].hash, 100).await.unwrap()),
+        [5]
+    );
+    assert!(s.catch_up(&a, 2, ap[1].hash, 100).await.is_err());
+    assert!(
+        s.catch_up(&a, 3, Hash([7; 32]), 100).await.is_err(),
+        "not a Fork"
+    );
+    assert_eq!(s.idx_errors(), 0, "no fallback rescan from the first frame");
+}
+
+#[tokio::test]
+async fn a_forged_checkpoint_at_the_end_falls_back_and_is_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(7);
+    let (path, ap) = {
+        let s = LogStore::open(dir.path(), opts(2)).unwrap();
+        let ap = five(&s, &a, 5).await;
+        (s.path_for(&a), ap)
+    };
+    // One record claiming #2 ends at the end of the file: a scan from it is
+    // clean but stops short of the head.
+    let idx = path.with_extension("idx");
+    let mut cps = std::fs::read(&idx).unwrap()[..IDX_HEADER_LEN].to_vec();
+    let forged = Checkpoint {
+        seq: 2,
+        end: std::fs::metadata(&path).unwrap().len(),
+        hash: Hash([9; 32]),
+    };
+    cps.extend_from_slice(&forged.encode());
+    std::fs::write(&idx, &cps).unwrap();
+    let s = LogStore::open(dir.path(), opts(2)).unwrap();
+    assert_eq!(
+        seqs(&s.catch_up(&a, 2, ap[1].hash, 100).await.unwrap()),
+        [3, 4, 5]
+    );
+    assert_eq!(s.idx_errors(), 1);
+    assert_eq!(
+        s.catch_up(&a, 2, Hash([9; 32]), 100).await.unwrap(),
+        CatchUp::Fork {
+            seq: 2,
+            ours: ap[1].hash
+        }
+    );
+    assert_eq!(s.idx_errors(), 2);
+}
+
+#[tokio::test]
+async fn pages_across_the_tail() {
+    for flush_after in [0, 3] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = LogStore::open(dir.path(), opts(2)).unwrap();
+        let a = addr(8);
+        let ap = five(&s, &a, flush_after).await;
+        let g = genesis_hash(&a);
+        for (have, hash, want, more) in [
+            (0, g, vec![1, 2], true),
+            (2, ap[1].hash, vec![3, 4], true),
+            (3, ap[2].hash, vec![4, 5], false),
+            (4, ap[3].hash, vec![5], false),
+        ] {
+            let CatchUp::Entries { entries, more: m } =
+                s.catch_up(&a, have, hash, 2).await.unwrap()
+            else {
+                panic!("expected entries")
+            };
+            let got: Vec<u64> = entries.iter().map(|e| e.entry.seq).collect();
+            assert_eq!(
+                (got, m),
+                (want, more),
+                "flush_after {flush_after} have {have}"
+            );
+        }
+    }
 }
