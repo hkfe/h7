@@ -70,7 +70,12 @@ impl Keyring {
 
     /// Adds or renames a key. A petname names at most one key per kind; a
     /// known key keeps its kind (remove it first to change that).
-    pub fn add(&mut self, key: PublicKey, kind: KeyKind, petname: &str) -> Result<(), IdentityError> {
+    pub fn add(
+        &mut self,
+        key: PublicKey,
+        kind: KeyKind,
+        petname: &str,
+    ) -> Result<(), IdentityError> {
         check_name(petname)?;
         if let Some(known) = self.keys.get(&key.fingerprint())
             && known.kind != kind

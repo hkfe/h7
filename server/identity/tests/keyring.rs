@@ -35,12 +35,21 @@ fn a_petname_names_one_key_per_kind() {
     let home = tempfile::tempdir().unwrap();
     let mut ring = Keyring::open(home.path()).unwrap();
     ring.add(key(1), KeyKind::Node, "laptop").unwrap();
-    assert!(matches!(ring.add(key(2), KeyKind::Node, "laptop"), Err(IdentityError::PetnameTaken(_))));
+    assert!(matches!(
+        ring.add(key(2), KeyKind::Node, "laptop"),
+        Err(IdentityError::PetnameTaken(_))
+    ));
     ring.add(key(2), KeyKind::Client, "laptop").unwrap();
     ring.add(key(1), KeyKind::Node, "laptop").unwrap();
-    assert!(matches!(ring.add(key(3), KeyKind::Node, "Bad Name"), Err(IdentityError::BadName(_))));
+    assert!(matches!(
+        ring.add(key(3), KeyKind::Node, "Bad Name"),
+        Err(IdentityError::BadName(_))
+    ));
     assert!(
-        matches!(ring.add(key(1), KeyKind::Client, "other"), Err(IdentityError::KeyKindChanged(_))),
+        matches!(
+            ring.add(key(1), KeyKind::Client, "other"),
+            Err(IdentityError::KeyKindChanged(_))
+        ),
         "a known key never silently changes kind"
     );
 }
@@ -56,7 +65,10 @@ fn a_file_with_a_duplicate_petname_is_a_bad_keyring() {
         key(2).to_hex()
     );
     std::fs::write(dir.join("known.toml"), text).unwrap();
-    assert!(matches!(Keyring::open(home.path()), Err(IdentityError::BadKeyring { .. })));
+    assert!(matches!(
+        Keyring::open(home.path()),
+        Err(IdentityError::BadKeyring { .. })
+    ));
 }
 
 #[test]
@@ -74,7 +86,11 @@ fn a_broken_file_is_a_coded_error() {
     let home = tempfile::tempdir().unwrap();
     let dir = home.path().join("identity");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("known.toml"), "[[key]]\npetname = \"x\"\nkind = \"robot\"\npublic = \"00\"\n").unwrap();
+    std::fs::write(
+        dir.join("known.toml"),
+        "[[key]]\npetname = \"x\"\nkind = \"robot\"\npublic = \"00\"\n",
+    )
+    .unwrap();
     let err = Keyring::open(home.path()).unwrap_err();
     assert!(matches!(err, IdentityError::BadKeyring { .. }));
     assert!(err.to_string().starts_with("h7/identity_bad_keyring"));
