@@ -127,7 +127,6 @@ fn scrub_cases() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-
 #[test]
 fn backend_contract() -> io::Result<()> {
     use targets::contract;
@@ -179,7 +178,9 @@ fn backend_contract() -> io::Result<()> {
     // Op, agent, flags (and a summary length for the ops that take text).
     let ops: [&[u8]; 3] = [
         &[0, 0, 0, 0, 1, 0x11, 2, 1, 0, 3, 6, 0, 1, 1, 6, 0, 0],
-        &[0, 1, 0x02, 0, 2, 0x11, 6, 0, 1, 3, 1, 0, 4, 2, 0, 100, 1, 2, 3],
+        &[
+            0, 1, 0x02, 0, 2, 0x11, 6, 0, 1, 3, 1, 0, 4, 2, 0, 100, 1, 2, 3,
+        ],
         &[1, 4, 1, 5, 4, 7, 0, 4, 0x51, 2, 4, 0, 0, 6, 0, 1],
     ];
     seed_and_replay("contract_agents", contract::contract_agents, ops)

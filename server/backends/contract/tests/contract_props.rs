@@ -335,7 +335,12 @@ fn check_tree(ops: &[Op]) -> Result<(), TestCaseError> {
         }
         let open: HashSet<&AgentId> = spawned.difference(&finished).collect();
         for n in 0..AGENTS {
-            prop_assert_eq!(tree.is_open(&agent(n)), open.contains(&agent(n)), "step {}", step);
+            prop_assert_eq!(
+                tree.is_open(&agent(n)),
+                open.contains(&agent(n)),
+                "step {}",
+                step
+            );
         }
         prop_assert_eq!(tree.open_count(), open.len(), "step {}", step);
     }
@@ -376,7 +381,17 @@ impl LineHandler for Toy {
 
 fn toy_stream() -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(
-        select(vec!["e\n", "S\n", "f\n", "m\n", "sx\n", "hi\n", "\r\n", "long line\n", "e"]),
+        select(vec![
+            "e\n",
+            "S\n",
+            "f\n",
+            "m\n",
+            "sx\n",
+            "hi\n",
+            "\r\n",
+            "long line\n",
+            "e",
+        ]),
         0..30,
     )
     .prop_map(|parts| parts.concat().into_bytes())
@@ -409,7 +424,8 @@ proptest! {
         let value: Value = serde_json::from_str(&lenient(&json))
             .map_err(|e| TestCaseError::fail(format!("{json:?}: {e}")))?;
         let plain: Vec<u16> = units.iter().map(|(unit, _)| *unit).collect();
-        prop_assert_eq!(value["t"].as_str(), Some(String::from_utf16_lossy(&plain).as_str()));
+        let lossy = String::from_utf16_lossy(&plain);
+        prop_assert_eq!(value["t"].as_str(), Some(lossy.as_str()));
     }
 
     #[test]

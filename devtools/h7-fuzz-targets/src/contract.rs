@@ -366,12 +366,18 @@ pub fn check_agent_ops(ops: &[AgentOp]) {
             match event.body {
                 EventBody::SubagentSpawned { id, .. } => {
                     assert_ne!(event.agent.as_ref(), Some(&id), "step {step}: own parent");
-                    assert!(spawned.insert(id.clone()), "step {step}: {id:?} spawned twice");
+                    assert!(
+                        spawned.insert(id.clone()),
+                        "step {step}: {id:?} spawned twice"
+                    );
                 }
                 EventBody::SubagentFinished { id, result, .. } => {
                     assert!(result.len() <= 200, "step {step}: result too long");
                     assert!(spawned.contains(&id), "step {step}: {id:?} never spawned");
-                    assert!(finished.insert(id.clone()), "step {step}: {id:?} ended twice");
+                    assert!(
+                        finished.insert(id.clone()),
+                        "step {step}: {id:?} ended twice"
+                    );
                     assert_ne!(event.agent.as_ref(), Some(&id), "step {step}: own parent");
                     // Children end before their parent, within one call.
                     if let Some(parent) = &event.agent {
