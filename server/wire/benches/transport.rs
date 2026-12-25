@@ -54,7 +54,12 @@ async fn echo(mut conn: Conn) {
     }
 }
 
-fn bench_transport(c: &mut Criterion, group: &str, t: &dyn Transport, name: &dyn Fn(&str) -> String) {
+fn bench_transport(
+    c: &mut Criterion,
+    group: &str,
+    t: &dyn Transport,
+    name: &dyn Fn(&str) -> String,
+) {
     let rt = runtime();
     let mut g = c.benchmark_group(group);
     let e = env(64);

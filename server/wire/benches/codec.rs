@@ -181,7 +181,10 @@ fn bench_json(c: &mut Criterion) {
         h7_wire::frame::write_frame(&mut frames, &codec::encode(&env(64))).unwrap();
     }
     let mut lines = Vec::new();
-    assert_eq!(json::dump(&frames[..], &mut lines, MAX_FRAME).unwrap(), BATCH as u64);
+    assert_eq!(
+        json::dump(&frames[..], &mut lines, MAX_FRAME).unwrap(),
+        BATCH as u64
+    );
     g.throughput(Throughput::Bytes(frames.len() as u64));
     g.bench_function(BenchmarkId::new("dump", BATCH), |b| {
         b.iter(|| {
