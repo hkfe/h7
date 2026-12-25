@@ -37,7 +37,10 @@ fn every_refusal_has_a_unique_listed_code_and_a_next_step() {
         assert!(r.code().starts_with("h7/"), "{}", r.code());
         assert!(!r.next_step().is_empty());
         assert!(!r.to_string().is_empty());
-        assert!(!r.to_string().contains("h7/"), "messages carry no code: {r}");
+        assert!(
+            !r.to_string().contains("h7/"),
+            "messages carry no code: {r}"
+        );
     }
 }
 
@@ -50,13 +53,26 @@ fn taint_bits_combine_and_keep_their_frozen_values() {
     assert!(both.contains(Taint::WEB) && both.contains(Taint::PLUGIN));
     assert!(!both.contains(Taint::OTHER_AGENT));
     assert_eq!(both.bits(), Taint::WEB.bits() | Taint::PLUGIN.bits());
-    let all = [Taint::WEB, Taint::OUTSIDE_WORKSPACE, Taint::OTHER_AGENT, Taint::PLUGIN];
-    assert_eq!(all.map(Taint::bits), [1, 2, 4, 8], "frozen: never renumber or reuse");
+    let all = [
+        Taint::WEB,
+        Taint::OUTSIDE_WORKSPACE,
+        Taint::OTHER_AGENT,
+        Taint::PLUGIN,
+    ];
+    assert_eq!(
+        all.map(Taint::bits),
+        [1, 2, 4, 8],
+        "frozen: never renumber or reuse"
+    );
 }
 
 #[test]
 fn paths_say_listed_none_or_unknown() {
-    let listed = Action::Tool { name: "Read".into(), paths: Paths::Listed(vec![PathAccess::read("a")]), web: false };
+    let listed = Action::Tool {
+        name: "Read".into(),
+        paths: Paths::Listed(vec![PathAccess::read("a")]),
+        web: false,
+    };
     assert!(matches!(listed, Action::Tool { paths: Paths::Listed(ref p), .. } if !p[0].write));
     assert!(PathAccess::write("b").write);
     assert_ne!(Paths::None, Paths::Unknown);

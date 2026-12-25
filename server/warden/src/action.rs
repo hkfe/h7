@@ -26,11 +26,17 @@ pub struct PathAccess {
 
 impl PathAccess {
     pub fn read(path: impl Into<PathBuf>) -> PathAccess {
-        PathAccess { path: path.into(), write: false }
+        PathAccess {
+            path: path.into(),
+            write: false,
+        }
     }
 
     pub fn write(path: impl Into<PathBuf>) -> PathAccess {
-        PathAccess { path: path.into(), write: true }
+        PathAccess {
+            path: path.into(),
+            write: true,
+        }
     }
 }
 
@@ -51,7 +57,11 @@ pub enum Action {
     Call,
     /// A tool run: the files it touches, and whether it brings in web
     /// content.
-    Tool { name: String, paths: Paths, web: bool },
+    Tool {
+        name: String,
+        paths: Paths,
+        web: bool,
+    },
     /// Starting a child thread (subagent, workflow step) under this grant.
     Spawn,
 }
