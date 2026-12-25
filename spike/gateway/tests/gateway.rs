@@ -348,6 +348,7 @@ async fn slow_client_coalesces_not_grows() {
     gw.publish(&t, &entry(seq, "turn_end", ""));
 
     let stats = gw.stats();
+    println!("slow client stats: {stats:?}");
     assert!(stats.queue_high_water <= CAP, "{stats:?}");
     assert!(stats.queue_high_water > 0, "{stats:?}");
     assert!(stats.coalesced + stats.resyncs > 0, "{stats:?}");
