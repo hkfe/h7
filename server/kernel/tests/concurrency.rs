@@ -159,9 +159,11 @@ thread_local! {
 fn generate_works_in_a_thread_local_destructor() {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        // Touch the generator first so it is initialised before ON_EXIT.
-        let first = MsgId::generate();
+        // Register ON_EXIT before the generator is first touched: locals
+        // are destroyed in reverse order, so a generator with a destructor
+        // would already be gone when ON_EXIT's destructor runs.
         ON_EXIT.with(|slot| *slot.borrow_mut() = Some(GeneratesOnDrop(tx.clone())));
+        let first = MsgId::generate();
         tx.send(first).unwrap();
     })
     .join()
