@@ -25,8 +25,8 @@ use h7_core::swap::Fence;
 use h7_core::{Change, Core, Fate, NewThread, Phase, Sent, Session, Snapshot, Update};
 use h7_lua::{ClientView, StoreBook, Ui, UiPiece};
 use h7_protocol::{
-    BackendEntry, Background, Chat, ErrorCode, Event, SendResult, SendState, ServerMessage,
-    SessionInfo, Slot, caps,
+    BackendEntry, BackendTag, Background, Chat, ErrorCode, Event, SendResult, SendState,
+    ServerMessage, SessionInfo, Slot, caps,
 };
 
 use crate::conn::{self, Attach, ClientInfo, Conn};
@@ -38,6 +38,14 @@ use crate::log;
 use crate::plugins::{Plugins, Shown, TurnFacts, client_view};
 
 mod swapping;
+
+/// A row of `chats.list`: the chat, H7's extras of it, and its agent (see
+/// [`backend_tag`]).
+pub type Listed = (
+    h7_core::ChatSummary,
+    h7_core::ChatExtras,
+    Option<BackendTag>,
+);
 
 /// How long a session stays with no client attached, no turn running and
 /// no approval or question open. Then it goes dormant: its `claude` stops,
@@ -1914,53 +1922,50 @@ impl Hub {
         Ok(id)
     }
 
-    /// The closed threads kept for the next `chats.list` (see
-    /// [`kept::CLOSED`]), as chats with H7's extras: those of `scope`'s
-    /// folder only for [`Scope::Here`]. None that a thread holds again, under
-    /// the same chat or one it had before.
-    pub fn closed_chats(
-        &self,
-        scope: &h7_core::Scope,
-    ) -> Vec<(h7_core::ChatSummary, h7_core::ChatExtras)> {
-        let closed = self.memory().closed_threads.clone();
-        if closed.is_empty() {
+    /// The chats whose row in `chats.list` is H7's own: the open threads on
+    /// another agent than Claude Code, or that changed agent, and the closed
+    /// ones kept (see [`kept::CLOSED`]), none that a thread holds again
+    /// under the same chat or one it had before. With H7's extras; those of
+    /// `scope`'s folder only for [`h7_core::Scope::Here`].
+    pub fn own_chats(&self, scope: &h7_core::Scope) -> Vec<Listed> {
+        self.own_rows(self.own_threads().0, scope)
+    }
+
+    /// The rows of `own`, in `scope` (see [`Hub::own_chats`]).
+    fn own_rows(&self, own: Vec<swapping::OwnChat>, scope: &h7_core::Scope) -> Vec<Listed> {
+        if own.is_empty() {
             return Vec::new();
         }
-        let held: BTreeSet<String> = (self.state().sessions.values())
-            .flat_map(|live| live.naming.chat_id.iter().chain(&live.aliases).cloned())
-            .collect();
         let (dir, only_here) = match scope {
             h7_core::Scope::Here(dir) => (dir, true),
             h7_core::Scope::All(dir) => (dir, false),
         };
         let extras = self.core.chat_extras();
-        let home = self.core.h7_home();
-        (closed.into_iter().rev())
-            .filter(|t| !held.contains(&t.chat_id))
-            .filter_map(|t| {
-                let here = t.cwd == *dir;
-                if only_here && !here {
-                    return None;
-                }
-                let extra = swapping::extras_of(&t, &extras);
-                let modified =
-                    std::time::UNIX_EPOCH + Duration::from_millis(t.since_ms.unwrap_or_default());
+        let known = self.core.resolved_backends().registry;
+        (own.into_iter())
+            .filter(|chat| !only_here || chat.cwd == *dir)
+            .map(|chat| {
+                let extra = chat.extras(&extras);
+                // A closed thread's record has only the id. A backend that
+                // is disabled has its name all the same; one that is no
+                // longer in config.toml goes by its id.
+                let name = (chat.backend_name)
+                    .or_else(|| known.any(&chat.backend).map(|b| b.name().into()))
+                    .unwrap_or_else(|| chat.backend.clone());
                 let title = (extra.name.clone())
-                    .or(t.title.clone())
-                    .unwrap_or_else(|| t.chat_id.clone());
+                    .or(chat.title)
+                    .unwrap_or_else(|| chat.chat_id.clone());
                 let summary = h7_core::ChatSummary {
-                    path: t
-                        .transcript_file
-                        .as_ref()
-                        .map(|f| home.join(f))
+                    path: (chat.transcript_file)
+                        .map(|f| self.core.h7_home().join(f))
                         .unwrap_or_default(),
-                    id: t.chat_id,
+                    id: chat.chat_id,
                     title: h7_core::one_line(&title),
-                    cwd: Some(t.cwd),
-                    modified,
-                    here,
+                    here: chat.cwd == *dir,
+                    cwd: Some(chat.cwd),
+                    modified: std::time::UNIX_EPOCH + Duration::from_millis(chat.since_ms),
                 };
-                Some((summary, extra))
+                (summary, extra, backend_tag(&chat.backend, &name))
             })
             .collect()
     }
@@ -3523,15 +3528,16 @@ impl Hub {
     pub fn chat_changed(&self, chat_id: &str) {
         self.plugins_v2.core().chat_changed(chat_id);
         let extra = self.core.chat_extras().remove(chat_id).unwrap_or_default();
-        // A closed thread that only H7 keeps comes before Claude's chat of
-        // the same id: as in `chats`.
+        // A row of H7's own comes before Claude's chat of the same id: as
+        // in `chats`.
         let all = h7_core::Scope::All(PathBuf::new());
-        let mut chat = (self.closed_chats(&all).into_iter())
-            .find(|(c, _)| c.id == chat_id)
-            .or_else(|| self.core.chat(chat_id))
-            .map(|(c, e)| crate::requests::chat(c, e));
+        let (own, earlier) = self.own_threads();
+        let mut chat = (self.own_rows(own, &all).into_iter())
+            .find(|(c, ..)| c.id == chat_id)
+            .or_else(|| self.core.chat(chat_id).map(|(c, e)| (c, e, None)))
+            .map(crate::requests::chat);
         // Not listed: a part of a thread that changed agent.
-        let hidden = self.earlier_chats().contains(chat_id);
+        let hidden = earlier.contains(chat_id);
         let mut state = self.state();
         for (id, live) in state.sessions.iter_mut() {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
@@ -3539,8 +3545,7 @@ impl Hub {
                 live.naming.pinned = extra.pinned;
                 let info = update(id, live, None);
                 // A chat Claude has not written yet is listed as the session has it.
-                let title = info.title.clone();
-                let chat = chat.get_or_insert_with(|| Chat {
+                chat.get_or_insert_with(|| Chat {
                     id: chat_id.into(),
                     title: info.title,
                     cwd: info.cwd,
@@ -3549,9 +3554,6 @@ impl Hub {
                     name: info.name,
                     backend: info.backend,
                 });
-                if live.snapshot.swap.is_some() {
-                    chat.title = title;
-                }
             }
         }
         let Some(chat) = chat.filter(|_| !hidden) else {
@@ -5120,7 +5122,7 @@ fn legacy_line(message: &ServerMessage) -> Option<Arc<str>> {
             session_id: session_id.clone(),
             seq: *seq,
             event: Event::SessionUpdated {
-                session: conn::legacy_record(session.clone()),
+                session: Box::new(conn::legacy_record(session.as_ref().clone())),
             },
         },
         _ => return None,
@@ -5183,7 +5185,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         name: live.naming.name.clone(),
         pinned: live.naming.pinned,
         cwd: status.cwd.to_string_lossy().into_owned(),
-        backend: None,
+        backend: backend_tag(&live.snapshot.backend, &live.snapshot.backend_name),
         model: status.model,
         mode: status.mode,
         effort: status.effort,
@@ -5224,7 +5226,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
                 session_id: session_id.into(),
                 seq,
                 event: Event::SessionUpdated {
-                    session: live.sent.clone(),
+                    session: Box::new(live.sent.clone()),
                 },
             };
             (conn::line(&message), legacy_line(&message))
@@ -5236,6 +5238,17 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         conn.send_line(Arc::clone(line));
     }
     live.sent.clone()
+}
+
+/// What a record or a chat says of the agent it runs on: nothing for
+/// Claude Code. While a swap is pending that is the agent the thread
+/// changed to, which gets the next message: the one the record's `model`
+/// and `mode` are of too, though `chat_id` is still the old agent's.
+fn backend_tag(id: &str, name: &str) -> Option<BackendTag> {
+    (id != h7_core::backends::DEFAULT).then(|| BackendTag {
+        id: id.into(),
+        name: name.into(),
+    })
 }
 
 /// Unix time in milliseconds.

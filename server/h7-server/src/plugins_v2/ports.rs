@@ -339,15 +339,17 @@ fn ms(time: std::time::SystemTime) -> u64 {
 impl ChatPort for HubChats {
     fn get(&self, chat_id: &str) -> Option<ChatRecord> {
         let hub = hub(&self.me)?;
-        // A Claude file, else a closed thread whose chat only H7 keeps
-        // (Codex, ACP).
+        // A Claude file, else a thread whose chat only H7 lists (Codex,
+        // ACP), open or closed.
         let found = hub.core.chat(chat_id).or_else(|| {
             let all = h7_core::Scope::All(PathBuf::new());
-            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
+            (hub.own_chats(&all).into_iter())
+                .find(|(summary, ..)| summary.id == chat_id)
+                .map(|(summary, extras, _)| (summary, extras))
         });
         let Some((summary, extras)) = found else {
-            // An open thread's chat with neither (another backend's, or a
-            // first turn not written yet) is what chats.json and the thread
+            // An open thread's chat with neither (an id it had before, or
+            // a first turn not written yet) is what chats.json and the thread
             // know of it.
             return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
         };

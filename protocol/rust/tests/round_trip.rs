@@ -1291,7 +1291,7 @@ fn shapes_and_results() {
     );
     check(
         Event::SessionUpdated {
-            session: SessionInfo {
+            session: Box::new(SessionInfo {
                 rev: 3,
                 chat_id: Some("c1".into()),
                 title: "Release prep".into(),
@@ -1299,7 +1299,7 @@ fn shapes_and_results() {
                 pinned: true,
                 effort: Some("high".into()),
                 ..session.clone()
-            },
+            }),
         },
         json!({"kind":"session_updated","session":{"session_id":"s1","rev":3,"chat_id":"c1",
                "title":"Release prep","name":"Release prep","pinned":true,"cwd":"/w",
@@ -1309,7 +1309,7 @@ fn shapes_and_results() {
     // A background session a plugin started.
     check(
         Event::SessionUpdated {
-            session: SessionInfo {
+            session: Box::new(SessionInfo {
                 background: Some(h7_protocol::Background {
                     by: "dispatch".into(),
                     name: "dispatch #7".into(),
@@ -1319,7 +1319,7 @@ fn shapes_and_results() {
                     ended: false,
                 }),
                 ..session.clone()
-            },
+            }),
         },
         json!({"kind":"session_updated","session":{"session_id":"s1","rev":0,"title":"",
                "pinned":false,"cwd":"/w","mode":"default","busy":false,"waiting":false,
