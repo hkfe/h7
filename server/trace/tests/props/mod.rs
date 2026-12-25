@@ -1,5 +1,5 @@
 //! Properties shared by the property tests (`tests/fuzz_props.rs`) and the
-//! cargo-fuzz targets (`fuzz/`). Each `check_*` takes structured input and
+//! cargo-fuzz targets (`devtools/fuzz/fuzz_targets/trace_*.rs`). Each `check_*` takes structured input and
 //! panics when a property fails; each `*_bytes` decodes raw fuzzer bytes
 //! into that input.
 //!

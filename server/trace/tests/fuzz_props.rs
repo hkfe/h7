@@ -4,7 +4,7 @@
 //! (`tree_root`), envelope ids, causes, trees and span names
 //! (`CauseSpans::span`), and log writes and folder faults
 //! (`RotatingLog`). The properties are in `props/`, shared with the
-//! cargo-fuzz targets in `fuzz/`. `PROPTEST_CASES` sets the case count.
+//! cargo-fuzz targets `devtools/fuzz/fuzz_targets/trace_*.rs`. `PROPTEST_CASES` sets the case count.
 
 mod props;
 
@@ -139,16 +139,16 @@ fn the_fuzz_decoders_run() {
 /// A fuzz target: its name and the check its input goes to.
 type Target = (&'static str, fn(&[u8]));
 
-// Minimized crashing inputs from the cargo-fuzz targets, replayed.
+// Minimized crashing inputs from the trace_* cargo-fuzz targets, replayed.
 #[test]
 fn the_fuzz_regressions_pass() {
     let targets: [Target; 4] = [
-        ("tree_root", props::tree_root_bytes),
-        ("cause_spans", props::spans_bytes),
-        ("rotating_log", props::log_bytes),
-        ("rotating_log_faults", props::log_faults_bytes),
+        ("trace_tree_root", props::tree_root_bytes),
+        ("trace_cause_spans", props::spans_bytes),
+        ("trace_rotating_log", props::log_bytes),
+        ("trace_rotating_log_faults", props::log_faults_bytes),
     ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regressions");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions");
     for (target, check) in targets {
         let Ok(entries) = std::fs::read_dir(root.join(target)) else {
             continue;
