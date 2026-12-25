@@ -72,6 +72,10 @@ EXTRA = {
     "clients/tui/src/connection/env.ts": ["h7-core"],
     # h7-api's method-set test reads apis/<key>/*.d.luau.
     "apis/*": ["h7-api"],
+    # h7-services-gen's tests read the service schema, which sits under no
+    # crate, and sdk_ts_fresh checks the committed TS SDK against it.
+    "server/services/schema/*": ["h7-services-gen"],
+    "sdk/ts/src/gen/*": ["h7-services-gen"],
 }
 
 
