@@ -67,6 +67,7 @@ pub(crate) struct Directory {
 impl Directory {
     /// Drops `addr`'s slot if it still holds incarnation `id`.
     pub(crate) fn forget(&self, addr: &Address, id: ActorId) {
-        self.slots.remove_if(addr, |_, slot| slot.actor.get_id() == id);
+        self.slots
+            .remove_if(addr, |_, slot| slot.actor.get_id() == id);
     }
 }

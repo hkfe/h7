@@ -94,11 +94,20 @@ impl Shared {
         self.notices.notice(n);
     }
 
-    pub(crate) fn add_route(&self, pattern: AddrPattern, factory: Arc<dyn Factory>, policy: Arc<RestartPolicy>) {
+    pub(crate) fn add_route(
+        &self,
+        pattern: AddrPattern,
+        factory: Arc<dyn Factory>,
+        policy: Arc<RestartPolicy>,
+    ) {
         self.routes
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(Route { pattern, factory, policy });
+            .push(Route {
+                pattern,
+                factory,
+                policy,
+            });
     }
 
     pub(crate) fn remove_route(&self, pattern: &AddrPattern) -> bool {
@@ -113,7 +122,10 @@ impl Shared {
     }
 
     /// The first route whose pattern matches `addr`.
-    pub(crate) fn route_for(&self, addr: &Address) -> Option<(Arc<dyn Factory>, Arc<RestartPolicy>)> {
+    pub(crate) fn route_for(
+        &self,
+        addr: &Address,
+    ) -> Option<(Arc<dyn Factory>, Arc<RestartPolicy>)> {
         self.routes
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -139,7 +151,10 @@ impl Shared {
             Entry::Occupied(e) => Ok(SlotRef::of(e.get())),
             Entry::Vacant(e) => {
                 if let Some(hold) = self.budgets.cold(addr, Instant::now()) {
-                    return Err(KernelError::Cold { addr: addr.clone(), retry_after: hold.left() });
+                    return Err(KernelError::Cold {
+                        addr: addr.clone(),
+                        retry_after: hold.left(),
+                    });
                 }
                 let (factory, policy) = self
                     .route_for(addr)
@@ -173,7 +188,12 @@ impl Shared {
         let (done_tx, done) = oneshot::channel();
         let (started_tx, started) = oneshot::channel();
         let args = CellArgs {
-            ctx: Ctx::new(addr.clone(), Router { shared: Arc::clone(self) }),
+            ctx: Ctx::new(
+                addr.clone(),
+                Router {
+                    shared: Arc::clone(self),
+                },
+            ),
             factory,
             policy,
             admission: Arc::clone(&admission),
@@ -184,7 +204,13 @@ impl Shared {
         };
         let (actor, _join) = ActorRuntime::spawn_linked_instant(None, Cell, args, sup)?;
         self.dir.by_id.insert(actor.get_id(), addr.clone());
-        Ok(Slot { actor, admission, inc, started: Some(started), done: Some(done) })
+        Ok(Slot {
+            actor,
+            admission,
+            inc,
+            started: Some(started),
+            done: Some(done),
+        })
     }
 }
 
@@ -208,7 +234,11 @@ impl Router {
     }
 
     /// The gate (spec 2.5). A refusal drops the letter.
-    pub(crate) fn check(&self, letter: Letter, remote: Option<(u64, [u8; 32])>) -> Result<Letter, SendError> {
+    pub(crate) fn check(
+        &self,
+        letter: Letter,
+        remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, SendError> {
         self.shared
             .gate
             .admit(letter, remote)
@@ -222,7 +252,11 @@ impl Router {
         // A second try covers an incarnation that stopped (park, failure)
         // between the lookup and the send: ractor hands the letter back.
         for _ in 0..2 {
-            let live = shared.dir.slots.get(&letter.to).map(|slot| SlotRef::of(&slot));
+            let live = shared
+                .dir
+                .slots
+                .get(&letter.to)
+                .map(|slot| SlotRef::of(&slot));
             let slot = match live {
                 Some(slot) => slot,
                 None => {
@@ -240,7 +274,9 @@ impl Router {
                     }
                     match shared.slot(&letter.to) {
                         Ok(slot) => slot,
-                        Err(KernelError::Cold { retry_after, .. }) => return Err(self.held(letter, retry_after, checked)),
+                        Err(KernelError::Cold { retry_after, .. }) => {
+                            return Err(self.held(letter, retry_after, checked));
+                        }
                         Err(KernelError::NoRoute { to }) => return Err(SendError::NoRoute { to }),
                         Err(err) => {
                             tracing::warn!(%err, to = %letter.to, "the kernel could not wake an actor");
@@ -257,7 +293,10 @@ impl Router {
                     Some(ticket) => ticket,
                     None => {
                         let retry_after = slot.admission.retry_after();
-                        return Err(SendError::Busy { retry_after, letter: Box::new(letter) });
+                        return Err(SendError::Busy {
+                            retry_after,
+                            letter: Box::new(letter),
+                        });
                     }
                 }
             };
@@ -273,7 +312,10 @@ impl Router {
             }
             match slot.actor.send_message(Cmd::Letter { letter, ticket }) {
                 Ok(()) => return Ok(()),
-                Err(MessagingErr::SendErr(Cmd::Letter { letter: back, ticket })) => {
+                Err(MessagingErr::SendErr(Cmd::Letter {
+                    letter: back,
+                    ticket,
+                })) => {
                     ticket.release();
                     letter = back;
                     shared.dir.forget(&letter.to, slot.actor.get_id());
@@ -290,12 +332,21 @@ impl Router {
     fn held(&self, letter: Letter, retry_after: Option<Duration>, checked: bool) -> SendError {
         if !checked {
             let retry_after = retry_after.unwrap_or(MAX_RETRY);
-            return SendError::Busy { retry_after, letter: Box::new(letter) };
+            return SendError::Busy {
+                retry_after,
+                letter: Box::new(letter),
+            };
         }
-        self.shared.counters.undelivered.fetch_add(1, Ordering::Relaxed);
+        self.shared
+            .counters
+            .undelivered
+            .fetch_add(1, Ordering::Relaxed);
         SendError::Refused {
             code: codes::ACTOR_COLD,
-            message: format!("{} went on hold while this letter was being delivered", letter.to),
+            message: format!(
+                "{} went on hold while this letter was being delivered",
+                letter.to
+            ),
         }
     }
 }

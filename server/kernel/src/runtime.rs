@@ -114,7 +114,10 @@ impl Kernel {
         let (sup, _join) = ActorRuntime::spawn_instant(None, Supervisor, Arc::clone(&shared))?;
         // Only this function sets it, once.
         let _ = shared.sup.set(sup.get_cell());
-        Ok(Kernel { router: Router { shared }, sup })
+        Ok(Kernel {
+            router: Router { shared },
+            sup,
+        })
     }
 
     /// Runs `factory`'s behaviours at addresses `pattern` matches, under the
@@ -127,8 +130,15 @@ impl Kernel {
 
     /// `register` with this route's own restart policy (Plan 10:
     /// `RestartPolicy::plugin()`).
-    pub fn register_with(&self, pattern: AddrPattern, factory: Arc<dyn Factory>, policy: RestartPolicy) {
-        self.router.shared.add_route(pattern, factory, Arc::new(policy));
+    pub fn register_with(
+        &self,
+        pattern: AddrPattern,
+        factory: Arc<dyn Factory>,
+        policy: RestartPolicy,
+    ) {
+        self.router
+            .shared
+            .add_route(pattern, factory, Arc::new(policy));
     }
 
     /// Removes the first route registered for `pattern`. Live incarnations
@@ -163,7 +173,11 @@ impl Kernel {
             let slot = shared.slot(addr)?;
             let (tx, rx) = oneshot::channel();
             match slot.actor.send_message(Cmd::Wake(tx)) {
-                Ok(()) => return rx.await.map_err(|_| KernelError::WakeFailed { addr: addr.clone() }),
+                Ok(()) => {
+                    return rx
+                        .await
+                        .map_err(|_| KernelError::WakeFailed { addr: addr.clone() });
+                }
                 Err(MessagingErr::SendErr(_)) => shared.dir.forget(addr, slot.actor.get_id()),
                 Err(_) => return Err(KernelError::Stopped),
             }
@@ -178,7 +192,9 @@ impl Kernel {
         } else if shared.dir.preds.contains_key(addr) {
             Presence::Parking
         } else if let Some(hold) = shared.budgets.cold(addr, Instant::now()) {
-            Presence::Cold { retry_after: hold.left() }
+            Presence::Cold {
+                retry_after: hold.left(),
+            }
         } else {
             Presence::Parked
         }

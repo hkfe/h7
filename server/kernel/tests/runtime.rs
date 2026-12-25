@@ -14,8 +14,8 @@ use common::*;
 use h7_kernel::gate::Gate;
 use h7_kernel::mailbox::{MAX_RETRY, MIN_RETRY};
 use h7_kernel::{
-    AddrPattern, Address, Body, Grant, Kernel, KernelConfig, KernelError, Kind, Letter, MsgId, Presence, SendError,
-    SpanHook,
+    AddrPattern, Address, Body, Grant, Kernel, KernelConfig, KernelError, Kind, Letter, MsgId,
+    Presence, SendError, SpanHook,
 };
 use tokio::sync::oneshot;
 
@@ -27,7 +27,11 @@ async fn send_delivers_and_appends_in_order() {
         assert_eq!(append_ok(&fx.kernel, &t, &format!("m{i}")).await, i);
     }
     assert_eq!(store.kinds(&t), ["send", "send", "send"]);
-    assert_eq!(store.entries(&t)[0].actor, t, "entries carry the writing actor");
+    assert_eq!(
+        store.entries(&t)[0].actor,
+        t,
+        "entries carry the writing actor"
+    );
     assert_eq!(fx.starts.load(Ordering::SeqCst), 1, "one wake");
     assert_eq!(fx.kernel.presence(&t), Presence::Live);
 }
@@ -36,8 +40,14 @@ async fn send_delivers_and_appends_in_order() {
 async fn an_unregistered_address_has_no_route() {
     let (fx, _) = start(8);
     let p = a("h7://t/n/plugin/x");
-    assert!(matches!(send(&fx.kernel, &p, TestMsg::Panic), Err(SendError::NoRoute { .. })));
-    assert!(matches!(fx.kernel.ensure(&p).await, Err(KernelError::NoRoute { .. })));
+    assert!(matches!(
+        send(&fx.kernel, &p, TestMsg::Panic),
+        Err(SendError::NoRoute { .. })
+    ));
+    assert!(matches!(
+        fx.kernel.ensure(&p).await,
+        Err(KernelError::NoRoute { .. })
+    ));
     assert_eq!(fx.kernel.stats().live, 0);
 }
 
@@ -47,9 +57,19 @@ async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     let t = thread(1);
     let sem = hold(&fx.kernel, &t);
     let queued = append(&fx.kernel, &t, "queued").unwrap();
-    let l = call(&t, TestMsg::Append { text: "late".into(), reply: None });
+    let l = call(
+        &t,
+        TestMsg::Append {
+            text: "late".into(),
+            reply: None,
+        },
+    );
     let id = l.id;
-    let Err(SendError::Busy { retry_after, letter }) = fx.kernel.router().send(l) else {
+    let Err(SendError::Busy {
+        retry_after,
+        letter,
+    }) = fx.kernel.router().send(l)
+    else {
         panic!("expected busy");
     };
     assert!((MIN_RETRY..=MAX_RETRY).contains(&retry_after));
@@ -65,7 +85,11 @@ struct Spy {
 }
 
 impl Gate<Body> for Spy {
-    fn admit(&self, env: Letter, remote: Option<(u64, [u8; 32])>) -> Result<Letter, (&'static str, String)> {
+    fn admit(
+        &self,
+        env: Letter,
+        remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
         self.seen.lock().unwrap().push(remote);
         if env.to == self.refuse {
             return Err(("h7/test_refused", "not for you".into()));
@@ -77,28 +101,58 @@ impl Gate<Body> for Spy {
 #[tokio::test]
 async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
     let store = Arc::new(MemStore::new());
-    let gate = Arc::new(Spy { refuse: thread(1), seen: Mutex::new(vec![]) });
+    let gate = Arc::new(Spy {
+        refuse: thread(1),
+        seen: Mutex::new(vec![]),
+    });
     let k = Kernel::start(KernelConfig::new(store.clone(), gate.clone()).with_mailbox(1)).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     let err = send(&k, &thread(1), TestMsg::Panic).unwrap_err();
-    assert!(matches!(err, SendError::Refused { code: "h7/test_refused", .. }));
-    let err = k.router().send_remote(call(&thread(1), TestMsg::Panic), 7, [1; 32]).unwrap_err();
+    assert!(matches!(
+        err,
+        SendError::Refused {
+            code: "h7/test_refused",
+            ..
+        }
+    ));
+    let err = k
+        .router()
+        .send_remote(call(&thread(1), TestMsg::Panic), 7, [1; 32])
+        .unwrap_err();
     assert!(matches!(err, SendError::Refused { .. }));
     assert_eq!(*gate.seen.lock().unwrap(), vec![None, Some((7, [1; 32]))]);
-    assert_eq!(k.stats().live, 0, "a refused letter wakes nothing (the gate runs before any spawn)");
+    assert_eq!(
+        k.stats().live,
+        0,
+        "a refused letter wakes nothing (the gate runs before any spawn)"
+    );
     assert_eq!(k.presence(&thread(1)), Presence::Parked);
     assert_eq!(append_ok(&k, &thread(2), "ok").await, 1);
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(store.entries(&thread(1)).is_empty(), "nothing refused reached the actor");
+    assert!(
+        store.entries(&thread(1)).is_empty(),
+        "nothing refused reached the actor"
+    );
     assert_eq!(k.stats().restarts, 0, "the refused panic letter never ran");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actors_send_to_each_other_by_address() {
     let (fx, store) = start(64);
-    send(&fx.kernel, &thread(1), TestMsg::Forward { to: thread(2), text: "hop".into() }).unwrap();
+    send(
+        &fx.kernel,
+        &thread(1),
+        TestMsg::Forward {
+            to: thread(2),
+            text: "hop".into(),
+        },
+    )
+    .unwrap();
     until("thread 2 appended", || store.entries(&thread(2)).len() == 1).await;
-    assert_eq!(store.entries(&thread(2))[0].payload, Bytes::from_static(b"hop"));
+    assert_eq!(
+        store.entries(&thread(2))[0].payload,
+        Bytes::from_static(b"hop")
+    );
     assert!(store.entries(&thread(1)).is_empty());
 }
 
@@ -153,7 +207,17 @@ async fn concurrent_senders_keep_their_own_order() {
                 let mut replies = Vec::new();
                 for i in 0..20 {
                     let (tx, rx) = oneshot::channel();
-                    send_retry(&k, call(&thread(t), TestMsg::Append { text: format!("{i}"), reply: Some(tx) })).await;
+                    send_retry(
+                        &k,
+                        call(
+                            &thread(t),
+                            TestMsg::Append {
+                                text: format!("{i}"),
+                                reply: Some(tx),
+                            },
+                        ),
+                    )
+                    .await;
                     replies.push(rx);
                 }
                 let mut seqs = Vec::new();
@@ -166,7 +230,10 @@ async fn concurrent_senders_keep_their_own_order() {
     }
     for task in tasks {
         let seqs = task.await.unwrap();
-        assert!(seqs.windows(2).all(|w| w[0] < w[1]), "one sender's letters run in its order: {seqs:?}");
+        assert!(
+            seqs.windows(2).all(|w| w[0] < w[1]),
+            "one sender's letters run in its order: {seqs:?}"
+        );
     }
     for t in 0..20u64 {
         assert_eq!(store.entries(&thread(t)).len(), 60);
@@ -179,9 +246,16 @@ async fn concurrent_senders_keep_their_own_order() {
 struct Keep(Mutex<Vec<(Kind, Address, Option<MsgId>, bool)>>);
 
 impl Gate<Body> for Keep {
-    fn admit(&self, env: Letter, _remote: Option<(u64, [u8; 32])>) -> Result<Letter, (&'static str, String)> {
+    fn admit(
+        &self,
+        env: Letter,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
         let granted = !matches!(env.grant, Grant::None);
-        self.0.lock().unwrap().push((env.kind, env.to.clone(), env.cause, granted));
+        self.0
+            .lock()
+            .unwrap()
+            .push((env.kind, env.to.clone(), env.cause, granted));
         Ok(env)
     }
 }
@@ -191,12 +265,25 @@ async fn actor_letters_carry_the_grant_and_the_cause() {
     let gate = Arc::new(Keep::default());
     let k = Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
-    let forward = call(&thread(1), TestMsg::Forward { to: thread(2), text: "hop".into() });
+    let forward = call(
+        &thread(1),
+        TestMsg::Forward {
+            to: thread(2),
+            text: "hop".into(),
+        },
+    );
     let id = forward.id;
     k.router().send(forward).unwrap();
-    until("the hop passed the gate", || gate.0.lock().unwrap().len() == 2).await;
+    until("the hop passed the gate", || {
+        gate.0.lock().unwrap().len() == 2
+    })
+    .await;
     let seen = gate.0.lock().unwrap().clone();
-    assert_eq!(seen[0], (Kind::Call, thread(1), None, false), "the test's own letter");
+    assert_eq!(
+        seen[0],
+        (Kind::Call, thread(1), None, false),
+        "the test's own letter"
+    );
     assert_eq!(
         seen[1],
         (Kind::Call, thread(2), Some(id), true),
@@ -210,7 +297,10 @@ async fn unregister_removes_the_route() {
     let pattern: AddrPattern = "h7://t/n/thread/*".parse().unwrap();
     assert!(fx.kernel.unregister(&pattern));
     assert!(!fx.kernel.unregister(&pattern), "already gone");
-    assert!(matches!(send(&fx.kernel, &thread(1), TestMsg::Panic), Err(SendError::NoRoute { .. })));
+    assert!(matches!(
+        send(&fx.kernel, &thread(1), TestMsg::Panic),
+        Err(SendError::NoRoute { .. })
+    ));
 }
 
 #[tokio::test]

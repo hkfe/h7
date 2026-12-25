@@ -14,8 +14,8 @@ use h7_kernel::gate::Gate;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
-    ActorFault, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant, Kernel, KernelConfig, Kind,
-    Letter, LogEntry, SendError, entry_hash,
+    ActorFault, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant, Kernel,
+    KernelConfig, Kind, Letter, LogEntry, SendError, entry_hash,
 };
 use tokio::sync::{Semaphore, oneshot};
 
@@ -69,13 +69,21 @@ impl MemStore {
 
     /// Every append sleeps `delay` first (keeps queues full in tests).
     pub fn with_delay(delay: Duration) -> MemStore {
-        MemStore { delay: Some(delay), ..MemStore::default() }
+        MemStore {
+            delay: Some(delay),
+            ..MemStore::default()
+        }
     }
 
     pub fn entries(&self, addr: &Address) -> Vec<LogEntry> {
         let logs = self.logs.lock().unwrap();
         logs.get(addr)
-            .map(|l| l.entries.iter().map(|b| LogEntry::decode(b).unwrap()).collect())
+            .map(|l| {
+                l.entries
+                    .iter()
+                    .map(|b| LogEntry::decode(b).unwrap())
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -85,12 +93,22 @@ impl MemStore {
 
     /// The stored bytes, oldest first (for `verify_chain`).
     pub fn raw(&self, addr: &Address) -> Vec<Bytes> {
-        self.logs.lock().unwrap().get(addr).map(|l| l.entries.clone()).unwrap_or_default()
+        self.logs
+            .lock()
+            .unwrap()
+            .get(addr)
+            .map(|l| l.entries.clone())
+            .unwrap_or_default()
     }
 
     /// Logs currently loaded.
     pub fn loaded(&self) -> usize {
-        self.logs.lock().unwrap().values().filter(|l| l.loaded).count()
+        self.logs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|l| l.loaded)
+            .count()
     }
 
     /// Every address `evict` was called for, in order.
@@ -118,7 +136,10 @@ impl MemStore {
             payload: e.payload.clone(),
         };
         let stored = entry.encode_to_vec();
-        let next = ChainHead { seq: entry.seq, hash: entry_hash(&stored) };
+        let next = ChainHead {
+            seq: entry.seq,
+            hash: entry_hash(&stored),
+        };
         log.entries.push(Bytes::from(stored));
         log.head = Some(next);
         next
@@ -136,7 +157,10 @@ impl MemStore {
         let logs = self.logs.lock().unwrap();
         let Some(log) = logs.get(addr) else {
             return if have.seq == 0 {
-                Since::Entries { entries: vec![], more: false }
+                Since::Entries {
+                    entries: vec![],
+                    more: false,
+                }
             } else {
                 Since::Ahead { head: 0 }
             };
@@ -148,12 +172,18 @@ impl MemStore {
         if have.seq > 0 {
             let ours = entry_hash(&log.entries[usize::try_from(have.seq - 1).unwrap()]);
             if ours != have.hash {
-                return Since::Fork { seq: have.seq, ours };
+                return Since::Fork {
+                    seq: have.seq,
+                    ours,
+                };
             }
         }
         let from = usize::try_from(have.seq).unwrap();
         let to = (from + max).min(log.entries.len());
-        Since::Entries { entries: log.entries[from..to].to_vec(), more: to < log.entries.len() }
+        Since::Entries {
+            entries: log.entries[from..to].to_vec(),
+            more: to < log.entries.len(),
+        }
     }
 
     fn do_evict(&self, addr: &Address) -> bool {
@@ -170,7 +200,11 @@ impl MemStore {
 }
 
 impl ActorStore for MemStore {
-    fn append<'a>(&'a self, addr: &'a Address, entry: &'a NewEntry) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
+    fn append<'a>(
+        &'a self,
+        addr: &'a Address,
+        entry: &'a NewEntry,
+    ) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
         Box::pin(async move {
             if let Some(delay) = self.delay {
                 tokio::time::sleep(delay).await;
@@ -183,7 +217,12 @@ impl ActorStore for MemStore {
         Box::pin(async move { Ok(self.do_head(addr)) })
     }
 
-    fn since<'a>(&'a self, addr: &'a Address, have: ChainHead, max: usize) -> BoxFuture<'a, Result<Since, StoreFault>> {
+    fn since<'a>(
+        &'a self,
+        addr: &'a Address,
+        have: ChainHead,
+        max: usize,
+    ) -> BoxFuture<'a, Result<Since, StoreFault>> {
         Box::pin(async move { Ok(self.do_since(addr, have, max)) })
     }
 
@@ -212,7 +251,14 @@ pub struct FaultStore {
 }
 
 fn take(n: &AtomicU32) -> bool {
-    n.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1)).is_ok()
+    let mut v = n.load(Ordering::SeqCst);
+    while v > 0 {
+        match n.compare_exchange(v, v - 1, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(now) => v = now,
+        }
+    }
+    false
 }
 
 impl FaultStore {
@@ -238,10 +284,16 @@ impl FaultStore {
 }
 
 impl ActorStore for FaultStore {
-    fn append<'a>(&'a self, addr: &'a Address, entry: &'a NewEntry) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
+    fn append<'a>(
+        &'a self,
+        addr: &'a Address,
+        entry: &'a NewEntry,
+    ) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
         Box::pin(async move {
             if take(&self.busy_appends) {
-                return Err(StoreFault::Busy { retry_after: Duration::from_millis(2) });
+                return Err(StoreFault::Busy {
+                    retry_after: Duration::from_millis(2),
+                });
             }
             self.inner.append(addr, entry).await
         })
@@ -259,7 +311,12 @@ impl ActorStore for FaultStore {
         })
     }
 
-    fn since<'a>(&'a self, addr: &'a Address, have: ChainHead, max: usize) -> BoxFuture<'a, Result<Since, StoreFault>> {
+    fn since<'a>(
+        &'a self,
+        addr: &'a Address,
+        have: ChainHead,
+        max: usize,
+    ) -> BoxFuture<'a, Result<Since, StoreFault>> {
         self.inner.since(addr, have, max)
     }
 
@@ -282,7 +339,11 @@ impl ActorStore for FaultStore {
 pub struct AllowAll;
 
 impl Gate<Body> for AllowAll {
-    fn admit(&self, env: Letter, _remote: Option<(u64, [u8; 32])>) -> Result<Letter, (&'static str, String)> {
+    fn admit(
+        &self,
+        env: Letter,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
         Ok(env)
     }
 }
@@ -326,7 +387,10 @@ impl NoticeLog {
 /// What tests send to a `Recorder` (as `Body::local`).
 pub enum TestMsg {
     /// Append a `send` entry; reply with its seq.
-    Append { text: String, reply: Option<oneshot::Sender<u64>> },
+    Append {
+        text: String,
+        reply: Option<oneshot::Sender<u64>>,
+    },
     Panic,
     /// Return an `ActorFault`.
     Fail,
@@ -335,7 +399,10 @@ pub enum TestMsg {
     /// Block until the semaphore gives a permit (keeps letters queued).
     Hold(Arc<Semaphore>),
     /// Send `Append { text }` to `to` through the router.
-    Forward { to: Address, text: String },
+    Forward {
+        to: Address,
+        text: String,
+    },
 }
 
 /// How many `Recorder`s are alive at once, and the most there ever were.
@@ -368,7 +435,11 @@ impl Recorder {
     pub fn new(starts: Arc<AtomicU64>, census: Arc<Census>) -> Recorder {
         let n = census.live.fetch_add(1, Ordering::SeqCst) + 1;
         census.peak.fetch_max(n, Ordering::SeqCst);
-        Recorder { seq: 0, starts, census }
+        Recorder {
+            seq: 0,
+            starts,
+            census,
+        }
     }
 }
 
@@ -391,7 +462,11 @@ impl Behaviour for Recorder {
         })
     }
 
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
             let Ok(msg) = letter.payload.take::<TestMsg>() else {
                 return Ok(());
@@ -416,8 +491,12 @@ impl Behaviour for Recorder {
                     }
                 }
                 TestMsg::Forward { to, text } => {
-                    ctx.send(to, Kind::Call, Body::local(TestMsg::Append { text, reply: None }))
-                        .map_err(|e| ActorFault::failed("h7/internal", e))?;
+                    ctx.send(
+                        to,
+                        Kind::Call,
+                        Body::local(TestMsg::Append { text, reply: None }),
+                    )
+                    .map_err(|e| ActorFault::failed("h7/internal", e))?;
                 }
             }
             Ok(())
@@ -426,13 +505,18 @@ impl Behaviour for Recorder {
 }
 
 pub fn recorder(starts: Arc<AtomicU64>, census: Arc<Census>) -> Arc<dyn Factory> {
-    Arc::new(move |_: &Address| Box::new(Recorder::new(starts.clone(), census.clone())) as Box<dyn Behaviour>)
+    Arc::new(move |_: &Address| {
+        Box::new(Recorder::new(starts.clone(), census.clone())) as Box<dyn Behaviour>
+    })
 }
 
 /// Registers `Recorder` for `h7://t/n/thread/*`; returns its census.
 pub fn register_threads(k: &Kernel, starts: Arc<AtomicU64>) -> Arc<Census> {
     let census = Arc::new(Census::default());
-    k.register("h7://t/n/thread/*".parse().unwrap(), recorder(starts, census.clone()));
+    k.register(
+        "h7://t/n/thread/*".parse().unwrap(),
+        recorder(starts, census.clone()),
+    );
     census
 }
 
@@ -452,12 +536,20 @@ pub fn start_with(mailbox: usize, policy: RestartPolicy, store: Arc<dyn ActorSto
     let kernel = Kernel::start(cfg).unwrap();
     let starts = Arc::new(AtomicU64::new(0));
     let census = register_threads(&kernel, starts.clone());
-    Fx { kernel, notices, starts, census }
+    Fx {
+        kernel,
+        notices,
+        starts,
+        census,
+    }
 }
 
 pub fn start(mailbox: usize) -> (Fx, Arc<MemStore>) {
     let store = Arc::new(MemStore::new());
-    (start_with(mailbox, RestartPolicy::default(), store.clone()), store)
+    (
+        start_with(mailbox, RestartPolicy::default(), store.clone()),
+        store,
+    )
 }
 
 // ---- letters
@@ -476,7 +568,10 @@ pub async fn send_retry(k: &Kernel, letter: Letter) {
     for _ in 0..2_000 {
         match k.router().send(letter) {
             Ok(()) => return,
-            Err(SendError::Busy { retry_after, letter: back }) => {
+            Err(SendError::Busy {
+                retry_after,
+                letter: back,
+            }) => {
                 letter = *back;
                 tokio::time::sleep(retry_after.min(Duration::from_millis(5))).await;
             }
@@ -488,13 +583,30 @@ pub async fn send_retry(k: &Kernel, letter: Letter) {
 
 pub fn append(k: &Kernel, to: &Address, text: &str) -> Result<oneshot::Receiver<u64>, SendError> {
     let (tx, rx) = oneshot::channel();
-    send(k, to, TestMsg::Append { text: text.into(), reply: Some(tx) })?;
+    send(
+        k,
+        to,
+        TestMsg::Append {
+            text: text.into(),
+            reply: Some(tx),
+        },
+    )?;
     Ok(rx)
 }
 
 pub async fn append_ok(k: &Kernel, to: &Address, text: &str) -> u64 {
     let (tx, rx) = oneshot::channel();
-    send_retry(k, call(to, TestMsg::Append { text: text.into(), reply: Some(tx) })).await;
+    send_retry(
+        k,
+        call(
+            to,
+            TestMsg::Append {
+                text: text.into(),
+                reply: Some(tx),
+            },
+        ),
+    )
+    .await;
     rx.await.expect("an accepted append was dropped")
 }
 

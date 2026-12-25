@@ -24,7 +24,11 @@ pub trait Behaviour: Send + 'static {
     fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>>;
     /// Handles one letter. A panic or an `Err` restarts the behaviour in
     /// place (the letter is lost, the queue is kept).
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>>;
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>>;
 }
 
 /// Makes a fresh behaviour for an address.
@@ -90,7 +94,10 @@ impl Ctx {
     }
 
     pub fn grant(&self) -> Grant {
-        self.grant.read().unwrap_or_else(PoisonError::into_inner).clone()
+        self.grant
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The id of the letter being handled, if any.
@@ -128,12 +135,20 @@ impl Ctx {
 
     /// Replies to `to`'s sender, caused by `to` (the Warden matches it to the call).
     pub fn reply(&self, to: &Letter, body: Body) -> Result<MsgId, SendError> {
-        self.send_letter(Envelope::new(Kind::Reply, self.addr.clone(), to.from.clone(), body).caused_by(to.id))
+        self.send_letter(
+            Envelope::new(Kind::Reply, self.addr.clone(), to.from.clone(), body).caused_by(to.id),
+        )
     }
 
     /// An `event`, `stream_chunk`, `stream_close` or `cancel` under `cause`
     /// (the open `stream_open` or `call` the Warden checks it against).
-    pub fn follow(&self, to: Address, kind: Kind, cause: MsgId, body: Body) -> Result<MsgId, SendError> {
+    pub fn follow(
+        &self,
+        to: Address,
+        kind: Kind,
+        cause: MsgId,
+        body: Body,
+    ) -> Result<MsgId, SendError> {
         self.send_letter(self.letter(to, kind, body).caused_by(cause))
     }
 
@@ -168,7 +183,10 @@ pub(crate) struct Own {
 
 impl Scope {
     pub(crate) fn new() -> Scope {
-        Scope { timers: Mutex::new(Vec::new()), own: OnceLock::new() }
+        Scope {
+            timers: Mutex::new(Vec::new()),
+            own: OnceLock::new(),
+        }
     }
 
     #[allow(dead_code)] // Task 7 uses it
@@ -179,7 +197,12 @@ impl Scope {
     }
 
     pub(crate) fn cancel_all(&self) {
-        for timer in self.timers.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
+        for timer in self
+            .timers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+        {
             timer.abort();
         }
     }

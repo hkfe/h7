@@ -46,8 +46,8 @@ pub mod store;
 mod supervisor;
 pub mod timer;
 
+pub use actor::{Behaviour, Ctx, Factory};
 pub use error::{ActorFault, KernelError, SendError};
 pub use letter::{Body, Letter};
-pub use actor::{Behaviour, Ctx, Factory};
 pub use router::Router;
 pub use runtime::{Kernel, KernelConfig, KernelStats, Presence, SpanHook};

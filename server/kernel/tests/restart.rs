@@ -29,7 +29,11 @@ async fn a_panic_restarts_in_place_and_keeps_the_queue() {
     assert_eq!(r2.await.unwrap(), 2);
     assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 1);
     assert_eq!(fx.kernel.stats().restarts, 1);
-    assert_eq!(fx.starts.load(Ordering::SeqCst), 2, "a fresh behaviour started from the store");
+    assert_eq!(
+        fx.starts.load(Ordering::SeqCst),
+        2,
+        "a fresh behaviour started from the store"
+    );
     assert_eq!(fx.notices.count(codes::ACTOR_UNDELIVERED), 0);
     assert_eq!(store.kinds(&t).len(), 2);
 }
@@ -68,28 +72,53 @@ async fn past_the_budget_the_address_is_held_and_queued_letters_are_counted() {
     for _ in 0..3 {
         send(&fx.kernel, &t, TestMsg::Panic).unwrap();
     }
-    let queued: Vec<_> = (0..3).map(|i| append(&fx.kernel, &t, &format!("q{i}")).unwrap()).collect();
+    let queued: Vec<_> = (0..3)
+        .map(|i| append(&fx.kernel, &t, &format!("q{i}")).unwrap())
+        .collect();
     sem.add_permits(1);
     for rx in queued {
-        assert!(rx.await.is_err(), "a held actor's queued letters are dropped, not handled");
+        assert!(
+            rx.await.is_err(),
+            "a held actor's queued letters are dropped, not handled"
+        );
     }
     assert!(fx.notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
     let n = &fx.notices.of(codes::ACTOR_UNDELIVERED)[0];
     assert!(n.detail.starts_with("3 "), "{}", n.detail);
     assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 2);
     assert_eq!(fx.notices.count(codes::ACTOR_COLD), 1);
-    assert_eq!(fx.notices.count(codes::ACTOR_FAILED), 0, "a give-up is not reported twice");
-    until("the dead letters are counted", || fx.kernel.stats().undelivered == 3).await;
-    until("the actor is forgotten", || fx.kernel.presence(&t) != Presence::Live).await;
+    assert_eq!(
+        fx.notices.count(codes::ACTOR_FAILED),
+        0,
+        "a give-up is not reported twice"
+    );
+    until("the dead letters are counted", || {
+        fx.kernel.stats().undelivered == 3
+    })
+    .await;
+    until("the actor is forgotten", || {
+        fx.kernel.presence(&t) != Presence::Live
+    })
+    .await;
     let err = append(&fx.kernel, &t, "late").unwrap_err();
     let left = err.retry_after().unwrap();
-    assert!(left > Duration::ZERO && left <= Duration::from_secs(1), "{left:?}");
+    assert!(
+        left > Duration::ZERO && left <= Duration::from_secs(1),
+        "{left:?}"
+    );
     assert!(matches!(fx.kernel.presence(&t), Presence::Cold { .. }));
-    assert!(matches!(fx.kernel.ensure(&t).await, Err(KernelError::Cold { .. })));
+    assert!(matches!(
+        fx.kernel.ensure(&t).await,
+        Err(KernelError::Cold { .. })
+    ));
     assert_eq!(fx.kernel.stats().held, 1);
     assert!(store.entries(&t).is_empty());
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    assert_eq!(append_ok(&fx.kernel, &t, "after").await, 1, "the hold ends and the next letter wakes it");
+    assert_eq!(
+        append_ok(&fx.kernel, &t, "after").await,
+        1,
+        "the hold ends and the next letter wakes it"
+    );
 }
 
 #[tokio::test]
@@ -105,17 +134,50 @@ async fn a_held_address_does_not_hold_its_neighbours() {
 async fn a_route_policy_can_hold_until_revived() {
     let (fx, _) = start(64);
     let p = a("h7://t/n/plugin/x");
-    let policy = RestartPolicy { limit: 0, window: Duration::from_secs(600), holds: vec![], then_revive: true };
-    fx.kernel.register_with("h7://t/n/plugin/*".parse().unwrap(), recorder(fx.starts.clone(), fx.census.clone()), policy);
+    let policy = RestartPolicy {
+        limit: 0,
+        window: Duration::from_secs(600),
+        holds: vec![],
+        then_revive: true,
+    };
+    fx.kernel.register_with(
+        "h7://t/n/plugin/*".parse().unwrap(),
+        recorder(fx.starts.clone(), fx.census.clone()),
+        policy,
+    );
     send(&fx.kernel, &p, TestMsg::Panic).unwrap();
-    assert!(fx.notices.wait_for(codes::ACTOR_COLD, 1).await, "limit 0: no restart in place");
+    assert!(
+        fx.notices.wait_for(codes::ACTOR_COLD, 1).await,
+        "limit 0: no restart in place"
+    );
     assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 0);
-    assert!(fx.notices.of(codes::ACTOR_COLD)[0].detail.contains("until revived"));
-    until("held", || fx.kernel.presence(&p) == Presence::Cold { retry_after: None }).await;
+    assert!(
+        fx.notices.of(codes::ACTOR_COLD)[0]
+            .detail
+            .contains("until revived")
+    );
+    until("held", || {
+        fx.kernel.presence(&p) == Presence::Cold { retry_after: None }
+    })
+    .await;
     let err = append(&fx.kernel, &p, "waits").unwrap_err();
-    assert_eq!(err.retry_after(), Some(MAX_RETRY), "held until revived: senders wait, they are not refused");
-    assert!(matches!(fx.kernel.ensure(&p).await, Err(KernelError::Cold { retry_after: None, .. })));
-    assert_eq!(append_ok(&fx.kernel, &thread(1), "x").await, 1, "routes without a policy keep the default");
+    assert_eq!(
+        err.retry_after(),
+        Some(MAX_RETRY),
+        "held until revived: senders wait, they are not refused"
+    );
+    assert!(matches!(
+        fx.kernel.ensure(&p).await,
+        Err(KernelError::Cold {
+            retry_after: None,
+            ..
+        })
+    ));
+    assert_eq!(
+        append_ok(&fx.kernel, &thread(1), "x").await,
+        1,
+        "routes without a policy keep the default"
+    );
     assert!(fx.kernel.revive(&p));
     assert!(!fx.kernel.revive(&p), "nothing left to revive");
     assert_eq!(fx.kernel.presence(&p), Presence::Parked);

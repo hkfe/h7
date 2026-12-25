@@ -108,7 +108,8 @@ impl CellState {
         }
         let addr = self.ctx.addr().clone();
         let factory = Arc::clone(&self.factory);
-        let mut behaviour = match std::panic::catch_unwind(AssertUnwindSafe(|| factory.make(&addr))) {
+        let mut behaviour = match std::panic::catch_unwind(AssertUnwindSafe(|| factory.make(&addr)))
+        {
             Ok(b) => b,
             Err(panic) => {
                 let panic = panic_text(panic.as_ref());
@@ -117,7 +118,9 @@ impl CellState {
         };
         // A `let`, not a match scrutinee: the start future (which borrows
         // `behaviour`) must be dropped before `behaviour` moves.
-        let started = AssertUnwindSafe(behaviour.start(&self.ctx)).catch_unwind().await;
+        let started = AssertUnwindSafe(behaviour.start(&self.ctx))
+            .catch_unwind()
+            .await;
         match started {
             Ok(Ok(())) => {
                 self.behaviour = Some(behaviour);
@@ -141,9 +144,10 @@ impl CellState {
         let failed = match self.behaviour.as_mut() {
             None => Some(String::from("the behaviour was not running")),
             Some(behaviour) => {
-                let outcome = AssertUnwindSafe(behaviour.handle(&self.ctx, letter).instrument(span))
-                    .catch_unwind()
-                    .await;
+                let outcome =
+                    AssertUnwindSafe(behaviour.handle(&self.ctx, letter).instrument(span))
+                        .catch_unwind()
+                        .await;
                 match outcome {
                     Ok(Ok(())) => None,
                     Ok(Err(fault)) => Some(fault.to_string()),
@@ -170,7 +174,10 @@ impl CellState {
                 shared.notify(Notice::kernel(
                     codes::ACTOR_RESTARTED,
                     addr,
-                    format!("{what} (restart {used} of {} in {:?})", policy.limit, policy.window),
+                    format!(
+                        "{what} (restart {used} of {} in {:?})",
+                        policy.limit, policy.window
+                    ),
                 ));
                 self.behaviour = None;
                 let woke = self.wake().await;
@@ -191,7 +198,10 @@ impl CellState {
                 shared.notify(Notice::kernel(
                     codes::ACTOR_COLD,
                     addr.clone(),
-                    format!("{what} (more than {} failures in {:?}; {held})", policy.limit, policy.window),
+                    format!(
+                        "{what} (more than {} failures in {:?}; {held})",
+                        policy.limit, policy.window
+                    ),
                 ));
                 Err(Box::new(CellFault::GaveUp { addr }))
             }
@@ -204,7 +214,11 @@ impl Actor for Cell {
     type State = CellState;
     type Arguments = CellArgs;
 
-    async fn pre_start(&self, myself: ActorRef<Cmd>, args: CellArgs) -> Result<CellState, ActorProcessingErr> {
+    async fn pre_start(
+        &self,
+        myself: ActorRef<Cmd>,
+        args: CellArgs,
+    ) -> Result<CellState, ActorProcessingErr> {
         // Never two incarnations of one address at once: wait for the parking one.
         if let Some(prev) = args.prev {
             let _ = prev.await;
@@ -225,14 +239,23 @@ impl Actor for Cell {
         })
     }
 
-    async fn post_start(&self, _myself: ActorRef<Cmd>, state: &mut CellState) -> Result<(), ActorProcessingErr> {
+    async fn post_start(
+        &self,
+        _myself: ActorRef<Cmd>,
+        state: &mut CellState,
+    ) -> Result<(), ActorProcessingErr> {
         if let Some(started) = state.started.take() {
             let _ = started.send(());
         }
         Ok(())
     }
 
-    async fn handle(&self, myself: ActorRef<Cmd>, cmd: Cmd, state: &mut CellState) -> Result<(), ActorProcessingErr> {
+    async fn handle(
+        &self,
+        myself: ActorRef<Cmd>,
+        cmd: Cmd,
+        state: &mut CellState,
+    ) -> Result<(), ActorProcessingErr> {
         match cmd {
             Cmd::Wake(reply) => {
                 state.wake().await?;
