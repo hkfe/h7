@@ -122,7 +122,8 @@ fn envelope(c: &mut Criterion) {
     let to = addr(SHORT);
     for size in [64usize, 4096, 256 * 1024] {
         let body = Bytes::from(vec![0xa5u8; size]);
-        let env = Envelope::new(Kind::Call, from.clone(), to.clone(), body).caused_by(MsgId::generate());
+        let env =
+            Envelope::new(Kind::Call, from.clone(), to.clone(), body).caused_by(MsgId::generate());
         let wire = env.encode_to_vec();
         assert_eq!(Envelope::decode(&wire).unwrap(), env);
         g.throughput(Throughput::Bytes(size as u64));
