@@ -103,7 +103,12 @@ async fn oversized_frames_are_refused_by_the_receiver() {
 async fn dialing_nothing_is_an_io_error() {
     let t = PipeTransport::new(1 << 20);
     assert_eq!(
-        t.dial(&unique("none")).await.unwrap_err().code(),
+        // `Conn` is not `Debug`, so no `unwrap_err`.
+        t.dial(&unique("none"))
+            .await
+            .err()
+            .expect("dialing nothing fails")
+            .code(),
         "h7/wire_io"
     );
 }
