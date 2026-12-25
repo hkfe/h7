@@ -1,0 +1,1 @@
+//! Stub (red phase).
