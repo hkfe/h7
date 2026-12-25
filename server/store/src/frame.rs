@@ -70,8 +70,10 @@ pub struct LogHeader {
 
 /// The header that starts the log of `address`.
 pub fn encode_header(address: &str) -> Result<Vec<u8>, StoreError> {
-    let len = u16::try_from(address.len())
-        .map_err(|_| StoreError::TooLarge { size: address.len(), max: usize::from(u16::MAX) })?;
+    let len = u16::try_from(address.len()).map_err(|_| StoreError::TooLarge {
+        size: address.len(),
+        max: usize::from(u16::MAX),
+    })?;
     let mut b = Vec::with_capacity(LOG_HEADER_FIXED + address.len());
     b.extend_from_slice(&LOG_MAGIC);
     b.extend_from_slice(&LOG_VERSION.to_le_bytes());
@@ -91,14 +93,17 @@ pub fn header_len(address: &str) -> u64 {
 /// first write (shorter than its header, or zero-filled); `Corrupt` at offset
 /// 0 for a wrong magic, an unknown version or a failed check.
 pub fn read_header(path: &Path) -> Result<Option<LogHeader>, StoreError> {
-    let corrupt = || StoreError::Corrupt { path: path.to_path_buf(), offset: 0 };
+    let corrupt = || StoreError::Corrupt {
+        path: path.to_path_buf(),
+        offset: 0,
+    };
     let mut f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     let mut head = Vec::with_capacity(8);
-    f.by_ref().take(8).read_to_end(&mut head)?;
+    Read::by_ref(&mut f).take(8).read_to_end(&mut head)?;
     if head.len() < 8 || head.iter().all(|&b| b == 0) {
         return Ok(None);
     }
@@ -116,7 +121,11 @@ pub fn read_header(path: &Path) -> Result<Option<LogHeader>, StoreError> {
         return Err(corrupt());
     }
     let address = String::from_utf8(rest[..addr_len].to_vec()).map_err(|_| corrupt())?;
-    Ok(Some(LogHeader { version: LOG_VERSION, address, len: (LOG_HEADER_FIXED + addr_len) as u64 }))
+    Ok(Some(LogHeader {
+        version: LOG_VERSION,
+        address,
+        len: (LOG_HEADER_FIXED + addr_len) as u64,
+    }))
 }
 
 /// One entry as stored: decoded, its hash, and the bytes the hash is over.
@@ -140,7 +149,10 @@ pub struct ChainStart {
 impl ChainStart {
     /// Before a thread's first entry: seq 0, `genesis_hash(thread)`.
     pub fn genesis(thread: &Address) -> ChainStart {
-        ChainStart { seq: 0, hash: genesis_hash(thread) }
+        ChainStart {
+            seq: 0,
+            hash: genesis_hash(thread),
+        }
     }
 }
 
@@ -153,7 +165,10 @@ pub fn verify_chain(start: ChainStart, entries: &[LogEntry]) -> Result<ChainStar
         if e.seq != at.seq + 1 || e.prev_hash != at.hash {
             return Err(StoreError::BadChain { seq: at.seq + 1 });
         }
-        at = ChainStart { seq: e.seq, hash: hash_entry(e) };
+        at = ChainStart {
+            seq: e.seq,
+            hash: hash_entry(e),
+        };
     }
     Ok(at)
 }
@@ -163,10 +178,14 @@ pub fn verify_chain(start: ChainStart, entries: &[LogEntry]) -> Result<ChainStar
 pub fn verify_stored(start: ChainStart, entries: &[StoredEntry]) -> Result<ChainStart, StoreError> {
     let mut at = start;
     for s in entries {
-        if s.entry.seq != at.seq + 1 || s.entry.prev_hash != at.hash || entry_hash(&s.raw) != s.hash {
+        if s.entry.seq != at.seq + 1 || s.entry.prev_hash != at.hash || entry_hash(&s.raw) != s.hash
+        {
             return Err(StoreError::BadChain { seq: at.seq + 1 });
         }
-        at = ChainStart { seq: s.entry.seq, hash: s.hash };
+        at = ChainStart {
+            seq: s.entry.seq,
+            hash: s.hash,
+        };
     }
     Ok(at)
 }
@@ -178,7 +197,10 @@ fn len_check(len: [u8; LEN]) -> [u8; 4] {
 /// Frames already-encoded entry bytes; returns the frame and their hash.
 pub fn frame_raw(raw: &[u8]) -> Result<(Vec<u8>, Hash), StoreError> {
     if raw.len() > MAX_ENTRY {
-        return Err(StoreError::TooLarge { size: raw.len(), max: MAX_ENTRY });
+        return Err(StoreError::TooLarge {
+            size: raw.len(),
+            max: MAX_ENTRY,
+        });
     }
     let hash = Hash::of(raw);
     let mut frame = Vec::with_capacity(FRAME_OVERHEAD + raw.len());
@@ -230,7 +252,15 @@ pub fn scan_bytes(
     collect_after: Option<u64>,
 ) -> Result<Scan, StoreError> {
     let mut r = data;
-    scan_reader(path, &mut r, data.len() as u64, base, start, collect_after, usize::MAX)
+    scan_reader(
+        path,
+        &mut r,
+        data.len() as u64,
+        base,
+        start,
+        collect_after,
+        usize::MAX,
+    )
 }
 
 /// [`scan_bytes`] over `path` from byte `from` to `to` (end of file when
@@ -243,7 +273,10 @@ pub fn scan_file(
     collect_after: Option<u64>,
     limit: usize,
 ) -> Result<Scan, StoreError> {
-    let corrupt = |offset| StoreError::Corrupt { path: path.to_path_buf(), offset };
+    let corrupt = |offset| StoreError::Corrupt {
+        path: path.to_path_buf(),
+        offset,
+    };
     let mut f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -278,7 +311,10 @@ fn scan_reader<R: Read>(
     collect_after: Option<u64>,
     limit: usize,
 ) -> Result<Scan, StoreError> {
-    let corrupt = |off: u64| StoreError::Corrupt { path: path.to_path_buf(), offset: base + off };
+    let corrupt = |off: u64| StoreError::Corrupt {
+        path: path.to_path_buf(),
+        offset: base + off,
+    };
     let mut scan = Scan {
         head: start,
         end: base,
@@ -336,7 +372,11 @@ fn scan_reader<R: Read>(
             if seq == after {
                 scan.mark = Some(trailer);
             } else if seq > after {
-                scan.entries.push(StoredEntry { entry, hash: trailer, raw: Bytes::from(body) });
+                scan.entries.push(StoredEntry {
+                    entry,
+                    hash: trailer,
+                    raw: Bytes::from(body),
+                });
             }
         }
         off += (HEADER + len + TRAILER) as u64;
@@ -366,11 +406,18 @@ fn rest_is_zero<R: Read>(r: &mut R, n: u64) -> io::Result<bool> {
 /// file is empty when nothing is asked of it; a file shorter than `to` (cut
 /// below what is known durable) is corrupt.
 pub fn read_range(path: &Path, from: u64, to: Option<u64>) -> Result<Vec<u8>, StoreError> {
-    let corrupt = |offset| StoreError::Corrupt { path: path.to_path_buf(), offset };
+    let corrupt = |offset| StoreError::Corrupt {
+        path: path.to_path_buf(),
+        offset,
+    };
     let mut f = match File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return if from == 0 && to.is_none_or(|t| t == 0) { Ok(Vec::new()) } else { Err(corrupt(0)) };
+            return if from == 0 && to.is_none_or(|t| t == 0) {
+                Ok(Vec::new())
+            } else {
+                Err(corrupt(0))
+            };
         }
         Err(e) => return Err(e.into()),
     };
@@ -395,7 +442,11 @@ fn torn_file(path: &Path, start: u64) -> io::Result<File> {
     let mut n = 0u32;
     loop {
         let mut name = path.as_os_str().to_owned();
-        name.push(if n == 0 { format!(".torn-{start}") } else { format!(".torn-{start}-{n}") });
+        name.push(if n == 0 {
+            format!(".torn-{start}")
+        } else {
+            format!(".torn-{start}-{n}")
+        });
         match OpenOptions::new().write(true).create_new(true).open(&name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
             other => return other,
@@ -408,11 +459,18 @@ fn torn_file(path: &Path, start: u64) -> io::Result<File> {
 /// so cutting them never destroys data. Returns the number of fsyncs done.
 pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let existed = path.exists();
-    let mut f = OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
     let len = f.metadata()?.len();
     let mut syncs = 0;
     if len < start {
-        return Err(io::Error::other(format!("{} is {len} bytes, expected at least {start}", path.display())));
+        return Err(io::Error::other(format!(
+            "{} is {len} bytes, expected at least {start}",
+            path.display()
+        )));
     }
     if len > start {
         let mut cut = Vec::with_capacity((len - start) as usize);
@@ -434,7 +492,11 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
         && let Some(dir) = path.parent()
     {
         // A bare file name has an empty parent: the current directory.
-        let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         File::open(dir)?.sync_all()?;
         syncs += 1;
     }
@@ -465,11 +527,18 @@ impl Checkpoint {
         seq.copy_from_slice(&b[..8]);
         end.copy_from_slice(&b[8..16]);
         hash.copy_from_slice(&b[16..]);
-        Self { seq: u64::from_le_bytes(seq), end: u64::from_le_bytes(end), hash: Hash(hash) }
+        Self {
+            seq: u64::from_le_bytes(seq),
+            end: u64::from_le_bytes(end),
+            hash: Hash(hash),
+        }
     }
 
     pub fn start(&self) -> ChainStart {
-        ChainStart { seq: self.seq, hash: self.hash }
+        ChainStart {
+            seq: self.seq,
+            hash: self.hash,
+        }
     }
 }
 
@@ -496,7 +565,10 @@ pub fn read_checkpoints(path: &Path) -> io::Result<Vec<Checkpoint>> {
         let mut b = [0u8; CHECKPOINT_LEN];
         b.copy_from_slice(chunk);
         let cp = Checkpoint::decode(&b);
-        if out.last().is_some_and(|l| cp.seq <= l.seq || cp.end <= l.end) {
+        if out
+            .last()
+            .is_some_and(|l| cp.seq <= l.seq || cp.end <= l.end)
+        {
             break;
         }
         out.push(cp);
@@ -537,5 +609,8 @@ pub fn append_checkpoints(path: &Path, cps: &[Checkpoint]) -> io::Result<()> {
 /// when there is none (callers then scan from the log's first frame,
 /// `header_len`, with `ChainStart::genesis`).
 pub fn best_checkpoint(cps: &[Checkpoint], max_seq: u64, max_end: u64) -> Option<Checkpoint> {
-    cps.iter().rev().find(|cp| cp.seq <= max_seq && cp.end <= max_end).copied()
+    cps.iter()
+        .rev()
+        .find(|cp| cp.seq <= max_seq && cp.end <= max_end)
+        .copied()
 }
