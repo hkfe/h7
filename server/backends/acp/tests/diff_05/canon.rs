@@ -153,7 +153,9 @@ pub enum Out {
 /// `Option` is left out by one side, written as null by the other).
 fn strip_nulls(value: Value) -> Value {
     match value {
-        Value::Object(map) => Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect()),
+        Value::Object(map) => {
+            Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).collect())
+        }
         other => other,
     }
 }
@@ -225,7 +227,9 @@ pub fn out05(out: &Out) -> Value {
 pub fn body06(body: &EventBody) -> Option<Value> {
     Some(match body {
         EventBody::TurnStarted => return None,
-        EventBody::Notice { level, code, text, .. } => {
+        EventBody::Notice {
+            level, code, text, ..
+        } => {
             if code.as_deref() == Some(codes::BAD_LINE) {
                 json!({"type": "notice", "level": level_name(*level), "code": code})
             } else {

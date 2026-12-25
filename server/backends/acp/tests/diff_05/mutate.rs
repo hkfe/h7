@@ -181,8 +181,16 @@ pub fn other_methods() -> Vec<Value> {
 pub fn unknowns(value: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     if value["params"]["update"].is_object() {
-        let path = [Seg::Key("params".into()), Seg::Key("update".into()), Seg::Key("sessionUpdate".into())];
-        out.extend(unknown_kinds().into_iter().map(|kind| set_at(value, &path, kind)));
+        let path = [
+            Seg::Key("params".into()),
+            Seg::Key("update".into()),
+            Seg::Key("sessionUpdate".into()),
+        ];
+        out.extend(
+            unknown_kinds()
+                .into_iter()
+                .map(|kind| set_at(value, &path, kind)),
+        );
     }
     if value.is_object() {
         for method in other_methods() {

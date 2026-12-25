@@ -59,9 +59,11 @@ fn response06(response: RpcResponse) -> Value {
 
 fn take(parser: &mut Lines<AcpParser>, run: &mut Run06) {
     for reply in parser.take_replies() {
-        run.replies.push(serde_json::from_str(&reply).expect("replies are JSON"));
+        run.replies
+            .push(serde_json::from_str(&reply).expect("replies are JSON"));
     }
-    run.responses.extend(parser.take_responses().into_iter().map(response06));
+    run.responses
+        .extend(parser.take_responses().into_iter().map(response06));
 }
 
 /// One step of a scripted run: a chunk of bytes, or H7 sending a prompt.
@@ -130,7 +132,11 @@ pub fn chunked(bytes: &[u8], sizes: &[usize]) -> Vec<Step> {
     let mut at = 0;
     let mut i = 0;
     while at < bytes.len() {
-        let size = sizes.get(i % sizes.len().max(1)).copied().unwrap_or(bytes.len()).max(1);
+        let size = sizes
+            .get(i % sizes.len().max(1))
+            .copied()
+            .unwrap_or(bytes.len())
+            .max(1);
         let end = (at + size).min(bytes.len());
         steps.push(Step::Bytes(bytes[at..end].to_vec()));
         at = end;
@@ -161,10 +167,16 @@ pub fn stream_diff(steps: &[Step], session: Option<&str>, max: usize) -> Result<
         return Err(format!("events differ: {}", first_difference(&want, &got)));
     }
     if model.replies != run.replies {
-        return Err(format!("answers to the agent differ: {}", first_difference(&model.replies, &run.replies)));
+        return Err(format!(
+            "answers to the agent differ: {}",
+            first_difference(&model.replies, &run.replies)
+        ));
     }
     if model.responses != run.responses {
-        return Err(format!("replies handed over differ: {}", first_difference(&model.responses, &run.responses)));
+        return Err(format!(
+            "replies handed over differ: {}",
+            first_difference(&model.responses, &run.responses)
+        ));
     }
     Ok(model)
 }
@@ -172,8 +184,10 @@ pub fn stream_diff(steps: &[Step], session: Option<&str>, max: usize) -> Result<
 /// (c) on `bytes` in one piece and in `sizes` pieces.
 pub fn bytes_diff(bytes: &[u8], session: Option<&str>, sizes: &[usize]) -> Result<Ref05, String> {
     let max = LineBuffer::DEFAULT_MAX;
-    let model = stream_diff(&[Step::Bytes(bytes.to_vec())], session, max).map_err(|e| format!("one piece: {e}"))?;
-    stream_diff(&chunked(bytes, sizes), session, max).map_err(|e| format!("pieces of {sizes:?}: {e}"))?;
+    let model = stream_diff(&[Step::Bytes(bytes.to_vec())], session, max)
+        .map_err(|e| format!("one piece: {e}"))?;
+    stream_diff(&chunked(bytes, sizes), session, max)
+        .map_err(|e| format!("pieces of {sizes:?}: {e}"))?;
     Ok(model)
 }
 
@@ -211,19 +225,27 @@ pub fn mapper_diff(lines: &[String]) -> Result<(), String> {
             continue;
         };
         let (a, b) = if value["method"] == "session/update" {
-            (canon05(m05.update(&value["params"]["update"])), canon06(m06.update(&value["params"]["update"])))
+            (
+                canon05(m05.update(&value["params"]["update"])),
+                canon06(m06.update(&value["params"]["update"])),
+            )
         } else if let Some(reason) = value["result"]["stopReason"].as_str() {
             (canon05(m05.end_turn(reason)), canon06(m06.end_turn(reason)))
         } else {
             (Vec::new(), Vec::new())
         };
         if a != b {
-            return Err(format!("line {at}: mappers differ: {}", first_difference(&a, &b)));
+            return Err(format!(
+                "line {at}: mappers differ: {}",
+                first_difference(&a, &b)
+            ));
         }
         for node in nodes(&value) {
             let (a, b) = (m05.permission_tool(node), m06.permission_tool(node));
             if a != b {
-                return Err(format!("line {at}: permission_tool({node}) differs: {a:?} vs {b:?}"));
+                return Err(format!(
+                    "line {at}: permission_tool({node}) differs: {a:?} vs {b:?}"
+                ));
             }
         }
     }
@@ -236,7 +258,18 @@ pub fn mapper_diff(lines: &[String]) -> Result<(), String> {
 
 /// The kinds `canonical` names, and some it does not.
 const KINDS: &[&str] = &[
-    "execute", "read", "edit", "delete", "move", "search", "fetch", "think", "switch_mode", "other", "", "EXECUTE",
+    "execute",
+    "read",
+    "edit",
+    "delete",
+    "move",
+    "search",
+    "fetch",
+    "think",
+    "switch_mode",
+    "other",
+    "",
+    "EXECUTE",
 ];
 
 /// (b): the pure helpers on every value of `value`.
@@ -244,15 +277,22 @@ pub fn helpers_diff(value: &Value) -> Result<(), String> {
     let mut titles = vec![String::new()];
     for node in nodes(value) {
         let options05 = reference::options05(node);
-        let options06: Vec<(String, String)> =
-            map06::permission_options(node).into_iter().map(|o| (o.id, o.kind)).collect();
+        let options06: Vec<(String, String)> = map06::permission_options(node)
+            .into_iter()
+            .map(|o| (o.id, o.kind))
+            .collect();
         if options05 != options06 {
-            return Err(format!("permission_options({node}): {options05:?} vs {options06:?}"));
+            return Err(format!(
+                "permission_options({node}): {options05:?} vs {options06:?}"
+            ));
         }
         let picked05 = map05::permission_options(node);
         let picked06 = map06::permission_options(node);
         for allow in [true, false] {
-            let (a, b) = (map05::pick_option(&picked05, allow), map06::pick_option(&picked06, allow));
+            let (a, b) = (
+                map05::pick_option(&picked05, allow),
+                map06::pick_option(&picked06, allow),
+            );
             if a != b {
                 return Err(format!("pick_option({node}, {allow}): {a:?} vs {b:?}"));
             }
@@ -283,7 +323,11 @@ pub fn helpers_diff(value: &Value) -> Result<(), String> {
 }
 
 /// All three on the lines of one stream (joined with `\n`).
-pub fn all_diffs(lines: &[String], session: Option<&str>, sizes: &[usize]) -> Result<Ref05, String> {
+pub fn all_diffs(
+    lines: &[String],
+    session: Option<&str>,
+    sizes: &[usize],
+) -> Result<Ref05, String> {
     mapper_diff(lines)?;
     for line in lines {
         if let Some(value) = json_of(line) {
@@ -300,7 +344,10 @@ pub fn out_types(model: &Ref05) -> Vec<String> {
         .iter()
         .map(|o| match o {
             Out::BadLine => "bad_line".to_owned(),
-            other => canon::out05(other)["type"].as_str().unwrap_or_default().to_owned(),
+            other => canon::out05(other)["type"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
         })
         .collect()
 }

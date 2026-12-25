@@ -10,8 +10,20 @@ use serde_json::{Map, Value, json};
 use super::harness::Step;
 
 fn text() -> impl Strategy<Value = Value> {
-    select(vec!["", "a", "ab", "a\nb", "a\n", "\n", "é", "日本", "x\u{0}y", "working", "working 50%"])
-        .prop_map(|s| json!(s))
+    select(vec![
+        "",
+        "a",
+        "ab",
+        "a\nb",
+        "a\n",
+        "\n",
+        "é",
+        "日本",
+        "x\u{0}y",
+        "working",
+        "working 50%",
+    ])
+    .prop_map(|s| json!(s))
 }
 
 /// Sometimes a string from `values`, sometimes another JSON type.
@@ -103,11 +115,28 @@ fn tool_id() -> BoxedStrategy<Value> {
 }
 
 fn kind() -> BoxedStrategy<Value> {
-    str_or_wrong(vec!["execute", "read", "edit", "delete", "move", "search", "fetch", "think", "switch_mode", "other"])
+    str_or_wrong(vec![
+        "execute",
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "fetch",
+        "think",
+        "switch_mode",
+        "other",
+    ])
 }
 
 fn status() -> BoxedStrategy<Value> {
-    str_or_wrong(vec!["pending", "in_progress", "completed", "failed", "done"])
+    str_or_wrong(vec![
+        "pending",
+        "in_progress",
+        "completed",
+        "failed",
+        "done",
+    ])
 }
 
 fn title() -> BoxedStrategy<Value> {
@@ -216,11 +245,20 @@ fn rpc_id() -> BoxedStrategy<Value> {
 fn option() -> BoxedStrategy<Value> {
     (
         select(vec!["a", "r", "always", "never"]),
-        str_or_wrong(vec!["allow_once", "allow_always", "reject_once", "reject_always"]),
+        str_or_wrong(vec![
+            "allow_once",
+            "allow_always",
+            "reject_once",
+            "reject_always",
+        ]),
         any::<bool>(),
     )
         .prop_map(|(id, kind, has_id)| {
-            object(vec![("optionId", has_id.then(|| json!(id))), ("name", Some(json!("N"))), ("kind", Some(kind))])
+            object(vec![
+                ("optionId", has_id.then(|| json!(id))),
+                ("name", Some(json!("N"))),
+                ("kind", Some(kind)),
+            ])
         })
         .boxed()
 }
@@ -247,7 +285,14 @@ fn permission_request() -> BoxedStrategy<Value> {
 }
 
 fn stop_reason() -> BoxedStrategy<Value> {
-    str_or_wrong(vec!["end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests", "other"])
+    str_or_wrong(vec![
+        "end_turn",
+        "cancelled",
+        "refusal",
+        "max_tokens",
+        "max_turn_requests",
+        "other",
+    ])
 }
 
 /// A reply to one of H7's requests.
@@ -318,7 +363,10 @@ pub fn line() -> BoxedStrategy<String> {
 pub fn lines() -> impl Strategy<Value = Vec<String>> {
     (any::<bool>(), prop::collection::vec(line(), 0..40)).prop_map(|(opened, mut lines)| {
         if opened {
-            lines.insert(0, json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}).to_string());
+            lines.insert(
+                0,
+                json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s1"}}).to_string(),
+            );
         }
         lines
     })
@@ -351,16 +399,42 @@ pub fn any_json() -> impl Strategy<Value = Value> {
         Just(Value::Null),
         any::<bool>().prop_map(Value::Bool),
         any::<i64>().prop_map(|n| json!(n)),
-        select(vec!["text", "resource_link", "allow_once", "reject_once", "execute", "a", ""]).prop_map(|s| json!(s)),
+        select(vec![
+            "text",
+            "resource_link",
+            "allow_once",
+            "reject_once",
+            "execute",
+            "a",
+            ""
+        ])
+        .prop_map(|s| json!(s)),
     ];
     leaf.prop_recursive(3, 24, 4, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..4).prop_map(Value::Array),
             prop::collection::vec(
-                (select(vec!["type", "text", "uri", "options", "optionId", "kind", "title", "toolCallId", "rawInput", "locations", "path"]), inner),
+                (
+                    select(vec![
+                        "type",
+                        "text",
+                        "uri",
+                        "options",
+                        "optionId",
+                        "kind",
+                        "title",
+                        "toolCallId",
+                        "rawInput",
+                        "locations",
+                        "path"
+                    ]),
+                    inner
+                ),
                 0..5,
             )
-            .prop_map(|pairs| Value::Object(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())),
+            .prop_map(|pairs| Value::Object(
+                pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()
+            )),
         ]
     })
 }

@@ -49,9 +49,19 @@ pub fn frame(bytes: &[u8], max: usize) -> Vec<Framed> {
 }
 
 enum Msg {
-    Notification { method: String, params: Value },
-    Request { id: Id05, method: String, params: Value },
-    Response { id: Value, result: Result<Value, RpcError05> },
+    Notification {
+        method: String,
+        params: Value,
+    },
+    Request {
+        id: Id05,
+        method: String,
+        params: Value,
+    },
+    Response {
+        id: Value,
+        result: Result<Value, RpcError05>,
+    },
 }
 
 #[derive(Default)]
@@ -120,7 +130,10 @@ impl Ref05 {
     }
 
     pub fn allow(&mut self, id: &'static str) {
-        assert!(known(id), "the model applied {id}, which KNOWN_DIVERGENCES does not list");
+        assert!(
+            known(id),
+            "the model applied {id}, which KNOWN_DIVERGENCES does not list"
+        );
         *self.applied.entry(id).or_default() += 1;
     }
 
@@ -256,7 +269,8 @@ impl Ref05 {
             }
             Msg::Request { id, method, params } => {
                 if method == "session/request_permission" && self.session_id.is_none() {
-                    self.replies.push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
+                    self.replies
+                        .push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
                 } else if method == "session/request_permission" && !self.foreign(&params) {
                     self.permission(id, &params);
                 } else {
@@ -291,7 +305,8 @@ impl Ref05 {
     fn permission(&mut self, id: Id05, params: &Value) {
         let request = request_id(&id);
         if self.permissions.contains_key(&request) {
-            self.replies.push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
+            self.replies
+                .push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
             return;
         }
         self.active = true;
@@ -320,15 +335,21 @@ impl Ref05 {
             self.allow("APPROVAL_ORDER");
         }
         for (request_id, id) in open {
-            self.replies.push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
-            self.out.push(Out::Event(Event05::ApprovalCancelled { request_id }));
+            self.replies
+                .push(json!({"jsonrpc": "2.0", "id": id, "result": cancelled()}));
+            self.out
+                .push(Out::Event(Event05::ApprovalCancelled { request_id }));
         }
         let ended = self.mapper.end_turn(&reason);
         self.out.extend(ended.into_iter().map(Out::Event));
         if failed {
-            self.out.push(Out::Event(Event05::error(format!("The turn failed: {reason}"))));
+            self.out.push(Out::Event(Event05::error(format!(
+                "The turn failed: {reason}"
+            ))));
         } else if reason == "refusal" || reason == "max_tokens" || reason == "max_turn_requests" {
-            self.out.push(Out::Event(Event05::warn(format!("The turn stopped: {reason}"))));
+            self.out.push(Out::Event(Event05::warn(format!(
+                "The turn stopped: {reason}"
+            ))));
         }
         self.allow("TURN_ENDED_SHAPE");
         self.out.push(Out::TurnEnded { failed, reason });
