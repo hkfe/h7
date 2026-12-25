@@ -6,7 +6,7 @@
 #   test/robot/box.sh [file ...]     from clients/desktop
 set -uo pipefail
 # The devbox's jobs keep the PATH it started with: a tool added since is only here.
-for at in /run/current-system/sw/bin "$HOME/.nix-profile/bin" /nix/var/nix/profiles/default/bin; do
+for at in /nix/var/nix/profiles/devbox-extra/bin /run/current-system/sw/bin "$HOME/.nix-profile/bin" /nix/var/nix/profiles/default/bin; do
   [ -d "$at" ] && PATH=$PATH:$at
 done
 export PATH
