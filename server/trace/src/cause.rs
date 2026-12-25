@@ -89,16 +89,21 @@ impl CauseSpans {
     /// cause's last 8 bytes, or, for a root, taken from the tree hash. So
     /// every turn of a thread and everything below it share one trace.
     pub fn span(&self, id: MsgId, cause: Option<MsgId>, tree: &str, what: &str) -> tracing::Span {
-        let cause_text = cause.map(|c| hex(&c)).unwrap_or_default();
         // Every field is set here, at creation: exporters such as the
-        // Perfetto file may not see fields recorded later.
+        // Perfetto file may not see fields recorded later. The macro only
+        // evaluates them when the span is enabled.
         let span = tracing::info_span!(
             "envelope",
             otel.name = what,
             h7.msg_id = %hex(&id),
-            h7.cause = %cause_text,
+            h7.cause = %cause.map(|c| hex(&c)).unwrap_or_default(),
             h7.tree = %tree,
         );
+        // Filtered out (`H7_LOG=warn`) or no subscriber: skip the hash, the
+        // cache lookup and the parent on the router's send path.
+        if span.is_disabled() {
+            return span;
+        }
         // One hash of the tree gives both the trace id and, for a root, the
         // stand-in parent's span id.
         let hash = blake3::hash(tree.as_bytes());

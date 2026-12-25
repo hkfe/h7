@@ -3,6 +3,8 @@
 use h7_trace::cause::{CauseSpans, trace_id_of, tree_root};
 use opentelemetry::trace::{SpanId, TracerProvider as _};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SdkTracerProvider, SpanData};
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::Layer as _;
 use tracing_subscriber::layer::SubscriberExt;
 
 const THREAD: &str = "h7://you/laptop/thread/42";
@@ -140,6 +142,63 @@ fn without_an_otel_layer_nothing_is_kept_and_nothing_fails() {
     tracing::subscriber::with_default(tracing_subscriber::registry(), || {
         drop(causes.span(id(1), Some(id(0)), THREAD, "x"));
     });
+    assert!(causes.is_empty());
+}
+
+// The plan's rule: a cached cause's trace wins over the message's tree.
+// Plan 1B may change this when the router wires it (review note 2).
+#[test]
+fn a_cause_in_another_tree_keeps_its_trace() {
+    let causes = CauseSpans::new(16);
+    let done = with_otel(|| {
+        drop(causes.span(id(1), None, THREAD, "cause"));
+        drop(causes.span(id(2), Some(id(1)), OTHER, "child"));
+    });
+    let (cause, child) = (named(&done, "cause"), named(&done, "child"));
+    assert_eq!(child.span_context.trace_id(), trace_id_of(THREAD));
+    assert_eq!(child.parent_span_id, cause.span_context.span_id());
+}
+
+// `H7_LOG=warn` on the whole subscriber: the span is disabled, so span()
+// returns before the hash and the cache, and nothing is exported.
+#[test]
+fn a_disabled_span_is_not_cached() {
+    let causes = CauseSpans::new(16);
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let subscriber = tracing_subscriber::registry()
+        .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")))
+        .with(EnvFilter::new("warn"));
+    tracing::subscriber::with_default(subscriber, || {
+        let span = causes.span(id(2), Some(id(1)), THREAD, "turn");
+        assert!(span.is_disabled());
+    });
+    provider.force_flush().unwrap();
+    assert!(exporter.get_finished_spans().unwrap().is_empty());
+    assert!(causes.is_empty());
+}
+
+// A filter on the OTel layer only: the span lives for other layers but has
+// no OTel context, so nothing is cached and nothing fails.
+#[test]
+fn a_span_filtered_out_of_the_otel_layer_is_not_cached() {
+    let causes = CauseSpans::new(16);
+    let exporter = InMemorySpanExporter::default();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
+    let subscriber = tracing_subscriber::registry().with(
+        tracing_opentelemetry::layer()
+            .with_tracer(provider.tracer("test"))
+            .with_filter(EnvFilter::new("warn")),
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        drop(causes.span(id(2), Some(id(1)), THREAD, "turn"));
+    });
+    provider.force_flush().unwrap();
+    assert!(exporter.get_finished_spans().unwrap().is_empty());
     assert!(causes.is_empty());
 }
 
