@@ -5,7 +5,7 @@
 --     ◆ release notes    docs       asks: Allow Bash?      9m ago
 --       ⠋ audit hub.rs              Read src/hub.rs        1m ago
 --       ✓ 3 done
---     · refactor         2 windows  Codex · idle           1h ago
+--     · refactor         2 windows  Codex CLI · idle       1h ago
 --     ○ old chat         api                               3d ago (dimmed)
 --
 -- This window's thread first (▶), then the ones that need you (waiting on
@@ -156,7 +156,7 @@ local function now(t: Info): Node?
 	return text("idle", "t3")
 end
 
--- "Codex · idle": the agent it runs on, unless that is Claude Code, then
+-- "Codex CLI · idle": the agent it runs on, unless that is Claude Code, then
 -- what it is doing. First, so that a narrow window cuts the rest; a long
 -- name (config.toml's) is cut itself, so that the rest shows.
 local AGENT_MAX = 16

@@ -2,7 +2,7 @@
 
 ## 0.6.0
 
-- The threads list says which agent a thread runs on (`Codex · idle`) when
+- The threads list says which agent a thread runs on (`Codex CLI · idle`) when
   it is not Claude Code.
 
 ## 0.5.1
