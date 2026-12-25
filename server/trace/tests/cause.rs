@@ -10,7 +10,9 @@ const OTHER: &str = "h7://you/laptop/thread/43";
 
 fn with_otel(f: impl FnOnce()) -> Vec<SpanData> {
     let exporter = InMemorySpanExporter::default();
-    let provider = SdkTracerProvider::builder().with_simple_exporter(exporter.clone()).build();
+    let provider = SdkTracerProvider::builder()
+        .with_simple_exporter(exporter.clone())
+        .build();
     let subscriber = tracing_subscriber::registry()
         .with(tracing_opentelemetry::layer().with_tracer(provider.tracer("test")));
     tracing::subscriber::with_default(subscriber, f);
@@ -31,7 +33,10 @@ fn named<'a>(spans: &'a [SpanData], name: &str) -> &'a SpanData {
 
 #[test]
 fn tree_roots_cut_at_the_first_kind_and_id() {
-    assert_eq!(tree_root("h7://you/laptop/thread/42/agent/7/agent/9"), THREAD);
+    assert_eq!(
+        tree_root("h7://you/laptop/thread/42/agent/7/agent/9"),
+        THREAD
+    );
     assert_eq!(tree_root(THREAD), THREAD);
     assert_eq!(tree_root("h7://you/laptop"), "h7://you/laptop");
     assert_eq!(tree_root("not an address"), "not an address");
@@ -43,9 +48,18 @@ fn a_caused_message_is_a_child_in_the_tree_s_trace() {
     let done = with_otel(|| {
         drop(causes.span(id(1), None, THREAD, "send"));
         drop(causes.span(id(2), Some(id(1)), THREAD, "turn"));
-        drop(causes.span(id(3), Some(id(2)), tree_root("h7://you/laptop/thread/42/agent/7"), "subagent"));
+        drop(causes.span(
+            id(3),
+            Some(id(2)),
+            tree_root("h7://you/laptop/thread/42/agent/7"),
+            "subagent",
+        ));
     });
-    let (send, turn, sub) = (named(&done, "send"), named(&done, "turn"), named(&done, "subagent"));
+    let (send, turn, sub) = (
+        named(&done, "send"),
+        named(&done, "turn"),
+        named(&done, "subagent"),
+    );
     assert_eq!(send.span_context.trace_id(), trace_id_of(THREAD));
     assert_eq!(turn.span_context.trace_id(), trace_id_of(THREAD));
     assert_eq!(sub.span_context.trace_id(), trace_id_of(THREAD));
@@ -62,7 +76,11 @@ fn two_roots_in_one_thread_share_a_trace_and_threads_do_not() {
         drop(causes.span(id(2), None, THREAD, "second turn"));
         drop(causes.span(id(3), None, OTHER, "other thread"));
     });
-    let (a, b, c) = (named(&done, "first turn"), named(&done, "second turn"), named(&done, "other thread"));
+    let (a, b, c) = (
+        named(&done, "first turn"),
+        named(&done, "second turn"),
+        named(&done, "other thread"),
+    );
     assert_eq!(a.span_context.trace_id(), b.span_context.trace_id());
     assert_ne!(a.span_context.trace_id(), c.span_context.trace_id());
 }
@@ -91,7 +109,11 @@ fn the_ids_are_fields_from_the_start() {
     let causes = CauseSpans::new(16);
     let done = with_otel(|| drop(causes.span(id(2), Some(id(1)), THREAD, "turn")));
     let turn = named(&done, "turn");
-    let keys: Vec<String> = turn.attributes.iter().map(|kv| kv.key.to_string()).collect();
+    let keys: Vec<String> = turn
+        .attributes
+        .iter()
+        .map(|kv| kv.key.to_string())
+        .collect();
     for key in ["h7.msg_id", "h7.cause", "h7.tree"] {
         assert!(keys.iter().any(|k| k == key), "{key} in {keys:?}");
     }
@@ -144,5 +166,8 @@ fn span_cost() {
         }
         took = start.elapsed();
     });
-    println!("span(): {} ns per envelope", took.as_nanos() / u128::from(n));
+    println!(
+        "span(): {} ns per envelope",
+        took.as_nanos() / u128::from(n)
+    );
 }

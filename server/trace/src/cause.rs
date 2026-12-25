@@ -14,9 +14,7 @@ use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use opentelemetry::Context;
-use opentelemetry::trace::{
-    SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState,
-};
+use opentelemetry::trace::{SpanContext, SpanId, TraceContextExt, TraceFlags, TraceId, TraceState};
 use quick_cache::sync::Cache;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
@@ -70,7 +68,9 @@ pub struct CauseSpans {
 
 impl CauseSpans {
     pub fn new(capacity: usize) -> CauseSpans {
-        CauseSpans { spans: Cache::new(capacity.max(1)) }
+        CauseSpans {
+            spans: Cache::new(capacity.max(1)),
+        }
     }
 
     /// The process-wide cache the router uses.
@@ -104,9 +104,10 @@ impl CauseSpans {
         let hash = blake3::hash(tree.as_bytes());
         let trace = trace_of_hash(&hash);
         let parent = match cause {
-            Some(cause) => {
-                self.spans.get(&cause).unwrap_or_else(|| stand_in(trace, span_id(&cause[8..])))
-            }
+            Some(cause) => self
+                .spans
+                .get(&cause)
+                .unwrap_or_else(|| stand_in(trace, span_id(&cause[8..]))),
             None => stand_in(trace, span_id(&hash.as_bytes()[16..24])),
         };
         // Err is LayerNotFound (no OTel layer installed) or SpanDisabled
@@ -142,7 +143,13 @@ fn span_id(bytes: &[u8]) -> SpanId {
 /// A parent span that was never exported (a forgotten or remote cause, or
 /// the tree itself): it only places the new span in `trace`.
 fn stand_in(trace: TraceId, span: SpanId) -> SpanContext {
-    SpanContext::new(trace, span, TraceFlags::SAMPLED, true, TraceState::default())
+    SpanContext::new(
+        trace,
+        span,
+        TraceFlags::SAMPLED,
+        true,
+        TraceState::default(),
+    )
 }
 
 fn hex(id: &MsgId) -> String {
