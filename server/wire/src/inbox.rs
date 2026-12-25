@@ -60,13 +60,10 @@ struct Block {
     id: MsgId,
     retry_after: Duration,
     since: Instant,
-    /// Busies sent on this lane since the refused id last came back.
+    /// Busies sent on this lane since the refused id last came back no
+    /// sooner than its `retry_after`.
     refused: usize,
 }
-
-/// Blocked lanes beyond this (or beyond `max_blocked_lanes`, if lower)
-/// trigger a sweep of expired blocks.
-const SWEEP_AT: usize = 1024;
 
 /// The receiver state of one peer link (it outlives a connection).
 pub struct Inbox {
@@ -103,46 +100,68 @@ impl Inbox {
             self.stats.duplicates += 1;
             return (ack_for(&env), Outcome::Duplicate);
         }
-        let lane = (env.from.clone(), env.to.clone());
-        if let Some(block) = self.blocked.get_mut(&lane)
-            && block.id != env.id
-            && now.saturating_duration_since(block.since) < self.block_ttl
-        {
-            block.refused += 1;
-            self.stats.refused += 1;
-            let outcome = if block.refused > self.peer_window_limit {
-                Outcome::Overrun
-            } else {
-                Outcome::Refused
-            };
-            return (busy_for(&env, block.retry_after), outcome);
+        // The lane key is built only when some lane is blocked, so the
+        // common path clones no address.
+        let mut carried = 0;
+        if !self.blocked.is_empty() {
+            let lane = (env.from.clone(), env.to.clone());
+            if let Some(block) = self.blocked.get_mut(&lane)
+                && now.saturating_duration_since(block.since) < self.block_ttl
+            {
+                if block.id != env.id {
+                    block.refused += 1;
+                    self.stats.refused += 1;
+                    let outcome = if block.refused > self.peer_window_limit {
+                        // The caller closes the link; the next connection
+                        // starts the count again (the Inbox outlives it).
+                        block.refused = 0;
+                        Outcome::Overrun
+                    } else {
+                        Outcome::Refused
+                    };
+                    return (busy_for(&env, block.retry_after), outcome);
+                }
+                // The head came back. Only a resend that waited out the
+                // busy's `retry_after` resets the count; an early one keeps
+                // it, so resending the head cannot dodge Decision 4.
+                if now.saturating_duration_since(block.since) < block.retry_after {
+                    carried = block.refused;
+                }
+            }
         }
         let ack = ack_for(&env);
         let id = env.id;
         match deliver.try_deliver(env) {
             Ok(()) => {
-                self.dedupe.record(&lane.0, id);
-                self.blocked.remove(&lane);
+                // The ack runs `to` -> `from`, so it names the lane.
+                self.dedupe.record(&ack.to, id);
+                if !self.blocked.is_empty() {
+                    self.blocked.remove(&(ack.to.clone(), ack.from.clone()));
+                }
                 self.stats.delivered += 1;
                 (ack, Outcome::Delivered)
             }
             Err(Refused { env, retry_after }) => {
                 self.stats.refused += 1;
-                if self.blocked.len() >= SWEEP_AT.min(self.max_blocked_lanes) {
+                let busy = busy_for(&env, retry_after);
+                let lane = (env.from, env.to);
+                if !self.blocked.contains_key(&lane) && self.blocked.len() >= self.max_blocked_lanes
+                {
+                    // Only at the cap: drop expired blocks before counting
+                    // them against the peer, so the sweep is paid only when
+                    // it can change the answer.
                     let ttl = self.block_ttl;
                     self.blocked
                         .retain(|_, b| now.saturating_duration_since(b.since) < ttl);
-                }
-                let busy = busy_for(&env, retry_after);
-                if !self.blocked.contains_key(&lane) && self.blocked.len() >= self.max_blocked_lanes
-                {
-                    return (busy, Outcome::Overrun);
+                    if self.blocked.len() >= self.max_blocked_lanes {
+                        return (busy, Outcome::Overrun);
+                    }
                 }
                 let block = Block {
                     id,
                     retry_after,
                     since: now,
-                    refused: 0,
+                    refused: carried,
                 };
                 self.blocked.insert(lane, block);
                 (busy, Outcome::Refused)
