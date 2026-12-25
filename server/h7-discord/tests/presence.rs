@@ -412,14 +412,18 @@ fn it_sends_at_most_one_update_per_interval_keeping_the_latest() {
         retry: Duration::from_secs(30),
         ..options(vec![at], "1234")
     });
+    // The first goes out after this moment, and the next no sooner than
+    // 400 ms after it. (Timed from when the test saw the first, a loaded
+    // runner that saw it late made the gap look short.)
+    let before_first = Instant::now();
     presence.set(working("first"));
     wait_until("the first", || discord.activities().len() == 1);
-    let first = Instant::now();
     for details in ["second", "third", "fourth"] {
         presence.set(working(details));
     }
     wait_until("the latest", || discord.activities().len() == 2);
-    assert!(first.elapsed() >= Duration::from_millis(350));
+    let gap = before_first.elapsed();
+    assert!(gap >= Duration::from_millis(400), "{gap:?}");
     std::thread::sleep(Duration::from_millis(500));
     let details: Vec<Value> = (discord.activities().iter())
         .map(|a| a["details"].clone())

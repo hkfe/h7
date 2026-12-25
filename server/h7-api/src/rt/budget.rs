@@ -1,11 +1,14 @@
 //! How long each entry of a plugin may run, and how much memory its VM
 //! may hold (design spec 7.1). Every VM has its own [`Gate`]: a Luau
-//! interrupt stops code past the entry's deadline and stays tripped until
-//! the entry returns, so `pcall` cannot swallow it.
+//! interrupt stops code past the entry's budget of CPU time ([`CpuBudget`]:
+//! time the worker thread was stopped, on a busy machine, does not count)
+//! and stays tripped until the entry returns, so `pcall` cannot swallow it.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use super::cpu::CpuBudget;
 
 /// The kinds of entry H7 calls into a plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,11 +136,11 @@ pub fn check_heap(size: usize) -> Result<usize, String> {
     }
 }
 
-/// The deadline the interrupt enforces, and which file ran when it
+/// The budget the interrupt enforces, and which file ran when it
 /// tripped. Once tripped it stays tripped until the entry ends.
 #[derive(Default)]
 pub(crate) struct Gate {
-    deadline: Cell<Option<Instant>>,
+    deadline: Cell<Option<CpuBudget>>,
     budget: Cell<Duration>,
     tripped: Cell<bool>,
     /// The chunk that ran when it tripped (`git/init.luau`).
@@ -162,12 +165,11 @@ impl Gate {
         });
     }
 
-    /// An error once the entry is past its deadline, and from then on
-    /// until it ends. The interrupt calls it, and so does `pcall` when it
-    /// caught an error, so a caught overrun stops the entry at once.
+    /// An error once the entry spent its budget, and from then on until
+    /// it ends. The interrupt calls it, and so does `pcall` when it caught
+    /// an error, so a caught overrun stops the entry at once.
     pub fn check(&self, lua: &mlua::Lua) -> mlua::Result<()> {
-        let late = (self.deadline.get()).is_some_and(|d| Instant::now() >= d);
-        if !late && !self.tripped.get() {
+        if !self.late() && !self.tripped.get() {
             return Ok(());
         }
         if !self.tripped.replace(true) {
@@ -179,7 +181,17 @@ impl Gate {
         )))
     }
 
-    /// Whether the entry in progress ran past its deadline.
+    /// Whether the entry in progress spent its budget (read now).
+    fn late(&self) -> bool {
+        let Some(mut budget) = self.deadline.get() else {
+            return false;
+        };
+        let spent = budget.spent();
+        self.deadline.set(Some(budget));
+        spent
+    }
+
+    /// Whether the entry in progress ran past its budget.
     pub fn tripped(&self) -> bool {
         self.tripped.get()
     }
@@ -191,7 +203,7 @@ impl Gate {
     }
 
     /// Starts an entry with `budget`. An entry inside another keeps the
-    /// outer deadline; `None` then.
+    /// outer budget; `None` then.
     pub fn arm(&self, budget: Duration) -> Option<Armed<'_>> {
         if self.deadline.get().is_some() {
             return None;
@@ -199,7 +211,7 @@ impl Gate {
         self.budget.set(budget);
         self.tripped.set(false);
         self.blamed.borrow_mut().take();
-        self.deadline.set(Some(Instant::now() + budget));
+        self.deadline.set(Some(CpuBudget::start(budget)));
         Some(Armed { gate: self })
     }
 }

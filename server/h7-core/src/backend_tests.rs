@@ -2354,10 +2354,11 @@ fn interrupts(handle: &h7_backend::fake::Handle) -> usize {
     calls.iter().filter(|c| **c == Call::Interrupt).count()
 }
 
-/// Hooks that deny each request after a delay (well under the hooks'
-/// deadline, so none is shown even on a slow runner): their checks overlap
-/// while the turn keeps making tool calls. The first check is sent on, and
-/// is decided only once the test says go.
+/// Hooks that deny each request after a delay: their checks overlap while
+/// the turn keeps making tool calls. The first check is sent on, and is
+/// decided only once the test says go. (Give the session a long hooks
+/// deadline: one that passes shows the request, and a shown one rightly
+/// holds the interrupt until the user answers.)
 struct SlowDenies(Duration, Sender<()>, Mutex<Option<Receiver<()>>>);
 
 impl Policy for SlowDenies {
@@ -2394,6 +2395,10 @@ impl Policy for SlowDenies {
 fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
     let fake = FakeBackend::new("fake");
     let (session, events) = stuck(&fake, Duration::from_millis(100));
+    // Only the hooks decide: with the real 250 ms deadline, a runner slow
+    // between the first ask and `go` showed r0 to the user, which then
+    // held the interrupt for good.
+    session.set_deadline(Duration::from_secs(3600));
     let (asked, checks) = mpsc::channel();
     let (go, gate) = mpsc::channel();
     let hooks = SlowDenies(Duration::from_millis(50), asked, Mutex::new(Some(gate)));
@@ -2401,26 +2406,22 @@ fn hook_checks_after_a_held_interrupt_do_not_hold_it_for_ever() {
     let handle = fake.handles()[0].clone();
     ask(&handle, "r0", None);
     checks.recv_timeout(Duration::from_secs(5)).unwrap();
-    let interrupted = Instant::now();
     session.interrupt().unwrap();
     until(&events, held);
     go.send(()).unwrap();
+    // The turn asks again and again until it is stopped: checks that held
+    // the interrupt would keep it from ever going, and `Ended` from coming.
     let calls = handle.clone();
     let busy = std::thread::spawn(move || {
         let mut n = 0;
-        while !calls.calls().contains(&Call::Stop) && interrupted.elapsed() < Duration::from_secs(4)
-        {
+        let begun = Instant::now();
+        while !calls.calls().contains(&Call::Stop) && begun.elapsed() < Duration::from_secs(30) {
             n += 1;
             ask(&calls, &format!("r{n}"), None);
             std::thread::sleep(Duration::from_millis(10));
         }
     });
     until(&events, |e| matches!(e, Event::Ended { .. }));
-    assert!(
-        interrupted.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        interrupted.elapsed()
-    );
     assert_eq!(interrupts(&handle), 1);
     stopped(&handle);
     busy.join().unwrap();

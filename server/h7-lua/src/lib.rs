@@ -50,6 +50,7 @@ pub mod api_version;
 mod budget;
 pub mod bus;
 mod consent;
+mod cpu;
 mod env;
 pub mod error;
 mod exports;

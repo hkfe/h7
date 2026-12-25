@@ -1,9 +1,10 @@
 //! How long a plugin may run, and what happens to one that keeps failing.
 //!
 //! Every entry point H7 calls (a handler, key, command, callback, or a
-//! file loading) has a deadline. A Luau interrupt stops the code past it,
-//! and stays tripped until the entry returns, so `pcall` cannot swallow
-//! it. The [`FaultBook`] counts each plugin's errors and overruns: one
+//! file loading) has a budget of CPU time ([`CpuBudget`]: time the thread
+//! was stopped, on a busy machine, does not count). A Luau interrupt stops
+//! the code past it, and stays tripped until the entry returns, so `pcall`
+//! cannot swallow it. The [`FaultBook`] counts each plugin's errors and overruns: one
 //! that fails too often is turned off until its files change or H7
 //! restarts.
 
@@ -14,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::PluginId;
+use crate::cpu::CpuBudget;
 
 /// How long each kind of entry point may run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,11 +164,11 @@ impl Faults {
     }
 }
 
-/// The deadline the interrupt enforces, and which file ran when it
+/// The budget the interrupt enforces, and which file ran when it
 /// tripped. Once tripped it stays tripped until the entry ends.
 #[derive(Default)]
 pub(crate) struct Gate {
-    deadline: Cell<Option<Instant>>,
+    deadline: Cell<Option<CpuBudget>>,
     budget: Cell<Duration>,
     tripped: Cell<bool>,
     /// The chunk that ran when it tripped (`motion/init.luau`).
@@ -185,8 +187,7 @@ impl Gate {
     pub fn install(gate: &std::rc::Rc<Gate>, lua: &mlua::Lua) {
         let gate = std::rc::Rc::clone(gate);
         lua.set_interrupt(move |lua| {
-            let late = (gate.deadline.get()).is_some_and(|d| Instant::now() >= d);
-            if !late && !gate.tripped.get() {
+            if !gate.late() && !gate.tripped.get() {
                 return Ok(mlua::VmState::Continue);
             }
             if !gate.tripped.replace(true) {
@@ -199,8 +200,18 @@ impl Gate {
         });
     }
 
+    /// Whether the entry in progress spent its budget.
+    fn late(&self) -> bool {
+        let Some(mut budget) = self.deadline.get() else {
+            return false;
+        };
+        let spent = budget.spent();
+        self.deadline.set(Some(budget));
+        spent
+    }
+
     /// Starts an entry with `budget`. An entry inside another keeps the
-    /// outer deadline; `None` then.
+    /// outer budget; `None` then.
     pub fn arm(&self, budget: Duration) -> Option<Armed<'_>> {
         if self.deadline.get().is_some() {
             return None;
@@ -208,7 +219,7 @@ impl Gate {
         self.budget.set(budget);
         self.tripped.set(false);
         self.blamed.borrow_mut().take();
-        self.deadline.set(Some(Instant::now() + budget));
+        self.deadline.set(Some(CpuBudget::start(budget)));
         Some(Armed { gate: self })
     }
 }
@@ -248,4 +259,61 @@ fn running_file(lua: &mlua::Lua) -> Option<String> {
         })
         .flatten()
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// A VM with the gate and `pause(ms)`, a host call that holds the
+    /// thread off the CPU, as a busy runner that stops it does.
+    fn vm() -> (mlua::Lua, Rc<Gate>) {
+        let lua = mlua::Lua::new();
+        let gate = Rc::new(Gate::default());
+        Gate::install(&gate, &lua);
+        let pause = lua
+            .create_function(|_, ms: u64| {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
+            })
+            .unwrap();
+        lua.globals().set("pause", pause).unwrap();
+        (lua, gate)
+    }
+
+    // The flake behind the budget tests on loaded runners: an entry the
+    // machine stopped for longer than its budget was stopped for it, with
+    // almost none of the budget used.
+    #[test]
+    fn time_the_thread_is_stopped_is_not_the_plugins() {
+        let (lua, gate) = vm();
+        let armed = gate.arm(Duration::from_millis(50)).unwrap();
+        let ran = lua
+            .load("pause(200) local n = 0 for i = 1, 1000 do n += i end pause(100) return n")
+            .eval::<i64>();
+        assert_eq!(ran.unwrap(), 500_500);
+        assert!(armed.end().is_none(), "not tripped");
+    }
+
+    #[test]
+    fn a_loop_is_stopped_once_it_used_its_budget() {
+        let (lua, gate) = vm();
+        let armed = gate.arm(Duration::from_millis(50)).unwrap();
+        let begun = Instant::now();
+        let err = lua.load("pause(100) while true do end").exec().unwrap_err();
+        assert!(err.to_string().contains("took longer than 50 ms"), "{err}");
+        // Its 50 ms of CPU after the 100 ms pause (a wall-clock deadline
+        // tripped at the first check after the pause). Windows counts CPU
+        // time in 15.6 ms ticks, hence the room.
+        assert!(
+            begun.elapsed() >= Duration::from_millis(125),
+            "{:?}",
+            begun.elapsed()
+        );
+        let trip = armed.end().unwrap();
+        assert_eq!(trip.budget, Duration::from_millis(50));
+    }
 }

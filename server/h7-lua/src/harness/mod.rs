@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaSerdeExt, Table, Value, VmState};
 
 use crate::TestResult;
+use crate::cpu::CpuBudget;
 
 const SPEC: &str = include_str!("spec.luau");
 const FAKE: &str = include_str!("fake.luau");
@@ -34,8 +35,33 @@ const TIME_LIMIT: &str = "test exceeded the time limit";
 const RUN_TIME_LIMIT: &str = "the run exceeded its time limit";
 const CALL_TIME_LIMIT: &str = "the call exceeded its time limit";
 
-/// When the running Luau must stop, and the error it stops with.
-type Deadline = Rc<Cell<Option<(Instant, &'static str)>>>;
+/// When the running Luau must stop: the run's end on the wall clock, the
+/// case's (or spec load's) budget of CPU time, so a busy machine that
+/// stops the thread does not fail the case, and the budget of a call
+/// inside it (`within`), if one runs.
+#[derive(Clone, Copy)]
+struct Limit {
+    run_end: Option<Instant>,
+    case: Option<CpuBudget>,
+    call: Option<CpuBudget>,
+}
+
+impl Limit {
+    /// The error the running Luau stops with now, if it must.
+    fn passed(&mut self) -> Option<&'static str> {
+        if self.run_end.is_some_and(|end| Instant::now() >= end) {
+            Some(RUN_TIME_LIMIT)
+        } else if self.call.as_mut().is_some_and(CpuBudget::spent) {
+            Some(CALL_TIME_LIMIT)
+        } else if self.case.as_mut().is_some_and(CpuBudget::spent) {
+            Some(TIME_LIMIT)
+        } else {
+            None
+        }
+    }
+}
+
+type Deadline = Rc<Cell<Option<Limit>>>;
 
 /// How `h7 plugin test` runs.
 #[derive(Debug, Clone)]
@@ -168,12 +194,11 @@ fn exact_case(root: &Path, path: &str) -> bool {
 }
 
 /// The time limit a case or load gets now: its own, cut short by the run's.
-fn limit(case_ms: u64, run_end: Instant) -> (Instant, &'static str) {
-    let case_end = Instant::now() + Duration::from_millis(case_ms);
-    if case_end < run_end {
-        (case_end, TIME_LIMIT)
-    } else {
-        (run_end, RUN_TIME_LIMIT)
+fn limit(case_ms: u64, run_end: Instant) -> Limit {
+    Limit {
+        run_end: Some(run_end),
+        case: Some(CpuBudget::start(Duration::from_millis(case_ms))),
+        call: None,
     }
 }
 
@@ -218,9 +243,16 @@ impl<'a> Spec<'a> {
         let globals = crate::env::sandbox(&lua).map_err(fail)?;
         let deadline: Deadline = Rc::new(Cell::new(None));
         let due = Rc::clone(&deadline);
-        lua.set_interrupt(move |_| match due.get() {
-            Some((at, why)) if Instant::now() >= at => Err(mlua::Error::runtime(why)),
-            _ => Ok(VmState::Continue),
+        lua.set_interrupt(move |_| {
+            let Some(mut limit) = due.get() else {
+                return Ok(VmState::Continue);
+            };
+            let passed = limit.passed();
+            due.set(Some(limit));
+            match passed {
+                Some(why) => Err(mlua::Error::runtime(why)),
+                None => Ok(VmState::Continue),
+            }
         });
         // Building the fake runs Luau too, so it is under the limit.
         deadline.set(Some(limit(options.case_ms, run_end)));
@@ -364,10 +396,17 @@ fn native(
         "within",
         lua.create_function(move |lua, (ms, f, arg): (f64, Function, Value)| {
             let outer = due.get();
-            let mine = Instant::now() + Duration::from_secs_f64(ms.max(0.0) / 1000.0);
+            let mine = CpuBudget::start(Duration::from_secs_f64(ms.max(0.0) / 1000.0));
             let limit = match outer {
-                Some((at, why)) if at <= mine => (at, why),
-                _ => (mine, CALL_TIME_LIMIT),
+                Some(outer) => Limit {
+                    call: Some(mine),
+                    ..outer
+                },
+                None => Limit {
+                    run_end: None,
+                    case: None,
+                    call: Some(mine),
+                },
             };
             due.set(Some(limit));
             let result = f.call::<Value>(arg);

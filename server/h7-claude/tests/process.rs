@@ -490,9 +490,13 @@ fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
     let dir = chat_dir("text.jsonl");
     std::fs::write(dir.path().join("fake-claude.stall"), "").unwrap();
     let (mut claude, events) = start(dir.path());
-    // Far more than a pipe holds: each write only queues its line.
+    // Only the full queue stops it here, never the time a line waits.
+    claude.set_stall_timeout(Duration::from_secs(3600));
+    // Far more than a pipe holds: each write only queues its line. The
+    // writer is stuck for good, so a send that waited for it would never
+    // return. (A 5 s bound on the loop failed on loaded runners: it timed
+    // copying 66 MiB, not waiting.)
     let big = "x".repeat(1024 * 1024);
-    let started = std::time::Instant::now();
     let mut failed = None;
     for _ in 0..=h7_claude::STDIN_QUEUE + 1 {
         if let Err(e) = claude.send(&big) {
@@ -500,7 +504,6 @@ fn a_claude_that_stops_reading_never_blocks_the_writer_and_is_stopped() {
             break;
         }
     }
-    assert!(started.elapsed() < Duration::from_secs(5));
     let error = failed.expect("a full queue is an error");
     assert!(error.to_string().contains("stopped reading"), "{error}");
     until(&events, |e| matches!(e, Event::Ended { .. }));

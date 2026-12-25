@@ -17,6 +17,12 @@ serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [features]
 # Under H7_TEST_CLOCK and H7_TEST_SEED: os.time and math.random fixed.
 testkit = ["h7-core/testkit"]

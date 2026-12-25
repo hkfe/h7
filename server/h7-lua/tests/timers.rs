@@ -274,8 +274,12 @@ t = h7.every(1, function(ctx)
   if n == 3 then t:cancel() end
 end)"#,
     );
-    let mut scripts = Scripts::load(vec![dir.path().into()]);
+    // The first tick is due MIN_EVERY after the load set the timer, each
+    // next one MIN_EVERY after the last was due: timed from before the
+    // load, three take at least 3 x MIN_EVERY. (Timed from after it, a
+    // slow load made them look early.)
     let started = Instant::now();
+    let mut scripts = Scripts::load(vec![dir.path().into()]);
     let said = run_until(&mut scripts, |s| s.len() == 3);
     assert_eq!(said, ["tick 1", "tick 2", "tick 3"]);
     assert!(

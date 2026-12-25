@@ -8,6 +8,7 @@
 //! its views, diffed into patches (spec 6.4, 6.5).
 
 mod budget;
+mod cpu;
 pub mod exports;
 pub mod faults;
 pub mod lazy;

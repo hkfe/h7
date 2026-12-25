@@ -94,6 +94,41 @@ fn out_of_memory_in_a_kills_only_a() {
     assert!(b.alive().recv().unwrap());
 }
 
+// What made the budget tests flaky on loaded runners: an entry the machine
+// stopped (here, a host call that sleeps) for longer than its budget was
+// timed out with almost none of it used. Only the CPU time it used counts.
+#[test]
+fn time_the_worker_is_stopped_does_not_count_against_the_budget() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let ran = a
+        .run(Entry::Event, |lua| {
+            let pause = lua.create_function(|_, ms: u64| {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
+            })?;
+            let chunk = "local pause = ... pause(300) local n = 0 for i = 1, 1000 do n += i end pause(150) return n";
+            lua.load(chunk).call::<f64>(pause)
+        })
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the worker answers");
+    assert_eq!(ran, Ok(500_500.0));
+    // A loop after a pause is still stopped, by the CPU time it used.
+    let fault = a
+        .run(Entry::Event, |lua| {
+            let pause = lua.create_function(|_, ms: u64| {
+                std::thread::sleep(Duration::from_millis(ms));
+                Ok(())
+            })?;
+            lua.load("local pause = ... pause(300) while true do end")
+                .call::<()>(pause)
+        })
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the worker answers")
+        .unwrap_err();
+    assert!(matches!(fault, Fault::Timeout { .. }), "{fault:?}");
+}
+
 #[test]
 fn out_of_memory_caught_by_pcall_still_kills_the_vm() {
     let pool = Pool::new(1);

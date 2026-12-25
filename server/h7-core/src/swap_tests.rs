@@ -461,7 +461,11 @@ fn a_thread_that_is_not_free_refuses_and_nothing_changes() {
     wait_for("the agent ends", || {
         thread.session.agents()[0].state == AgentState::Done
     });
-    // Hooks decide on a request nobody has seen.
+    // Hooks decide on a request nobody has seen. They never answer, so
+    // only the deadline ends their wait: with the real one (250 ms) the
+    // request is shown, one more update, part way through `refuses` on a
+    // slow runner. An hour keeps them deciding until the thread closes.
+    thread.session.set_deadline(Duration::from_secs(3600));
     thread.session.set_policy(Arc::new(Silent));
     last(&a).emit(asks("r2"));
     last(&a).emit(Event::ModelChanged { model: "z".into() });
@@ -471,6 +475,26 @@ fn a_thread_that_is_not_free_refuses_and_nothing_changes() {
     refuses(&thread, &a, &SwapError::Waiting);
     thread.session.close();
     refuses(&thread, &a, &SwapError::Closed);
+}
+
+// The update that used to land part way through the test above: hooks that
+// never answer have the request shown at their deadline. It is the only
+// update, and the thread still waits, so it refuses as before.
+#[test]
+fn a_request_the_hooks_never_answer_is_shown_at_the_deadline() {
+    let a = claude();
+    let thread = Thread::on(&a);
+    thread.session.send("go").unwrap();
+    thread.session.set_policy(Arc::new(Silent));
+    let before = thread.heard().len();
+    last(&a).emit(asks("r1"));
+    wait_for("shown", || thread.session.waiting());
+    assert_eq!(
+        thread.heard()[before..],
+        [Update::Event(asks("r1"))],
+        "only the request, once its deadline passed"
+    );
+    refuses(&thread, &a, &SwapError::Waiting);
 }
 
 #[test]
