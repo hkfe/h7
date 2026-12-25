@@ -49,8 +49,8 @@ interface NodeOpts {
   admit?: () => boolean
   /** Return false to refuse (busy), "drop" to deliver and then cut the connection before the ack. */
   deliver?: (env: Envelope) => boolean | "drop"
-  /** A connection that handshakes and then never answers anything. */
-  silent?: () => boolean
+  /** Connection n (0 first, decided at dial time) handshakes and then never answers anything. */
+  silent?: (n: number) => boolean
   echo?: boolean
 }
 
@@ -67,13 +67,15 @@ async function testNode(cfgIn: WireConfig, opts: NodeOpts = {}) {
   const silentSeen: Envelope[] = []
   const outbox = new Outbox(cfgIn)
   const inbox = new Inbox(cfgIn, gen)
+  let dials = 0
   const dial = async (): Promise<Conn> => {
     const [c, s] = memPair()
+    const quiet = opts.silent?.(dials++) ?? false
     conns.push(s)
     void (async () => {
       const peer = await acceptHandshake(s, nodeHello(NODE, key), 1000, () => opts.admit?.() ?? true, gen).catch(() => undefined)
       if (!peer) return
-      if (opts.silent?.()) {
+      if (quiet) {
         for (;;) {
           const env = await s.recv()
           if (!env) return
@@ -367,11 +369,9 @@ test("an envelope delivered but not acked before a drop is resent and the peer's
 
 test("an ack timeout drops the link, and the dialer reconnects and resends", async () => {
   const ackCfg = wireConfig({ handshakeTimeoutMs: 1000, redialInitialMs: INITIAL, redialMaxMs: MAX, ackTimeoutMs: 60 })
-  let silent = true
-  const node = await testNode(ackCfg, { echo: true, silent: () => silent })
+  const node = await testNode(ackCfg, { echo: true, silent: (n) => n === 0 })
   const { d, events, statuses, firsts } = await client(node.dial, { cfg: ackCfg })
   await d.start()
-  silent = false
   const sentAt = performance.now()
   d.send(envelope("call", ME, GW, Uint8Array.of(9), d.gen))
   await until("the drop", () => statuses.includes("down"), 3000)
