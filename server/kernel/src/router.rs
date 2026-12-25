@@ -21,7 +21,7 @@ use crate::directory::{Directory, Slot, SlotRef};
 use crate::error::{KernelError, SendError};
 use crate::gate::Gate;
 use crate::letter::{Body, Letter};
-use crate::mailbox::{Admission, Incarnation, MAX_RETRY};
+use crate::mailbox::{Admission, Incarnation, MAX_RETRY, MIN_RETRY};
 use crate::notice::{Notice, NoticeSink, codes};
 use crate::remote::{LinkError, Remote};
 use crate::runtime::{KernelConfig, SpanHook};
@@ -285,15 +285,22 @@ impl Router {
         }
         if let Some(retry_after) = link.link.busy(&letter.to) {
             return Err(SendError::Busy {
-                retry_after,
+                retry_after: retry_after.clamp(MIN_RETRY, MAX_RETRY),
                 letter: Box::new(letter),
             });
         }
         let letter = self.check(letter, None)?;
-        link.link.send(letter).map_err(|err| match err {
-            LinkError::NoRoute { to } => SendError::NoRoute { to },
-            LinkError::Refused { code, message } => SendError::Refused { code, message },
-            LinkError::Stopped => SendError::Stopped,
+        link.link.send(letter).map_err(|err| {
+            // The link took the checked letter and dropped it (decision 4).
+            self.shared
+                .counters
+                .undelivered
+                .fetch_add(1, Ordering::Relaxed);
+            match err {
+                LinkError::NoRoute { to } => SendError::NoRoute { to },
+                LinkError::Refused { code, message } => SendError::Refused { code, message },
+                LinkError::Stopped => SendError::Stopped,
+            }
         })
     }
 

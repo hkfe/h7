@@ -23,16 +23,27 @@ pub enum LinkError {
     Stopped,
 }
 
+/// Both methods run synchronously inside `Router::send`, which actors call
+/// from `handle` on tokio workers: they must not block or await. Queue and
+/// return.
 pub trait RemoteLink: Send + Sync + 'static {
     /// Called before the gate. `Some(retry_after)` when the link toward
     /// `to`'s node is full: the router answers `SendError::Busy` with the
-    /// letter unchecked.
+    /// letter unchecked, and `retry_after` clamped to 1 ms to 5 s like a
+    /// local busy answer.
     fn busy(&self, to: &Address) -> Option<Duration>;
     /// Called after the gate with the checked letter, which it takes for
     /// good: it never hands it back (a link that filled since `busy`
     /// queues it anyway, at most one extra per racing sender), so no letter
-    /// passes the gate twice. `Err` drops it.
+    /// passes the gate twice. `Err` drops it, and the kernel counts it
+    /// undelivered.
     fn send(&self, letter: Letter) -> Result<(), LinkError>;
+    /// Called once when the `Kernel` drops. The link must let go of any
+    /// `Router` it holds (one it keeps for `send_remote` owns the kernel's
+    /// shared state, so holding it past this point is a reference cycle)
+    /// and close its sockets. A `send` racing with or after `stop` should
+    /// answer `LinkError::Stopped`.
+    fn stop(&self) {}
 }
 
 /// The installed link and the node this kernel runs on.

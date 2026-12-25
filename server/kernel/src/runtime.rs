@@ -237,9 +237,13 @@ impl Drop for Kernel {
     /// `Router` clones outlive the kernel: mark it stopped first, so their
     /// letters get `Stopped` instead of waking under a dead supervisor, and
     /// forget every slot so no letter queues into a stopping incarnation.
+    /// The remote link is told to stop (it may hold a `Router`).
     fn drop(&mut self) {
         self.router.shared.stopped.store(true, Ordering::Release);
         self.router.shared.dir.slots.clear();
+        if let Some(remote) = &self.router.shared.remote {
+            remote.link.stop();
+        }
         self.sup.stop_children(None);
         self.sup.stop(None);
     }
