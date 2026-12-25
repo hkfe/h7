@@ -178,3 +178,27 @@ fn bodies_drops_the_agents_and_keeps_the_order() {
         ]
     );
 }
+
+#[test]
+fn of_sets_the_agent_or_none() {
+    let body = EventBody::Text { text: "t".into() };
+    assert_eq!(
+        BackendEvent::of(Some(AgentId::new("a")), body.clone()),
+        BackendEvent::sub(AgentId::new("a"), body.clone())
+    );
+    assert_eq!(
+        BackendEvent::of(None, body.clone()),
+        BackendEvent::main(body)
+    );
+}
+
+#[test]
+fn an_image_debug_shows_its_length_not_its_data() {
+    let image = Image {
+        media_type: "image/png".into(),
+        data: "QUJDRA==".repeat(4),
+    };
+    let shown = format!("{image:?}");
+    assert!(shown.contains("image/png") && shown.contains("32"), "{shown}");
+    assert!(!shown.contains("QUJD"), "{shown}");
+}

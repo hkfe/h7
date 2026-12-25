@@ -394,8 +394,18 @@ pub enum Approval {
 }
 
 /// An image sent with a message: its media type and its bytes, base64.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Its `Debug` shows the data's length, not the data.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     pub media_type: String,
     pub data: String,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Image")
+            .field("media_type", &self.media_type)
+            .field("data_len", &self.data.len())
+            .finish()
+    }
 }

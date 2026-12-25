@@ -40,3 +40,14 @@ fn invalid_utf8_is_replaced_and_finish_is_empty_after_a_newline() {
     assert_eq!(text(buffer.push(b"a\xffb\n")), ["a\u{fffd}b"]);
     assert_eq!(buffer.finish(), None);
 }
+
+#[test]
+fn the_limit_does_not_count_the_line_end() {
+    let mut buffer = LineBuffer::new(4);
+    assert_eq!(
+        text(buffer.push(b"abcd\r\nabcd\nabcde\r\nabcde\n")),
+        ["abcd", "abcd", "<too long: 6>", "<too long: 5>"]
+    );
+    assert_eq!(text(buffer.push(b"abcd\r")), Vec::<String>::new());
+    assert_eq!(text(buffer.finish().into_iter().collect()), ["abcd"]);
+}

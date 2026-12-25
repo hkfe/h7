@@ -10,7 +10,8 @@ pub enum Line {
 }
 
 /// Cuts a byte stream into lines, however it is split. Memory stays under
-/// the limit: an oversized line is dropped as it arrives.
+/// the limit: an oversized line is dropped as it arrives. The limit counts
+/// the line without its `\n` or `\r\n`.
 #[derive(Debug)]
 pub struct LineBuffer {
     buf: Vec<u8>,
@@ -56,7 +57,8 @@ impl LineBuffer {
             *len += piece.len();
             return;
         }
-        if self.buf.len() + piece.len() > self.max_line {
+        // One byte over the limit is held: it may be the `\r` of a CRLF.
+        if self.buf.len() + piece.len() > self.max_line.saturating_add(1) {
             self.dropped = Some(self.buf.len() + piece.len());
             self.buf = Vec::new();
             return;
@@ -71,6 +73,9 @@ impl LineBuffer {
         let mut bytes = std::mem::take(&mut self.buf);
         if bytes.last() == Some(&b'\r') {
             bytes.pop();
+        }
+        if bytes.len() > self.max_line {
+            return Line::TooLong { len: bytes.len() };
         }
         Line::Text(String::from_utf8_lossy(&bytes).into_owned())
     }

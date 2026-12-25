@@ -51,7 +51,17 @@ pub enum RpcParseError {
     Shape,
 }
 
+/// The code given to an error reply whose `error` has no integer `code`.
+const INTERNAL_ERROR: i64 = -32603;
+
 /// One line as a JSON-RPC message. `jsonrpc` may be left out (some peers do).
+///
+/// A reply must carry `result` or `error`. An `error` that is not a
+/// well-formed error object still answers its request (code -32603 unless
+/// it has an integer `code`), so no reply disappears. Refused as
+/// [`RpcParseError::Shape`]: a `method` that is not a string, an error
+/// reply with a null id (the peer could not read the request's id, so it
+/// answers no request of ours), and ids that are floats or beyond `i64`.
 pub fn parse(line: &str) -> Result<RpcMessage, RpcParseError> {
     let value: Value =
         serde_json::from_str(&crate::lenient::lenient(line)).map_err(|_| RpcParseError::NotJson)?;
@@ -61,7 +71,12 @@ pub fn parse(line: &str) -> Result<RpcMessage, RpcParseError> {
         .map(|id| RpcId::deserialize(id).map_err(|_| RpcParseError::Shape))
         .transpose()?;
     let params = value.get("params").cloned().unwrap_or(Value::Null);
-    match (value.get("method").and_then(Value::as_str), id) {
+    let method = match value.get("method") {
+        None => None,
+        Some(Value::String(method)) => Some(method.as_str()),
+        Some(_) => return Err(RpcParseError::Shape),
+    };
+    match (method, id) {
         (Some(method), Some(id)) => Ok(RpcMessage::Request {
             id,
             method: method.to_owned(),
@@ -71,22 +86,32 @@ pub fn parse(line: &str) -> Result<RpcMessage, RpcParseError> {
             method: method.to_owned(),
             params,
         }),
-        (None, Some(id)) => match value.get("error") {
-            Some(error) => {
-                let error = serde_json::from_value::<RpcError>(error.clone())
-                    .map_err(|_| RpcParseError::Shape)?;
-                Ok(RpcMessage::Response {
-                    id,
-                    result: Err(error),
-                })
-            }
-            None => Ok(RpcMessage::Response {
-                id,
-                result: Ok(value.get("result").cloned().unwrap_or(Value::Null)),
-            }),
-        },
+        (None, Some(id)) => {
+            let error = value.get("error").filter(|error| !error.is_null());
+            let result = match (error, value.get("result")) {
+                (Some(error), _) => Err(rpc_error(error)),
+                (None, Some(result)) => Ok(result.clone()),
+                (None, None) => return Err(RpcParseError::Shape),
+            };
+            Ok(RpcMessage::Response { id, result })
+        }
         (None, None) => Err(RpcParseError::Shape),
     }
+}
+
+/// `error` as an [`RpcError`]; a malformed one keeps what it can.
+fn rpc_error(error: &Value) -> RpcError {
+    serde_json::from_value::<RpcError>(error.clone()).unwrap_or_else(|_| RpcError {
+        code: error
+            .get("code")
+            .and_then(Value::as_i64)
+            .unwrap_or(INTERNAL_ERROR),
+        message: match error.get("message").and_then(Value::as_str) {
+            Some(message) => message.to_owned(),
+            None => error.to_string(),
+        },
+        data: error.get("data").cloned(),
+    })
 }
 
 /// A success reply. `version`: add `"jsonrpc": "2.0"` (some JSON-RPC

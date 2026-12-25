@@ -156,3 +156,32 @@ fn a_turn_ending_notice_sits_inside_its_turn() {
     // A handler with no JSON-RPC hands over no responses.
     assert!(Lines::new(Toy).take_responses().is_empty());
 }
+
+/// A handler that records its end and has a reply waiting.
+struct Ending;
+
+impl LineHandler for Ending {
+    fn line(&mut self, line: &str) -> Vec<BackendEvent> {
+        vec![BackendEvent::main(EventBody::Text { text: line.into() })]
+    }
+
+    fn end(&mut self) -> Vec<BackendEvent> {
+        vec![BackendEvent::main(EventBody::notice("ended".into()))]
+    }
+
+    fn take_replies(&mut self) -> Vec<String> {
+        vec!["reply".into()]
+    }
+}
+
+#[test]
+fn finish_ends_the_handler_and_replies_are_handed_over() {
+    let mut stream = Lines::new(Ending);
+    let mut events = stream.feed(b"a\nb");
+    events.extend(stream.finish());
+    assert_eq!(
+        kinds(&events),
+        ["main:start", "main:text:a", "main:text:b", "main:notice:"]
+    );
+    assert_eq!(stream.take_replies(), ["reply"]);
+}

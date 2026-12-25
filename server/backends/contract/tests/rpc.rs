@@ -65,3 +65,81 @@ fn replies_and_keys() {
     assert_eq!(key("codex", &RpcId::Num(7)), "codex-n7");
     assert_eq!(key("acp", &RpcId::Str("7".into())), "acp-s7");
 }
+
+#[test]
+fn a_malformed_error_reply_still_answers_its_request() {
+    let RpcMessage::Response {
+        id,
+        result: Err(error),
+    } = parse(r#"{"id":2,"error":{"code":-1}}"#).unwrap()
+    else {
+        panic!("not an error response");
+    };
+    assert_eq!(id, RpcId::Num(2));
+    assert_eq!(error.code, -1);
+    assert_eq!(error.message, r#"{"code":-1}"#);
+
+    let RpcMessage::Response {
+        id,
+        result: Err(error),
+    } = parse(r#"{"id":2,"error":"boom"}"#).unwrap()
+    else {
+        panic!("not an error response");
+    };
+    assert_eq!(id, RpcId::Num(2));
+    assert_eq!(error.code, -32603);
+    assert_eq!(error.message, r#""boom""#);
+
+    let RpcMessage::Response {
+        result: Err(error), ..
+    } = parse(r#"{"id":3,"error":{"code":"x","message":"bad code","data":[1]}}"#).unwrap()
+    else {
+        panic!("not an error response");
+    };
+    assert_eq!(
+        (error.code, error.message.as_str(), error.data),
+        (-32603, "bad code", Some(json!([1])))
+    );
+}
+
+#[test]
+fn an_error_reply_keeps_its_data() {
+    let RpcMessage::Response {
+        result: Err(error), ..
+    } = parse(r#"{"id":4,"error":{"code":-32000,"message":"m","data":{"why":"x"}}}"#).unwrap()
+    else {
+        panic!("not an error response");
+    };
+    assert_eq!(error.data, Some(json!({"why": "x"})));
+}
+
+#[test]
+fn a_reply_needs_a_result_or_an_error() {
+    assert_eq!(parse(r#"{"id":5}"#), Err(RpcParseError::Shape));
+    assert_eq!(parse(r#"{"id":5,"foo":1}"#), Err(RpcParseError::Shape));
+    // A null result is a result; a null error is no error.
+    assert_eq!(
+        parse(r#"{"id":5,"result":null}"#).unwrap(),
+        RpcMessage::Response {
+            id: RpcId::Num(5),
+            result: Ok(Value::Null)
+        }
+    );
+    assert_eq!(
+        parse(r#"{"id":5,"error":null,"result":1}"#).unwrap(),
+        RpcMessage::Response {
+            id: RpcId::Num(5),
+            result: Ok(json!(1))
+        }
+    );
+}
+
+#[test]
+fn a_method_that_is_not_a_string_is_refused() {
+    assert_eq!(parse(r#"{"id":1,"method":5}"#), Err(RpcParseError::Shape));
+    assert_eq!(
+        parse(r#"{"id":1,"method":5,"result":1}"#),
+        Err(RpcParseError::Shape)
+    );
+    assert_eq!(parse(r#"{"method":null}"#), Err(RpcParseError::Shape));
+}
