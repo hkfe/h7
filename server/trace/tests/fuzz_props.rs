@@ -148,7 +148,8 @@ fn the_fuzz_regressions_pass() {
         ("trace_rotating_log", props::log_bytes),
         ("trace_rotating_log_faults", props::log_faults_bytes),
     ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions");
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions");
     for (target, check) in targets {
         let Ok(entries) = std::fs::read_dir(root.join(target)) else {
             continue;
