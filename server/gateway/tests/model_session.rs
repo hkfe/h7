@@ -1,7 +1,6 @@
 //! Shuttle models of the gateway session (Plan 8 Task 17, decisions 10 and 12).
 //!
-//! Run on the devbox only, once `h7-gateway` has `session.rs` and a
-//! `[target.'cfg(shuttle)'.dev-dependencies] shuttle.workspace = true`:
+//! Run on the devbox only:
 //! `RUSTFLAGS="--cfg shuttle" cargo test -p h7-gateway --test model_session --release -- --include-ignored`
 //! (`SHUTTLE_ITERS` sets the iterations per scheduler, default 10 000).
 //!

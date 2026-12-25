@@ -18,5 +18,9 @@ tokio.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+# The shuttle models (tests/model_session.rs) build only with `--cfg shuttle`.
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle.workspace = true
+
 [lints]
 workspace = true
