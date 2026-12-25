@@ -65,6 +65,8 @@ fn grant_field_numbers_are_frozen() {
     );
     let reference = pb::Envelope::decode(&[0x38, 0x05][..]).unwrap();
     assert_eq!(reference.grant, Some(pb::envelope::Grant::GrantRef(5)));
+    assert_eq!(token.encode_to_vec(), [0x32, 0x01, 0xee]);
+    assert_eq!(reference.encode_to_vec(), [0x38, 0x05]);
 }
 
 #[test]
