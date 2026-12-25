@@ -95,6 +95,8 @@ def is_test_file(path, crate):
 lines = defaultdict(lambda: [0, 0])
 funcs = defaultdict(lambda: [0, 0])
 hits = {}  # path -> {line: count}
+fn_line = {}  # (path, mangled name) -> start line
+fn_hit = {}  # (path, start line) -> any instantiation ran
 cur = None
 for raw in open(os.path.join(out, "lcov.info"), encoding="utf-8"):
     raw = raw.strip()
@@ -106,12 +108,20 @@ for raw in open(os.path.join(out, "lcov.info"), encoding="utf-8"):
     elif raw.startswith("DA:") and cur:
         ln, cnt = raw[3:].split(",")[:2]
         hits[cur][int(ln)] = hits[cur].get(int(ln), 0) + int(float(cnt))
+    elif raw.startswith("FN:") and cur:
+        # FN:<line>,<name> (or FN:<line>,<end>,<name>). One source function has an
+        # entry per generic instantiation, so functions are counted by start line.
+        parts = raw[3:].split(",")
+        fn_line[(cur, parts[-1])] = int(parts[0])
     elif raw.startswith("FNDA:") and cur:
-        cnt = int(float(raw[5:].split(",")[0]))
-        c = owner(cur)
-        if c and not is_test_file(cur, c):
-            funcs[c][0] += 1
-            funcs[c][1] += cnt > 0
+        cnt, name = raw[5:].split(",", 1)
+        key = (cur, fn_line.get((cur, name), name))
+        fn_hit[key] = fn_hit.get(key, False) or int(float(cnt)) > 0
+for (path, _), hit in fn_hit.items():
+    c = owner(path)
+    if c and not is_test_file(path, c):
+        funcs[c][0] += 1
+        funcs[c][1] += hit
 for path, m in hits.items():
     c = owner(path)
     if c and not is_test_file(path, c):
