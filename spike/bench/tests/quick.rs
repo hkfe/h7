@@ -59,9 +59,21 @@ fn check(runtime: &str) {
     }
     assert_eq!(v["runtime"], runtime);
     assert_eq!(v["quick"], true);
-    assert_eq!(v["cold_threads"].as_f64(), Some(1000.0), "every cold thread cycled");
-    assert_eq!(v["cold_live_after"].as_f64(), Some(0.0), "no actor left live");
-    assert_eq!(v["reconnect_entries"].as_f64(), Some(5.0), "only the entries after last seen");
+    assert_eq!(
+        v["cold_threads"].as_f64(),
+        Some(1000.0),
+        "every cold thread cycled"
+    );
+    assert_eq!(
+        v["cold_live_after"].as_f64(),
+        Some(0.0),
+        "no actor left live"
+    );
+    assert_eq!(
+        v["reconnect_entries"].as_f64(),
+        Some(5.0),
+        "only the entries after last seen"
+    );
     assert_eq!(v["reconnect_total"].as_f64(), Some(55.0));
     let syncs = v["syncs_on_send_path"].as_f64().unwrap();
     assert!(syncs < 1.0, "{runtime}: {syncs} syncs per send");

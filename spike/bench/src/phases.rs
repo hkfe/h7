@@ -191,7 +191,10 @@ pub async fn send_accepted(ctx: &Ctx, n: usize, res: &mut Res) -> anyhow::Result
         let t = Instant::now();
         let reply = probe.call(&call).await?;
         let took = nanos(t.elapsed());
-        anyhow::ensure!(reply["seq"].as_u64().is_some(), "reply without seq: {reply}");
+        anyhow::ensure!(
+            reply["seq"].as_u64().is_some(),
+            "reply without seq: {reply}"
+        );
         if i >= warmup {
             samples.push(took);
         }
@@ -204,8 +207,16 @@ pub async fn send_accepted(ctx: &Ctx, n: usize, res: &mut Res) -> anyhow::Result
 
     if n > 1 {
         let conc = concurrent_probe(ctx, &p.pipe, &busy).await?;
-        put(res, &format!("send_accepted_concurrent_ms_p50_{n}"), ms(conc.p50));
-        put(res, &format!("send_accepted_concurrent_ms_p99_{n}"), ms(conc.p99));
+        put(
+            res,
+            &format!("send_accepted_concurrent_ms_p50_{n}"),
+            ms(conc.p50),
+        );
+        put(
+            res,
+            &format!("send_accepted_concurrent_ms_p99_{n}"),
+            ms(conc.p99),
+        );
     }
 
     stop.store(true, Ordering::Relaxed);
@@ -279,8 +290,8 @@ pub async fn syncs(ctx: &Ctx, res: &mut Res) -> anyhow::Result<()> {
     let before = p.fs.syncs();
     let t = Instant::now();
     let mut jobs = Vec::new();
-    for a in threads.iter().cloned() {
-        let rt = p.rt.clone();
+    for a in &threads {
+        let (rt, a) = (p.rt.clone(), a.clone());
         jobs.push(tokio::spawn(async move {
             for _ in 0..per {
                 rig::send_text(&*rt, &a, "burst").await?;

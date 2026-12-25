@@ -302,7 +302,10 @@ mod tests {
         assert!(args("--out r.json").is_err(), "--runtime is required");
         assert!(args("--runtime ractor --out r.json --only bogus").is_err());
         assert!(args("--runtime ractor --out r.json --frobnicate").is_err());
-        assert!(args("--runtime ractor --child cold").is_err(), "child needs --work");
+        assert!(
+            args("--runtime ractor --child cold").is_err(),
+            "child needs --work"
+        );
     }
 
     #[test]

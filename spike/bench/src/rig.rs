@@ -108,7 +108,11 @@ pub async fn ping(rt: &dyn Runtime, to: &Address) -> anyhow::Result<()> {
     loop {
         let (tx, rx) = oneshot::channel();
         match rt.send(to, Msg::Ping(tx)) {
-            Ok(()) => return rx.await.map_err(|_| anyhow::anyhow!("{to} dropped the ping")),
+            Ok(()) => {
+                return rx
+                    .await
+                    .map_err(|_| anyhow::anyhow!("{to} dropped the ping"));
+            }
             Err(SendError::Busy(hint)) => tokio::time::sleep(hint).await,
             Err(SendError::Gone) => anyhow::bail!("{to} is gone"),
         }
