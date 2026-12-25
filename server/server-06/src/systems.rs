@@ -1,0 +1,240 @@
+//! The systems the binary wires (decision 7): each brings its actors,
+//! its classifier for the Warden and its state-tree derivers. The binary
+//! only orders them.
+
+use std::sync::Arc;
+
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::store::{ActorStore, BoxFuture};
+use h7_kernel::{Body, Kernel, Letter};
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::{registry, rt};
+use h7_statetree::derive::Derivers;
+use h7_statetree::replicator::Replicator;
+use h7_warden::{Action, Classify, Paths};
+use prost::Message;
+
+use crate::boot::Booted;
+use crate::error::ServerError;
+use crate::node::{Core, Parts, PartsCtx};
+
+pub mod commands;
+
+/// What a system sees when it starts. Everything in it is `Sync`, so `start` futures are `Send`.
+pub struct SystemCtx<'a> {
+    pub core: &'a Core,
+    pub kernel: &'a Arc<Kernel>,
+    pub replicator: &'a Replicator,
+    pub config: &'a h7_config::Config,
+    /// The kernel's notice sink, every wrapper included.
+    pub notices: Arc<dyn NoticeSink>,
+    /// The kernel's actor store, every wrapper included.
+    pub store: Arc<dyn ActorStore>,
+}
+
+/// One system the binary wires: its parts for the Warden, its classifier,
+/// its derivers, its store and notice wrappers, and its actors.
+pub trait System: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Asked once the store is open (the home lock is held), before the Warden exists:
+    /// what the Warden needs from this system (workspaces, budgets, audit). A system may build
+    /// its store-backed parts here; nothing in the home is written before this point.
+    fn parts(&self, _at: &PartsCtx<'_>, _parts: &mut Parts) -> Result<(), ServerError> {
+        Ok(())
+    }
+
+    /// The Warden's classifier for the envelopes this system answers. Asked once the core is open.
+    fn classify(&self, _core: &Core) -> Option<Arc<dyn Classify<Body>>> {
+        None
+    }
+
+    /// Derivers for the state tree, added in system order (the order is part of `Derivers::rules`).
+    fn derivers(&self, _d: &mut Derivers) {}
+
+    /// Wraps the kernel's actor store (Plan 9's `NotifyingStore` feeds the replicator and followers).
+    fn wrap_store(
+        &self,
+        _core: &Core,
+        store: Arc<dyn ActorStore>,
+        _replicator: &Replicator,
+    ) -> Arc<dyn ActorStore> {
+        store
+    }
+
+    /// Wraps the kernel's notice sink (Plan 7's `NoticesSink`, Plan 9's keeper).
+    fn wrap_notices(&self, _core: &Core, next: Arc<dyn NoticeSink>) -> Arc<dyn NoticeSink> {
+        next
+    }
+
+    /// Registers actors and starts tasks. Awaited once, in `all()` order, after the kernel
+    /// starts, before clients link.
+    fn start<'a>(&'a self, ctx: &'a SystemCtx<'a>) -> BoxFuture<'a, Result<(), ServerError>>;
+
+    /// Awaited once at shutdown, in reverse start order (only for systems whose `start` returned).
+    fn stop(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+/// Plan 7 decision 4's "cannot read it".
+pub const UNKNOWN_TOOL: &str = "h7:unknown";
+
+/// What a classifier answers for an envelope it cannot read: refused at I1,
+/// allowed at I0 only to an all-tools grant (Plan 7 decision 4).
+pub fn unknown() -> Action {
+    Action::Tool {
+        name: UNKNOWN_TOOL.to_string(),
+        paths: Paths::Unknown,
+        web: false,
+    }
+}
+
+pub fn is_unknown(a: &Action) -> bool {
+    matches!(a, Action::Tool { name, .. } if name == UNKNOWN_TOOL)
+}
+
+/// The node's classifier: each system's in order; the first that knows the envelope decides.
+pub struct ChainClassify {
+    parts: Vec<Arc<dyn Classify<Body>>>,
+}
+
+impl ChainClassify {
+    pub fn new(parts: Vec<Arc<dyn Classify<Body>>>) -> ChainClassify {
+        ChainClassify { parts }
+    }
+}
+
+impl Classify<Body> for ChainClassify {
+    fn action(&self, env: &Letter) -> Action {
+        for c in &self.parts {
+            let a = c.action(env);
+            if !is_unknown(&a) {
+                return a;
+            }
+        }
+        unknown()
+    }
+}
+
+/// Which schema service an address belongs to.
+pub enum Route {
+    /// `<node>/svc/<key>`.
+    Svc(&'static str),
+    /// Every address whose first kind is `.0` belongs to service `.1` (`plugin/*` to `plugin`).
+    Kind(&'static str, &'static str),
+}
+
+/// A classifier straight from the schema registry, for services whose calls name no paths.
+pub struct SchemaClassify {
+    routes: &'static [Route],
+}
+
+impl SchemaClassify {
+    pub const fn new(routes: &'static [Route]) -> SchemaClassify {
+        SchemaClassify { routes }
+    }
+
+    /// The service key of the address's first pair. `Address::kind` is the last pair's,
+    /// so `plugin/manager/view/x` would miss `Route::Kind("plugin", ..)`; the first is the rule.
+    fn key_of(&self, env: &Letter) -> Option<&'static str> {
+        let (kind, id) = env.to.pairs().next()?;
+        self.routes.iter().find_map(|r| match r {
+            Route::Svc(key) if kind == "svc" && id == *key => Some(*key),
+            Route::Kind(k, key) if kind == *k => Some(*key),
+            _ => None,
+        })
+    }
+}
+
+/// The called method, from a local `Call` or a wire body. A remote is not a method.
+fn method_of(body: &Body) -> Option<String> {
+    let decoded;
+    let call = match body.get::<Call>() {
+        Some(c) => c,
+        None => {
+            decoded = Call::decode(body.as_wire()?.as_ref()).ok()?;
+            &decoded
+        }
+    };
+    match call.target.as_ref()? {
+        Target::Method(m) => Some(m.clone()),
+        Target::Remote(_) => None,
+    }
+}
+
+impl Classify<Body> for SchemaClassify {
+    fn action(&self, env: &Letter) -> Action {
+        let Some(key) = self.key_of(env) else {
+            return unknown();
+        };
+        match method_of(&env.payload).and_then(|m| registry::method(key, &m)) {
+            Some(info) if info.requires.spawns => Action::Spawn,
+            Some(info) if matches!(info.requires.workspace, rt::Workspace::None) => Action::Tool {
+                name: info.requires.tool.to_string(),
+                paths: Paths::None,
+                web: false,
+            },
+            // A call that touches a workspace needs its paths; only Plan 7's HostClassify computes them.
+            _ => unknown(),
+        }
+    }
+}
+
+/// Two notice sinks, both told.
+pub struct Tee(pub Arc<dyn NoticeSink>, pub Arc<dyn NoticeSink>);
+
+impl NoticeSink for Tee {
+    fn notice(&self, n: Notice) {
+        self.0.notice(n.clone());
+        self.1.notice(n);
+    }
+}
+
+/// Every system this build wires, in start order. The order is fixed here:
+/// services before threads (the keeper wraps the notice sink services
+/// installs, and threads feeds the services' followers), plugins last (a
+/// plugin starts once every service and thread answers). Each later task
+/// replaces its own placeholder line and nothing else.
+/// No system writes into the home here: that waits for `parts`, after the store lock.
+pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
+    let mut v: Vec<Arc<dyn System>> = Vec::new();
+    v.push(Arc::new(commands::CommandsSystem::new(booted)));
+    // services: Task 13 replaces this line.
+    // threads: Task 14 replaces this line.
+    // plugins: Task 15 replaces this line.
+    v
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    /// Any schema method that asks for workspace access is never judged here,
+    /// whichever schemas are merged (vacuous until one is).
+    #[test]
+    fn a_method_with_workspace_access_is_never_judged() {
+        let Some(info) = registry::METHODS
+            .iter()
+            .find(|m| !matches!(m.requires.workspace, rt::Workspace::None) && !m.requires.spawns)
+        else {
+            return;
+        };
+        let routes: &'static [Route] = Box::leak(Box::new([Route::Svc(info.service)]));
+        let to: h7_kernel::Address = format!("h7://o/n/svc/{}", info.service)
+            .parse()
+            .expect("an address");
+        let body = Call {
+            target: Some(Target::Method(info.method.to_string())),
+            args: Vec::new(),
+        };
+        let env = h7_kernel::Envelope::new(
+            h7_kernel::Kind::Call,
+            "h7://o/n/client/t".parse().expect("an address"),
+            to,
+            Body::wire(bytes::Bytes::from(body.encode_to_vec())),
+        );
+        assert!(is_unknown(&SchemaClassify::new(routes).action(&env)));
+    }
+}
