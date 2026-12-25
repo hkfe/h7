@@ -38,6 +38,9 @@ pub(crate) enum Cmd {
     Letter { letter: Letter, ticket: Ticket },
     /// `Kernel::ensure`: wake, then answer.
     Wake(oneshot::Sender<()>),
+    /// An incarnation timer's letter builder panicked (Task 7): restart in
+    /// place, if the timer is this behaviour's (`generation`).
+    TimerPanic { generation: u64, what: String },
 }
 
 /// Why a cell stopped itself.
@@ -275,6 +278,20 @@ impl Actor for Cell {
                 match failed {
                     Some(what) => state.restart(myself.get_id(), what).await,
                     None => Ok(()),
+                }
+            }
+            Cmd::TimerPanic { generation, what } => {
+                if generation == state.ctx.scope.generation() && state.behaviour.is_some() {
+                    state.restart(myself.get_id(), what).await
+                } else {
+                    // The timer's behaviour is already gone: nothing to
+                    // restart, but the panic is still shown.
+                    state.ctx.router().shared.notify(Notice::kernel(
+                        codes::ACTOR_FAILED,
+                        state.ctx.addr().clone(),
+                        what,
+                    ));
+                    Ok(())
                 }
             }
         }

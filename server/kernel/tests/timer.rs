@@ -8,15 +8,18 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use common::*;
 use h7_kernel::budget::RestartPolicy;
+use h7_kernel::gate::Gate;
 use h7_kernel::notice::codes;
 use h7_kernel::store::{BoxFuture, NewEntry};
 use h7_kernel::{
-    ActorFault, Address, Behaviour, Body, Ctx, Envelope, Factory, Kind, Letter, Presence,
+    ActorFault, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel, KernelConfig, Kind,
+    Letter, Presence, SendError, Timer,
 };
 use tokio::sync::oneshot;
 
@@ -296,7 +299,216 @@ async fn incarnation_timers_end_with_the_incarnation_and_never_wake_it() {
     );
     assert!(
         matches!(fx.kernel.presence(&b), Presence::Cold { .. }),
-        "a heartbeat never wakes an address (spec 7.3)"
+        "still held cold by the policy (the spec 7.3 park case is tested with Task 6)"
     );
     assert_eq!(fx.kernel.stats().live, 0);
+}
+
+#[tokio::test]
+async fn a_panicking_builder_stops_a_detached_timer_with_a_notice() {
+    let (fx, store) = start(64);
+    let t = thread(1);
+    let target = t.clone();
+    let calls = Arc::new(AtomicU32::new(0));
+    let n = calls.clone();
+    let timer: Timer = fx
+        .kernel
+        .router()
+        .every(Duration::from_millis(10), move || {
+            if n.fetch_add(1, Ordering::SeqCst) == 1 {
+                panic!("builder panic on call 2");
+            }
+            call(
+                &target,
+                TestMsg::Append {
+                    text: "beat".into(),
+                    reply: None,
+                },
+            )
+        });
+    assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
+    until("the timer task ends", || timer.is_finished()).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let failed = fx.notices.of(codes::ACTOR_FAILED);
+    assert_eq!(failed.len(), 1, "exactly one coded notice");
+    assert_eq!(failed[0].addr, client(), "about the sender of its letters");
+    assert!(failed[0].detail.contains("builder panic on call 2"), "{}", failed[0].detail);
+    assert_eq!(calls.load(Ordering::SeqCst), 2, "no build after the panic");
+    assert_eq!(store.kinds(&t), ["send"], "the one good beat landed");
+}
+
+/// `start` sets a detached `every` to `to` whose builder panics at once.
+struct BadEvery {
+    to: Address,
+}
+
+impl Behaviour for BadEvery {
+    fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            let _ = ctx.every(
+                Duration::from_millis(10),
+                self.to.clone(),
+                Kind::Event,
+                || -> Body { panic!("detached builder panic") },
+            );
+            Ok(())
+        })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        _ctx: &'a Ctx,
+        _letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_ctx_every_builder_is_announced_about_the_actor() {
+    let (fx, _) = start(8);
+    let to = thread(1);
+    fx.kernel.register(
+        "h7://t/n/bad/*".parse().unwrap(),
+        Arc::new(move |_: &Address| Box::new(BadEvery { to: to.clone() }) as Box<dyn Behaviour>),
+    );
+    let bad = a("h7://t/n/bad/1");
+    fx.kernel.ensure(&bad).await.unwrap();
+    assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let failed = fx.notices.of(codes::ACTOR_FAILED);
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].addr, bad, "about the actor that set the timer");
+    assert!(failed[0].detail.contains("detached builder panic"), "{}", failed[0].detail);
+    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 0, "detached: no restart");
+}
+
+/// `start` sets a `timer_every` whose builder panics on its 2nd call ever
+/// (the count is shared across incarnations); appends each beat.
+struct PanickyBeat {
+    calls: Arc<AtomicU32>,
+}
+
+impl Behaviour for PanickyBeat {
+    fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            let calls = self.calls.clone();
+            let _ = ctx.timer_every(Duration::from_millis(10), move || {
+                if calls.fetch_add(1, Ordering::SeqCst) == 1 {
+                    panic!("incarnation builder panic");
+                }
+                Body::local("beat")
+            });
+            Ok(())
+        })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            if let Ok(kind) = letter.payload.take::<&'static str>() {
+                ctx.append(&NewEntry::new(ctx.addr().clone(), kind, Bytes::new()))
+                    .await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_panicking_incarnation_timer_builder_restarts_the_actor() {
+    let (fx, store) = start(8);
+    let calls = Arc::new(AtomicU32::new(0));
+    let c = calls.clone();
+    fx.kernel.register(
+        "h7://t/n/pbeat/*".parse().unwrap(),
+        Arc::new(move |_: &Address| {
+            Box::new(PanickyBeat { calls: c.clone() }) as Box<dyn Behaviour>
+        }),
+    );
+    let b = a("h7://t/n/pbeat/1");
+    fx.kernel.ensure(&b).await.unwrap();
+    assert!(fx.notices.wait_for(codes::ACTOR_RESTARTED, 1).await);
+    let restarted = fx.notices.of(codes::ACTOR_RESTARTED);
+    assert_eq!(restarted[0].addr, b);
+    assert!(
+        restarted[0].detail.contains("incarnation builder panic"),
+        "{}",
+        restarted[0].detail
+    );
+    until("the rebuilt behaviour's timer beats", || {
+        store.entries(&b).len() >= 3
+    })
+    .await;
+    assert_eq!(fx.notices.count(codes::ACTOR_RESTARTED), 1, "one panic, one restart");
+    assert_eq!(fx.notices.count(codes::ACTOR_FAILED), 0);
+    assert_eq!(fx.kernel.presence(&b), Presence::Live);
+}
+
+/// Refuses every self-addressed letter and every letter to `thread/9`.
+struct Picky;
+
+impl Gate<Body> for Picky {
+    fn admit(
+        &self,
+        env: Letter,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
+        if env.from == env.to || env.to == thread(9) {
+            Err(("h7/denied", String::from("picky")))
+        } else {
+            Ok(env)
+        }
+    }
+}
+
+fn picky_kernel() -> (Kernel, Arc<NoticeLog>, Arc<MemStore>) {
+    let store = Arc::new(MemStore::new());
+    let notices = Arc::new(NoticeLog::default());
+    let cfg = KernelConfig::new(store.clone(), Arc::new(Picky))
+        .with_mailbox(8)
+        .with_notices(notices.clone());
+    let kernel = Kernel::start(cfg).unwrap();
+    register_threads(&kernel, Arc::new(Default::default()));
+    (kernel, notices, store)
+}
+
+#[tokio::test]
+async fn incarnation_timers_never_pass_the_gate() {
+    let (kernel, notices, store) = picky_kernel();
+    kernel.register("h7://t/n/beat/*".parse().unwrap(), wakeups(true));
+    let b = a("h7://t/n/beat/1");
+    kernel.ensure(&b).await.unwrap();
+    // The gate does refuse a self-addressed letter sent through the router.
+    let refused = kernel
+        .router()
+        .send(Envelope::new(Kind::Event, b.clone(), b.clone(), Body::local("beat")));
+    assert!(matches!(refused, Err(SendError::Refused { .. })), "{refused:?}");
+    until("three beats past the gate", || store.entries(&b).len() >= 3).await;
+    assert_eq!(notices.count(codes::ACTOR_UNDELIVERED), 0);
+}
+
+#[tokio::test]
+async fn a_refused_detached_timer_letter_is_announced() {
+    let (kernel, notices, store) = picky_kernel();
+    let t = thread(9);
+    let timer = kernel.router().send_after(
+        Duration::ZERO,
+        call(
+            &t,
+            TestMsg::Append {
+                text: "no".into(),
+                reply: None,
+            },
+        ),
+    );
+    assert!(notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
+    let n = &notices.of(codes::ACTOR_UNDELIVERED)[0];
+    assert_eq!(n.addr, t);
+    assert!(n.detail.contains("h7/denied"), "{}", n.detail);
+    until("the timer task ends", || timer.is_finished()).await;
+    assert!(store.entries(&t).is_empty());
 }
