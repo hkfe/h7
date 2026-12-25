@@ -218,8 +218,9 @@ function Connected(props: { app: App; start: Start }) {
       return app.surfaces.close(view.view)
     }
     if (pressed === undefined) {
-      // What had the keys went away: the arrows and the space bar scroll the chat all the same.
-      if (e.target === document.body && !panel() && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
+      // What had the keys went away: the arrows and the space bar scroll the chat all the same,
+      // but with a card there they are the card's.
+      if (e.target === document.body && !panel() && !document.querySelector(".card .answer") && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
       return
     }
     // A box that scrolls has its own page keys, and a panel is one.

@@ -338,6 +338,22 @@ test("a number answers whether to trust a folder, as it does on the other cards"
   }
 })
 
+test("with nothing in focus the arrows move a card's highlight and Enter chooses it: the transcript does not take the keys", async () => {
+  for (const [event, moves, row] of [[undefined, ["ArrowUp"], 1], [bash("r1", KEEPS), ["ArrowDown", "ArrowDown"], 3]] as const) {
+    const w = await on(event ? [event] : [])
+    if (!event) w.mock.trust("/work/a")
+    await w.settle()
+    w.pass()
+    // As after a message was sent: the box had the focus and let it go.
+    w.focused().blur()
+    for (const key of moves) w.press(key)
+    expect(w.current()).toBe(row)
+    expect(w.focused().closest(".transcript")).toBeNull()
+    w.end()
+    end = undefined
+  }
+})
+
 test("a trust question asked anew under its id waits again, on its second row", async () => {
   const w = await on([])
   const ask = (folder: string) => w.app.asks.ui({ type: "ui", ui_id: "u1", piece: trustPick(folder) })
