@@ -36,17 +36,17 @@ test("each refusal of the core that the page tells apart is one it still says", 
 })
 
 test("the question whether to trust a folder has the words the core knows it by", () => {
-  const { LOAD, START, ...texts } = TRUST_WORDS
+  const { LOAD, START, TAKE, ...texts } = TRUST_WORDS
   for (const [name, text] of Object.entries(texts)) expect(core).toContain(`const ${name}: &str = "${text}";`)
-  for (const pair of [LOAD, START]) for (const text of pair.flat()) expect(core).toContain(`"${text}"`)
+  for (const pair of [LOAD, START, TAKE]) for (const text of pair.flat()) expect(core).toContain(`"${text}"`)
 })
 
 test("the folder is read out of each of the server's questions, whatever its name", () => {
-  const { CLAUDE, CLAUDE_ENV, ENV, AGENT, AGENT_CLAUDE, AGENT_ENV, LOAD, START } = TRUST_WORDS
-  const pick = (title: string, known: typeof LOAD | typeof START) => ({ kind: "pick" as const, title, options: known.map(([label, description]) => ({ label, description })) })
+  const { CLAUDE, CLAUDE_ENV, ENV, AGENT, AGENT_CLAUDE, AGENT_ENV, LOAD, START, TAKE } = TRUST_WORDS
+  const pick = (title: string, known: typeof LOAD | typeof START | typeof TAKE) => ({ kind: "pick" as const, title, options: known.map(([label, description]) => ({ label, description })) })
   for (const folder of ["/w", "C:\\w", "/w? Codex", `/w? ${CLAUDE}`]) {
     for (const why of [CLAUDE, CLAUDE + CLAUDE_ENV, ENV]) expect(trustedFolder(pick(`Trust ${folder}? ${why}`, LOAD))).toBe(folder)
-    for (const more of ["", AGENT_CLAUDE, AGENT_ENV, AGENT_CLAUDE + AGENT_ENV]) expect(trustedFolder(pick(`Trust ${folder}? Codex${AGENT}${more}`, START))).toBe(folder)
+    for (const more of ["", AGENT_CLAUDE, AGENT_ENV, AGENT_CLAUDE + AGENT_ENV]) for (const known of [START, TAKE]) expect(trustedFolder(pick(`Trust ${folder}? Codex${AGENT}${more}`, known))).toBe(folder)
   }
   expect(trustedFolder(trustPick("/w"))).toBe("/w")
   for (const title of [`Trust ? ${CLAUDE}`, `Trust /w ${CLAUDE}`, `/w? ${CLAUDE}`, `Trust /w? ${CLAUDE} Press 1.`, `Trust /w? ${CLAUDE_ENV}`]) expect(trustedFolder(pick(title, LOAD))).toBeUndefined()

@@ -321,6 +321,23 @@ test("a folder is trusted by its first row only: Esc closes the question", async
   expect(w.mock.asked.map((d) => d.title)).toEqual(["Trust this folder?"])
 })
 
+test("a number answers whether to trust a folder, as it does on the other cards", async () => {
+  for (const [key, value] of [["1", 0], ["2", 1]] as const) {
+    const w = await on([])
+    w.mock.trust("/work/a")
+    await w.settle()
+    w.press(key)
+    await w.settle()
+    expect(w.mock.requests("ui.reply")).toEqual([])
+    w.pass()
+    w.press(key)
+    await w.settle()
+    expect(w.mock.requests("ui.reply").map((m) => (m as { value?: unknown }).value)).toEqual([value])
+    expect(w.has(".card")).toBe(false)
+    w.end()
+  }
+})
+
 test("a trust question asked anew under its id waits again, on its second row", async () => {
   const w = await on([])
   const ask = (folder: string) => w.app.asks.ui({ type: "ui", ui_id: "u1", piece: trustPick(folder) })

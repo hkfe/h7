@@ -1977,6 +1977,51 @@ async fn worktrees_are_listed_and_change_only_with_a_yes() {
     assert!(window.boxes.try_recv().is_err());
 }
 
+// An agent asks for a message sent to it, and to take over a thread.
+#[tokio::test]
+async fn a_folder_is_trusted_for_the_agent_that_asks() {
+    for taking_over in [false, true] {
+        let Some(stage) = Stage::new() else { return };
+        // It never runs: the folder is not trusted when it is asked to.
+        let fake = stage
+            .server
+            .with_file_name(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+        let config = stage.address.home.join("config.toml");
+        let before = std::fs::read_to_string(&config).unwrap();
+        let default = if taking_over { "claude" } else { "codex" };
+        let config_text = format!(
+            "default_backend = \"{default}\"\n{before}\n[backends.codex]\nenabled = true\nprogram = {}\n",
+            json!(fake)
+        );
+        std::fs::write(&config, config_text).unwrap();
+        let mut window = Window::on(&stage, &[]).await;
+        if taking_over {
+            window.turn().await;
+            let open = window.run("backend", "");
+            window.passes(open).await;
+            let mut list = window.shows("backend/pick", "float").await;
+            window.does(&mut list, &[1], "select", "codex").await;
+            let enter = Window::event_on(&list, &[], "key", &json!("enter"));
+            window.decides(enter, YES).await;
+        } else {
+            let send = window.mine("session.send", &json!({"text":"hello"}));
+            window.send(send);
+        }
+        let pick = window.message(|m| m["piece"]["kind"] == "pick").await;
+        tokio::time::sleep(GUARD).await;
+        let trust = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+        let (question, said) = window.decides(trust, YES).await;
+        assert!(
+            question.text.contains("Codex CLI runs only in a folder"),
+            "{pick}: {}",
+            question.text
+        );
+        assert_eq!(said["type"], "ok", "{said}");
+        let trusted = std::fs::read_to_string(stage.address.home.join("trusted.json")).unwrap();
+        assert!(trusted.contains("chat"), "{trusted}");
+    }
+}
+
 #[tokio::test]
 async fn an_agent_is_changed_in_the_plugin_s_list_only_with_a_yes() {
     let Some(stage) = Stage::new() else { return };

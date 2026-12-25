@@ -23,16 +23,18 @@ const START = [
   [TRUST, "from now on (saved in trusted.json)"],
   ["Not now", "asked again at the next message"],
 ] as const
+/** The same, where the agent is to take over a thread. */
+const TAKE = [START[0], ["Not now", "the thread stays on its agent"]] as const
 
 /** Every text above, for the test. */
-export const TRUST_WORDS = { CLAUDE, CLAUDE_ENV, ENV, AGENT, AGENT_CLAUDE, AGENT_ENV, LOAD, START }
+export const TRUST_WORDS = { CLAUDE, CLAUDE_ENV, ENV, AGENT, AGENT_CLAUDE, AGENT_ENV, LOAD, START, TAKE }
 
 /** `text` without `end`; none if it does not end so. */
 const before = (text: string, end: string): string | undefined => (text.endsWith(end) ? text.slice(0, text.length - end.length) : undefined)
 
 /** The folder that `pick` asks to trust; none if it is not the server's question. */
 export function trustedFolder({ title, options }: Pick): string | undefined {
-  const are = (known: typeof LOAD | typeof START) => options.length === known.length && known.every(([label, about], i) => options[i]!.label === label && options[i]!.description === about)
+  const are = (known: typeof LOAD | typeof START | typeof TAKE) => options.length === known.length && known.every(([label, about], i) => options[i]!.label === label && options[i]!.description === about)
   if (!title.startsWith("Trust ")) return undefined
   const asked = title.slice("Trust ".length)
   // Read from the end: a folder's name may have any of these words.
@@ -41,7 +43,7 @@ export function trustedFolder({ title, options }: Pick): string | undefined {
     const rest = both === undefined ? (before(asked, CLAUDE) ?? before(asked, ENV)) : before(both, CLAUDE)
     return (rest && before(rest, "? ")) || undefined
   }
-  if (!are(START)) return undefined
+  if (!are(START) && !are(TAKE)) return undefined
   const plain = before(asked, AGENT_ENV) ?? asked
   const rest = before(before(plain, AGENT_CLAUDE) ?? plain, AGENT) ?? ""
   const at = rest.lastIndexOf("? ")
