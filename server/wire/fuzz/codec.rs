@@ -424,11 +424,15 @@ pub fn control(env: &Envelope, s: &mut Src<'_>) {
     let mut other = env.clone();
     other.kind = Kind::ALL[usize::from(s.u8()) % Kind::ALL.len()];
     other.payload = match s.u8() % 3 {
-        0 => Bytes::copy_from_slice(s.take(usize::from(s.u8() % 24))),
+        0 => {
+            let n = usize::from(s.u8() % 24);
+            Bytes::copy_from_slice(s.take(n))
+        }
         1 => {
             let mut v = vec![0x08];
             v.extend(varint(s.u64()));
-            v.extend_from_slice(s.take(usize::from(s.u8() % 8)));
+            let n = usize::from(s.u8() % 8);
+            v.extend_from_slice(s.take(n));
             Bytes::from(v)
         }
         _ => Bytes::from(h7_wire::pb::Busy { retry_after_ms: u64::MAX }.encode_to_vec()),
@@ -595,7 +599,8 @@ pub fn dump(data: &[u8]) {
         Tail::BadProtobuf => {
             // Field 1 (`ver`, a varint) with the length-delimited wire type.
             let mut body = vec![0x0a];
-            body.extend_from_slice(s.take(usize::from(s.u8() % 16)));
+            let n = usize::from(s.u8() % 16);
+            body.extend_from_slice(s.take(n));
             write_frame(&mut input, &body).expect("Vec write");
             (Some("h7/wire_bad_frame"), true)
         }
@@ -606,7 +611,8 @@ pub fn dump(data: &[u8]) {
         Tail::BadField => {
             let env = small_envelope(&mut s);
             let mut p = h7_kernel::pb::Envelope::from(&env);
-            p.id = Bytes::copy_from_slice(s.take(usize::from(s.u8() % 15)));
+            let n = usize::from(s.u8() % 15);
+            p.id = Bytes::copy_from_slice(s.take(n));
             write_frame(&mut input, &p.encode_to_vec()).expect("Vec write");
             (Some("h7/wire_bad_envelope"), true)
         }
@@ -692,6 +698,10 @@ fn undump_checked<R: BufRead>(input: R, raw: &[u8]) -> (Vec<u8>, Option<&'static
     (out, want_err)
 }
 
+fn eol(s: &mut Src<'_>) -> &'static str {
+    if s.bool() { "\r\n" } else { "\n" }
+}
+
 const SPACES: [&str; 6] = [" ", "\t", "  \t ", "\u{a0}", "\u{3000}", "\x0c"];
 
 /// `undump` on raw bytes never panics and matches the model; then on text
@@ -716,7 +726,6 @@ pub fn undump(data: &[u8]) {
     if s.bool() {
         text.extend("\u{feff}".as_bytes());
     }
-    let eol = |s: &mut Src<'_>| if s.bool() { "\r\n" } else { "\n" };
     for i in 0..=n {
         for _ in 0..s.u8() % 3 {
             if s.bool() {
