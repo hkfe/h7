@@ -203,7 +203,10 @@ fn record(batches: &[Vec<usize>], every: u64, seed: u64) -> Recording {
 fn reference_of(log: &[u8]) -> Reference {
     let a = thread();
     let hl = header_len(&a.to_string());
-    assert_eq!(&log[..hl as usize], &encode_header(&a.to_string()).unwrap()[..]);
+    assert_eq!(
+        &log[..hl as usize],
+        &encode_header(&a.to_string()).unwrap()[..]
+    );
     let g = ChainStart::genesis(&a);
     let scan = scan_bytes(Path::new("ref"), &log[hl as usize..], hl, g, Some(0)).unwrap();
     assert!(!scan.torn);
@@ -454,7 +457,13 @@ fn check_repeat(next: &Next, cut: usize, zero: bool, every: u64, ctx: &str) {
         p_head: next.p_head,
         live: true,
     };
-    if let Some(n2) = check(r, &img, x, every, &format!("{ctx} / repeat k={k} zero={zero}")) {
+    if let Some(n2) = check(
+        r,
+        &img,
+        x,
+        every,
+        &format!("{ctx} / repeat k={k} zero={zero}"),
+    ) {
         // And once more, at the same offset: a third copy name.
         let img = Image {
             log: Some(n2.reference.log[..n2.p_len + 1].to_vec()),
@@ -836,7 +845,13 @@ fn every_torn_first_write_is_moved_aside() {
             idx: None,
             torn: vec![(torn_name(0, 0), b"x".to_vec())],
         };
-        check(&rec.reference, &img, x, rec.every, &format!("first write {k}"));
+        check(
+            &rec.reference,
+            &img,
+            x,
+            rec.every,
+            &format!("first write {k}"),
+        );
         let mut z = f[..k].to_vec();
         z.resize(f.len(), 0);
         let img = Image {
@@ -848,7 +863,13 @@ fn every_torn_first_write_is_moved_aside() {
             live: clean_zero_fill(k, f.len()),
             ..x
         };
-        check(&rec.reference, &img, xz, rec.every, &format!("first write {k} zeros"));
+        check(
+            &rec.reference,
+            &img,
+            xz,
+            rec.every,
+            &format!("first write {k} zeros"),
+        );
     }
 }
 
@@ -888,7 +909,13 @@ fn stale_and_ahead_sidecars_never_move_the_head() {
     let n = rec.syncs.len() - 1;
     for i in 0..n {
         let (p, f) = (&rec.syncs[i].log, &rec.syncs[i + 1].log);
-        for k in [p.len(), p.len() + 1, (p.len() + f.len()) / 2, f.len() - 1, f.len()] {
+        for k in [
+            p.len(),
+            p.len() + 1,
+            (p.len() + f.len()) / 2,
+            f.len() - 1,
+            f.len(),
+        ] {
             for j in 0..=n {
                 let img = Image {
                     log: Some(f[..k].to_vec()),
@@ -942,7 +969,13 @@ fn a_zero_fill_that_starts_inside_a_frame_header_is_a_torn_tail() {
             idx: Some(rec.syncs[1].idx.clone()),
             torn: Vec::new(),
         };
-        let next = check(&rec.reference, &img, x, rec.every, &format!("zeros from {k}"));
+        let next = check(
+            &rec.reference,
+            &img,
+            x,
+            rec.every,
+            &format!("zeros from {k}"),
+        );
         assert_eq!(next.unwrap().p_head, rec.syncs[1].head);
     }
 }
