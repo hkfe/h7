@@ -117,6 +117,32 @@ pub const BUILTIN: &[ErrorSpec] = &[
               named in H7_TRACE could not start.",
     },
     ErrorSpec {
+        code: Code::new("h7/svc_call_failed"),
+        title: "A service could not reach another actor",
+        next: "try again; if it keeps failing, see /log",
+        doc: "A service's call to another actor could not be sent, or the answer was lost \
+              when the service restarted.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_call_timeout"),
+        title: "Another actor did not answer in time",
+        next: "try again later; the actor may be busy",
+        doc: "A service waited longer than its call timeout (30 s) for another actor's answer.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_log_too_long"),
+        title: "A service's own log is longer than it reads at once",
+        next: "report it; the service should keep a derived index instead",
+        doc: "A service folded its own log and found more entries than its limit.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/svc_no_outbound"),
+        title: "This service cannot call other actors here",
+        next: "run it under the kernel",
+        doc: "A service ran without a kernel (in a test or a tool) and tried to call another \
+              actor.",
+    },
+    ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
         next: "rename one in the schema and regenerate",

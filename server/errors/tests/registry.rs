@@ -43,6 +43,19 @@ fn the_codes_this_plan_uses_are_builtin() {
 }
 
 #[test]
+fn the_service_host_codes_are_builtin() {
+    let reg = Registry::builtin();
+    for code in [
+        "h7/svc_call_failed",
+        "h7/svc_call_timeout",
+        "h7/svc_log_too_long",
+        "h7/svc_no_outbound",
+    ] {
+        assert!(reg.by_text(code).is_some(), "{code}");
+    }
+}
+
+#[test]
 fn duplicates_across_parts_are_refused() {
     static ONE: &[ErrorSpec] = &[A];
     static TWO: &[ErrorSpec] = &[A];
