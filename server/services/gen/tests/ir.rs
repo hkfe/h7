@@ -68,7 +68,10 @@ fn field_types_have_one_spelling() {
         "map<string , Item>",
     ] {
         assert!(
-            matches!(parse_type(bad), Err(TypeError::Unknown(_) | TypeError::MapKey(_))),
+            matches!(
+                parse_type(bad),
+                Err(TypeError::Unknown(_) | TypeError::MapKey(_))
+            ),
             "{bad:?} should be refused"
         );
     }
