@@ -4,6 +4,7 @@
 //!
 //! Read only: nothing here writes to Claude's folder.
 
+mod cache;
 mod chats;
 mod commands;
 mod context;

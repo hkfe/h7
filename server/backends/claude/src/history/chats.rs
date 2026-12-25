@@ -1,14 +1,14 @@
 //! The chats Claude Code keeps: `<claude dir>/projects/<project key>/<session id>.jsonl`.
 
-use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::SystemTime;
 
 use serde_json::Value;
 
+use crate::history::cache::StampCache;
 use crate::history::transcript::{each_line, user_text};
 use crate::history::{is_project_folder, project_key};
 
@@ -123,14 +123,8 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
     let metadata = fs::metadata(path).ok()?;
     let modified = metadata.modified().ok()?;
     let stamp = (modified, metadata.len());
-    let titled = match cached(path, stamp) {
-        Some(read) => read,
-        None => {
-            let read = read_title(path, &id)?;
-            remember(path, stamp, read.clone());
-            read
-        }
-    };
+    // The stamp is taken before the read: see `cache`.
+    let titled = titles_read().get_or_read(path, stamp, || read_title(path, &id))?;
     let (title, cwd) = match titled {
         Some(titled) => titled,
         None if untitled => (id.clone(), None),
@@ -150,30 +144,12 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
 /// message. `None` outside when it cannot be opened.
 type Titled = Option<(String, Option<PathBuf>)>;
 
-/// When a file was last changed and how long it was.
-type Stamp = (SystemTime, u64);
-
-/// What was read from each chat file, with the stamp it had then. A chat
-/// file only grows, and its stamp changes when it does, so a file whose
-/// stamp is unchanged is not read again: a list costs one look at each
-/// file's metadata, not a read of every chat ever stored.
-fn titles_read() -> &'static Mutex<HashMap<PathBuf, (Stamp, Titled)>> {
-    static READ: OnceLock<Mutex<HashMap<PathBuf, (Stamp, Titled)>>> = OnceLock::new();
-    READ.get_or_init(Default::default)
-}
-
-fn cached(path: &Path, stamp: Stamp) -> Option<Titled> {
-    let read = titles_read().lock().unwrap_or_else(|e| e.into_inner());
-    read.get(path)
-        .filter(|(was, _)| *was == stamp)
-        .map(|(_, title)| title.clone())
-}
-
-fn remember(path: &Path, stamp: Stamp, title: Titled) {
-    titles_read()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(path.to_path_buf(), (stamp, title));
+/// What was read from each chat file, with the stamp it had then: a list
+/// costs one look at each file's metadata, not a read of every chat ever
+/// stored.
+fn titles_read() -> &'static StampCache<Titled> {
+    static READ: OnceLock<StampCache<Titled>> = OnceLock::new();
+    READ.get_or_init(StampCache::new)
 }
 
 fn read_title(path: &Path, id: &str) -> Option<Titled> {
