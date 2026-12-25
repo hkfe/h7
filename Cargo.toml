@@ -5,8 +5,9 @@ members = [
     "server/h7-acp", "server/h7-api", "server/h7-backend", "server/h7-claude", "server/h7-codex", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
-    "server/errors",
+    "server/backends/claude",
     "server/backends/contract",
+    "server/errors",
     "server/kernel",
     "server/services/gen",
     "server/trace",
@@ -30,8 +31,8 @@ file-rotate = "0.9"
 futures-core = "0.3"
 heck = "0.5"
 hex = "0.4"
-mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 miette = { version = "7", default-features = false }
+mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
 opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace"] }
@@ -57,7 +58,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
-uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
