@@ -11,8 +11,8 @@
 //! `TodoWrite`; the main agent's are kept apart.
 //!
 //! A `Workflow` call, which runs a script that starts agents of its own, is
-//! followed as one such background agent, of the kind `workflow`. The CLI
-//! says when it starts and ends; what its agents do does not come here.
+//! followed as one such background agent, of the kind `workflow`. The
+//! agents it starts are its nested ones (h7-claude's `workflow.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

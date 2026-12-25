@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::parse::Parser;
 use crate::wire;
+use crate::workflow::Workflows;
 
 /// How to start `claude`.
 #[derive(Debug, Clone, PartialEq)]
@@ -652,6 +653,7 @@ fn read_stdout(
 ) {
     let mut reader = BufReader::new(stdout);
     let mut bytes = Vec::new();
+    let mut workflows = Workflows::default();
     loop {
         bytes.clear();
         match reader.read_until(b'\n', &mut bytes) {
@@ -683,11 +685,14 @@ fn read_stdout(
             return;
         }
         for event in line_events {
-            if events.send(event).is_err() {
+            workflows.before(&event);
+            if events.send(event.clone()).is_err() {
                 return;
             }
+            workflows.after(&event, &events);
         }
     }
+    workflows.stop();
     let _ = stderr_thread.join();
     let stderr = errors
         .lock()
