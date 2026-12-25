@@ -50,7 +50,10 @@ fn envelope_field_numbers_are_frozen() {
         0x4a, 0x01, 0xdd, // 9 payload
     ];
     assert_eq!(envelope_without_grant().encode_to_vec(), bytes);
-    assert_eq!(pb::Envelope::decode(&bytes[..]).unwrap(), envelope_without_grant());
+    assert_eq!(
+        pb::Envelope::decode(&bytes[..]).unwrap(),
+        envelope_without_grant()
+    );
 }
 
 #[test]
