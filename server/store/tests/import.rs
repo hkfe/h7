@@ -222,3 +222,55 @@ async fn keeps_actor_cause_kind_and_taint() {
     assert_eq!(entry.time_ms, e.time_ms);
     assert_eq!(entry.payload, e.payload);
 }
+
+/// An append that races the import's blocking write wins: the import removes
+/// its file and returns `NotEmpty`, and the append's log is the one kept.
+/// Either way the chain verifies after a flush and a reopen.
+#[tokio::test]
+async fn an_append_racing_the_import_keeps_one_valid_chain() {
+    const N: u64 = 20_000;
+    let dir = tempfile::tempdir().unwrap();
+    let mut appended = Vec::new();
+    {
+        let s = LogStore::open(dir.path(), opts()).unwrap();
+        for (i, yields) in [0usize, 1, 2, 8, 64, 512].into_iter().enumerate() {
+            let a = addr(100 + i);
+            // Load the thread first, so the import's early check passes and the
+            // append lands while the write runs on its blocking thread.
+            assert_eq!(s.head(&a).await.unwrap().0, 0);
+            let (imported, append) = tokio::join!(
+                s.import_thread(&a, (1..=N).map(old).collect()),
+                async {
+                    for _ in 0..yields {
+                        tokio::task::yield_now().await;
+                    }
+                    s.append(&a, NewEntry::new(a.clone(), "user", Bytes::from("live")))
+                        .await
+                        .unwrap()
+                }
+            );
+            match imported {
+                Ok(last) => {
+                    assert_eq!(last.seq, N);
+                    assert_eq!(append.seq, N + 1, "the append continues the import");
+                }
+                Err(StoreError::NotEmpty { .. }) => {
+                    assert_eq!(append.seq, 1, "the append won the race");
+                }
+                Err(e) => panic!("unexpected error: {e}"),
+            }
+            if yields == 0 {
+                assert_eq!(append.seq, 1, "with no yield the append always wins");
+            }
+            s.flush(&a).await.unwrap();
+            assert_eq!(s.verify(&a).await.unwrap(), (append.seq, append.hash));
+            appended.push((a, append));
+        }
+    }
+    assert!(no_temp_files(dir.path()));
+    let s = LogStore::open(dir.path(), opts()).unwrap();
+    for (a, append) in appended {
+        assert_eq!(s.head(&a).await.unwrap(), (append.seq, append.hash));
+        assert_eq!(s.verify(&a).await.unwrap(), (append.seq, append.hash));
+    }
+}

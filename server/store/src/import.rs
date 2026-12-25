@@ -38,6 +38,11 @@ impl LogStore {
     /// sync hook. After any failure (a too-large entry, a full disk, a crash)
     /// there is no log at all, so the import can simply run again. Nothing is
     /// written for an empty list. Run it before the server serves the thread.
+    ///
+    /// If the process stops (or this future is dropped) after the write but
+    /// before the sync hook runs, the log is durable but the index may lack
+    /// its head, and a re-run returns `NotEmpty`. So the importer rebuilds
+    /// the thread index from the logs once after an import run.
     pub async fn import_thread(
         &self,
         thread: &Address,
