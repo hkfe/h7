@@ -6,6 +6,7 @@ members = [
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
     "server/backends/runtime",
+    "server/backends/claude",
     "server/backends/contract",
     "server/kernel",
     "server/services/gen",
@@ -57,7 +58,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
-uuid = { version = "1", default-features = false, features = ["std", "v7"] }
+uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
