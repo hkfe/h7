@@ -114,7 +114,8 @@ async fn background_syncer_makes_durable_without_flush() {
         for i in 0..5 {
             s.append(&a, ne(&i.to_string())).await.unwrap();
         }
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        // Poll: a loaded CI runner (Windows) can take longer than a fixed sleep.
+        assert!(eventually(10, async || s.durable_head(&a).await.unwrap().0 == 5).await);
         assert!(s.syncs() >= 1);
     }
     let s = LogStore::open(dir.path(), opts(10)).unwrap();
