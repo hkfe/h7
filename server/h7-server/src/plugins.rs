@@ -403,13 +403,21 @@ pub enum Call<T> {
 
 /// The answer to a command or key `job`, waited for as [`wait`] does. On a
 /// timeout the job is marked `given_up`: the plugin thread skips a command
-/// that has not started.
+/// that has not started. A command that ran sets it too, as it sends what
+/// it showed: set already, the caller has the answer coming.
 fn wait_call<T>(answer: &mpsc::Receiver<Option<T>>, given_up: &AtomicBool, job: &str) -> Call<T> {
     match wait(answer, job) {
         Some(Some(shown)) => Call::Done(shown),
         Some(None) => Call::NotFound,
         None => {
-            given_up.store(true, Ordering::SeqCst);
+            if given_up.swap(true, Ordering::SeqCst) {
+                // Its output is out: the answer follows.
+                return match answer.recv() {
+                    Ok(Some(shown)) => Call::Done(shown),
+                    Ok(None) => Call::NotFound,
+                    Err(_) => Call::TimedOut,
+                };
+            }
             // It may have answered as it was given up.
             match answer.try_recv() {
                 Ok(Some(shown)) => Call::Done(shown),
@@ -1860,9 +1868,13 @@ impl Host {
                 // shows next (a `background_ended` the command led to,
                 // say) never reaches the window ahead of what the command
                 // showed, as it could from the caller's thread.
+                // Not once the caller gave up: a command that ends late
+                // shows nothing (`wait_call`).
                 let shown = shown.map(|ui| {
                     let shown = self.shown(session_id, ui);
-                    if let Some(hub) = self.hub.upgrade() {
+                    if !given_up.swap(true, Ordering::SeqCst)
+                        && let Some(hub) = self.hub.upgrade()
+                    {
                         hub.deliver(Some(&window), shown);
                     }
                     Shown::default()

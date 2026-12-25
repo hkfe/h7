@@ -353,7 +353,6 @@ async fn starter_loaded(client: &mut support::Client, cwd: &Path) {
     }
 }
 
-/// The next notice's text.
 /// The next notice the test's plugin gave (`ctx.notify`, at `info`): not
 /// a warning the server gives every window meanwhile, such as a default
 /// plugin that did not load in time on a slow machine.
@@ -748,7 +747,15 @@ async fn a_kept_thread_that_cannot_reopen_is_told_to_the_windows() {
     .unwrap();
     server.restart();
     let mut client = server.client().await;
-    let text = notice(&mut client).await;
+    // The server's own warning: not the next notice, which may be another
+    // (a default plugin that did not load in time on a slow machine).
+    let text = loop {
+        let message = client.next().await.expect("told why");
+        let text = message["piece"]["text"].as_str().unwrap_or_default();
+        if message["piece"]["kind"] == "notice" && text.starts_with("could not reopen") {
+            break text.to_string();
+        }
+    };
     assert!(
         text.starts_with("could not reopen fix the loader: "),
         "{text}"

@@ -48,10 +48,11 @@ fn stored_chat(server: &Server, dir: &Path, id: &str) {
     .unwrap();
 }
 
-/// Runs command `name` in thread `session`: the notice it gave there. Not
-/// one about no thread that came meanwhile (a default plugin that did not
-/// load in time on a slow machine says so to every window): taken for the
-/// command's, its text was a fork's id to every `starts_with('s')`.
+/// Runs command `name` in thread `session`: the notice it gave (the
+/// script's `ctx.notify`, at info). Not a fault the server tells of
+/// meanwhile (a default plugin that did not load in time on a slow machine,
+/// a script over its budget): taken for the command's, its text was a
+/// fork's id to every `starts_with('s')`.
 async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args: &str) -> String {
     let handled = client
         .request(
@@ -67,7 +68,7 @@ async fn run(client: &mut Client, session: &Value, dir: &Path, name: &str, args:
         let message = client.next_within(left).await.expect("a notice in time");
         if message["type"] == "ui"
             && message["piece"]["kind"] == "notice"
-            && message["session_id"] == *session
+            && message["piece"]["level"] == "info"
         {
             return message["piece"]["text"].as_str().unwrap().to_string();
         }
