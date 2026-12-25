@@ -90,7 +90,7 @@ impl H7Error {
 }
 
 /// `first`, then each of its sources, joined with ": ".
-pub(crate) fn chain(first: &(dyn StdError + 'static)) -> String {
+pub(crate) fn chain(first: &dyn StdError) -> String {
     let mut out = first.to_string();
     let mut next = first.source();
     while let Some(e) = next {
@@ -130,6 +130,11 @@ impl miette::Diagnostic for H7Error {
 /// A typed error (usually a `thiserror` enum) with an H7 code. Core crates
 /// return these; `?` turns one into an [`H7Error`] with the same code,
 /// message (its `Display`), cause (its source chain) and next step.
+///
+/// Keep `Display` free of the source's text (no `{0}` of a `#[source]`
+/// field): the cause line already shows it. The source is kept as text,
+/// so the converted error's `source()` cannot be downcast; match on the
+/// typed error before `?` when its kind matters.
 pub trait Coded: StdError + Send + Sync + 'static {
     fn code(&self) -> Code;
 

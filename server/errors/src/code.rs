@@ -19,6 +19,10 @@ impl Code {
     /// fails the build: `const PLUGIN_ERROR: Code = Code::new("h7/plugin_error");`.
     /// Never call it in a function body (there it would panic at run
     /// time); use [`Code::parse`] there.
+    ///
+    /// ```compile_fail
+    /// const BAD: h7_errors::Code = h7_errors::Code::new("h7/Bad");
+    /// ```
     pub const fn new(text: &'static str) -> Code {
         assert!(is_valid(text), "not an h7/ error code");
         Code(text)

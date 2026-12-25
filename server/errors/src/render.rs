@@ -18,28 +18,29 @@ const NEXT: &str = "  next:   ";
 /// ```
 ///
 /// Blank parts are left out; further lines of a part line up under its
-/// first.
+/// first, and no line ends in whitespace. `head` is meant to be one line.
 pub fn render_parts(head: &str, cause: Option<&str>, next: Option<&str>) -> String {
-    let mut out = head.to_string();
+    let mut out = head.trim_end().to_string();
     for (label, text) in [(CAUSE, cause), (NEXT, next)] {
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
             continue;
         };
         for (i, line) in text.lines().enumerate() {
-            out.push('\n');
-            if i == 0 {
-                out.push_str(label);
+            let pad = if i == 0 {
+                label.to_string()
             } else {
-                out.push_str(&" ".repeat(label.len()));
-            }
-            out.push_str(line);
+                " ".repeat(label.len())
+            };
+            out.push('\n');
+            out.push_str(format!("{pad}{line}").trim_end());
         }
     }
     out
 }
 
 /// Any diagnostic in the H7 form: its message (plus `: <code>` unless the
-/// message already ends with it), its source chain, its help.
+/// message already ends with it), its source chain (or its diagnostic
+/// source when it has no plain source), its help.
 pub fn render_diagnostic(error: &dyn Diagnostic) -> String {
     let mut head = error.to_string();
     if let Some(code) = error.code() {
@@ -49,7 +50,12 @@ pub fn render_diagnostic(error: &dyn Diagnostic) -> String {
             head.push_str(&code);
         }
     }
-    let cause = error.source().map(chain);
+    let cause = match error.source() {
+        Some(source) => Some(chain(source)),
+        None => error
+            .diagnostic_source()
+            .map(|d| chain(d as &dyn std::error::Error)),
+    };
     let next = error.help().map(|h| h.to_string());
     render_parts(&head, cause.as_deref(), next.as_deref())
 }

@@ -1,6 +1,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-use h7_errors::{Code, Coded, H7Error, H7Handler, render_parts};
+use h7_errors::{Code, Coded, H7Error, H7Handler, render_diagnostic, render_parts};
 
 const PLUGIN_ERROR: Code = Code::new("h7/plugin_error");
 const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
@@ -116,4 +116,76 @@ fn the_diagnostic_carries_code_and_help() {
     assert_eq!(code.as_deref(), Some("h7/plugin_error"));
     let help = miette::Diagnostic::help(&e).map(|h| h.to_string());
     assert_eq!(help.as_deref(), e.next_step());
+}
+
+#[test]
+fn blank_cause_lines_carry_no_trailing_whitespace() {
+    assert_eq!(
+        render_parts("x: h7/internal ", Some("one  \n\ntwo"), None),
+        "x: h7/internal\n  cause:  one\n\n          two"
+    );
+}
+
+/// A diagnostic that is not an `H7Error`: a plain message, an optional
+/// code, and an optional diagnostic source.
+#[derive(Debug)]
+struct Plain {
+    code: Option<&'static str>,
+    inner: Option<Box<Plain>>,
+}
+
+impl std::fmt::Display for Plain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.inner.is_some() {
+            "outer failed"
+        } else {
+            "inner failed"
+        })
+    }
+}
+
+impl std::error::Error for Plain {}
+
+impl miette::Diagnostic for Plain {
+    fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        self.code
+            .map(|c| Box::new(c) as Box<dyn std::fmt::Display + 'a>)
+    }
+
+    fn diagnostic_source(&self) -> Option<&dyn miette::Diagnostic> {
+        self.inner.as_deref().map(|d| d as &dyn miette::Diagnostic)
+    }
+}
+
+#[test]
+fn a_foreign_diagnostic_gets_its_code_appended() {
+    let d = Plain {
+        code: Some("h7/internal"),
+        inner: None,
+    };
+    assert_eq!(render_diagnostic(&d), "inner failed: h7/internal");
+}
+
+#[test]
+fn a_foreign_diagnostic_without_a_code_is_its_message() {
+    let d = Plain {
+        code: None,
+        inner: None,
+    };
+    assert_eq!(render_diagnostic(&d), "inner failed");
+}
+
+#[test]
+fn the_diagnostic_source_is_the_cause_when_there_is_no_source() {
+    let d = Plain {
+        code: Some("h7/internal"),
+        inner: Some(Box::new(Plain {
+            code: None,
+            inner: None,
+        })),
+    };
+    assert_eq!(
+        render_diagnostic(&d),
+        "outer failed: h7/internal\n  cause:  inner failed"
+    );
 }
