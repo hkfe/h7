@@ -84,18 +84,21 @@ fn read_oldest_first(dir: &Path, rotation: LogRotation, line_len: usize) -> Vec<
     lines
 }
 
-/// The suffix property: per thread, strictly increasing by one, ending at
-/// `per_thread - 1`. Returns where each thread's surviving run starts.
-fn assert_suffix(lines: &[String], threads: usize, per_thread: usize) -> Vec<usize> {
+/// The suffix property: per thread, strictly increasing by one and ending
+/// at `per_thread - 1`. A thread that ran ahead of the others can have had
+/// every line pruned; it then has no run (`None`). Returns where each
+/// thread's surviving run starts.
+fn assert_suffix(lines: &[String], threads: usize, per_thread: usize) -> Vec<Option<usize>> {
     let mut runs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for l in lines {
         let (t, n, _) = parse(l);
         assert!(t < threads, "thread {t}");
         runs.entry(t).or_default().push(n);
     }
+    assert!(!runs.is_empty(), "nothing survived");
     (0..threads)
         .map(|t| {
-            let run = runs.get(&t).unwrap_or_else(|| panic!("thread {t}: nothing survived"));
+            let run = runs.get(&t)?;
             for pair in run.windows(2) {
                 assert_eq!(
                     pair[1],
@@ -105,31 +108,47 @@ fn assert_suffix(lines: &[String], threads: usize, per_thread: usize) -> Vec<usi
                     pair[1]
                 );
             }
-            assert_eq!(*run.last().unwrap(), per_thread - 1, "thread {t}: newest lost");
-            run[0]
+            assert_eq!(*run.last()?, per_thread - 1, "thread {t}: newest lost");
+            Some(run[0])
         })
         .collect()
 }
 
-/// `threads` threads, `per_thread` lines each, through one
-/// `Arc<Mutex<RotatingLog>>`.
+/// With one mutex the writes have one order, numbered by `seq` under the
+/// lock: what survives is exactly the newest `seq`s, `first..total`, with
+/// no gap and no repeat. Returns `first`.
+fn assert_global_suffix(lines: &[String], total: u64) -> u64 {
+    let seqs: Vec<u64> = lines.iter().map(|l| parse(l).2).collect();
+    for pair in seqs.windows(2) {
+        assert_eq!(pair[1], pair[0] + 1, "seq {} then {}", pair[0], pair[1]);
+    }
+    assert_eq!(seqs.last().copied(), Some(total - 1), "newest lost");
+    seqs[0]
+}
+
+/// `threads` threads write their lines `from..to` through one
+/// `Arc<Mutex<RotatingLog>>`, numbered from `seq` under the lock. The log
+/// is dropped (closed) at the end. Returns the next `seq`.
 fn write_through_mutex(
     dir: &Path,
     rotation: LogRotation,
     threads: usize,
-    per_thread: usize,
+    lines: std::ops::Range<usize>,
     line_len: usize,
-) {
-    let log = Arc::new(Mutex::new(RotatingLog::open(dir, rotation).unwrap()));
+    seq: u64,
+) -> u64 {
+    let log = Arc::new(Mutex::new((RotatingLog::open(dir, rotation).unwrap(), seq)));
     let barrier = Arc::new(Barrier::new(threads));
     let handles: Vec<_> = (0..threads)
         .map(|t| {
-            let (log, barrier) = (log.clone(), barrier.clone());
+            let (log, barrier, lines) = (log.clone(), barrier.clone(), lines.clone());
             std::thread::spawn(move || {
                 barrier.wait();
-                for n in 0..per_thread {
-                    let l = line(t, n, 0, line_len);
-                    log.lock().unwrap().write_all(&l).unwrap();
+                for n in lines {
+                    let mut guard = log.lock().unwrap();
+                    let (log, seq) = &mut *guard;
+                    log.write_all(&line(t, n, *seq, line_len)).unwrap();
+                    *seq += 1;
                 }
             })
         })
@@ -137,7 +156,10 @@ fn write_through_mutex(
     for h in handles {
         h.join().unwrap();
     }
-    log.lock().unwrap().flush().unwrap();
+    let (mut log, next) = Arc::into_inner(log).unwrap().into_inner().unwrap();
+    log.flush().unwrap();
+    drop(log);
+    next
 }
 
 /// Total bytes that survived, from the lines read back.
@@ -166,9 +188,10 @@ fn one_mb_three_files_under_eight_threads_keeps_a_suffix() {
     const LEN: usize = 1000;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(1, 3);
-    write_through_mutex(dir.path(), rotation, THREADS, PER_THREAD, LEN);
+    let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, PER_THREAD);
+    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -246,9 +269,10 @@ fn one_old_file_is_the_floor() {
     const LEN: usize = 1000;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(1, 1);
-    write_through_mutex(dir.path(), rotation, 4, 1200, LEN); // about 4.6 MB
+    let total = write_through_mutex(dir.path(), rotation, 4, 0..1200, LEN, 0); // 4.8 MB
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, 4, 1200);
+    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -261,10 +285,11 @@ fn a_hundred_files_prune_nothing_below_the_cap() {
     const LEN: usize = 1000;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(1, 100);
-    write_through_mutex(dir.path(), rotation, THREADS, PER_THREAD, LEN);
+    let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     let starts = assert_suffix(&lines, THREADS, PER_THREAD);
-    assert_eq!(starts, [0; THREADS], "a line was pruned below the cap");
+    assert_eq!(starts, [Some(0); THREADS], "a line was pruned below the cap");
+    assert_eq!(assert_global_suffix(&lines, total), 0, "a line was pruned");
     // 12 MB in files of a little over 1 MB each.
     let count = names(dir.path()).len();
     assert!((11..=13).contains(&count), "{count} files");
@@ -323,9 +348,10 @@ fn spec_defaults_under_sixteen_threads_keep_a_suffix() {
     const LEN: usize = 1024;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(10, 5);
-    write_through_mutex(dir.path(), rotation, THREADS, PER_THREAD, LEN);
+    let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, PER_THREAD);
+    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -353,10 +379,10 @@ fn a_hundred_files_past_the_cap_keep_a_suffix() {
     const LEN: usize = 1000;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(1, 100);
-    write_through_mutex(dir.path(), rotation, THREADS, PER_THREAD, LEN);
+    let total = write_through_mutex(dir.path(), rotation, THREADS, 0..PER_THREAD, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
-    let starts = assert_suffix(&lines, THREADS, PER_THREAD);
-    assert!(starts.iter().all(|&s| s > 0), "nothing was pruned: {starts:?}");
+    assert_suffix(&lines, THREADS, PER_THREAD);
+    assert!(assert_global_suffix(&lines, total) > 0, "nothing was pruned");
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
@@ -365,40 +391,26 @@ fn a_hundred_files_past_the_cap_keep_a_suffix() {
 #[test]
 fn a_restart_keeps_the_count_and_the_suffix() {
     const LEN: usize = 1000;
-    const FIRST: usize = 2500; // about 2.4 MB per run, 4 threads each
+    const FIRST: usize = 2500; // 10 MB first, then 2.8 MB per restart
     const THREADS: usize = 4;
     let dir = tempfile::tempdir().unwrap();
     let rotation = LogRotation::from_limits(1, 3);
-    let run = |from: usize, to: usize| {
-        let log = Arc::new(Mutex::new(RotatingLog::open(dir.path(), rotation).unwrap()));
-        let handles: Vec<_> = (0..THREADS)
-            .map(|t| {
-                let log = log.clone();
-                std::thread::spawn(move || {
-                    for n in from..to {
-                        log.lock().unwrap().write_all(&line(t, n, 0, LEN)).unwrap();
-                    }
-                })
-            })
-            .collect();
-        for h in handles {
-            h.join().unwrap();
-        }
-        let log = Arc::into_inner(log).unwrap().into_inner().unwrap();
-        drop(log);
-    };
-    run(0, FIRST);
+    let seq = write_through_mutex(dir.path(), rotation, THREADS, 0..FIRST, LEN, 0);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, FIRST);
+    assert_global_suffix(&lines, seq);
     // Restart in the middle of a file: server.log is part full.
-    run(FIRST, FIRST + 700);
+    let seq = write_through_mutex(dir.path(), rotation, THREADS, FIRST..FIRST + 700, LEN, seq);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, FIRST + 700);
+    assert_global_suffix(&lines, seq);
     assert_full(dir.path(), rotation, &lines, LEN);
     // And once more, right after.
-    run(FIRST + 700, FIRST + 1400);
+    let range = FIRST + 700..FIRST + 1400;
+    let seq = write_through_mutex(dir.path(), rotation, THREADS, range, LEN, seq);
     let lines = read_oldest_first(dir.path(), rotation, LEN);
     assert_suffix(&lines, THREADS, FIRST + 1400);
+    assert_global_suffix(&lines, seq);
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
