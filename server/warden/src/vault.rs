@@ -4,10 +4,16 @@
 //! Display, Clone, Serialize or getter and are zeroed on drop, so they
 //! cannot reach logs, replicas or envelopes by accident.
 //!
-//! One gap: when the vault file is not valid TOML, the `toml` crate's
-//! parse error holds its own copy of the file text, which is freed
-//! without being zeroed when the error drops. That copy is never
-//! displayed; [`Vault::load`] reports only the line number.
+//! Every heap copy of a value is zeroed before it is freed: the file
+//! buffer, the values, and whatever parsed strings are not kept (values
+//! outside `[secrets]`, non-string values, the rest of the file after an
+//! error). One gap: when the vault file is not valid TOML, the `toml`
+//! crate's parse error holds its own copy of the file text, which is
+//! freed without being zeroed when the error drops. That copy is never
+//! displayed; [`Vault::load`] reports only the line number. A
+//! `std::process::Command` keeps its own unzeroed copy of each injected
+//! value, and its `Debug` prints them: format commands only through
+//! [`RedactedCommand`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +21,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The name a secret is stored under: 1 to 64 of `A-Z a-z 0-9 _ - .`.
 /// Names are not secret; they show up in `Debug` and errors.
@@ -223,10 +229,14 @@ impl Vault {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| VaultError::Parse(format!("{shown}: not UTF-8")))?;
 
-        let mut table: toml::Table = toml::from_str(text)
+        let table: toml::Table = toml::from_str(text)
             .map_err(|e| VaultError::Parse(format!("{shown}: {}", line_of(text, e.span()))))?;
+        // Whatever is not moved into the vault (values outside
+        // `[secrets]`, a value that is not a string, the rest of the file
+        // after an error) is zeroed when this drops.
+        let mut table = Scrubbed(table);
         let mut vault = Vault::new();
-        let secrets = match table.remove("secrets") {
+        let secrets = match table.0.get_mut("secrets") {
             None => return Ok(vault),
             Some(toml::Value::Table(secrets)) => secrets,
             Some(_) => {
@@ -235,8 +245,8 @@ impl Vault {
                 )));
             }
         };
-        for (name, value) in secrets {
-            let Ok(secret_name) = SecretName::new(&name) else {
+        for (name, value) in secrets.iter_mut() {
+            let Ok(secret_name) = SecretName::new(name) else {
                 return Err(VaultError::Parse(format!(
                     "{shown}: bad secret name {name:?}"
                 )));
@@ -247,10 +257,38 @@ impl Vault {
                 )));
             };
             // Moved, not copied: the parsed string becomes the zeroized value.
-            let value = SecretValue::new(value);
+            let value = SecretValue::new(std::mem::take(value));
             vault.insert(secret_name, value);
         }
         Ok(vault)
+    }
+}
+
+/// A parsed vault file whose strings are zeroed on drop. Only strings can
+/// hold a secret's bytes; keys are names, which are not secret.
+struct Scrubbed(toml::Table);
+
+impl Drop for Scrubbed {
+    fn drop(&mut self) {
+        for (_, value) in self.0.iter_mut() {
+            scrub(value);
+        }
+    }
+}
+
+fn scrub(value: &mut toml::Value) {
+    match value {
+        toml::Value::String(s) => s.zeroize(),
+        toml::Value::Array(items) => items.iter_mut().for_each(scrub),
+        toml::Value::Table(table) => {
+            for (_, v) in table.iter_mut() {
+                scrub(v);
+            }
+        }
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_) => {}
     }
 }
 

@@ -218,19 +218,34 @@ const BAD_FILES: &[(&str, &str)] = &[
     ("bad unicode escape", "[secrets]\nAPI = \"{V}\\uZZZZ\"\n"),
     ("control char", "[secrets]\nAPI = \"{V}\u{7}\"\n"),
     ("duplicate key", "[secrets]\nAPI = \"{V}\"\nAPI = \"{V}\"\n"),
-    ("duplicate table", "[secrets]\nAPI = \"{V}\"\n[secrets]\nB = \"{V}\"\n"),
+    (
+        "duplicate table",
+        "[secrets]\nAPI = \"{V}\"\n[secrets]\nB = \"{V}\"\n",
+    ),
     ("unterminated multi-line", "[secrets]\nAPI = \"\"\"{V}\n"),
     ("unterminated literal", "[secrets]\nAPI = '{V}\n"),
     ("value as key", "[secrets]\n{V}\n"),
     ("key redefined as table", "API = \"{V}\"\n[API]\n"),
-    ("inline table unterminated", "[secrets]\nAPI = { v = \"{V}\"\n"),
+    (
+        "inline table unterminated",
+        "[secrets]\nAPI = { v = \"{V}\"\n",
+    ),
     ("array unterminated", "[secrets]\nAPI = [\"{V}\"\n"),
     ("secrets not a table", "secrets = \"{V}\"\n"),
     ("value not a string: array", "[secrets]\nAPI = [\"{V}\"]\n"),
-    ("value not a string: table", "[secrets]\nAPI = { v = \"{V}\" }\n"),
+    (
+        "value not a string: table",
+        "[secrets]\nAPI = { v = \"{V}\" }\n",
+    ),
     ("value not a string: int", "[secrets]\nA = \"{V}\"\nB = 7\n"),
-    ("bad name next to the value", "[secrets]\n\"bad name\" = \"{V}\"\n"),
-    ("bad name after a good one", "[secrets]\nA = \"{V}\"\n\"x/y\" = \"{V}\"\n"),
+    (
+        "bad name next to the value",
+        "[secrets]\n\"bad name\" = \"{V}\"\n",
+    ),
+    (
+        "bad name after a good one",
+        "[secrets]\nA = \"{V}\"\n\"x/y\" = \"{V}\"\n",
+    ),
     ("empty name", "[secrets]\n\"\" = \"{V}\"\n"),
 ];
 
@@ -253,7 +268,10 @@ fn a_value_outside_the_secrets_table_never_shows() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
     let path = dir.path().join("vault.toml");
-    let text = format!("API_KEY = \"{}\"\n[other]\nX = [\"{}\"]\n", c.value, c.value);
+    let text = format!(
+        "API_KEY = \"{}\"\n[other]\nX = [\"{}\"]\n",
+        c.value, c.value
+    );
     write_file(&path, text.as_bytes(), 0o600);
     let v = Vault::load(&path).unwrap();
     assert_eq!(v.names().count(), 0);
@@ -306,11 +324,16 @@ fn inject_and_name_errors_are_clean() {
     let v = vault_with(&c);
     let mut cmd = Command::new("true");
     let errs = [
-        v.inject(&[("A=B", &name("API_KEY"))], &mut cmd).unwrap_err(),
-        v.inject(&[("", &name("API_KEY"))], &mut cmd).unwrap_err(),
-        v.inject(&[("A\0B", &name("API_KEY"))], &mut cmd).unwrap_err(),
-        v.inject(&[("OK", &name("API_KEY")), ("OK2", &name("NOPE"))], &mut cmd)
+        v.inject(&[("A=B", &name("API_KEY"))], &mut cmd)
             .unwrap_err(),
+        v.inject(&[("", &name("API_KEY"))], &mut cmd).unwrap_err(),
+        v.inject(&[("A\0B", &name("API_KEY"))], &mut cmd)
+            .unwrap_err(),
+        v.inject(
+            &[("OK", &name("API_KEY")), ("OK2", &name("NOPE"))],
+            &mut cmd,
+        )
+        .unwrap_err(),
         SecretName::new("bad name").unwrap_err(),
         SecretName::new(&"x".repeat(65)).unwrap_err(),
     ];
@@ -430,7 +453,10 @@ fn std_command_debug_prints_injected_secrets() {
     let alternate = format!("{cmd:#?}");
     let (_, hook) = capture_panic(|| panic!("spawn failed: {cmd:?}"));
     if cfg!(unix) {
-        assert!(plain.contains(&c.value), "std Debug no longer shows env values");
+        assert!(
+            plain.contains(&c.value),
+            "std Debug no longer shows env values"
+        );
         assert!(alternate.contains(&c.value));
         assert!(hook.contains(&c.value));
     }
@@ -506,10 +532,13 @@ assert_not_impl!(Vault: Clone, Copy, std::fmt::Display, PartialEq, std::ops::Der
 /// must then add `serde::Serialize` to the asserts above.
 #[test]
 fn warden_has_no_serialization_dependency() {
-    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
-        .unwrap();
+    let manifest =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
     let table: toml::Table = manifest.parse().unwrap();
-    let deps = table.get("dependencies").and_then(toml::Value::as_table).unwrap();
+    let deps = table
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .unwrap();
     for banned in [
         "serde",
         "serde_core",
@@ -653,13 +682,25 @@ fn vault_load_leaves_no_unzeroed_copy() {
         ("basic string", b"[secrets]\nAPI = \"", b"\"\n"),
         ("with an escape", b"[secrets]\nAPI = \"\\t", b"\\n\"\n"),
         ("literal string", b"[secrets]\nAPI = '", b"'\n"),
-        ("multi-line string", b"[secrets]\nAPI = \"\"\"\n", b"\n\"\"\"\n"),
+        (
+            "multi-line string",
+            b"[secrets]\nAPI = \"\"\"\n",
+            b"\n\"\"\"\n",
+        ),
         ("outside [secrets]", b"API = \"", b"\"\n[secrets]\n"),
         ("in another table", b"[other]\nAPI = \"", b"\"\n"),
         ("not a string: array", b"[secrets]\nAPI = [\"", b"\"]\n"),
-        ("not a string: table", b"[secrets]\nAPI = { v = \"", b"\" }\n"),
+        (
+            "not a string: table",
+            b"[secrets]\nAPI = { v = \"",
+            b"\" }\n",
+        ),
         ("after a non-string", b"[secrets]\nA = 1\nB = \"", b"\"\n"),
-        ("after a bad name", b"[secrets]\n\"a b\" = \"x\"\nB = \"", b"\"\n"),
+        (
+            "after a bad name",
+            b"[secrets]\n\"a b\" = \"x\"\nB = \"",
+            b"\"\n",
+        ),
         ("[secrets] not a table", b"secrets = \"", b"\"\n"),
     ];
     for (case, before, after) in cases {
@@ -688,7 +729,12 @@ fn refused_files_are_never_read() {
     assert_eq!(hits, 0, "over the size cap");
 
     let hits = freed_copies(|p| {
-        let err = load_case(d, "latin1.toml", &[b"[secrets]\nAPI = \"", &p[..], b"\xff\"\n"], 0o600);
+        let err = load_case(
+            d,
+            "latin1.toml",
+            &[b"[secrets]\nAPI = \"", &p[..], b"\xff\"\n"],
+            0o600,
+        );
         assert!(err.is_err());
     });
     assert_eq!(hits, 0, "not UTF-8");
@@ -696,7 +742,12 @@ fn refused_files_are_never_read() {
     #[cfg(unix)]
     {
         let hits = freed_copies(|p| {
-            let err = load_case(d, "open.toml", &[b"[secrets]\nAPI = \"", &p[..], b"\"\n"], 0o644);
+            let err = load_case(
+                d,
+                "open.toml",
+                &[b"[secrets]\nAPI = \"", &p[..], b"\"\n"],
+                0o644,
+            );
             assert!(matches!(err, Err(VaultError::TooOpen(_))));
         });
         assert_eq!(hits, 0, "too open");
@@ -710,10 +761,18 @@ fn refused_files_are_never_read() {
 fn known_gap_a_toml_syntax_error_copies_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let hits = freed_copies(|p| {
-        let err = load_case(dir.path(), "bad.toml", &[b"[secrets]\nAPI = \"", &p[..], b"\n"], 0o600);
+        let err = load_case(
+            dir.path(),
+            "bad.toml",
+            &[b"[secrets]\nAPI = \"", &p[..], b"\n"],
+            0o600,
+        );
         assert!(matches!(err, Err(VaultError::Parse(_))));
     });
-    assert!(hits >= 1, "toml no longer copies the input: update vault.rs docs and this test");
+    assert!(
+        hits >= 1,
+        "toml no longer copies the input: update vault.rs docs and this test"
+    );
 }
 
 #[test]

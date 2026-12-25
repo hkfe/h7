@@ -232,10 +232,17 @@ fn identity_errors_from_corrupt_key_files_are_clean() {
         let name = format!("bad-{i}");
         write_key_file(&store, KeyKind::Node, &name, bytes);
         let err = store.load(KeyKind::Node, &name).unwrap_err();
-        assert!(matches!(err, IdentityError::BadKeyFile { .. }), "{case}: {err}");
+        assert!(
+            matches!(err, IdentityError::BadKeyFile { .. }),
+            "{case}: {err}"
+        );
         assert_clean(&c.encodings, &format!("corrupt key ({case})"), &shown(&err));
         let err = store.load_or_create(KeyKind::Node, &name).unwrap_err();
-        assert_clean(&c.encodings, &format!("load_or_create ({case})"), &shown(&err));
+        assert_clean(
+            &c.encodings,
+            &format!("load_or_create ({case})"),
+            &shown(&err),
+        );
     }
 
     // A key path that is a folder: open or read fails with an io error.
@@ -271,7 +278,11 @@ fn public_key_and_signature_errors_are_clean() {
     errs.push(PublicKey::from_hex(&hex(&c.seed).to_uppercase()).unwrap_err());
     errs.push(PublicKey::from_spki_der(&c.der).unwrap_err());
     errs.push(kp.public().verify(b"msg", &c.seed).unwrap_err());
-    errs.push(kp.public().verify(b"msg", &[c.seed, c.seed].concat()).unwrap_err());
+    errs.push(
+        kp.public()
+            .verify(b"msg", &[c.seed, c.seed].concat())
+            .unwrap_err(),
+    );
     for e in &errs {
         assert_clean(&c.encodings, "public key error", &shown(e));
     }
