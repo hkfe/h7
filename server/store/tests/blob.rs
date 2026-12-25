@@ -9,6 +9,10 @@ fn ws(handle: &str) -> BlobSpace {
     BlobSpace::Workspace(handle.parse().unwrap())
 }
 
+fn is_empty(dir: &std::path::Path) -> bool {
+    std::fs::read_dir(dir).unwrap().next().is_none()
+}
+
 #[test]
 fn put_then_get_round_trips_and_is_idempotent() {
     let dir = tempfile::tempdir().unwrap();
@@ -20,7 +24,7 @@ fn put_then_get_round_trips_and_is_idempotent() {
     assert_eq!(b.get(&h).unwrap().unwrap(), b"hello");
     let name = h.to_string();
     assert_eq!(b.path_of(&h), b.root().join(&name[..2]).join(&name[2..]));
-    assert!(std::fs::read_dir(b.root().join("tmp")).unwrap().next().is_none());
+    assert!(is_empty(&b.root().join("tmp")));
 }
 
 #[test]
@@ -46,7 +50,7 @@ fn put_rewrites_a_blob_whose_length_changed() {
     std::fs::write(&src, b"data").unwrap();
     assert_eq!(b.put_file(&src).unwrap(), h);
     assert_eq!(b.get(&h).unwrap().unwrap(), b"data");
-    assert!(std::fs::read_dir(b.root().join("tmp")).unwrap().next().is_none());
+    assert!(is_empty(&b.root().join("tmp")));
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn put_file_of_a_missing_source_is_an_error_and_leaves_no_temp() {
         b.put_file(&dir.path().join("nope")),
         Err(StoreError::Io(_))
     ));
-    assert!(std::fs::read_dir(b.root().join("tmp")).unwrap().next().is_none());
+    assert!(is_empty(&b.root().join("tmp")));
 }
 
 #[test]
@@ -78,8 +82,7 @@ fn workspaces_are_separate_and_revisions_share_one_space() {
     let a = BlobStore::open(dir.path(), &ws("ws://you/laptop/a@main")).unwrap();
     let a42 = BlobStore::open(dir.path(), &ws("ws://you/laptop/a@42")).unwrap();
     let c = BlobStore::open(dir.path(), &ws("ws://you/laptop/c@main")).unwrap();
-    let imported =
-        BlobStore::open(dir.path(), &BlobSpace::Imported("/home/you/a".into())).unwrap();
+    let imported = BlobStore::open(dir.path(), &BlobSpace::Imported("/home/you/a".into())).unwrap();
     assert_eq!(a.root(), a42.root());
     assert_ne!(a.root(), c.root());
     assert_ne!(a.root(), imported.root());
@@ -122,7 +125,7 @@ fn reopen_keeps_blobs_clears_leftover_temps_and_checks_the_key() {
     std::fs::write(root.join("WORKSPACE.1-1.tmp"), b"crashed").unwrap();
     let b = BlobStore::open(dir.path(), &space).unwrap();
     assert_eq!(b.get(&h).unwrap().unwrap(), b"kept");
-    assert!(std::fs::read_dir(root.join("tmp")).unwrap().next().is_none());
+    assert!(is_empty(&root.join("tmp")));
     assert!(!root.join("WORKSPACE.1-1.tmp").exists());
     std::fs::write(root.join("WORKSPACE"), "ws://o/n/other").unwrap();
     assert!(matches!(
