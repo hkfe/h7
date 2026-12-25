@@ -23,9 +23,17 @@ fn heads_round_trip_and_never_move_backwards() {
         Some(row("h7://o/n/thread/1", 5))
     );
     ix.set_heads(&[row("h7://o/n/thread/1", 3)]).unwrap();
-    assert_eq!(ix.thread("h7://o/n/thread/1").unwrap().unwrap().head_seq, 5);
+    // The whole row stays, not just the seq: a stale row never overwrites
+    // the hash or time either.
+    assert_eq!(
+        ix.thread("h7://o/n/thread/1").unwrap(),
+        Some(row("h7://o/n/thread/1", 5))
+    );
     ix.set_heads(&[row("h7://o/n/thread/1", 9)]).unwrap();
-    assert_eq!(ix.thread("h7://o/n/thread/1").unwrap().unwrap().head_seq, 9);
+    assert_eq!(
+        ix.thread("h7://o/n/thread/1").unwrap(),
+        Some(row("h7://o/n/thread/1", 9))
+    );
     ix.set_heads(&[]).unwrap();
     assert_eq!(
         ix.thread("h7://o/n/thread/1").unwrap(),

@@ -145,7 +145,9 @@ impl Index {
     }
 
     /// Records thread heads in one transaction; a head never moves backwards
-    /// (a row older than the stored one is skipped).
+    /// (a row older than the stored one is skipped). Heads are derived from
+    /// the logs, so a stored row this version cannot read (another version
+    /// byte or a damaged value) is overwritten rather than failing the batch.
     pub fn set_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
         if rows.is_empty() {
             return Ok(());
@@ -155,7 +157,8 @@ impl Index {
             let mut t = tx.open_table(THREADS).map_err(ix)?;
             for r in rows {
                 let newer_known = match t.get(r.address.as_str()).map_err(ix)? {
-                    Some(v) => decode_row(&r.address, v.value())?.head_seq > r.head_seq,
+                    Some(v) => decode_row(&r.address, v.value())
+                        .is_ok_and(|known| known.head_seq > r.head_seq),
                     None => false,
                 };
                 if !newer_known {
@@ -333,5 +336,49 @@ mod tests {
             body("state", &[3, 1, 2]),
             Err(StoreError::Index(_))
         ));
+    }
+
+    #[test]
+    fn set_heads_overwrites_a_stored_row_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.redb")).unwrap();
+        let row = |address: &str, seq: u64| ThreadRow {
+            address: address.into(),
+            head_seq: seq,
+            head_hash: Hash([seq as u8; 32]),
+            updated_ms: seq,
+        };
+        // A row of a future version (seq 5) and a damaged row.
+        let mut future = encode_row(&row("h7://o/n/thread/bad", 5));
+        future[0] = 2;
+        let tx = ix.db.begin_write().unwrap();
+        {
+            let mut t = tx.open_table(THREADS).unwrap();
+            t.insert("h7://o/n/thread/bad", future.as_slice()).unwrap();
+            t.insert("h7://o/n/thread/short", &[VALUE_VERSION, 1][..])
+                .unwrap();
+        }
+        tx.commit().unwrap();
+        assert!(ix.thread("h7://o/n/thread/bad").is_err());
+        // The batch still lands, the readable thread included.
+        ix.set_heads(&[
+            row("h7://o/n/thread/a", 1),
+            row("h7://o/n/thread/bad", 3),
+            row("h7://o/n/thread/short", 2),
+        ])
+        .unwrap();
+        assert_eq!(
+            ix.thread("h7://o/n/thread/a").unwrap(),
+            Some(row("h7://o/n/thread/a", 1))
+        );
+        assert_eq!(
+            ix.thread("h7://o/n/thread/bad").unwrap(),
+            Some(row("h7://o/n/thread/bad", 3))
+        );
+        assert_eq!(
+            ix.thread("h7://o/n/thread/short").unwrap(),
+            Some(row("h7://o/n/thread/short", 2))
+        );
+        assert_eq!(ix.threads_under("h7://o/n/", 10).unwrap().len(), 3);
     }
 }
