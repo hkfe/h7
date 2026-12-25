@@ -491,8 +491,8 @@ fn mutation(lines: &[String], at: usize, op: u8, pick: usize) -> Vec<String> {
         1 => Some(mutate::write(
             &value,
             Order {
-                reverse_keys: pick % 2 == 0,
-                reverse_arrays: pick % 3 == 0,
+                reverse_keys: pick.is_multiple_of(2),
+                reverse_arrays: pick.is_multiple_of(3),
             },
         )),
         2 => lines[at]

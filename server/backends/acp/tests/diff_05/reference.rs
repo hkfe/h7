@@ -373,16 +373,6 @@ impl Ref05 {
     }
 }
 
-/// The whole of `bytes` through the model.
-pub fn run(bytes: &[u8], session: Option<&str>, max: usize) -> Ref05 {
-    let mut model = Ref05::new(session);
-    for line in frame(bytes, max) {
-        model.framed(line);
-    }
-    model.end();
-    model
-}
-
 /// The options both versions read, as `(id, kind)` pairs.
 pub fn options05(params: &Value) -> Vec<(String, String)> {
     map05::permission_options(params)
