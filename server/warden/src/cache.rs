@@ -36,6 +36,8 @@ impl<S: Eq + Hash + Clone, V> SenderCache<S, V> {
         self.lock().get_mut(sender)?.get(&key).cloned()
     }
 
+    /// Keeps the first value when `key` is already there (a reference collision
+    /// among one sender's tokens); returns false then.
     pub fn insert(&self, sender: &S, key: u64, value: Arc<V>) -> bool {
         let per_sender = self.per_sender;
         let mut inner = self.lock();

@@ -67,3 +67,32 @@ fn a_colliding_key_keeps_the_first_value() {
     assert_eq!(c.len(), 1);
     assert_eq!(c.get(&(0, "a"), 1).as_deref(), Some(&1));
 }
+
+#[test]
+fn zero_bounds_clamp_to_one() {
+    let c: Cache<u8> = SenderCache::new(0, 0);
+    assert!(c.insert(&(0, "a"), 1, Arc::new(1)));
+    assert_eq!(c.get(&(0, "a"), 1).as_deref(), Some(&1));
+    c.insert(&(0, "a"), 2, Arc::new(2));
+    assert!(c.get(&(0, "a"), 1).is_none(), "one entry per sender");
+    c.insert(&(0, "b"), 1, Arc::new(3));
+    assert!(c.get(&(0, "a"), 2).is_none(), "one sender");
+    assert_eq!(c.len(), 1);
+}
+
+#[test]
+fn a_miss_never_creates_a_slot() {
+    let c: Cache<u8> = SenderCache::new(1, 4);
+    c.insert(&(0, "a"), 1, Arc::new(1));
+    assert!(c.get(&(0, "b"), 1).is_none());
+    assert!(
+        c.get(&(0, "a"), 1).is_some(),
+        "a miss by another sender must not evict a"
+    );
+}
+
+#[test]
+fn the_cache_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<SenderCache<(u8, String), u64>>();
+}
