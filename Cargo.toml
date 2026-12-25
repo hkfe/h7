@@ -6,6 +6,7 @@ members = [
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
     "server/kernel",
+    "server/store",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
 exclude = ["devtools/fuzz", "spike"]
@@ -28,8 +29,10 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 prost = "0.14"
 prost-build = "0.14"
 protox = "0.9"
+redb = "5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tantivy = "0.27"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
