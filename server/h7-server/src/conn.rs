@@ -1921,6 +1921,7 @@ fn paged_lines<'a>(
     events: impl Iterator<Item = &'a Event>,
     reply: impl FnOnce(&str, bool) -> String,
 ) -> Vec<String> {
+    let t0 = std::time::Instant::now();
     let events: Vec<String> = events
         .map(|e| {
             let line = serde_json::to_string(e).unwrap_or_else(|_| "null".into());
@@ -1932,6 +1933,8 @@ fn paged_lines<'a>(
             serde_json::to_string(&fitted).unwrap_or_else(|_| "null".into())
         })
         .collect();
+    eprintln!("H7PROF paged serialize {:?}", t0.elapsed());
+    let t0 = std::time::Instant::now();
     // From the end: the reply's part, then the earlier parts.
     let mut parts: Vec<&[String]> = Vec::new();
     let mut end = events.len();
@@ -1957,6 +1960,7 @@ fn paged_lines<'a>(
             list(part)
         ));
     }
+    eprintln!("H7PROF paged join {:?}", t0.elapsed());
     lines
 }
 

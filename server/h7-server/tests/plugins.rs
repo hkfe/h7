@@ -911,7 +911,9 @@ async fn only_a_thread_with_a_chat_hears_that_scripts_reloaded() {
         !sent.iter().any(|m| m["piece"]["kind"] == "notice"),
         "{sent:?}"
     );
-    panic!("DIAG end of test");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        panic!("DIAG end of test");
+    }
 }
 
 /// While a plugin command holds the plugin folder, what it has written so
@@ -1262,7 +1264,9 @@ async fn a_rename_or_pin_reaches_every_window_and_every_list() {
     assert_eq!(attached["session"]["pinned"], true);
     let listed = late.request(json!({"type":"sessions.list"})).await.unwrap();
     assert_eq!(listed["sessions"][0]["name"], "Release prep");
-    panic!("DIAG end of test");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        panic!("DIAG end of test");
+    }
 }
 
 /// The next `ui` piece that `wanted` accepts (others are skipped).

@@ -751,8 +751,10 @@ impl Hub {
         kept: Option<String>,
         since_ms: Option<u64>,
     ) -> String {
+        let pa = std::time::Instant::now();
         let events = session.listen();
         let log = stored_log(&session);
+        eprintln!("H7PROF add stored_log {:?}", pa.elapsed());
         let reopened = !log.is_empty();
         let snapshot = session.snapshot();
         let snapshot_cost = snapshot.status.cost_usd;
@@ -771,7 +773,9 @@ impl Hub {
         let env = session.env();
         // Its PATH (the shell's, or its folder file's) may pick another
         // `claude`: asked now, so a fork at a message need not wait.
+        eprintln!("H7PROF add before probe {:?}", pa.elapsed());
         self.probe_forks_later(Some(session.clone()));
+        eprintln!("H7PROF add after probe {:?}", pa.elapsed());
         let log: Vec<Arc<Event>> = log.into_iter().map(Arc::new).collect();
         let seq = log.len() as u64;
         let log = match snapshot.asleep() {
@@ -786,6 +790,7 @@ impl Hub {
         // Each launch gets H7's MCP server when a plugin serves it tools.
         let tools: Arc<dyn h7_core::McpTools> = self.mcp.clone();
         session.set_mcp(tools, Arc::clone(&thread));
+        eprintln!("H7PROF add before state {:?}", pa.elapsed());
         let mut state = self.state();
         let id = match kept.filter(|id| !state.sessions.contains_key(id)) {
             Some(id) => id,
@@ -846,10 +851,13 @@ impl Hub {
         if held {
             session.hold_queue();
         }
+        eprintln!("H7PROF add inserted {:?}", pa.elapsed());
         self.refresh(&id);
+        eprintln!("H7PROF add refreshed {:?}", pa.elapsed());
         if let Some(session) = self.session(&id) {
             self.plugins.opened(&id, session);
         }
+        eprintln!("H7PROF add opened {:?}", pa.elapsed());
         if reopened {
             // Scripts draw what a reopened chat has (its context, todos and
             // agents) without waiting for its next turn.
@@ -4825,9 +4833,25 @@ fn folder(session: Option<&Session>) -> PathBuf {
 /// todos it had, as live ones are kept. Empty for a dormant session.
 fn stored_log(session: &Session) -> Vec<Event> {
     let cwd = session.status().cwd;
-    let mut log: Vec<Event> = (session.history().iter())
-        .filter_map(|event| events::convert(event, &cwd))
+    let t0 = std::time::Instant::now();
+    let history = session.history();
+    eprintln!(
+        "H7PROF stored_log history {:?} ({} events)",
+        t0.elapsed(),
+        history.len()
+    );
+    let t0 = std::time::Instant::now();
+    let mut log: Vec<Event> = (history.iter())
+        .filter_map(|event| {
+            let t1 = std::time::Instant::now();
+            let out = events::convert(event, &cwd);
+            if t1.elapsed() > std::time::Duration::from_millis(20) {
+                eprintln!("H7PROF stored_log convert one {:?}", t1.elapsed());
+            }
+            out
+        })
         .collect();
+    eprintln!("H7PROF stored_log convert all {:?}", t0.elapsed());
     log.extend(session.agents().iter().map(|agent| {
         events::fit(Event::Agent {
             agent: events::agent(agent),

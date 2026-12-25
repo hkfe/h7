@@ -79,5 +79,7 @@ async fn a_chat_with_a_huge_tool_result_opens_in_parts() {
         .to_string();
     assert!(output.starts_with("zzz") && output.ends_with("more bytes cut]"));
     assert!(output.len() < 1024 * 1024);
-    panic!("DIAG end of test");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        panic!("DIAG end of test");
+    }
 }

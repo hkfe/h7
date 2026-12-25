@@ -160,7 +160,9 @@ async fn a_plugin_drives_a_thread_and_turn_ended_says_what_the_turn_was() {
     let second = toast(&mut client, |t| t.starts_with("ended ")).await;
     assert!(second.ends_with(" interrupted true"), "{second}");
     assert_ne!(turn_id(&second), first_id);
-    panic!("DIAG end of test");
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        panic!("DIAG end of test");
+    }
 }
 
 /// The consent record of `prompter`, the test plugin that attaches a
