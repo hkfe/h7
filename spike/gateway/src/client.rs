@@ -45,6 +45,16 @@ impl Client {
         Ok(Client { sink, stream })
     }
 
+    /// A client over any byte stream framed like the pipe (e.g. one end
+    /// of `tokio::io::duplex` whose other end is `Gateway::serve_io`).
+    pub fn over_io<T>(io: T) -> Self
+    where
+        T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+    {
+        let (sink, stream) = pipe_transport(io);
+        Client { sink, stream }
+    }
+
     pub async fn connect_pipe(name: &str) -> anyhow::Result<Self> {
         let name = name.to_ns_name::<GenericNamespaced>()?;
         let conn = LocalStream::connect(name).await?;
