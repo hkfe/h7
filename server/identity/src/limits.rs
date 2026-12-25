@@ -1,0 +1,300 @@
+//! The frozen 0.6.0 grant facts as plain data, and the only two
+//! operations grants need: `meet` (the narrower of two) and `is_within`.
+//! For limits with the same owner, `c.is_within(p)` is exactly
+//! `c.meet(p) == c`. `meet` keeps `self.owner`, so a caller that combines
+//! limits from different owners must refuse the mismatch itself.
+
+use std::collections::BTreeSet;
+
+use h7_kernel::{MAX_SEGMENT, WorkspaceRef};
+use serde::{Deserialize, Serialize};
+
+/// The tool fact value that means every tool.
+pub const ALL_TOOLS: &str = "*";
+
+/// The one isolation type, owned by `h7-config` (Plan 11a): I2 runs as
+/// I1 in 0.6.0, I3 and I4 are refused (`Level::enforce`).
+pub use h7_config::isolation::{Effective, Enforce, Level};
+
+/// Every isolation level, loosest first.
+pub const ALL_LEVELS: [Level; 5] = Level::ALL;
+
+/// The Biscuit `isolation($n)` fact value.
+#[allow(dead_code)] // used by the Biscuit grants (Plan 4 Task 10)
+pub(crate) fn level_code(level: Level) -> u8 {
+    level.level()
+}
+
+#[allow(dead_code)] // used by the Biscuit grants (Plan 4 Task 10)
+pub(crate) fn level_from_code(code: u8) -> Option<Level> {
+    Level::from_level(code)
+}
+
+/// Which tools a grant allows: all of them, or the named ones.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Tools {
+    All,
+    Only(BTreeSet<String>),
+}
+
+impl Tools {
+    pub fn only<I, S>(names: I) -> Tools
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Tools::Only(names.into_iter().map(Into::into).collect())
+    }
+
+    pub fn allows(&self, name: &str) -> bool {
+        match self {
+            Tools::All => true,
+            Tools::Only(names) => names.contains(name),
+        }
+    }
+
+    pub fn meet(&self, other: &Tools) -> Tools {
+        match (self, other) {
+            (Tools::All, x) | (x, Tools::All) => x.clone(),
+            (Tools::Only(a), Tools::Only(b)) => Tools::Only(a.intersection(b).cloned().collect()),
+        }
+    }
+
+    pub fn is_within(&self, parent: &Tools) -> bool {
+        match (self, parent) {
+            (_, Tools::All) => true,
+            (Tools::All, Tools::Only(_)) => false,
+            (Tools::Only(c), Tools::Only(p)) => c.is_subset(p),
+        }
+    }
+}
+
+/// A workspace handle (`ws://owner/node/name[@rev]`), a folder inside it
+/// (path segments, empty for its root) and whether writes are refused.
+/// The folder is purely lexical; the folder jail resolves real paths.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceScope {
+    pub handle: WorkspaceRef,
+    pub subdir: Vec<String>,
+    pub read_only: bool,
+}
+
+impl WorkspaceScope {
+    pub fn new(handle: &str, subdir: &str, read_only: bool) -> Result<WorkspaceScope, LimitsError> {
+        let handle: WorkspaceRef = handle
+            .parse()
+            .map_err(|_| LimitsError::BadHandle(handle.to_owned()))?;
+        let subdir = if subdir.is_empty() {
+            Vec::new()
+        } else {
+            subdir
+                .split('/')
+                .map(|seg| check_segment(seg, subdir).map(|()| seg.to_owned()))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        Ok(WorkspaceScope {
+            handle,
+            subdir,
+            read_only,
+        })
+    }
+
+    /// The folder as `a/b`, `""` for the workspace root.
+    pub fn subdir_path(&self) -> String {
+        self.subdir.join("/")
+    }
+
+    /// Same workspace, the deeper folder when one holds the other, and
+    /// read-only if either is. `None` when they share nothing.
+    pub fn meet(&self, other: &WorkspaceScope) -> Option<WorkspaceScope> {
+        let handle = handle_meet(&self.handle, &other.handle)?;
+        let subdir = if other.subdir.starts_with(&self.subdir) {
+            other.subdir.clone()
+        } else if self.subdir.starts_with(&other.subdir) {
+            self.subdir.clone()
+        } else {
+            return None;
+        };
+        Some(WorkspaceScope {
+            handle,
+            subdir,
+            read_only: self.read_only || other.read_only,
+        })
+    }
+
+    pub fn is_within(&self, parent: &WorkspaceScope) -> bool {
+        handle_within(&self.handle, &parent.handle)
+            && self.subdir.starts_with(&parent.subdir)
+            && (self.read_only || !parent.read_only)
+    }
+}
+
+/// A pinned revision is within the live handle; otherwise only equal
+/// handles are.
+fn handle_within(child: &WorkspaceRef, parent: &WorkspaceRef) -> bool {
+    child == parent || (parent.rev().is_none() && child.latest() == *parent)
+}
+
+fn handle_meet(a: &WorkspaceRef, b: &WorkspaceRef) -> Option<WorkspaceRef> {
+    if handle_within(a, b) {
+        Some(a.clone())
+    } else if handle_within(b, a) {
+        Some(b.clone())
+    } else {
+        None
+    }
+}
+
+/// The frozen 0.6.0 grant facts. The JSON form (attenuation block
+/// context) is frozen wire form: unknown fields are refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    /// Owner name as in `h7://<owner>/...`, Plan 1A segment rules.
+    pub owner: String,
+    pub tools: Tools,
+    /// `None`: no file access.
+    pub workspace: Option<WorkspaceScope>,
+    /// `None`: unlimited.
+    pub token_budget: Option<u64>,
+    /// `None`: unlimited.
+    pub wall_budget_ms: Option<u64>,
+    /// Children at once; `None`: unlimited.
+    pub concurrency: Option<u32>,
+    pub isolation: Level,
+    /// Unix seconds.
+    pub expires_at: u64,
+}
+
+impl Limits {
+    /// The narrower of the two, field by field. Keeps `self.owner`.
+    pub fn meet(&self, other: &Limits) -> Limits {
+        Limits {
+            owner: self.owner.clone(),
+            tools: self.tools.meet(&other.tools),
+            workspace: match (&self.workspace, &other.workspace) {
+                (Some(a), Some(b)) => a.meet(b),
+                _ => None,
+            },
+            token_budget: min_opt(self.token_budget, other.token_budget),
+            wall_budget_ms: min_opt(self.wall_budget_ms, other.wall_budget_ms),
+            concurrency: min_opt(self.concurrency, other.concurrency),
+            isolation: self.isolation.max(other.isolation),
+            expires_at: self.expires_at.min(other.expires_at),
+        }
+    }
+
+    /// True when every fact is at most the parent's and the owner matches.
+    pub fn is_within(&self, parent: &Limits) -> bool {
+        self.owner == parent.owner
+            && self.tools.is_within(&parent.tools)
+            && match (&self.workspace, &parent.workspace) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(c), Some(p)) => c.is_within(p),
+            }
+            && le_opt(self.token_budget, parent.token_budget)
+            && le_opt(self.wall_budget_ms, parent.wall_budget_ms)
+            && le_opt(self.concurrency, parent.concurrency)
+            && self.isolation >= parent.isolation
+            && self.expires_at <= parent.expires_at
+    }
+
+    /// Checks what serde cannot: owner and tool names, that the workspace
+    /// belongs to the owner, and that numbers fit a Biscuit integer.
+    pub fn validate(&self) -> Result<(), LimitsError> {
+        const MAX: u64 = i64::MAX.unsigned_abs();
+        if self.owner.is_empty() {
+            return Err(LimitsError::NoOwner);
+        }
+        if !is_segment(&self.owner) {
+            return Err(LimitsError::BadOwner(self.owner.clone()));
+        }
+        if let Tools::Only(names) = &self.tools
+            && let Some(bad) = names.iter().find(|n| {
+                n.is_empty() || n.as_str() == ALL_TOOLS || n.chars().any(char::is_control)
+            })
+        {
+            return Err(LimitsError::BadTool(bad.clone()));
+        }
+        if let Some(ws) = &self.workspace {
+            if ws.handle.owner() != self.owner {
+                return Err(LimitsError::OwnerMismatch(ws.handle.to_string()));
+            }
+            let whole = ws.subdir_path();
+            for seg in &ws.subdir {
+                check_segment(seg, &whole)?;
+            }
+        }
+        if self.token_budget.is_some_and(|n| n > MAX) {
+            return Err(LimitsError::TooLarge("token_budget"));
+        }
+        if self.wall_budget_ms.is_some_and(|n| n > MAX) {
+            return Err(LimitsError::TooLarge("wall_budget_ms"));
+        }
+        if self.expires_at > MAX {
+            return Err(LimitsError::TooLarge("expires_at"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitsError {
+    #[error("h7/bad_workspace_handle: {0:?} is not ws://owner/node/name[@rev]")]
+    BadHandle(String),
+    #[error("h7/bad_workspace_subdir: {0:?} must be plain folder names joined by /")]
+    BadSubdir(String),
+    #[error("h7/bad_tool_name: {0:?}")]
+    BadTool(String),
+    #[error("h7/grant_no_owner: a grant needs an owner")]
+    NoOwner,
+    #[error("h7/grant_bad_owner: {0:?} must be 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
+    BadOwner(String),
+    #[error("h7/grant_owner_mismatch: workspace {0} belongs to another owner")]
+    OwnerMismatch(String),
+    #[error("h7/grant_value_too_large: {0} is over i64::MAX")]
+    TooLarge(&'static str),
+}
+
+fn min_opt<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (None, x) | (x, None) => x,
+        (Some(a), Some(b)) => Some(a.min(b)),
+    }
+}
+
+fn le_opt<T: Ord + Copy>(child: Option<T>, parent: Option<T>) -> bool {
+    match (child, parent) {
+        (_, None) => true,
+        (None, Some(_)) => false,
+        (Some(c), Some(p)) => c <= p,
+    }
+}
+
+/// Plan 1A's address segment rule (1 to `MAX_SEGMENT` of
+/// `A-Z a-z 0-9 - _ . ~`, not `.` or `..`), which owner names follow; a
+/// test checks parity with `Address::new`.
+fn is_segment(s: &str) -> bool {
+    (1..=MAX_SEGMENT).contains(&s.len())
+        && s != "."
+        && s != ".."
+        && s
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+
+fn check_segment(seg: &str, whole: &str) -> Result<(), LimitsError> {
+    let ok = !seg.is_empty()
+        && seg != "."
+        && seg != ".."
+        && !seg.contains(['\\', ':'])
+        && !seg.chars().any(char::is_control);
+    if ok {
+        Ok(())
+    } else {
+        Err(LimitsError::BadSubdir(whole.to_owned()))
+    }
+}
