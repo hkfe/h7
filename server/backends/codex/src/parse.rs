@@ -38,7 +38,11 @@ pub struct CodexParser {
 impl CodexParser {
     /// `thread`: the thread resumed, if known; else the first one seen.
     pub fn new(thread: Option<String>, context_tokens: u64) -> CodexParser {
-        CodexParser { mapper: Mapper::with_context(context_tokens), thread, ..CodexParser::default() }
+        CodexParser {
+            mapper: Mapper::with_context(context_tokens),
+            thread,
+            ..CodexParser::default()
+        }
     }
 
     pub fn thread_id(&self) -> Option<&str> {
@@ -114,7 +118,12 @@ impl CodexParser {
 
     /// This thread's events; its turn's end also ends the children that
     /// end with it.
-    fn main_events(&mut self, method: &str, params: &Value, bodies: Vec<EventBody>) -> Vec<BackendEvent> {
+    fn main_events(
+        &mut self,
+        method: &str,
+        params: &Value,
+        bodies: Vec<EventBody>,
+    ) -> Vec<BackendEvent> {
         let mut out = Vec::new();
         for body in bodies {
             if method == "turn/completed"
@@ -144,8 +153,10 @@ impl CodexParser {
                 _ => {}
             }
         }
-        let mut out: Vec<BackendEvent> =
-            bodies.into_iter().map(|body| BackendEvent::sub(agent.clone(), body)).collect();
+        let mut out: Vec<BackendEvent> = bodies
+            .into_iter()
+            .map(|body| BackendEvent::sub(agent.clone(), body))
+            .collect();
         if method == "item/completed" {
             out.extend(self.collab(Some(agent), &params["item"]));
         }
@@ -192,7 +203,10 @@ impl CodexParser {
                         Some(TurnStatus::Interrupted) => SubagentStatus::Stopped,
                         _ => SubagentStatus::Completed,
                     };
-                    out.extend(self.agents.task_ended(&AgentId::new(id), status, &child.last_text));
+                    out.extend(
+                        self.agents
+                            .task_ended(&AgentId::new(id), status, &child.last_text),
+                    );
                 }
                 // Its own agents ended with it.
                 self.prune();
@@ -205,7 +219,8 @@ impl CodexParser {
     /// Forgets the children whose agents have ended.
     fn prune(&mut self) {
         let agents = &self.agents;
-        self.children.retain(|id, _| agents.is_open(&AgentId::new(id.as_str())));
+        self.children
+            .retain(|id, _| agents.is_open(&AgentId::new(id.as_str())));
     }
 
     /// Whether a notification is this parser's thread's; learns the thread
@@ -232,7 +247,12 @@ impl CodexParser {
 
 /// A prompt's first line, cut to [`DESCRIPTION`] characters.
 fn describe(prompt: &Value) -> String {
-    let line = prompt.as_str().unwrap_or_default().lines().next().unwrap_or_default();
+    let line = prompt
+        .as_str()
+        .unwrap_or_default()
+        .lines()
+        .next()
+        .unwrap_or_default();
     line.chars().take(DESCRIPTION).collect()
 }
 
