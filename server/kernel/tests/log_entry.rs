@@ -5,8 +5,8 @@
 
 use bytes::Bytes;
 use h7_kernel::{
-    Address, ChainError, ChainHead, DecodeError, Hash, LogEntry, MsgId, entry_hash, genesis_hash, pb,
-    taint, verify_chain,
+    Address, ChainError, ChainHead, DecodeError, Hash, LogEntry, MsgId, entry_hash, genesis_hash,
+    pb, taint, verify_chain,
 };
 use proptest::prelude::*;
 
@@ -50,10 +50,16 @@ fn genesis_is_bound_to_the_thread() {
     let g = genesis_hash(&thread());
     assert_eq!(
         g,
-        Hash(blake3::derive_key("h7 2026-12-25 log genesis v1", b"h7://you/laptop/thread/42"))
+        Hash(blake3::derive_key(
+            "h7 2026-12-25 log genesis v1",
+            b"h7://you/laptop/thread/42"
+        ))
     );
     assert_ne!(g, Hash::ZERO);
-    assert_ne!(g, genesis_hash(&"h7://you/laptop/thread/43".parse().unwrap()));
+    assert_ne!(
+        g,
+        genesis_hash(&"h7://you/laptop/thread/43".parse().unwrap())
+    );
     assert_eq!(ChainHead::genesis(&thread()), ChainHead { seq: 0, hash: g });
 }
 
@@ -61,7 +67,12 @@ fn genesis_is_bound_to_the_thread() {
 fn taint_bits_are_frozen() {
     assert_eq!(taint::CLEAN, 0);
     assert_eq!(
-        [taint::WEB, taint::OUTSIDE_WORKSPACE, taint::OTHER_AGENT, taint::PLUGIN],
+        [
+            taint::WEB,
+            taint::OUTSIDE_WORKSPACE,
+            taint::OTHER_AGENT,
+            taint::PLUGIN
+        ],
         [1, 2, 4, 8]
     );
 }
@@ -70,9 +81,18 @@ fn taint_bits_are_frozen() {
 fn verify_chain_accepts_a_linked_log() {
     let stored = chain();
     let head = verify_chain(ChainHead::genesis(&thread()), &stored).unwrap();
-    assert_eq!(head, ChainHead { seq: 3, hash: entry_hash(&stored[2]) });
+    assert_eq!(
+        head,
+        ChainHead {
+            seq: 3,
+            hash: entry_hash(&stored[2])
+        }
+    );
     // Catch-up: "I have up to #1 with hash h".
-    let after_one = ChainHead { seq: 1, hash: entry_hash(&stored[0]) };
+    let after_one = ChainHead {
+        seq: 1,
+        hash: entry_hash(&stored[0]),
+    };
     assert_eq!(verify_chain(after_one, &stored[1..]).unwrap(), head);
     assert_eq!(verify_chain(head, &Vec::<Vec<u8>>::new()).unwrap(), head);
 }
@@ -91,14 +111,38 @@ fn verify_chain_detects_every_field_change() {
     let stored = chain();
     let two = LogEntry::decode(&stored[1]).unwrap();
     for changed in [
-        LogEntry { seq: 9, ..two.clone() },
-        LogEntry { prev_hash: Hash::of(b"x"), ..two.clone() },
-        LogEntry { time_ms: two.time_ms + 1, ..two.clone() },
-        LogEntry { cause: Some(MsgId::from_u128(1)), ..two.clone() },
-        LogEntry { actor: thread().child("agent", "7").unwrap(), ..two.clone() },
-        LogEntry { kind: "turn_end".into(), ..two.clone() },
-        LogEntry { taint: taint::WEB, ..two.clone() },
-        LogEntry { payload: Bytes::from_static(b"ho"), ..two.clone() },
+        LogEntry {
+            seq: 9,
+            ..two.clone()
+        },
+        LogEntry {
+            prev_hash: Hash::of(b"x"),
+            ..two.clone()
+        },
+        LogEntry {
+            time_ms: two.time_ms + 1,
+            ..two.clone()
+        },
+        LogEntry {
+            cause: Some(MsgId::from_u128(1)),
+            ..two.clone()
+        },
+        LogEntry {
+            actor: thread().child("agent", "7").unwrap(),
+            ..two.clone()
+        },
+        LogEntry {
+            kind: "turn_end".into(),
+            ..two.clone()
+        },
+        LogEntry {
+            taint: taint::WEB,
+            ..two.clone()
+        },
+        LogEntry {
+            payload: Bytes::from_static(b"ho"),
+            ..two.clone()
+        },
     ] {
         let mut tampered = stored.clone();
         tampered[1] = changed.encode_to_vec();
@@ -143,7 +187,10 @@ fn rejects_bad_protobuf() {
     assert!(matches!(LogEntry::try_from(p), Err(DecodeError::Hash(_))));
     let mut p = pb::LogEntry::from(&entry(1, Hash::ZERO));
     p.actor = "x".into();
-    assert!(matches!(LogEntry::try_from(p), Err(DecodeError::Address(_))));
+    assert!(matches!(
+        LogEntry::try_from(p),
+        Err(DecodeError::Address(_))
+    ));
     let mut p = pb::LogEntry::from(&entry(1, Hash::ZERO));
     p.cause = Bytes::from_static(&[9]);
     assert!(matches!(LogEntry::try_from(p), Err(DecodeError::Id(_))));
@@ -160,16 +207,21 @@ fn any_entry() -> impl Strategy<Value = LogEntry> {
         any::<u32>(),
         prop::collection::vec(any::<u8>(), 0..64),
     )
-        .prop_map(|(seq, prev, time_ms, cause, id, kind, taint, payload)| LogEntry {
-            seq,
-            prev_hash: Hash(prev),
-            time_ms,
-            cause: cause.map(MsgId::from_u128),
-            actor: Address::new("you", "laptop").unwrap().child("thread", &id).unwrap(),
-            kind,
-            taint,
-            payload: Bytes::from(payload),
-        })
+        .prop_map(
+            |(seq, prev, time_ms, cause, id, kind, taint, payload)| LogEntry {
+                seq,
+                prev_hash: Hash(prev),
+                time_ms,
+                cause: cause.map(MsgId::from_u128),
+                actor: Address::new("you", "laptop")
+                    .unwrap()
+                    .child("thread", &id)
+                    .unwrap(),
+                kind,
+                taint,
+                payload: Bytes::from(payload),
+            },
+        )
 }
 
 proptest! {

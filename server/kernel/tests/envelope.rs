@@ -31,7 +31,12 @@ fn new_fills_defaults() {
 
 #[test]
 fn map_payload_keeps_header() {
-    let e = Envelope::new(Kind::Event, a("h7://you/laptop/thread/1"), a("h7://you/laptop/svc/files"), 7u32);
+    let e = Envelope::new(
+        Kind::Event,
+        a("h7://you/laptop/thread/1"),
+        a("h7://you/laptop/svc/files"),
+        7u32,
+    );
     let id = e.id;
     let mapped = e.map_payload(|n| Bytes::from(n.to_string()));
     assert_eq!(mapped.id, id);
@@ -41,7 +46,15 @@ fn map_payload_keeps_header() {
 #[test]
 fn kind_names() {
     let names = [
-        "call", "reply", "event", "stream_open", "stream_chunk", "stream_close", "ack", "busy", "cancel",
+        "call",
+        "reply",
+        "event",
+        "stream_open",
+        "stream_chunk",
+        "stream_close",
+        "ack",
+        "busy",
+        "cancel",
     ];
     for (kind, name) in Kind::ALL.into_iter().zip(names) {
         assert_eq!(kind.as_str(), name);
@@ -53,7 +66,12 @@ fn kind_names() {
 
 #[test]
 fn rejects_bad_protobuf() {
-    let good = Envelope::new(Kind::Ack, a("h7://you/laptop"), a("h7://you/desktop"), Bytes::new());
+    let good = Envelope::new(
+        Kind::Ack,
+        a("h7://you/laptop"),
+        a("h7://you/desktop"),
+        Bytes::new(),
+    );
     let mut p = pb::Envelope::from(&good);
     p.kind = 0;
     assert!(matches!(Envelope::try_from(p), Err(DecodeError::Kind(0))));
@@ -65,17 +83,30 @@ fn rejects_bad_protobuf() {
     assert!(matches!(Envelope::try_from(p), Err(DecodeError::Id(_))));
     let mut p = pb::Envelope::from(&good);
     p.from = "nope".into();
-    assert!(matches!(Envelope::try_from(p), Err(DecodeError::Address(_))));
+    assert!(matches!(
+        Envelope::try_from(p),
+        Err(DecodeError::Address(_))
+    ));
     let mut p = pb::Envelope::from(&good);
     p.cause = Bytes::from_static(&[1]);
     assert!(matches!(Envelope::try_from(p), Err(DecodeError::Id(_))));
-    assert!(matches!(Envelope::decode(&[0xff]), Err(DecodeError::Protobuf(_))));
+    assert!(matches!(
+        Envelope::decode(&[0xff]),
+        Err(DecodeError::Protobuf(_))
+    ));
 }
 
 fn address() -> impl Strategy<Value = Address> {
-    ("[a-z0-9]{1,8}", "[a-z0-9]{1,8}", prop::collection::vec("[0-9]{1,6}", 0..3)).prop_map(|(o, n, ids)| {
-        ids.iter().fold(Address::new(&o, &n).unwrap(), |x, id| x.child("thread", id).unwrap())
-    })
+    (
+        "[a-z0-9]{1,8}",
+        "[a-z0-9]{1,8}",
+        prop::collection::vec("[0-9]{1,6}", 0..3),
+    )
+        .prop_map(|(o, n, ids)| {
+            ids.iter().fold(Address::new(&o, &n).unwrap(), |x, id| {
+                x.child("thread", id).unwrap()
+            })
+        })
 }
 
 fn grant() -> impl Strategy<Value = Grant> {

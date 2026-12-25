@@ -43,17 +43,32 @@ fn log_entry_json() -> String {
 #[test]
 fn envelope_golden() {
     assert_eq!(envelope().to_canonical_json(), ENVELOPE_JSON);
-    assert_eq!(Envelope::from_canonical_json(ENVELOPE_JSON).unwrap(), envelope());
+    assert_eq!(
+        Envelope::from_canonical_json(ENVELOPE_JSON).unwrap(),
+        envelope()
+    );
 }
 
 #[test]
 fn envelope_grant_and_cause_forms() {
-    let e = Envelope { grant: Grant::None, cause: None, payload: Bytes::new(), kind: Kind::StreamOpen, ..envelope() };
+    let e = Envelope {
+        grant: Grant::None,
+        cause: None,
+        payload: Bytes::new(),
+        kind: Kind::StreamOpen,
+        ..envelope()
+    };
     let json = e.to_canonical_json();
     assert!(json.contains(r#""kind":"stream_open""#), "{json}");
-    assert!(json.contains(r#""grant":null,"cause":null,"payload_hex":"""#), "{json}");
+    assert!(
+        json.contains(r#""grant":null,"cause":null,"payload_hex":"""#),
+        "{json}"
+    );
     assert_eq!(Envelope::from_canonical_json(&json).unwrap(), e);
-    let e = Envelope { grant: Grant::Token(Bytes::from_static(&[0x0b, 0x1c])), ..envelope() };
+    let e = Envelope {
+        grant: Grant::Token(Bytes::from_static(&[0x0b, 0x1c])),
+        ..envelope()
+    };
     let json = e.to_canonical_json();
     assert!(json.contains(r#""grant":{"token":"0b1c"}"#), "{json}");
     assert_eq!(Envelope::from_canonical_json(&json).unwrap(), e);
@@ -61,11 +76,21 @@ fn envelope_grant_and_cause_forms() {
 
 #[test]
 fn u64_values_are_strings() {
-    let e = Envelope { grant: Grant::Ref(u64::MAX), ..envelope() };
+    let e = Envelope {
+        grant: Grant::Ref(u64::MAX),
+        ..envelope()
+    };
     let json = e.to_canonical_json();
-    assert!(json.contains(r#""grant":{"ref":"18446744073709551615"}"#), "{json}");
+    assert!(
+        json.contains(r#""grant":{"ref":"18446744073709551615"}"#),
+        "{json}"
+    );
     assert_eq!(Envelope::from_canonical_json(&json).unwrap(), e);
-    let entry = LogEntry { seq: u64::MAX, time_ms: u64::MAX, ..log_entry() };
+    let entry = LogEntry {
+        seq: u64::MAX,
+        time_ms: u64::MAX,
+        ..log_entry()
+    };
     let json = entry.to_canonical_json();
     assert!(json.contains(r#""seq":"18446744073709551615""#), "{json}");
     assert_eq!(LogEntry::from_canonical_json(&json).unwrap(), entry);
@@ -74,7 +99,10 @@ fn u64_values_are_strings() {
 #[test]
 fn log_entry_golden() {
     assert_eq!(log_entry().to_canonical_json(), log_entry_json());
-    assert_eq!(LogEntry::from_canonical_json(&log_entry_json()).unwrap(), log_entry());
+    assert_eq!(
+        LogEntry::from_canonical_json(&log_entry_json()).unwrap(),
+        log_entry()
+    );
 }
 
 #[test]
@@ -96,13 +124,24 @@ fn strings_are_escaped() {
 #[test]
 fn rejects_bad_json() {
     let bad_kind = ENVELOPE_JSON.replace(r#""call""#, r#""shout""#);
-    assert!(matches!(Envelope::from_canonical_json(&bad_kind), Err(DecodeError::KindName(k)) if k == "shout"));
+    assert!(
+        matches!(Envelope::from_canonical_json(&bad_kind), Err(DecodeError::KindName(k)) if k == "shout")
+    );
     let bad_payload = ENVELOPE_JSON.replace(r#""dead""#, r#""DEAD""#);
-    assert!(matches!(Envelope::from_canonical_json(&bad_payload), Err(DecodeError::Hex("payload_hex"))));
+    assert!(matches!(
+        Envelope::from_canonical_json(&bad_payload),
+        Err(DecodeError::Hex("payload_hex"))
+    ));
     let bad_id = ENVELOPE_JSON.replace("00000000000100000000000000000002", "xyz");
-    assert!(matches!(Envelope::from_canonical_json(&bad_id), Err(DecodeError::Id(_))));
+    assert!(matches!(
+        Envelope::from_canonical_json(&bad_id),
+        Err(DecodeError::Id(_))
+    ));
     let bad_ref = ENVELOPE_JSON.replace(r#"{"ref":"3"}"#, r#"{"ref":"03"}"#);
-    assert!(matches!(Envelope::from_canonical_json(&bad_ref), Err(DecodeError::Int("grant.ref"))));
+    assert!(matches!(
+        Envelope::from_canonical_json(&bad_ref),
+        Err(DecodeError::Int("grant.ref"))
+    ));
     // Strict shape: unknown key, missing keys, a numeric u64, the old key name.
     for bad in [
         ENVELOPE_JSON.replace(r#"{"ver":1"#, r#"{"extra":0,"ver":1"#),
@@ -111,13 +150,31 @@ fn rejects_bad_json() {
         ENVELOPE_JSON.replace(r#"{"ref":"3"}"#, r#"{"ref":3}"#),
         ENVELOPE_JSON.replace("payload_hex", "payload"),
     ] {
-        assert!(matches!(Envelope::from_canonical_json(&bad), Err(DecodeError::Json(_))), "{bad}");
+        assert!(
+            matches!(
+                Envelope::from_canonical_json(&bad),
+                Err(DecodeError::Json(_))
+            ),
+            "{bad}"
+        );
     }
-    assert!(matches!(LogEntry::from_canonical_json("{}"), Err(DecodeError::Json(_))));
+    assert!(matches!(
+        LogEntry::from_canonical_json("{}"),
+        Err(DecodeError::Json(_))
+    ));
     let numeric_seq = log_entry_json().replace(r#""seq":"1""#, r#""seq":1"#);
-    assert!(matches!(LogEntry::from_canonical_json(&numeric_seq), Err(DecodeError::Json(_))));
+    assert!(matches!(
+        LogEntry::from_canonical_json(&numeric_seq),
+        Err(DecodeError::Json(_))
+    ));
     for seq in ["01", "+1", "", "1e3"] {
         let bad = log_entry_json().replace(r#""seq":"1""#, &format!(r#""seq":"{seq}""#));
-        assert!(matches!(LogEntry::from_canonical_json(&bad), Err(DecodeError::Int("seq"))), "{bad}");
+        assert!(
+            matches!(
+                LogEntry::from_canonical_json(&bad),
+                Err(DecodeError::Int("seq"))
+            ),
+            "{bad}"
+        );
     }
 }
