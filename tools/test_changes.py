@@ -305,6 +305,15 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(runs([path]), set(), path)
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
 
+    def test_the_spike_workspace_plans_no_job(self):
+        # spike/ is its own excluded workspace; the devbox run gates it.
+        paths = ["spike/Cargo.toml", "spike/Cargo.lock", "spike/core/build.rs", "spike/core/src/lib.rs"]
+        self.assertEqual(runs(paths), set())
+        self.assertFalse(changes.plan("pull_request", paths, [])["build"])
+        for path in paths:
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
+        self.assertIn("rust", runs(paths + ["server/h7-core/src/lib.rs"]))
+
     def test_h7_snap_runs_rust(self):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
         self.assertIn("rust", runs(["devtools/h7-snap/fonts/OFL.txt"]))

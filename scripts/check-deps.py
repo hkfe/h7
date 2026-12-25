@@ -34,7 +34,8 @@ true` (through the root [workspace.dependencies]).
     R8  the root `members` is exactly the folders under protocol/, server/,
         clients/ and devtools/ that hold a tracked Cargo.toml, except the
         excluded cargo-fuzz workspace; no other Cargo.toml is tracked
-        except the root's
+        except the root's and, when the root excludes it, the throwaway
+        0.6.0 spike workspace under spike/ (SPIKE)
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
     R10 h7-core has no normal or build dependency on a driver crate
@@ -120,6 +121,9 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
 ALLOW: dict[tuple[str, str], str] = {}
 
 CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/")
+# The 0.6.0 spike's own workspace: throwaway prototypes the root excludes.
+# Its manifests are allowed only while the root's exclude lists it.
+SPIKE = "spike"
 DEP_KINDS = ("dependencies", "dev-dependencies", "build-dependencies")
 TS_EXTENSIONS = (".ts", ".tsx", ".js", ".mjs")
 
@@ -315,6 +319,8 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     problems += _indirect_drivers(by_dir)
     # R8: members against the tracked manifests.
     manifests = {posixpath.dirname(f) for f in files if posixpath.basename(f) == "Cargo.toml" and f != "Cargo.toml"}
+    if SPIKE in workspace.get("exclude", []):
+        manifests = {d for d in manifests if d != SPIKE and not d.startswith(SPIKE + "/")}
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
     for d in sorted(manifests - expected):
         problems.append(
