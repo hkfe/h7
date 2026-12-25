@@ -14,13 +14,18 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Writes `path` whole (see the module's doc). The new file is private to
-/// its owner on Unix, whatever the one it replaces was.
+/// its owner on Unix, whatever the one it replaces was. The rename itself
+/// is durable only after [`sync_dir`] on `path`'s directory: callers that
+/// need it call that, once per batch of writes to one directory.
+///
+/// Blocking (it may sleep, see [`replace`]): call it off the async runtime.
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_checked(path, bytes, || Ok(()))
 }
 
 /// [`write`], calling `before_rename` once the temporary file is synced:
 /// an error from it fails the write like any other, the old file kept.
+/// As with [`write`], the rename is durable only after [`sync_dir`].
 pub fn write_checked(
     path: &Path,
     bytes: &[u8],
@@ -172,7 +177,9 @@ fn new_temp(path: &Path, next: &AtomicU64) -> io::Result<(PathBuf, fs::File)> {
 
 /// Removes temporary files in `dir` left by killed writers, for the files
 /// `ours` says yes to (by name). Any other file is left alone, and errors
-/// are ignored: this is best effort.
+/// are ignored: this is best effort. Call it only before any writer for
+/// `dir` starts: it does not know a live writer's temporary file from a
+/// dead one's, and removing a live one fails that write (`NotFound`).
 pub fn remove_temps(dir: &Path, ours: impl Fn(&str) -> bool) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
@@ -215,16 +222,41 @@ pub fn sync_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Renames `from` over `to`. On Windows another program (an indexer, an
-/// antivirus) may hold `to` open for a moment: the rename is tried again a
-/// few times, waiting a little longer each time.
+/// antivirus) may hold `to` open for a moment: the rename is tried again
+/// up to [`RENAME_RETRIES`] times, waiting a little longer each time (about
+/// 1.1 s in all). A directory at `to` fails at once, not after the waits.
+///
+/// Blocking (`std::thread::sleep`): call it off the async runtime, from
+/// `spawn_blocking` or the store's own thread, never on a tokio worker.
 pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    replace_with(
+        from,
+        to,
+        cfg!(windows),
+        |a, b| fs::rename(a, b),
+        std::thread::sleep,
+    )
+}
+
+/// How many times [`replace`] tries a held-open rename again.
+pub const RENAME_RETRIES: u64 = 10;
+
+/// [`replace`] with the rename and the wait passed in, and retrying only
+/// when `retry` (Windows) says so, so the loop can be tested anywhere.
+fn replace_with(
+    from: &Path,
+    to: &Path,
+    retry: bool,
+    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> io::Result<()> {
     let mut tries = 0;
     loop {
-        match fs::rename(from, to) {
+        match rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e) if cfg!(windows) && tries < 10 && held_open(&e) => {
+            Err(e) if retry && tries < RENAME_RETRIES && held_open(&e) && !to.is_dir() => {
                 tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20 * tries));
+                sleep(std::time::Duration::from_millis(20 * tries));
             }
             Err(e) => return Err(e),
         }
@@ -333,6 +365,12 @@ mod tests {
         assert_eq!(mode(&private), 0o600);
         write_keeping_mode(&shared, b"new", || Ok(())).unwrap();
         assert_eq!(mode(&shared), 0o644);
+        let fresh = dir.path().join("fresh.toml");
+        write_keeping_mode(&fresh, b"new", || Ok(())).unwrap();
+        assert_eq!(mode(&fresh), 0o600);
+        let unsynced = dir.path().join("hook");
+        write_unsynced_keeping_mode(&unsynced, b"new").unwrap();
+        assert_eq!(mode(&unsynced), 0o600);
     }
 
     #[test]
@@ -390,11 +428,101 @@ mod tests {
     }
 
     #[test]
-    fn a_file_another_program_holds_open_is_tried_again() {
+    fn held_open_files_are_recognised() {
         assert!(held_open(&io::ErrorKind::PermissionDenied.into()));
         assert!(held_open(&io::Error::from_raw_os_error(32)));
         assert!(held_open(&io::Error::from_raw_os_error(33)));
         assert!(!held_open(&io::ErrorKind::NotFound.into()));
+    }
+
+    /// Runs `replace_with` (retrying) over a rename that answers from
+    /// `answers` in turn; returns the result, the renames and the waits.
+    fn replace_counting(
+        to: &Path,
+        answers: impl Fn(u64) -> io::Result<()>,
+    ) -> (io::Result<()>, u64, Vec<u64>) {
+        let (mut renames, mut waits) = (0, Vec::new());
+        let done = replace_with(
+            Path::new("from"),
+            to,
+            true,
+            |_, _| {
+                renames += 1;
+                answers(renames)
+            },
+            |d| waits.push(d.as_millis() as u64),
+        );
+        (done, renames, waits)
+    }
+
+    #[test]
+    fn a_file_held_open_for_a_moment_is_renamed_on_a_later_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let (done, renames, waits) = replace_counting(&dir.path().join("f"), |n| {
+            if n < 3 {
+                Err(io::Error::from_raw_os_error(32))
+            } else {
+                Ok(())
+            }
+        });
+        done.unwrap();
+        assert_eq!(renames, 3);
+        assert_eq!(waits, [20, 40]);
+    }
+
+    #[test]
+    fn a_file_held_open_for_good_fails_after_the_last_try() {
+        let dir = tempfile::tempdir().unwrap();
+        let (done, renames, waits) = replace_counting(&dir.path().join("f"), |_| {
+            Err(io::Error::from_raw_os_error(32))
+        });
+        assert_eq!(done.unwrap_err().raw_os_error(), Some(32));
+        assert_eq!(renames, RENAME_RETRIES + 1);
+        assert_eq!(waits.len() as u64, RENAME_RETRIES);
+        assert_eq!(waits.iter().sum::<u64>(), 1100);
+    }
+
+    #[test]
+    fn other_rename_errors_and_directories_are_not_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (done, renames, waits) = replace_counting(&dir.path().join("f"), |_| {
+            Err(io::ErrorKind::NotFound.into())
+        });
+        assert_eq!(done.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!((renames, waits.len()), (1, 0));
+        let (done, renames, waits) =
+            replace_counting(dir.path(), |_| Err(io::ErrorKind::PermissionDenied.into()));
+        assert_eq!(done.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!((renames, waits.len()), (1, 0));
+    }
+
+    #[test]
+    fn a_failed_rename_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("taken");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("inside"), "x").unwrap();
+        assert!(write(&path, b"new").is_err());
+        assert_eq!(files(dir.path()), ["taken"]);
+        assert_eq!(files(&path), ["inside"]);
+    }
+
+    #[test]
+    fn a_temporary_name_taken_too_often_gives_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f.json");
+        for n in 0..4 {
+            let stale = format!("f.json.{}-{n}.tmp", std::process::id());
+            fs::write(dir.path().join(stale), "old").unwrap();
+        }
+        let failed = new_temp(&path, &AtomicU64::new(0)).unwrap_err();
+        assert_eq!(failed.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(files(dir.path()).len(), 4);
+    }
+
+    #[test]
+    fn a_write_to_a_root_fails_without_a_panic() {
+        assert!(write(Path::new("/"), b"x").is_err());
     }
 
     #[test]
