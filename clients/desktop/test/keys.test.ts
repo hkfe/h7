@@ -5,14 +5,14 @@ import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
-import { boxKey, closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, keyNames, listStep, placeOf, pluginKey, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
+import { boxKey, closesPicker, closesShortcuts, closesTasks, copyKey, isScroll, foldKey, keyNames, listStep, placeOf, pluginKey, type Pressed, recentAt, reloads, resizeOf, SHORTCUTS, windowKey, withCommand } from "../src/ui/keys"
 
 const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
 const ctrl = (key: string, more: Partial<Pressed> = {}) => press(key, { ctrlKey: true, ...more })
 const cmd = (key: string, more: Partial<Pressed> = {}) => press(key, { metaKey: true, ...more })
 
 /** The names of the keys in the list, as a KeyboardEvent has them. */
-const NAMED: Record<string, string> = { up: "ArrowUp", down: "ArrowDown", pgup: "PageUp", pgdn: "PageDown", home: "Home", end: "End", tab: "Tab", esc: "Escape", enter: "Enter", plus: "+", minus: "-" }
+const NAMED: Record<string, string> = { left: "ArrowLeft", right: "ArrowRight", up: "ArrowUp", down: "ArrowDown", pgup: "PageUp", pgdn: "PageDown", home: "Home", end: "End", tab: "Tab", esc: "Escape", enter: "Enter", plus: "+", minus: "-" }
 
 /** The presses that `ctrl+shift+tab` or `ctrl+1-9` names. */
 function pressesOf(name: string): Pressed[] {
@@ -36,7 +36,7 @@ test("every key in the list works", () => {
 })
 
 /** What other files hear, by the name their rows give. */
-const HEARD: Record<string, (e: Pressed, mac: boolean) => unknown> = { "sidebar.tsx": listStep, "home.tsx": recentAt, "context.tsx": copyKey, "composer.tsx": boxKey }
+const HEARD: Record<string, (e: Pressed, mac: boolean) => unknown> = { "sidebar.tsx": listStep, "home.tsx": recentAt, "context.tsx": copyKey, "composer.tsx": boxKey, "swarm.tsx": foldKey }
 
 test("every key in the list that another file hears works there, and that file asks for it", () => {
   for (const mac of [false, true]) {
@@ -49,6 +49,7 @@ test("every key in the list that another file hears works there, and that file a
   }
   expect([copyKey(ctrl("a")), copyKey(cmd("c")), copyKey(press("F10", { shiftKey: true })), copyKey(press("ContextMenu")), copyKey(press("F10"))]).toEqual(["all", "copy", "menu", "menu", undefined])
   expect([1, 4, 5].map((n) => recentAt(press("¡", { code: `Digit${n}`, altKey: true }), false))).toEqual([0, 3, undefined])
+  expect([foldKey(press("ArrowRight")), foldKey(press("ArrowLeft")), foldKey(cmd("ArrowLeft"))]).toEqual([true, false, undefined])
   expect([listStep(press("ArrowDown")), listStep(press("End")), listStep(ctrl("ArrowDown"))]).toEqual([1, Infinity, undefined])
 })
 

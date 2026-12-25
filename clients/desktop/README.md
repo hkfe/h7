@@ -61,6 +61,13 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title.
 
+While a thread's subagents work, a sidebar on the right lists them, each under
+the one that started it, with what it does and how it went; the agents of a
+workflow are there too. A press shows one's page in the chat's place, and
+"Main agent" is the way back. Many finished ones fold into one line. In a
+window narrower than 1,100 pixels it opens over the chat, with the button
+"Agents" in the top bar, which also brings it back once it was closed.
+
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
@@ -74,6 +81,7 @@ name beside its title.
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
 | `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
 | `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |

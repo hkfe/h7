@@ -321,6 +321,66 @@ if (process.platform === "darwin") {
       view = undefined
     })
 
+    const ROWS = `[...document.querySelectorAll(".swarm-list .swarm-name, .swarm-list .swarm-done")].map((row) => row.textContent)`
+
+    test("a swarm at work shows at the right by itself; a press shows an agent in the chat's place, also one of another's, and the main agent is the way back", async () => {
+      const { get, until, key } = await open("thread=swarm", 1360, 860)
+      const all = ["Main agent", "lead the move", "move the checkout to v2 of the API", "test the new calls", "document the new calls", "write the migration", "remove v1", "review-files", "sum up", "8 done", "write the notes"]
+      expect(await get<string[]>(ROWS)).toEqual(all)
+      // It took no keys: the user did not ask for it.
+      expect(await get(`$(".swarm").contains(document.activeElement)`)).toBe(false)
+      const row = (id: string) => `$('[data-row="${id}"]')`
+      await get(`press(${row("api-tests")})`)
+      await until(`$("h1.title").textContent === "test the new calls" && ${row("api-tests")}.getAttribute("aria-current") === "true"`)
+      expect(await get(`$(".starter").textContent`)).toBe("move the checkout to v2 of the API")
+      expect(await get(`$(".brief").textContent`)).toContain("Write tests for the calls of v2 in src/checkout.rs.")
+      // The arrows close a swarm, and what shows is not hidden with it.
+      await get(`${row("lead")}.focus()`)
+      await key("ArrowLeft")
+      expect(await get<string[]>(ROWS)).toEqual(all)
+      await get(`press(${row("main")})`)
+      await until(`$("h1.title").textContent === "Move the shop to the new API"`)
+      expect(await get<string[]>(ROWS)).toEqual(["Main agent", "lead the move", ...all.slice(7)])
+      expect(await get(`${row("lead")}.dataset.mark`)).toBe("needs")
+      await get(`${row("done:flow")}.focus()`)
+      await key("ArrowRight")
+      expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
+      // Closed it stays closed, until it is asked for.
+      await get(`press($(".swarm-close"))`)
+      await until(`!$(".swarm")`)
+      await get(`start.app.session.event({ type: "event", session_id: "swarm", seq: 0, event: { kind: "agent", agent: { ...start.app.session.agents[0], tools: 9 } } })`)
+      await Bun.sleep(100)
+      expect(await get(`Boolean($(".swarm"))`)).toBe(false)
+      await get(`press($(".swarm-button"))`)
+      await until(`$(".swarm") && $(".swarm").contains(document.activeElement)`)
+      expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
+    })
+
+    test("without the room the agents wait for their button, lie over the chat, and go with a press or Esc; nothing of the top bar is cut", async () => {
+      for (const width of [320, 700, 900, 1100, 1300]) {
+        const { page, get, until, key } = await open("thread=swarm&agent=api-tests", width, 600)
+        await until(`$(".topbar[data-inside]")`)
+        const over = () => get<boolean>(`[...document.querySelectorAll(".topbar *")].some((e) => e.getClientRects().length > 0 && e.getBoundingClientRect().right > $(".topbar").getBoundingClientRect().right + 0.5)`)
+        expect([width, await over()]).toEqual([width, false])
+        expect([width, await get(`Boolean($(".swarm"))`)]).toEqual([width, width >= 1100])
+        if (width < 1100) {
+          await get(`press($(".swarm-button"))`)
+          await until(`$(".swarm") && $(".swarm").contains(document.activeElement)`)
+          expect(await get(`$(".main").inert`)).toBe(true)
+          expect(await get<number>(`box(".swarm").left`)).toBeGreaterThanOrEqual(40)
+          await key("Escape")
+          expect(await get(`!$(".swarm") && !$(".main").inert && start.app.session.viewing`)).toBe("api-tests")
+          await get(`press($(".swarm-button"))`)
+          await until(`$(".swarm")`)
+          await get(`press($('[data-row="main"]'))`)
+          await until(`!$(".swarm") && start.app.session.viewing === undefined`)
+          expect([width, await over()]).toEqual([width, false])
+        }
+        page.close()
+      }
+      view = undefined
+    })
+
     test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {
       const { get, until, key } = await open("thread=approval", 320, 200)
       expect(await get<number>("chat().clientHeight")).toBeGreaterThan(40)

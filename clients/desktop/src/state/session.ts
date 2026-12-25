@@ -214,7 +214,16 @@ export class Session {
     this.viewing = id
     this.watch.changed()
     // While `behind` the connection is not on the thread: `show` fetches it.
-    if (id !== undefined && !this.behind && !this.agentTranscripts.isComplete(id)) this.fetchAgent(id)
+    if (id === undefined || this.behind) return
+    // What it was asked stands in the transcript of the one that started it.
+    const parent = this.starterOf(id)?.id
+    for (const one of parent === undefined ? [id] : [id, parent]) if (!this.agentTranscripts.isComplete(one)) this.fetchAgent(one)
+  }
+
+  /** The subagent that started subagent `id`; none for one of the main agent's. */
+  starterOf(id: string): Agent | undefined {
+    const parent = this.agents.find((agent) => agent.id === id)?.parent
+    return parent === undefined || parent === id ? undefined : this.agents.find((agent) => agent.id === parent)
   }
 
   /** The user read `problem`. */
@@ -256,9 +265,11 @@ export class Session {
     return page
   }
 
-  /** What the main chat asked subagent `id` to do: its Task call's prompt. */
+  /** What subagent `id` was asked to do: the prompt of the call that started it, in the main chat or in another subagent. */
   agentBrief(id: string): string {
-    const input = this.page?.transcript.tool(id)?.input as Record<string, unknown> | null | undefined
+    const starter = this.starterOf(id)
+    const from = starter ? this.agentTranscripts.of(starter.id) : this.page?.transcript
+    const input = from?.tool(id)?.input as Record<string, unknown> | null | undefined
     return typeof input?.prompt === "string" ? input.prompt : ""
   }
 

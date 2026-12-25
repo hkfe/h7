@@ -28,6 +28,7 @@
    menu        .menu-root .menu[data-side=below] .menu-item > .menu-label .menu-note; .mode-said
     writing     ./write.css says its own
    over it     .tell .panel .float .context-menu .lacks and more: see daily.css
+   agents      ./swarm.css says its own
    plugins     ./plugins.css says its own
    anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
 
@@ -41,4 +42,5 @@
 @import "./menu.css";
 @import "./write.css";
 @import "./daily.css";
+@import "./swarm.css";
 @import "./plugins.css";
