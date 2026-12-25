@@ -83,6 +83,23 @@ pub const ALLOWED: &[&str] = &[
     "help",
 ];
 
+/// What `/plugin` with no command (or `help`) shows in a window: one
+/// notice, with only the commands a window runs. `h7 plugin --help` has
+/// the rest (new, check, test, dev, publish...), which run in a shell.
+pub const IN_APP_HELP: &str = "\
+/plugin <command>   (/plugins opens the plugin manager)
+
+  search [text]             List registry plugins, or those matching text
+  info <name>               Show a plugin's details
+  install <name>...         Install plugins from the signed index
+  update [name...]          Update plugins, all without names
+  remove <name>...          Remove plugins; their data is kept
+  list                      List installed plugins
+  reset-defaults [name...]  Bring the default plugins back as H7 ships them
+  settings <name>           Edit a plugin's settings
+
+`h7 plugin --help` in a shell lists every command and option.";
+
 /// Runs `/plugin <args>` for the H7 home `home`, after any other running.
 /// The text is split like a shell would split it: `"C:\My Plugins"` or
 /// `'>=1.0, <2.0'` is one argument.
@@ -101,6 +118,12 @@ pub fn run_argv(home: &Path, words: &[String]) -> Output {
     let writes = command_of(words) != Some("available");
     let _one_at_a_time = writes.then(|| RUNNING.lock().unwrap_or_else(|p| p.into_inner()));
     match command_of(words) {
+        None | Some("help") => {
+            return Output {
+                lines: vec![IN_APP_HELP.to_string()],
+                failed: false,
+            };
+        }
         Some("reset-defaults") => return reset_defaults(home, &reset_words(words)),
         Some("allow") => {
             return Output::failed(
@@ -270,9 +293,10 @@ fn read_result(out: &std::process::Output) -> Output {
         .and_then(|l| serde_json::from_str::<Result>(l).ok());
     if let Some(result) = parsed {
         return Output {
-            // One notice per line (the help is one string of many).
+            // One notice per line the handler gives: a line of many
+            // (a usage) stays one notice, not one per row.
             lines: (result.lines.iter())
-                .flat_map(|l| l.lines())
+                .map(|l| l.trim_end().trim_start_matches(['\r', '\n']))
                 .filter(|l| !l.trim().is_empty())
                 .map(String::from)
                 .collect(),
@@ -676,6 +700,26 @@ mod tests {
         std::process::ExitStatus::default()
     }
 
+    // The owner's `/plugin` printed h7 plugin's whole usage as ~55
+    // notices, one per row.
+    #[test]
+    fn help_in_a_window_is_one_short_notice() {
+        let home = tempfile::tempdir().unwrap();
+        for args in ["", "help", "--help", "-h", "--registry x"] {
+            let out = run(home.path(), args);
+            assert!(!out.failed, "{args:?}: {:?}", out.lines);
+            assert_eq!(out.lines, [IN_APP_HELP], "{args:?}");
+        }
+        assert!(IN_APP_HELP.lines().count() <= 15);
+        assert!(IN_APP_HELP.contains("h7 plugin --help"));
+        for command in ALLOWED
+            .iter()
+            .filter(|c| !matches!(**c, "available" | "help"))
+        {
+            assert!(IN_APP_HELP.contains(&format!("  {command}")), "{command}");
+        }
+    }
+
     #[test]
     fn options_before_the_command_and_help_are_fine() {
         let words = |t: &str| split(t).unwrap();
@@ -699,13 +743,17 @@ mod tests {
     }
 
     #[test]
-    fn many_lines_in_one_are_split_and_a_failed_exit_is_a_failure() {
+    fn a_line_of_many_stays_one_notice_and_a_failed_exit_is_a_failure() {
         let mut out = std::process::Output {
             status: ok_status(),
-            stdout: b"{\"code\": 0, \"lines\": [\"usage\\n\\n  search\\n  info\"]}\n".to_vec(),
+            stdout: b"{\"code\": 0, \"lines\": [\"usage\\n\\n  search\\n  info\\n\", \"next\"]}\n"
+                .to_vec(),
             stderr: Vec::new(),
         };
-        assert_eq!(read_result(&out).lines, ["usage", "  search", "  info"]);
+        assert_eq!(
+            read_result(&out).lines,
+            ["usage\n\n  search\n  info", "next"]
+        );
         #[cfg(unix)]
         {
             use std::os::unix::process::ExitStatusExt;

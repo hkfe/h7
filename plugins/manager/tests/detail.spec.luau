@@ -189,6 +189,26 @@ describe("the detail page", function()
 		expect(h.Plugins.Calls):toEqual({ "Detail git 0.5.0", "Health git" })
 	end)
 
+	it("shows the cost counters H7 0.5.0 gives, without recomputes", function()
+		local h = harness()
+		h.Plugins:SetCosts({
+			git = ({
+				LoadMs = 1.2,
+				MemoryBytes = 629146,
+				MemoryLimit = 67108864,
+				Entries = { { Kind = "event", Name = "Sessions.Opened", Count = 14, MaxMs = 1 } },
+				Errors = 0,
+				Overruns = 0,
+			} :: any) :: PluginCost,
+		})
+		local _, win = page("git", h)
+		local front = win:Front()
+		expect(front):toContain("✓ 0 errors, 0 overruns since start")
+		expect(front):toContain("heap 0.6 / 64 MiB")
+		expect(front).never:toContain("recomputes/min")
+		expect(front):toContain("events: Sessions.Opened 14")
+	end)
+
 	it("says why a plugin is off, and marks failed checks", function()
 		local h = harness()
 		h.Plugins:SetDetail(

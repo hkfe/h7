@@ -209,6 +209,7 @@ fn registry_reads_one_at_a_time_and_a_failure_fails_the_future() {
         categories: vec!["vcs".into()],
         services: BTreeMap::from([("git".into(), "^2.0".into())]),
         installed: Some("1.2.0".into()),
+        note: Some("Faster status".into()),
     }]));
     k.pump();
     k.run(

@@ -9,6 +9,7 @@ use std::fs::{self, File};
 use std::path::Path;
 use std::process::{Command, Output};
 
+use h7_backend::{Backend, Event, Launch, Limits};
 use serde_json::{Value, json};
 
 const HANDOFF: &str = "<h7-handoff>\nUser: fail\nUser: die\n</h7-handoff>\n\n";
@@ -240,6 +241,99 @@ fn a_bad_codex_control_file_is_a_test_error() {
     }
 }
 
+/// A `RateLimitSnapshot` with `used` percent of five hours.
+fn snapshot(used: u32) -> Value {
+    json!({"limitId":"codex", "primary":
+           {"usedPercent":used, "windowDurationMins":300, "resetsAt":4_102_444_800_u64}})
+}
+
+fn five_hours(limited: bool, used: f64) -> Limits {
+    Limits {
+        session: Some(used),
+        weekly: None,
+        resets_at_ms: limited.then_some(4_102_444_800_000),
+        limited,
+    }
+}
+
+/// The driver H7 uses reads them: before the thread starts, and from a turn
+/// that is refused.
+#[test]
+fn codex_s_limits_are_read_by_the_driver() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path();
+    let setup = json!({"tell_limits":snapshot(93), "limit_turns":1, "fail_turns":1});
+    control(dir, CODEX_CONTROL, setup);
+    let launch = Launch {
+        cwd: dir.into(),
+        project_settings: true,
+        mode: Some("default".into()),
+        ..Launch::default()
+    };
+    let codex = h7_codex::CodexBackend::new(env!("CARGO_BIN_EXE_fake-claude"));
+    let (mut driver, events) = codex.spawn(&launch).unwrap();
+    let until = |ends: fn(&Event) -> bool| {
+        let mut seen = Vec::new();
+        while !seen.last().is_some_and(ends) {
+            let event = events.recv_timeout(std::time::Duration::from_secs(30));
+            seen.push(event.unwrap());
+        }
+        seen
+    };
+    let limits = |events: &[Event]| -> Vec<Limits> {
+        (events.iter())
+            .filter_map(|event| match event {
+                Event::Limits(limit) => Some(limit.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut seen = until(|event| matches!(event, Event::Started { .. }));
+    let ended = |event: &Event| matches!(event, Event::TurnEnded { .. });
+    driver.send("one", &[]).unwrap();
+    seen.extend(until(ended));
+    // The first may come just before or after `Started`.
+    assert_eq!(
+        limits(&seen),
+        [five_hours(false, 0.93), five_hours(true, 0.93)]
+    );
+    // Another failure says nothing about the limit; an answer clears it.
+    driver.send("two", &[]).unwrap();
+    assert_eq!(limits(&until(ended)), []);
+    driver.send("three", &[]).unwrap();
+    let answered = until(ended);
+    assert_eq!(limits(&answered), [five_hours(false, 0.93)]);
+}
+
+/// One `account/rateLimits/read` with `usage` in the control file.
+fn read_usage(usage: Value) -> Vec<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    control(dir.path(), CODEX_CONTROL, json!({"usage":usage}));
+    let ask = json!({"id":7, "method":"account/rateLimits/read", "params":null});
+    let out = codex(dir.path(), &[ask]);
+    assert!(out.status.success());
+    parsed(&out.stdout)
+}
+
+#[test]
+fn codex_answers_for_its_usage_as_told() {
+    let fine = read_usage(json!("fine"));
+    assert_eq!(fine[0]["id"], 7);
+    assert_eq!(fine[0]["result"]["ordinaryUsageAllowed"], true);
+    let used_up = read_usage(json!("used_up"));
+    let used = &used_up[0]["result"]["rateLimits"]["primary"]["usedPercent"];
+    assert_eq!(*used, 100);
+    assert_eq!(used_up[0]["result"]["ordinaryUsageAllowed"], false);
+    for usage in [json!("signed_out"), json!("missing"), json!({"error":"no"})] {
+        let answer = read_usage(usage.clone());
+        assert!(answer[0]["error"]["message"].is_string(), "{usage}");
+        assert!(answer[0].get("result").is_none(), "{usage}");
+    }
+    let own = json!({"rateLimits":snapshot(50)});
+    assert_eq!(read_usage(json!({"result":own}))[0]["result"], own);
+    assert!(read_usage(json!("slow")).is_empty());
+}
+
 // ---- Claude ----
 
 const CLAUDE_CONTROL: &str = "fake-claude.control.json";
@@ -255,6 +349,37 @@ fn claude_folder(turns: usize) -> tempfile::TempDir {
     let script: String = turn.iter().map(|line| format!("{line}\n")).collect();
     fs::write(dir.path().join("fake-claude.jsonl"), script.repeat(turns)).unwrap();
     dir
+}
+
+/// The limits H7's parser reads in what the fake wrote.
+fn claude_limits(out: &Output) -> Vec<Limits> {
+    let mut parser = h7_claude::Parser::default();
+    (std::str::from_utf8(&out.stdout).unwrap().lines())
+        .flat_map(|line| parser.line(line))
+        .filter_map(|event| match event {
+            Event::Limits(limit) => Some(limit),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn claude_s_limits_are_read_by_the_parser() {
+    let folder = claude_folder(3);
+    let dir = folder.path();
+    let near = json!({"status":"allowed_warning", "utilization":0.91,
+                      "rateLimitType":"five_hour", "resetsAt":4_102_444_800_u64});
+    control(dir, CLAUDE_CONTROL, json!({"rate_limit":near}));
+    // Told in both turns, after `init`; news once.
+    let out = run(dir, &[], &[user("one"), user("two")]);
+    let lines = parsed(&out.stdout);
+    let kinds: Vec<&Value> = lines.iter().map(|line| &line["type"]).collect();
+    let turn = ["system", "rate_limit_event", "assistant", "result"];
+    assert_eq!(kinds, [turn, turn].concat());
+    assert_eq!(claude_limits(&out), [five_hours(false, 0.91)]);
+    control(dir, CLAUDE_CONTROL, json!({"limit_turns":1}));
+    let out = run(dir, &[], &[user("one")]);
+    assert_eq!(claude_limits(&out), [five_hours(true, 1.0)]);
 }
 
 fn user(text: &str) -> Value {
