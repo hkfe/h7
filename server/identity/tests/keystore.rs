@@ -118,13 +118,21 @@ fn leftover_temp_files_do_not_block_writes() {
     }
     let made = store.load_or_create(KeyKind::Node, "laptop").unwrap();
     assert_eq!(
-        store.load(KeyKind::Node, "laptop").unwrap().unwrap().public(),
+        store
+            .load(KeyKind::Node, "laptop")
+            .unwrap()
+            .unwrap()
+            .public(),
         made.public()
     );
     let chosen = Keypair::from_seed(KeyKind::Node, &[9u8; 32]);
     store.save(&chosen, "laptop").unwrap();
     assert_eq!(
-        store.load(KeyKind::Node, "laptop").unwrap().unwrap().public(),
+        store
+            .load(KeyKind::Node, "laptop")
+            .unwrap()
+            .unwrap()
+            .public(),
         chosen.public()
     );
 }
@@ -139,7 +147,10 @@ fn racing_load_or_create_calls_agree_on_one_key() {
             .map(|_| {
                 s.spawn(|| {
                     barrier.wait();
-                    store.load_or_create(KeyKind::Node, "laptop").unwrap().public()
+                    store
+                        .load_or_create(KeyKind::Node, "laptop")
+                        .unwrap()
+                        .public()
                 })
             })
             .collect();

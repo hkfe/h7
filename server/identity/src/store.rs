@@ -88,8 +88,7 @@ const SEED_LEN: usize = 32;
 /// the null device). Refused everywhere, as names move between nodes.
 const WINDOWS_DEVICE_NAMES: [&str; 24] = [
     "con", "prn", "aux", "nul", "com0", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8",
-    "lpt9",
+    "com8", "com9", "lpt0", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
 /// Key and petname rule: 1 to 64 of `a-z 0-9 - _`, not a Windows device
