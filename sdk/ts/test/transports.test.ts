@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync } from "node:fs"
 import { createServer, type Server, type Socket } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -10,7 +10,8 @@ import { encodeFrame, FrameReader } from "../src/frame"
 import { MsgIdGen } from "../src/msgid"
 import { defaultEndpoint, dialEndpoint } from "../src/node/endpoint"
 import { dialPipe, pipePath } from "../src/node/pipe"
-import { DEFAULT_WIRE } from "../src/wire/config"
+import { DEFAULT_WIRE, wireConfig } from "../src/wire/config"
+import { INBOX_CAP } from "../src/wire/conn"
 import { dialWs, wsUrl } from "../src/wire/ws"
 
 const gen = new MsgIdGen()
@@ -32,6 +33,63 @@ test("endpoints map to URLs and pipe paths", () => {
   expect(win).toMatch(/^pipe:h7-06-[0-9a-f]{12}$/)
   expect(defaultEndpoint("c:\\users\\YOU\\.H7", "win32")).toBe(win)
   expect(defaultEndpoint("C:\\Users\\you\\AppData\\Local\\Temp\\h7-test", "win32")).not.toBe(win)
+})
+
+test("the Windows default endpoint is pinned (blake3 of the lowercased home, first 6 bytes)", () => {
+  // Cross-language vector: Plan 11B's default_endpoints must give the same name.
+  expect(defaultEndpoint("C:\\Users\\you\\.h7", "win32")).toBe("pipe:h7-06-d70b85fd14d4")
+})
+
+test("the Unix default endpoint joins the home as Rust does, without normalizing", () => {
+  expect(defaultEndpoint("/a/b/../c", "linux")).toBe("pipe:/a/b/../c/run/h7.sock")
+  expect(defaultEndpoint("/a/./c/", "darwin")).toBe("pipe:/a/./c/run/h7.sock")
+  expect(defaultEndpoint("/", "linux")).toBe("pipe:/run/h7.sock")
+})
+
+function withEnv(name: string, value: string | undefined): void {
+  const old = process.env[name]
+  if (value === undefined) delete process.env[name]
+  else process.env[name] = value
+  cleanup.push(() => {
+    if (old === undefined) delete process.env[name]
+    else process.env[name] = old
+  })
+}
+
+test("a Unix bare pipe name lives in the run dir; an empty target is refused", () => {
+  const xdg = mkdtempSync(join(tmpdir(), "h7-sdk-xdg-"))
+  withEnv("XDG_RUNTIME_DIR", xdg)
+  expect(pipePath("h7-you", "linux")).toBe(join(xdg, "h7", "h7-you.sock"))
+  withEnv("XDG_RUNTIME_DIR", undefined)
+  expect(pipePath("h7-you", "linux")).toBe(join(tmpdir(), `h7-${process.geteuid?.() ?? 0}`, "h7-you.sock"))
+  for (const platform of ["linux", "win32"] as const) {
+    try {
+      pipePath("", platform)
+      throw new Error("took an empty target")
+    } catch (e) {
+      expect((e as { code?: string }).code).toBe("h7/sdk_closed")
+    }
+  }
+})
+
+test.skipIf(process.platform === "win32")("a bare pipe name is dialed only in a private run dir", async () => {
+  const xdg = mkdtempSync(join(tmpdir(), "h7-sdk-xdg-"))
+  withEnv("XDG_RUNTIME_DIR", xdg)
+  const dir = join(xdg, "h7")
+  mkdirSync(dir)
+  chmodSync(dir, 0o755)
+  const srv = await listen(join(dir, "s.sock"), (sock) => sock.on("error", () => {}))
+  cleanup.push(() => srv.close())
+  try {
+    await dialPipe("pipe:s")
+    throw new Error("dialed into a shared directory")
+  } catch (e) {
+    expect((e as { code?: string }).code).toBe("h7/sdk_closed")
+    expect((e as Error).message).toContain("0700")
+  }
+  chmodSync(dir, 0o700)
+  const conn = await dialPipe("pipe:s")
+  await conn.close()
 })
 
 test("the WebSocket bridge carries one envelope per binary message", async () => {
@@ -68,6 +126,61 @@ test("a text message from the server closes the WebSocket connection", async () 
   cleanup.push(() => server.stop(true))
   const conn = await dialWs(`ws:127.0.0.1:${server.port}`)
   expect(await conn.recv()).toBeUndefined()
+  expect(conn.closedBy?.code).toBe("h7/sdk_bad_frame")
+})
+
+/** A WebSocket server that sends `first` on open and records the close code it gets. */
+function wsServer(first: Uint8Array | undefined, echo = false) {
+  const seen: { code?: number } = {}
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no")),
+    websocket: {
+      open: (ws) => void (first && ws.send(first)),
+      message(ws, msg) {
+        if (echo) ws.send(msg)
+      },
+      close(_ws, code) {
+        seen.code = code
+      },
+    },
+  })
+  cleanup.push(() => server.stop(true))
+  return { url: `ws:127.0.0.1:${server.port}`, seen }
+}
+
+async function until(f: () => boolean): Promise<void> {
+  for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(10)
+}
+
+test("an inbound WebSocket message over the limit closes with 4009 and says why", async () => {
+  const big = encodeEnvelope(envelope("event", node, me, new Uint8Array(2048), gen))
+  const { url, seen } = wsServer(big)
+  const conn = await dialWs(url, wireConfig({ maxFrame: 1024 }))
+  expect(await conn.recv()).toBeUndefined()
+  expect(conn.closedBy?.code).toBe("h7/sdk_frame_too_large")
+  await until(() => seen.code !== undefined)
+  expect(seen.code).toBe(4009)
+})
+
+test("an unreadable WebSocket envelope closes with 4002 and says why", async () => {
+  const { url, seen } = wsServer(Uint8Array.of(0xff, 0xff, 0xff, 0xff))
+  const conn = await dialWs(url)
+  expect(await conn.recv()).toBeUndefined()
+  expect(conn.closedBy?.code).toBe("h7/sdk_decode")
+  await until(() => seen.code !== undefined)
+  expect(seen.code).toBe(4002)
+})
+
+test("an outbound WebSocket envelope over the limit is refused and the link stays up", async () => {
+  const { url } = wsServer(undefined, true)
+  const conn = await dialWs(url, wireConfig({ maxFrame: 1024 }))
+  await expect(conn.send(envelope("call", me, node, new Uint8Array(2048), gen))).rejects.toMatchObject({ code: "h7/sdk_frame_too_large" })
+  await conn.send(envelope("call", me, node, Uint8Array.of(7), gen))
+  expect((await conn.recv())?.payload).toEqual(Uint8Array.of(7))
+  expect(conn.closedBy).toBeUndefined()
+  await conn.close()
 })
 
 function listen(path: string, onConn: (s: Socket) => void): Promise<Server> {
@@ -121,4 +234,65 @@ test("dialing a pipe nobody listens on fails with h7/sdk_closed", async () => {
   } catch (e) {
     expect((e as { code?: string }).code).toBe("h7/sdk_closed")
   }
+})
+
+function pipeTarget(tag: string): string {
+  const name = `h7-sdk-${tag}-${process.pid}-${Date.now()}`
+  return process.platform === "win32" ? name : join(mkdtempSync(join(tmpdir(), "h7-sdk-pipe-")), "s.sock")
+}
+
+test("the server's end marker ends recv and is answered with this side's marker", async () => {
+  const target = pipeTarget("end")
+  let answered = false
+  const srv = await listen(pipePath(target), (sock) => {
+    const reader = new FrameReader(1 << 20)
+    sock.on("data", (chunk: Buffer) => {
+      for (const f of reader.push(new Uint8Array(chunk))) if (f.length === 0) answered = true
+    })
+    sock.on("error", () => {})
+    sock.write(encodeFrame(encodeEnvelope(envelope("event", node, me, Uint8Array.of(5), gen))))
+    sock.write(Uint8Array.of(0))
+  })
+  cleanup.push(() => srv.close())
+  const conn = await dialPipe(`pipe:${target}`)
+  expect((await conn.recv())?.payload).toEqual(Uint8Array.of(5))
+  expect(await conn.recv()).toBeUndefined()
+  // No close() yet: the marker answer must not wait for it (named pipes cannot half-close).
+  await until(() => answered)
+  expect(answered).toBe(true)
+  await expect(conn.send(envelope("call", me, node, Uint8Array.of(1), gen))).rejects.toMatchObject({ code: "h7/sdk_closed" })
+  await conn.close()
+  await conn.close()
+  expect(conn.closedBy).toBeUndefined()
+})
+
+test("a pipe frame over the limit ends the link and says why", async () => {
+  const target = pipeTarget("big")
+  const srv = await listen(pipePath(target), (sock) => {
+    sock.on("error", () => {})
+    sock.write(encodeFrame(encodeEnvelope(envelope("event", node, me, new Uint8Array(2048), gen))))
+  })
+  cleanup.push(() => srv.close())
+  const conn = await dialPipe(`pipe:${target}`, wireConfig({ maxFrame: 1024 }))
+  expect(await conn.recv()).toBeUndefined()
+  expect(conn.closedBy?.code).toBe("h7/sdk_frame_too_large")
+})
+
+test("a server flooding past the unread limit breaks the link protocol", async () => {
+  const target = pipeTarget("flood")
+  const frame = encodeFrame(encodeEnvelope(envelope("event", node, me, Uint8Array.of(1), gen)))
+  const srv = await listen(pipePath(target), (sock) => {
+    sock.on("error", () => {})
+    const all = new Uint8Array(frame.length * (INBOX_CAP + 1))
+    for (let i = 0; i <= INBOX_CAP; i++) all.set(frame, i * frame.length)
+    sock.write(all)
+  })
+  cleanup.push(() => srv.close())
+  const conn = await dialPipe(`pipe:${target}`)
+  await until(() => conn.closedBy !== undefined)
+  expect(conn.closedBy?.code).toBe("h7/sdk_protocol")
+  // What arrived before the limit is still delivered, then the stream ends.
+  let n = 0
+  while (await conn.recv()) n++
+  expect(n).toBe(INBOX_CAP)
 })

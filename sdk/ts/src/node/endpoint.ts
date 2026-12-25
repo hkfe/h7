@@ -5,8 +5,6 @@
 // The home string is hashed exactly as given, as the server hashes
 // h7_home()'s text: no resolving, normalizing or trailing-separator trim.
 
-import { posix } from "node:path"
-
 import { blake3 } from "@noble/hashes/blake3.js"
 
 import type { WireConfig } from "../wire/config.js"
@@ -15,8 +13,10 @@ import { dialWs } from "../wire/ws.js"
 import { dialPipe } from "./pipe.js"
 
 export function defaultEndpoint(home: string, platform: NodeJS.Platform = process.platform): string {
-  // posix.join: the Unix default is a Unix path whichever host computes it.
-  if (platform !== "win32") return `pipe:${posix.join(home, "run", "h7.sock")}`
+  // Plain concatenation, as Rust's home.join("run").join("h7.sock"): no
+  // normalizing of `.` or `..` (a symlink before `..` would make them differ),
+  // and a separator added only when the home does not end in one.
+  if (platform !== "win32") return `pipe:${home}${home.endsWith("/") ? "" : "/"}run/h7.sock`
   const hash = blake3(new TextEncoder().encode(home.toLowerCase()))
   return `pipe:h7-06-${Array.from(hash.subarray(0, 6), (b) => b.toString(16).padStart(2, "0")).join("")}`
 }

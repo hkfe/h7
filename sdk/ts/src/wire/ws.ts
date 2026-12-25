@@ -7,14 +7,16 @@ import { decodeEnvelope, encodeEnvelope, type Envelope } from "../envelope.js"
 import { H7Error } from "../errors.js"
 import { AsyncQueue } from "../queue.js"
 import { DEFAULT_WIRE, type WireConfig } from "./config.js"
-import { type Conn, queueConn } from "./conn.js"
+import { type Conn, INBOX_CAP, queueConn } from "./conn.js"
 
 // Close codes for messages this client refuses. WebSocket.close accepts
 // only 1000 and 3000-4999 from a client, so these are application codes
-// mirroring 1003 (unsupported data), 1009 (too big) and 1002 (protocol).
+// mirroring 1003 (unsupported data), 1009 (too big), 1002 (protocol) and 1008
+// (policy: a flood past the unread limit).
 const CLOSE_TEXT = 4003
 const CLOSE_TOO_LARGE = 4009
 const CLOSE_UNREADABLE = 4002
+const CLOSE_PROTOCOL = 4008
 
 export function wsUrl(endpoint: string): string {
   if (endpoint.startsWith("ws://") || endpoint.startsWith("wss://")) return endpoint
@@ -33,8 +35,10 @@ export async function dialWs(endpoint: string, cfg: WireConfig = DEFAULT_WIRE): 
   const url = wsUrl(endpoint)
   const ws = new WebSocket(url)
   ws.binaryType = "arraybuffer"
-  const incoming = new AsyncQueue<Envelope>()
-  const fail = (code: number, reason: string) => {
+  const incoming = new AsyncQueue<Envelope>(INBOX_CAP)
+  let closedBy: H7Error | undefined
+  const fail = (code: number, reason: string, why: H7Error) => {
+    closedBy ??= why
     incoming.close()
     try {
       ws.close(code, reason)
@@ -44,15 +48,20 @@ export async function dialWs(endpoint: string, cfg: WireConfig = DEFAULT_WIRE): 
   }
   // Handlers go on before the open resolves, so no message can arrive unseen.
   ws.onmessage = (ev: { data: unknown }) => {
-    if (typeof ev.data === "string") return fail(CLOSE_TEXT, "text messages are not envelopes")
+    if (incoming.closed) return
+    if (typeof ev.data === "string") return fail(CLOSE_TEXT, "text messages are not envelopes", H7Error.sdk("h7/sdk_bad_frame", "a text message"))
     const bytes = binary(ev.data)
-    if (!bytes) return fail(CLOSE_UNREADABLE, "unreadable message")
-    if (bytes.length > cfg.maxFrame) return fail(CLOSE_TOO_LARGE, "message over the size limit")
-    try {
-      incoming.push(decodeEnvelope(bytes))
-    } catch {
-      fail(CLOSE_UNREADABLE, "unreadable envelope")
+    if (!bytes) return fail(CLOSE_UNREADABLE, "unreadable message", H7Error.sdk("h7/sdk_bad_frame", "not a binary message"))
+    if (bytes.length > cfg.maxFrame) {
+      return fail(CLOSE_TOO_LARGE, "message over the size limit", H7Error.sdk("h7/sdk_frame_too_large", `${bytes.length} bytes, the limit is ${cfg.maxFrame}`))
     }
+    let env: Envelope
+    try {
+      env = decodeEnvelope(bytes)
+    } catch (e) {
+      return fail(CLOSE_UNREADABLE, "unreadable envelope", e instanceof H7Error ? e : H7Error.sdk("h7/sdk_decode", String(e)))
+    }
+    if (!incoming.push(env)) fail(CLOSE_PROTOCOL, "too many unread messages", H7Error.sdk("h7/sdk_protocol", `more than ${INBOX_CAP} envelopes unread`))
   }
   await new Promise<void>((resolve, reject) => {
     const refused = () => {
@@ -81,5 +90,6 @@ export async function dialWs(endpoint: string, cfg: WireConfig = DEFAULT_WIRE): 
         // Already closed.
       }
     },
+    () => closedBy,
   )
 }
