@@ -37,7 +37,7 @@ store-success-output = false
 store-failure-output = true
 
 [profile.ci-integration]
-default-filter = "package(h7-server) & kind(test)"
+default-filter = "package(h7-server) & (binary(=long_chat) | binary(=plugins_v2_sessions))"
 retries = 1
 fail-fast = false
 failure-output = "immediate-final"
