@@ -3,4 +3,7 @@
 //! trace), and exporters for Jaeger/OTLP and Perfetto.
 
 pub mod cause;
+mod logfile;
 pub mod setup;
+
+pub use logfile::{LogRotation, RotatingLog};
