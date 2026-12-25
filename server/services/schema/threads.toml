@@ -23,7 +23,7 @@ requires = { tool = "threads:create", workspace = "read" }
 errors = ["h7/threads_bad_cwd"]
 
 [calls.list]
-doc = "Lists threads under an address (default: every thread of this node), newest index order."
+doc = "Lists threads under an address (default: every thread of this node), newest index order. limit 0 means the server default."
 args = { prefix = { n = 1, type = "address?" }, limit = { n = 2, type = "u32" } }
 returns = { threads = { n = 1, type = "list<ThreadInfo>" } }
 requires = { tool = "threads:read" }
@@ -35,7 +35,7 @@ returns = { info = { n = 1, type = "ThreadInfo?" } }
 requires = { tool = "threads:read" }
 
 [calls.transcript]
-doc = "Streams a thread's log entries after (after_seq, after_hash); after_hash is required past 0."
+doc = "Streams a thread's log entries after (after_seq, after_hash); after_hash is required past 0. limit 0 means the server default."
 args = { thread = { n = 1, type = "address" }, after_seq = { n = 2, type = "u64" }, after_hash = { n = 3, type = "bytes?" }, limit = { n = 4, type = "u32" } }
 returns = { entry = { n = 1, type = "TranscriptEntry" } }
 stream = true
