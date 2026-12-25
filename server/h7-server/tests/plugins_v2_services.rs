@@ -283,6 +283,7 @@ async fn a_v2_plugin_uses_sessions_chat_settings_theme_and_a_float_through_the_s
     .await;
     assert_ne!(open["arg"], session, "{open}");
     assert!(open["arg"].is_string(), "{open}");
+    panic!("DIAG end of test");
 }
 
 /// `foldered` reads its `folder = true` setting through
@@ -323,6 +324,7 @@ async fn a_repo_folder_file_edit_reaches_settings_for_and_changed() {
 
     fs::write(&file, "[plugins.foldered]\nmode = \"second\"\n").unwrap();
     drawn(&mut client, &state, "foldered second | changed mode").await;
+    panic!("DIAG end of test");
 }
 
 /// A window without the float surface gets a toast for a float. A float

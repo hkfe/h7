@@ -621,6 +621,7 @@ impl SessionsService {
                 return stop();
             };
             let was = live.turn.interrupted;
+            eprintln!("H7PROF sessions interrupted running {}", live.turn.running);
             live.turn.interrupted |= live.turn.running;
             was
         };
@@ -694,6 +695,10 @@ impl SessionsService {
             }
             Event::ModelChanged { model } => live.running_model = Some(model.clone()),
             Event::UserMessage { text, .. } => {
+                eprintln!(
+                    "H7PROF sessions usermessage {text:?} running {}",
+                    live.turn.running
+                );
                 live.ended = false;
                 let at = live.sent_by.iter().position(|(t, _)| t == text);
                 let from = at

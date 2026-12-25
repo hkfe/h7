@@ -259,6 +259,7 @@ async fn a_v2_plugin_follows_subagents_and_starts_a_thread_only_in_its_workspace
     while shown.contains(&id) {
         shown = drawn(&mut client, &view, "started ok agentic ").await;
     }
+    panic!("DIAG end of test");
 }
 
 #[tokio::test]
@@ -532,6 +533,7 @@ async fn a_v2_plugin_uses_its_files_secrets_hosts_model_and_usage() {
     let run = json!({"type":"command.run","cwd":dir,"name":"ask","args":""});
     assert_eq!(client.request(run).await.unwrap(), json!({"handled": true}));
     drawn(&mut client, &view, "ask Fake answer calls 1 models true").await;
+    panic!("DIAG end of test");
 }
 
 /// A local HTTP server for `netter`: `/echo` answers with the request's

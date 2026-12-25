@@ -39,10 +39,12 @@ async fn a_chat_with_a_huge_tool_result_opens_in_parts() {
     drop(file);
 
     let mut a = server.client().await;
+    let t0 = std::time::Instant::now();
     let opened = a
         .request(json!({"type":"session.open","chat_id":CHAT,"cwd":dir}))
         .await
         .unwrap();
+    eprintln!("H7PROF test open reply {:?}", t0.elapsed());
     assert_eq!(opened["more"], true);
     let mut transcript = Vec::new();
     loop {
@@ -53,6 +55,7 @@ async fn a_chat_with_a_huge_tool_result_opens_in_parts() {
         assert_eq!(part["session_id"], opened["session"]["session_id"]);
         transcript.extend(part["events"].as_array().unwrap().iter().cloned());
         if part["last"] == true {
+            eprintln!("H7PROF test last part {:?}", t0.elapsed());
             break;
         }
     }
@@ -76,4 +79,5 @@ async fn a_chat_with_a_huge_tool_result_opens_in_parts() {
         .to_string();
     assert!(output.starts_with("zzz") && output.ends_with("more bytes cut]"));
     assert!(output.len() < 1024 * 1024);
+    panic!("DIAG end of test");
 }
