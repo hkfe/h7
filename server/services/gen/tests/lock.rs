@@ -171,13 +171,15 @@ const MERGED: &str = "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, w = 3 }\nretire
 #[test]
 fn a_lock_that_reuses_a_number_is_refused() {
     let bad = lock::parse("fields.lock", MERGED).unwrap();
-    let schema = "[types.A.fields]\nx = { n = 1, type = \"string\" }\nw = { n = 3, type = \"string?\" }\n";
+    let schema =
+        "[types.A.fields]\nx = { n = 1, type = \"string\" }\nw = { n = 3, type = \"string?\" }\n";
     let d = lock::check(&ir_of(schema), &bad).unwrap_err();
     assert_eq!(d.len(), 1, "{d:?}");
     assert_eq!(d[0].file, "fields.lock");
     assert_eq!(d[0].path, "messages.h7.svc.t.A");
     assert!(
-        d[0].message.contains("number 3 is held by `w` and retired `z`"),
+        d[0].message
+            .contains("number 3 is held by `w` and retired `z`"),
         "{}",
         d[0]
     );
@@ -192,7 +194,11 @@ fn a_name_both_live_and_retired_is_refused() {
     .unwrap();
     let d = lock::check(&ir_of("[enums.E]\nvalues = { a = 1 }\n"), &bad).unwrap_err();
     assert_eq!(d[0].path, "enums.h7.svc.t.E");
-    assert!(d[0].message.contains("`a` is both live and retired"), "{}", d[0]);
+    assert!(
+        d[0].message.contains("`a` is both live and retired"),
+        "{}",
+        d[0]
+    );
 }
 
 #[test]
@@ -235,8 +241,11 @@ fn enum_values_retire_and_are_reserved() {
 
 #[test]
 fn an_unknown_lock_key_is_a_toml_error() {
-    let e = lock::parse("fields.lock", "[messages.\"h7.svc.t.A\"]\nnumbers = { x = 1 }\n")
-        .unwrap_err();
+    let e = lock::parse(
+        "fields.lock",
+        "[messages.\"h7.svc.t.A\"]\nnumbers = { x = 1 }\n",
+    )
+    .unwrap_err();
     assert!(
         matches!(e, h7_services_gen::error::GenError::Toml { .. }),
         "{e:?}"

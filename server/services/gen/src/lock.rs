@@ -167,9 +167,7 @@ fn validate(path: &str, n: &Numbers, needs_types: bool, diags: &mut Vec<Diag>) {
             .filter(|k| !n.types.contains_key(*k))
             .collect();
         for name in untyped {
-            diags.push(bad(format!(
-                "`{name}` has no type: fix the lock by hand"
-            )));
+            diags.push(bad(format!("`{name}` has no type: fix the lock by hand")));
         }
     }
 }
