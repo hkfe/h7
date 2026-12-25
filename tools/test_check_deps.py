@@ -274,6 +274,17 @@ class RustTest(Base):
         tree.write("devtools/other/Cargo.toml", crate("other"))
         self.assertRule(tree.rust(), "R8")
 
+    def test_r8_excluded_spike_workspace_is_allowed(self):
+        tree = self.tree()
+        tree.write("spike/Cargo.toml", '[workspace]\nmembers = ["*"]\nexclude = ["target"]\n')
+        tree.write("spike/core/Cargo.toml", crate("spike-core"))
+        problems = tree.rust()
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all(": R8: " in p for p in problems), problems)
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["spike"]\n')
+        self.assertEqual(tree.rust(), [])
+
     def test_cargo_fuzz_inherits_from_its_own_workspace(self):
         tree = self.tree()
         root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
