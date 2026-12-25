@@ -62,7 +62,7 @@ proptest! {
 /// All three decoders on one stream; returns the shared outcome.
 fn all(stream: &[u8], max: usize) -> Outcome {
     let want = reference(stream, max);
-    for chunks in [&[][..], &[1], &[2, 5, 1]] {
+    for chunks in [&[][..], &[1][..], &[2, 5, 1][..]] {
         assert_eq!(via_codec(stream, max, chunks), want, "codec, chunks {chunks:?}");
     }
     assert_eq!(via_read(Cursor::new(stream), max), want, "read_frame");

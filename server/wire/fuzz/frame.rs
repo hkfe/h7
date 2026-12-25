@@ -275,7 +275,7 @@ impl Read for Chunky<'_> {
 /// Encodes `value` as a varint in at least `width` bytes (non-minimal when
 /// wider than needed; never over 10 bytes).
 pub fn varint(value: u64, width: usize, out: &mut Vec<u8>) {
-    let minimal = (1..=10)
+    let minimal = (1..=10usize)
         .find(|n| *n == 10 || value >> (7 * n) == 0)
         .unwrap_or(10);
     let width = width.clamp(minimal, 10);
@@ -340,7 +340,7 @@ pub fn stream(u: &mut Unstructured, max: usize) -> Result<Vec<u8>> {
 fn chunk_sizes(u: &mut Unstructured) -> Result<Vec<usize>> {
     let n = u.int_in_range(0..=8)?;
     (0..n)
-        .map(|_| {
+        .map(|_| -> Result<usize> {
             Ok(match u.int_in_range(0..=3u8)? {
                 0 => 1,
                 1 => usize::from(u.int_in_range(1..=16u8)?),
@@ -360,7 +360,7 @@ pub fn codec(data: &[u8]) {
     let Ok((max, chunks, rt_max, rt_frames)) = (|| -> Result<_> {
         let max = pick_max(&mut u)?;
         let chunks = chunk_sizes(&mut u)?;
-        let rt_max = u.int_in_range(0..=320)?;
+        let rt_max = u.int_in_range(0..=320usize)?;
         let rt_frames = frames(&mut u, 400)?;
         Ok((max, chunks, rt_max, rt_frames))
     })() else {
@@ -382,7 +382,7 @@ pub fn read(data: &[u8]) {
     let mut u = Unstructured::new(data);
     let Ok((max, plan, fail, stream)) = (|| -> Result<_> {
         let max = pick_max(&mut u)?;
-        let plan: Vec<u8> = (0..u.int_in_range(0..=8)?)
+        let plan: Vec<u8> = (0..u.int_in_range(0..=8usize)?)
             .map(|_| u.arbitrary())
             .collect::<Result<_>>()?;
         let fail = if u.ratio(1, 4)? {
