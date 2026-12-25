@@ -828,6 +828,9 @@ export type BackendsMock = {
 	--- is there from the start, with the models, modes and efforts H7's
 	--- catalog gives it.
 	Set: (self: BackendsMock, info: BackendInfo) -> (),
+	--- What Backends:Usage gives for a backend: nil (as from the start) if
+	--- nothing is known, a text to fail with h7/unavailable saying it.
+	SetUsage: (self: BackendsMock, id: string, usage: (UsageLimits | string)?) -> (),
 }
 ```
 

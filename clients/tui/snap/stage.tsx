@@ -104,6 +104,7 @@ export const STAGE_ENV = [
   "H7_NOTIFY",
   "H7_TRACE_DIR",
   "H7_TEST_V1_PLUGINS",
+  "H7_PLUGIN_INDEX",
   "TZ",
   "LANG",
 ]
@@ -166,6 +167,8 @@ export async function playWindows(serverPath: string, scene: Scene, make: (temp:
               H7_TRACE_DIR: "",
               // A scene's scripts are plugin API v1 code, which 0.5.0 does not load: a test build loads them when told.
               H7_TEST_V1_PLUGINS: "load",
+              // Never the real plugin registry: a folder that is not there.
+              H7_PLUGIN_INDEX: join(temp, "no-index"),
               // Never a real notification, nor a note in the parent's sink:
               // an empty sink shows nothing.
               H7_NOTIFY_SINK: "",

@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Plugins:Registry` and `Plugins:Detail` work.** `Registry` lists
+  each registry plugin at its newest version with the version installed
+  here and its one-line note. `Detail` gives a plugin's README, text captures,
+  permissions, the permission changes of an update and since the previous
+  version, and the update's notes. A version other than the installed
+  one is read from its checked build in the registry.
+- **Plugins reads and writes another plugin's settings, keys and
+  grants.** `Plugins:SettingsOf`, `SaveSettings`, `KeysOf`, `Rebind`,
+  `Grants` and `Revoke` (the `manage` scope, official plugins only) now
+  work in H7 instead of failing with `h7/unavailable`. They read and write
+  `config.toml` (`[plugins.<name>]`, `[keys]` and `[approvals] allow`)
+  with the same checks as the settings form. The `h7 plugin test` mock
+  refuses and fails as H7 does, and one script checks both.
+- **`H7_PLUGIN_INDEX`** points the server at another plugin index: a URL
+  or a folder (a mirror).
 ### Upgrading
 
 - Threads that changed their agent with `/backend` are kept in
@@ -24,14 +41,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   provider: see [Backends](docs/backends.md#switch-backends). Only Claude
   Code and Codex can do this. Plugins get `Session:Swap(backend)`,
   with the new Sessions scope `swap`, which you approve when you install one.
+- **At a usage limit, H7 offers the other agent.** When Claude Code or
+  Codex has used 90% of its plan's 5-hour or weekly limit, and again when
+  it reaches it, H7 offers to change the thread to the other one, once each
+  until the limit resets, for all threads together. It says how much the
+  other agent has left and to whom the conversation goes. There is no offer
+  if that one is off or used up too, and nothing changes unless you choose
+  it. Codex threads now show their usage limits as Claude's do, and wait
+  for the reset the same way. Plugins get `Backends:Usage(id)`.
 
 ### Changed
 
 - **`/backend <id> --new` opens a new thread on another coding agent**, as
   `/backend <id>` did in 0.5.0.
 
+### Changed
+
+- **The Plugins service is stable.** Every member works, which lifts the
+  0.5.0 known limit "The Plugins service is a preview". A manage member
+  still throws `h7/scope_denied` without the `manage` scope or for a
+  plugin that is not official. `KeysOf` checks `win` but does not apply
+  the folder's unbinds yet.
+
 ### Fixed
 
+- **autotitle no longer floods notices.** It caught up every open chat at
+  once as it loaded, past H7's limit on model calls, and its 24-token cap
+  failed on models that think. autotitle 0.5.3 asks for one title at a
+  time with room to think, retries a failed one once, and shows at most
+  one notice per run.
+- **`/plugin` alone shows a short help, as one notice.** In a window it
+  printed `h7 plugin`'s whole usage as about 55 notices, one per row,
+  commands a window cannot run included. It now lists the commands a
+  window runs and points to `h7 plugin --help`; any multi-line answer of
+  `/plugin` stays one notice.
+- **A plugin's small model calls no longer fail on models that think.**
+  `Model:Complete`'s `MaxTokens` was the model's hard output cap, so a
+  small one (autotitle asked for 24) failed with "exceeded the 24 output
+  token maximum" and was still billed. The cap is now at least 4096, and
+  `MaxTokens` only cuts the answer. A call past H7's 4 at once now waits
+  up to 30 seconds for a place instead of failing at once with "too many
+  model calls at once".
+
+- **`/plugins` Profile works on H7 0.5.0.** Opening the Profile tab failed
+  and turned the manager off, as 0.5.0's `Plugins:Costs` lacks the
+  profiler's numbers. manager 0.6.1 shows those as unknown.
 - **A closed thread stays closed after a crash.** `session.close` now
   answers only once `threads.json` no longer holds the thread, so a crash
   right after the answer cannot bring it back.
@@ -42,6 +96,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   warning. The TUI marks them so, and plugins get the level in
   `Sessions.Notice` (it was always `info`), so the `notifications` plugin
   can name why a turn failed. News stays `info`.
+- A plugin's `Then` on a Plugins Future (Reload, Health, Registry,
+  Detail) ran only once something else woke the plugin; it now runs at
+  the next tick.
 
 ## [0.5.0] - 2026-12-24
 
@@ -109,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits in 0.5.0
 
+- **Plugin Tools reach Claude Code threads only.** Codex and ACP threads
+  do not get them yet, and `Tools.Called` does not fire yet.
 - **Plugin Tools are not available yet.** A manifest that declares
   `[tools]` or the `tools` service is refused, so no plugin gives the
   agent tools in 0.5.0. Tools reach the agent over MCP in a 0.5.x update.
@@ -127,6 +186,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`Plugins:Costs` gives the profiler's numbers.** Each plugin's cost
+  now has what loaded it (`Trigger`), its `Calls`, plugin-wide `P95Ms`,
+  `TotalMs` and `RecomputesPerSec`, and each entry its `TotalMs`, as
+  `Plugins.d.luau` declares, so `/plugins` Profile can show them.
 - **Windows know their size, focus and idle time.** The window tells the
   server its size on start and on each resize, when the terminal gains or
   loses the focus, and when you last pressed a key or clicked (at most
@@ -161,6 +224,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stay H7's.
 - **Reactive values and signals** with batched updates, and a fault book
   and log ring per plugin.
+- **Plugin tools for the agent.** A plugin declares tools in
+  `[tools.<name>]` (with an inline JSON Schema `input`) and serves them
+  with `Tools:Register`. Each Claude Code thread whose folder does not
+  turn the plugin off (`.h7/config.toml [plugins] disabled`) gets them
+  over MCP as `mcp__h7__<plugin>_<tool>`, listed before the plugin loads.
+  The first call loads a lazy plugin. Every call goes through H7's
+  approval gate like any tool: H7 never allows its own tools by itself.
+  `h7 plugin new --with tools` makes one.
 - **Context chips.** With Prompt, a plugin attaches context to a thread's
   next message, shown as a chip above the composer that you can open or
   remove.
@@ -454,6 +525,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **autotitle keeps a name you gave.** If the model answered after the
   chat's thread closed, autotitle could replace a name set with
   `/rename`. It now reads the name from the chat, not its thread.
+- **`h7 plugin test`'s UI mock refuses what H7 refuses.** `UI:Segment`,
+  `Decorate`, `InsertRow`, `Float`, `Screen`, `Split`, `Toast` and
+  `Notice` check their arguments as the server does (a bar, a place, row
+  and tool kinds, ids, levels, sessions), with the same messages, so a
+  spec no longer passes on a call H7 would refuse. A decoration's row
+  carries `Tool`, `Result` and `Thinking` only with `sessions.read`, as
+  in H7.
 - **`/dispatch` works on a real server.** `/dispatch <message>`,
   `/dispatch status` and `/dispatch clean` waited on Git and the model
   inside the command's `Run`, which H7 refuses with `h7/not_async`; the

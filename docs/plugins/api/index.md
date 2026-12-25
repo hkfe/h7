@@ -57,5 +57,5 @@ declares each one it uses under `[services]` in its `plugin.toml`.
 | [Prompt](prompt.md) | 2.0.0 | Adds context to your next message, shown as a chip you can open or remove |
 | [Workspace](workspace.md) | 2.0.0 | Sees which folders and repositories your threads are in |
 | [Git](git.md) | 2.0.0 | Git in your threads' folders |
-| [Backends](backends.md) | 2.0.0 | Sees which agent CLIs are available and what they can do |
+| [Backends](backends.md) | 2.1.0 | Sees which agent CLIs are available and what they can do |
 | [Windows](windows.md) | 2.0.0 | Sees which H7 windows are open and what they show |
