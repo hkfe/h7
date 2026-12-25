@@ -136,3 +136,25 @@ async fn a_peer_that_goes_away_ends_the_stream() {
         .expect("the stream ends");
     assert_eq!(next.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_frame_over_quinns_default_window_sends_before_the_peer_reads() {
+    let ka = Keypair::generate(KeyKind::Node).unwrap();
+    let kb = Keypair::generate(KeyKind::Node).unwrap();
+    let ta = QuicTransport::new(&ka, 8 << 20).unwrap();
+    let tb = QuicTransport::new(&kb, 8 << 20).unwrap();
+    let mut listener = tb.listen("127.0.0.1:0").await.unwrap();
+    let target = split_endpoint(&listener.local_endpoint())
+        .unwrap()
+        .1
+        .to_owned();
+    let mut d = ta.dial(&target).await.unwrap();
+    // Nobody accepts or reads yet: a 3 MiB frame must still fit the window.
+    let big = env(vec![7; 3 << 20]);
+    tokio::time::timeout(std::time::Duration::from_secs(10), d.tx.send(big.clone()))
+        .await
+        .expect("the whole frame fits the peer's stream window")
+        .unwrap();
+    let mut a = listener.accept().await.unwrap();
+    assert_eq!(a.rx.recv().await.unwrap(), Some(big));
+}

@@ -46,7 +46,9 @@ fn provider() -> Arc<CryptoProvider> {
 
 fn certified_key(provider: &CryptoProvider, key: &Keypair) -> Result<Arc<CertifiedKey>, WireError> {
     let pkcs8 = key.pkcs8_der().map_err(|_| WireError::BadKey)?;
-    // rustls takes ownership of this copy; the zeroizing original drops here.
+    // rustls needs an owned key, so this is a plain copy that is not
+    // zeroized when rustls drops it (and ring keeps its own expanded key for
+    // the life of the config anyway); only the original zeroizes.
     let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
     let signing = provider.key_provider.load_private_key(der)?;
     let spki = key.public().spki_der().map_err(|_| WireError::BadKey)?;
@@ -171,12 +173,23 @@ impl ClientCertVerifier for RawEd25519 {
     }
 }
 
+/// quinn's default stream receive window.
+const DEFAULT_STREAM_WINDOW: u64 = 1_250_000;
+/// Room for a frame's varint length prefix.
+const FRAME_HEADER: u64 = 16;
+
 /// Keep-alives every 5 s keep NAT bindings open; 30 s of silence ends the
-/// connection. Note: a frame bigger than the peer's stream receive window
-/// (quinn's default, about 1.25 MB) only finishes sending once the peer
-/// reads, so readers must run alongside writers (the link layer does).
-fn transport() -> Arc<quinn::TransportConfig> {
+/// connection. The stream receive window fits one whole frame of
+/// `max_frame` bytes (never below quinn's default), so a frame never waits
+/// on the reader halfway through; `QuicTransport` sets it, the plain
+/// configs below keep the default.
+pub(crate) fn transport(max_frame: usize) -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
+    let window = u64::try_from(max_frame)
+        .unwrap_or(u64::MAX)
+        .saturating_add(FRAME_HEADER)
+        .max(DEFAULT_STREAM_WINDOW);
+    t.stream_receive_window(quinn::VarInt::from_u64(window).unwrap_or(quinn::VarInt::MAX));
     t.keep_alive_interval(Some(Duration::from_secs(5)));
     t.max_idle_timeout(Some(quinn::IdleTimeout::from(quinn::VarInt::from_u32(
         30_000,
@@ -199,7 +212,7 @@ pub fn server_config(key: &Keypair) -> Result<quinn::ServerConfig, WireError> {
     let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
         .map_err(|_| WireError::QuicCrypto)?;
     let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(crypto));
-    cfg.transport_config(transport());
+    cfg.transport_config(transport(0));
     Ok(cfg)
 }
 
@@ -219,7 +232,7 @@ pub fn client_config(key: &Keypair) -> Result<quinn::ClientConfig, WireError> {
     let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)
         .map_err(|_| WireError::QuicCrypto)?;
     let mut cfg = quinn::ClientConfig::new(Arc::new(crypto));
-    cfg.transport_config(transport());
+    cfg.transport_config(transport(0));
     Ok(cfg)
 }
 
