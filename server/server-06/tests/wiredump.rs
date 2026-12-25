@@ -3,9 +3,12 @@
 use bytes::Bytes;
 use h7_kernel::{Address, Envelope, Grant, Kind};
 use h7_server_06::args::{Command, parse};
-use h7_server_06::wiredump::{DumpOptions, Dumper, dump, hidden_token};
+use h7_errors::Coded;
+use h7_server_06::wiredump::{CALLS_KEPT, DumpOptions, Dumper, dump, dump_error, hidden_token};
 use h7_services_api::pb::commands::{RunReply, RunRequest};
-use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as ReplyResult};
+use h7_services_api::pb::common::{
+    Call, Event, Reply, call::Target, event::Name, reply::Result as ReplyResult,
+};
 use h7_services_api::registry;
 use prost::Message;
 
@@ -208,12 +211,14 @@ fn grant_tokens_in_gateway_answers_are_hidden() {
     // The attach stream's first item and the grant call's reply hand the
     // client its token (Plan 8 decision 9).
     let attach = plain(Kind::StreamOpen, CLIENT, GATEWAY, method_call("attach"));
-    let info = plain(Kind::StreamChunk, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec())).caused_by(attach.id);
+    let info =
+        plain(Kind::StreamChunk, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec())).caused_by(attach.id);
     let event = Event {
         name: Some(Name::Remote("files.touch".into())),
         body: b"x".to_vec(),
     };
-    let mine = plain(Kind::StreamChunk, CLIENT, GATEWAY, event.encode_to_vec()).caused_by(attach.id);
+    let mine =
+        plain(Kind::StreamChunk, CLIENT, GATEWAY, event.encode_to_vec()).caused_by(attach.id);
     let renew = plain(Kind::Call, CLIENT, GATEWAY, method_call("grant"));
     let renewed = plain(Kind::Reply, GATEWAY, CLIENT, ok_reply(TOKEN.to_vec())).caused_by(renew.id);
     let envs = [attach, info, mine, renew, renewed];
@@ -223,17 +228,31 @@ fn grant_tokens_in_gateway_answers_are_hidden() {
     let text = String::from_utf8(out).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 5);
-    assert!(!text.contains(&hex::encode(TOKEN)), "a token printed: {text}");
-    assert!(!text.contains("secret-biscuit-bytes"), "a token printed: {text}");
-    let hidden = format!("\"payload_hex\":\"hidden: grant, {} bytes\"", ok_reply(TOKEN.to_vec()).len());
+    assert!(
+        !text.contains(&hex::encode(TOKEN)),
+        "a token printed: {text}"
+    );
+    assert!(
+        !text.contains("secret-biscuit-bytes"),
+        "a token printed: {text}"
+    );
+    let hidden = format!(
+        "\"payload_hex\":\"hidden: grant, {} bytes\"",
+        ok_reply(TOKEN.to_vec()).len()
+    );
     for i in [1, 4] {
         assert!(lines[i].contains(&hidden), "{}", lines[i]);
         assert!(lines[i].ends_with(",\"payload\":null}"), "{}", lines[i]);
     }
     // The client's own chunk on its attach stream is an event, not hidden.
-    assert!(lines[2].contains(&hex::encode(event.encode_to_vec())), "{}", lines[2]);
     assert!(
-        lines[2].contains("\"payload\":{\"frame\":\"h7.svc.common.Event\",\"target\":\"files.touch\""),
+        lines[2].contains(&hex::encode(event.encode_to_vec())),
+        "{}",
+        lines[2]
+    );
+    assert!(
+        lines[2]
+            .contains("\"payload\":{\"frame\":\"h7.svc.common.Event\",\"target\":\"files.touch\""),
         "{}",
         lines[2]
     );
@@ -266,7 +285,12 @@ fn events_and_remote_calls_are_framed() {
         name: Some(Name::Event("changed".into())),
         body: Vec::new(),
     };
-    let env = plain(Kind::Event, "h7://o/n/svc/files", CLIENT, ev.encode_to_vec());
+    let env = plain(
+        Kind::Event,
+        "h7://o/n/svc/files",
+        CLIENT,
+        ev.encode_to_vec(),
+    );
     let line = Dumper::new(DumpOptions::default()).line(&env);
     assert!(
         line.contains("\"payload\":{\"frame\":\"h7.svc.common.Event\",\"target\":\"changed\""),
@@ -305,7 +329,13 @@ fn the_oldest_call_is_forgotten_past_calls_kept() {
         dumper.line(c);
     }
     let reply = |cause: &Envelope| {
-        plain(Kind::Reply, "h7://o/n/svc/commands", CLIENT, ok_reply(ok.clone())).caused_by(cause.id)
+        plain(
+            Kind::Reply,
+            "h7://o/n/svc/commands",
+            CLIENT,
+            ok_reply(ok.clone()),
+        )
+        .caused_by(cause.id)
     };
     let first = dumper.line(&reply(&calls[0]));
     assert!(first.contains("\"body\":null"), "{first}");
@@ -326,7 +356,11 @@ fn wire_failures_keep_the_wires_code() {
     let e = dump(frames(&[run]).as_slice(), Vec::new(), opts).unwrap_err();
     let e = dump_error(e);
     assert_eq!(e.code(), "h7/wire_frame_too_large");
-    assert!(e.next_step().unwrap().contains("blob"), "{:?}", e.next_step());
+    assert!(
+        e.next_step().unwrap().contains("blob"),
+        "{:?}",
+        e.next_step()
+    );
 }
 
 #[test]

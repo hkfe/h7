@@ -196,10 +196,7 @@ impl Dumper {
         if let Some(why) = why {
             map.insert(
                 "payload_hex".into(),
-                serde_json::Value::String(format!(
-                    "hidden: {why}, {} bytes",
-                    env.payload.len()
-                )),
+                serde_json::Value::String(format!("hidden: {why}, {} bytes", env.payload.len())),
             );
         }
         serde_json::Value::Object(map).to_string()
@@ -437,7 +434,10 @@ pub fn dump_error(e: WireError) -> ServerError {
 
 /// The capture file cannot be opened.
 pub fn open_error(path: &std::path::Path, e: std::io::Error) -> ServerError {
-    H7Error::new(Code::new("h7/wire_io"), format!("cannot read {}", path.display()))
+    H7Error::new(
+        Code::new("h7/wire_io"),
+        format!("cannot read {}", path.display()),
+    )
     .with_next("check the capture file's path and that H7 can read it")
     .with_source(e)
     .into()

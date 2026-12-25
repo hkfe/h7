@@ -30,7 +30,8 @@ fn the_registry_holds_builtin_schema_and_binary_codes() {
         assert!(reg.get(code).is_some(), "{code}");
     }
     assert!(
-        reg.get(h7_errors::Code::new("h7/command_unknown")).is_some(),
+        reg.get(h7_errors::Code::new("h7/command_unknown"))
+            .is_some(),
         "schema codes come from SPECS"
     );
 }

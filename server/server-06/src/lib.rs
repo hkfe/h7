@@ -52,8 +52,7 @@ fn wire_dump(
     let out = std::io::BufWriter::new(std::io::stdout().lock());
     let written = match input {
         Some(path) => {
-            let file =
-                std::fs::File::open(path).map_err(|e| wiredump::open_error(path, e))?;
+            let file = std::fs::File::open(path).map_err(|e| wiredump::open_error(path, e))?;
             wiredump::dump(std::io::BufReader::new(file), out, opts)
         }
         None => wiredump::dump(std::io::stdin().lock(), out, opts),
