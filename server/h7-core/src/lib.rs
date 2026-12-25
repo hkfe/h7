@@ -276,7 +276,9 @@ impl Core {
             Scope::All(dir) => h7_history::list_chats(&self.claude_dir, dir),
         };
         let extras = home::load_extras(&self.h7_home);
-        let mut chats: Vec<_> = listed.into_iter().map(|c| named(c, &extras)).collect();
+        let mut chats: Vec<_> = (listed.into_iter())
+            .map(|c| self.named_or_given(c, &extras))
+            .collect();
         chats.sort_by_key(|(_, e)| !e.pinned);
         chats
     }
@@ -284,7 +286,33 @@ impl Core {
     /// One chat, in any folder, with H7's extras; its name is its title.
     pub fn chat(&self, id: &str) -> Option<(ChatSummary, ChatExtras)> {
         let chat = h7_history::find_chat(&self.claude_dir, id)?;
-        Some(named(chat, &home::load_extras(&self.h7_home)))
+        Some(self.named_or_given(chat, &home::load_extras(&self.h7_home)))
+    }
+
+    /// [`named`], but a name the user gave the chat in Claude Code goes
+    /// before one autotitle gave it, which is then removed from chats.json.
+    fn named_or_given(
+        &self,
+        chat: ChatSummary,
+        extras: &home::AllExtras,
+    ) -> (ChatSummary, ChatExtras) {
+        let (id, given) = (chat.id.clone(), chat.given.clone());
+        let (mut chat, mut extra) = named(chat, extras);
+        if let Some(given) = given
+            && extra.named_by.as_deref() == Some(AUTOTITLE)
+        {
+            chat.title = given;
+            extra.name = None;
+            extra.named_by = None;
+            // Not saved now, it is done again with the next list.
+            let _ = self.update_extras(&id, |e| {
+                if e.named_by.as_deref() == Some(AUTOTITLE) {
+                    e.name = None;
+                    e.named_by = None;
+                }
+            });
+        }
+        (chat, extra)
     }
 
     /// Claude's own title for a chat (its `/rename`, its generated title,
@@ -776,6 +804,9 @@ pub fn clean_name(name: &str) -> Option<String> {
         .collect();
     Some(h7_history::one_line(&one)).filter(|n| !n.is_empty())
 }
+
+/// The bundled plugin that names chats by itself: its names are no user's.
+const AUTOTITLE: &str = "autotitle";
 
 /// A chat with its extras; its H7 name, if any, is its title.
 fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatExtras) {
