@@ -346,17 +346,17 @@ fn every_setting_and_split_loads_as_the_model_says() {
                                 level: got_level,
                                 max: got_max,
                                 max_at,
-                            } = e
+                            } = &e
                             else {
                                 panic!("want AboveMax, got {e:?}: {what}");
                             };
                             assert_eq!(
-                                (got_key, got_level, got_max),
+                                (*got_key, *got_level, *got_max),
                                 (key, level, max),
                                 "{what}"
                             );
-                            assert_eq!(got_at, want_at, "{what}");
-                            assert_eq!(max_at, want_max_at, "{what}");
+                            assert_eq!(*got_at, want_at, "{what}");
+                            assert_eq!(*max_at, want_max_at, "{what}");
                             // Names both layers.
                             assert!(shown.contains(&want_at.to_string()), "{shown}: {what}");
                             assert!(shown.contains(&max_at.to_string()), "{shown}: {what}");
@@ -376,12 +376,12 @@ fn every_setting_and_split_loads_as_the_model_says() {
                                 at: got_at,
                                 key: got_key,
                                 level: got_level,
-                            } = e
+                            } = &e
                             else {
                                 panic!("want Unenforceable, got {e:?}: {what}");
                             };
-                            assert_eq!((got_key, got_level), (key, level), "{what}");
-                            assert_eq!(got_at, want_at, "{what}");
+                            assert_eq!((*got_key, *got_level), (key, level), "{what}");
+                            assert_eq!(*got_at, want_at, "{what}");
                             assert!(shown.contains(&want_at.to_string()), "{shown}: {what}");
                         }
                         (want, got) => panic!("model {want:?}, got {got:?}: {what}"),
