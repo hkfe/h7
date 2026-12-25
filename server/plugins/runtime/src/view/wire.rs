@@ -2,11 +2,20 @@
 //! `{"t", "k"?, "p", "c"}` ([`Node::to_json`], [`Node::from_json`]), with
 //! snake_case prop names. [`Op`] and [`apply`] are the patch ops the
 //! differ makes and their meaning on a tree.
+//!
+//! A tree is at most [`MAX_DEPTH`] nodes deep: [`Node::from_json`]
+//! refuses a deeper one. The other functions here and the differ recurse
+//! once per level, so code that builds a [`Node`] by hand must keep to
+//! the same limit.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
 use serde_json::Value;
+
+/// How deep a view tree may be, the root counting as 1. Deeper trees
+/// would overflow the stack of the recursive walks here.
+pub const MAX_DEPTH: usize = 256;
 
 /// One node of a view: a component (`t`), its key among its siblings
 /// (`k`), its props (`p`) and its children (`c`).
@@ -64,21 +73,36 @@ impl Node {
     }
 
     /// Reads the wire form back: an object with a string `t`, and `k` (a
-    /// string), `p` (an object) and `c` (a list of nodes) when present.
+    /// string or `null`), `p` (an object) and `c` (a list of nodes) when
+    /// present. A tree deeper than [`MAX_DEPTH`] is an error.
     pub fn from_json(v: &Value) -> Result<Node, String> {
+        Node::from_json_at(v, 1)
+    }
+
+    fn from_json_at(v: &Value, depth: usize) -> Result<Node, String> {
+        if depth > MAX_DEPTH {
+            return Err(format!("a view node is nested deeper than {MAX_DEPTH}"));
+        }
         let o = v.as_object().ok_or("a view node is an object")?;
         let t = o
             .get("t")
             .and_then(Value::as_str)
             .ok_or("a view node needs a string t")?;
-        let k = o.get("k").and_then(Value::as_str).map(str::to_string);
+        let k = match o.get("k") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(k)) => Some(k.clone()),
+            Some(_) => return Err("a view node's k is a string".into()),
+        };
         let p = match o.get("p") {
             Some(Value::Object(p)) => p.clone().into_iter().collect(),
             None => BTreeMap::new(),
             Some(_) => return Err("a view node's p is an object".into()),
         };
         let c = match o.get("c") {
-            Some(Value::Array(c)) => c.iter().map(Node::from_json).collect::<Result<_, _>>()?,
+            Some(Value::Array(c)) => c
+                .iter()
+                .map(|child| Node::from_json_at(child, depth + 1))
+                .collect::<Result<_, _>>()?,
             None => Vec::new(),
             Some(_) => return Err("a view node's c is a list".into()),
         };
@@ -164,8 +188,26 @@ fn bad_index(path: &[u32], index: u32, len: usize) -> OpError {
     }
 }
 
-/// Applies `op` to `tree`. On an error the tree is as it was.
-pub fn apply(tree: &mut Node, op: &Op) -> Result<(), OpError> {
+/// Applies the ops of one patch to `tree`, in order, each to the tree
+/// the one before it left. All or nothing: if any op does not fit, the
+/// tree is as it was and the error is that op's.
+pub fn apply(tree: &mut Node, ops: &[Op]) -> Result<(), OpError> {
+    match ops {
+        [] => Ok(()),
+        [op] => apply_op(tree, op),
+        _ => {
+            let mut next = tree.clone();
+            for op in ops {
+                apply_op(&mut next, op)?;
+            }
+            *tree = next;
+            Ok(())
+        }
+    }
+}
+
+/// Applies one `op` to `tree`. On an error the tree is as it was.
+pub fn apply_op(tree: &mut Node, op: &Op) -> Result<(), OpError> {
     match op {
         Op::Set { path, props } => {
             let node = node_at(tree, path)?;

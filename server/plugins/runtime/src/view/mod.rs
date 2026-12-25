@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-pub use wire::{Node, Op, OpError, apply};
+pub use wire::{MAX_DEPTH, Node, Op, OpError, apply, apply_op};
 
 /// How many recomputes one plugin VM gets per second before changes
 /// coalesce (0.5 design 6.4).
@@ -314,7 +314,9 @@ impl Views {
     }
 
     /// Records `tree` for `surface` (`None`: the surface went away) and
-    /// says what changed, or `None` when nothing did.
+    /// says what changed, or `None` when nothing did. The tree kept is
+    /// always the one given, even when it differs from the last only in
+    /// `null` props (which count as no prop, so no change goes out).
     pub fn render(&mut self, surface: &str, tree: Option<Node>) -> Option<Change> {
         match (self.trees.remove(surface), tree) {
             (None, None) => None,
@@ -325,12 +327,8 @@ impl Views {
             }
             (Some(old), Some(new)) => {
                 let ops = diff(&old, &new);
-                if ops.is_empty() {
-                    self.trees.insert(surface.to_string(), old);
-                    return None;
-                }
                 self.trees.insert(surface.to_string(), new);
-                Some(Change::Patch(ops))
+                (!ops.is_empty()).then_some(Change::Patch(ops))
             }
         }
     }

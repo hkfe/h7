@@ -7,7 +7,8 @@
 use std::time::{Duration, Instant};
 
 use h7_plugins_runtime::view::{
-    Change, FRAME, Node, Op, RECOMPUTES_PER_SECOND, Recompute, RecomputeLimit, Views, apply, diff,
+    Change, FRAME, MAX_DEPTH, Node, Op, OpError, RECOMPUTES_PER_SECOND, Recompute, RecomputeLimit,
+    Views, apply, apply_op, diff,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -28,7 +29,7 @@ fn node(v: Value) -> Node {
 fn patched(old: &Node, ops: &[Op]) -> Node {
     let mut tree = old.clone();
     for op in ops {
-        apply(&mut tree, op).unwrap_or_else(|e| panic!("{op:?} does not fit: {e}"));
+        apply_op(&mut tree, op).unwrap_or_else(|e| panic!("{op:?} does not fit: {e}"));
     }
     tree
 }
@@ -219,10 +220,10 @@ fn views_mount_patch_and_unmount_per_surface() {
         Some(Change::Mount(_))
     ));
     assert_eq!(views.render("git/branch", Some(a.clone())), None);
-    assert!(matches!(
-        views.render("git/branch", Some(b.clone())),
-        Some(Change::Patch(_))
-    ));
+    match views.render("git/branch", Some(b.clone())) {
+        Some(Change::Patch(ops)) => assert_eq!(patched(&a, &ops), b),
+        other => panic!("expected a patch, got {other:?}"),
+    }
     assert_eq!(views.tree("git/branch"), Some(&b));
     assert_eq!(views.render("git/branch", None), Some(Change::Unmount));
     assert_eq!(views.render("git/branch", None), None);
@@ -245,11 +246,111 @@ fn a_node_round_trips_through_json() {
     let v = json!({"t": "list", "k": "x", "p": {"items": [1, 2]}, "c": [{"t": "text", "p": {"text": "a"}, "c": []}]});
     let n = Node::from_json(&v).unwrap();
     assert_eq!(n.to_json(), v);
-    assert!(
-        Node::from_json(&json!({"p": {}}))
-            .unwrap_err()
-            .contains("t")
+    let err = |v: Value| Node::from_json(&v).unwrap_err();
+    assert_eq!(err(json!({"p": {}})), "a view node needs a string t");
+    assert_eq!(err(json!({"t": 1})), "a view node needs a string t");
+    assert_eq!(err(json!("text")), "a view node is an object");
+    assert_eq!(
+        err(json!({"t": "x", "p": 1})),
+        "a view node's p is an object"
     );
+    assert_eq!(err(json!({"t": "x", "c": 1})), "a view node's c is a list");
+    assert_eq!(
+        err(json!({"t": "x", "c": [{"t": "y", "c": [1]}]})),
+        "a view node is an object"
+    );
+}
+
+#[test]
+fn a_key_that_is_not_a_string_is_an_error() {
+    let err = |v: Value| Node::from_json(&v).unwrap_err();
+    assert_eq!(
+        err(json!({"t": "x", "k": 5})),
+        "a view node's k is a string"
+    );
+    assert_eq!(
+        err(json!({"t": "x", "k": true})),
+        "a view node's k is a string"
+    );
+    assert_eq!(
+        err(json!({"t": "x", "c": [{"t": "y", "k": ["a"]}]})),
+        "a view node's k is a string"
+    );
+    assert_eq!(node(json!({"t": "x", "k": null})).k, None);
+    assert_eq!(node(json!({"t": "x", "k": "a"})).k.as_deref(), Some("a"));
+}
+
+/// A chain of `depth` nested nodes, built without recursion (serde_json's
+/// parser would stop at 128 levels; a `Value` built in code has no limit).
+fn chain(depth: usize) -> Value {
+    let mut v = json!({"t": "box"});
+    for _ in 1..depth {
+        v = json!({"t": "box", "c": [v]});
+    }
+    v
+}
+
+#[test]
+fn a_tree_deeper_than_the_limit_is_refused() {
+    assert!(Node::from_json(&chain(MAX_DEPTH)).is_ok());
+    let deep = chain(MAX_DEPTH + 1);
+    assert_eq!(
+        Node::from_json(&deep).unwrap_err(),
+        format!("a view node is nested deeper than {MAX_DEPTH}")
+    );
+    // Far past the limit, the refusal comes before any stack trouble, on
+    // a thread with a small stack.
+    let refused = std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            let very_deep = chain(100_000);
+            let refused = Node::from_json(&very_deep).is_err();
+            // serde_json drops a Value recursively; leak this one.
+            std::mem::forget(very_deep);
+            refused
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(refused);
+}
+
+#[test]
+fn apply_runs_a_whole_patch_or_none_of_it() {
+    let old = list(&["a", "b"]);
+    let new = list(&["b", "c", "a"]);
+    let ops = diff(&old, &new);
+    let mut tree = old.clone();
+    apply(&mut tree, &ops).unwrap();
+    assert_eq!(tree, new);
+
+    // The first op fits, the second does not: nothing changes.
+    let bad = [Op::Remove { path: vec![0] }, Op::Remove { path: vec![5] }];
+    let mut tree = old.clone();
+    assert_eq!(
+        apply(&mut tree, &bad),
+        Err(OpError::NoNode { path: vec![5] })
+    );
+    assert_eq!(tree, old);
+
+    // One bad op alone leaves the tree as it was, too.
+    let mut tree = old.clone();
+    assert!(apply(&mut tree, &[Op::Remove { path: vec![] }]).is_err());
+    assert_eq!(tree, old);
+
+    let mut tree = old.clone();
+    apply(&mut tree, &[]).unwrap();
+    assert_eq!(tree, old);
+}
+
+#[test]
+fn a_render_that_only_adds_null_props_keeps_the_new_tree() {
+    let mut views = Views::new();
+    let a = node(json!({"t": "text", "p": {"a": 1}}));
+    let b = node(json!({"t": "text", "p": {"a": 1, "b": null}}));
+    views.render("s", Some(a));
+    assert_eq!(views.render("s", Some(b.clone())), None);
+    assert_eq!(views.tree("s"), Some(&b));
 }
 
 #[test]
@@ -424,9 +525,12 @@ proptest! {
         let ops = diff(&old, &new);
         let mut tree = old.clone();
         for op in &ops {
-            prop_assert!(apply(&mut tree, op).is_ok(), "{op:?} does not fit; ops: {ops:?}");
+            prop_assert!(apply_op(&mut tree, op).is_ok(), "{op:?} does not fit; ops: {ops:?}");
         }
-        prop_assert_eq!(tree, new);
+        prop_assert_eq!(&tree, &new);
+        let mut whole = old.clone();
+        prop_assert!(apply(&mut whole, &ops).is_ok(), "ops: {ops:?}");
+        prop_assert_eq!(whole, new);
     }
 
     #[test]
@@ -434,9 +538,12 @@ proptest! {
         let ops = diff(&old, &new);
         let mut tree = old.clone();
         for op in &ops {
-            prop_assert!(apply(&mut tree, op).is_ok(), "{op:?} does not fit; ops: {ops:?}");
+            prop_assert!(apply_op(&mut tree, op).is_ok(), "{op:?} does not fit; ops: {ops:?}");
         }
-        prop_assert_eq!(tree, new);
+        prop_assert_eq!(&tree, &new);
+        let mut whole = old.clone();
+        prop_assert!(apply(&mut whole, &ops).is_ok(), "ops: {ops:?}");
+        prop_assert_eq!(whole, new);
     }
 
     #[test]
@@ -453,9 +560,7 @@ proptest! {
         let moves_only = ops.iter().all(|op| matches!(op, Op::Move { .. }));
         prop_assert!(moves_only, "ops: {:?}", ops);
         let mut tree = old.clone();
-        for op in &ops {
-            apply(&mut tree, op).unwrap();
-        }
+        apply(&mut tree, &ops).unwrap();
         prop_assert_eq!(tree, new);
     }
 }
