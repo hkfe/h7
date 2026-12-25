@@ -1,0 +1,16 @@
+//! The contract every H7 0.6 backend crate implements: bytes from a
+//! backend in, normalized [`BackendEvent`]s out. Pure: no processes and no
+//! I/O. Only `server/backends/` names an agent (spec 11, 15).
+
+pub mod codes;
+mod event;
+pub mod lenient;
+mod lines;
+mod parser;
+pub mod rpc;
+
+pub use event::*;
+pub use lines::{Line, LineBuffer};
+pub use parser::{
+    Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
+};

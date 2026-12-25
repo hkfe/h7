@@ -1,0 +1,147 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use h7_backend_contract::*;
+use serde_json::json;
+
+#[test]
+fn a_subagent_event_names_its_agent_and_a_main_one_does_not() {
+    let sub = BackendEvent::sub(AgentId::new("toolu_1"), EventBody::Text { text: "hi".into() });
+    assert_eq!(
+        serde_json::to_value(&sub).unwrap(),
+        json!({"agent": "toolu_1", "type": "text", "text": "hi"})
+    );
+    let main = BackendEvent::main(EventBody::TurnStarted);
+    assert_eq!(serde_json::to_value(&main).unwrap(), json!({"type": "turn_started"}));
+}
+
+#[test]
+fn events_of_each_shape_round_trip_through_json() {
+    let events = vec![
+        BackendEvent::main(EventBody::Started {
+            session_id: "s".into(),
+            model: "m".into(),
+            cwd: "/w".into(),
+            mode: "default".into(),
+            tools: vec!["Bash".into()],
+            mcp_servers: vec![],
+            slash_commands: vec!["review".into()],
+        }),
+        BackendEvent::main(EventBody::TurnEnded {
+            status: TurnStatus::Failed,
+            usage: Usage::from_anthropic(&json!({"input_tokens": 3, "output_tokens": 5})),
+            context_tokens: 10,
+            context_window: 1_000_000,
+            cost_usd: Some(0.5),
+            duration_ms: 900,
+        }),
+        BackendEvent::main(EventBody::Limits(Limits {
+            session: Some(0.25),
+            weekly: None,
+            resets_at_ms: Some(1_796_593_800_000),
+            limited: true,
+        })),
+        BackendEvent::sub(
+            AgentId::new("toolu_outer"),
+            EventBody::SubagentSpawned {
+                id: AgentId::new("toolu_inner"),
+                kind: SubagentKind::Task,
+                description: "read the tests".into(),
+                subagent_type: Some("general-purpose".into()),
+                background: false,
+                implicit: false,
+            },
+        ),
+        BackendEvent::main(EventBody::SubagentFinished {
+            id: AgentId::new("toolu_outer"),
+            status: SubagentStatus::Interrupted,
+            result: String::new(),
+        }),
+        BackendEvent::main(EventBody::ApprovalNeeded {
+            request_id: "r1".into(),
+            tool: "Bash".into(),
+            input: json!({"command": "ls"}),
+            tool_use_id: Some("toolu_n2".into()),
+        }),
+        BackendEvent::main(EventBody::warn(codes::BAD_LINE, "skipped".into())),
+        BackendEvent::main(EventBody::ThinkingStarted),
+    ];
+    for event in events {
+        let text = serde_json::to_string(&event).unwrap();
+        let back: BackendEvent = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, event, "{text}");
+    }
+}
+
+#[test]
+fn notices_carry_a_code_unless_they_are_news() {
+    assert_eq!(
+        EventBody::notice("x".into()),
+        EventBody::Notice { level: Level::Info, code: None, text: "x".into(), cause: None, next: None }
+    );
+    assert_eq!(
+        EventBody::warn(codes::BAD_LINE, "y".into()),
+        EventBody::Notice {
+            level: Level::Warn,
+            code: Some("h7/backend_bad_line".into()),
+            text: "y".into(),
+            cause: None,
+            next: None,
+        }
+    );
+    assert!(matches!(
+        EventBody::error(codes::TURN_FAILED, "z".into()),
+        EventBody::Notice { level: Level::Error, code: Some(_), .. }
+    ));
+}
+
+#[test]
+fn a_notice_can_say_why_and_what_to_do() {
+    let full = EventBody::error(codes::TURN_FAILED, "The turn failed".into())
+        .with_cause("the API was overloaded")
+        .with_next("send the message again");
+    assert!(matches!(
+        &full,
+        EventBody::Notice { cause: Some(c), next: Some(n), .. }
+            if c == "the API was overloaded" && n == "send the message again"
+    ));
+    assert_eq!(EventBody::TurnStarted.with_next("x"), EventBody::TurnStarted);
+    // Absent, they are left out of the JSON.
+    assert_eq!(
+        serde_json::to_value(EventBody::notice("x".into())).unwrap(),
+        json!({"type": "notice", "level": "info", "code": null, "text": "x"})
+    );
+}
+
+#[test]
+fn anthropic_usage_is_normalized_and_kept_whole() {
+    let raw = json!({"input_tokens": 9, "output_tokens": 70,
+        "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "server_tool_use": {}});
+    let usage = Usage::from_anthropic(&raw);
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.cache_write_tokens),
+        (9, 70, 1000, 100)
+    );
+    assert_eq!(usage.raw, raw);
+    assert_eq!(Usage::from_anthropic(&json!(null)).output_tokens, 0);
+}
+
+#[test]
+fn cli_task_statuses_become_subagent_statuses() {
+    assert_eq!(SubagentStatus::from_cli("completed"), SubagentStatus::Completed);
+    assert_eq!(SubagentStatus::from_cli("failed"), SubagentStatus::Failed);
+    assert_eq!(SubagentStatus::from_cli("stopped"), SubagentStatus::Stopped);
+    assert_eq!(SubagentStatus::from_cli("killed"), SubagentStatus::Stopped);
+    assert_eq!(SubagentStatus::from_cli("something new"), SubagentStatus::Completed);
+}
+
+#[test]
+fn bodies_drops_the_agents_and_keeps_the_order() {
+    let events = vec![
+        BackendEvent::main(EventBody::Text { text: "a".into() }),
+        BackendEvent::sub(AgentId::new("x"), EventBody::Text { text: "b".into() }),
+    ];
+    assert_eq!(
+        bodies(events),
+        [EventBody::Text { text: "a".into() }, EventBody::Text { text: "b".into() }]
+    );
+}
