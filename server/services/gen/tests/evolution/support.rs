@@ -13,7 +13,8 @@ use h7_services_gen::lock::{self, Lock};
 use h7_services_gen::{Diag, load, validate};
 use prost::Message as _;
 use prost_reflect::{
-    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor, Value,
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
+    ReflectMessage, Value,
 };
 
 /// One schema version: lowered, locked, compiled with protox.

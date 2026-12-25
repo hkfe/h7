@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use proptest::prelude::*;
 use prost::Message as _;
-use prost_reflect::{DynamicMessage, MessageDescriptor, Value};
+use prost_reflect::{DynamicMessage, MessageDescriptor, ReflectMessage, Value};
 
 use support::{
     Rng, Unknown, Version, check_view, evolve, has_unknown, hex, prost_source, random_message,
