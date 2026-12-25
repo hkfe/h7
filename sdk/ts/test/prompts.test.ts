@@ -3,15 +3,16 @@
 // across clients, answers to a prompt that is gone, and an answer that
 // crosses a reconnect reaching the gateway once.
 //
-// Helpers stay in this file; it uses only public exports and src/testing.
+// Uses only public exports, src/testing and ./helpers.
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 import { afterEach, expect, test } from "bun:test"
 
 import { CallSchema, ReplySchema } from "../src/gen/pb/h7/svc/common_pb"
 import { AnswerPromptRemoteReplySchema, AnswerPromptRemoteSchema } from "../src/gen/pb/h7/svc/gateway_pb"
-import { Address, type Conn, type DialFn, type Envelope, H7Client, H7Error, idHex, newSeed, signerFromSeed } from "../src/index"
+import { Address, type DialFn, type Envelope, H7Client, H7Error, idHex, newSeed, signerFromSeed } from "../src/index"
 import { FakeGateway, type TestPeer } from "../src/testing"
+import { tapped, until } from "./helpers"
 
 const NODE = Address.parse("h7://you/laptop")
 const GW = NODE.child("gateway", "main")
@@ -23,14 +24,6 @@ const clients: H7Client[] = []
 afterEach(async () => {
   for (const c of clients.splice(0)) await c.close()
 })
-
-const until = async (what: string, f: () => boolean, ms = 3000) => {
-  const end = Date.now() + ms
-  while (!f()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`)
-    await Bun.sleep(2)
-  }
-}
 
 async function connect(gw: FakeGateway, name = "tui-1", dial: DialFn = gw.dial): Promise<H7Client> {
   const c = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", name), signer: await signerFromSeed(newSeed()), dial, wire: FAST })
@@ -45,38 +38,6 @@ function answerCalls(gw: FakeGateway): Envelope[] {
     const t = fromBinary(CallSchema, e.payload).target
     return t.case === "remote" && t.value === "gateway.answer_prompt"
   })
-}
-
-/**
- * Wraps a dial so the client's conns are tapped: what the client sends is
- * recorded, and the node's ack of an envelope `loseAck` picks (decided as it
- * is sent, on that connection only) never reaches the client.
- */
-function tapped(dial: DialFn, loseAck: (env: Envelope) => boolean) {
-  const out: { conn: number; env: Envelope }[] = []
-  const lost = new Set<string>()
-  let conns = 0
-  const wrapped: DialFn = async (endpoint, cfg) => {
-    const inner: Conn = await dial(endpoint, cfg)
-    const n = ++conns
-    return {
-      info: inner.info,
-      send: (env) => {
-        out.push({ conn: n, env })
-        if (n === 1 && loseAck(env)) lost.add(idHex(env.id))
-        return inner.send(env)
-      },
-      recv: async () => {
-        for (;;) {
-          const env = await inner.recv()
-          if (env && env.kind === "ack" && n === 1 && env.cause && lost.has(idHex(env.cause))) continue
-          return env
-        }
-      },
-      close: () => inner.close(),
-    }
-  }
-  return { dial: wrapped, out }
 }
 
 test("answerPrompt invokes gateway.answer_prompt with the prompt and the answer", async () => {
@@ -154,7 +115,7 @@ test("two clients answering one Prompt both resolve and only the first gets won=
   expect(await winner.answerPrompt(PROMPT, "again")).toBe(false)
 })
 
-test("answering after the prompt node left the replica resolves false or gives a coded error", async () => {
+test("answering after the prompt node left the replica resolves false", async () => {
   const gw = await FakeGateway.create(NODE)
   const c = await connect(gw)
   gw.set(PROMPT, "Prompt", "question", "ok?", T1)
@@ -163,9 +124,9 @@ test("answering after the prompt node left the replica resolves false or gives a
   expect(sub.replica.node(PROMPT)).toBeDefined()
   gw.remove(PROMPT, "Prompt")
   await until("the removal", () => sub.replica.node(PROMPT) === undefined)
-  const got = await c.answerPrompt(PROMPT, "yes").catch((e: unknown) => e)
-  if (got instanceof H7Error) expect(got.code).toMatch(/^h7\/prompt_/)
-  else expect(got).toBe(false)
+  // FakeGateway answers h7/prompt_answered here, which maps to false. (The
+  // real-gateway run, Task 10, may also give an h7/prompt_* error.)
+  expect(await c.answerPrompt(PROMPT, "yes")).toBe(false)
   expect(gw.answers).toEqual([])
 })
 
@@ -192,12 +153,32 @@ test("an answer during a reconnect is delivered once", async () => {
 
 test("an answer sent while the link is down goes out once on the next connection", async () => {
   const gw = await FakeGateway.create(NODE)
-  const c = await connect(gw)
+  // Every dial after the first waits until the test lets it through, so the
+  // link is provably down when the answer is sent.
+  let dials = 0
+  let release!: () => void
+  const gate = new Promise<void>((r) => {
+    release = r
+  })
+  const held: DialFn = async (endpoint, cfg) => {
+    if (++dials > 1) await gate
+    return gw.dial(endpoint, cfg)
+  }
+  const c = await connect(gw, "tui-1", held)
   gw.set(PROMPT, "Prompt", "question", "ok?", T1)
+  let status = "up"
+  c.status.connect((s) => {
+    status = s
+  })
   const down = c.status.next((s) => s === "down")
   const dropping = gw.drop()
   await down
+  await until("a redial held at the gate", () => dials > 1)
+  expect(status).toBe("down")
   const won = c.answerPrompt(PROMPT, "yes")
+  await Bun.sleep(20)
+  expect(answerCalls(gw).length).toBe(0)
+  release()
   await dropping
   expect(await won).toBe(true)
   await Bun.sleep(50)
