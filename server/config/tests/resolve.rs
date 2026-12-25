@@ -88,6 +88,26 @@ fn durations_and_bytes() {
 }
 
 #[test]
+fn hot_memory_on_a_host_below_the_minimum_still_allows_the_minimum() {
+    let small = Host { total_ram_mb: 200 };
+    let (l, _) = resolve_with("[limits]\nhot_memory_mb = 256", small).unwrap();
+    assert_eq!(l.hot_memory_mb, 256);
+    let e = resolve_with("[limits]\nhot_memory_mb = 300", small).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            ConfigError::Range {
+                key: "hot_memory_mb",
+                min: 256,
+                max: 256,
+                ..
+            }
+        ),
+        "{e}"
+    );
+}
+
+#[test]
 fn hot_memory_takes_a_number_of_mb() {
     let (l, _) = resolve("[limits]\nhot_memory_mb = 4096").unwrap();
     assert_eq!((l.hot_memory, l.hot_memory_mb), (HotMemory::Mb(4096), 4096));
@@ -269,18 +289,64 @@ fn rate_limits_are_typed_per_account_and_model() {
 
 #[test]
 fn bad_rate_limits_are_refused() {
-    for text in [
-        "\"opus\" = 5",
-        "\"/opus\" = 5",
-        "\"work/opus\" = 0",
-        "\"work/opus\" = 1000001",
-        "\"work/opus\" = \"fast\"",
-        "\"work/opus\" = { burst = 3 }",
-        "\"work/opus\" = { per_minute = 5, speed = 1 }",
+    const BAD_KEY: &str = "the key must be";
+    const BAD_VALUE: &str = "want a number of requests per minute";
+    const BAD_RANGE: &str = "must be between 1 and 1000000";
+    for (text, want_key, want) in [
+        ("\"opus\" = 5", "opus", BAD_KEY),
+        ("\"/opus\" = 5", "/opus", BAD_KEY),
+        ("\"work/\" = 5", "work/", BAD_KEY),
+        ("\"work/opus\" = 0", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = 1000001", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = -1", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = { per_minute = 5, burst = 0 }", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = \"fast\"", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = { burst = 3 }", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = { per_minute = 5, speed = 1 }", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = { per_minute = 5, burst = \"x\" }", "work/opus", BAD_VALUE),
     ] {
         let e = resolve(&format!("[limits.rate]\n{text}")).unwrap_err();
-        assert!(matches!(e, ConfigError::Rate { .. }), "{text}: {e}");
+        match &e {
+            ConfigError::Rate { at, key, problem } => {
+                // The layer that set the entry is named, not the default.
+                assert_eq!(at, &Source::Inline("test"), "{text}: {e}");
+                assert_eq!(key, want_key, "{text}: {e}");
+                assert!(problem.contains(want), "{text}: {e}");
+            }
+            other => panic!("{text}: want a rate error, got {other}"),
+        }
     }
+}
+
+#[test]
+fn a_bad_rate_entry_names_the_layer_that_set_it() {
+    let mut base = Partial::default();
+    let mut origins = Origins::default();
+    base.merge(
+        layer("[limits.rate]\n\"work/opus\" = 5\n\"home/opus\" = 0").unwrap(),
+        &Source::Inline("a"),
+        &mut origins,
+    );
+    base.merge(
+        layer("[limits.rate]\n\"work/opus\" = 7").unwrap(),
+        &Source::Inline("b"),
+        &mut origins,
+    );
+    let e = base.resolve(&origins, HOST).unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "a: limits.rate.\"home/opus\": per_minute and burst must be between 1 and 1000000"
+    );
+}
+
+#[test]
+fn a_rate_key_with_a_quote_is_escaped_in_messages() {
+    let e = resolve("[limits.rate]\n'a\"b' = 5").unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "test: limits.rate.\"a\\\"b\": the key must be \"<account>/<model>\""
+    );
+    assert!(e.next_step().starts_with("write limits.rate.\"a\\\"b\" as"), "{}", e.next_step());
 }
 
 #[test]
@@ -299,9 +365,9 @@ fn a_level_the_build_cannot_enforce_is_refused() {
     assert!(matches!(
         e,
         ConfigError::Unenforceable {
+            at: Source::Inline("test"),
             key: "default",
             level: Level::I3,
-            ..
         }
     ));
 }
@@ -312,10 +378,11 @@ fn a_level_above_max_is_refused() {
     assert!(matches!(
         e,
         ConfigError::AboveMax {
+            at: Source::Inline("test"),
             key: "default",
             level: Level::I4,
             max: Level::I3,
-            ..
+            max_at: Source::Default,
         }
     ));
     let e = resolve("[isolation]\nmax = \"I1\"\nswarm_workers = \"I2\"").unwrap_err();

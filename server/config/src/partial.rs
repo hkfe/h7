@@ -110,7 +110,7 @@ impl Partial {
         if let Some(rate) = l.rate {
             let base = self.limits.rate.get_or_insert_with(toml::Table::new);
             for (key, value) in rate {
-                origins.set(format!("limits.rate.{key}"), at.clone());
+                origins.set(crate::rate::origin_key(&key), at.clone());
                 base.insert(key, value);
             }
         }
@@ -137,8 +137,10 @@ impl Partial {
         let hot_memory_mb = match hot_memory {
             HotMemory::Auto => host.auto_hot_memory_mb(),
             HotMemory::Mb(mb) => {
+                // On a host with less RAM than the minimum, the minimum is
+                // still allowed (as "auto" gives), so the range is never empty.
                 let max = if host.total_ram_mb > 0 {
-                    host.total_ram_mb
+                    host.total_ram_mb.max(limits::HOT_MEMORY_MIN_MB)
                 } else {
                     u64::MAX
                 };

@@ -29,6 +29,12 @@ pub struct RateLimit {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct RateLimits(BTreeMap<String, RateLimit>);
 
+/// The `Origins` key of one `[limits.rate]` entry. Merging writes it and
+/// checking reads it, so both must use this.
+pub(crate) fn origin_key(key: &str) -> String {
+    format!("limits.rate.{key}")
+}
+
 const BAD_KEY: &str = "the key must be \"<account>/<model>\"";
 const BAD_VALUE: &str = "want a number of requests per minute or { per_minute = N, burst = M }";
 const BAD_RANGE: &str = "per_minute and burst must be between 1 and 1000000";
@@ -56,7 +62,7 @@ impl RateLimits {
         let mut out = BTreeMap::new();
         for (key, value) in table {
             let fail = |problem: &'static str| ConfigError::Rate {
-                at: origins.of(&format!("limits.rate.{key}")),
+                at: origins.of(&origin_key(key)),
                 key: key.clone(),
                 problem,
             };

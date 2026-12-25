@@ -38,7 +38,7 @@ pub enum ConfigError {
         min: u64,
         max: u64,
     },
-    #[error("{at}: limits.rate.\"{key}\": {problem}")]
+    #[error("{at}: limits.rate.{key:?}: {problem}")]
     Rate {
         at: Source,
         key: String,
@@ -81,7 +81,7 @@ impl ConfigError {
                 format!("set limits.{key} between {min} and {max}, or remove it to use the default")
             }
             ConfigError::Rate { key, .. } => format!(
-                "write limits.rate.\"{key}\" as \"<account>/<model>\" = 50 or {{ per_minute = 50, burst = 10 }}"
+                "write limits.rate.{key:?} as \"<account>/<model>\" = 50 or {{ per_minute = 50, burst = 10 }}"
             ),
             ConfigError::AboveMax { key, .. } => {
                 format!("lower isolation.{key} or raise isolation.max")
