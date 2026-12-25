@@ -115,6 +115,11 @@ impl IoLock {
 
 impl Drop for IoGuard {
     fn drop(&mut self) {
+        // Shuttle tears a failed run down by unwinding its threads, outside
+        // the execution: no shuttle primitive may be touched then.
+        if std::thread::panicking() {
+            return;
+        }
         *self.0.held.lock().unwrap() = false;
         self.0.cv.notify_all();
     }
@@ -186,6 +191,9 @@ struct Inner {
 impl Drop for Inner {
     /// Dropping `_lock: File` frees `<dir>/LOCK`.
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            return;
+        }
         *self.disk.locked.lock().unwrap() = false;
         self.disk.cv.notify_all();
     }
