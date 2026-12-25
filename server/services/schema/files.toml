@@ -1,0 +1,90 @@
+#:schema ./schema.json
+# Files in the caller's workspace (spec 8: I1's folder jail is enforced
+# here). Every path is resolved by the Warden: relative paths are under
+# the grant's workspace folder, and at I1 nothing outside it is reachable.
+[service]
+name = "Files"
+key = "files"
+version = "1.0.0"
+doc = "Reads and writes files in the caller's workspace."
+
+[types.DirEntry]
+doc = "One file or folder."
+fields = { name = { n = 1, type = "string" }, dir = { n = 2, type = "bool" }, size = { n = 3, type = "u64" }, modified_ms = { n = 4, type = "time" } }
+
+[calls.read]
+doc = "Reads a file's bytes, at most max_bytes (default 8 MiB)."
+args = { path = { n = 1, type = "string" }, max_bytes = { n = 2, type = "u64?" } }
+returns = { content = { n = 1, type = "bytes" }, truncated = { n = 2, type = "bool" }, size = { n = 3, type = "u64" } }
+requires = { tool = "files:read", workspace = "read" }
+errors = ["h7/files_not_found", "h7/files_is_dir", "h7/files_io"]
+
+[calls.read_text]
+doc = "Reads a UTF-8 text file whole (at most 8 MiB)."
+args = { path = { n = 1, type = "string" } }
+returns = { text = { n = 1, type = "string" } }
+requires = { tool = "files:read", workspace = "read" }
+errors = ["h7/files_not_found", "h7/files_is_dir", "h7/files_not_text", "h7/files_too_large", "h7/files_io"]
+
+[calls.exists]
+doc = "Whether a path exists, and whether it is a folder."
+args = { path = { n = 1, type = "string" } }
+returns = { exists = { n = 1, type = "bool" }, dir = { n = 2, type = "bool" } }
+requires = { tool = "files:read", workspace = "read" }
+
+[calls.list]
+doc = "Lists a folder, sorted by name."
+args = { dir = { n = 1, type = "string" } }
+returns = { entries = { n = 1, type = "list<DirEntry>" } }
+requires = { tool = "files:read", workspace = "read" }
+errors = ["h7/files_not_found", "h7/files_io"]
+
+[calls.stat]
+doc = "One path's entry, if it exists."
+args = { path = { n = 1, type = "string" } }
+returns = { entry = { n = 1, type = "DirEntry?" } }
+requires = { tool = "files:read", workspace = "read" }
+
+[calls.write]
+doc = "Writes a file atomically (temp file, sync, rename)."
+args = { path = { n = 1, type = "string" }, content = { n = 2, type = "bytes" }, create_dirs = { n = 3, type = "bool" } }
+returns = { size = { n = 1, type = "u64" } }
+requires = { tool = "files:write", workspace = "write" }
+errors = ["h7/files_is_dir", "h7/files_io"]
+
+[calls.remove]
+doc = "Removes a file (never a folder)."
+args = { path = { n = 1, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "files:write", workspace = "write" }
+errors = ["h7/files_is_dir", "h7/files_io"]
+
+[errors.files_not_found]
+doc = "Nothing is at this path."
+message = "{path} does not exist"
+next = "check the path; relative paths start at the workspace folder"
+fields = { path = { n = 1, type = "string" } }
+
+[errors.files_is_dir]
+doc = "The path is a folder where a file was expected."
+message = "{path} is a folder"
+next = "name a file, or use files.list for a folder"
+fields = { path = { n = 1, type = "string" } }
+
+[errors.files_not_text]
+doc = "The file is not UTF-8 text."
+message = "{path} is not UTF-8 text"
+next = "read it with files.read to get its bytes"
+fields = { path = { n = 1, type = "string" } }
+
+[errors.files_too_large]
+doc = "The file is larger than the call reads."
+message = "{path} is larger than {max} bytes"
+next = "read it with files.read and max_bytes, in parts"
+fields = { path = { n = 1, type = "string" }, max = { n = 2, type = "u64" } }
+
+[errors.files_io]
+doc = "The operating system refused or failed."
+message = "{path}: {why}"
+next = "check the file's permissions and that the disk is not full"
+fields = { path = { n = 1, type = "string" }, why = { n = 2, type = "string" } }

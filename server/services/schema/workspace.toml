@@ -1,0 +1,58 @@
+#:schema ./schema.json
+# Folders, repositories and workspace handles (spec 14: ws://owner/node/name@rev).
+# The workspace book is the Warden's Workspaces table: open() adds to it.
+[service]
+name = "Workspace"
+key = "workspace"
+version = "1.0.0"
+doc = "Which folders and repositories threads work in."
+
+[types.Folder]
+doc = "A folder: its repository root and branch when it is in one, and its workspace handle when one covers it."
+fields = { path = { n = 1, type = "string" }, name = { n = 2, type = "string" }, repo_root = { n = 3, type = "string?" }, branch = { n = 4, type = "string?" }, workspace = { n = 5, type = "string?" } }
+
+[types.WorkspaceInfo]
+doc = "A workspace handle and the folder it names on this node."
+fields = { handle = { n = 1, type = "string" }, name = { n = 2, type = "string" }, root = { n = 3, type = "string" } }
+
+[calls.describe]
+doc = "Describes a folder."
+args = { path = { n = 1, type = "string" } }
+returns = { folder = { n = 1, type = "Folder?" } }
+requires = { tool = "workspace:read", workspace = "read" }
+
+[calls.find_up]
+doc = "The nearest dir or ancestor holding an entry called name."
+args = { dir = { n = 1, type = "string" }, name = { n = 2, type = "string" } }
+returns = { path = { n = 1, type = "string?" } }
+requires = { tool = "workspace:read", workspace = "read" }
+
+[calls.inside]
+doc = "Whether path a is b or below it, by their text (no file access)."
+args = { a = { n = 1, type = "string" }, b = { n = 2, type = "string" } }
+returns = { inside = { n = 1, type = "bool" } }
+requires = { tool = "workspace:read" }
+
+[calls.list]
+doc = "Every workspace this node knows."
+returns = { workspaces = { n = 1, type = "list<WorkspaceInfo>" } }
+requires = { tool = "workspace:read" }
+
+[calls.open]
+doc = "Names a folder as a workspace (or returns the handle that names it)."
+args = { path = { n = 1, type = "string" }, name = { n = 2, type = "string?" } }
+returns = { workspace = { n = 1, type = "WorkspaceInfo" } }
+requires = { tool = "workspace:open", isolation = "I0" }
+errors = ["h7/workspace_not_a_folder", "h7/workspace_name_taken"]
+
+[errors.workspace_not_a_folder]
+doc = "The path is not an existing folder."
+message = "{path} is not a folder"
+next = "pick an existing folder"
+fields = { path = { n = 1, type = "string" } }
+
+[errors.workspace_name_taken]
+doc = "Another folder already has this workspace name."
+message = "the workspace name {name} is taken"
+next = "pick another name"
+fields = { name = { n = 1, type = "string" } }

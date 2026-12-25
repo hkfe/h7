@@ -1,0 +1,49 @@
+#:schema ./schema.json
+# Runs a program the caller's grant names (tool "exec:<program>"), in a
+# folder the Warden resolves, without a console window. I0 callers only:
+# a program can reach beyond the folder jail, and spec 8 defines I1 as
+# "tools + folder jail" (real isolation is I2 and up, parked). Owner
+# question 3 asks whether to relax this to I1.
+[service]
+name = "Exec"
+key = "exec"
+version = "1.0.0"
+doc = "Runs programs the grant allows."
+
+[calls.run]
+doc = "Runs program with args in cwd (default: the workspace folder); kills it after timeout_ms (default 60000)."
+returns = { code = { n = 1, type = "i32?" }, stdout = { n = 2, type = "bytes" }, stderr = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" } }
+requires = { tool = "exec:run", workspace = "write", isolation = "I0" }
+errors = ["h7/exec_not_allowed", "h7/exec_not_found", "h7/exec_timed_out"]
+
+[calls.run.args]
+program = { n = 1, type = "string" }
+args = { n = 2, type = "list<string>" }
+cwd = { n = 3, type = "string?" }
+stdin = { n = 4, type = "bytes?" }
+timeout_ms = { n = 5, type = "u32?" }
+env = { n = 6, type = "map<string, string>" }
+
+[calls.has]
+doc = "Whether a program is on PATH and allowed."
+args = { program = { n = 1, type = "string" } }
+returns = { found = { n = 1, type = "bool" } }
+requires = { tool = "exec:run" }
+
+[errors.exec_not_allowed]
+doc = "The grant does not name this program."
+message = "running {program} is not allowed"
+next = "ask for the exec:{program} permission"
+fields = { program = { n = 1, type = "string" } }
+
+[errors.exec_not_found]
+doc = "The program is not on PATH."
+message = "{program} was not found"
+next = "install it or put it on PATH"
+fields = { program = { n = 1, type = "string" } }
+
+[errors.exec_timed_out]
+doc = "The program ran longer than allowed and was killed."
+message = "{program} ran longer than {ms} ms and was stopped"
+next = "raise timeout_ms, or make the command shorter"
+fields = { program = { n = 1, type = "string" }, ms = { n = 2, type = "u32" } }
