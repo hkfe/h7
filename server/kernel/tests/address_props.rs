@@ -106,7 +106,8 @@ proptest! {
     fn dot_segments_never_parse(a in address(), dots in prop_oneof![Just("."), Just("..")]) {
         let s = format!("{a}/thread/{dots}");
         prop_assert!(s.parse::<Address>().is_err());
-        prop_assert!(AddrPattern::parse(&format!("{a}/{dots}/**"), &a).is_err());
+        let pattern = format!("{a}/{dots}/**");
+        prop_assert!(AddrPattern::parse(&pattern, &a).is_err());
     }
 
     #[test]
