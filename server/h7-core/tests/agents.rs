@@ -327,6 +327,8 @@ fn a_nested_agent_is_named_from_its_call_and_late_text_leaves_it_done() {
         ("t2", "read the tests", "Explore")
     );
     assert_eq!((child.n, child.state), (2, AgentState::Running));
+    assert_eq!(child.parent.as_deref(), Some("t1"));
+    assert_eq!(agents.list()[0].parent, None);
     // An approval for the Task call itself holds up the parent.
     assert_eq!(agents.owner_of_call("t2").as_deref(), Some("t1"));
     agents.fold(
@@ -476,4 +478,64 @@ fn a_failed_child_withdraws_its_open_requests() {
         "the child's request is withdrawn"
     );
     assert_eq!(agents.for_request("r1"), None);
+}
+
+// Swarms in swarms: each says who started it from its first event on, and
+// still does once the thread is read back from what H7 kept.
+#[test]
+fn every_agent_says_who_started_it_also_after_it_was_kept() {
+    let mut agents = Agents::default();
+    let task = |name: &str| serde_json::json!({"description": name});
+    agents.fold(&call("a", "Task", task("lead")), 1);
+    let said = agents.fold(&nested("a", call("b", "Agent", task("part"))), 2);
+    let first = said.iter().find_map(|change| match change {
+        Change::Agent(agent) if agent.id == "b" => Some(agent.parent.clone()),
+        _ => None,
+    });
+    assert_eq!(first, Some(Some("a".into())));
+    agents.fold(&nested("b", call("c", "Task", task("detail"))), 3);
+    let parents = |agents: &Agents| -> Vec<Option<String>> {
+        agents.list().into_iter().map(|a| a.parent).collect()
+    };
+    let whole = vec![None, Some("a".into()), Some("b".into())];
+    assert_eq!(parents(&agents), whole);
+    let kept = Agents::restored(std::path::Path::new(""), agents.list(), Vec::new(), 9);
+    assert_eq!(parents(&kept), whole);
+}
+
+#[test]
+fn a_workflow_is_one_agent_that_ends_with_its_notification() {
+    let started = "Workflow launched in background. Task ID: w5mbz4vm6\nSummary: Review it";
+    for (input, name) in [
+        (
+            serde_json::json!({"script": "export const meta = {\n  name: 'review-it',\n  phases: [] }"}),
+            "review-it",
+        ),
+        (serde_json::json!({"name": "spec"}), "spec"),
+        (
+            serde_json::json!({"scriptPath": "/x/workflows/review-it-wf_1a2b.js"}),
+            "review-it",
+        ),
+        (
+            serde_json::json!({"script": "agent('name: x')"}),
+            "workflow",
+        ),
+    ] {
+        let mut agents = Agents::default();
+        agents.fold(&call("w", "Workflow", input), 1);
+        assert_eq!(agents.fold(&result("w", started), 2), Vec::new());
+        let run = &agents.list()[0];
+        assert_eq!((run.name.as_str(), run.kind.as_str()), (name, "workflow"));
+        assert_eq!(run.state, AgentState::Running);
+        let ended = Event::TaskEnded {
+            task_id: "w5mbz4vm6".into(),
+            tool_use_id: None,
+            status: "completed".into(),
+            summary: "3 findings".into(),
+        };
+        agents.fold(&ended, 3);
+        let run = &agents.list()[0];
+        assert_eq!(run.state, AgentState::Done);
+        assert_eq!(run.result.as_deref(), Some("3 findings"));
+    }
 }

@@ -12,6 +12,7 @@ mod process;
 pub mod steer;
 mod usage;
 mod wire;
+mod workflow;
 
 pub use backend::{ClaudeBackend, ClaudeOnly, catalog, program_on};
 pub use complete::Completion;
