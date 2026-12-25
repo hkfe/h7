@@ -337,7 +337,7 @@ fn service(ir: &Ir, s: &Service) -> String {
 
 fn errors(ir: &Ir) -> String {
     let mut o = head("Errors");
-    o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2). The cause column is the schema's description of the error; at run time an error also carries the chain of causes that led to it.\n\n| Code | Message | Cause | Next step | Declared in |\n|---|---|---|---|---|\n");
+    o.push_str("Every error has a code, a message, a cause and a next step (spec 10.2). The cause column is the schema's description of the error; built-in errors have none. At run time an error also carries the chain of causes that led to it.\n\n| Code | Message | Cause | Next step | Declared in |\n|---|---|---|---|---|\n");
     let mut rows: Vec<(String, String, String, String, String)> = BUILTIN_ERRORS
         .iter()
         .map(|(c, m, n)| {

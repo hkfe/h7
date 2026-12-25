@@ -83,14 +83,21 @@ fn no_stale_golden_files() {
         .map(|f| f.path)
         .collect();
     emitted.sort();
-    assert_eq!(on_disk, emitted, "golden/docs has files the emitter no longer writes");
+    assert_eq!(
+        on_disk, emitted,
+        "golden/docs has files the emitter no longer writes"
+    );
 }
 
 #[test]
 fn a_stream_vault_call_shows_both() {
     let mut ir = common::sample_ir();
     let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
-    s.calls.iter_mut().find(|c| c.name == "watch").unwrap().vault = true;
+    s.calls
+        .iter_mut()
+        .find(|c| c.name == "watch")
+        .unwrap()
+        .vault = true;
     let page = file(&docs::emit(&ir), "docs/sample.md");
     assert!(page.contains("| `watch` (stream, vault) | "), "{page}");
 }
@@ -116,11 +123,18 @@ fn every_schema_doc_reaches_the_page() {
 fn an_empty_doc_leaves_no_empty_paragraph() {
     let mut ir = common::sample_ir();
     let s = ir.services.iter_mut().find(|s| s.key == "sample").unwrap();
-    s.messages.iter_mut().find(|m| m.name == "Item").unwrap().doc = String::new();
+    s.messages
+        .iter_mut()
+        .find(|m| m.name == "Item")
+        .unwrap()
+        .doc = String::new();
     s.enums.iter_mut().find(|e| e.name == "Phase").unwrap().doc = "  ".to_string();
     s.calls.iter_mut().find(|c| c.name == "get").unwrap().doc = String::new();
     let page = file(&docs::emit(&ir), "docs/sample.md");
-    assert!(page.contains("### Item\n\n| Field | # | Type | Notes |\n"), "{page}");
+    assert!(
+        page.contains("### Item\n\n| Field | # | Type | Notes |\n"),
+        "{page}"
+    );
     assert!(page.contains("### Phase\n\n| Value | # |\n"), "{page}");
     assert!(page.contains("### get\n\n### rename\n"), "{page}");
     assert!(!page.contains("\n\n\n"), "{page}");

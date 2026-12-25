@@ -38,6 +38,14 @@ Streams items as they change.
 | `key_rotated` | `fingerprint: string` | server-only | no |
 | `renamed` | `id: string`, `title: string` | replicated | yes |
 
+### key_rotated
+
+The stored key changed. Server-only; it names the key by fingerprint, never the key.
+
+### renamed
+
+An item was renamed.
+
 ## Remotes
 
 | Remote | Kind | Direction | Arguments | Returns | Needs | Rate |
@@ -47,13 +55,41 @@ Streams items as they change.
 | `ping` | RemoteEvent | both | `nonce: u64` | - | `sample:ping` | 60/m |
 | `typing` | Unreliable (latest) | client to server | `thread: address` | - | `sample:typing` | 20/s |
 
+### flash
+
+The server asks every client to flash a thread.
+
+### measure
+
+A client asks the server to measure a text.
+
+### ping
+
+Either side checks the other is there.
+
+### typing
+
+A client is typing. May drop or coalesce.
+
 ## State tree
 
 | Node | Path | Visibility | Properties | Children |
 |---|---|---|---|---|
-| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated), `grant: bytes` (server-only) | `Card` |
+| `Board` | `sample/{id}` | replicated | `title: string` (replicated), `phase: Phase` (replicated), `tokens: u64` (replicated, coalesced), `grant: bytes` (server-only) | `Card` |
 | `Card` | `sample/{board}/card/{id}` | replicated | `item: Item` (replicated) |  |
 | `Vault` | `sample/vault` | server-only | `fingerprint: string` (server-only) |  |
+
+### Board
+
+A board of cards.
+
+### Card
+
+One card on a board.
+
+### Vault
+
+Which key the vault holds, by fingerprint. Server-only.
 
 ## Types
 
@@ -96,8 +132,8 @@ Where an item is.
 
 Besides the built-in ones in [errors](errors.md).
 
-| Code | Message | Next step |
-|---|---|---|
-| `h7/conflict` | it changed while you edited it | reload it and try again |
-| `h7/sample_missing` | no item {id} | list items with Sample:Watch |
+| Code | Message | Cause | Next step | Details |
+|---|---|---|---|---|
+| `h7/conflict` | it changed while you edited it | Someone else changed it first. | reload it and try again | - |
+| `h7/sample_missing` | no item {id} | The item does not exist. | list items with Sample:Watch | `id: string` |
 
