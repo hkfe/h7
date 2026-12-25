@@ -1,153 +1,94 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "SchemaFile",
-  "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`.",
-  "type": "object",
-  "properties": {
-    "calls": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/CallDef"
-      }
-    },
-    "enums": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/EnumDef"
-      }
-    },
-    "errors": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/ErrorDef"
-      }
-    },
-    "events": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/EventDef"
-      }
-    },
-    "nodes": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/NodeDef"
-      }
-    },
-    "remotes": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/RemoteDef"
-      }
-    },
-    "service": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/ServiceHeader"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "types": {
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/TypeDef"
-      }
-    }
-  },
-  "additionalProperties": false,
   "$defs": {
     "CallDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "args": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "type": "object"
         },
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "errors": {
-          "description": "Error codes it can answer with, besides the built-in ones.",
-          "type": "array",
           "default": [],
+          "description": "Error codes it can answer with, besides the built-in ones.",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "requires": {
           "$ref": "#/$defs/Requires"
         },
         "returns": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "type": "object"
         },
         "stream": {
+          "default": false,
           "description": "Replies are a stream of `returns` messages.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "vault": {
+          "default": false,
           "description": "Its args go straight to the Warden's vault: never logged, and audited\nwithout their payload. Only a vault call's args may hold a `secret` field.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "Coalesce": {
       "oneOf": [
         {
+          "const": "latest",
           "description": "Keep only the newest pending message.",
-          "type": "string",
-          "const": "latest"
+          "type": "string"
         },
         {
+          "const": "drop",
           "description": "Drop new messages while one is pending.",
-          "type": "string",
-          "const": "drop"
+          "type": "string"
         }
       ]
     },
     "Direction": {
-      "type": "string",
       "enum": [
         "client-to-server",
         "server-to-client",
         "both"
-      ]
+      ],
+      "type": "string"
     },
     "EnumDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "values": {
-          "description": "Value names to numbers; 0 is reserved for \"unspecified\".",
-          "type": "object",
           "additionalProperties": {
-            "type": "integer",
             "format": "uint32",
-            "minimum": 0
-          }
+            "minimum": 0,
+            "type": "integer"
+          },
+          "description": "Value names to numbers; 0 is reserved for \"unspecified\".",
+          "type": "object"
         }
       },
-      "additionalProperties": false,
       "required": [
         "values"
-      ]
+      ],
+      "type": "object"
     },
     "ErrorDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "code": {
           "description": "Defaults to `h7/<name>`.",
@@ -157,15 +98,15 @@
           ]
         },
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "fields": {
-          "description": "Details sent with the error (service files only; scalars only).",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "description": "Details sent with the error (service files only; scalars only).",
+          "type": "object"
         },
         "message": {
           "description": "What went wrong; `{field}` fills in a details field.",
@@ -176,132 +117,132 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "message",
         "next"
-      ]
+      ],
+      "type": "object"
     },
     "EventDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "fields": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "type": "object"
         },
         "log": {
+          "default": false,
           "description": "Written to the thread's event log.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "visibility": {
           "$ref": "#/$defs/Visibility"
         }
       },
-      "additionalProperties": false,
       "required": [
         "visibility"
-      ]
+      ],
+      "type": "object"
     },
     "Field": {
+      "additionalProperties": false,
       "description": "One field of a type, call, event, remote or error.",
-      "type": "object",
       "properties": {
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "n": {
           "description": "The Protobuf field number: never reused, guarded by fields.lock.",
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "secret": {
+          "default": false,
           "description": "Holds a secret. Only the args of a `vault = true` call may hold one (spec 8).",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "type": {
           "description": "The field type: a scalar, Name, key.Name, list<T> or map<string, T>, with `?` for optional.",
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "n",
         "type"
-      ]
+      ],
+      "type": "object"
     },
     "Isolation": {
       "description": "Isolation levels (spec 8, shape frozen): I0 trusted, I1 scoped, I2 own\nworktree, I3 OS sandbox, I4 remote container or VM.",
-      "type": "string",
       "enum": [
         "I0",
         "I1",
         "I2",
         "I3",
         "I4"
-      ]
+      ],
+      "type": "string"
     },
     "NodeDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "children": {
-          "description": "Node types that may sit below it.",
-          "type": "array",
           "default": [],
+          "description": "Node types that may sit below it.",
           "items": {
             "type": "string"
-          }
+          },
+          "type": "array"
         },
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "path": {
           "description": "Address pattern under `h7://<owner>/<node>/`: kind/id pairs, ids may be `{name}`.",
           "type": "string"
         },
         "props": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Prop"
-          }
+          },
+          "type": "object"
         },
         "visibility": {
           "$ref": "#/$defs/Visibility"
         }
       },
-      "additionalProperties": false,
       "required": [
         "path",
         "visibility"
-      ]
+      ],
+      "type": "object"
     },
     "Prop": {
+      "additionalProperties": false,
       "description": "One property of a state-tree node. It has no `secret` key: properties are\ncheckpointed and may be replicated, so they never hold a secret (spec 8).",
-      "type": "object",
       "properties": {
         "coalesce": {
+          "default": false,
           "description": "Slow clients get only the latest value (counters, token totals).",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "n": {
-          "type": "integer",
           "format": "uint32",
-          "minimum": 0
+          "minimum": 0,
+          "type": "integer"
         },
         "type": {
           "type": "string"
@@ -310,24 +251,23 @@
           "$ref": "#/$defs/Visibility"
         }
       },
-      "additionalProperties": false,
       "required": [
         "n",
         "type",
         "visibility"
-      ]
+      ],
+      "type": "object"
     },
     "RemoteDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "args": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "type": "object"
         },
         "coalesce": {
-          "description": "Unreliable only, and required there.",
           "anyOf": [
             {
               "$ref": "#/$defs/Coalesce"
@@ -335,10 +275,10 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Unreliable only, and required there."
         },
         "direction": {
-          "description": "Required for event and unreliable; a function has none.",
           "anyOf": [
             {
               "$ref": "#/$defs/Direction"
@@ -346,11 +286,12 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "description": "Required for event and unreliable; a function has none."
         },
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "kind": {
           "$ref": "#/$defs/RemoteKind"
@@ -363,55 +304,55 @@
           "$ref": "#/$defs/Requires"
         },
         "returns": {
-          "description": "Function only.",
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "description": "Function only.",
+          "type": "object"
         }
       },
-      "additionalProperties": false,
       "required": [
         "kind",
         "rate"
-      ]
+      ],
+      "type": "object"
     },
     "RemoteKind": {
       "oneOf": [
         {
+          "const": "event",
           "description": "RemoteEvent: one-way, either direction.",
-          "type": "string",
-          "const": "event"
+          "type": "string"
         },
         {
+          "const": "function",
           "description": "RemoteFunction: the client asks, the server answers.",
-          "type": "string",
-          "const": "function"
+          "type": "string"
         },
         {
+          "const": "unreliable",
           "description": "May drop or coalesce.",
-          "type": "string",
-          "const": "unreliable"
+          "type": "string"
         }
       ]
     },
     "Requires": {
+      "additionalProperties": false,
       "description": "The grant facts a call or remote needs (spec 8).",
-      "type": "object",
       "properties": {
         "isolation": {
-          "description": "The most isolated level a caller may run at and still make this call:\n`I0` means trusted callers only. Default `I4`: any caller.",
-          "$ref": "#/$defs/Isolation"
+          "$ref": "#/$defs/Isolation",
+          "description": "The most isolated level a caller may run at and still make this call:\n`I0` means trusted callers only. Default `I4`: any caller."
         },
         "spawns": {
+          "default": false,
           "description": "Starts child threads, so it counts against concurrency.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "tokens": {
+          "default": false,
           "description": "Charges the token budget.",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "tool": {
           "description": "The `tools` fact, `area:name`. Defaults to `<key>:<call>`.",
@@ -421,20 +362,20 @@
           ]
         },
         "wall_clock": {
+          "default": false,
           "description": "Charges the wall-clock budget (it can run long).",
-          "type": "boolean",
-          "default": false
+          "type": "boolean"
         },
         "workspace": {
-          "description": "The `workspace` fact: none, read (read-only is enough) or write.",
-          "$ref": "#/$defs/WorkspaceAccess"
+          "$ref": "#/$defs/WorkspaceAccess",
+          "description": "The `workspace` fact: none, read (read-only is enough) or write."
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "ServiceHeader": {
+      "additionalProperties": false,
       "description": "`[service]`: who this file describes.",
-      "type": "object",
       "properties": {
         "doc": {
           "type": "string"
@@ -452,44 +393,103 @@
           "type": "string"
         }
       },
-      "additionalProperties": false,
       "required": [
         "name",
         "key",
         "version",
         "doc"
-      ]
+      ],
+      "type": "object"
     },
     "TypeDef": {
-      "type": "object",
+      "additionalProperties": false,
       "properties": {
         "doc": {
-          "type": "string",
-          "default": ""
+          "default": "",
+          "type": "string"
         },
         "fields": {
-          "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Field"
-          }
+          },
+          "type": "object"
         }
       },
-      "additionalProperties": false
+      "type": "object"
     },
     "Visibility": {
-      "type": "string",
       "enum": [
         "replicated",
         "server-only"
-      ]
+      ],
+      "type": "string"
     },
     "WorkspaceAccess": {
-      "type": "string",
       "enum": [
         "none",
         "read",
         "write"
-      ]
+      ],
+      "type": "string"
     }
-  }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`.",
+  "properties": {
+    "calls": {
+      "additionalProperties": {
+        "$ref": "#/$defs/CallDef"
+      },
+      "type": "object"
+    },
+    "enums": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EnumDef"
+      },
+      "type": "object"
+    },
+    "errors": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ErrorDef"
+      },
+      "type": "object"
+    },
+    "events": {
+      "additionalProperties": {
+        "$ref": "#/$defs/EventDef"
+      },
+      "type": "object"
+    },
+    "nodes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/NodeDef"
+      },
+      "type": "object"
+    },
+    "remotes": {
+      "additionalProperties": {
+        "$ref": "#/$defs/RemoteDef"
+      },
+      "type": "object"
+    },
+    "service": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServiceHeader"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "types": {
+      "additionalProperties": {
+        "$ref": "#/$defs/TypeDef"
+      },
+      "type": "object"
+    }
+  },
+  "title": "SchemaFile",
+  "type": "object"
 }
