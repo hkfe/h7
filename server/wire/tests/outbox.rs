@@ -59,6 +59,11 @@ fn lanes_have_separate_credit() {
     let mut want = vec![x.id, y.id];
     want.sort();
     assert_eq!(sent, want);
+    assert_eq!(o.inflight(&x.from, &x.to), 1);
+    assert_eq!(o.inflight(&y.from, &y.to), 1);
+    o.push(msg("h7://o/a/thread/1", 3));
+    assert!(o.poll_send(Instant::now()).is_empty(), "x's lane is out of credit");
+    assert_eq!(o.inflight(&x.from, &x.to), 1);
 }
 
 #[test]
@@ -162,4 +167,73 @@ fn unknown_acks_and_busies_are_ignored() {
     o.on_busy(MsgId::generate(), Duration::from_secs(1), Instant::now());
     assert_eq!(o.pending(), 0);
     assert_eq!(o.next_deadline(), None);
+}
+
+#[test]
+fn control_kinds_are_never_queued() {
+    let mut o = Outbox::new(&cfg(8));
+    for kind in [Kind::Ack, Kind::Busy] {
+        o.push(Envelope::new(
+            kind,
+            a("h7://o/a/thread/1"),
+            a("h7://o/b/thread/2"),
+            Bytes::new(),
+        ));
+    }
+    assert_eq!(o.pending(), 0);
+    assert!(o.poll_send(Instant::now()).is_empty());
+    assert_eq!(o.oldest_unacked(), None);
+    assert_eq!(o.lanes(), 0);
+}
+
+#[test]
+fn a_duplicate_id_on_another_lane_is_dropped() {
+    let mut o = Outbox::new(&cfg(8));
+    let x = msg("h7://o/a/thread/1", 1);
+    let mut y = msg("h7://o/a/thread/9", 2);
+    y.id = x.id;
+    o.push(x.clone());
+    o.push(y);
+    assert_eq!(o.pending(), 1);
+    let t0 = Instant::now();
+    assert_eq!(ids(&o.poll_send(t0)), vec![x.id]);
+    o.on_ack(x.id);
+    assert_eq!(o.pending(), 0);
+    assert_eq!(o.oldest_unacked(), None, "no orphan left in flight");
+    assert_eq!(o.lanes(), 0);
+}
+
+#[test]
+fn an_ack_for_an_unsent_envelope_is_ignored() {
+    let mut o = Outbox::new(&cfg(1));
+    let m: Vec<Envelope> = (0..2).map(|n| msg("h7://o/a/thread/1", n)).collect();
+    for e in &m {
+        o.push(e.clone());
+    }
+    let t0 = Instant::now();
+    assert_eq!(ids(&o.poll_send(t0)), ids(&m[..1]));
+    o.on_ack(m[1].id); // still waiting, never sent
+    assert_eq!(o.pending(), 2);
+    o.on_ack(m[0].id);
+    assert_eq!(ids(&o.poll_send(t0)), ids(&m[1..]));
+    o.on_ack(m[1].id);
+    assert_eq!(o.pending(), 0);
+    assert_eq!(o.lanes(), 0);
+}
+
+#[test]
+fn busy_behind_an_unacked_envelope_resends_only_from_the_refused_one() {
+    let mut o = Outbox::new(&cfg(8));
+    let m: Vec<Envelope> = (0..3).map(|n| msg("h7://o/a/thread/1", n)).collect();
+    for e in &m {
+        o.push(e.clone());
+    }
+    let t0 = Instant::now();
+    assert_eq!(o.poll_send(t0).len(), 3);
+    o.on_busy(m[1].id, Duration::from_millis(100), t0);
+    assert_eq!(o.oldest_unacked(), Some(t0), "m0 stays stamped");
+    let resent = o.poll_send(t0 + Duration::from_millis(100));
+    assert_eq!(ids(&resent), ids(&m[1..]));
+    assert_eq!(o.oldest_unacked(), Some(t0));
+    assert_eq!(o.pending(), 3);
 }

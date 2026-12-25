@@ -7,7 +7,16 @@
 //!
 //! `poll_send` and `next_deadline` scan every lane; lanes are dropped as soon
 //! as they empty, so the scan covers only live lanes. A deadline heap is a
-//! later optimisation if the devbox load tests show the scan.
+//! later optimisation if the devbox load tests show the scan. `pending` is a
+//! counter, so the link driver's per-iteration backpressure check is O(1).
+//!
+//! Contract: ack and busy are link control and are never queued; `push` drops
+//! them. Envelope ids are unique per peer; `push` drops an id that is already
+//! queued or in flight, since one ack could not clear both copies.
+//!
+//! A stale busy (one from before a resend) can pause the lane and cause one
+//! more resend. That is harmless: delivery is at-least-once and the Inbox
+//! dedupes.
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -43,7 +52,10 @@ pub struct Outbox {
     window: usize,
     max_retry_after: Duration,
     lanes: HashMap<Lane, LaneQ>,
+    /// Every queued or in-flight id, with its lane.
     index: HashMap<MsgId, Lane>,
+    /// Queued plus in-flight envelopes.
+    pending: usize,
 }
 
 impl Outbox {
@@ -53,19 +65,31 @@ impl Outbox {
             max_retry_after: cfg.max_retry_after,
             lanes: HashMap::new(),
             index: HashMap::new(),
+            pending: 0,
         }
     }
 
+    /// Queues `env` on its lane. Drops (and logs) a control kind or an id that
+    /// is already queued or in flight; see the module contract.
     pub fn push(&mut self, env: Envelope) {
-        debug_assert!(!is_control(env.kind), "ack and busy are never queued");
+        if is_control(env.kind) {
+            tracing::error!(id = %env.id, kind = env.kind.as_str(), "ack and busy are link control; dropped");
+            return;
+        }
+        if self.index.contains_key(&env.id) {
+            tracing::error!(id = %env.id, "envelope id already queued or in flight; dropped");
+            return;
+        }
         let lane = (env.from.clone(), env.to.clone());
+        self.index.insert(env.id, lane.clone());
+        self.pending += 1;
         self.lanes.entry(lane).or_default().waiting.push_back(env);
     }
 
     pub fn poll_send(&mut self, now: Instant) -> Vec<Envelope> {
         let mut out = Vec::new();
         let window = self.window;
-        for (lane, q) in &mut self.lanes {
+        for q in self.lanes.values_mut() {
             match q.paused_until {
                 Some(t) if t > now => continue,
                 Some(_) => q.paused_until = None,
@@ -81,7 +105,6 @@ impl Outbox {
                 let Some(env) = q.waiting.pop_front() else {
                     break;
                 };
-                self.index.insert(env.id, lane.clone());
                 out.push(env.clone());
                 q.inflight.push_back(Inflight {
                     env,
@@ -95,15 +118,23 @@ impl Outbox {
     }
 
     pub fn on_ack(&mut self, acked: MsgId) {
-        let Some(lane) = self.index.remove(&acked) else {
+        let Some(lane) = self.index.get(&acked) else {
             return;
         };
-        if let Some(q) = self.lanes.get_mut(&lane) {
-            q.inflight.retain(|f| f.env.id != acked);
-            if q.is_empty() && q.paused_until.is_none() {
-                self.lanes.remove(&lane);
-            }
+        let Some(q) = self.lanes.get_mut(lane) else {
+            return;
+        };
+        // An ack for an id still waiting (never sent) is bogus; ignore it.
+        let Some(pos) = q.inflight.iter().position(|f| f.env.id == acked) else {
+            return;
+        };
+        q.inflight.remove(pos);
+        self.pending -= 1;
+        if q.is_empty() && q.paused_until.is_none() {
+            let lane = lane.clone();
+            self.lanes.remove(&lane);
         }
+        self.index.remove(&acked);
     }
 
     pub fn on_busy(&mut self, refused: MsgId, retry_after: Duration, now: Instant) {
@@ -143,10 +174,7 @@ impl Outbox {
     }
 
     pub fn pending(&self) -> usize {
-        self.lanes
-            .values()
-            .map(|q| q.waiting.len() + q.inflight.len())
-            .sum()
+        self.pending
     }
 
     pub fn inflight(&self, from: &Address, to: &Address) -> usize {
