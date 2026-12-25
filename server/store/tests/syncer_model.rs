@@ -348,7 +348,13 @@ fn syncer(weak: Weak<Inner>, gate: Arc<Gate>, protocol: Protocol) {
         let Some(inner) = weak.upgrade() else {
             return;
         };
-        let drained: Vec<_> = inner.dirty.lock().unwrap().drain().map(|(_, t)| t).collect();
+        let drained: Vec<_> = inner
+            .dirty
+            .lock()
+            .unwrap()
+            .drain()
+            .map(|(_, t)| t)
+            .collect();
         let (ready, waiting): (Vec<_>, Vec<_>) = drained.into_iter().partition(|t| {
             let mut r = t.retry.lock().unwrap();
             let backing_off = *r > 0;
@@ -406,7 +412,10 @@ fn durability(protocol: Protocol) {
                 // Log 1 is left to the syncer.
                 if id == 0 {
                     let durable = flush(&inner, id);
-                    assert!(durable >= acked, "flush returned at {durable}, acked {acked}");
+                    assert!(
+                        durable >= acked,
+                        "flush returned at {durable}, acked {acked}"
+                    );
                     assert!(disk_len(&inner, id) >= acked);
                 }
             })
@@ -420,12 +429,19 @@ fn durability(protocol: Protocol) {
     for t in &inner.threads {
         let pending = !t.state.lock().unwrap().tail.is_empty();
         let marked = inner.dirty.lock().unwrap().contains_key(&t.id);
-        assert!(!pending || marked, "log {}: unsynced tail lost its dirty mark", t.id);
+        assert!(
+            !pending || marked,
+            "log {}: unsynced tail lost its dirty mark",
+            t.id
+        );
     }
     // flush_all, then everything acked is on disk.
     for id in 0..LOGS {
         assert_eq!(flush(&inner, id), APPENDS);
-        assert_eq!(*disk.files[id].lock().unwrap(), (1..=APPENDS).collect::<Vec<_>>());
+        assert_eq!(
+            *disk.files[id].lock().unwrap(),
+            (1..=APPENDS).collect::<Vec<_>>()
+        );
     }
 }
 
@@ -461,9 +477,16 @@ fn drop_mid_pass(protocol: Protocol) {
     gate.set(true);
     drop(inner);
     let reopened = Inner::open(&disk, &gate);
-    assert!(weak.upgrade().is_none(), "the old store outlived the reopen");
+    assert!(
+        weak.upgrade().is_none(),
+        "the old store outlived the reopen"
+    );
     for id in 0..LOGS {
-        assert_eq!(disk.writers[id].load(Ordering::SeqCst), 0, "an old writer is still on log {id}");
+        assert_eq!(
+            disk.writers[id].load(Ordering::SeqCst),
+            0,
+            "an old writer is still on log {id}"
+        );
         let on_disk = disk.files[id].lock().unwrap().clone();
         assert_eq!(on_disk, (1..=on_disk.len() as u64).collect::<Vec<_>>());
     }

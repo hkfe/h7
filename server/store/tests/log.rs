@@ -137,9 +137,12 @@ async fn a_store_dropped_mid_pass_reopens_on_a_current_thread_runtime() {
             // One pass picks up all the threads appended within the window.
             let s = LogStore::open(dir.path(), opts(50)).unwrap();
             for i in 0..THREADS {
-                s.append(&addr(1000 + i), NewEntry::new(actor(), "user", vec![7u8; 4096]))
-                    .await
-                    .unwrap();
+                s.append(
+                    &addr(1000 + i),
+                    NewEntry::new(actor(), "user", vec![7u8; 4096]),
+                )
+                .await
+                .unwrap();
             }
             let before = s.syncs();
             // The first writes of the pass have ended; most are still to come.
@@ -151,7 +154,10 @@ async fn a_store_dropped_mid_pass_reopens_on_a_current_thread_runtime() {
             .unwrap_or_else(|e| panic!("round {round}: reopen after a mid-pass drop: {e}"));
         for i in 0..THREADS {
             let (seq, _) = s.verify(&addr(1000 + i)).await.unwrap();
-            assert!(seq <= round as u64 + 1, "round {round}: thread {i} at {seq}");
+            assert!(
+                seq <= round as u64 + 1,
+                "round {round}: thread {i} at {seq}"
+            );
         }
     }
 }
