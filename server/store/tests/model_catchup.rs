@@ -407,10 +407,13 @@ impl World {
                 Ok(got) => got,
                 Err(e) => return Err(TestCaseError::fail(format!("page {page}: {e}"))),
             };
-            let CatchUp::Entries { entries, more } = got else {
-                return Err(TestCaseError::fail(format!(
-                    "page {page} from {at:?}: {got:?}"
-                )));
+            let (entries, more) = match got {
+                CatchUp::Entries { entries, more } => (entries, more),
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "page {page} from {at:?}: {other:?}"
+                    )));
+                }
             };
             prop_assert!(
                 !(more && entries.is_empty()),
@@ -588,10 +591,13 @@ async fn cross_check(
                 shared
             );
         } else {
-            let CatchUp::Entries { entries, more } = got else {
-                return Err(TestCaseError::fail(format!(
-                    "{who} j={j} shared={shared}: {got:?}"
-                )));
+            let (entries, more) = match got {
+                CatchUp::Entries { entries, more } => (entries, more),
+                other => {
+                    return Err(TestCaseError::fail(format!(
+                        "{who} j={j} shared={shared}: {other:?}"
+                    )));
+                }
             };
             let last = (j + max as u64).min(ours.head());
             let seqs: Vec<u64> = entries.iter().map(|e| e.entry.seq).collect();
