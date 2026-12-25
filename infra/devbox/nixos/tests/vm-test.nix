@@ -142,7 +142,7 @@ pkgs.testers.runNixOSTest {
         box.succeed(as_builder("sh -c 'mkdir /srv/devbox/scratch && rmdir /srv/devbox/scratch'"))
 
     with subtest("toolchains are on builder's PATH"):
-        for tool in ["git", "sccache", "bun", "python3.12", "rustup", "cargo", "cc"]:
+        for tool in ["git", "sccache", "bun", "python3.12", "rustup", "cargo", "cc", "Xvfb", "xvfb-run", "xdotool"]:
             box.succeed(as_builder(f"sh -c 'command -v {tool}'"))
 
     with subtest("the scheduler config has exactly the shared keys"):
