@@ -1,1 +1,494 @@
-//! The Rust rt, registry and errors modules (Task 9).
+//! The Rust `rt` module (what generated code needs at run time), the
+//! `registry` (the only permission list, every event, remote, node, error
+//! and secret field) and `errors` (one thiserror + miette enum per service).
+
+use std::fmt::Write as _;
+
+use heck::ToUpperCamelCase;
+
+use crate::emit::{HEADER_LINE, error_enum, event_static, method_static, node_static, remote_static, rust_ident};
+use crate::ir::{BUILTIN_ERRORS, ErrorInfo, IrField, Ir, Requires, Service, package};
+use crate::model::{Coalesce, Direction, RemoteKind, Visibility, WorkspaceAccess};
+use crate::types::{FieldType, Per, Scalar, TypeRef};
+
+pub const RT: &str = r#"
+#[allow(dead_code, unused_imports, clippy::all)]
+pub mod rt {
+    //! What the generated code needs at run time.
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// A boxed call future.
+    pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+    /// A boxed reply stream; it ends when the call is done.
+    pub type BoxStream<'a, T> = Pin<Box<dyn futures_core::Stream<Item = T> + Send + 'a>>;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Workspace { None, Read, Write }
+    /// Isolation levels (spec 8): I0 trusted .. I4 remote container or VM.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum Isolation { I0, I1, I2, I3, I4 }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Visibility { Replicated, ServerOnly }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RemoteKind { Event, Function, Unreliable }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Direction { ClientToServer, ServerToClient, Both }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Coalesce { Latest, Drop }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Per { Second, Minute }
+
+    /// At most `count` per `per`, per session.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Rate { pub count: u32, pub per: Per }
+
+    /// The grant facts one call or remote needs (spec 8). The Warden checks them before dispatch;
+    /// expiry and owner it checks on every envelope. A caller whose isolation level is above
+    /// `isolation` is refused.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Requires {
+        pub tool: &'static str,
+        pub workspace: Workspace,
+        pub tokens: bool,
+        pub wall_clock: bool,
+        pub spawns: bool,
+        pub isolation: Isolation,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct MethodInfo {
+        pub service: &'static str,
+        pub method: &'static str,
+        pub requires: Requires,
+        pub errors: &'static [&'static str],
+        pub stream: bool,
+        /// Its args go straight to the vault: never logged, audited without the payload.
+        pub vault: bool,
+        pub request: &'static str,
+        pub reply: &'static str,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct EventInfo {
+        pub service: &'static str,
+        pub event: &'static str,
+        pub visibility: Visibility,
+        pub log: bool,
+        /// `LogEntry.kind` when it is logged: `"<key>.<event>"`.
+        pub log_kind: Option<&'static str>,
+        pub message: &'static str,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct RemoteInfo {
+        pub service: &'static str,
+        pub remote: &'static str,
+        pub kind: RemoteKind,
+        pub direction: Direction,
+        pub requires: Requires,
+        pub rate: Rate,
+        pub coalesce: Option<Coalesce>,
+        pub args: &'static str,
+        pub reply: Option<&'static str>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct NodeInfo {
+        pub service: &'static str,
+        pub node: &'static str,
+        pub path: &'static str,
+        pub visibility: Visibility,
+        pub children: &'static [&'static str],
+        pub message: &'static str,
+        /// The replicated-only message clients receive.
+        pub view: Option<&'static str>,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ErrorInfo {
+        pub code: &'static str,
+        pub message: &'static str,
+        pub next: &'static str,
+        /// The declaring service's key; None for built-in and shared errors.
+        pub service: Option<&'static str>,
+    }
+
+    /// A failed call as it travels (spec 10.2): code, message, next step, cause, details.
+    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+    #[error("{code}: {message}")]
+    pub struct ServiceError {
+        pub code: String,
+        pub message: String,
+        pub next: String,
+        pub cause: String,
+        pub details: Vec<u8>,
+    }
+
+    impl ServiceError {
+        pub fn new(code: &str, message: impl Into<String>, next: impl Into<String>) -> Self {
+            Self { code: code.to_string(), message: message.into(), next: next.into(), cause: String::new(), details: Vec::new() }
+        }
+
+        /// `h7/bad_request`: the payload does not decode as the method's request.
+        pub fn bad_request(why: impl std::fmt::Display) -> Self {
+            Self::new("h7/bad_request", format!("the arguments do not decode: {why}"), "check the call's arguments against the service docs")
+        }
+
+        /// `h7/unknown_method`.
+        pub fn unknown_method(service: &str, method: &str) -> Self {
+            Self::new("h7/unknown_method", format!("{service} has no method {method}"), "update the client, or check the method name")
+        }
+
+        /// `h7/unknown_method`, for a remote name.
+        pub fn unknown_remote(service: &str, remote: &str) -> Self {
+            Self::new("h7/unknown_method", format!("{service} has no remote {remote}"), "update the client, or check the remote name")
+        }
+
+        pub fn with_cause(mut self, cause: impl Into<String>) -> Self {
+            self.cause = cause.into();
+            self
+        }
+    }
+
+    impl From<ServiceError> for super::pb::common::ServiceError {
+        fn from(e: ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
+        }
+    }
+
+    impl From<super::pb::common::ServiceError> for ServiceError {
+        fn from(e: super::pb::common::ServiceError) -> Self {
+            Self { code: e.code, message: e.message, next: e.next, cause: e.cause, details: e.details }
+        }
+    }
+
+    /// What `dispatch` and `dispatch_remote` give back: one encoded reply, a
+    /// stream of them, or nothing to send back (a one-way remote).
+    pub enum Dispatched<'a> {
+        Unary(BoxFuture<'a, Result<Vec<u8>, ServiceError>>),
+        Stream(BoxStream<'a, Result<Vec<u8>, ServiceError>>),
+        OneWay(BoxFuture<'a, ()>),
+    }
+
+    /// The `KIND_REPLY` payload for one result; with `Ok` it is also a `KIND_STREAM_CHUNK` payload.
+    pub fn reply(result: Result<Vec<u8>, ServiceError>) -> super::pb::common::Reply {
+        let result = match result {
+            Ok(bytes) => super::pb::common::reply::Result::Ok(bytes),
+            Err(e) => super::pb::common::reply::Result::Error(e.into()),
+        };
+        super::pb::common::Reply { result: Some(result) }
+    }
+
+    /// The `KIND_STREAM_CLOSE` payload: `None` when the stream ended cleanly.
+    pub fn stream_close(error: Option<ServiceError>) -> super::pb::common::StreamClose {
+        super::pb::common::StreamClose { error: error.map(Into::into) }
+    }
+
+    /// Encodes each reply of a typed stream.
+    pub fn encode_stream<'a, T, E>(inner: BoxStream<'a, Result<T, E>>) -> BoxStream<'a, Result<Vec<u8>, ServiceError>>
+    where
+        T: prost::Message + 'a,
+        E: Into<ServiceError> + 'a,
+    {
+        Box::pin(EncodeStream { inner })
+    }
+
+    struct EncodeStream<'a, T, E> {
+        inner: BoxStream<'a, Result<T, E>>,
+    }
+
+    impl<T: prost::Message, E: Into<ServiceError>> futures_core::Stream for EncodeStream<'_, T, E> {
+        type Item = Result<Vec<u8>, ServiceError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            self.inner.as_mut().poll_next(cx).map(|item| item.map(|r| r.map(|m| m.encode_to_vec()).map_err(Into::into)))
+        }
+    }
+}
+"#;
+
+const LOOKUPS: &str = r#"
+    /// The call `service.method`, if the schema has it.
+    pub fn method(service: &str, method: &str) -> Option<&'static MethodInfo> {
+        METHODS.iter().copied().find(|m| m.service == service && m.method == method)
+    }
+
+    /// The event `service.event`, if the schema has it.
+    pub fn event(service: &str, event: &str) -> Option<&'static EventInfo> {
+        EVENTS.iter().copied().find(|e| e.service == service && e.event == event)
+    }
+
+    /// The remote `service.remote`, if the schema has it.
+    pub fn remote(service: &str, remote: &str) -> Option<&'static RemoteInfo> {
+        REMOTES.iter().copied().find(|r| r.service == service && r.remote == remote)
+    }
+
+    /// The error with this code, built in or declared.
+    pub fn error(code: &str) -> Option<&'static ErrorInfo> {
+        ERRORS.iter().find(|e| e.code == code)
+    }
+
+    /// The logged event a `LogEntry.kind` names, if any.
+    pub fn event_by_log_kind(kind: &str) -> Option<&'static EventInfo> {
+        EVENTS.iter().copied().find(|e| e.log_kind == Some(kind))
+    }
+"#;
+
+pub fn emit(ir: &Ir) -> String {
+    let mut o = String::from(RT);
+    o.push_str(&registry(ir));
+    o.push_str(&errors(ir));
+    o
+}
+
+/// `error_specs.rs` for `h7-services-api`: the schema's declared errors as
+/// `h7_errors::ErrorSpec`s, for `h7_errors::Registry::from_parts` (Plan 11a).
+/// Built-in codes live in `h7_errors::BUILTIN`, so they are not repeated.
+pub fn error_specs(ir: &Ir) -> String {
+    let mut o = format!(
+        "// {HEADER_LINE}\n/// The schema's declared errors, for `h7_errors::Registry::from_parts` next to `h7_errors::BUILTIN`.\npub static SPECS: &[h7_errors::ErrorSpec] = &[\n"
+    );
+    for e in &ir.errors {
+        let _ = writeln!(
+            o,
+            "    h7_errors::ErrorSpec {{ code: h7_errors::Code::new({:?}), title: {:?}, next: {:?}, doc: {:?} }},",
+            e.code,
+            e.message,
+            e.next,
+            e.doc.trim()
+        );
+    }
+    o.push_str("];\n");
+    o
+}
+
+fn full(s: &Service, message: &str) -> String {
+    format!("{}.{message}", package(&s.key))
+}
+
+fn some_str(v: Option<&str>) -> String {
+    match v {
+        Some(s) => format!("Some({s:?})"),
+        None => "None".to_string(),
+    }
+}
+
+fn requires(r: &Requires) -> String {
+    let workspace = match r.workspace {
+        WorkspaceAccess::None => "Workspace::None",
+        WorkspaceAccess::Read => "Workspace::Read",
+        WorkspaceAccess::Write => "Workspace::Write",
+    };
+    format!(
+        "Requires {{ tool: {:?}, workspace: {workspace}, tokens: {}, wall_clock: {}, spawns: {}, isolation: Isolation::{:?} }}",
+        r.tool, r.tokens, r.wall_clock, r.spawns, r.isolation
+    )
+}
+
+fn visibility(v: Visibility) -> &'static str {
+    match v {
+        Visibility::Replicated => "Visibility::Replicated",
+        Visibility::ServerOnly => "Visibility::ServerOnly",
+    }
+}
+
+fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
+    let refs = items.iter().map(|i| format!("&{i}")).collect::<Vec<_>>().join(", ");
+    let _ = writeln!(o, "    pub static {name}: &[&{ty}] = &[{refs}];");
+}
+
+fn registry(ir: &Ir) -> String {
+    let mut o = String::from(
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, error and secret field.\n    use super::rt::*;\n\n",
+    );
+    let (mut methods, mut events, mut remotes, mut nodes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for s in &ir.services {
+        for c in &s.calls {
+            let name = method_static(&s.key, &c.name);
+            let errors = c.errors.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(
+                o,
+                "    pub static {name}: MethodInfo = MethodInfo {{ service: {:?}, method: {:?}, requires: {}, errors: &[{errors}], stream: {}, vault: {}, request: {:?}, reply: {:?} }};",
+                s.key,
+                c.name,
+                requires(&c.requires),
+                c.stream,
+                c.vault,
+                full(s, &c.request),
+                full(s, &c.reply)
+            );
+            methods.push(name);
+        }
+        for e in &s.events {
+            let name = event_static(&s.key, &e.name);
+            let _ = writeln!(
+                o,
+                "    pub static {name}: EventInfo = EventInfo {{ service: {:?}, event: {:?}, visibility: {}, log: {}, log_kind: {}, message: {:?} }};",
+                s.key,
+                e.name,
+                visibility(e.visibility),
+                e.log,
+                some_str(e.log.then(|| format!("{}.{}", s.key, e.name)).as_deref()),
+                full(s, &e.message)
+            );
+            events.push(name);
+        }
+        for r in &s.remotes {
+            let name = remote_static(&s.key, &r.name);
+            let kind = match r.kind {
+                RemoteKind::Event => "RemoteKind::Event",
+                RemoteKind::Function => "RemoteKind::Function",
+                RemoteKind::Unreliable => "RemoteKind::Unreliable",
+            };
+            let direction = match r.direction {
+                Direction::ClientToServer => "Direction::ClientToServer",
+                Direction::ServerToClient => "Direction::ServerToClient",
+                Direction::Both => "Direction::Both",
+            };
+            let per = match r.rate.per {
+                Per::Second => "Per::Second",
+                Per::Minute => "Per::Minute",
+            };
+            let coalesce = match r.coalesce {
+                Some(Coalesce::Latest) => "Some(Coalesce::Latest)",
+                Some(Coalesce::Drop) => "Some(Coalesce::Drop)",
+                None => "None",
+            };
+            let reply = r.reply.as_ref().map(|m| full(s, m));
+            let _ = writeln!(
+                o,
+                "    pub static {name}: RemoteInfo = RemoteInfo {{ service: {:?}, remote: {:?}, kind: {kind}, direction: {direction}, requires: {}, rate: Rate {{ count: {}, per: {per} }}, coalesce: {coalesce}, args: {:?}, reply: {} }};",
+                s.key,
+                r.name,
+                requires(&r.requires),
+                r.rate.count,
+                full(s, &r.args),
+                some_str(reply.as_deref())
+            );
+            remotes.push(name);
+        }
+        for n in &s.nodes {
+            let name = node_static(&s.key, &n.name);
+            let children = n.children.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>().join(", ");
+            let view = n.view.as_ref().map(|v| full(s, v));
+            let _ = writeln!(
+                o,
+                "    pub static {name}: NodeInfo = NodeInfo {{ service: {:?}, node: {:?}, path: {:?}, visibility: {}, children: &[{children}], message: {:?}, view: {} }};",
+                s.key,
+                n.name,
+                n.path,
+                visibility(n.visibility),
+                full(s, &n.message),
+                some_str(view.as_deref())
+            );
+            nodes.push(name);
+        }
+    }
+    o.push('\n');
+    list(&mut o, "METHODS", "MethodInfo", &methods);
+    list(&mut o, "EVENTS", "EventInfo", &events);
+    list(&mut o, "REMOTES", "RemoteInfo", &remotes);
+    list(&mut o, "NODES", "NodeInfo", &nodes);
+    let mut errs: Vec<(String, String, String, Option<String>)> =
+        BUILTIN_ERRORS.iter().map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None)).collect();
+    errs.extend(ir.errors.iter().map(|e| (e.code.clone(), e.message.clone(), e.next.clone(), e.service.clone())));
+    errs.sort();
+    o.push_str("\n    /// Every error: built in and declared, by code.\n    pub static ERRORS: &[ErrorInfo] = &[\n");
+    for (code, message, next, service) in &errs {
+        let _ = writeln!(o, "        ErrorInfo {{ code: {code:?}, message: {message:?}, next: {next:?}, service: {} }},", some_str(service.as_deref()));
+    }
+    o.push_str("    ];\n\n    /// Fields that hold a secret, as (message, field): logs and the replicator redact them.\n    pub static SECRET_FIELDS: &[(&str, &str)] = &[\n");
+    for s in &ir.services {
+        for m in &s.messages {
+            for f in m.fields.iter().filter(|f| f.secret) {
+                let _ = writeln!(o, "        ({:?}, {:?}),", m.full, f.name);
+            }
+        }
+    }
+    o.push_str("    ];\n");
+    o.push_str(LOOKUPS);
+    o.push_str("}\n\n");
+    o
+}
+
+/// Rust type of an error detail field. Validation allows only scalars there.
+fn scalar_rust(ft: &FieldType) -> String {
+    let base = match &ft.ty {
+        TypeRef::Scalar(Scalar::Bool) => "bool",
+        TypeRef::Scalar(Scalar::I32) => "i32",
+        TypeRef::Scalar(Scalar::I64) => "i64",
+        TypeRef::Scalar(Scalar::U32) => "u32",
+        TypeRef::Scalar(Scalar::U64 | Scalar::Time) => "u64",
+        TypeRef::Scalar(Scalar::F64) => "f64",
+        TypeRef::Scalar(Scalar::String | Scalar::Address) => "String",
+        TypeRef::Scalar(Scalar::Bytes) | TypeRef::Named { .. } | TypeRef::List(_) | TypeRef::Map(_) => "Vec<u8>",
+    };
+    if ft.optional { format!("Option<{base}>") } else { base.to_string() }
+}
+
+fn details<'a>(ir: &'a Ir, e: &ErrorInfo) -> Option<&'a [IrField]> {
+    let msg = ir.message(e.service.as_deref()?, e.details.as_deref()?)?;
+    Some(msg.fields.as_slice())
+}
+
+fn errors(ir: &Ir) -> String {
+    let mut o = String::from(
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod errors {\n    //! Each service's typed errors (spec 10.2), declared in the schema.\n    use super::{pb, rt};\n\n",
+    );
+    for s in ir.services.iter().filter(|s| !s.calls.is_empty()) {
+        let declared = s.errors(ir);
+        let en = error_enum(&s.name);
+        let _ = writeln!(o, "    /// What {}'s calls fail with.", s.name);
+        o.push_str("    #[derive(Debug, Clone, PartialEq, thiserror::Error, miette::Diagnostic)]\n");
+        let _ = writeln!(o, "    pub enum {en} {{");
+        for e in &declared {
+            let v = e.name.to_upper_camel_case();
+            for line in e.doc.lines() {
+                let _ = writeln!(o, "        /// {line}");
+            }
+            let help = e.next.replace('{', "{{").replace('}', "}}");
+            let _ = writeln!(o, "        #[error({:?})]", e.message);
+            let _ = writeln!(o, "        #[diagnostic(code({:?}), help({help:?}))]", e.code);
+            match details(ir, e) {
+                Some(fields) => {
+                    let fs = fields.iter().map(|f| format!("{}: {}", rust_ident(&f.name), scalar_rust(&f.ty))).collect::<Vec<_>>().join(", ");
+                    let _ = writeln!(o, "        {v} {{ {fs} }},");
+                }
+                None => {
+                    let _ = writeln!(o, "        {v},");
+                }
+            }
+        }
+        o.push_str("        /// Any other failure, already coded: bad request, denied, busy, internal.\n        #[error(\"{0}\")]\n        Other(rt::ServiceError),\n    }\n\n");
+        let _ = writeln!(o, "    impl {en} {{\n        /// Its code.\n        pub fn code(&self) -> &str {{\n            match self {{");
+        for e in &declared {
+            let v = e.name.to_upper_camel_case();
+            let pat = if details(ir, e).is_some() { format!("Self::{v} {{ .. }}") } else { format!("Self::{v}") };
+            let _ = writeln!(o, "                {pat} => {:?},", e.code);
+        }
+        o.push_str("                Self::Other(e) => &e.code,\n            }\n        }\n\n");
+        o.push_str("        /// The same error with a cause (spec 10.2): what went wrong underneath.\n        pub fn with_cause(self, cause: impl Into<String>) -> Self {\n            Self::Other(rt::ServiceError::from(self).with_cause(cause))\n        }\n    }\n\n");
+        let _ = writeln!(o, "    impl From<{en}> for rt::ServiceError {{\n        fn from(e: {en}) -> Self {{\n            match e {{");
+        for e in &declared {
+            let v = e.name.to_upper_camel_case();
+            match (details(ir, e), e.service.as_deref(), e.details.as_deref()) {
+                (Some(fields), Some(svc), Some(det)) => {
+                    let names = fields.iter().map(|f| rust_ident(&f.name)).collect::<Vec<_>>().join(", ");
+                    let _ = writeln!(o, "                {en}::{v} {{ {names} }} => {{");
+                    let _ = writeln!(o, "                    let message = format!({:?});", e.message);
+                    let _ = writeln!(o, "                    let details = prost::Message::encode_to_vec(&pb::{svc}::{det} {{ {names} }});");
+                    let _ = writeln!(o, "                    rt::ServiceError {{ details, ..rt::ServiceError::new({:?}, message, {:?}) }}", e.code, e.next);
+                    o.push_str("                }\n");
+                }
+                _ => {
+                    let _ = writeln!(o, "                {en}::{v} => rt::ServiceError::new({:?}, {:?}, {:?}),", e.code, e.message, e.next);
+                }
+            }
+        }
+        let _ = writeln!(o, "                {en}::Other(e) => e,\n            }}\n        }}\n    }}\n");
+    }
+    o.push_str("}\n\n");
+    o
+}
