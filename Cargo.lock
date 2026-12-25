@@ -933,6 +933,7 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend-contract",
  "serde_json",
  "tempfile",
  "unicode-segmentation",

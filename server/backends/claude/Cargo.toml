@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-backend-contract = { path = "../contract" }
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
