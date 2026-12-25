@@ -339,7 +339,10 @@ async fn slow_client_coalesces_not_grows() {
     }
     for id in 0..AGENTS {
         seq += 1;
-        gw.publish(&t, &entry(seq, "subagent_start", &format!(r#"{{"id":"{id}"}}"#)));
+        gw.publish(
+            &t,
+            &entry(seq, "subagent_start", &format!(r#"{{"id":"{id}"}}"#)),
+        );
     }
     seq += 1;
     gw.publish(&t, &entry(seq, "turn_end", ""));
