@@ -44,7 +44,10 @@ fn global_luau_lists_every_service_plugins_can_use_once() {
     let ir = valid_ir(&[
         ("a.toml", format!("{}{CALL}", head("Alpha", "alpha"))),
         ("b.toml", format!("{}{CALL}", head("Beta", "beta"))),
-        ("c.toml", format!("{}{SERVER_EVENT}", head("Gamma", "gamma"))),
+        (
+            "c.toml",
+            format!("{}{SERVER_EVENT}", head("Gamma", "gamma")),
+        ),
         ("d.toml", format!("{}{TYPE_ONLY}", head("Delta", "delta"))),
     ]);
     let files = dluau::emit(&ir);
@@ -68,7 +71,10 @@ fn global_luau_lists_every_service_plugins_can_use_once() {
 
 #[test]
 fn plugin_events_are_every_event_of_a_valid_schema() {
-    let ir = valid_ir(&[("c.toml", format!("{}{SERVER_EVENT}", head("Gamma", "gamma")))]);
+    let ir = valid_ir(&[(
+        "c.toml",
+        format!("{}{SERVER_EVENT}", head("Gamma", "gamma")),
+    )]);
     let s = &ir.services[0];
     let names: Vec<_> = dluau::plugin_events(&ir, s)
         .iter()
@@ -101,7 +107,11 @@ fn ts_clients_exist_only_for_services_clients_can_reach() {
             "{what}: {:?}",
             files.iter().map(|f| &f.path).collect::<Vec<_>>()
         );
-        assert_eq!(index.contains("from \"./tee.js\""), client, "{what}: {index}");
+        assert_eq!(
+            index.contains("from \"./tee.js\""),
+            client,
+            "{what}: {index}"
+        );
     }
 }
 
