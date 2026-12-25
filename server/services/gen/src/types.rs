@@ -20,8 +20,16 @@ pub enum Scalar {
 
 impl Scalar {
     pub const ALL: [Scalar; 10] = [
-        Scalar::Bool, Scalar::I32, Scalar::I64, Scalar::U32, Scalar::U64, Scalar::F64, Scalar::String,
-        Scalar::Bytes, Scalar::Address, Scalar::Time,
+        Scalar::Bool,
+        Scalar::I32,
+        Scalar::I64,
+        Scalar::U32,
+        Scalar::U64,
+        Scalar::F64,
+        Scalar::String,
+        Scalar::Bytes,
+        Scalar::Address,
+        Scalar::Time,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -49,7 +57,10 @@ pub enum TypeRef {
     Scalar(Scalar),
     /// `Name` in the same service or `key.Name` in another. Lowering fills in
     /// `service` for same-service names, so after lowering it is always `Some`.
-    Named { service: Option<String>, name: String },
+    Named {
+        service: Option<String>,
+        name: String,
+    },
     List(Box<TypeRef>),
     /// Keys are strings.
     Map(Box<TypeRef>),
@@ -97,11 +108,15 @@ fn ref_text(t: &TypeRef, own: &str) -> String {
 pub enum TypeError {
     #[error("empty type")]
     Empty,
-    #[error("unknown type `{0}`: use a scalar (bool i32 i64 u32 u64 f64 string bytes address time), a Name, key.Name, list<T> or map<string, T>")]
+    #[error(
+        "unknown type `{0}`: use a scalar (bool i32 i64 u32 u64 f64 string bytes address time), a Name, key.Name, list<T> or map<string, T>"
+    )]
     Unknown(String),
     #[error("`{0}`: a list or map cannot be optional; leave out `?`")]
     OptionalCollection(String),
-    #[error("`{0}`: a list or map holds a scalar or a named type, not another list, map or optional")]
+    #[error(
+        "`{0}`: a list or map holds a scalar or a named type, not another list, map or optional"
+    )]
     Nested(String),
     #[error("`{0}`: map keys are strings: map<string, T>")]
     MapKey(String),
@@ -128,7 +143,9 @@ fn parse_inner(s: &str, src: &str) -> Result<TypeRef, TypeError> {
         return Ok(TypeRef::List(Box::new(parse_element(rest.trim(), src)?)));
     }
     if let Some(rest) = s.strip_prefix("map<").and_then(|r| r.strip_suffix('>')) {
-        let (key, value) = rest.split_once(',').ok_or_else(|| TypeError::MapKey(src.to_string()))?;
+        let (key, value) = rest
+            .split_once(',')
+            .ok_or_else(|| TypeError::MapKey(src.to_string()))?;
         if key.trim() != "string" {
             return Err(TypeError::MapKey(src.to_string()));
         }
@@ -145,7 +162,8 @@ fn parse_element(s: &str, src: &str) -> Result<TypeRef, TypeError> {
 }
 
 fn is_ident(p: &str) -> bool {
-    p.starts_with(|c: char| c.is_ascii_alphabetic()) && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    p.starts_with(|c: char| c.is_ascii_alphabetic())
+        && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 fn parse_simple(s: &str, src: &str) -> Result<TypeRef, TypeError> {
@@ -154,10 +172,14 @@ fn parse_simple(s: &str, src: &str) -> Result<TypeRef, TypeError> {
     }
     let upper = |p: &str| p.starts_with(|c: char| c.is_ascii_uppercase());
     match s.split_once('.') {
-        None if is_ident(s) && upper(s) => Ok(TypeRef::Named { service: None, name: s.to_string() }),
-        Some((svc, name)) if is_ident(svc) && is_ident(name) && upper(name) => {
-            Ok(TypeRef::Named { service: Some(svc.to_string()), name: name.to_string() })
-        }
+        None if is_ident(s) && upper(s) => Ok(TypeRef::Named {
+            service: None,
+            name: s.to_string(),
+        }),
+        Some((svc, name)) if is_ident(svc) && is_ident(name) && upper(name) => Ok(TypeRef::Named {
+            service: Some(svc.to_string()),
+            name: name.to_string(),
+        }),
         _ => Err(TypeError::Unknown(src.to_string())),
     }
 }
@@ -186,8 +208,14 @@ impl fmt::Display for Rate {
 }
 
 pub fn parse_rate(src: &str) -> Result<Rate, String> {
-    let (n, unit) = src.trim().split_once('/').ok_or_else(|| format!("rate `{src}`: write N/s or N/m"))?;
-    let count: u32 = n.trim().parse().map_err(|_| format!("rate `{src}`: N is a whole number"))?;
+    let (n, unit) = src
+        .trim()
+        .split_once('/')
+        .ok_or_else(|| format!("rate `{src}`: write N/s or N/m"))?;
+    let count: u32 = n
+        .trim()
+        .parse()
+        .map_err(|_| format!("rate `{src}`: N is a whole number"))?;
     if count == 0 {
         return Err(format!("rate `{src}`: N is at least 1"));
     }

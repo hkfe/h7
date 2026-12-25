@@ -12,8 +12,16 @@ pub struct Diag {
 }
 
 impl Diag {
-    pub fn new(file: impl Into<String>, path: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { file: file.into(), path: path.into(), message: message.into() }
+    pub fn new(
+        file: impl Into<String>,
+        path: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            file: file.into(),
+            path: path.into(),
+            message: message.into(),
+        }
     }
 }
 
@@ -24,7 +32,11 @@ impl fmt::Display for Diag {
 }
 
 fn render(diags: &[Diag]) -> String {
-    diags.iter().map(|d| format!("  {d}")).collect::<Vec<_>>().join("\n")
+    diags
+        .iter()
+        .map(|d| format!("  {d}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
@@ -37,14 +49,20 @@ pub enum GenError {
         source: std::io::Error,
     },
     #[error("{file}: {source}")]
-    #[diagnostic(code(h7::gen::toml), help("the format is in server/services/schema/README.md"))]
+    #[diagnostic(
+        code(h7::gen::toml),
+        help("the format is in server/services/schema/README.md")
+    )]
     Toml {
         file: String,
         #[source]
         source: toml::de::Error,
     },
     #[error("the schema has {} problem(s):\n{}", .0.len(), render(.0))]
-    #[diagnostic(code(h7::gen::schema), help("fix each listed key; the format is in server/services/schema/README.md"))]
+    #[diagnostic(
+        code(h7::gen::schema),
+        help("fix each listed key; the format is in server/services/schema/README.md")
+    )]
     Schema(Vec<Diag>),
     #[error("protobuf: {0}")]
     #[diagnostic(code(h7::gen::proto))]

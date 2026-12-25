@@ -20,7 +20,9 @@ pub fn sample_ir() -> Ir {
 /// Compares `actual` with the file at `tests/<rel>`. With `H7_BLESS=1` it
 /// writes the file instead. Line endings are compared as LF.
 pub fn golden(rel: &str, actual: &str) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join(rel);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join(rel);
     if std::env::var_os("H7_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, actual).unwrap();

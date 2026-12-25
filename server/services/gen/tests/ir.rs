@@ -9,19 +9,46 @@ use h7_services_gen::model::{Coalesce, Direction, Isolation, WorkspaceAccess};
 use h7_services_gen::types::*;
 
 fn named(service: Option<&str>, name: &str) -> TypeRef {
-    TypeRef::Named { service: service.map(str::to_string), name: name.to_string() }
+    TypeRef::Named {
+        service: service.map(str::to_string),
+        name: name.to_string(),
+    }
 }
 
 #[test]
 fn parses_field_types() {
-    assert_eq!(parse_type("string").unwrap(), FieldType { ty: TypeRef::Scalar(Scalar::String), optional: false });
+    assert_eq!(
+        parse_type("string").unwrap(),
+        FieldType {
+            ty: TypeRef::Scalar(Scalar::String),
+            optional: false
+        }
+    );
     assert!(parse_type("u64?").unwrap().optional);
-    assert_eq!(parse_type("list<Item>").unwrap().ty, TypeRef::List(Box::new(named(None, "Item"))));
-    assert_eq!(parse_type("map<string, other.Blob>").unwrap().ty, TypeRef::Map(Box::new(named(Some("other"), "Blob"))));
-    assert!(matches!(parse_type("list<string>?"), Err(TypeError::OptionalCollection(_))));
-    assert!(matches!(parse_type("list<list<string>>"), Err(TypeError::Nested(_))));
-    assert!(matches!(parse_type("list<string?>"), Err(TypeError::Nested(_))));
-    assert!(matches!(parse_type("map<u32, string>"), Err(TypeError::MapKey(_))));
+    assert_eq!(
+        parse_type("list<Item>").unwrap().ty,
+        TypeRef::List(Box::new(named(None, "Item")))
+    );
+    assert_eq!(
+        parse_type("map<string, other.Blob>").unwrap().ty,
+        TypeRef::Map(Box::new(named(Some("other"), "Blob")))
+    );
+    assert!(matches!(
+        parse_type("list<string>?"),
+        Err(TypeError::OptionalCollection(_))
+    ));
+    assert!(matches!(
+        parse_type("list<list<string>>"),
+        Err(TypeError::Nested(_))
+    ));
+    assert!(matches!(
+        parse_type("list<string?>"),
+        Err(TypeError::Nested(_))
+    ));
+    assert!(matches!(
+        parse_type("map<u32, string>"),
+        Err(TypeError::MapKey(_))
+    ));
     assert!(matches!(parse_type("item"), Err(TypeError::Unknown(_))));
     assert!(matches!(parse_type("a.b.C"), Err(TypeError::Unknown(_))));
     assert!(matches!(parse_type(" "), Err(TypeError::Empty)));
@@ -41,7 +68,13 @@ fn shows_field_types() {
 
 #[test]
 fn parses_rates() {
-    assert_eq!(parse_rate("20/s").unwrap(), Rate { count: 20, per: Per::Second });
+    assert_eq!(
+        parse_rate("20/s").unwrap(),
+        Rate {
+            count: 20,
+            per: Per::Second
+        }
+    );
     assert_eq!(parse_rate("100/m").unwrap().to_string(), "100/m");
     assert!(parse_rate("0/s").is_err());
     assert!(parse_rate("5/h").is_err());
@@ -58,29 +91,65 @@ fn lowers_the_sample() {
     assert_eq!(
         names,
         [
-            "Item", "GetRequest", "GetReply", "RenameRequest", "RenameReply", "SetKeyRequest", "SetKeyReply",
-            "WatchRequest", "WatchReply", "KeyRotatedEvent", "RenamedEvent", "FlashRemote", "MeasureRemote",
-            "MeasureRemoteReply", "PingRemote", "TypingRemote", "BoardNode", "BoardView", "CardNode", "CardView",
-            "VaultNode", "SampleMissingDetails",
+            "Item",
+            "GetRequest",
+            "GetReply",
+            "RenameRequest",
+            "RenameReply",
+            "SetKeyRequest",
+            "SetKeyReply",
+            "WatchRequest",
+            "WatchReply",
+            "KeyRotatedEvent",
+            "RenamedEvent",
+            "FlashRemote",
+            "MeasureRemote",
+            "MeasureRemoteReply",
+            "PingRemote",
+            "TypingRemote",
+            "BoardNode",
+            "BoardView",
+            "CardNode",
+            "CardView",
+            "VaultNode",
+            "SampleMissingDetails",
         ]
     );
     let item = s.message("Item").unwrap();
     assert_eq!(item.origin, Origin::Type);
     assert_eq!(item.full, "h7.svc.sample.Item");
     assert_eq!(item.fields.first().unwrap().name, "id");
-    assert_eq!(item.fields.last().unwrap().ty.ty, TypeRef::List(Box::new(named(Some("sample"), "Item"))));
+    assert_eq!(
+        item.fields.last().unwrap().ty.ty,
+        TypeRef::List(Box::new(named(Some("sample"), "Item")))
+    );
     let blob = item.fields.iter().find(|f| f.name == "blob").unwrap();
     assert_eq!(blob.ty.ty, named(Some("other"), "Blob"));
-    let view: Vec<_> = s.message("BoardView").unwrap().fields.iter().map(|f| f.name.as_str()).collect();
+    let view: Vec<_> = s
+        .message("BoardView")
+        .unwrap()
+        .fields
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
     assert_eq!(view, ["title", "phase", "tokens"]);
     assert!(s.message("VaultView").is_none());
-    assert_eq!(s.message("GetRequest").unwrap().schema_path(), "calls.get.args");
-    assert_eq!(s.message("BoardView").unwrap().schema_path(), "nodes.Board.props");
+    assert_eq!(
+        s.message("GetRequest").unwrap().schema_path(),
+        "calls.get.args"
+    );
+    assert_eq!(
+        s.message("BoardView").unwrap().schema_path(),
+        "nodes.Board.props"
+    );
     let get = s.calls.iter().find(|c| c.name == "get").unwrap();
     assert_eq!(get.requires.tool, "sample:get");
     assert_eq!(get.requires.isolation, Isolation::I4);
     let rename = s.calls.iter().find(|c| c.name == "rename").unwrap();
-    assert_eq!((rename.requires.tool.as_str(), rename.requires.workspace), ("sample:write", WorkspaceAccess::Write));
+    assert_eq!(
+        (rename.requires.tool.as_str(), rename.requires.workspace),
+        ("sample:write", WorkspaceAccess::Write)
+    );
     let set_key = s.calls.iter().find(|c| c.name == "set_key").unwrap();
     assert!(set_key.vault && !rename.vault);
     assert_eq!(set_key.requires.isolation, Isolation::I1);
@@ -94,7 +163,10 @@ fn lowers_the_sample() {
     let codes: Vec<_> = ir.errors.iter().map(|e| e.code.as_str()).collect();
     assert_eq!(codes, ["h7/conflict", "h7/sample_missing"]);
     assert_eq!(ir.error("h7/conflict").unwrap().service, None);
-    assert_eq!(ir.error("h7/sample_missing").unwrap().details.as_deref(), Some("SampleMissingDetails"));
+    assert_eq!(
+        ir.error("h7/sample_missing").unwrap().details.as_deref(),
+        Some("SampleMissingDetails")
+    );
     let errs: Vec<_> = s.errors(&ir).iter().map(|e| e.code.as_str()).collect();
     assert_eq!(errs, ["h7/conflict", "h7/sample_missing"]);
 }
@@ -113,9 +185,16 @@ const HEAD: &str = "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\nd
 
 #[test]
 fn lowering_reports_bad_types_at_their_key() {
-    let f = load::parse_str("t.toml", &format!("{HEAD}[types.A.fields]\nx = {{ n = 1, type = \"list<string>?\" }}\n")).unwrap();
+    let f = load::parse_str(
+        "t.toml",
+        &format!("{HEAD}[types.A.fields]\nx = {{ n = 1, type = \"list<string>?\" }}\n"),
+    )
+    .unwrap();
     let d = ir::lower(&[f]).unwrap_err();
-    assert_eq!(d[0].to_string(), "t.toml: types.A.fields.x: `list<string>?`: a list or map cannot be optional; leave out `?`");
+    assert_eq!(
+        d[0].to_string(),
+        "t.toml: types.A.fields.x: `list<string>?`: a list or map cannot be optional; leave out `?`"
+    );
 }
 
 #[test]
@@ -128,7 +207,13 @@ fn shared_files_hold_only_errors() {
 #[test]
 fn unknown_keys_are_refused() {
     assert!(load::parse_str("t.toml", &format!("{HEAD}bogus = 1\n")).is_err());
-    assert!(load::parse_str("t.toml", "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\n").is_err());
+    assert!(
+        load::parse_str(
+            "t.toml",
+            "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\n"
+        )
+        .is_err()
+    );
 }
 
 #[test]

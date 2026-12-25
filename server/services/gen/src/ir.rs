@@ -7,8 +7,8 @@ use heck::ToUpperCamelCase;
 
 use crate::error::Diag;
 use crate::model::{
-    Coalesce, Direction, ErrorDef, Fields, Isolation, Props, RemoteKind, Requires as RawRequires, SchemaFile,
-    ServiceHeader, Visibility, WorkspaceAccess,
+    Coalesce, Direction, ErrorDef, Fields, Isolation, Props, RemoteKind, Requires as RawRequires,
+    SchemaFile, ServiceHeader, Visibility, WorkspaceAccess,
 };
 use crate::types::{FieldType, Per, Rate, TypeRef, parse_rate, parse_type};
 
@@ -16,12 +16,36 @@ pub const COMMON_PACKAGE: &str = "h7.svc.common";
 
 /// Codes the generated runtime owns: (code, message, next). A schema may not declare them.
 pub const BUILTIN_ERRORS: &[(&str, &str, &str)] = &[
-    ("h7/bad_argument", "a Luau argument has the wrong type", "check the argument against the service's .d.luau types"),
-    ("h7/bad_request", "the call's arguments do not decode", "check the call's arguments against the service docs"),
-    ("h7/busy", "the actor is busy", "it retries by itself after the wait it was given"),
-    ("h7/denied", "the grant does not allow this call", "ask for a grant with the facts the docs list for it"),
-    ("h7/internal", "the server failed", "see /log; the failure also shows as a coded notice"),
-    ("h7/unknown_method", "the service has no such method", "update the client, or check the method name"),
+    (
+        "h7/bad_argument",
+        "a Luau argument has the wrong type",
+        "check the argument against the service's .d.luau types",
+    ),
+    (
+        "h7/bad_request",
+        "the call's arguments do not decode",
+        "check the call's arguments against the service docs",
+    ),
+    (
+        "h7/busy",
+        "the actor is busy",
+        "it retries by itself after the wait it was given",
+    ),
+    (
+        "h7/denied",
+        "the grant does not allow this call",
+        "ask for a grant with the facts the docs list for it",
+    ),
+    (
+        "h7/internal",
+        "the server failed",
+        "see /log; the failure also shows as a coded notice",
+    ),
+    (
+        "h7/unknown_method",
+        "the service has no such method",
+        "update the client, or check the method name",
+    ),
 ];
 
 pub fn package(key: &str) -> String {
@@ -223,14 +247,20 @@ impl Ir {
         if !seen.insert((key.to_string(), name.to_string())) {
             return false;
         }
-        let Some(m) = self.message(key, name) else { return false };
-        m.fields.iter().any(|f| f.secret || self.secret_in_type(&f.ty.ty, seen))
+        let Some(m) = self.message(key, name) else {
+            return false;
+        };
+        m.fields
+            .iter()
+            .any(|f| f.secret || self.secret_in_type(&f.ty.ty, seen))
     }
 
     fn secret_in_type(&self, t: &TypeRef, seen: &mut BTreeSet<(String, String)>) -> bool {
         match t {
             TypeRef::Scalar(_) => false,
-            TypeRef::Named { service, name } => self.secret_in(service.as_deref().unwrap_or_default(), name, seen),
+            TypeRef::Named { service, name } => {
+                self.secret_in(service.as_deref().unwrap_or_default(), name, seen)
+            }
             TypeRef::List(i) | TypeRef::Map(i) => self.secret_in_type(i, seen),
         }
     }
@@ -248,8 +278,12 @@ impl Service {
     /// The errors its calls can answer with besides the built-in ones: its
     /// own and the shared ones its calls name, each once, by code.
     pub fn errors<'a>(&self, ir: &'a Ir) -> Vec<&'a ErrorInfo> {
-        let mut codes: BTreeSet<String> =
-            ir.errors.iter().filter(|e| e.service.as_deref() == Some(self.key.as_str())).map(|e| e.code.clone()).collect();
+        let mut codes: BTreeSet<String> = ir
+            .errors
+            .iter()
+            .filter(|e| e.service.as_deref() == Some(self.key.as_str()))
+            .map(|e| e.code.clone())
+            .collect();
         for c in &self.calls {
             codes.extend(c.errors.iter().cloned());
         }
@@ -274,7 +308,11 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                 ];
                 for (table, empty) in tables {
                     if !empty {
-                        diags.push(Diag::new(file, table, "a file without [service] holds only [errors]"));
+                        diags.push(Diag::new(
+                            file,
+                            table,
+                            "a file without [service] holds only [errors]",
+                        ));
                     }
                 }
                 for (name, e) in &f.errors {
@@ -299,7 +337,11 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
             }
             Some(h) => {
                 if services.iter().any(|s| s.key == h.key) {
-                    diags.push(Diag::new(file, "service.key", format!("`{}` is already another file's service key", h.key)));
+                    diags.push(Diag::new(
+                        file,
+                        "service.key",
+                        format!("`{}` is already another file's service key", h.key),
+                    ));
                     continue;
                 }
                 services.push(lower_service(file, h, f, &mut errors, &mut diags));
@@ -307,14 +349,25 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
         }
     }
     errors.sort_by(|a, b| a.code.cmp(&b.code));
-    if diags.is_empty() { Ok(Ir { services, errors }) } else { Err(diags) }
+    if diags.is_empty() {
+        Ok(Ir { services, errors })
+    } else {
+        Err(diags)
+    }
 }
 
 fn code_of(name: &str, e: &ErrorDef) -> String {
     e.code.clone().unwrap_or_else(|| format!("h7/{name}"))
 }
 
-fn push_msg(s: &mut Service, name: String, origin: Origin, owner: &str, doc: String, fields: Vec<IrField>) {
+fn push_msg(
+    s: &mut Service,
+    name: String,
+    origin: Origin,
+    owner: &str,
+    doc: String,
+    fields: Vec<IrField>,
+) {
     s.messages.push(Message {
         full: format!("{}.{name}", package(&s.key)),
         name,
@@ -337,7 +390,13 @@ fn requires(key: &str, name: &str, r: &RawRequires) -> Requires {
     }
 }
 
-fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec<ErrorInfo>, diags: &mut Vec<Diag>) -> Service {
+fn lower_service(
+    file: &str,
+    h: &ServiceHeader,
+    f: &SchemaFile,
+    errors: &mut Vec<ErrorInfo>,
+    diags: &mut Vec<Diag>,
+) -> Service {
     let key = h.key.as_str();
     let mut s = Service {
         file: file.to_string(),
@@ -354,20 +413,60 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
     };
     for (name, t) in &f.types {
         let fields = lower_fields(file, &format!("types.{name}.fields"), key, &t.fields, diags);
-        push_msg(&mut s, name.clone(), Origin::Type, name, t.doc.clone(), fields);
+        push_msg(
+            &mut s,
+            name.clone(),
+            Origin::Type,
+            name,
+            t.doc.clone(),
+            fields,
+        );
     }
     for (name, e) in &f.enums {
-        let mut values: Vec<EnumValue> = e.values.iter().map(|(v, n)| EnumValue { name: v.clone(), n: *n }).collect();
+        let mut values: Vec<EnumValue> = e
+            .values
+            .iter()
+            .map(|(v, n)| EnumValue {
+                name: v.clone(),
+                n: *n,
+            })
+            .collect();
         values.sort_by_key(|v| v.n);
-        s.enums.push(Enum { full: format!("{}.{name}", package(key)), name: name.clone(), doc: e.doc.clone(), values, reserved: Vec::new() });
+        s.enums.push(Enum {
+            full: format!("{}.{name}", package(key)),
+            name: name.clone(),
+            doc: e.doc.clone(),
+            values,
+            reserved: Vec::new(),
+        });
     }
     for (name, c) in &f.calls {
         let p = name.to_upper_camel_case();
         let (request, reply) = (format!("{p}Request"), format!("{p}Reply"));
         let args = lower_fields(file, &format!("calls.{name}.args"), key, &c.args, diags);
-        let returns = lower_fields(file, &format!("calls.{name}.returns"), key, &c.returns, diags);
-        push_msg(&mut s, request.clone(), Origin::Request, name, format!("Arguments of `{name}`."), args);
-        push_msg(&mut s, reply.clone(), Origin::Reply, name, format!("Reply of `{name}`."), returns);
+        let returns = lower_fields(
+            file,
+            &format!("calls.{name}.returns"),
+            key,
+            &c.returns,
+            diags,
+        );
+        push_msg(
+            &mut s,
+            request.clone(),
+            Origin::Request,
+            name,
+            format!("Arguments of `{name}`."),
+            args,
+        );
+        push_msg(
+            &mut s,
+            reply.clone(),
+            Origin::Reply,
+            name,
+            format!("Reply of `{name}`."),
+            returns,
+        );
         s.calls.push(Call {
             name: name.clone(),
             doc: c.doc.clone(),
@@ -381,9 +480,28 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
     }
     for (name, e) in &f.events {
         let message = format!("{}Event", name.to_upper_camel_case());
-        let fields = lower_fields(file, &format!("events.{name}.fields"), key, &e.fields, diags);
-        push_msg(&mut s, message.clone(), Origin::Event, name, e.doc.clone(), fields);
-        s.events.push(Event { name: name.clone(), doc: e.doc.clone(), message, visibility: e.visibility, log: e.log });
+        let fields = lower_fields(
+            file,
+            &format!("events.{name}.fields"),
+            key,
+            &e.fields,
+            diags,
+        );
+        push_msg(
+            &mut s,
+            message.clone(),
+            Origin::Event,
+            name,
+            e.doc.clone(),
+            fields,
+        );
+        s.events.push(Event {
+            name: name.clone(),
+            doc: e.doc.clone(),
+            message,
+            visibility: e.visibility,
+            log: e.log,
+        });
     }
     for (name, r) in &f.remotes {
         let path = format!("remotes.{name}");
@@ -391,7 +509,11 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
         let direction = match (r.kind, r.direction) {
             (RemoteKind::Function, None) => Direction::ClientToServer,
             (RemoteKind::Function, Some(_)) => {
-                diags.push(Diag::new(file, format!("{path}.direction"), "a function is always asked by the client: leave out direction"));
+                diags.push(Diag::new(
+                    file,
+                    format!("{path}.direction"),
+                    "a function is always asked by the client: leave out direction",
+                ));
                 Direction::ClientToServer
             }
             (_, Some(d)) => d,
@@ -405,19 +527,40 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
             }
         };
         if r.kind != RemoteKind::Function && !r.returns.is_empty() {
-            diags.push(Diag::new(file, format!("{path}.returns"), "only a function returns; an event is one-way"));
+            diags.push(Diag::new(
+                file,
+                format!("{path}.returns"),
+                "only a function returns; an event is one-way",
+            ));
         }
         let rate = parse_rate(&r.rate).unwrap_or_else(|e| {
             diags.push(Diag::new(file, format!("{path}.rate"), e));
-            Rate { count: 1, per: Per::Second }
+            Rate {
+                count: 1,
+                per: Per::Second,
+            }
         });
         let args = format!("{p}Remote");
         let fields = lower_fields(file, &format!("{path}.args"), key, &r.args, diags);
-        push_msg(&mut s, args.clone(), Origin::RemoteArgs, name, r.doc.clone(), fields);
+        push_msg(
+            &mut s,
+            args.clone(),
+            Origin::RemoteArgs,
+            name,
+            r.doc.clone(),
+            fields,
+        );
         let reply = if r.kind == RemoteKind::Function {
             let reply = format!("{p}RemoteReply");
             let fields = lower_fields(file, &format!("{path}.returns"), key, &r.returns, diags);
-            push_msg(&mut s, reply.clone(), Origin::RemoteReply, name, format!("Reply of remote `{name}`."), fields);
+            push_msg(
+                &mut s,
+                reply.clone(),
+                Origin::RemoteReply,
+                name,
+                format!("Reply of remote `{name}`."),
+                fields,
+            );
             Some(reply)
         } else {
             None
@@ -438,10 +581,28 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
         let fields = lower_props(file, &format!("nodes.{name}.props"), key, &n.props, diags);
         let message = format!("{name}Node");
         let view = (n.visibility == Visibility::Replicated).then(|| format!("{name}View"));
-        let shown: Vec<IrField> = fields.iter().filter(|f| f.visibility == Some(Visibility::Replicated)).cloned().collect();
-        push_msg(&mut s, message.clone(), Origin::Node, name, n.doc.clone(), fields);
+        let shown: Vec<IrField> = fields
+            .iter()
+            .filter(|f| f.visibility == Some(Visibility::Replicated))
+            .cloned()
+            .collect();
+        push_msg(
+            &mut s,
+            message.clone(),
+            Origin::Node,
+            name,
+            n.doc.clone(),
+            fields,
+        );
         if let Some(view) = &view {
-            push_msg(&mut s, view.clone(), Origin::NodeView, name, format!("What clients see of `{name}`: its replicated properties."), shown);
+            push_msg(
+                &mut s,
+                view.clone(),
+                Origin::NodeView,
+                name,
+                format!("What clients see of `{name}`: its replicated properties."),
+                shown,
+            );
         }
         s.nodes.push(Node {
             name: name.clone(),
@@ -455,10 +616,24 @@ fn lower_service(file: &str, h: &ServiceHeader, f: &SchemaFile, errors: &mut Vec
     }
     for (name, e) in &f.errors {
         let code = code_of(name, e);
-        let details = (!e.fields.is_empty()).then(|| format!("{}Details", name.to_upper_camel_case()));
+        let details =
+            (!e.fields.is_empty()).then(|| format!("{}Details", name.to_upper_camel_case()));
         if let Some(d) = &details {
-            let fields = lower_fields(file, &format!("errors.{name}.fields"), key, &e.fields, diags);
-            push_msg(&mut s, d.clone(), Origin::ErrorDetails, name, format!("Details of `{code}`."), fields);
+            let fields = lower_fields(
+                file,
+                &format!("errors.{name}.fields"),
+                key,
+                &e.fields,
+                diags,
+            );
+            push_msg(
+                &mut s,
+                d.clone(),
+                Origin::ErrorDetails,
+                name,
+                format!("Details of `{code}`."),
+                fields,
+            );
         }
         errors.push(ErrorInfo {
             file: file.to_string(),
@@ -482,7 +657,13 @@ fn qualify(t: &mut TypeRef, key: &str) {
     }
 }
 
-fn lower_type(file: &str, at: String, key: &str, src: &str, diags: &mut Vec<Diag>) -> Option<FieldType> {
+fn lower_type(
+    file: &str,
+    at: String,
+    key: &str,
+    src: &str,
+    diags: &mut Vec<Diag>,
+) -> Option<FieldType> {
     match parse_type(src) {
         Ok(mut ty) => {
             qualify(&mut ty.ty, key);
@@ -495,19 +676,39 @@ fn lower_type(file: &str, at: String, key: &str, src: &str, diags: &mut Vec<Diag
     }
 }
 
-fn lower_fields(file: &str, path: &str, key: &str, fields: &Fields, diags: &mut Vec<Diag>) -> Vec<IrField> {
+fn lower_fields(
+    file: &str,
+    path: &str,
+    key: &str,
+    fields: &Fields,
+    diags: &mut Vec<Diag>,
+) -> Vec<IrField> {
     let mut out: Vec<IrField> = fields
         .iter()
         .filter_map(|(name, f)| {
             let ty = lower_type(file, format!("{path}.{name}"), key, &f.ty, diags)?;
-            Some(IrField { name: name.clone(), n: f.n, ty, doc: f.doc.clone(), secret: f.secret, visibility: None, coalesce: false })
+            Some(IrField {
+                name: name.clone(),
+                n: f.n,
+                ty,
+                doc: f.doc.clone(),
+                secret: f.secret,
+                visibility: None,
+                coalesce: false,
+            })
         })
         .collect();
     out.sort_by_key(|f| f.n);
     out
 }
 
-fn lower_props(file: &str, path: &str, key: &str, props: &Props, diags: &mut Vec<Diag>) -> Vec<IrField> {
+fn lower_props(
+    file: &str,
+    path: &str,
+    key: &str,
+    props: &Props,
+    diags: &mut Vec<Diag>,
+) -> Vec<IrField> {
     let mut out: Vec<IrField> = props
         .iter()
         .filter_map(|(name, p)| {
