@@ -4,7 +4,7 @@
 // core's rules for them (src-tauri/src/gate/floats.rs, gate/settings.rs).
 // The models plugin's list is in ./mock.ts.
 
-import type { ClientMessage, ServerMessage, SessionInfo, ViewEventKind, ViewNode, ViewSurface } from "../src/protocol"
+import type { BackendTag, ClientMessage, ServerMessage, SessionInfo, ViewEventKind, ViewNode, ViewSurface } from "../src/protocol"
 import type { Dialog, Refused } from "./mock_gate"
 
 export type Mount = Extract<ServerMessage, { type: "view.mount" }>
@@ -22,7 +22,7 @@ export interface Host {
   threads(): SessionInfo[]
   update(id: string, change: Partial<SessionInfo>): void
   /** A new thread on another agent, in the folder of thread `from`; its id. */
-  fork(from: string, title: string): string
+  fork(from: string, backend: BackendTag): string
   notice(id: string, text: string): void
 }
 
@@ -157,8 +157,12 @@ export class PluginViews {
         const { session_id } = backend
         if (agent.id === "claude") return host.toast(`already on ${agent.name}`, session_id)
         if (!agent.on) return host.toast(`${agent.name} is off: turn it on in config.toml's [backends]`, session_id)
-        if (agent.takes) return host.notice(session_id, `This thread is on ${agent.name} now: it gets the conversation with your next message.`)
-        host.openThread(host.fork(session_id, agent.name))
+        const tag = { id: agent.id, name: agent.name }
+        if (agent.takes) {
+          host.update(session_id, { backend: tag })
+          return host.notice(session_id, `This thread is on ${agent.name} now: it gets the conversation with your next message.`)
+        }
+        host.openThread(host.fork(session_id, tag))
         return host.toast(`now on ${agent.name}; the Claude Code chat stays in the thread list`)
       }
     }

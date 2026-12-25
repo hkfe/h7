@@ -488,3 +488,66 @@ test("under the tasks, the keys and the list of models a card hears nothing, and
   w.press("y")
   expect(await w.sent()).toHaveLength(1)
 })
+
+/** The window with a thread and a stored chat on Codex, and others on Claude Code; no thread open. */
+async function withCodex(backend: { id: string; name: string } | undefined) {
+  const clock = new Clock()
+  const mock = new MockServer({ now: clock.now })
+  const tag = backend ? { backend } : {}
+  mock.thread({ session_id: "s1", chat_id: "c1", title: "one", model: "gpt-5", ...tag }, [{ kind: "user", text: "hello" }])
+  mock.thread({ session_id: "s2", chat_id: "c2", title: "two" }, [{ kind: "user", text: "hello" }])
+  mock.chat({ id: "c3", title: "three", updated_at: 3, ...tag })
+  mock.chat({ id: "c4", title: "four", updated_at: 2 })
+  const window = await openWindow(mock, clock)
+  end = window.end
+  await window.settle()
+  /** What the row of each title says after it, but for the times. */
+  const names = (rows: string, title: string) => Object.fromEntries(window.all(rows).filter((row) => row.querySelector(title)).map((row) => [row.querySelector(title)!.textContent, row.querySelector(".backend")?.textContent]))
+  return { ...window, mock, side: () => names(".thread", ".thread-title"), home: () => names(".recent .button-row", ".recent-title"), picker: () => names(".picker-row", ".picker-title") }
+}
+
+test("the sidebar, the home screen, the chats and the top bar name the agent that is not Claude Code, once for each thread", async () => {
+  const w = await withCodex({ id: "codex", name: "Codex" })
+  const all = { one: "Codex", two: undefined, three: "Codex", four: undefined }
+  expect(w.side()).toEqual(all)
+  expect(w.all(".thread")).toHaveLength(4)
+  expect(w.all(".group-count").map((e) => e.textContent)).toEqual(["2", "2"])
+  expect(w.home()).toEqual(all)
+  w.press("r", { ctrlKey: true })
+  await w.settle()
+  expect(w.picker()).toEqual(all)
+  expect(w.text(".picker-foot .quiet")).toContain("other agents' made in H7")
+  w.write("codex")
+  expect(Object.keys(w.picker()).sort()).toEqual(["one", "three"])
+  expect(w.text(".picker-head span")).toBe("2")
+  w.press("Escape")
+  await w.open("s1")
+  await w.settle()
+  expect(w.text(".topbar .backend")).toBe("Codex")
+  await w.open("s2")
+  await w.settle()
+  expect(w.has(".topbar .backend")).toBe(false)
+})
+
+test("when another agent takes over the thread, every place says so at once", async () => {
+  const w = await withCodex({ id: "codex", name: "Codex" })
+  await w.open("s2")
+  w.press("r", { ctrlKey: true })
+  await w.settle()
+  w.mock.update("s2", { backend: { id: "own", name: "Ours" } })
+  await w.settle()
+  expect([w.side().two, w.picker().two, w.text(".topbar .backend")]).toEqual(["Ours", "Ours", "Ours"])
+  w.mock.update("s2", { backend: undefined })
+  await w.settle()
+  expect([w.side().two, w.picker().two, w.has(".topbar .backend")]).toEqual([undefined, undefined, false])
+})
+
+test("a server that names no agent changes nothing in the window", async () => {
+  const w = await withCodex(undefined)
+  await w.open("s1")
+  w.press("r", { ctrlKey: true })
+  await w.settle()
+  expect(w.has(".backend")).toBe(false)
+  expect(w.text(".picker-foot .quiet")).toBe("Claude Code's chats and H7's, from every folder")
+  expect(w.get(".picker-filter").attributes.get("placeholder")).toBe("Type to filter by title or folder")
+})

@@ -291,6 +291,30 @@ if (process.platform === "darwin") {
       expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
     })
 
+    test("an agent's name is whole or cut to its place, and the title gives way to it, also in the smallest window", async () => {
+      for (const width of [1200, 640, 320]) {
+        const { page, get, until, key } = await open("thread=codex", width, 400)
+        const [title, name, model] = await get<{ left: number; right: number }[]>(`[box(".topbar .title"), box(".topbar .backend"), box("button.model")]`)
+        expect(title!.right).toBeLessThanOrEqual(name!.left)
+        expect(name!.right).toBeLessThanOrEqual(model!.left)
+        expect(model!.right).toBeLessThanOrEqual(width)
+        await key("r", CTRL)
+        await until(`$(".picker-row .backend")`)
+        // Its row, with the longest name: nothing over its edge, and something of the title.
+        const rows = await get<{ over: boolean; title: number; cut: boolean; whole: string }[]>(`[...document.querySelectorAll(".picker-row")].filter((row) => row.querySelector(".backend")).map((row) => {
+          const name = row.querySelector(".backend")
+          return { over: row.scrollWidth > row.clientWidth, title: row.querySelector(".picker-title").clientWidth, cut: name.scrollWidth > name.clientWidth, whole: name.title }
+        })`)
+        expect(rows.map(({ over, cut, whole }) => ({ over, cut, whole }))).toEqual([
+          { over: false, cut: false, whole: "Codex" },
+          { over: false, cut: true, whole: "The house's own agent, second edition" },
+        ])
+        for (const row of rows) expect(row.title).toBeGreaterThan(50)
+        page.close()
+      }
+      view = undefined
+    })
+
     test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {
       const { get, until, key } = await open("thread=approval", 320, 200)
       expect(await get<number>("chat().clientHeight")).toBeGreaterThan(40)

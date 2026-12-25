@@ -7,12 +7,12 @@
 import { createEffect, createMemo, For, onCleanup, onMount, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { chatTitle } from "../state/threads"
+import { backendName, chatTitle } from "../state/threads"
 import { oneLine, straight } from "../view/unseen"
 import { ago, base } from "../view/words"
 import { FolderChoice } from "./folders"
 import { recentAt, recentName } from "./keys"
-import { Key, Logo } from "./marks"
+import { Backend, Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
@@ -76,6 +76,7 @@ export function Home(props: { app: App; pickChat: () => void }) {
               <button type="button" class="button-row" title={oneLine(chat.cwd)} onClick={() => open(at())}>
                 <span class="recent-n">{at() + 1}</span>
                 <span class="recent-title">{chatTitle(chat)}</span>
+                <Backend name={backendName(chat)} />
                 <Show when={chat.pinned}>
                   <span class="recent-pin">pinned</span>
                 </Show>

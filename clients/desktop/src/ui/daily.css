@@ -505,6 +505,14 @@
 
 /* The foot says it too. */
 @media (max-width: 380px) {
+  /* Beside an agent's name there may be no room for a long model. */
+  .topbar > .backend + .model {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
   .topbar[data-inside] {
     gap: 6px;
   }

@@ -103,6 +103,22 @@ button.key:disabled {
   background: var(--color-t4);
 }
 
+/* What stands before it is cut first; a name from the user's config may be long. */
+.backend {
+  flex: none;
+  max-width: 96px;
+  padding: 0 5px;
+  overflow: hidden;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .button-row {
   display: flex;
   align-items: center;

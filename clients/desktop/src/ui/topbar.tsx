@@ -6,10 +6,10 @@ import { Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { label } from "../state/threads"
+import { backendName, label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
-import { Key } from "./marks"
+import { Backend, Key } from "./marks"
 import { ModelButton } from "./model"
 import { agentState, shortPath } from "./says"
 import { Segments } from "./segments"
@@ -48,6 +48,7 @@ export function TopBar(props: BarProps) {
         )}
       </Show>
       <Segments app={props.app} bar="top" />
+      <Backend name={info() ? backendName(info()!) : ""} />
       <ModelButton app={props.app} />
     </header>
   )

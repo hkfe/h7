@@ -294,6 +294,11 @@
   text-overflow: ellipsis;
 }
 
+.recent-title + .backend,
+.picker-title + .backend {
+  margin-left: 10px;
+}
+
 .recent-pin {
   flex: none;
   margin-left: 10px;
@@ -463,5 +468,22 @@
 
   .recent header span {
     display: none;
+  }
+}
+
+/* The title keeps some room beside an agent's name, and the rows some over what is said of other agents. */
+@media (max-width: 380px) {
+  .backend {
+    max-width: 64px;
+  }
+
+  .backend ~ .picker-folder,
+  .backend ~ .recent-folder,
+  .picker-foot[data-others] > .hints {
+    display: none;
+  }
+
+  .backend ~ .picker-time {
+    margin-left: auto;
   }
 }
