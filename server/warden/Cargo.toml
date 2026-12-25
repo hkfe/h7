@@ -7,7 +7,14 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+lru.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["process"] }
+toml.workspace = true
+zeroize.workspace = true
+
+[features]
+tokio = ["dep:tokio"]
 
 [dev-dependencies]
 tempfile.workspace = true
