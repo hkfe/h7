@@ -89,6 +89,58 @@ impl SecretSink for tokio::process::Command {
     }
 }
 
+/// `Debug` for a command that may hold injected secrets. The standard
+/// `Command`'s own `Debug` prints the value of every variable set with
+/// `env`, so `{cmd:?}` in a log, error or panic leaks what
+/// [`Vault::inject`] put there. This prints the program, arguments,
+/// folder and variable names only: every value is `[redacted]` (or
+/// `[removed]`). Log or format commands only through it; for a tokio
+/// command use `RedactedCommand::new(cmd.as_std())`. Arguments are shown,
+/// so never pass a secret as one.
+pub struct RedactedCommand<'a>(&'a std::process::Command);
+
+impl<'a> RedactedCommand<'a> {
+    pub fn new(command: &'a std::process::Command) -> RedactedCommand<'a> {
+        RedactedCommand(command)
+    }
+}
+
+impl fmt::Debug for RedactedCommand<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// Writes its text unquoted.
+        struct Marker(&'static str);
+        impl fmt::Debug for Marker {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        /// The variables as `{"NAME": [redacted], ...}`.
+        struct Env<'a>(&'a std::process::Command);
+        impl fmt::Debug for Env<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut map = f.debug_map();
+                for (key, value) in self.0.get_envs() {
+                    let shown = if value.is_some() {
+                        "[redacted]"
+                    } else {
+                        "[removed]"
+                    };
+                    map.entry(&key, &Marker(shown));
+                }
+                map.finish()
+            }
+        }
+        let cmd = self.0;
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        f.debug_struct("Command")
+            .field("program", &cmd.get_program())
+            .field("args", &args)
+            .field("cwd", &cmd.get_current_dir())
+            .field("env", &Env(cmd))
+            .finish()
+    }
+}
+
 /// The largest vault file [`Vault::load`] reads: 1 MiB.
 pub const MAX_VAULT_BYTES: usize = 1 << 20;
 
