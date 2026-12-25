@@ -181,7 +181,7 @@ async fn a_last_frame_cut_short_is_dropped_on_reopen_and_the_log_goes_on() {
     let a = addr(6);
     let path = {
         let s = LogStore::open(dir.path(), opts()).unwrap();
-        for i in 0..3 {
+        for i in 0..3u8 {
             s.append(&a, NewEntry::new(actor(), "k", vec![i; 50])).await.unwrap();
         }
         s.flush(&a).await.unwrap();

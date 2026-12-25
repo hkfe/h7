@@ -17,7 +17,7 @@ use h7_store::frame::{
 };
 use h7_store::index::Index;
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, genesis_hash, hash_entry};
-use h7_store::log::{LogOptions, LogStore, NewEntry};
+use h7_store::log::{LogOptions, LogStore, NewEntry, SyncedHead};
 use h7_store::search::{SearchIndex, TantivySearch};
 
 const HOUR: Duration = Duration::from_secs(3600);
@@ -468,7 +468,7 @@ fn opening_a_log_store_outside_a_runtime_is_a_task_error() {
 async fn a_sync_hook_that_panics_is_noted_as_a_task_error() {
     let dir = tempfile::tempdir().unwrap();
     let s = LogStore::open(dir.path(), opts()).unwrap();
-    s.set_sync_hook(Arc::new(|_| panic!("hook failed on purpose")));
+    s.set_sync_hook(Arc::new(|_: &[SyncedHead]| panic!("hook failed on purpose")));
     let a = addr(10);
     s.append(&a, ne("x")).await.unwrap();
     // The data is durable; only the hook failed.
