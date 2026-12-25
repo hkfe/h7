@@ -36,6 +36,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
+libc = "0.2"
 miette = "7"
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
