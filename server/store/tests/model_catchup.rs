@@ -94,7 +94,11 @@ enum Op {
     Flush(usize),
     Evict(usize),
     ReopenClean,
-    CatchUp { t: usize, have: Have, max: usize },
+    CatchUp {
+        t: usize,
+        have: Have,
+        max: usize,
+    },
     /// Pages from (0, genesis) to the end, doing `between[i]` after page i.
     PageAll {
         t: usize,
@@ -408,8 +412,18 @@ impl World {
                     "page {page} from {at:?}: {got:?}"
                 )));
             };
-            prop_assert!(!(more && entries.is_empty()), "page {}: more with no entries", page);
-            prop_assert!(entries.len() <= max, "page {}: {} > max {}", page, entries.len(), max);
+            prop_assert!(
+                !(more && entries.is_empty()),
+                "page {}: more with no entries",
+                page
+            );
+            prop_assert!(
+                entries.len() <= max,
+                "page {}: {} > max {}",
+                page,
+                entries.len(),
+                max
+            );
             if let Some(last) = entries.last() {
                 at = (last.entry.seq, last.hash);
             }
@@ -498,7 +512,7 @@ proptest! {
                 }
                 w.page_all(t, final_max, &[Between::Flush(t), Between::Append(t, 7)]).await?;
             }
-            Ok(())
+            Ok::<(), TestCaseError>(())
         })?;
     }
 }
@@ -529,7 +543,11 @@ impl Side {
 async fn grow(s: &mut Side, a: &Address, tag: &str, n: usize, flush: &[bool]) {
     for i in 0..n {
         let p = format!("{tag}{i}").into_bytes();
-        let ap = s.store.append(a, NewEntry::new(actor(), KIND, p)).await.unwrap();
+        let ap = s
+            .store
+            .append(a, NewEntry::new(actor(), KIND, p))
+            .await
+            .unwrap();
         s.hashes.push(ap.hash);
         if flush.get(i).copied().unwrap_or(false) {
             s.store.flush(a).await.unwrap();
@@ -560,7 +578,10 @@ async fn cross_check(
         } else if j > shared {
             prop_assert_eq!(
                 got,
-                CatchUp::Fork { seq: j, ours: ours.hashes[j as usize] },
+                CatchUp::Fork {
+                    seq: j,
+                    ours: ours.hashes[j as usize]
+                },
                 "{} j={} shared={}",
                 who,
                 j,
@@ -568,7 +589,9 @@ async fn cross_check(
             );
         } else {
             let CatchUp::Entries { entries, more } = got else {
-                return Err(TestCaseError::fail(format!("{who} j={j} shared={shared}: {got:?}")));
+                return Err(TestCaseError::fail(format!(
+                    "{who} j={j} shared={shared}: {got:?}"
+                )));
             };
             let last = (j + max as u64).min(ours.head());
             let seqs: Vec<u64> = entries.iter().map(|e| e.entry.seq).collect();
@@ -590,7 +613,12 @@ async fn bisect(source: &Side, replica: &Side, a: &Address) -> u64 {
     // Invariant: #lo is shared; everything past `hi` is unknown or forked.
     while lo < hi {
         let mid = lo + (hi - lo).div_ceil(2);
-        match source.store.catch_up(a, mid, replica.hashes[mid as usize], 1).await.unwrap() {
+        match source
+            .store
+            .catch_up(a, mid, replica.hashes[mid as usize], 1)
+            .await
+            .unwrap()
+        {
             CatchUp::Entries { .. } => lo = mid,
             CatchUp::Fork { .. } => hi = mid - 1,
             other => panic!("bisect at {mid}: {other:?}"),
@@ -678,7 +706,7 @@ proptest! {
                 }
             }
             prop_assert_eq!(got, src.hashes.clone(), "repaired log");
-            Ok(())
+            Ok::<(), TestCaseError>(())
         })?;
     }
 }
