@@ -1,1 +1,423 @@
 //! Test helpers and the mesh harness, feature `testing` only (Plan 3 Tasks 10 and 13).
+//!
+//! - [`fake_transport`]: the in-process transport other crates use in place
+//!   of a real one. It passes the same [`transport_contract!`] suite as the
+//!   real transports (server/wire/tests/transport_contract.rs).
+//! - [`fake_mailbox`]: a [`Deliver`] that records what it got and refuses
+//!   past a fixed capacity.
+//! - [`contract`] and [`transport_contract!`]: the transport contract suite.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
+use h7_kernel::Envelope;
+
+use crate::inbox::{Deliver, Refused};
+use crate::transport::mem::MemTransport;
+
+/// The fake transport: named in-process endpoints, envelopes moved as
+/// values. Clone it to give several nodes one registry.
+pub fn fake_transport() -> MemTransport {
+    MemTransport::new(64)
+}
+
+/// How long a full [`FakeMailbox`] tells the sender to wait.
+pub const FAKE_MAILBOX_RETRY_AFTER: Duration = Duration::from_millis(50);
+
+/// A mailbox that holds up to `cap` envelopes; see [`fake_mailbox`].
+pub struct FakeMailbox {
+    cap: usize,
+    got: Mutex<Vec<Envelope>>,
+}
+
+/// A [`Deliver`] that records every delivery and refuses once it holds
+/// `cap` envelopes, with [`FAKE_MAILBOX_RETRY_AFTER`]. [`FakeMailbox::take`]
+/// empties it, which makes room again.
+pub fn fake_mailbox(cap: usize) -> FakeMailbox {
+    FakeMailbox {
+        cap,
+        got: Mutex::new(Vec::new()),
+    }
+}
+
+impl FakeMailbox {
+    /// What it holds, oldest first.
+    pub fn delivered(&self) -> Vec<Envelope> {
+        self.got
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// What it holds, oldest first, leaving it empty.
+    pub fn take(&self) -> Vec<Envelope> {
+        std::mem::take(&mut *self.got.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+impl Deliver for FakeMailbox {
+    fn try_deliver(&self, env: Envelope) -> Result<(), Refused> {
+        let mut got = self.got.lock().unwrap_or_else(PoisonError::into_inner);
+        if got.len() >= self.cap {
+            return Err(Refused {
+                env,
+                retry_after: FAKE_MAILBOX_RETRY_AFTER,
+            });
+        }
+        got.push(env);
+        Ok(())
+    }
+}
+
+/// The transport contract: what every `Conn` promises, whichever transport
+/// made it. [`transport_contract!`] runs each behaviour as its own test
+/// against a [`TransportRig`]. A behaviour a rig cannot have (no frame
+/// limit, no transport to dial with) passes without checking anything.
+pub mod contract {
+    use std::future::Future;
+
+    use bytes::Bytes;
+    use h7_kernel::{Address, Envelope, Kind};
+
+    use crate::transport::{Conn, EnvelopeRx, EnvelopeTx, Transport, split_endpoint};
+    use crate::{BoxFut, WireError};
+
+    /// The frame limit rigs are built with unless a behaviour needs another.
+    pub const MAX_FRAME: usize = 1 << 20;
+    /// The small frame limit the oversized-frame behaviours use.
+    pub const SMALL_FRAME: usize = 1024;
+
+    /// What a rig's transport does, where transports differ.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Caps {
+        /// Frames over the rig's `max_frame` are refused (send and receive).
+        pub has_frame_limit: bool,
+        /// The code a dial to an endpoint nobody listens on fails with;
+        /// `None` for rigs without a transport.
+        pub dial_nothing_code: Option<&'static str>,
+        /// `close` ends both directions (a WebSocket closing handshake);
+        /// otherwise it is a half-close and the peer can still send back.
+        pub full_close: bool,
+    }
+
+    /// One transport under test. `connect` is all a rig must give; rigs
+    /// with a real [`Transport`] give it too, and then the default
+    /// `connect` listens and dials through it.
+    pub trait TransportRig: Sized + Send + Sync + 'static {
+        /// A rig whose conns refuse frames over `max_frame` (ignored by
+        /// rigs without a frame limit).
+        fn new(max_frame: usize) -> Self;
+
+        fn caps() -> Caps;
+
+        /// The transport, for rigs that have one.
+        fn transport(&self) -> Option<&dyn Transport> {
+            None
+        }
+
+        /// A listen address (`at`, without the scheme) nobody uses yet.
+        fn fresh_endpoint(&self) -> String {
+            String::new()
+        }
+
+        /// What to dial to reach a listener at `local_endpoint`.
+        fn dial_target(&self, local_endpoint: &str) -> String {
+            split_endpoint(local_endpoint).unwrap().1.to_owned()
+        }
+
+        /// What to dial where nobody listens.
+        fn nothing_target(&self) -> String {
+            self.fresh_endpoint()
+        }
+
+        /// A connected `(dialed, accepted)` pair: `dialer` dials a listener
+        /// of `self`, so each end has its own rig's frame limit.
+        fn connect<'a>(&'a self, dialer: &'a Self) -> BoxFut<'a, (Conn, Conn)> {
+            Box::pin(async move {
+                let listen = self
+                    .transport()
+                    .expect("a rig without a transport overrides connect");
+                let dial = dialer
+                    .transport()
+                    .expect("a rig without a transport overrides connect");
+                let mut listener = listen.listen(&self.fresh_endpoint()).await.unwrap();
+                let target = self.dial_target(&listener.local_endpoint());
+                let (dialed, accepted) = tokio::join!(dial.dial(&target), listener.accept());
+                match (dialed, accepted) {
+                    (Ok(d), Ok(a)) => (d, a),
+                    (d, a) => panic!("connect failed: dial {:?}, accept {:?}", d.err(), a.err()),
+                }
+            })
+        }
+    }
+
+    /// Runs one behaviour on a fresh current-thread runtime (the macro's
+    /// tests are plain `#[test]`s, so callers need no tokio macros).
+    pub fn block_on(f: impl Future<Output = ()>) {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(f);
+    }
+
+    fn env(payload: Vec<u8>) -> Envelope {
+        let a: Address = "h7://o/a/thread/1".parse().unwrap();
+        let b: Address = "h7://o/b/thread/1".parse().unwrap();
+        Envelope::new(Kind::Event, a, b, Bytes::from(payload))
+    }
+
+    async fn connected<R: TransportRig>() -> (R, (Conn, Conn)) {
+        let rig = R::new(MAX_FRAME);
+        let conns = rig.connect(&rig).await;
+        (rig, conns)
+    }
+
+    /// Sends `payloads` from `tx` while `rx` reads them; checks order and content.
+    async fn one_way(tx: &mut dyn EnvelopeTx, rx: &mut dyn EnvelopeRx, payloads: &[Vec<u8>]) {
+        let sent: Vec<Envelope> = payloads.iter().map(|p| env(p.clone())).collect();
+        let send = async {
+            for e in &sent {
+                tx.send(e.clone()).await.unwrap();
+            }
+        };
+        let recv = async {
+            for e in &sent {
+                assert_eq!(rx.recv().await.unwrap().as_ref(), Some(e));
+            }
+        };
+        tokio::join!(send, recv);
+    }
+
+    async fn both_ways(d: &mut Conn, a: &mut Conn, payloads: &[Vec<u8>]) {
+        one_way(d.tx.as_mut(), a.rx.as_mut(), payloads).await;
+        one_way(a.tx.as_mut(), d.rx.as_mut(), payloads).await;
+    }
+
+    /// A small envelope, then one larger than any socket buffer (it only
+    /// finishes sending while the peer reads), then 1000 in order, each
+    /// way, with both directions running at once for the 1000.
+    pub async fn round_trips_both_ways<R: TransportRig>() {
+        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        both_ways(&mut d, &mut a, &[b"hello".to_vec()]).await;
+        both_ways(&mut d, &mut a, &[vec![7; 100_000]]).await;
+        let many: Vec<Vec<u8>> = (0..1000u32).map(|i| i.to_be_bytes().to_vec()).collect();
+        let Conn {
+            tx: dtx, rx: drx, ..
+        } = &mut d;
+        let Conn {
+            tx: atx, rx: arx, ..
+        } = &mut a;
+        tokio::join!(
+            one_way(&mut **dtx, &mut **arx, &many),
+            one_way(&mut **atx, &mut **drx, &many),
+        );
+    }
+
+    /// After the peer's close, `recv` gives what was sent before it, then
+    /// `Ok(None)`, and `Ok(None)` again after that.
+    pub async fn a_peer_close_reads_as_the_end_and_stays_ended<R: TransportRig>() {
+        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        let last = env(b"last".to_vec());
+        d.tx.send(last.clone()).await.unwrap();
+        d.tx.close().await.unwrap();
+        assert_eq!(a.rx.recv().await.unwrap(), Some(last));
+        assert_eq!(a.rx.recv().await.unwrap(), None);
+        assert_eq!(a.rx.recv().await.unwrap(), None);
+    }
+
+    pub async fn send_after_own_close_is_closed<R: TransportRig>() {
+        let (_rig, (mut d, _a)) = connected::<R>().await;
+        d.tx.close().await.unwrap();
+        let err = d.tx.send(env(b"late".to_vec())).await.unwrap_err();
+        assert_eq!(err.code(), "h7/wire_closed", "{err:?}");
+    }
+
+    pub async fn closing_twice_is_fine<R: TransportRig>() {
+        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        d.tx.close().await.unwrap();
+        d.tx.close().await.unwrap();
+        assert_eq!(a.rx.recv().await.unwrap(), None);
+    }
+
+    pub async fn dropping_a_conn_ends_the_peers_recv<R: TransportRig>() {
+        let (_rig, (d, mut a)) = connected::<R>().await;
+        drop(d);
+        assert_eq!(a.rx.recv().await.unwrap(), None);
+    }
+
+    /// A close from either end reads as the end at the other, while both
+    /// ends keep their `Conn`. On a full-close transport it also ends the
+    /// closer's own `recv` and the peer's sends; on a half-close one the
+    /// peer can still send back.
+    pub async fn a_close_from_either_end_reads_as_the_end<R: TransportRig>() {
+        for closer_is_dialer in [true, false] {
+            let (_rig, (mut d, mut a)) = connected::<R>().await;
+            let (closer, other) = if closer_is_dialer {
+                (&mut d, &mut a)
+            } else {
+                (&mut a, &mut d)
+            };
+            closer.tx.close().await.unwrap();
+            assert_eq!(
+                other.rx.recv().await.unwrap(),
+                None,
+                "closer is dialer: {closer_is_dialer}"
+            );
+            let back = env(b"back".to_vec());
+            if R::caps().full_close {
+                assert_eq!(
+                    closer.rx.recv().await.unwrap(),
+                    None,
+                    "closer is dialer: {closer_is_dialer}"
+                );
+                let err = other.tx.send(back).await.unwrap_err();
+                assert_eq!(err.code(), "h7/wire_closed", "{err:?}");
+            } else {
+                other.tx.send(back.clone()).await.unwrap();
+                assert_eq!(closer.rx.recv().await.unwrap(), Some(back));
+            }
+        }
+    }
+
+    pub async fn dialing_nothing_gives_the_transports_code<R: TransportRig>() {
+        let Some(code) = R::caps().dial_nothing_code else {
+            return;
+        };
+        let rig = R::new(MAX_FRAME);
+        let t = rig
+            .transport()
+            .expect("a rig with a dial code has a transport");
+        let err = t
+            .dial(&rig.nothing_target())
+            .await
+            .err()
+            .expect("nobody listens");
+        assert_eq!(err.code(), code, "{err:?}");
+    }
+
+    fn assert_too_large(err: &WireError, payload: usize) {
+        match err {
+            WireError::FrameTooLarge { len, max } => {
+                assert_eq!(*max, SMALL_FRAME);
+                assert!(*len > payload as u64, "{len} <= {payload}");
+            }
+            other => panic!("wanted h7/wire_frame_too_large, got {other:?}"),
+        }
+        assert_eq!(err.code(), "h7/wire_frame_too_large");
+    }
+
+    /// An envelope over the sender's own limit is refused on send, with
+    /// both sizes, and the link stays usable.
+    pub async fn an_oversized_frame_is_refused_on_send_and_the_link_lives_on<R: TransportRig>() {
+        if !R::caps().has_frame_limit {
+            return;
+        }
+        let rig = R::new(SMALL_FRAME);
+        let (mut d, mut a) = rig.connect(&rig).await;
+        let payload = 4 * SMALL_FRAME;
+        let err = d.tx.send(env(vec![1; payload])).await.unwrap_err();
+        assert_too_large(&err, payload);
+        one_way(d.tx.as_mut(), a.rx.as_mut(), &[b"still here".to_vec()]).await;
+    }
+
+    /// An envelope over the receiver's limit, from a sender with a larger
+    /// one, fails the receiver's `recv` with both sizes.
+    pub async fn an_oversized_frame_received_is_refused<R: TransportRig>() {
+        if !R::caps().has_frame_limit {
+            return;
+        }
+        let (small, big) = (R::new(SMALL_FRAME), R::new(MAX_FRAME));
+        let (mut d, mut a) = small.connect(&big).await;
+        let payload = 4 * SMALL_FRAME;
+        let send = d.tx.send(env(vec![1; payload]));
+        let (sent, got) = tokio::join!(send, a.rx.recv());
+        // The sender may see its write fail once the receiver gives up.
+        let _ = sent;
+        assert_too_large(&got.unwrap_err(), payload);
+    }
+
+    /// `scheme()` is the prefix of `local_endpoint()` and the
+    /// `ConnInfo::transport` of both ends.
+    pub async fn the_scheme_names_endpoints_and_conns<R: TransportRig>() {
+        let rig = R::new(MAX_FRAME);
+        let Some(t) = rig.transport() else {
+            return;
+        };
+        let scheme = t.scheme();
+        let mut listener = t.listen(&rig.fresh_endpoint()).await.unwrap();
+        let local = listener.local_endpoint();
+        assert_eq!(split_endpoint(&local).unwrap().0, scheme, "{local}");
+        let target = rig.dial_target(&local);
+        let (d, a) = tokio::join!(t.dial(&target), listener.accept());
+        let (d, a) = (d.ok().unwrap(), a.unwrap());
+        assert_eq!(d.info.transport, scheme);
+        assert_eq!(a.info.transport, scheme);
+    }
+}
+
+/// Generates the transport contract tests for a rig, in a module:
+/// `h7_wire::transport_contract!(pipe, PipeRig);` makes `pipe::round_trips_both_ways`
+/// and the rest. The rig type is named from inside the module (it does
+/// `use super::*`).
+#[macro_export]
+macro_rules! transport_contract {
+    ($module:ident, $rig:ty) => {
+        $crate::transport_contract!(@tests $module, $rig;
+            round_trips_both_ways,
+            a_peer_close_reads_as_the_end_and_stays_ended,
+            send_after_own_close_is_closed,
+            closing_twice_is_fine,
+            dropping_a_conn_ends_the_peers_recv,
+            a_close_from_either_end_reads_as_the_end,
+            dialing_nothing_gives_the_transports_code,
+            an_oversized_frame_is_refused_on_send_and_the_link_lives_on,
+            an_oversized_frame_received_is_refused,
+            the_scheme_names_endpoints_and_conns
+        );
+    };
+    (@tests $module:ident, $rig:ty; $($name:ident),*) => {
+        mod $module {
+            #[allow(unused_imports)]
+            use super::*;
+            $(
+                #[test]
+                fn $name() {
+                    $crate::testing::contract::block_on(
+                        $crate::testing::contract::$name::<$rig>(),
+                    );
+                }
+            )*
+        }
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use bytes::Bytes;
+    use h7_kernel::{Address, Envelope, Kind};
+
+    use super::*;
+
+    fn env(n: u8) -> Envelope {
+        let a: Address = "h7://o/a/thread/1".parse().unwrap();
+        let b: Address = "h7://o/b/thread/1".parse().unwrap();
+        Envelope::new(Kind::Event, a, b, Bytes::from(vec![n]))
+    }
+
+    #[test]
+    fn the_fake_mailbox_refuses_past_its_cap_until_taken() {
+        let mb = fake_mailbox(1);
+        let (first, second) = (env(1), env(2));
+        mb.try_deliver(first.clone()).unwrap();
+        let refused = mb.try_deliver(second.clone()).unwrap_err();
+        assert_eq!(refused.env, second);
+        assert_eq!(refused.retry_after, FAKE_MAILBOX_RETRY_AFTER);
+        assert_eq!(mb.delivered(), vec![first.clone()]);
+        assert_eq!(mb.take(), vec![first]);
+        mb.try_deliver(second.clone()).unwrap();
+        assert_eq!(mb.delivered(), vec![second]);
+    }
+}

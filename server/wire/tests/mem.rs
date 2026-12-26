@@ -12,24 +12,6 @@ fn env(n: u8) -> Envelope {
 }
 
 #[tokio::test]
-async fn dial_reaches_the_listener_both_ways() {
-    let t = MemTransport::new(16);
-    let mut listener = t.listen("b").await.unwrap();
-    assert_eq!(listener.local_endpoint(), "mem:b");
-    let mut dialer = t.dial("b").await.unwrap();
-    let mut accepted = listener.accept().await.unwrap();
-    assert_eq!(dialer.info.transport, "mem");
-    let sent = env(1);
-    dialer.tx.send(sent.clone()).await.unwrap();
-    assert_eq!(accepted.rx.recv().await.unwrap(), Some(sent));
-    accepted.tx.send(env(2)).await.unwrap();
-    assert_eq!(
-        dialer.rx.recv().await.unwrap().unwrap().payload,
-        Bytes::from(vec![2])
-    );
-}
-
-#[tokio::test]
 async fn dialing_an_unknown_name_fails_with_a_code() {
     let t = MemTransport::new(16);
     let err = t.dial("nobody").await.err().unwrap();
@@ -108,7 +90,11 @@ async fn a_dial_on_a_full_backlog_fails_when_the_listener_drops() {
     }
     let t2 = t.clone();
     let waiting = tokio::spawn(async move { t2.dial("full").await });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    // The test runtime has one thread: each yield lets the dial run until
+    // it waits for room in the backlog.
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
     assert!(!waiting.is_finished(), "dial should wait on a full backlog");
     drop(l);
     let err = waiting.await.unwrap().err().unwrap();
