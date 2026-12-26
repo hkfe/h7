@@ -25,6 +25,15 @@ const MODEL_MAX: usize = 64;
 /// Which backends exist, in the order clients show them.
 pub trait Catalog: Send + Sync + 'static {
     fn backends(&self) -> Vec<b::BackendInfo>;
+
+    /// A short label for `model` on `backend` (for example Claude's
+    /// `claude-opus-5-5[1m]` -> `opus 5.5`), asked before the catalog's
+    /// model names. The backend side knows its own id rules; this crate
+    /// does not import any backend crate (spec 15). `None` (the default)
+    /// falls back to the listed name, then the id without its `[...]`.
+    fn model_label(&self, _backend: &str, _model: &str) -> Option<String> {
+        None
+    }
 }
 
 /// A catalog fixed when the server starts.
@@ -61,6 +70,13 @@ impl Backends {
     }
 
     fn label(&self, backend: &str, model: &str) -> String {
+        if let Some(label) = self
+            .catalog
+            .model_label(backend, model)
+            .filter(|l| !l.trim().is_empty())
+        {
+            return label;
+        }
         let Some(info) = self.find(backend) else {
             return model.to_owned();
         };
@@ -171,6 +187,10 @@ impl BackendsService<CallCtx> for Backends {
                     why: "no helper backend is set up".into(),
                 });
             };
+            let mut req = req;
+            // A blank system prompt is no system prompt (0.5 `model.rs`), so
+            // a CLI-backed helper never passes an empty flag.
+            req.system = req.system.filter(|s| !s.trim().is_empty());
             helper.complete(ctx.caller(), req).await
         })
     }

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use h7_kernel::Address;
@@ -9,7 +10,7 @@ use h7_services_api::pb::backends as b;
 use h7_services_api::rt;
 use h7_services_host::Hosted;
 use h7_services_host::testing::{TestEnv, unary};
-use h7_svc_backends::{Backends, Helper, StaticCatalog};
+use h7_svc_backends::{Backends, Catalog, Helper, StaticCatalog};
 use prost::Message;
 
 fn model(id: &str, name: &str) -> b::ModelInfo {
@@ -107,6 +108,38 @@ impl Helper for Counting {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(b::CompleteReply::default())
         })
+    }
+}
+
+/// Keeps every request that reaches it.
+#[derive(Default)]
+struct Capturing(Mutex<Vec<b::CompleteRequest>>);
+impl Helper for Capturing {
+    fn complete<'a>(
+        &'a self,
+        _by: &'a Address,
+        req: b::CompleteRequest,
+    ) -> rt::BoxFuture<'a, Result<b::CompleteReply, BackendsError>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(req);
+            Ok(b::CompleteReply::default())
+        })
+    }
+}
+
+/// A catalog that shortens Claude ids itself, as Task 26's will.
+struct Shortening(StaticCatalog);
+impl Catalog for Shortening {
+    fn backends(&self) -> Vec<b::BackendInfo> {
+        self.0.backends()
+    }
+    fn model_label(&self, backend: &str, model: &str) -> Option<String> {
+        match (backend, model) {
+            ("rich", "claude-opus-5-5[1m]") => Some("opus 5.5".into()),
+            ("rich", "big") => Some("Big override".into()),
+            ("rich", "blank") => Some("  ".into()),
+            _ => None,
+        }
     }
 }
 
@@ -210,12 +243,75 @@ async fn model_labels_follow_the_catalog() {
     assert_eq!(label(&svc, &env, "rich", "big").await, "Big");
     // A blank name falls back to the id.
     assert_eq!(label(&svc, &env, "rich", "small").await, "small");
+    // So does a name of only spaces.
+    let spaces = Backends::new(
+        Arc::new(StaticCatalog(vec![b::BackendInfo {
+            id: "rich".into(),
+            models: vec![model("sp", "  ")],
+            ..Default::default()
+        }])),
+        None,
+    );
+    assert_eq!(label(&spaces, &env, "rich", "sp").await, "sp");
     // Hidden models are still labelled.
     assert_eq!(label(&svc, &env, "rich", "secret").await, "Secret");
     // A model the backend does not list loses its `[...]` suffix.
     assert_eq!(label(&svc, &env, "rich", "other[1m]").await, "other");
     // An unknown backend leaves the model as it is.
     assert_eq!(label(&svc, &env, "nope", "x[1m]").await, "x[1m]");
+}
+
+#[tokio::test]
+async fn the_catalog_labels_models_first() {
+    let env = TestEnv::new();
+    let svc = Backends::new(Arc::new(Shortening(StaticCatalog(two().0.clone()))), None);
+    // The catalog's own rule wins over the id and over the listed name.
+    assert_eq!(
+        label(&svc, &env, "rich", "claude-opus-5-5[1m]").await,
+        "opus 5.5"
+    );
+    assert_eq!(label(&svc, &env, "rich", "big").await, "Big override");
+    // A blank label from the catalog falls back to the usual rules.
+    assert_eq!(label(&svc, &env, "rich", "blank").await, "blank");
+    // `None` falls back too.
+    assert_eq!(label(&svc, &env, "rich", "secret").await, "Secret");
+    assert_eq!(label(&svc, &env, "rich", "other[1m]").await, "other");
+}
+
+#[tokio::test]
+async fn a_blank_system_prompt_is_dropped() {
+    let env = TestEnv::new();
+    let helper = Arc::new(Capturing::default());
+    let svc = Backends::new(two(), Some(helper.clone()));
+    for system in [Some(""), Some("   "), None, Some("be brief")] {
+        let req = b::CompleteRequest {
+            system: system.map(str::to_owned),
+            ..ask("hi")
+        };
+        complete(&svc, &env, &req).await.unwrap();
+    }
+    let seen: Vec<Option<String>> = helper
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.system.clone())
+        .collect();
+    assert_eq!(seen, [None, None, None, Some("be brief".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_unknown_backend_wins_over_no_helper() {
+    let env = TestEnv::new();
+    let svc = Backends::new(two(), None);
+    let req = b::CompleteRequest {
+        backend: Some("nope".into()),
+        ..ask("hi")
+    };
+    assert_eq!(
+        complete(&svc, &env, &req).await.unwrap_err().code,
+        "h7/backends_unknown"
+    );
 }
 
 #[tokio::test]
@@ -311,7 +407,12 @@ async fn a_bad_completion_is_refused_before_the_helper() {
         ..ask("hi")
     };
     complete(&svc, &env, &longest).await.unwrap();
-    assert_eq!(helper.0.load(Ordering::SeqCst), 2);
+    let least = b::CompleteRequest {
+        max_tokens: Some(1),
+        ..ask("hi")
+    };
+    complete(&svc, &env, &least).await.unwrap();
+    assert_eq!(helper.0.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]
