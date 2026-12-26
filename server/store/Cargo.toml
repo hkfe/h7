@@ -7,6 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Fakes, boundary traits and contract-suite harnesses (`h7_store::testing`).
+testing = []
+
 [dependencies]
 h7-kernel = { path = "../kernel" }
 blake3 = { workspace = true }
@@ -18,9 +22,15 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+# The crate's own tests see the fakes.
+h7-store = { path = ".", features = ["testing"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+# For a `cfg(shuttle)` model of the syncer; not built otherwise.
+[target.'cfg(shuttle)'.dev-dependencies]
+shuttle = "0.8"
 
 [[bench]]
 name = "log"
