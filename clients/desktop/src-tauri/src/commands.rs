@@ -1,38 +1,22 @@
 //! The commands the page may call (build.rs and capabilities/main.json
-//! list them too), and the requests it may send with them.
+//! list them too). Which requests it may send with them is `gate`'s.
 
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
-use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
 
 use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
 use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
+use crate::drafts::{Draft, Drafts};
 use crate::error::OpenError;
+use crate::files::Listed;
+use crate::gate::Reach;
 use crate::start;
-
-/// The request types the page may send: what it sends and no more, so a
-/// page gone wrong cannot stop the server, watch other clients or answer
-/// an approval. Each is reviewed: add one with its reason, and never
-/// `server.*` or `debug.*`.
-pub const ALLOWED: &[&str] = &[
-    // The sessions list, first read; `sessions_changed` keeps it.
-    "sessions.list",
-    // A fresh mount after a patch the page missed or could not apply.
-    "view.resync",
-];
-
-/// What the page may send under `--smoke`: also what it takes to have the
-/// status plugin draw something, a thread whose model is known.
-pub const SMOKE_ALLOWED: &[&str] = &[
-    "sessions.list",
-    "view.resync",
-    "session.open",
-    "session.set_model",
-];
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -44,6 +28,10 @@ pub struct AppInfo {
 pub struct Opened {
     link: u32,
     hello: HelloOk,
+    /// The programs that a server started just now will not find; left out
+    /// if this call started none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lacks: Option<Vec<&'static str>>,
 }
 
 /// The page a link's messages go to: the channel it opened the link with.
@@ -102,36 +90,41 @@ pub async fn link_open(
     declared: Declared,
     on_message: Channel<InvokeResponseBody>,
 ) -> Result<Opened, OpenError> {
-    let page_load = links.page_load();
-    let address =
-        Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
-    let client = if start {
-        let server = || {
-            let path = start::server_path(&address.home)?;
-            Ok(start::command(&path, &address.home))
-        };
-        start::connect_or_start(&address, server, start::START_TIMEOUT).await?
-    } else {
-        start::connect(&address).await?
-    };
-    let again = || start::connect(&address);
-    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
     let page = WebPage {
         channel: on_message,
         tell: Mutex::new(None),
     };
+    open(&links, start, declared, page).await
+}
+
+/// `link_open` without the window, as a test calls it.
+pub async fn open(
+    links: &Arc<Links>,
+    start: bool,
+    declared: Declared,
+    page: impl Page,
+) -> Result<Opened, OpenError> {
+    let page_load = links.page_load();
+    let address =
+        Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
+    let (client, lacks) = if start {
+        start::connect_or_launch(&address).await?
+    } else {
+        (start::connect(&address).await?, None)
+    };
+    let again = || start::connect(&address);
+    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
     let link = links
         .add(page_load, client, page)
         .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
-    Ok(Opened { link, hello })
+    Ok(Opened { link, hello, lacks })
 }
 
 // Not async: Tauri runs such a command where it arrives, one after the
 // other, which keeps the order of the page's calls.
 #[tauri::command]
 pub fn link_send(links: State<'_, Arc<Links>>, smoke: State<'_, Smoke>, link: u32, line: String) {
-    let allowed = if smoke.0 { SMOKE_ALLOWED } else { ALLOWED };
-    links.send(link, &line, allowed);
+    links.send(link, &line, Reach::of(smoke.0));
 }
 
 /// The page's answer to `caught_up`: it has taken every message before it.
@@ -144,6 +137,75 @@ pub fn link_caught_up(links: State<'_, Arc<Links>>, link: u32) {
 #[tauri::command]
 pub fn link_close(links: State<'_, Arc<Links>>, link: u32) {
     links.close(link);
+}
+
+/// The system's folder picker; null when cancelled. A new thread may use
+/// the folder from then on.
+#[tauri::command]
+pub async fn pick_folder(links: State<'_, Arc<Links>>) -> Result<Option<String>, OpenError> {
+    links.pick_folder().await.map_err(OpenError::failed)
+}
+
+/// The names of the files below a folder that a new thread may use, for
+/// `@`: never their contents.
+#[tauri::command]
+pub async fn list_files(links: State<'_, Arc<Links>>, folder: String) -> Result<Listed, OpenError> {
+    links.list_files(folder).await.map_err(OpenError::failed)
+}
+
+/// What was written and not sent when the last window closed.
+#[tauri::command]
+pub async fn drafts_load(drafts: State<'_, Arc<Drafts>>) -> Result<Vec<Draft>, OpenError> {
+    let drafts = drafts.inner().clone();
+    on_disk(move || drafts.load()).await
+}
+
+/// Keeps a draft in place of what it was; without a text, it goes.
+#[tauri::command]
+pub async fn drafts_keep(
+    drafts: State<'_, Arc<Drafts>>,
+    name: String,
+    text: Option<String>,
+) -> Result<(), OpenError> {
+    let drafts = drafts.inner().clone();
+    on_disk(move || drafts.keep(&name, text.as_deref())).await
+}
+
+async fn on_disk<T: Send + 'static>(
+    act: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, OpenError> {
+    let done = tauri::async_runtime::spawn_blocking(act).await;
+    done.map_err(|e| OpenError::failed(e.to_string()))?
+        .map_err(|e| OpenError::failed(e.to_string()))
+}
+
+/// Opens a web or mail address in the user's browser or mail app.
+#[tauri::command]
+pub async fn open_link(links: State<'_, Arc<Links>>, url: String) -> Result<(), OpenError> {
+    let links = links.inner().clone();
+    // The system may take its time to start the program.
+    let opened = tauri::async_runtime::spawn_blocking(move || links.open_link(&url)).await;
+    opened
+        .unwrap_or_else(|e| Err(e.to_string()))
+        .map_err(OpenError::failed)
+}
+
+/// The sizes the page may ask for, in percent. At the largest, the smallest
+/// window still has room for a thread; at the smallest, a card can be read.
+const SIZES: RangeInclusive<u32> = 80..=200;
+
+/// `percent` as the window takes it, if the page may ask for it.
+fn factor(percent: u32) -> Result<f64, OpenError> {
+    if !SIZES.contains(&percent) {
+        return Err(OpenError::failed("not a size the app has"));
+    }
+    Ok(f64::from(percent) / 100.0)
+}
+
+/// Shows the page larger or smaller, for whoever needs larger text.
+#[tauri::command]
+pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
+    (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
 }
 
 /// The page's report under `--smoke`; does nothing otherwise.
@@ -160,17 +222,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_page_may_not_stop_the_server_nor_debug_it() {
-        for kind in ALLOWED.iter().chain(SMOKE_ALLOWED) {
-            assert!(!kind.starts_with("server."), "{kind}");
-            assert!(!kind.starts_with("debug."), "{kind}");
-            assert_ne!(*kind, "hello");
+    fn the_page_gets_only_the_sizes_the_app_has() {
+        for (percent, size) in [(80, 0.8), (100, 1.0), (200, 2.0)] {
+            assert_eq!(factor(percent), Ok(size));
         }
-    }
-
-    #[test]
-    fn only_the_smoke_run_may_open_a_thread() {
-        assert!(ALLOWED.iter().all(|kind| SMOKE_ALLOWED.contains(kind)));
-        assert!(!ALLOWED.iter().any(|kind| kind.starts_with("session.")));
+        for percent in [0, 79, 201, u32::MAX] {
+            assert!(factor(percent).is_err(), "{percent}");
+        }
     }
 }

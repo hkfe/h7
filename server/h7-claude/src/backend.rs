@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use h7_backend::{
     Approval, AskKind, Backend, BackendFactory, Caps, Catalog, Driver, Effort, Event, Gate, H7Mode,
-    Image, ModeInfo, ModelInfo, Probe, Subagents, Thinking, live,
+    Image, Limits, ModeInfo, ModelInfo, Probe, Subagents, Thinking, live,
 };
 use serde_json::Value;
 
@@ -102,6 +102,7 @@ impl ClaudeBackend {
             mcp.config_file.is_none() || crate::launch::takes_mcp_config_now(&program) == Some(true)
         });
         Ok(Launch {
+            named: Some(self.program.clone()).filter(|named| *named != program),
             program,
             cwd: launch.cwd.clone(),
             resume: launch.resume.clone(),
@@ -192,6 +193,14 @@ impl Backend for ClaudeBackend {
             logged_in: None,
             why: (!available).then(|| format!("{} did not answer --help", self.program.display())),
         }
+    }
+
+    fn check_usage(&self, timeout: Duration) -> io::Result<Option<Limits>> {
+        // Not a project's folder: the account is the same everywhere.
+        let here = std::env::temp_dir();
+        let program = program_on(&self.program, &BTreeMap::new(), &here)?;
+        let command = crate::complete::command(&program, &here, crate::usage::args());
+        crate::usage::check(command, timeout)
     }
 
     /// The models this `claude` said it offers, once a chat has started;
@@ -304,6 +313,7 @@ pub fn catalog() -> Catalog {
             model("opus", "The most capable, for complex work"),
             model("sonnet", "Fast and capable, for everyday tasks"),
             model("haiku", "The fastest, for quick answers"),
+            model("fable", "Claude Fable, where your plan has it"),
         ],
         modes: vec![
             mode(H7Mode::Default, "Ask before edits and commands"),

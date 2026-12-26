@@ -1022,8 +1022,8 @@ async fn about_trust(client: &mut Client) -> Value {
 }
 
 /// The refusal in a folder that is not trusted comes with the question
-/// whether to trust it: an ordinary folder brings no other one. Once
-/// trusted, the same thread changes its agent.
+/// whether to trust it: an ordinary folder brings no other one. A no leaves
+/// the thread on its agent; a yes changes it, with nothing more to do.
 #[tokio::test]
 async fn testkit_a_swap_asks_to_trust_the_folder() {
     let server = Server::start();
@@ -1034,7 +1034,7 @@ async fn testkit_a_swap_asks_to_trust_the_folder() {
     let id = open(&mut client, &dir).await;
     turn(&mut client, &id, "one").await;
     on_chat(&mut client, &id, CLAUDE).await;
-    for (answer, says) in [(1, "until you trust it"), (0, "change the agent again")] {
+    for (answer, says) in [(1, "until you trust it"), (0, "takes over the thread")] {
         refused(&mut client, &id, "codex", "trust the folder").await;
         let pick = about_trust(&mut client).await;
         let title = pick["piece"]["title"].as_str().unwrap();
@@ -1043,15 +1043,71 @@ async fn testkit_a_swap_asks_to_trust_the_folder() {
         assert_eq!(pick["piece"]["options"][1]["current"], true, "{pick}");
         let reply = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":answer});
         client.request(reply).await.unwrap();
-        let notice = about_trust(&mut client).await;
-        assert!(
-            notice["piece"]["text"].as_str().unwrap().contains(says),
-            "{notice}"
-        );
+        // A yes also brings the thread's own notice of the change.
+        let (mut said, mut changed) = (false, answer == 1);
+        while !(said && changed) {
+            let message = client.next().await.expect("connection closed");
+            let text = message["piece"]["text"].as_str().unwrap_or_default();
+            said |= message["type"] == "ui" && text.contains(says);
+            changed |= message["event"]["kind"] == "notice";
+        }
     }
-    try_swap(&mut client, &id, "codex").await.unwrap();
     turn(&mut client, &id, "two").await;
+    on_chat(&mut client, &id, CODEX).await;
     assert_eq!(to_claude(&dir), ["one"]);
+}
+
+/// One yes answers for the folder: the other thread that waited for it
+/// changes too, and its own question, still in its window, takes an answer.
+#[tokio::test]
+async fn testkit_one_yes_changes_every_thread_that_waits_for_the_folder() {
+    let server = Server::start();
+    configure(&server, "", true);
+    let dir = server.folder("app", "text.jsonl");
+    many_turns(&dir);
+    let (mut a, mut b) = (server.client().await, server.client().await);
+    let (on_a, on_b) = (open(&mut a, &dir).await, open(&mut b, &dir).await);
+    refused(&mut a, &on_a, "codex", "trust the folder").await;
+    refused(&mut b, &on_b, "codex", "trust the folder").await;
+    let (first, second) = (about_trust(&mut a).await, about_trust(&mut b).await);
+    let yes = |pick: &Value| json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    a.request(yes(&first)).await.unwrap();
+    // Each thread's own notice of its change.
+    until(&mut a, "notice").await;
+    until(&mut b, "notice").await;
+    b.request(yes(&second)).await.unwrap();
+}
+
+/// The folder's ordinary question, about its Claude settings, leaves a
+/// change of agent that waits: a no keeps its question, a yes finishes it.
+#[tokio::test]
+async fn testkit_the_folders_own_question_does_not_void_a_change() {
+    for answer in [1, 0] {
+        let server = Server::start();
+        configure(&server, "", true);
+        let dir = server.folder("app", "text.jsonl");
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        fs::write(dir.join(".claude/settings.json"), r#"{"hooks":{}}"#).unwrap();
+        many_turns(&dir);
+        let mut client = server.client().await;
+        let id = open(&mut client, &dir).await;
+        refused(&mut client, &id, "codex", "trust the folder").await;
+        let change = about_trust(&mut client).await;
+        let loaded = client
+            .request(json!({"type":"ui.load","cwd":dir}))
+            .await
+            .unwrap();
+        let ordinary = (loaded["pieces"].as_array().unwrap().iter())
+            .find(|p| p["piece"]["kind"] == "pick")
+            .unwrap_or_else(|| panic!("not asked: {loaded}"));
+        let reply =
+            |ui: &Value, value| json!({"type":"ui.reply","ui_id":ui["ui_id"],"value":value});
+        client.request(reply(ordinary, answer)).await.unwrap();
+        if answer == 1 {
+            client.request(reply(&change, 0)).await.unwrap();
+        }
+        until(&mut client, "notice").await;
+    }
 }
 
 /// A thread on an agent that is neither Claude nor Codex stays on it.

@@ -5,16 +5,24 @@ use std::io::Write;
 use std::sync::Arc;
 use std::time::Duration;
 
+use h7_protocol::transport;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::PageLoadEvent;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::bridge::Links;
 use crate::commands;
+use crate::dialogs::{Dialogs, Nobody, System};
+use crate::drafts::Drafts;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long `--smoke` waits for the page to say it works.
 const SMOKE_LIMIT: Duration = Duration::from_secs(60);
+
+/// Where the page's smoke run opens its thread (`SMOKE_FOLDER` in the
+/// page's state/app.ts).
+const SMOKE_FOLDER: &str = "/";
 
 /// Whether this run is a smoke test: the page checks itself and reports
 /// with `smoke_done`.
@@ -41,15 +49,28 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 std::process::exit(1);
             })?;
     }
-    tauri::Builder::default()
+    let mut context = tauri::generate_context!();
+    if smoke {
+        // macOS suspends the page of a window that others cover, and with
+        // it the check.
+        for window in &mut context.config_mut().app.windows {
+            window.background_throttling = Some(BackgroundThrottlingPolicy::Disabled);
+        }
+    }
+    let app = tauri::Builder::default()
         .manage(Smoke(smoke))
-        .manage(Arc::new(Links::default()))
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::link_open,
             commands::link_send,
             commands::link_close,
             commands::link_caught_up,
+            commands::pick_folder,
+            commands::list_files,
+            commands::drafts_load,
+            commands::drafts_keep,
+            commands::open_link,
+            commands::zoom,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.
@@ -64,13 +85,29 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
                 window.state::<Arc<Links>>().close_all();
             }
         })
-        .build(tauri::generate_context!())?
-        .run(move |_, event| {
-            // Only the page's report passes a smoke run (`smoke_done`).
-            if smoke && matches!(event, RunEvent::Exit) {
-                say("smoke: the app was closed before the page reported");
-                std::process::exit(1);
-            }
-        });
+        .build(context)?;
+    // Here and not in `setup`, which runs after the window's page has begun
+    // to load: its first call must find them.
+    let dialogs: Arc<dyn Dialogs> = match smoke {
+        true => Arc::new(Nobody),
+        false => Arc::new(System::new(app.handle().clone())),
+    };
+    let links = Links::new(dialogs);
+    if smoke {
+        // Nobody is there to pick the folder of the smoke run's thread.
+        links.picked().add(SMOKE_FOLDER.into());
+    }
+    app.manage(Arc::new(links));
+    app.manage(Arc::new(match smoke {
+        true => Drafts::default(),
+        false => Drafts::new(transport::resolve_home()),
+    }));
+    app.run(move |_, event| {
+        // Only the page's report passes a smoke run (`smoke_done`).
+        if smoke && matches!(event, RunEvent::Exit) {
+            say("smoke: the app was closed before the page reported");
+            std::process::exit(1);
+        }
+    });
     Ok(())
 }

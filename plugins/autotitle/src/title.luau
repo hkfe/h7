@@ -119,7 +119,8 @@ function M.excerpt(entries: { Entry }, first: string?): string
 end
 
 function M.prompt(current: string, entries: { Entry }, first: string?): string
-	if current == "" then
+	-- One from before those were left out is no title to go on from.
+	if current == "" or M.talks(current) then
 		return "Write a title of 3 to 6 words for this chat between a user and a coding assistant."
 			.. " Reply with the title only: no quotes, no punctuation at the end.\n\n"
 			.. M.excerpt(entries, first)
@@ -132,11 +133,44 @@ function M.prompt(current: string, entries: { Entry }, first: string?): string
 		.. " If it did not, reply with the same title. Reply with the title only."
 end
 
---- One line, no quotes or end punctuation, at most 6 words; nil if empty.
+-- How an answer to the user starts, where a title was asked for: "I can't
+-- open those files", "Sorry, but". No title of a chat does.
+local TALKS = { ["i'm"] = true, ["i'll"] = true, ["i'd"] = true, ["i've"] = true, sorry = true, unfortunately = true }
+
+-- What follows a bare "I" that is the speaker, besides "don't" and the
+-- like. An Italian title may start with "I" too ("I test del parser"): no
+-- word here is one Italian uses as a noun, as it does "test" or "check".
+local VERBS = {}
+for verb in
+	string.gmatch(
+		"am was can cannot could will would should must may might do did have had need want see saw think believe know"
+			.. " understand notice found tried apologize appreciate just only also still",
+		"%a+"
+	)
+do
+	VERBS[verb] = true
+end
+
+--- Whether text, one line, talks to the user and is no title.
+function M.talks(text: string): boolean
+	local plain = string.lower((string.gsub(text, "’", "'")))
+	local second = string.match(plain, "^%s*i%s+([%a']+)")
+	if second then
+		return VERBS[second] == true or string.find(second, "n't$") ~= nil
+	end
+	local first = string.match(plain, "^%s*([%a']+)[%s,.!]")
+	return first ~= nil and TALKS[first] == true
+end
+
+--- One line, no quotes or end punctuation, at most 6 words; nil if empty,
+--- or no title (see M.talks).
 function M.clean(text: string): string?
 	local line = string.match(text, "^%s*([^\n]*)") or ""
 	line = string.gsub(line, "^[Tt]itle:%s*", "")
 	line = string.gsub(line, "^[\"'`*]+", "")
+	if M.talks(line) then
+		return nil
+	end
 	line = string.gsub(line, "[\"'`*%.!?:;,%s]+$", "")
 	local words = {}
 	for word in string.gmatch(line, "%S+") do

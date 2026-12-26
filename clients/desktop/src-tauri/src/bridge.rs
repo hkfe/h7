@@ -1,28 +1,34 @@
 //! The links between the page and h7-server: one task per connection,
 //! which owns the client, writes what the page sends and hands on what the
-//! server says, in order.
+//! server says, in order. Each link has a [`Gate`]: it hears what the server
+//! says and decides which of the page's requests go on.
 //!
-//! Nothing here grows without end. The page's requests wait in a short
-//! queue, and one too many is refused. The server's messages are read only
-//! while the page keeps up: past that they wait in the server, which lets
-//! a client go that stopped reading.
+//! Nothing here grows without end. The page's requests wait in a queue
+//! short in number and bytes, and one too many is refused. The server's
+//! messages are read only while the page keeps up: past that they wait in
+//! the server, which lets a client go that stopped reading.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_client::{Client, HelloOpts, ServerError};
 use h7_protocol::view::ViewCaps;
 use h7_protocol::{ClientKind, ErrorCode, MIN_PROTOCOL, PROTOCOL, ServerMessage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::runtime::Handle;
+use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::address::Address;
 use crate::app::VERSION;
+use crate::dialogs::{Answer, Dialogs, GUARD, Question};
 use crate::error::{Kind, OpenError};
+use crate::files::{self, Listed};
+use crate::gate::{Gate, Line, MAX_SEND, Picked, Reach, Request, UNKNOWN_FOLDER, Verdict};
 
 /// How long the hello may take: a server that accepts the connection but
 /// never answers would otherwise keep the page waiting.
@@ -41,8 +47,20 @@ const LAST_WORDS: Duration = Duration::from_secs(1);
 /// The most requests waiting to be written.
 const QUEUE: usize = 256;
 
-/// The longest line the page may send: no request it is allowed is near it.
-const MAX_REQUEST: usize = 256 * 1024;
+/// The most bytes of them: two of the largest messages and small ones.
+const QUEUE_BYTES: usize = 2 * MAX_SEND + 4 * 1024 * 1024;
+
+/// How long no dialog comes up after the second no in a row; it doubles
+/// with each one more, up to the longest.
+const PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long after a no the next one is not in a row with it.
+const FORGOTTEN: Duration = Duration::from_secs(120);
+
+/// How long the page waits for a list of files. The walk ends itself long
+/// before, but not while a network drive keeps it waiting.
+const FILES: Duration = Duration::from_secs(10);
 
 /// What the page may have unread before the link waits for it.
 const UNREAD_BYTES: usize = 4 * 1024 * 1024;
@@ -183,10 +201,50 @@ fn hello_error(error: ServerError, address: &Address) -> OpenError {
     }
 }
 
-/// The open links, by number.
-#[derive(Default)]
+/// The open links, by number, and what they share: the system's dialogs
+/// and the folders picked in them.
 pub struct Links {
     open: Mutex<Open>,
+    dialogs: Arc<dyn Dialogs>,
+    picked: Arc<Picked>,
+    /// Held while a system dialog is up: one at a time, and fewer after
+    /// each no, so a page gone wrong cannot bury the user in them.
+    dialog: Arc<tokio::sync::Mutex<Noes>>,
+    /// Held while files are listed: one walk at a time.
+    listing: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The user's noes in a row, to the dialogs of every link.
+#[derive(Default)]
+struct Noes {
+    count: u32,
+    last: Option<Instant>,
+}
+
+impl Noes {
+    fn answered(&mut self, yes: bool, now: Instant) {
+        if yes || self.since(now).is_none_or(|since| since >= FORGOTTEN) {
+            *self = Noes::default();
+        }
+        if !yes {
+            self.count += 1;
+            self.last = Some(now);
+        }
+    }
+
+    fn since(&self, now: Instant) -> Option<Duration> {
+        self.last.map(|last| now.saturating_duration_since(last))
+    }
+
+    /// Whether the next dialog may come up. After a single no it may: the
+    /// user may have clicked wrong, and asks again at once.
+    fn over(&self, now: Instant) -> bool {
+        let pause = match self.count {
+            0 | 1 => Duration::ZERO,
+            n => (PAUSE * 2_u32.saturating_pow((n - 2).min(5))).min(LONGEST_PAUSE),
+        };
+        self.since(now).is_none_or(|since| since >= pause)
+    }
 }
 
 #[derive(Default)]
@@ -200,13 +258,130 @@ struct Open {
 
 /// Dropping it ends the link: its task writes what is queued, then goes.
 struct Link {
-    requests: mpsc::Sender<Value>,
+    requests: mpsc::Sender<Queued>,
+    /// What is left of [`QUEUE_BYTES`].
+    room: Arc<Semaphore>,
     page: Arc<dyn Page>,
+    gate: Arc<Mutex<Gate>>,
+    /// For the task that waits for a dialog: `link_send` runs outside it.
+    runtime: Handle,
+}
+
+/// A request on its way to the server.
+struct Queued {
+    value: Value,
+    /// Its bytes, given back once it is written.
+    _room: OwnedSemaphorePermit,
+}
+
+/// A request that waits for the user's yes to `question`.
+struct Held {
+    request: Request,
+    question: Question,
+    reach: Reach,
+}
+
+fn lock(gate: &Mutex<Gate>) -> MutexGuard<'_, Gate> {
+    gate.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Link {
+    /// Takes the page's `line`: queues or refuses it, or returns it with
+    /// the question the user must say yes to first.
+    fn take(&self, line: Line, reach: Reach) -> Option<Held> {
+        let mut gate = lock(&self.gate);
+        match gate.judge(line, reach, Instant::now()) {
+            Verdict::Pass(request) => self.queue(&mut gate, request),
+            Verdict::Refuse { id, code, why } => self.refuse(id, code, why),
+            Verdict::Confirm { request, question } => {
+                gate.sent(&request);
+                return Some(Held {
+                    request,
+                    question,
+                    reach,
+                });
+            }
+        }
+        None
+    }
+
+    // The gate is held meanwhile: the answer must not come before it knows
+    // of the request. A link that has ended takes nothing.
+    fn queue(&self, gate: &mut Gate, request: Request) {
+        gate.sent(&request);
+        let Request {
+            id, value, size, ..
+        } = request;
+        // The gate lets nothing near 4 GiB pass.
+        let size = u32::try_from(size).unwrap_or(u32::MAX);
+        let queued = match self.room.clone().try_acquire_many_owned(size) {
+            Ok(_room) => self.requests.try_send(Queued { value, _room }),
+            Err(_) => {
+                gate.forget(id);
+                let why = "the requests waiting for h7-server are too large already";
+                return self.refuse(Some(id), ErrorCode::Overloaded, why.into());
+            }
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = queued {
+            gate.forget(id);
+            let why = format!("{QUEUE} requests wait for h7-server already");
+            self.refuse(Some(id), ErrorCode::Overloaded, why);
+        }
+    }
+
+    /// What became of a request that waited for the user. A yes is checked
+    /// again: the thread may be gone, or the ask answered elsewhere.
+    fn answered(&self, held: Held, answer: Result<(), (ErrorCode, String)>) {
+        let Held {
+            request,
+            question,
+            reach,
+        } = held;
+        let mut gate = lock(&self.gate);
+        let answer =
+            answer.and_then(|()| gate.confirmed(&request, &question, reach, Instant::now()));
+        match answer {
+            Ok(()) => self.queue(&mut gate, request),
+            Err((code, why)) => {
+                gate.forget(request.id);
+                self.refuse(Some(request.id), code, why);
+            }
+        }
+    }
+
+    /// Answers a request as the server would.
+    fn refuse(&self, id: Option<u64>, code: ErrorCode, message: String) {
+        let refusal = ServerMessage::Error {
+            id,
+            code,
+            message,
+            retry: code == ErrorCode::Overloaded,
+            after_ms: None,
+            details: None,
+        };
+        self.page
+            .send(to_json(&ToPage::Message { message: &refusal }));
+    }
 }
 
 impl Links {
+    pub fn new(dialogs: Arc<dyn Dialogs>) -> Links {
+        Links {
+            open: Mutex::default(),
+            dialogs,
+            picked: Arc::default(),
+            dialog: Arc::default(),
+            listing: Arc::default(),
+        }
+    }
+
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The folders a new thread may use besides the known ones.
+    pub fn picked(&self) -> &Picked {
+        &self.picked
     }
 
     /// Which page is up, for [`Links::add`].
@@ -219,6 +394,7 @@ impl Links {
     pub fn add(self: &Arc<Self>, page_load: u64, client: Client, page: impl Page) -> Option<u32> {
         let (requests, queue) = mpsc::channel(QUEUE);
         let page: Arc<dyn Page> = Arc::new(page);
+        let gate = Arc::new(Mutex::new(Gate::new(self.picked.clone())));
         let id = {
             let mut open = self.open();
             if open.page_load != page_load {
@@ -228,14 +404,17 @@ impl Links {
             let id = open.last;
             let link = Link {
                 requests,
+                room: Arc::new(Semaphore::new(QUEUE_BYTES)),
                 page: page.clone(),
+                gate: gate.clone(),
+                runtime: Handle::current(),
             };
             open.links.insert(id, link);
             id
         };
         let links = self.clone();
         tokio::spawn(async move {
-            let end = run(client, queue, &*page).await;
+            let end = run(client, queue, &*page, &gate).await;
             // Out of the list first, so no refusal can follow `closed`.
             let closed_by_page = links.open().links.remove(&id).is_none();
             if let End::Lost(error) = end
@@ -247,37 +426,114 @@ impl Links {
         Some(id)
     }
 
-    /// Queues the page's `line` for the server. One that is not a request
-    /// of an `allowed` type is answered with an error instead. A link that
-    /// has ended takes nothing: its `closed` says so.
-    pub fn send(&self, link: u32, line: &str, allowed: &[&str]) {
-        let open = self.open();
-        let Some(link) = open.links.get(&link) else {
-            return;
+    /// The right to show a dialog, or why there is none now.
+    fn dialog(&self) -> Result<OwnedMutexGuard<Noes>, String> {
+        let Ok(noes) = self.dialog.clone().try_lock_owned() else {
+            return Err("another dialog waits for an answer already".into());
         };
-        let (id, code, why, retry) = match check(line, allowed) {
-            Ok(request) => {
-                let id = request["id"].as_u64();
-                match link.requests.try_send(request) {
-                    Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => return,
-                    Err(mpsc::error::TrySendError::Full(_)) => {
-                        let why = format!("{QUEUE} requests wait for h7-server already");
-                        (id, ErrorCode::Overloaded, why, true)
-                    }
-                }
-            }
-            Err((id, code, why)) => (id, code, why, false),
+        if !noes.over(Instant::now()) {
+            return Err("too many dialogs were declined: wait a moment".into());
+        }
+        Ok(noes)
+    }
+
+    /// Queues the page's `line` for the server. One the link's gate does
+    /// not pass is answered with an error instead; one that needs the
+    /// user's yes waits for it, while others go on. A link that has ended
+    /// takes nothing: its `closed` says so.
+    pub fn send(self: &Arc<Self>, link: u32, line: &str, reach: Reach) {
+        let line = Line::read(line);
+        let (held, runtime) = {
+            let open = self.open();
+            let Some(link) = open.links.get(&link) else {
+                return;
+            };
+            let Some(held) = link.take(line, reach) else {
+                return;
+            };
+            (held, link.runtime.clone())
         };
-        let refusal = ServerMessage::Error {
-            id,
-            code,
-            message: why,
-            retry,
-            after_ms: None,
-            details: None,
+        let mut noes = match self.dialog() {
+            Ok(noes) => noes,
+            Err(why) => return self.answered(link, held, Err((ErrorCode::Busy, why))),
         };
-        link.page
-            .send(to_json(&ToPage::Message { message: &refusal }));
+        let answer = self.dialogs.confirm(held.question.clone());
+        let links = self.clone();
+        runtime.spawn(async move {
+            // The box stays up if the link ends: only its answer frees the
+            // next one, and then no link is there to take it.
+            let answer = match answer.await.unwrap_or(Answer::No) {
+                Answer::Yes(after) if after >= GUARD => Ok(()),
+                // A page gone wrong can time the box to come up under a
+                // click meant for the page.
+                Answer::Yes(_) => Err("answered less than a second after it came up: ask again"),
+                Answer::No => Err("declined in the system's dialog"),
+            };
+            noes.answered(answer.is_ok(), Instant::now());
+            drop(noes);
+            let answer = answer.map_err(|why| (ErrorCode::Forbidden, why.into()));
+            links.answered(link, held, answer);
+        });
+    }
+
+    fn answered(&self, link: u32, held: Held, answer: Result<(), (ErrorCode, String)>) {
+        if let Some(link) = self.open().links.get(&link) {
+            link.answered(held, answer);
+        }
+    }
+
+    /// Lets the user pick a folder a new thread may then use, on every
+    /// link. None if they cancel.
+    pub async fn pick_folder(&self) -> Result<Option<String>, String> {
+        let mut noes = self.dialog()?;
+        let picked = self.dialogs.pick_folder().await.ok().flatten();
+        noes.answered(picked.is_some(), Instant::now());
+        drop(noes);
+        let Some(folder) = picked else {
+            return Ok(None);
+        };
+        // The protocol's folders are text: one that is not has no name in it.
+        let folder = (folder.into_os_string().into_string())
+            .map_err(|name| format!("{} has a name that is not Unicode", name.display()))?;
+        self.picked.add(folder.clone());
+        Ok(Some(folder))
+    }
+
+    /// The names of the files below `folder`, which must be one that a new
+    /// thread may use: picked, or known to a link that is open.
+    pub async fn list_files(&self, folder: String) -> Result<Listed, String> {
+        self.list_with(folder, files::list).await
+    }
+
+    /// `list_files` with the walk given, so a test can have one that is stuck.
+    async fn list_with(
+        &self,
+        folder: String,
+        walk: impl FnOnce(&Path) -> Result<Listed, String> + Send + 'static,
+    ) -> Result<Listed, String> {
+        let known = self.picked.has(&folder)
+            || (self.open().links.values()).any(|link| lock(&link.gate).knows_folder(&folder));
+        if !known {
+            return Err(UNKNOWN_FOLDER.into());
+        }
+        let Ok(alone) = self.listing.clone().try_lock_owned() else {
+            return Err("busy: another list of files is being made".into());
+        };
+        let walk = tokio::task::spawn_blocking(move || {
+            // Until the walk ends, not until the page stops waiting: one
+            // that is stuck is not joined by others.
+            let _alone = alone;
+            walk(Path::new(&folder))
+        });
+        match tokio::time::timeout(FILES, walk).await {
+            Ok(listed) => listed.map_err(|e| e.to_string())?,
+            Err(_) => Err("that folder takes too long to read".into()),
+        }
+    }
+
+    /// Opens a web or mail address outside the app.
+    pub fn open_link(&self, url: &str) -> Result<(), String> {
+        self.dialogs.open_link(url)
     }
 
     /// The page has taken all it was sent before it was asked.
@@ -297,28 +553,6 @@ impl Links {
         let mut open = self.open();
         open.page_load += 1;
         open.links.clear();
-    }
-}
-
-/// The request in `line`, if the page may send it; else the id to answer,
-/// and why not. What is written is this parsed value, never `line` itself:
-/// a line break or a second `type` hidden in it would otherwise get past.
-fn check(line: &str, allowed: &[&str]) -> Result<Value, (Option<u64>, ErrorCode, String)> {
-    if line.len() > MAX_REQUEST {
-        let why = format!("a request over {MAX_REQUEST} bytes");
-        return Err((None, ErrorCode::TooLarge, why));
-    }
-    let request: Value = serde_json::from_str(line)
-        .map_err(|e| (None, ErrorCode::BadRequest, format!("not a message: {e}")))?;
-    let Some(id) = request["id"].as_u64() else {
-        return Err((None, ErrorCode::BadRequest, "a request has an id".into()));
-    };
-    match request["type"].as_str() {
-        Some(kind) if allowed.contains(&kind) => Ok(request),
-        kind => {
-            let why = format!("the app may not send {}", kind.unwrap_or("this"));
-            Err((Some(id), ErrorCode::Forbidden, why))
-        }
     }
 }
 
@@ -357,8 +591,10 @@ struct Unread {
 }
 
 impl Unread {
-    /// Hands `message` on; false once the page is gone.
-    fn send(&mut self, page: &dyn Page, message: &Value) -> bool {
+    /// Hands `message` on, once the gate has heard it; false once the page
+    /// is gone.
+    fn send(&mut self, page: &dyn Page, gate: &Mutex<Gate>, message: &Value) -> bool {
+        lock(gate).heard(message, Instant::now());
         let json = to_json(&ToPage::Message { message });
         self.bytes += json.len();
         self.messages += 1;
@@ -384,7 +620,12 @@ impl Unread {
     }
 }
 
-async fn run(mut client: Client, mut queue: mpsc::Receiver<Value>, page: &dyn Page) -> End {
+async fn run(
+    mut client: Client,
+    mut queue: mpsc::Receiver<Queued>,
+    page: &dyn Page,
+    gate: &Mutex<Gate>,
+) -> End {
     let mut unread = Unread::default();
     loop {
         let behind = unread.waiting.is_some();
@@ -393,11 +634,11 @@ async fn run(mut client: Client, mut queue: mpsc::Receiver<Value>, page: &dyn Pa
         tokio::select! {
             request = queue.recv() => {
                 let Some(request) = request else { return End::Page };
-                if let Err(e) = client.send(&request).await {
+                if let Err(e) = client.send(&request.value).await {
                     // It may have said why before it closed: `server_stopping`.
                     if matches!(e, ServerError::Io(_)) {
                         while let Ok(message) = client.next_value_within(LAST_WORDS).await {
-                            if !unread.send(page, &message) {
+                            if !unread.send(page, gate, &message) {
                                 return End::Page;
                             }
                         }
@@ -407,7 +648,7 @@ async fn run(mut client: Client, mut queue: mpsc::Receiver<Value>, page: &dyn Pa
             }
             message = client.next_value_within(READ), if !behind => match message {
                 Ok(message) => {
-                    if !unread.send(page, &message) {
+                    if !unread.send(page, gate, &message) {
                         return End::Page;
                     }
                 }
