@@ -45,6 +45,7 @@ rust-version = "1.95"
 anthropic = { version = "0.5", default-features = false }
 blake3 = "1"
 bytes = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
 futures-core = "0.3"
