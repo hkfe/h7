@@ -126,6 +126,8 @@ pub struct StateTree {
     tomb_cap: usize,
     tomb_floor_ver: u64,
     floors: HashMap<Address, u64>,
+    /// Per thread: its position seq when a fork last dropped it.
+    fork_heads: HashMap<Address, u64>,
     positions: HashMap<Address, Mark>,
     version: u64,
 }
@@ -163,6 +165,7 @@ impl StateTree {
             tomb_cap: cap.max(1),
             tomb_floor_ver: 0,
             floors: HashMap::new(),
+            fork_heads: HashMap::new(),
             positions: HashMap::new(),
             version: 0,
         }
@@ -304,6 +307,10 @@ impl StateTree {
     }
 
     pub fn drop_thread(&mut self, thread: &Address) -> Vec<Change> {
+        if let Some(m) = self.positions.get(thread) {
+            let head = self.fork_heads.entry(thread.clone()).or_insert(0);
+            *head = (*head).max(m.seq);
+        }
         let mut hits: Vec<(Address, &'static str)> = Vec::new();
         // Node keys, so removal order (tombstone versions, the returned
         // changes, which tombstones are trimmed first) is deterministic.
@@ -367,6 +374,15 @@ impl StateTree {
 
     pub fn positions(&self) -> impl Iterator<Item = (&Address, &Mark)> + '_ {
         self.positions.iter()
+    }
+
+    /// The thread's position seq when a fork last dropped it (0 if never).
+    /// A client mark below it is still on the new chain, but the client
+    /// may hold values of the dropped branch past it, so a resume must
+    /// reset the thread. Not in the image: a restart raises every floor to
+    /// the position, which covers it.
+    pub fn fork_head(&self, thread: &Address) -> u64 {
+        self.fork_heads.get(thread).copied().unwrap_or(0)
     }
 
     pub fn floor(&self, thread: &Address) -> u64 {
