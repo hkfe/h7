@@ -15,11 +15,13 @@ members = [
     "server/gateway",
     "server/identity",
     "server/kernel",
+    "server/services/api",
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
     "server/statetree",
     "server/store",
+    "server/test-support",
     "server/trace",
     "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
@@ -44,6 +46,7 @@ rust-version = "1.95"
 anthropic = { version = "0.5", default-features = false }
 blake3 = "1"
 bytes = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
 futures = "0.3"
@@ -51,6 +54,7 @@ futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 governor = "0.10"
+h7-test-support = { path = "server/test-support" }
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
@@ -65,6 +69,7 @@ prettyplease = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
 prost = "0.14"
 prost-build = "0.14"
+prost-reflect = "0.16"
 prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
