@@ -4,13 +4,21 @@ export const CAPABILITIES = [
   "activity.v1",
   "catalog.v1",
   "config.v1",
+  "exec.v1",
+  "files.v1",
+  "gateway.v1",
+  "git.v1",
+  "net.v1",
   "notify.v1",
+  "prompt.v1",
   "secrets.v1",
   "storage.v1",
   "thread.v1",
   "threads.v1",
   "tools.v1",
+  "tree.v1",
   "ui.v1",
+  "workspace.v1",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
