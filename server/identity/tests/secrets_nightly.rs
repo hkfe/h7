@@ -336,7 +336,7 @@ fn limits_errors_are_clean() {
     errs.push(bad.validate().unwrap_err());
     assert_eq!(errs.len(), 9);
     for e in &errs {
-        assert!(e.to_string().starts_with("h7/"), "{e}");
+        assert!(e.code().starts_with("h7/"), "{e}");
         assert_clean(&c.encodings, "limits error", &shown(e));
     }
 }
