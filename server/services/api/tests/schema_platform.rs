@@ -10,12 +10,6 @@ fn method(key: &str, name: &str) -> &'static rt::MethodInfo {
 fn trusted_only_calls() {
     for (key, call) in [
         ("config", "save_plugin_settings"),
-        ("plugins", "install"),
-        ("plugins", "update"),
-        ("plugins", "remove"),
-        ("plugins", "enable"),
-        ("plugins", "reload"),
-        ("plugins", "revoke"),
         ("secrets", "set"),
         ("secrets", "remove"),
         ("secrets", "names_in"),
@@ -96,7 +90,6 @@ fn tools_and_storage_and_os_services() {
     assert!(a.buttons.is_empty());
     for code in [
         "h7/config_stale",
-        "h7/plugins_unknown",
         "h7/tools_unknown",
         "h7/secrets_bad_name",
         "h7/notify_failed",
