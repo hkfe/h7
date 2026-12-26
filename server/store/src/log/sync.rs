@@ -9,7 +9,7 @@ use tokio::sync::{Mutex as IoLock, Notify, OwnedMutexGuard};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
-use super::{Inner, SyncedHead, ThreadLog, lock};
+use super::{Inner, SyncedHead, ThreadLog, backoff_clear, lock};
 use crate::error::StoreError;
 use crate::frame::{self, ChainStart, Checkpoint};
 
@@ -36,9 +36,12 @@ impl Queued {
 }
 
 /// Spawns the syncer. It holds only a `Weak`, so it exits once the store is
-/// dropped; it lets go of the store before running the hook. `wake` (an
-/// append hit Busy) runs a pass early. A thread whose last sync failed is
-/// left for later passes until its backoff runs out.
+/// dropped. It never holds the store across an `.await`: only the blocking
+/// writes it starts do, so a dropped store closes (and frees its `LOCK`) as
+/// soon as those writes end, even when this task is not polled again (a
+/// current-thread runtime blocked in a reopen). `wake` (an append hit Busy)
+/// runs a pass early. A thread whose last sync failed is left for later
+/// passes until its backoff runs out.
 pub(super) fn spawn_syncer(
     rt: &tokio::runtime::Handle,
     weak: Weak<Inner>,
@@ -56,11 +59,11 @@ pub(super) fn spawn_syncer(
                     next = now + window;
                 }
             }
-            let (heads, hook) = {
+            let (ready, backing_off) = {
                 let Some(inner) = weak.upgrade() else {
                     break;
                 };
-                let now = std::time::Instant::now();
+                let now = Instant::now();
                 // The strong handles taken out of `dirty` drop under its
                 // lock, so `evict` never sees one in flight.
                 let mut ready = Vec::new();
@@ -74,15 +77,20 @@ pub(super) fn spawn_syncer(
                         false
                     }
                 });
-                let tried = !ready.is_empty();
-                let (heads, err) = sync_many(&inner, ready).await;
+                (ready, backing_off)
+            };
+            let tried = !ready.is_empty();
+            let (heads, err) = sync_many(&weak, ready).await;
+            let hook = {
+                let Some(inner) = weak.upgrade() else {
+                    break;
+                };
                 match err {
                     Some(e) => inner.note_error(&e),
                     None if tried && !backing_off => *lock(&inner.last_error) = None,
                     None => {}
                 }
-                let hook = lock(&inner.hook).clone();
-                (heads, hook)
+                lock(&inner.hook).clone()
             };
             if let Some(hook) = hook.filter(|_| !heads.is_empty())
                 && let Err(e) = tokio::task::spawn_blocking(move || hook(&heads)).await
@@ -96,8 +104,10 @@ pub(super) fn spawn_syncer(
 
 /// Syncs `threads`, `PARALLEL` at a time. A thread that fails is marked
 /// dirty again and backs off. Returns the new heads and the first error.
+/// Takes a `Weak` so no task holds the store while it waits (see
+/// [`spawn_syncer`]); once the store is gone the rest is skipped.
 pub(super) async fn sync_many(
-    inner: &Arc<Inner>,
+    inner: &Weak<Inner>,
     threads: Vec<Queued>,
 ) -> (Vec<SyncedHead>, Option<StoreError>) {
     let mut set = JoinSet::new();
@@ -123,15 +133,18 @@ pub(super) async fn sync_many(
         let inner = inner.clone();
         set.spawn(async move {
             let io = p.io.lock_owned().await;
-            let Some(t) = upgrade_busy(&inner, &p.t) else {
+            let busy = inner.upgrade().and_then(|store| upgrade_busy(&store, &p.t));
+            let Some(t) = busy else {
                 return Ok(None);
             };
             let (res, io) = sync_locked(&inner, &t, io).await;
             if res.is_err() {
-                inner.backoff_failed(&t);
-                inner.mark_dirty(t);
+                if let Some(inner) = inner.upgrade() {
+                    inner.backoff_failed(&t);
+                    inner.mark_dirty(t);
+                }
             } else {
-                inner.backoff_clear(&t);
+                backoff_clear(&t);
                 drop(t);
             }
             // The strong handle is gone before the lock opens to `flush`.
@@ -151,8 +164,11 @@ pub(super) async fn sync_many(
 /// they never see a half write. The write and the state update run to the
 /// end on a blocking thread that owns the `io` guard, so dropping this
 /// future (a timed-out `flush`) never leaves a writer running unguarded.
+/// Only that blocking write holds the store (it must: the store's `LOCK`
+/// keeps a second store off the file while it writes); the waits before it
+/// hold a `Weak`, and a store dropped meanwhile skips the write.
 pub(super) async fn sync_thread(
-    inner: &Arc<Inner>,
+    inner: &Weak<Inner>,
     t: &Arc<ThreadLog>,
 ) -> Result<Option<SyncedHead>, StoreError> {
     if t.state.get().is_none() {
@@ -176,8 +192,9 @@ fn upgrade_busy(inner: &Inner, t: &Weak<ThreadLog>) -> Option<Arc<ThreadLog>> {
 
 /// `sync_thread` with the `io` lock already held. Gives the guard back (when
 /// the write did not panic), so the caller can drop its handle on `t` first.
+/// The store is held only by the blocking write.
 async fn sync_locked(
-    inner: &Arc<Inner>,
+    inner: &Weak<Inner>,
     t: &Arc<ThreadLog>,
     io: OwnedMutexGuard<()>,
 ) -> (
@@ -185,6 +202,9 @@ async fn sync_locked(
     Option<OwnedMutexGuard<()>>,
 ) {
     let Some(st) = t.state.get() else {
+        return (Ok(None), Some(io));
+    };
+    let Some(inner) = inner.upgrade() else {
         return (Ok(None), Some(io));
     };
     let every = inner.opts.checkpoint_every.max(1);
@@ -221,11 +241,12 @@ async fn sync_locked(
             cps,
         )
     };
-    let (inner, t) = (inner.clone(), t.clone());
+    let t = t.clone();
     let done = tokio::task::spawn_blocking(move || {
         let res = write_tail(&inner, &t, &frames, upto, start, &cps);
-        // This handle goes before the guard does.
+        // These handles go before the guard does.
         drop(t);
+        drop(inner);
         (res, io)
     })
     .await;
