@@ -1353,11 +1353,13 @@ dependencies = [
 name = "h7-fuzz-targets"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "h7-backend-acp",
  "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",
  "h7-core",
+ "h7-kernel",
  "h7-lua",
  "serde",
  "serde_json",
