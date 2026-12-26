@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::{
-    AgentId, AgentTree, BackendEvent, EventBody as Event, LineHandler, ModelInfo, ParserOptions,
-    Question, QuestionOption, SpawnRequest, SubagentKind, SubagentStatus, TurnStatus, Usage, codes,
+    AgentId, AgentTree, BackendEvent, EventBody as Event, LineHandler, ParserOptions, Question,
+    QuestionOption, SpawnRequest, SubagentKind, SubagentStatus, TurnStatus, Usage, codes,
     opens_turn,
 };
 
@@ -161,14 +161,14 @@ impl Parser {
             // An approval or question about a subagent's call is that
             // subagent's: its child shows it waiting (spec 7.2).
             if event.agent.is_none()
-                && let (Event::ApprovalNeeded {
+                && let Event::ApprovalNeeded {
                     tool_use_id: Some(call),
                     ..
                 }
                 | Event::Question {
                     tool_use_id: Some(call),
                     ..
-                }) = &event.body
+                } = &event.body
                 && let Some(agent) = self.calls.get(call)
             {
                 event.agent = Some(agent.clone());
@@ -357,7 +357,8 @@ impl Parser {
     fn control_response(&mut self, response: &Value) -> Vec<Event> {
         if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
             self.initializing = false;
-            // The payload can include account details: read only its models.
+            // The payload can include account details: read only its models
+            // and commands.
             // Say so when refused, without the payload's text.
             if response["subtype"] != "success" {
                 return vec![Event::warn(
@@ -365,11 +366,7 @@ impl Parser {
                     "claude refused initialize; hooks and the model list are unavailable".into(),
                 )];
             }
-            let offered = models(&response["response"]["models"]);
-            if offered.is_empty() {
-                return Vec::new();
-            }
-            return vec![Event::ModelsOffered { models: offered }];
+            return crate::catalog::offered(&response["response"]);
         }
         let events = control_response(response);
         for event in &events {
@@ -601,46 +598,6 @@ impl Parser {
             format!("claude asked for something H7 cannot answer: {subtype}"),
         )]
     }
-}
-
-/// The models in an `initialize` answer. `default` is hidden: `/model` has
-/// a row of its own for it, and takes its efforts from here. A list with no
-/// other model is no answer. Anything odd is skipped.
-fn models(list: &Value) -> Vec<ModelInfo> {
-    let text = |value: &Value| value.as_str().unwrap_or_default().trim().to_owned();
-    let entries = || list.as_array().into_iter().flatten();
-    // A CLI that says nothing of efforts for any model leaves them unknown,
-    // which is not the same as none.
-    let says_efforts = entries().any(|model| {
-        !model["supportsEffort"].is_null() || !model["supportedEffortLevels"].is_null()
-    });
-    let models: Vec<ModelInfo> = entries()
-        .filter_map(|model| {
-            let id = text(&model["value"]);
-            if id.is_empty() {
-                return None;
-            }
-            let name = text(&model["displayName"]);
-            let mut efforts = strings(&model["supportedEffortLevels"]);
-            // It takes efforts but does not say which: all we know.
-            if efforts.is_empty() && (model["supportsEffort"] == true || !says_efforts) {
-                efforts = crate::EFFORTS.map(String::from).into();
-            }
-            Some(ModelInfo {
-                name: if name.is_empty() { id.clone() } else { name },
-                description: text(&model["description"]),
-                efforts,
-                default_effort: None,
-                images: true,
-                hidden: id == "default",
-                id,
-            })
-        })
-        .collect();
-    if models.iter().all(|model| model.hidden) {
-        return Vec::new();
-    }
-    models
 }
 
 /// Why a failed turn ended: the CLI's `errors`, else its `result` text,
