@@ -2,6 +2,82 @@
 # Commit it with the schema. Never edit it: a number is never reused, a
 # removed field moves to `retired`.
 
+[messages."h7.svc.activity.ActivityBadAppIdDetails".live]
+app_id = 1
+
+[messages."h7.svc.activity.ActivityBadAppIdDetails".retired]
+
+[messages."h7.svc.activity.ActivityBadAppIdDetails".types]
+app_id = "string"
+
+[messages."h7.svc.activity.ActivityInfo".live]
+buttons = 8
+details = 1
+large_image = 4
+large_text = 5
+small_image = 6
+small_text = 7
+start = 3
+state = 2
+
+[messages."h7.svc.activity.ActivityInfo".retired]
+
+[messages."h7.svc.activity.ActivityInfo".types]
+buttons = "list<Button>"
+details = "string?"
+large_image = "string?"
+large_text = "string?"
+small_image = "string?"
+small_text = "string?"
+start = "u64?"
+state = "string?"
+
+[messages."h7.svc.activity.Button".live]
+label = 1
+url = 2
+
+[messages."h7.svc.activity.Button".retired]
+
+[messages."h7.svc.activity.Button".types]
+label = "string"
+url = "string"
+
+[messages."h7.svc.activity.ClearReply".live]
+
+[messages."h7.svc.activity.ClearReply".retired]
+
+[messages."h7.svc.activity.ClearRequest".live]
+
+[messages."h7.svc.activity.ClearRequest".retired]
+
+[messages."h7.svc.activity.SetReply".live]
+
+[messages."h7.svc.activity.SetReply".retired]
+
+[messages."h7.svc.activity.SetRequest".live]
+activity = 1
+app_id = 2
+
+[messages."h7.svc.activity.SetRequest".retired]
+
+[messages."h7.svc.activity.SetRequest".types]
+activity = "ActivityInfo"
+app_id = "string?"
+
+[messages."h7.svc.activity.StatusReply".live]
+describe = 2
+status = 1
+
+[messages."h7.svc.activity.StatusReply".retired]
+
+[messages."h7.svc.activity.StatusReply".types]
+describe = "string"
+status = "string"
+
+[messages."h7.svc.activity.StatusRequest".live]
+
+[messages."h7.svc.activity.StatusRequest".retired]
+
 [messages."h7.svc.catalog.CatalogBadValueDetails".live]
 id = 1
 value = 2
@@ -270,13 +346,395 @@ settings = 1
 [messages."h7.svc.catalog.SettingsSetEvent".types]
 settings = "list<Option>"
 
-[enums."h7.svc.catalog.OptionKind".live]
-choice = 1
-number = 4
-text = 3
-toggle = 2
+[messages."h7.svc.config.ConfigBadSettingsDetails".live]
+why = 1
 
-[enums."h7.svc.catalog.OptionKind".retired]
+[messages."h7.svc.config.ConfigBadSettingsDetails".retired]
+
+[messages."h7.svc.config.ConfigBadSettingsDetails".types]
+why = "string"
+
+[messages."h7.svc.config.ConfigStaleDetails".live]
+plugin = 1
+
+[messages."h7.svc.config.ConfigStaleDetails".retired]
+
+[messages."h7.svc.config.ConfigStaleDetails".types]
+plugin = "string"
+
+[messages."h7.svc.config.GetReply".live]
+isolation = 2
+limits = 1
+origins = 3
+
+[messages."h7.svc.config.GetReply".retired]
+
+[messages."h7.svc.config.GetReply".types]
+isolation = "IsolationInfo"
+limits = "LimitsInfo"
+origins = "list<KeyOrigin>"
+
+[messages."h7.svc.config.GetRequest".live]
+
+[messages."h7.svc.config.GetRequest".retired]
+
+[messages."h7.svc.config.IsolationInfo".live]
+default = 1
+max = 3
+swarm_workers = 2
+
+[messages."h7.svc.config.IsolationInfo".retired]
+
+[messages."h7.svc.config.IsolationInfo".types]
+default = "string"
+max = "string"
+swarm_workers = "string"
+
+[messages."h7.svc.config.KeyOrigin".live]
+key = 1
+source = 2
+
+[messages."h7.svc.config.KeyOrigin".retired]
+
+[messages."h7.svc.config.KeyOrigin".types]
+key = "string"
+source = "string"
+
+[messages."h7.svc.config.LimitsInfo".live]
+helper_queue = 4
+helper_timeout_s = 5
+hot_memory_mb = 1
+log_files = 9
+log_size_mb = 8
+mailbox = 3
+plugin_agents = 6
+sync_window_ms = 7
+warm_threads = 2
+
+[messages."h7.svc.config.LimitsInfo".retired]
+
+[messages."h7.svc.config.LimitsInfo".types]
+helper_queue = "u32"
+helper_timeout_s = "u32"
+hot_memory_mb = "u64"
+log_files = "u32"
+log_size_mb = "u32"
+mailbox = "u32"
+plugin_agents = "u32"
+sync_window_ms = "u32"
+warm_threads = "u32"
+
+[messages."h7.svc.config.PluginSettingsReply".live]
+rev = 2
+values_toml = 1
+
+[messages."h7.svc.config.PluginSettingsReply".retired]
+
+[messages."h7.svc.config.PluginSettingsReply".types]
+rev = "string"
+values_toml = "string"
+
+[messages."h7.svc.config.PluginSettingsRequest".live]
+plugin = 1
+
+[messages."h7.svc.config.PluginSettingsRequest".retired]
+
+[messages."h7.svc.config.PluginSettingsRequest".types]
+plugin = "string"
+
+[messages."h7.svc.config.PluginSettingsSavedEvent".live]
+plugin = 1
+rev = 2
+
+[messages."h7.svc.config.PluginSettingsSavedEvent".retired]
+
+[messages."h7.svc.config.PluginSettingsSavedEvent".types]
+plugin = "string"
+rev = "string"
+
+[messages."h7.svc.config.SavePluginSettingsReply".live]
+rev = 1
+
+[messages."h7.svc.config.SavePluginSettingsReply".retired]
+
+[messages."h7.svc.config.SavePluginSettingsReply".types]
+rev = "string"
+
+[messages."h7.svc.config.SavePluginSettingsRequest".live]
+plugin = 1
+rev = 3
+values_toml = 2
+
+[messages."h7.svc.config.SavePluginSettingsRequest".retired]
+
+[messages."h7.svc.config.SavePluginSettingsRequest".types]
+plugin = "string"
+rev = "string"
+values_toml = "string"
+
+[messages."h7.svc.notify.NotifyBadUrgencyDetails".live]
+urgency = 1
+
+[messages."h7.svc.notify.NotifyBadUrgencyDetails".retired]
+
+[messages."h7.svc.notify.NotifyBadUrgencyDetails".types]
+urgency = "string"
+
+[messages."h7.svc.notify.NotifyFailedDetails".live]
+why = 1
+
+[messages."h7.svc.notify.NotifyFailedDetails".retired]
+
+[messages."h7.svc.notify.NotifyFailedDetails".types]
+why = "string"
+
+[messages."h7.svc.notify.SendReply".live]
+shown = 1
+
+[messages."h7.svc.notify.SendReply".retired]
+
+[messages."h7.svc.notify.SendReply".types]
+shown = "bool"
+
+[messages."h7.svc.notify.SendRequest".live]
+body = 2
+tag = 3
+title = 1
+urgency = 4
+
+[messages."h7.svc.notify.SendRequest".retired]
+
+[messages."h7.svc.notify.SendRequest".types]
+body = "string"
+tag = "string?"
+title = "string"
+urgency = "string?"
+
+[messages."h7.svc.secrets.NamesInReply".live]
+names = 1
+
+[messages."h7.svc.secrets.NamesInReply".retired]
+
+[messages."h7.svc.secrets.NamesInReply".types]
+names = "list<string>"
+
+[messages."h7.svc.secrets.NamesInRequest".live]
+text = 1
+
+[messages."h7.svc.secrets.NamesInRequest".retired]
+
+[messages."h7.svc.secrets.NamesInRequest".types]
+text = "string"
+
+[messages."h7.svc.secrets.NamesReply".live]
+names = 1
+
+[messages."h7.svc.secrets.NamesReply".retired]
+
+[messages."h7.svc.secrets.NamesReply".types]
+names = "list<string>"
+
+[messages."h7.svc.secrets.NamesRequest".live]
+
+[messages."h7.svc.secrets.NamesRequest".retired]
+
+[messages."h7.svc.secrets.RedactReply".live]
+text = 1
+
+[messages."h7.svc.secrets.RedactReply".retired]
+
+[messages."h7.svc.secrets.RedactReply".types]
+text = "string"
+
+[messages."h7.svc.secrets.RedactRequest".live]
+extra_names = 2
+text = 1
+
+[messages."h7.svc.secrets.RedactRequest".retired]
+
+[messages."h7.svc.secrets.RedactRequest".types]
+extra_names = "list<string>"
+text = "string"
+
+[messages."h7.svc.secrets.RemoveReply".live]
+removed = 1
+
+[messages."h7.svc.secrets.RemoveReply".retired]
+
+[messages."h7.svc.secrets.RemoveReply".types]
+removed = "bool"
+
+[messages."h7.svc.secrets.RemoveRequest".live]
+name = 1
+
+[messages."h7.svc.secrets.RemoveRequest".retired]
+
+[messages."h7.svc.secrets.RemoveRequest".types]
+name = "string"
+
+[messages."h7.svc.secrets.SecretsBadNameDetails".live]
+name = 1
+
+[messages."h7.svc.secrets.SecretsBadNameDetails".retired]
+
+[messages."h7.svc.secrets.SecretsBadNameDetails".types]
+name = "string"
+
+[messages."h7.svc.secrets.SecretsFailedDetails".live]
+why = 1
+
+[messages."h7.svc.secrets.SecretsFailedDetails".retired]
+
+[messages."h7.svc.secrets.SecretsFailedDetails".types]
+why = "string"
+
+[messages."h7.svc.secrets.SetReply".live]
+
+[messages."h7.svc.secrets.SetReply".retired]
+
+[messages."h7.svc.secrets.SetRequest".live]
+name = 1
+value = 2
+
+[messages."h7.svc.secrets.SetRequest".retired]
+
+[messages."h7.svc.secrets.SetRequest".types]
+name = "string"
+value = "string"
+
+[messages."h7.svc.storage.GetReply".live]
+value = 1
+
+[messages."h7.svc.storage.GetReply".retired]
+
+[messages."h7.svc.storage.GetReply".types]
+value = "bytes?"
+
+[messages."h7.svc.storage.GetRequest".live]
+key = 1
+
+[messages."h7.svc.storage.GetRequest".retired]
+
+[messages."h7.svc.storage.GetRequest".types]
+key = "string"
+
+[messages."h7.svc.storage.KeysReply".live]
+keys = 1
+
+[messages."h7.svc.storage.KeysReply".retired]
+
+[messages."h7.svc.storage.KeysReply".types]
+keys = "list<string>"
+
+[messages."h7.svc.storage.KeysRequest".live]
+prefix = 1
+
+[messages."h7.svc.storage.KeysRequest".retired]
+
+[messages."h7.svc.storage.KeysRequest".types]
+prefix = "string?"
+
+[messages."h7.svc.storage.RemoveReply".live]
+removed = 1
+
+[messages."h7.svc.storage.RemoveReply".retired]
+
+[messages."h7.svc.storage.RemoveReply".types]
+removed = "bool"
+
+[messages."h7.svc.storage.RemoveRequest".live]
+key = 1
+
+[messages."h7.svc.storage.RemoveRequest".retired]
+
+[messages."h7.svc.storage.RemoveRequest".types]
+key = "string"
+
+[messages."h7.svc.storage.RemovedEvent".live]
+key = 1
+
+[messages."h7.svc.storage.RemovedEvent".retired]
+
+[messages."h7.svc.storage.RemovedEvent".types]
+key = "string"
+
+[messages."h7.svc.storage.SetReply".live]
+size = 1
+
+[messages."h7.svc.storage.SetReply".retired]
+
+[messages."h7.svc.storage.SetReply".types]
+size = "u64"
+
+[messages."h7.svc.storage.SetRequest".live]
+key = 1
+value = 2
+
+[messages."h7.svc.storage.SetRequest".retired]
+
+[messages."h7.svc.storage.SetRequest".types]
+key = "string"
+value = "bytes"
+
+[messages."h7.svc.storage.StorageBadKeyDetails".live]
+key = 1
+
+[messages."h7.svc.storage.StorageBadKeyDetails".retired]
+
+[messages."h7.svc.storage.StorageBadKeyDetails".types]
+key = "string"
+
+[messages."h7.svc.storage.StorageNoOwnerDetails".live]
+caller = 1
+
+[messages."h7.svc.storage.StorageNoOwnerDetails".retired]
+
+[messages."h7.svc.storage.StorageNoOwnerDetails".types]
+caller = "string"
+
+[messages."h7.svc.storage.StorageQuotaDetails".live]
+max = 1
+
+[messages."h7.svc.storage.StorageQuotaDetails".retired]
+
+[messages."h7.svc.storage.StorageQuotaDetails".types]
+max = "u64"
+
+[messages."h7.svc.storage.StoreMap".live]
+entries = 1
+hash = 3
+seq = 2
+
+[messages."h7.svc.storage.StoreMap".retired]
+
+[messages."h7.svc.storage.StoreMap".types]
+entries = "map<string, bytes>"
+hash = "bytes"
+seq = "u64"
+
+[messages."h7.svc.storage.StoredEvent".live]
+key = 1
+value = 2
+
+[messages."h7.svc.storage.StoredEvent".retired]
+
+[messages."h7.svc.storage.StoredEvent".types]
+key = "string"
+value = "bytes"
+
+[messages."h7.svc.storage.UsageReply".live]
+bytes = 1
+keys = 2
+
+[messages."h7.svc.storage.UsageReply".retired]
+
+[messages."h7.svc.storage.UsageReply".types]
+bytes = "u64"
+keys = "u32"
+
+[messages."h7.svc.storage.UsageRequest".live]
+
+[messages."h7.svc.storage.UsageRequest".retired]
 
 [messages."h7.svc.thread.AgentEndedEvent".live]
 child = 1
@@ -1155,6 +1613,152 @@ after_hash = "bytes?"
 after_seq = "u64"
 limit = "u32"
 thread = "address"
+
+[messages."h7.svc.tools.InvokeReply".live]
+is_error = 2
+output = 1
+
+[messages."h7.svc.tools.InvokeReply".retired]
+
+[messages."h7.svc.tools.InvokeReply".types]
+is_error = "bool"
+output = "string"
+
+[messages."h7.svc.tools.InvokeRequest".live]
+input_json = 2
+name = 1
+thread = 3
+
+[messages."h7.svc.tools.InvokeRequest".retired]
+
+[messages."h7.svc.tools.InvokeRequest".types]
+input_json = "string"
+name = "string"
+thread = "address?"
+
+[messages."h7.svc.tools.ListReply".live]
+tools = 1
+
+[messages."h7.svc.tools.ListReply".retired]
+
+[messages."h7.svc.tools.ListReply".types]
+tools = "list<ToolInfo>"
+
+[messages."h7.svc.tools.ListRequest".live]
+
+[messages."h7.svc.tools.ListRequest".retired]
+
+[messages."h7.svc.tools.RegisterReply".live]
+registered = 1
+
+[messages."h7.svc.tools.RegisterReply".retired]
+
+[messages."h7.svc.tools.RegisterReply".types]
+registered = "bool"
+
+[messages."h7.svc.tools.RegisterRequest".live]
+description = 2
+input_schema_json = 3
+name = 1
+
+[messages."h7.svc.tools.RegisterRequest".retired]
+
+[messages."h7.svc.tools.RegisterRequest".types]
+description = "string"
+input_schema_json = "string"
+name = "string"
+
+[messages."h7.svc.tools.ToolInfo".live]
+description = 2
+input_schema_json = 3
+name = 1
+owner = 4
+
+[messages."h7.svc.tools.ToolInfo".retired]
+
+[messages."h7.svc.tools.ToolInfo".types]
+description = "string"
+input_schema_json = "string"
+name = "string"
+owner = "address"
+
+[messages."h7.svc.tools.ToolRegisteredEvent".live]
+tool = 1
+
+[messages."h7.svc.tools.ToolRegisteredEvent".retired]
+
+[messages."h7.svc.tools.ToolRegisteredEvent".types]
+tool = "ToolInfo"
+
+[messages."h7.svc.tools.ToolUnregisteredEvent".live]
+name = 1
+owner = 2
+
+[messages."h7.svc.tools.ToolUnregisteredEvent".retired]
+
+[messages."h7.svc.tools.ToolUnregisteredEvent".types]
+name = "string"
+owner = "address"
+
+[messages."h7.svc.tools.ToolsBadToolDetails".live]
+why = 1
+
+[messages."h7.svc.tools.ToolsBadToolDetails".retired]
+
+[messages."h7.svc.tools.ToolsBadToolDetails".types]
+why = "string"
+
+[messages."h7.svc.tools.ToolsFailedDetails".live]
+name = 1
+why = 2
+
+[messages."h7.svc.tools.ToolsFailedDetails".retired]
+
+[messages."h7.svc.tools.ToolsFailedDetails".types]
+name = "string"
+why = "string"
+
+[messages."h7.svc.tools.ToolsTakenDetails".live]
+name = 1
+owner = 2
+
+[messages."h7.svc.tools.ToolsTakenDetails".retired]
+
+[messages."h7.svc.tools.ToolsTakenDetails".types]
+name = "string"
+owner = "string"
+
+[messages."h7.svc.tools.ToolsUnknownDetails".live]
+name = 1
+
+[messages."h7.svc.tools.ToolsUnknownDetails".retired]
+
+[messages."h7.svc.tools.ToolsUnknownDetails".types]
+name = "string"
+
+[messages."h7.svc.tools.UnregisterReply".live]
+removed = 1
+
+[messages."h7.svc.tools.UnregisterReply".retired]
+
+[messages."h7.svc.tools.UnregisterReply".types]
+removed = "bool"
+
+[messages."h7.svc.tools.UnregisterRequest".live]
+name = 1
+
+[messages."h7.svc.tools.UnregisterRequest".retired]
+
+[messages."h7.svc.tools.UnregisterRequest".types]
+name = "string"
+
+[enums."h7.svc.catalog.OptionKind".live]
+choice = 1
+number = 4
+text = 3
+toggle = 2
+
+[enums."h7.svc.catalog.OptionKind".retired]
 
 [enums."h7.svc.thread.AgentKind".live]
 peer = 4
