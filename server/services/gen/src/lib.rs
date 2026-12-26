@@ -4,9 +4,11 @@
 //! lowered into one resolved [`ir::Ir`], checked by [`validate`] and
 //! [`lock`], and handed to one [`emit`] module per output.
 
+pub mod build;
 pub mod emit;
 pub mod error;
 pub mod fmt;
+pub mod generate;
 pub mod ir;
 pub mod load;
 pub mod lock;

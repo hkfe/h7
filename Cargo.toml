@@ -5,13 +5,28 @@ members = [
     "server/h7-acp", "server/h7-api", "server/h7-backend", "server/h7-claude", "server/h7-codex", "server/h7-core", "server/h7-discord",
     "server/h7-history", "server/h7-lua", "server/h7-manifest", "server/h7-notify",
     "server/h7-server",
-    "server/backends/runtime",
+    "server/backends/acp",
+    "server/backends/api",
     "server/backends/claude",
+    "server/backends/codex",
     "server/backends/contract",
+    "server/backends/runtime",
+    "server/config",
+    "server/errors",
+    "server/gateway",
+    "server/identity",
     "server/kernel",
+    "server/services/api",
+    "server/wire",
     "server/services/gen",
+    "server/services/gen/sample",
+    "server/statetree",
+    "server/store",
+    "server/test-support",
     "server/trace",
+    "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
+    "tests/e2e-06",
 ]
 exclude = ["devtools/fuzz", "spike"]
 resolver = "3"
@@ -25,13 +40,28 @@ license = "MIT"
 rust-version = "1.95"
 
 [workspace.dependencies]
+# anthropic turns on serde_json's `preserve_order` (not optional), so in a
+# build that has it every serde_json map keeps insertion order; in one that
+# does not, maps are sorted. Code must not depend on either: sort keys
+# explicitly where order shows (hashes, golden text, canonical JSON).
+anthropic = { version = "0.5", default-features = false }
 blake3 = "1"
 bytes = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+futures = "0.3"
 futures-core = "0.3"
+futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.4"
+governor = "0.10"
+h7-test-support = { path = "server/test-support" }
 heck = "0.5"
 hex = "0.4"
-miette = "7"
+interprocess = { version = "2.4", features = ["tokio"] }
+libc = "0.2"
+lru = "0.18"
+miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
 opentelemetry-otlp = { version = "0.31", default-features = false, features = ["trace", "http-proto", "reqwest-blocking-client"] }
@@ -40,16 +70,25 @@ prettyplease = "0.2"
 proptest = { version = "1", default-features = false, features = ["std"] }
 prost = "0.14"
 prost-build = "0.14"
+prost-reflect = "0.16"
+prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+redb = "5"
+rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 syn = { version = "2", features = ["full"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+tantivy = "0.27"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
+tokio-tungstenite = "0.30"
+tokio-util = { version = "0.7", features = ["codec", "rt"] }
 toml = "0.9"
 tracing = "0.1"
 tracing-appender = "0.2"
@@ -59,6 +98,7 @@ tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
+zeroize = "1.8"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

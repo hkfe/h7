@@ -1,0 +1,28 @@
+[package]
+name = "h7-warden"
+description = "H7 0.6.0 Warden: grant checks on every envelope, isolation I0/I1, taint marks, secrets vault, audit."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+lru.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, optional = true, features = ["process"] }
+toml.workspace = true
+zeroize.workspace = true
+
+[features]
+tokio = ["dep:tokio"]
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "check"
+harness = false
+
+[lints]
+workspace = true
