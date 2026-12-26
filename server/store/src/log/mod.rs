@@ -194,7 +194,6 @@ impl State {
 }
 
 /// A read view of one thread for catch-up and snapshots.
-#[allow(dead_code)] // `idx`, `first`, `head` and `mark` are read by catch-up (Task 8)
 pub(crate) struct View {
     pub path: PathBuf,
     pub idx: PathBuf,
@@ -203,7 +202,7 @@ pub(crate) struct View {
     pub head: ChainStart,
     pub durable: ChainStart,
     pub durable_end: u64,
-    /// Tail entries with seq > `after`.
+    /// Tail entries with seq > `after` (at most `max + 1` of them).
     pub tail: Vec<StoredEntry>,
     /// Hash of entry #`after` when it is in the tail.
     pub mark: Option<Hash>,
@@ -594,7 +593,7 @@ impl LogStore {
     /// (by raw bytes); returns the head.
     pub async fn verify(&self, thread: &Address) -> Result<(u64, Hash), StoreError> {
         let genesis = ChainStart::genesis(thread);
-        let Some(view) = self.view(thread, 0).await? else {
+        let Some(view) = self.view(thread, 0, usize::MAX).await? else {
             return Ok((0, genesis.hash));
         };
         let (path, first, end, address) = (
@@ -638,6 +637,7 @@ impl LogStore {
         &self,
         thread: &Address,
         after: u64,
+        max: usize,
     ) -> Result<Option<View>, StoreError> {
         let Some(t) = self.inner.existing(thread) else {
             return Ok(None);
@@ -654,6 +654,7 @@ impl LogStore {
                 .tail
                 .iter()
                 .filter(|p| p.entry.seq > after)
+                .take(max.saturating_add(1))
                 .map(Pending::stored)
                 .collect(),
             mark: s.tail.iter().find(|p| p.entry.seq == after).map(|p| p.hash),
@@ -706,9 +707,15 @@ impl LogStore {
         self.inner.checkpoint_loads.load(Ordering::Relaxed)
     }
 
-    /// Sidecar reads and writes that failed (a cache: they only cost speed).
+    /// Sidecar reads and writes that failed, and sidecar records catch-up
+    /// rejected (a cache: they only cost speed).
     pub fn idx_errors(&self) -> u64 {
         self.inner.idx_errors.load(Ordering::Relaxed)
+    }
+
+    /// Counts a sidecar that could not be read or held a rejected record.
+    pub(crate) fn note_idx_error(&self) {
+        self.inner.idx_errors.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Background sync passes that failed. A failing thread is retried, the
@@ -932,7 +939,7 @@ mod tests {
                 .seq,
             4
         );
-        let v = s.view(&a, 2).await.unwrap().unwrap();
+        let v = s.view(&a, 2, usize::MAX).await.unwrap().unwrap();
         assert_eq!(v.tail.iter().map(|e| e.entry.seq).collect::<Vec<_>>(), [4]);
         assert_eq!(v.tail[0].hash, Hash::of(&v.tail[0].raw));
         assert_eq!(v.mark, None, "#2 is in the file, not the tail");
@@ -944,7 +951,7 @@ mod tests {
         s.flush(&a).await.unwrap();
         assert_eq!(s.verify(&a).await.unwrap().0, 4);
         assert!(
-            s.view(&"h7://o/n/thread/2".parse().unwrap(), 0)
+            s.view(&"h7://o/n/thread/2".parse().unwrap(), 0, usize::MAX)
                 .await
                 .unwrap()
                 .is_none()

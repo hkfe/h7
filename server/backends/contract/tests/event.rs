@@ -119,6 +119,10 @@ fn events_of_each_shape_round_trip_through_json() {
                 },
             ],
         }),
+        BackendEvent::main(EventBody::SelectionReported {
+            model: Some("m1".into()),
+            options: [("mode".to_owned(), "ask".to_owned())].into(),
+        }),
     ];
     for event in events {
         let text = serde_json::to_string(&event).unwrap();

@@ -5,8 +5,17 @@
 mod backend;
 pub mod history;
 pub mod limits;
+mod parse;
 pub mod wire;
 
 pub use backend::{ClaudeBackend, MANIFEST};
 pub use limits::RateLimits;
+pub use parse::{Parser, content_text};
 pub use wire::HookEvent;
+
+/// Claude Code's question tool: a question waits under it while the user
+/// answers. An allow rule never answers it.
+pub const QUESTION_TOOL: &str = "AskUserQuestion";
+
+/// The efforts Claude Code takes (`--effort`).
+pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
