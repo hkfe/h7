@@ -57,9 +57,13 @@ impl Timer {
     }
 }
 
+/// The text of a letter builder's panic.
+struct Panicked(String);
+
 /// Runs a letter builder, catching a panic (behaviour code, spec 1.2).
-fn build<T>(make: &mut impl FnMut() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(AssertUnwindSafe(make)).map_err(|panic| panic_text(panic.as_ref()))
+fn build<T>(make: &mut impl FnMut() -> T) -> Result<T, Panicked> {
+    std::panic::catch_unwind(AssertUnwindSafe(make))
+        .map_err(|panic| Panicked(panic_text(panic.as_ref())))
 }
 
 fn builder_panicked(panic: &str) -> String {
@@ -111,7 +115,7 @@ impl Router {
                 tick.tick().await;
                 let letter = match build(&mut make) {
                     Ok(letter) => letter,
-                    Err(panic) => {
+                    Err(Panicked(panic)) => {
                         let detail = builder_panicked(&panic);
                         match about {
                             Some(addr) => router.shared.notify(Notice::kernel(
@@ -283,7 +287,7 @@ impl Ctx {
                 };
                 let body = match build(&mut make) {
                     Ok(body) => body,
-                    Err(panic) => {
+                    Err(Panicked(panic)) => {
                         report_panic(own, &router, &addr, generation, &panic);
                         break;
                     }

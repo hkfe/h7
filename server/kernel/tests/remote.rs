@@ -264,7 +264,11 @@ async fn a_dropped_kernel_answers_stopped_without_the_link() {
     );
     let err = router.send(wire_letter(far())).unwrap_err();
     assert!(matches!(err, SendError::Stopped), "{err:?}");
-    assert_eq!(link.sends.load(Ordering::SeqCst), 0, "the link is untouched");
+    assert_eq!(
+        link.sends.load(Ordering::SeqCst),
+        0,
+        "the link is untouched"
+    );
     assert_eq!(gate.seen.load(Ordering::SeqCst), 0);
 }
 
@@ -272,7 +276,10 @@ async fn a_dropped_kernel_answers_stopped_without_the_link() {
 async fn with_remote_takes_the_node_of_a_longer_address() {
     let (k, link, _) = kernel_at("h7://t/n/thread/9");
     assert_eq!(append_ok(&k, &thread(1), "here").await, 1);
-    assert!(link.sent.lock().unwrap().is_empty(), "h7://t/n/... is local");
+    assert!(
+        link.sent.lock().unwrap().is_empty(),
+        "h7://t/n/... is local"
+    );
     k.router().send(wire_letter(far())).unwrap();
     assert_eq!(link.sent.lock().unwrap().len(), 1);
 }
