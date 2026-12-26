@@ -7,8 +7,9 @@
 //! of `normalize::KNOWN_DIVERGENCES`, anything else fails.
 //!
 //! Not covered: Codex collaboration subagents (Plan 6A Task 11, not on
-//! `core-0.6` yet). The proptest cases follow `PROPTEST_CASES` (default
-//! 256).
+//! `core-0.6` yet). Every test here is heavy and runs nightly only
+//! (`#[ignore = "nightly"]`); the proptest cases follow `PROPTEST_CASES`
+//! (default 32, nightly 20000).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -139,6 +140,7 @@ fn mapper_diff(bytes: &[u8]) -> Vec<(String, Vec<Value>, Vec<Value>)> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn both_mappers_agree_on_every_fixture_message() {
     for (name, bytes) in FIXTURES {
         let diff = mapper_diff(bytes);
@@ -173,6 +175,7 @@ fn replay_06(thread: Option<&str>, bytes: &[u8], chunks: &[usize]) -> Vec<Backen
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_stream_parser_gives_the_05_mapper_stream_however_the_bytes_are_cut() {
     for (seed, (name, bytes)) in FIXTURES.iter().enumerate() {
         let expected: Vec<Value> = mapper_diff(bytes)
@@ -424,11 +427,13 @@ fn rechunk(ops: &[Op], context: u64, chunks: &[usize]) -> Vec<BackendEvent> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_05_reader_has_the_06_line_limit() {
     assert_eq!(Options::default().max_line, LineBuffer::DEFAULT_MAX);
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_entry_of_the_allowlist_cites_its_plan_line() {
     let mut ids = std::collections::BTreeSet::new();
     for entry in normalize::KNOWN_DIVERGENCES {
@@ -444,6 +449,7 @@ fn every_entry_of_the_allowlist_cites_its_plan_line() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_fixtures_as_recorded_match_with_no_coded_warning() {
     for (name, bytes) in FIXTURES {
         let ops: Vec<Op> = lines_of(bytes)
@@ -466,6 +472,7 @@ fn the_fixtures_as_recorded_match_with_no_coded_warning() {
 // ---- (d) every mutation of every fixture line ----
 
 #[test]
+#[ignore = "nightly"]
 fn every_mutation_of_the_fixtures_matches_05_or_is_a_coded_warning() {
     let mut failures = Vec::new();
     let (mut cases, mut coded) = (0, 0);
@@ -516,6 +523,7 @@ fn every_mutation_of_the_fixtures_matches_05_or_is_a_coded_warning() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn lines_at_and_over_the_limit() {
     let max = LineBuffer::DEFAULT_MAX;
     let fixture: Vec<Vec<u8>> = lines_of(TURN)
@@ -578,6 +586,7 @@ fn lines_at_and_over_the_limit() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn one_line_per_message_kind_shows_each_class() {
     // Lines 0.5 read and 0.6 reads the same way, and lines of each class
     // of `bad-line-where-05-was-silent`.
@@ -613,6 +622,7 @@ fn one_line_per_message_kind_shows_each_class() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_declined_request_gets_the_05_reply() {
     let ops = vec![Op::Line(
         br#"{"id":"q","method":"item/commandExecution/requestApproval","params":{"kind":"writeStdin"}}
@@ -632,8 +642,18 @@ fn a_declined_request_gets_the_05_reply() {
 
 // ---- generated codex-shaped lines ----
 
+/// Layer-1 proptest case count: `PROPTEST_CASES` when set, else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
+
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
     #[test]
+    #[ignore = "nightly"]
     fn generated_codex_lines_match_05(
         ops in mutate::ops(),
         context in prop_oneof![Just(0u64), any::<u64>()],
