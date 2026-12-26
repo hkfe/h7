@@ -16,7 +16,14 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+[features]
+# Fakes and contract suites for tests: `testing::fake_entry_source()`.
+testing = []
+
 [dev-dependencies]
+h7-statetree = { path = ".", features = ["testing"] }
+h7-test-support = { workspace = true, features = ["proptest"] }
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

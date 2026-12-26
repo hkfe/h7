@@ -2078,7 +2078,10 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-statetree",
  "h7-store",
+ "h7-test-support",
+ "proptest",
  "prost",
  "tempfile",
  "thiserror",
