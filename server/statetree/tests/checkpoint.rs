@@ -48,11 +48,14 @@ struct Mem {
     kv: Mutex<HashMap<String, Vec<u8>>>,
     src: Arc<MemSource>,
     threads: Mutex<Vec<Address>>,
+    /// Counts successful puts, so tests wait on a signal, not a sleep.
+    puts: tokio::sync::watch::Sender<u64>,
 }
 
 impl StateStore for Mem {
     fn put(&self, key: &str, bytes: &[u8]) -> Result<(), TreeError> {
         self.kv.lock().unwrap().insert(key.into(), bytes.to_vec());
+        self.puts.send_modify(|n| *n += 1);
         Ok(())
     }
     fn get(&self, key: &str) -> Result<Option<Vec<u8>>, TreeError> {
@@ -83,20 +86,17 @@ fn store(src: &Arc<MemSource>, threads: &[&str]) -> Mem {
         kv: Mutex::default(),
         src: src.clone(),
         threads: Mutex::new(threads.iter().map(|t| a(t)).collect()),
+        puts: tokio::sync::watch::Sender::new(0),
     }
 }
 
-/// Polls the store until the checkpoint is there (real time: CI runners
-/// can be slow, so wait up to 5 s instead of a fixed sleep).
-async fn wait_for_checkpoint(st: &dyn StateStore) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
-        if st.get(KEY).unwrap().is_some() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    false
+/// Waits until the store holds a checkpoint (on the put signal: no
+/// sleeps, no deadline).
+async fn wait_for_checkpoint(st: &Mem) -> bool {
+    let mut puts = st.puts.subscribe();
+    puts.wait_for(|_| st.get(KEY).unwrap().is_some())
+        .await
+        .is_ok()
 }
 
 const T1: &str = "h7://you/laptop/thread/1";
@@ -200,7 +200,7 @@ async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
     src.append(&a(T1), "status", "running", 1);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
-    assert!(wait_for_checkpoint(&*st).await);
+    assert!(wait_for_checkpoint(&st).await);
     src.append(&a(T1), "status", "done", 2);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
@@ -238,15 +238,15 @@ async fn positions_without_tree_changes_are_checkpointed_too() {
     .unwrap();
     rep.drain().await.unwrap();
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
-    assert!(wait_for_checkpoint(&*st).await);
+    assert!(wait_for_checkpoint(&st).await);
     let first = st.get(KEY).unwrap();
+    let mut puts = st.puts.subscribe();
     src.append(&a(T1), "other", "ignored", 2);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while st.get(KEY).unwrap() == first && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    puts.wait_for(|_| st.get(KEY).unwrap() != first)
+        .await
+        .unwrap();
     assert_ne!(st.get(KEY).unwrap(), first, "the new position was saved");
     drop(cp);
     let (_back, r) = open(
@@ -367,7 +367,7 @@ async fn a_failed_save_is_noticed_and_retried() {
     src.append(&a(T1), "status", "running", 1);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
-    assert!(wait_for_checkpoint(&*st).await, "a later tick saved");
+    assert!(wait_for_checkpoint(&st.0).await, "a later tick saved");
     assert!(
         st.1.load(std::sync::atomic::Ordering::SeqCst) >= 2,
         "the first put failed"
