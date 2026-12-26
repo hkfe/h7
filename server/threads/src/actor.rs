@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_backend_contract::{Approval, BackendEvent, EventBody};
+use h7_backend_contract::{BackendEvent, EventBody};
 use h7_backend_runtime::hot::{Children, NoChildren};
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{Input, SessionEvent, SessionStart};
@@ -199,8 +199,7 @@ impl Behaviour for NotAThread {
 #[derive(Debug)]
 pub(crate) enum SelfMsg {
     Drain,
-    /// An approval prompt's own deadline (Task 14 answers it).
-    #[allow(dead_code)] // Task 14 posts it
+    /// An approval prompt's own deadline (`approve.rs` posts and answers it).
     PromptTimeout(String),
 }
 
@@ -783,52 +782,28 @@ impl ThreadActor {
         Ok(())
     }
 
-    /// Approvals and questions. Task 14 replaces this body with the gate;
-    /// until then every ask is denied so the CLI never waits forever.
+    /// Approvals and questions go through the gate (`approve.rs`).
     pub(crate) async fn ask(
         &mut self,
-        _ctx: &Ctx,
-        _agent: Option<String>,
+        ctx: &Ctx,
+        agent: Option<String>,
         body: EventBody,
     ) -> Result<(), ActorFault> {
-        let (request_id, deny) = match body {
-            EventBody::ApprovalNeeded { request_id, .. } => (request_id, true),
-            EventBody::Question { request_id, .. } => (request_id, false),
-            _ => return Ok(()),
-        };
-        if let Some(hot) = &self.hot {
-            let input = if deny {
-                Input::Approval {
-                    request_id,
-                    approval: Approval::Deny("no approval gate on this server".into()),
-                    mode: None,
-                }
-            } else {
-                Input::Answer {
-                    request_id,
-                    answers: BTreeMap::new(),
-                }
-            };
-            if let Err(e) = hot.send(input, None).await {
-                self.notice(codes::THREAD_SESSION_FAILED, e.to_string());
-            }
-        }
-        Ok(())
+        self.gate(ctx, agent, body).await
     }
 
-    /// Open prompts die with the session (Decision 8). Task 14 fills it.
-    pub(crate) async fn cancel_asks(&mut self, _ctx: &Ctx) -> Result<(), ActorFault> {
-        self.asks.clear();
-        Ok(())
+    /// Open prompts die with the session (Decision 8).
+    pub(crate) async fn cancel_asks(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        self.cancel_open(ctx).await
     }
 
-    /// A prompt's deadline passed (Task 14 fills it: deny and close).
+    /// A prompt's deadline passed: deny and close it.
     pub(crate) async fn on_prompt_timeout(
         &mut self,
-        _ctx: &Ctx,
-        _id: String,
+        ctx: &Ctx,
+        id: String,
     ) -> Result<(), ActorFault> {
-        Ok(())
+        self.prompt_deadline(ctx, id).await
     }
 
     /// Thread messages Task 15 handles (spawns and finished children).
@@ -843,19 +818,14 @@ impl ThreadActor {
         }))
     }
 
-    /// Bodies that are not thread messages (Task 14: prompt replies).
+    /// Bodies that are not thread messages: prompt replies.
     pub(crate) async fn on_other(
         &mut self,
-        _ctx: &Ctx,
-        _letter: &Letter,
-        _body: Body,
+        ctx: &Ctx,
+        letter: &Letter,
+        body: Body,
     ) -> Result<Option<Body>, ActorFault> {
-        Ok(Some(Body::local(ThreadReply::failed(
-            &ThreadError::BadMessage {
-                addr: self.me.clone(),
-                what: "not a thread message",
-            },
-        ))))
+        self.prompt_reply(ctx, letter, body).await
     }
 
     /// One thread message; an `Err` is a fault the kernel restarts on.
