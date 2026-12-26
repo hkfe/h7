@@ -100,6 +100,16 @@ pub fn set_version(lua: &Lua, version: &str) {
     }
 }
 
+/// Ends the plugin's load for exports: a later `Plugins:Export` (from a
+/// handler or a task) is refused, so the listing the host reads after
+/// load stays what the plugin exported. The host calls it once the load
+/// entry returns.
+pub fn loaded(lua: &Lua) {
+    if let Ok(exported) = exported(lua) {
+        exported.done.set(true);
+    }
+}
+
 /// What a plugin exported, for `plugin.exports`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listing {
@@ -127,7 +137,8 @@ pub fn listing(lua: &Lua) -> Listing {
 }
 
 /// `Plugins:Export(api)`: functions are kept, anything else must copy as
-/// JSON. Nothing is kept unless all of it is.
+/// JSON. Nothing is kept unless all of it is. The copy limits hold for
+/// the whole Export, not for each key.
 fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
     let exported = exported(lua)?;
     if exported.done.replace(true) {
@@ -137,6 +148,7 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
     }
     let mut functions = BTreeMap::new();
     let mut data = serde_json::Map::new();
+    let mut size = Size::default();
     for pair in api.pairs::<Value, Value>() {
         let (key, value) = pair?;
         let key = match key {
@@ -148,12 +160,14 @@ fn export(lua: &Lua, api: Table) -> mlua::Result<()> {
                 )));
             }
         };
+        size.text(&key)
+            .map_err(|why| bad_argument(format!("Plugins:Export: {why}")))?;
         match value {
             Value::Function(f) => {
                 functions.insert(key, lua.create_registry_value(f)?);
             }
             other => {
-                let copy = copy_of(&other)
+                let copy = copy_with(&other, &mut size)
                     .map_err(|why| bad_argument(format!("Plugins:Export: {key}: {why}")))?;
                 data.insert(key, copy);
             }
@@ -173,12 +187,14 @@ fn depth_now(lua: &Lua, exported: &Exported) -> u32 {
 }
 
 /// Calls `plugin`'s exported `function` with `args`: a Future that
-/// settles when the provider answers.
+/// settles when the provider answers. The copy limits hold for all the
+/// arguments together.
 fn invoke(lua: &Lua, plugin: &str, function: &str, args: MultiValue) -> mlua::Result<Value> {
     let exported = exported(lua)?;
     let mut list = Vec::with_capacity(args.len());
+    let mut size = Size::default();
     for (at, arg) in args.iter().enumerate() {
-        let copy = copy_of(arg).map_err(|why| {
+        let copy = copy_with(arg, &mut size).map_err(|why| {
             bad_argument(format!("{plugin}.{function}: argument {}: {why}", at + 1))
         })?;
         list.push(copy);
@@ -204,7 +220,16 @@ fn invoke(lua: &Lua, plugin: &str, function: &str, args: MultiValue) -> mlua::Re
 fn proxy(lua: &Lua, plugin: String) -> mlua::Result<Table> {
     let table = lua.create_table()?;
     let meta = lua.create_table()?;
-    let index = lua.create_function(move |lua, (this, key): (Table, String)| {
+    let index = lua.create_function(move |lua, (this, key): (Table, Value)| {
+        let key = match key {
+            Value::String(key) => key.to_str()?.to_string(),
+            other => {
+                return Err(bad_argument(format!(
+                    "export names are strings, not a {}",
+                    other.type_name()
+                )));
+            }
+        };
         let plugin = plugin.clone();
         lua.create_function(move |lua, mut args: MultiValue| {
             // `git:Branch()` passes the proxy first: it is not an argument.
@@ -310,7 +335,25 @@ fn refused(code: h7_errors::Code, message: String, next: &str) -> AnswerError {
 /// raises, overruns or returns what cannot be copied answers
 /// `h7/call_failed`. A raised error is logged as the caller's
 /// (`Fault::CallError`); an overrun still counts against the provider.
+/// When the call cannot even start (say, the arguments do not fit in
+/// the VM's heap), it answers `h7/call_failed` and returns the error.
+///
+/// A call task still queued or waiting when the VM unloads or restarts
+/// is dropped unanswered, as is a call served once the VM has unloaded:
+/// the host answers every call it handed this incarnation and did not
+/// see answered with "the plugin stopped".
 pub fn serve(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua::Result<()> {
+    let out = begin(lua, id, function, args, depth);
+    if let Err(err) = &out {
+        let message = format!("the call could not start: {}", cause_of(&err.to_string()));
+        let _ = answer(lua, id, Err(refused(CALL_FAILED, message, BUG)));
+    }
+    out
+}
+
+/// [`serve`] up to the queued task; an error here means nothing will
+/// answer the call.
+fn begin(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua::Result<()> {
     if depth >= MAX_NESTING {
         let message = format!("calls between plugins nested {depth} deep");
         return answer(lua, id, Err(refused(EXPORT_CYCLE, message, LOOK)));
@@ -384,7 +427,13 @@ pub fn serve(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> m
 
 /// A deep copy of `value` as JSON data, or why it cannot be copied.
 pub fn copy_of(value: &Value) -> Result<serde_json::Value, String> {
-    copy(value, &mut Vec::new(), &mut Size::default())
+    copy_with(value, &mut Size::default())
+}
+
+/// [`copy_of`], counting into `size`, so that several values copied for
+/// one Export or one call share the limits.
+fn copy_with(value: &Value, size: &mut Size) -> Result<serde_json::Value, String> {
+    copy(value, &mut Vec::new(), size)
 }
 
 /// What a copy holds so far.

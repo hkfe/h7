@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use h7_plugins_runtime::outbox::{Outbox, Outgoing};
+use h7_plugins_runtime::outbox::{BACKLOG, Outbox, Outgoing};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::{bridge, exports, future};
 
@@ -364,4 +364,181 @@ fn copies_refuse_functions_cycles_and_depth() {
     assert!(exports::copy_of(&deep).unwrap_err().contains("deep"));
     let cyc: mlua::Value = lua.load("local t = {} t.self = t return t").eval().unwrap();
     assert!(exports::copy_of(&cyc).is_err());
+}
+
+#[test]
+fn the_copy_limit_holds_for_a_whole_export_not_each_key() {
+    let (mut vm, _rx) = make(&[]);
+    let err = vm
+        .run(Entry::Load, |lua| {
+            lua.load(
+                "local s = string.rep('x', 600 * 1024) h7:GetService('Plugins'):Export({ A = s, B = s })",
+            )
+            .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(err.to_string().contains("more than 1048576 bytes"), "{err}");
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&l.data).unwrap(),
+        serde_json::json!({})
+    );
+}
+
+#[test]
+fn the_copy_limit_holds_for_all_the_arguments_of_one_call() {
+    let (mut vm, mut rx) = make(&["git"]);
+    // Each argument alone fits.
+    vm.run(Entry::Event, |lua| {
+        lua.load("S = string.rep('x', 600 * 1024) G = h7:GetService('Plugins'):Get('git') G.F(S)")
+            .exec()
+    })
+    .unwrap();
+    assert!(matches!(rx.try_recv().unwrap(), Outgoing::Invoke { .. }));
+    let err = vm
+        .run(Entry::Event, |lua| lua.load("G.F(S, S)").exec())
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    assert!(err.to_string().contains("more than 1048576 bytes"), "{err}");
+    assert!(rx.try_recv().is_err(), "nothing is posted");
+}
+
+#[test]
+fn an_answer_is_posted_even_when_the_backlog_is_full() {
+    let (mut vm, mut rx) = make(&[]);
+    vm.run(Entry::Load, |lua| {
+        lua.load("h7:GetService('Plugins'):Export({ Add = function(a, b) return a + b end })")
+            .exec()
+    })
+    .unwrap();
+    // Fill the outbox (64) and the backlog: a new request is refused.
+    let flooded = vm
+        .run(Entry::Event, |lua| {
+            for id in 0..(64 + BACKLOG as u64) {
+                Outbox::post(lua, Outgoing::Close { id })?;
+            }
+            Ok(Outbox::post(lua, Outgoing::Close { id: u64::MAX }).is_err())
+        })
+        .unwrap();
+    assert!(flooded, "past the backlog a request is refused");
+    vm.run(Entry::Event, |lua| {
+        exports::serve(lua, 7, "Add", "[2, 3]", 0)
+    })
+    .unwrap();
+    vm.deliver();
+    // A refusal answers past the cap too.
+    vm.run(Entry::Event, |lua| {
+        exports::serve(lua, 8, "Missing", "[]", 0)
+    })
+    .unwrap();
+    let mut answers = Vec::new();
+    let mut count = 0;
+    loop {
+        let waiting = vm.run(Entry::Event, |lua| Outbox::drain(lua)).unwrap();
+        while let Ok(out) = rx.try_recv() {
+            count += 1;
+            if let Outgoing::Answer { id, result } = out {
+                answers.push((id, result.map_err(|e| e.code)));
+            }
+        }
+        if waiting == 0 {
+            break;
+        }
+    }
+    assert_eq!(count, 64 + BACKLOG + 2, "nothing is lost, answers last");
+    assert_eq!(
+        answers,
+        [
+            (7, Ok("5".to_string())),
+            (8, Err("h7/call_failed".to_string()))
+        ]
+    );
+}
+
+#[test]
+fn a_call_that_cannot_start_still_answers() {
+    let budgets = Budgets {
+        heap: 32 << 20,
+        ..Budgets::default()
+    };
+    let (mut vm, mut rx) = make_with(&[], budgets);
+    vm.run(Entry::Load, |lua| {
+        lua.load("h7:GetService('Plugins'):Export({ Len = function(s) return #s end })")
+            .exec()
+    })
+    .unwrap();
+    // The argument does not fit in the provider's heap.
+    let args = serde_json::json!(["x".repeat(48 << 20)]).to_string();
+    let out = vm.run(Entry::Event, |lua| exports::serve(lua, 5, "Len", &args, 0));
+    assert!(out.is_err(), "{out:?}");
+    let Outgoing::Answer {
+        id: 5,
+        result: Err(e),
+    } = rx.try_recv().unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(e.code, "h7/call_failed");
+    assert!(!e.next.is_empty());
+}
+
+#[test]
+fn export_is_refused_once_the_plugin_has_loaded() {
+    let (mut vm, _rx) = make(&[]);
+    vm.run(Entry::Load, |lua| {
+        exports::loaded(lua);
+        Ok(())
+    })
+    .unwrap();
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("h7:GetService('Plugins'):Export({ F = function() end })")
+                .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
+    assert!(l.functions.is_empty());
+}
+
+#[test]
+fn a_proxy_key_that_is_not_a_string_is_a_coded_error() {
+    let (mut vm, _rx) = make(&["git"]);
+    let err = vm
+        .run(Entry::Event, |lua| {
+            lua.load("local _ = h7:GetService('Plugins'):Get('git')[true]")
+                .exec()
+        })
+        .unwrap_err();
+    assert!(err.to_string().contains("h7/bad_argument"), "{err}");
+}
+
+#[test]
+fn a_call_from_a_coroutine_inside_a_call_task_carries_the_depth() {
+    let (mut vm, mut rx) = make(&["git"]);
+    vm.run(Entry::Load, |lua| {
+        lua.load(
+            "h7:GetService('Plugins'):Export({ Hop = function()
+                local co = coroutine.create(function()
+                    return h7:GetService('Plugins'):Get('git').Hop()
+                end)
+                local _, f = coroutine.resume(co)
+                return f:Await()
+            end })",
+        )
+        .exec()
+    })
+    .unwrap();
+    vm.run(Entry::Event, |lua| exports::serve(lua, 1, "Hop", "[]", 2))
+        .unwrap();
+    vm.deliver();
+    let Outgoing::Invoke { depth, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(depth, 3);
 }

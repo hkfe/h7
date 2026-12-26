@@ -23,7 +23,8 @@ pub const OUTBOX: usize = 1024;
 
 /// Items that wait inside the VM while the outbox is full. Only a plugin
 /// that asks in a loop gets near it, so past it `post` throws
-/// `h7/plugin_flood`.
+/// `h7/plugin_flood`. An [`Outgoing::Answer`] is never refused: it waits
+/// past the cap.
 pub const BACKLOG: usize = 4096;
 
 /// Why an exported call this VM served failed (spec 10.2).
@@ -167,7 +168,9 @@ impl Outbox {
             }
             return Ok(());
         }
-        if waiting.len() >= BACKLOG {
+        // An answer is owed, not asked for: the host bounds the calls a
+        // plugin serves, so an answer always waits, in order.
+        if waiting.len() >= BACKLOG && !matches!(out, Outgoing::Answer { .. }) {
             return Err(thrown(
                 PLUGIN_FLOOD,
                 format!("the plugin has {BACKLOG} requests waiting; it is asking in a loop"),
