@@ -592,6 +592,145 @@ if (process.platform === "darwin") {
       expect(await get("start.app.session.viewing")).toBe("api")
     })
 
+    test("the timeline: its bars stay on their line with the axis over them, and nothing of its head overlaps, wide and narrow", async () => {
+      for (const width of [1440, 1140, 1000, 800, 760, 600]) {
+        const { page, get, until } = await open("thread=hive", width, 600)
+        await get(`($(".swarm-button")?.click(), press($(".swarm-expand")))`)
+        await until(`$(".agents-page")`)
+        await get(`press(document.querySelectorAll(".agents-views button")[1])`)
+        await until(`$(".time-bar")`)
+        const seen = await get<Record<string, unknown>>(`(() => {
+          const r = (e) => e.getBoundingClientRect(), all = (s) => [...document.querySelectorAll(s)].filter((e) => e.getClientRects().length > 0)
+          const over = (list) => list.some((a, i) => list.slice(i + 1).some((b) => r(a).left < r(b).right - 0.5 && r(b).left < r(a).right - 0.5 && r(a).top < r(b).bottom - 0.5 && r(b).top < r(a).bottom - 0.5))
+          const axis = r($(".time-axis")), list = $(".agents-rows")
+          list.scrollTop = 200
+          return {
+            head: over(all(".agents-head > :not(div), .agents-head button")),
+            ticks: over([...all(".time-axis > span"), ...all(".time-days > *")].filter((e) => getComputedStyle(e).visibility !== "hidden")),
+            out: all(".time-bar > i").filter((bar) => r(bar).left < axis.left - 0.5 || r(bar).right > axis.right + 0.5 || r(bar).width < 2.9).length,
+            half: r($(".time-bar")).width >= r($(".agents-page")).width / 2,
+            stays: list.scrollTop > 0 && r($(".time-axis")).top === axis.top,
+          }
+        })()`)
+        expect([width, seen]).toEqual([width, { head: false, ticks: false, out: 0, half: true, stays: true }])
+        page.close()
+      }
+      view = undefined
+    })
+
+    const M = 60_000
+    /** The timeline of `agents` in the thread "live", each as `[from, to, more]` in ms before now. */
+    const timed = async (width: number, agents: [from: number, to?: number, more?: object][]) => {
+      const opened = await open("thread=live", width, 600)
+      const { get, until } = opened
+      await get(`(() => {
+        const now = Date.now()
+        mock.play("live", ...${JSON.stringify(agents)}.map(([from, to, more], i) => ({ kind: "agent", agent: { id: "x" + i, n: i + 1, name: "agent " + i, kind: "", state: to === null || to === undefined ? "running" : "done", started_at: now - from, ...(to === null || to === undefined ? {} : { ended_at: now - to }), tools: 1, tokens: 1000, todos: [], ...more } })))
+      })()`)
+      await until(`$(".swarm-button") || $(".swarm-expand")`)
+      await get(`($(".swarm-button")?.click(), press($(".swarm-expand")))`)
+      await until(`$(".agents-page")`)
+      await get(`press(document.querySelectorAll(".agents-views button")[1])`)
+      await until(`$(".time-bar")`)
+      return opened
+    }
+
+    test("the times over it stand clear of each other, of the day and of now, in every window and range, all day long", async () => {
+      for (const width of [1440, 1200, 1000, 760, 640]) {
+        for (const live of [true, false]) {
+          const { page, get } = await timed(width, live ? [[1000]] : [[1000, 0]])
+          for (const range of [0, 1, 2, 3]) {
+            await get(`press(document.querySelectorAll(".agents-ranges button")[${range}])`)
+            const wrong = await get(`(async () => {
+              const r = (e) => e.getBoundingClientRect(), wrong = [], day = new Date().setHours(24, 0, 0, 0)
+              for (let n = 0; n < 80; n++) {
+                // One that ends then moves the end of the line there.
+                const end = day + n * 1087_000
+                mock.play("live", { kind: "agent", agent: { id: "z", n: 9, name: "z", kind: "", state: "done", started_at: end - 360_000_000, ended_at: end, tools: 1, tokens: 1, todos: [] } })
+                await new Promise((go) => setTimeout(go, 0))
+                const labels = [...document.querySelectorAll(".time-days > *, .time-axis > span")].filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden").sort((a, b) => r(a).left - r(b).left)
+                if (labels.length < 5) wrong.push(n + " few")
+                labels.slice(1).forEach((e, i) => r(e).left < r(labels[i]).right - 0.5 && wrong.push(n + " " + labels[i].textContent + "|" + e.textContent))
+              }
+              return wrong
+            })()`)
+            expect([width, live, range, wrong]).toEqual([width, live, range, []])
+          }
+          page.close()
+        }
+      }
+      view = undefined
+    }, 60_000)
+
+    test("sideways the wheel goes through the day, up and down it does not", async () => {
+      const { get } = await timed(1200, [[300 * M, 290 * M], [20 * M, 0]])
+      await get(`press(document.querySelectorAll(".agents-ranges button")[1])`)
+      const rows = () => get(`[...document.querySelectorAll(".agents-row .swarm-name")].map((e) => e.textContent.trim())`)
+      const wheel = (deltaX: number, deltaY: number) => get(`$(".agents-rows").dispatchEvent(new WheelEvent("wheel", { deltaX: ${deltaX}, deltaY: ${deltaY}, bubbles: true, cancelable: true }))`)
+      expect(await rows()).toEqual(["agent 1"])
+      // Not cancelled: the rows scroll.
+      expect(await wheel(3, -90)).toBe(true)
+      expect(await rows()).toEqual(["agent 1"])
+      expect(await wheel(-90_000, 0)).toBe(false)
+      expect(await rows()).toEqual(["agent 0"])
+      await wheel(90_000, 0)
+      expect([await rows(), await get(`$(".time-step:last-child").disabled`)]).toEqual([["agent 1"], true])
+    })
+
+    test("a closed swarm's bar has the look of what is in it: at work though its first is done, and marked while one waits", async () => {
+      const { get } = await timed(1200, [[9 * M, 8 * M], [8 * M, undefined, { parent: "x0" }], [7 * M, undefined, { parent: "x0", state: "waiting" }]])
+      const look = () => get(`(() => {
+        const bar = $(".time-bar"), { borderTopStyle, backgroundColor } = getComputedStyle(bar.firstElementChild)
+        return [borderTopStyle, backgroundColor === "rgb(12, 12, 12)", getComputedStyle(bar, "::after").content !== "none", getComputedStyle($(".agents-row .agents-time")).color === getComputedStyle($('[data-place="needs"] .agents-time') ?? document.body).color]
+      })()`)
+      expect(await look()).toEqual(["none", false, false, false])
+      const accent = await get(`getComputedStyle($('.agents-row[data-place="needs"] .agents-time')).color`)
+      await get(`press($(".agents-row .swarm-fold"))`)
+      expect((await look() as unknown[]).slice(0, 3)).toEqual(["solid", true, true])
+      expect(await get(`getComputedStyle($(".agents-row .agents-time")).color`)).toBe(accent)
+    })
+
+    test("from one view of the agents to the other the user stays where they had scrolled to, and comes back to it", async () => {
+      const { get, until } = await open("thread=hive", 1100, 700)
+      await get(`($(".swarm-button")?.click(), press($(".swarm-expand")))`)
+      await until(`$(".agents-page")`)
+      const to = (n: number) => get(`press(document.querySelectorAll(".agents-views button")[${n}])`)
+      await to(1)
+      await until(`$(".time-bar")`)
+      await get(`(document.querySelectorAll('.agents-row .swarm-fold[aria-expanded="false"]').forEach((e) => e.click()), $(".agents-rows").scrollTop = 900)`)
+      await Bun.sleep(100)
+      const first = () => get<[string, number]>(`(() => {
+        const list = $(".agents-rows").getBoundingClientRect()
+        const row = [...document.querySelectorAll(".agents-row")].find((e) => e.getBoundingClientRect().bottom > list.top)
+        return [row.dataset.row, Math.round(row.getBoundingClientRect().top - list.top)]
+      })()`)
+      const seen = await first()
+      await to(0)
+      await until(`!$(".time-bar")`)
+      expect(await first()).toEqual(seen)
+      await to(1)
+      await until(`$(".time-bar")`)
+      expect([await first(), await get(`$(".agents-rows").scrollTop`)]).toEqual([seen, 900])
+      // The row of the keys is in sight: it stays there.
+      await get(`document.querySelectorAll(".agents-row")[40].focus()`)
+      await to(0)
+      const inside = `(() => { const a = $('.agents-row[tabindex="0"]').getBoundingClientRect(), b = $(".agents-rows").getBoundingClientRect(); return a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5 })()`
+      expect(await get(inside)).toBe(true)
+    })
+
+    test("the head of the agents' page says what they spent where there is room, and leaves the tools out first", async () => {
+      const shown: Record<number, string[]> = {}
+      for (const width of [1440, 1100, 1040, 1010]) {
+        const { page, get, until } = await open("thread=hive", width, 600)
+        await get(`($(".swarm-button")?.click(), press($(".swarm-expand")))`)
+        await until(`$(".agents-page")`)
+        shown[width] = await get(`(() => { const box = $(".agents-totals").getBoundingClientRect(); return [...$(".agents-totals").children].filter((e) => { const r = e.getBoundingClientRect(); return r.bottom <= box.bottom + 0.5 && r.left >= box.left - 0.5 }).map((e) => e.textContent.replace(/[\\d.,]+/, "N")) })()`)
+        page.close()
+      }
+      view = undefined
+      expect(shown).toEqual({ 1440: ["NM tokens", " · N tools"], 1100: ["NM tokens", " · N tools"], 1040: ["NM tokens"], 1010: [] })
+    })
+
     /** A button of the sidebar, by its label. */
     const icon = (label: string) => `$('.sidebar [aria-label="${label}"]')`
     /** A button of the sidebar, by its words. */
