@@ -2,6 +2,7 @@
 //! codex-cli 0.178.0): its JSON-RPC lines as normalized events. Pure:
 //! Plan 6B starts the process and answers its requests.
 
+mod catalog;
 mod limits;
 mod map;
 mod parse;
