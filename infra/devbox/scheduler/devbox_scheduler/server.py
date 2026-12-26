@@ -381,8 +381,14 @@ class Scheduler:
 
     async def wait_for_trash(self):
         """Waits until no slot cleaning or trash delete is in flight."""
-        while self._clean_tasks:
-            await asyncio.gather(*list(self._clean_tasks), return_exceptions=True)
+        # Looks at done() rather than the set: a task's done callback runs a
+        # loop turn after it ends, and awaiting tasks that are all done
+        # need not give the loop that turn.
+        while True:
+            running = [t for t in self._clean_tasks if not t.done()]
+            if not running:
+                return
+            await asyncio.wait(running)
 
     # Jobs
 
