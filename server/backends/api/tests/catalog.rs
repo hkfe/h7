@@ -57,11 +57,13 @@ fn offered(pages: &[Page<ModelInfo>]) -> (Vec<ProviderModel>, Vec<String>) {
 
 #[tokio::test]
 async fn the_pages_of_a_listing_join_into_one_whole_list() {
-    let cases: [(&[&str], &[&str], &[&str]); 2] = [
+    // (pages, kept ids, warning codes, label of the first kept model)
+    let cases: [(&[&str], &[&str], &[&str], &str); 2] = [
         (
             &["models_page_one.json"],
             &["claude-test-e", "claude-test-f"],
             &[],
+            "Test E",
         ),
         // claude-test-a is on both pages: the first entry is kept.
         (
@@ -73,17 +75,18 @@ async fn the_pages_of_a_listing_join_into_one_whole_list() {
                 "claude-test-d",
             ],
             &[codes::CATALOG_DUPLICATE],
+            "Test A",
         ),
     ];
-    for (files, ids, warnings) in cases {
+    for (files, ids, warnings, first_label) in cases {
         let (models, codes) = offered(&listing(files).await);
         let got: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(got, ids, "{files:?}");
         assert_eq!(codes, warnings, "{files:?}");
-        let kept = models.iter().find(|model| model.id == "claude-test-a");
-        if let Some(kept) = kept {
-            assert_eq!(kept.label, "Test A", "the first entry wins");
-        }
+        assert_eq!(
+            models[0].label, first_label,
+            "{files:?}: the first entry wins"
+        );
     }
 }
 
@@ -91,19 +94,22 @@ async fn the_pages_of_a_listing_join_into_one_whole_list() {
 async fn a_model_takes_its_label_and_size_from_the_api() {
     let pages = listing(&["models_page1.json", "models_page2.json"]).await;
     let models: Vec<ProviderModel> = pages.iter().flat_map(models_from_page).collect();
-    // (id, label, hidden, context window)
+    // (id, label, hidden, takes images, context window)
     let cases = [
-        ("claude-test-a", "Test A", false, Some(200_000)),
-        ("claude-test-b", "Test B", false, None),
+        ("claude-test-a", "Test A", false, true, Some(200_000)),
+        // No capabilities: image input is unknown, so it is not offered.
+        ("claude-test-b", "Test B", false, false, None),
+        // The capabilities say no image input.
+        ("claude-test-c", "Test C", false, false, Some(200_000)),
         // A retired model is hidden from pickers.
-        ("claude-test-d", "Test D", true, Some(1_000_000)),
+        ("claude-test-d", "Test D", true, true, Some(1_000_000)),
     ];
-    for (id, label, hidden, context_window) in cases {
+    for (id, label, hidden, images, context_window) in cases {
         let model = models.iter().find(|model| model.id == id).unwrap();
         assert_eq!(model.label, label, "{id}");
         assert_eq!(model.hidden, hidden, "{id}");
         assert_eq!(model.context_window, context_window, "{id}");
-        assert!(model.images, "{id}");
+        assert_eq!(model.images, images, "{id}");
         assert!(!model.is_default, "{id}: the API names no default");
     }
 }

@@ -23,6 +23,8 @@ pub fn models_from_page(page: &Page<ModelInfo>) -> Vec<ProviderModel> {
 /// as one `ModelsOffered`, plus a coded warning for each entry `tidy`
 /// dropped or fixed (a model listed twice keeps its first entry). Emit
 /// the warnings, then the event; the event is the WHOLE list.
+/// Call it only with a complete listing: when a page fails to load,
+/// emit nothing, so that the previous whole list stays.
 pub fn models_offered<'a>(
     pages: impl IntoIterator<Item = &'a Page<ModelInfo>>,
 ) -> (EventBody, Vec<EventBody>) {
@@ -38,7 +40,11 @@ fn model(info: &ModelInfo) -> ProviderModel {
         help: String::new(),
         // A retired model fails every request; it stays selectable by id.
         hidden: info.lifecycle == ModelInfoLifecycle::Retired,
-        images: true,
+        // Unknown counts as no: the API reports image input per model.
+        images: info
+            .capabilities
+            .as_ref()
+            .is_some_and(|capabilities| capabilities.image_input.supported),
         // The API names no default model.
         is_default: false,
         context_window: info

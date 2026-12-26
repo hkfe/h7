@@ -42,7 +42,7 @@
           "xhigh": null
         },
         "image_input": {
-          "supported": true
+          "supported": false
         },
         "pdf_input": {
           "supported": true
