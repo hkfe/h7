@@ -1,0 +1,20 @@
+[package]
+name = "h7-backend-codex"
+description = "H7's Codex backend: codex app-server JSON-RPC as normalized events."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../contract" }
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+h7-codex = { path = "../../h7-codex" }
+h7-backend = { path = "../../h7-backend" }
+proptest.workspace = true
+
+[lints]
+workspace = true

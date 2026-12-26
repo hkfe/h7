@@ -16,8 +16,10 @@ fn about() -> About {
     }
 }
 
+/// No test here reads the log folder (/log has its own tests), so it is a
+/// path nothing creates, not a folder shared between tests.
 fn commands() -> Commands {
-    Commands::new(about(), std::env::temp_dir().join("h7-commands-test-logs"))
+    Commands::new(about(), std::path::PathBuf::from("unused-log-dir"))
 }
 
 fn run(line: &str) -> RunRequest {
