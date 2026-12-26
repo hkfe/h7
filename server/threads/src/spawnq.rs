@@ -22,6 +22,10 @@ impl SpawnQueue {
 
     /// Adds `spawn` at the back and gives the new depth. Hands the spawn
     /// back when the queue is full or the same kind and id already waits.
+    // The refused spawn comes back by value (the plan's interface) so the
+    // caller can build its coded error from it; a refusal is rare, so the
+    // large `Err` costs nothing worth a `Box`. Same call as wire's inbox.
+    #[allow(clippy::result_large_err)]
     pub fn push(&mut self, spawn: SpawnChild) -> Result<usize, SpawnChild> {
         if self.waiting.len() >= self.cap || self.contains(spawn.kind, &spawn.id) {
             return Err(spawn);
