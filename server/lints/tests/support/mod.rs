@@ -251,8 +251,13 @@ fn block_end(lines: &[&str], from: usize) -> usize {
 /// inline `#[cfg(test)]` module is blanked to its closing brace (other
 /// attributes may sit between `#[cfg(test)]` and the `mod`) and the code
 /// after it is still read; a `#[cfg(test)]` on a single item or on a
-/// `mod x;` declaration blanks only its own line. Same length and line
-/// breaks as `text`.
+/// `mod x;` declaration blanks only the attribute's own line, so the item
+/// itself is still linted. Same length and line breaks as `text`.
+///
+/// Known limit: an attribute split over several lines between
+/// `#[cfg(test)]` and `mod tests` (`#[allow(\n    clippy::x,\n)]`) is
+/// not seen past, so that test module is linted like other code. That
+/// gives false hits, never missed ones.
 pub fn lintable(text: &str) -> String {
     let code = code_only(text);
     let lines: Vec<&str> = code.split('\n').collect();

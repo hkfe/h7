@@ -11,6 +11,8 @@
 //!   other crates define; a duplicate entry fails `Registry::from_parts`.
 //! - `Registry::from_parts(&[BUILTIN, SPECS])` is Ok for the `SPECS` the
 //!   generator emits from the schema (`h7_services_api::error_specs`).
+//! - Every generated spec has a `doc`, and every `{hole}` in its `next`
+//!   is closed and named in snake_case, so `next_with` can fill it.
 //! - The codes the generated runtime raises itself (gen's
 //!   `ir::BUILTIN_ERRORS`) are in `BUILTIN`.
 //! - Every defined code is in that registry. Most core codes are `&str`
@@ -92,34 +94,45 @@ fn crate_of(file: &Path, server: &Path) -> String {
     "?".to_string()
 }
 
+/// code -> crate -> the places the crate defines it.
+type ByCode = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+
+/// The codes that more than one crate defines, from (crate, code, place)
+/// definitions. A crate that defines a code twice is one crate.
+fn defined_in_several_crates(defs: &[(String, String, String)]) -> ByCode {
+    let mut by_code = ByCode::new();
+    for (krate, code, place) in defs {
+        by_code
+            .entry(code.clone())
+            .or_default()
+            .entry(krate.clone())
+            .or_default()
+            .push(place.clone());
+    }
+    by_code.retain(|_, crates| crates.len() > 1);
+    by_code
+}
+
 #[test]
 fn every_code_is_defined_in_one_crate() {
     let server = server_dir();
-    // code -> crate -> places
-    let mut defs: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    let mut defs = Vec::new();
     for file in core_files() {
         let text = std::fs::read_to_string(&file).unwrap();
         let krate = crate_of(&file, &server);
         for (line, code) in definitions(&text) {
-            defs.entry(code)
-                .or_default()
-                .entry(krate.clone())
-                .or_default()
-                .push(format!("{}:{line}", file.display()));
+            defs.push((krate.clone(), code, format!("{}:{line}", file.display())));
         }
     }
     // The check sees the core's real definitions.
-    let defined_in =
-        |code: &str, krate: &str| defs.get(code).is_some_and(|c| c.contains_key(krate));
+    let defined_in = |code: &str, krate: &str| defs.iter().any(|(k, c, _)| k == krate && c == code);
     assert!(defined_in("h7/config_invalid", "config"), "{defs:#?}");
     assert!(defined_in("h7/registry_invalid", "errors"), "{defs:#?}");
     let mut report = String::new();
-    for (code, crates) in &defs {
-        if crates.len() > 1 {
-            report.push_str(&format!("{code} is defined in {} crates:\n", crates.len()));
-            for (krate, places) in crates {
-                report.push_str(&format!("    {krate}: {}\n", places.join(", ")));
-            }
+    for (code, crates) in &defined_in_several_crates(&defs) {
+        report.push_str(&format!("{code} is defined in {} crates:\n", crates.len()));
+        for (krate, places) in crates {
+            report.push_str(&format!("    {krate}: {}\n", places.join(", ")));
         }
     }
     assert!(
@@ -127,6 +140,40 @@ fn every_code_is_defined_in_one_crate() {
         "error codes defined in more than one crate (keep one definition; other crates use \
          the code's text or the owning crate's const):\n{report}"
     );
+}
+
+/// (what, definitions as (crate, code), the codes reported).
+type CrateCase = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static [&'static str],
+);
+
+const CRATE_CASES: &[CrateCase] = &[
+    (
+        "the same code in two crates is reported",
+        &[("config", "h7/a_one"), ("backends/runtime", "h7/a_one")],
+        &["h7/a_one"],
+    ),
+    (
+        "the same code twice in one crate is not",
+        &[("config", "h7/a_one"), ("config", "h7/a_one")],
+        &[],
+    ),
+];
+
+#[test]
+fn a_code_is_reported_when_more_than_one_crate_defines_it() {
+    for (what, defs, want) in CRATE_CASES {
+        let defs: Vec<(String, String, String)> = defs
+            .iter()
+            .enumerate()
+            .map(|(i, (krate, code))| (krate.to_string(), code.to_string(), format!("f.rs:{i}")))
+            .collect();
+        let got = defined_in_several_crates(&defs);
+        let got: Vec<&str> = got.keys().map(String::as_str).collect();
+        assert_eq!(got, *want, "{what}");
+    }
 }
 
 /// (what, text, the definitions it holds as (line, code)).
@@ -239,6 +286,65 @@ fn the_registry_builds_from_builtin_and_the_generated_specs() {
     let specs = h7_services_api::error_specs::SPECS;
     let registry = Registry::from_parts(&[BUILTIN, specs]).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(registry.len(), BUILTIN.len() + specs.len());
+}
+
+/// The `{hole}` names in a next step, or why it is malformed: a `{`
+/// without its `}`, a `}` without its `{`, or a name that is not
+/// snake_case.
+fn holes(next: &str) -> Result<Vec<&str>, String> {
+    let mut out = Vec::new();
+    let mut rest = next;
+    while let Some(i) = rest.find(['{', '}']) {
+        if rest[i..].starts_with('}') {
+            return Err("a `}` without `{`".to_string());
+        }
+        let after = &rest[i + 1..];
+        let end = after.find('}').ok_or("a `{` without `}`")?;
+        let name = &after[..end];
+        let snake = name.starts_with(|c: char| c.is_ascii_lowercase())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+        if !snake {
+            return Err(format!("`{{{name}}}` is not a snake_case hole name"));
+        }
+        out.push(name);
+        rest = &after[end + 1..];
+    }
+    Ok(out)
+}
+
+#[test]
+fn holes_are_read_and_malformed_ones_are_refused() {
+    // (next, the hole names, or None when it is malformed).
+    let cases: [(&str, Option<&[&str]>); 6] = [
+        ("run h7 doctor", Some(&[])),
+        ("free {path} or set {limit_mb}", Some(&["path", "limit_mb"])),
+        ("free {path", None),
+        ("free path}", None),
+        ("free {Path}", None),
+        ("free {}", None),
+    ];
+    for (next, want) in cases {
+        assert_eq!(holes(next).ok().as_deref(), want, "{next}");
+    }
+}
+
+#[test]
+fn every_generated_spec_has_a_doc_and_well_formed_holes() {
+    let mut report = String::new();
+    for spec in h7_services_api::error_specs::SPECS {
+        if spec.doc.trim().is_empty() {
+            report.push_str(&format!("{}: empty doc\n", spec.code));
+        }
+        if let Err(why) = holes(spec.next) {
+            report.push_str(&format!("{}: next {:?}: {why}\n", spec.code, spec.next));
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "generated error specs (fix the schema):\n{report}"
+    );
 }
 
 #[test]

@@ -445,7 +445,7 @@ const SCAN_CASES: &[support::Case] = &[
         &[(4, RESULT_RULE)],
     ),
     (
-        "#[cfg(test)] on one item skips only that item",
+        "#[cfg(test)] on one item blanks only the attribute line",
         "#[cfg(test)]\nuse std::fmt;\n#[cfg(test)] use std::io;\nfn late() -> Result<(), String> { Ok(()) }\n",
         &[(4, RESULT_RULE)],
     ),
@@ -453,6 +453,11 @@ const SCAN_CASES: &[support::Case] = &[
         "#[cfg(test)] then an attribute on a function skips only the attribute",
         "#[cfg(test)]\n#[allow(dead_code)]\nfn helper() -> Result<(), String> { Ok(()) }\n",
         &[(3, RESULT_RULE)],
+    ),
+    (
+        "known limit: an attribute split over lines hides the test module, so it is linted",
+        "#[cfg(test)]\n#[allow(\n    clippy::unwrap_used,\n)]\nmod tests {\n    fn t() -> Result<(), String> { Ok(()) }\n}\n",
+        &[(6, RESULT_RULE)],
     ),
     (
         "a #[cfg(test)] mod declaration does not end the scan",
