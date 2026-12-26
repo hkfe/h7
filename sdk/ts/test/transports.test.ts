@@ -10,9 +10,11 @@ import { encodeFrame, FrameReader } from "../src/frame"
 import { MsgIdGen } from "../src/msgid"
 import { defaultEndpoint, dialEndpoint } from "../src/node/endpoint"
 import { dialPipe, pipePath } from "../src/node/pipe"
+import { AsyncQueue } from "../src/queue"
 import { DEFAULT_WIRE, wireConfig } from "../src/wire/config"
-import { INBOX_CAP } from "../src/wire/conn"
+import { type Conn, INBOX_CAP, queueConn } from "../src/wire/conn"
 import { dialWs, wsUrl } from "../src/wire/ws"
+import { connContract } from "./support/conn_contract"
 
 const gen = new MsgIdGen()
 const me = Address.parse("h7://o/n/client/c")
@@ -129,9 +131,18 @@ test("a text message from the server closes the WebSocket connection", async () 
   expect(conn.closedBy?.code).toBe("h7/sdk_bad_frame")
 })
 
-/** A WebSocket server that sends `first` on open and records the close code it gets. */
+/** A promise and the function that settles it: the tests wait on events, never on time. */
+function deferred<T = void>(): { promise: Promise<T>; resolve: (v: T) => void } {
+  let resolve!: (v: T) => void
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+/** A WebSocket server that sends `first` on open; `closed` resolves with the close code it gets. */
 function wsServer(first: Uint8Array | undefined, echo = false) {
-  const seen: { code?: number } = {}
+  const closed = deferred<number>()
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -142,35 +153,29 @@ function wsServer(first: Uint8Array | undefined, echo = false) {
         if (echo) ws.send(msg)
       },
       close(_ws, code) {
-        seen.code = code
+        closed.resolve(code)
       },
     },
   })
   cleanup.push(() => server.stop(true))
-  return { url: `ws:127.0.0.1:${server.port}`, seen }
-}
-
-async function until(f: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !f(); i++) await Bun.sleep(10)
+  return { url: `ws:127.0.0.1:${server.port}`, closed: closed.promise }
 }
 
 test("an inbound WebSocket message over the limit closes with 4009 and says why", async () => {
   const big = encodeEnvelope(envelope("event", node, me, new Uint8Array(2048), gen))
-  const { url, seen } = wsServer(big)
+  const { url, closed } = wsServer(big)
   const conn = await dialWs(url, wireConfig({ maxFrame: 1024 }))
   expect(await conn.recv()).toBeUndefined()
   expect(conn.closedBy?.code).toBe("h7/sdk_frame_too_large")
-  await until(() => seen.code !== undefined)
-  expect(seen.code).toBe(4009)
+  expect(await closed).toBe(4009)
 })
 
 test("an unreadable WebSocket envelope closes with 4002 and says why", async () => {
-  const { url, seen } = wsServer(Uint8Array.of(0xff, 0xff, 0xff, 0xff))
+  const { url, closed } = wsServer(Uint8Array.of(0xff, 0xff, 0xff, 0xff))
   const conn = await dialWs(url)
   expect(await conn.recv()).toBeUndefined()
   expect(conn.closedBy?.code).toBe("h7/sdk_decode")
-  await until(() => seen.code !== undefined)
-  expect(seen.code).toBe(4002)
+  expect(await closed).toBe(4002)
 })
 
 test("an outbound WebSocket envelope over the limit is refused and the link stays up", async () => {
@@ -194,34 +199,32 @@ function listen(path: string, onConn: (s: Socket) => void): Promise<Server> {
 test("the pipe carries varint frames both ways, split anywhere", async () => {
   const name = `h7-sdk-test-${process.pid}-${Date.now()}`
   const target = process.platform === "win32" ? name : join(mkdtempSync(join(tmpdir(), "h7-sdk-pipe-")), "s.sock")
-  const got: Uint8Array[] = []
-  let ended = false
+  const got = deferred<Uint8Array>()
+  const ended = deferred()
   const srv = await listen(pipePath(target), (sock) => {
     const reader = new FrameReader(1 << 20)
     sock.on("data", (chunk: Buffer) => {
       for (const f of reader.push(new Uint8Array(chunk))) {
         // The server's end-of-stream marker (server/wire pipe.rs): one empty frame.
         if (f.length === 0) {
-          ended = true
+          ended.resolve()
           continue
         }
-        got.push(decodeEnvelope(f).payload)
+        got.resolve(decodeEnvelope(f).payload)
       }
     })
     sock.on("error", () => {})
     const frame = encodeFrame(encodeEnvelope(envelope("event", node, me, Uint8Array.of(9, 9, 9), gen)))
-    sock.write(frame.slice(0, 3))
-    setTimeout(() => sock.write(frame.slice(3)), 20)
+    // The second half goes out only once the first is flushed, so the client reads a split frame.
+    sock.write(frame.slice(0, 3), () => sock.write(frame.slice(3)))
   })
   cleanup.push(() => srv.close())
   const conn = await dialPipe(`pipe:${target}`, DEFAULT_WIRE)
   expect((await conn.recv())?.payload).toEqual(Uint8Array.of(9, 9, 9))
   await conn.send(envelope("call", me, node, Uint8Array.of(1), gen))
-  for (let i = 0; i < 50 && got.length === 0; i++) await Bun.sleep(10)
-  expect(got).toEqual([Uint8Array.of(1)])
+  expect(await got.promise).toEqual(Uint8Array.of(1))
   await conn.close()
-  for (let i = 0; i < 50 && !ended; i++) await Bun.sleep(10)
-  expect(ended).toBe(true)
+  await ended.promise
   const again = await dialEndpoint(`pipe:${target}`, DEFAULT_WIRE)
   await again.close()
 })
@@ -236,18 +239,19 @@ test("dialing a pipe nobody listens on fails with h7/sdk_closed", async () => {
   }
 })
 
+let pipeSeq = 0
 function pipeTarget(tag: string): string {
-  const name = `h7-sdk-${tag}-${process.pid}-${Date.now()}`
+  const name = `h7-sdk-${tag}-${process.pid}-${pipeSeq++}`
   return process.platform === "win32" ? name : join(mkdtempSync(join(tmpdir(), "h7-sdk-pipe-")), "s.sock")
 }
 
 test("the server's end marker ends recv and is answered with this side's marker", async () => {
   const target = pipeTarget("end")
-  let answered = false
+  const answered = deferred()
   const srv = await listen(pipePath(target), (sock) => {
     const reader = new FrameReader(1 << 20)
     sock.on("data", (chunk: Buffer) => {
-      for (const f of reader.push(new Uint8Array(chunk))) if (f.length === 0) answered = true
+      for (const f of reader.push(new Uint8Array(chunk))) if (f.length === 0) answered.resolve()
     })
     sock.on("error", () => {})
     sock.write(encodeFrame(encodeEnvelope(envelope("event", node, me, Uint8Array.of(5), gen))))
@@ -258,8 +262,7 @@ test("the server's end marker ends recv and is answered with this side's marker"
   expect((await conn.recv())?.payload).toEqual(Uint8Array.of(5))
   expect(await conn.recv()).toBeUndefined()
   // No close() yet: the marker answer must not wait for it (named pipes cannot half-close).
-  await until(() => answered)
-  expect(answered).toBe(true)
+  await answered.promise
   await expect(conn.send(envelope("call", me, node, Uint8Array.of(1), gen))).rejects.toMatchObject({ code: "h7/sdk_closed" })
   await conn.close()
   await conn.close()
@@ -281,18 +284,86 @@ test("a pipe frame over the limit ends the link and says why", async () => {
 test("a server flooding past the unread limit breaks the link protocol", async () => {
   const target = pipeTarget("flood")
   const frame = encodeFrame(encodeEnvelope(envelope("event", node, me, Uint8Array.of(1), gen)))
+  // The client drops the socket when it refuses the flood; the server sees the close.
+  const dropped = deferred()
   const srv = await listen(pipePath(target), (sock) => {
     sock.on("error", () => {})
+    sock.on("close", () => dropped.resolve())
     const all = new Uint8Array(frame.length * (INBOX_CAP + 1))
     for (let i = 0; i <= INBOX_CAP; i++) all.set(frame, i * frame.length)
     sock.write(all)
   })
   cleanup.push(() => srv.close())
   const conn = await dialPipe(`pipe:${target}`)
-  await until(() => conn.closedBy !== undefined)
+  await dropped.promise
   expect(conn.closedBy?.code).toBe("h7/sdk_protocol")
   // What arrived before the limit is still delivered, then the stream ends.
   let n = 0
   while (await conn.recv()) n++
   expect(n).toBe(INBOX_CAP)
+})
+
+// The Conn contract (test/support/conn_contract.ts), over real loopback
+// transports: the client end is dialWs or dialPipe, the server end a small
+// Conn over the server socket that speaks the same framing.
+
+connContract("ws", async () => {
+  const opened = deferred<Conn>()
+  const inboxes = new Map<object, AsyncQueue<ReturnType<typeof decodeEnvelope>>>()
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (req, srv) => (srv.upgrade(req) ? undefined : new Response("no")),
+    websocket: {
+      open(ws) {
+        const incoming = new AsyncQueue<ReturnType<typeof decodeEnvelope>>()
+        inboxes.set(ws, incoming)
+        opened.resolve(
+          queueConn(
+            { transport: "ws", remote: "client" },
+            async (env) => void ws.send(encodeEnvelope(env)),
+            incoming,
+            () => ws.close(1000),
+          ),
+        )
+      },
+      message(ws, msg) {
+        inboxes.get(ws)?.push(decodeEnvelope(new Uint8Array(msg as Buffer)))
+      },
+      close(ws) {
+        inboxes.get(ws)?.close()
+      },
+    },
+  })
+  cleanup.push(() => server.stop(true))
+  const client = await dialWs(`ws:127.0.0.1:${server.port}`)
+  return [client, await opened.promise]
+})
+
+connContract("pipe", async () => {
+  const target = pipeTarget("contract")
+  const accepted = deferred<Conn>()
+  const srv = await listen(pipePath(target), (sock) => {
+    sock.on("error", () => {})
+    const incoming = new AsyncQueue<ReturnType<typeof decodeEnvelope>>()
+    const reader = new FrameReader(1 << 20)
+    sock.on("data", (chunk: Buffer) => {
+      for (const f of reader.push(new Uint8Array(chunk))) {
+        if (f.length === 0) incoming.close()
+        else incoming.push(decodeEnvelope(f))
+      }
+    })
+    sock.on("close", () => incoming.close())
+    accepted.resolve(
+      queueConn(
+        { transport: "pipe", remote: "client" },
+        (env) => new Promise<void>((resolve) => sock.write(encodeFrame(encodeEnvelope(env)), () => resolve())),
+        incoming,
+        () => void sock.end(Uint8Array.of(0)),
+      ),
+    )
+  })
+  cleanup.push(() => srv.close())
+  const client = await dialPipe(`pipe:${target}`)
+  return [client, await accepted.promise]
 })
