@@ -1131,6 +1131,51 @@ async fn a_dial_to_a_listener_that_dies_mid_accept() {
     .await;
 }
 
+/// ws: a close from either end, or from both at once, reads as the end at
+/// both ends while both still hold their `Conn`, and a send from the end
+/// that did not close gives `h7/wire_closed`. (The dialer used to wait for
+/// the acceptor to drop the TCP connection: RFC 6455 has the server close
+/// TCP first, and tungstenite's client reads until it does.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ws_a_close_from_either_end_reads_as_the_end_at_both() {
+    let mut rig = Rig::new(Via::Ws).await;
+    for (close_d, close_a) in [(true, false), (false, true), (true, true)] {
+        let what = format!("ws close: dialer {close_d}, acceptor {close_a}");
+        watchdog(&what, async {
+            let (d, a) = rig.pair(CLEAN).await;
+            let Conn {
+                tx: mut d_tx,
+                rx: mut d_rx,
+                guard: _d_guard,
+                ..
+            } = d;
+            let Conn {
+                tx: mut a_tx,
+                rx: mut a_rx,
+                guard: _a_guard,
+                ..
+            } = a;
+            let (d_closed, a_closed, d_end, a_end) = tokio::join!(
+                async { if close_d { d_tx.close().await } else { Ok(()) } },
+                async { if close_a { a_tx.close().await } else { Ok(()) } },
+                read_to_end(&mut d_rx, &[]),
+                read_to_end(&mut a_rx, &[]),
+            );
+            d_closed.unwrap();
+            a_closed.unwrap();
+            assert_eq!((d_end, a_end), ((0, End::Clean), (0, End::Clean)));
+            for (closed, tx) in [(close_d, &mut d_tx), (close_a, &mut a_tx)] {
+                if !closed {
+                    let err = tx.send(numbered(0, 8)).await.unwrap_err();
+                    assert_eq!(coded(&err), "h7/wire_closed");
+                }
+            }
+        })
+        .await;
+        watchdog(&format!("{what}: clean exchange"), rig.clean_exchange(100)).await;
+    }
+}
+
 /// The accept loop is gone but its socket stays open: the TCP connect
 /// succeeds and nobody ever answers the upgrade. The dial must give up with
 /// `h7/wire_timeout`, as `accept` does for a silent client, not hang (the
@@ -1164,7 +1209,7 @@ async fn seeded_byte_chaos_between_real_transports() {
             let what = format!("seed {seed} {via:?} connection {i} (seed {conn_seed}) {sizes:?}");
             let _trail = Trail(what.clone());
             byte_chaos(&mut rig, conn_seed, &sizes).await;
-            let n = if i % 10 == 0 { 1000 } else { 50 };
+            let n = if i.is_multiple_of(10) { 1000 } else { 50 };
             watchdog(&format!("{what}: clean exchange"), rig.clean_exchange(n)).await;
         }
     }
@@ -1282,15 +1327,43 @@ async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
     if kill_sender {
         let to_send = envs.clone();
         let sender = tokio::spawn(async move {
-            send_until_error(&mut s.tx, &to_send).await;
+            let sent = send_until_error(&mut s.tx, &to_send).await;
             std::future::pending::<()>().await;
+            sent
         });
         watchdog(&what, read_all(&mut r.rx, &envs[..1])).await;
         sender.abort();
+        let aborted = watchdog(&what, sender).await;
+        assert!(
+            aborted.is_err_and(|e| e.is_cancelled()),
+            "{what}: the sender was not dropped"
+        );
         started = Instant::now();
-        let ended = tokio::time::timeout(QUIC_DEAD_PEER, read_to_end(&mut r.rx, &envs[1..])).await;
-        let (got, _end) = ended.unwrap_or_else(|_| panic!("{what}: the reader never saw the end"));
-        assert!(got <= 2);
+        // What the reader sees after the kill, for the report.
+        let mut seen = Vec::new();
+        let ended = tokio::time::timeout(QUIC_DEAD_PEER, async {
+            loop {
+                let next = r.rx.recv().await;
+                let at = started.elapsed();
+                match next {
+                    Ok(Some(e)) => {
+                        let i = seen.len();
+                        assert!(
+                            i < 2 && same(&e, &envs[i + 1]),
+                            "{what}: envelope {i} is wrong"
+                        );
+                        seen.push(format!("envelope {} at {at:?}", i + 1));
+                    }
+                    Ok(None) => return seen.push(format!("end at {at:?}")),
+                    Err(e) => return seen.push(format!("{} at {at:?}", coded(&e))),
+                }
+            }
+        })
+        .await;
+        assert!(
+            ended.is_ok(),
+            "{what}: the reader never saw the end; it saw {seen:?}"
+        );
     } else {
         let reader = tokio::spawn(async move {
             read_all(&mut r.rx, &envs[..1]).await;
@@ -1300,22 +1373,57 @@ async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
         started = Instant::now();
         let more = batch(&[1000, BIG, 50, BIG]);
         let sent = tokio::time::timeout(QUIC_DEAD_PEER, send_until_error(&mut s.tx, &more)).await;
-        sent.unwrap_or_else(|_| panic!("{what}: the sender never stopped"));
+        let sent = sent.unwrap_or_else(|_| panic!("{what}: the sender never stopped"));
+        eprintln!("{what}: {sent} of 4 sends went through after the reader died");
     }
     started.elapsed()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn quic_an_end_killed_during_an_8_mib_frame() {
+async fn quic_kill_case(dir: Dir, kill_sender: bool) {
     let mut q = Quic::new().await;
-    for dir in [Dir::Up, Dir::Down] {
-        for kill_sender in [true, false] {
-            let what = format!("quic kill {dir:?} sender={kill_sender}");
-            let took = quic_kill(&mut q, dir, kill_sender).await;
-            eprintln!("{what}: the other end finished {took:?} after the kill");
-            watchdog(&format!("{what}: clean exchange"), q.clean_exchange(1000)).await;
-        }
-    }
+    let what = format!("quic kill {dir:?} sender={kill_sender}");
+    let took = quic_kill(&mut q, dir, kill_sender).await;
+    eprintln!("{what}: the other end finished {took:?} after the kill");
+    watchdog(&format!("{what}: clean exchange"), q.clean_exchange(1000)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_the_dialer_killed_while_sending_an_8_mib_frame() {
+    quic_kill_case(Dir::Up, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_the_acceptor_killed_while_sending_an_8_mib_frame() {
+    quic_kill_case(Dir::Down, true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_the_acceptor_killed_while_reading_an_8_mib_frame() {
+    quic_kill_case(Dir::Up, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_the_dialer_killed_while_reading_an_8_mib_frame() {
+    quic_kill_case(Dir::Down, false).await;
+}
+
+/// A dialer that sent an 8 MiB frame and then dropped every handle (no
+/// close): the reader gets the whole frame or the end, never a hang.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn quic_a_dialer_dropped_after_an_8_mib_frame_ends_the_reader() {
+    let mut q = Quic::new().await;
+    let (mut d, mut a) = watchdog("quic pair", q.pair()).await;
+    let envs = batch(&[BIG]);
+    watchdog("send", send_all(&mut d.tx, &envs)).await;
+    drop(d);
+    let started = Instant::now();
+    let (got, end) = tokio::time::timeout(QUIC_DEAD_PEER, read_to_end(&mut a.rx, &envs))
+        .await
+        .expect("the reader sees the end");
+    eprintln!(
+        "dropped after 8 MiB: {got} arrived, {end:?} after {:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1592,7 +1700,11 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
         Pick::ListenerDies => listener_dies_with_a_dial_queued(rig).await,
         Pick::ByteChaos { seed } => byte_chaos(rig, seed, &sizes).await,
     }
-    let exchange = if iteration % 25 == 0 { 1000 } else { 100 };
+    let exchange = if iteration.is_multiple_of(25) {
+        1000
+    } else {
+        100
+    };
     rig.clean_exchange(exchange).await;
 }
 
@@ -1655,7 +1767,8 @@ async fn random_faults_soak() {
                         q.relisten().await;
                     }
                 }
-                q.clean_exchange(if i % 25 == 0 { 1000 } else { 100 }).await;
+                q.clean_exchange(if i.is_multiple_of(25) { 1000 } else { 100 })
+                    .await;
             };
             if tokio::time::timeout(QUIC_DEAD_PEER + WATCHDOG * 2, fut)
                 .await
