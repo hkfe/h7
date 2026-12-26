@@ -87,6 +87,21 @@ class AttachTest(TempBox):
         self.assertEqual(code, 0)
         self.assertEqual(out.getvalue(), b"start\nmiddle\nend\n")
 
+    def test_attach_to_an_evicted_job_ends_with_the_eviction_line_and_75(self):
+        write_status(self.paths, "j-3", state="done", exit_code=75, evicted=True)
+        (self.paths.job_dir("j-3") / "log").write_bytes(b"compiling\n")
+        out = io.BytesIO()
+        code = cli.main(["attach", "j-3"], stdout=out, env=self.env())
+        self.assertEqual(code, 75)
+        self.assertEqual(out.getvalue(), b"compiling\ndevbox: evicted\n")
+
+    def test_a_command_exiting_75_has_no_eviction_line(self):
+        write_status(self.paths, "j-4", state="done", exit_code=75)
+        (self.paths.job_dir("j-4") / "log").write_bytes(b"tempfail\n")
+        out = io.BytesIO()
+        self.assertEqual(cli.main(["attach", "j-4"], stdout=out, env=self.env()), 75)
+        self.assertEqual(out.getvalue(), b"tempfail\n")
+
     def test_unknown_and_bad_job_ids_are_devbox_errors(self):
         for job in ("nope", "../x"):
             out = io.BytesIO()
@@ -205,3 +220,26 @@ class SocketTest(AsyncTempBox):
             code, out = await asyncio.to_thread(self.cli, ["status"])
         self.assertIn(b"slots: 0/1 busy, 1 cleaning", out)
         self.assertIn(b"  slot 0: cleaning (size cap, 103.0 GB)", out)
+
+    async def test_an_evicting_box_refuses_jobs_with_75_and_the_eviction_line(self):
+        self.paths.preempt.parent.mkdir(parents=True)
+        self.paths.preempt.write_text('{"event_id": "e", "not_before": "soon"}')
+        self.scheduler.check_eviction()
+        code, out = await asyncio.to_thread(self.cli, ["run", "--base", "abc", "--bundle-stdin", "--", "true"], b"B")
+        self.assertEqual(code, 75)
+        self.assertTrue(out.decode().splitlines()[-1].startswith("devbox: evicted"), out)
+        self.assertEqual(list(self.paths.incoming.iterdir()), [])
+
+        code, out = await asyncio.to_thread(self.cli, ["status"])
+        self.assertIn(b"evicting: Azure is taking this Spot VM back (not before soon)", out)
+
+    async def test_a_running_job_evicted_mid_run_exits_75(self):
+        task = asyncio.create_task(asyncio.to_thread(self.cli, ["run", "--base", "abc", "--", "work", "a"]))
+        await self.runner.started("a")
+        self.paths.preempt.parent.mkdir(parents=True)
+        self.paths.preempt.write_text("{}")
+        self.scheduler.check_eviction()
+        code, out = await asyncio.wait_for(task, 10)
+        self.assertEqual(code, 75)
+        self.assertEqual(out.decode().splitlines()[-1], "devbox: evicted")
+        self.runner.finish("a")

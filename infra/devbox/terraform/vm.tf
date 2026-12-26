@@ -42,6 +42,15 @@ resource "azurerm_linux_virtual_machine" "box" {
   disk_controller_type = "NVMe"
   tags                 = local.tags
 
+  # Spot (var.spot): about a fifth of the price. Azure may take the VM back
+  # when it needs the capacity; it then deallocates it like the idle stop
+  # does, so the disks and the public IP stay. A max price of -1 means up
+  # to the regular price, so the price alone never evicts it. Changing
+  # var.spot replaces the VM (README, "Spot VM").
+  priority        = var.spot ? "Spot" : "Regular"
+  eviction_policy = var.spot ? "Deallocate" : null
+  max_bid_price   = var.spot ? -1 : null
+
   admin_ssh_key {
     username   = var.admin_username
     public_key = var.admin_ssh_public_key

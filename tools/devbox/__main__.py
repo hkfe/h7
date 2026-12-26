@@ -23,6 +23,19 @@ from . import setup as setup_cmd  # noqa: E402
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 UP_TIMEOUT = 300
 POLL_INTERVAL = 5
+# The VM is a Spot VM (infra/devbox/terraform, "Spot VM"). With no capacity
+# for it, starting fails; devbox retries with backoff for this long.
+CAPACITY_WAIT = 15 * 60
+CAPACITY_DELAYS = (30, 60, 120)
+# A start Azure accepted can still fail for capacity a little later; that
+# shows in the instance view. Not read sooner than this after the start, so
+# an older failure is not taken for this one.
+START_GRACE = 30
+# A job lost to an eviction is re-submitted at most this many times in a row.
+REQUEUE_TRIES = 3
+# How long to wait for an evicted VM to finish deallocating before starting it.
+EVICT_STOP_WAIT = 300
+STOPPED = ("deallocated", "stopped")
 
 
 def run_sops(argv):
@@ -68,22 +81,71 @@ def say(deps, message):
     deps.err.flush()
 
 
+class Capacity:
+    """Waits between starts while Azure has no capacity for the VM, with
+    backoff, until CAPACITY_WAIT has passed."""
+
+    def __init__(self, deps):
+        self.deps = deps
+        self.deadline = deps.clock() + CAPACITY_WAIT
+        self.tries = 0
+
+    def wait(self, code):
+        delay = CAPACITY_DELAYS[min(self.tries, len(CAPACITY_DELAYS) - 1)]
+        self.tries += 1
+        left = self.deadline - self.deps.clock()
+        if left < delay:
+            raise DevboxError(
+                "Azure has no capacity for the Spot VM in its region right now (%s), still after %d minutes "
+                "of retrying. Try again later, push and let CI build, or use --fallback-local."
+                % (code, CAPACITY_WAIT // 60)
+            )
+        say(self.deps, "Azure has no capacity for the Spot VM right now (%s); trying again in %d s "
+                       "(giving up in %d min)" % (code, delay, max(left // 60, 1)))
+        self.deps.sleep(delay)
+
+
+def start_vm(client, deps, capacity):
+    """Starts the VM, retrying while Azure has no capacity for it. Returns
+    when Azure accepted the start."""
+    while True:
+        try:
+            client.start()
+            return
+        except azure.AzureError as error:
+            if not azure.no_capacity(error.code):
+                raise
+            capacity.wait(error.code)
+
+
 def bring_up(cfg, deps, accept_new=False):
     """Start the VM if it is not running, then wait until it answers over
-    Tailscale. Raises DevboxError after `deps.up_timeout` seconds. With
+    Tailscale. Raises DevboxError after `deps.up_timeout` seconds, or when
+    Azure has had no capacity for the VM for CAPACITY_WAIT seconds. With
     `accept_new`, ssh adds the box's host key to known_hosts if it has none
     for it yet (a changed key is still refused)."""
     box = remote.Remote(cfg.get("tailscale_host"), deps, accept_new=accept_new)
     client = azure.Azure(cfg, deps.opener, clock=deps.clock)
     state = client.power_state()
+    started = None
+    capacity = Capacity(deps)
     if state != "running":
         say(deps, "VM is %s; starting it" % state)
-        client.start()
+        start_vm(client, deps, capacity)
+        started = deps.clock()
     deadline = deps.clock() + deps.up_timeout
     while True:
         if box.reachable():
             say(deps, "up")
             return box
+        if started is not None and deps.clock() - started >= START_GRACE:
+            power, failure = client.state()
+            if failure and azure.no_capacity(failure[0]) and power in STOPPED:
+                capacity.wait(failure[0])
+                start_vm(client, deps, capacity)
+                started = deps.clock()
+                deadline = started + deps.up_timeout
+                continue
         if deps.clock() >= deadline:
             raise DevboxError(
                 "the VM did not answer over Tailscale within %d seconds (Azure power state: %s). "
@@ -91,6 +153,56 @@ def bring_up(cfg, deps, accept_new=False):
                 % (deps.up_timeout, client.power_state())
             )
         deps.sleep(deps.poll_interval)
+
+
+def vm_up(client):
+    """False only when Azure says the VM is stopped or on its way there.
+    An Azure error counts as up, so it never triggers a re-submit."""
+    try:
+        return client.power_state() not in STOPPED + ("deallocating", "stopping")
+    except DevboxError:
+        return True
+
+
+def wait_until_stopped(client, deps):
+    """After an eviction notice, waits (up to EVICT_STOP_WAIT) until Azure
+    has deallocated the VM, so the next start is not refused. If Azure
+    cancelled the eviction, the VM stays up and the job goes to it again."""
+    deadline = deps.clock() + EVICT_STOP_WAIT
+    while deps.clock() < deadline:
+        try:
+            if client.power_state() in STOPPED:
+                return
+        except DevboxError:
+            pass
+        deps.sleep(deps.poll_interval)
+
+
+def run_requeued(cfg, box, shipment, command, args, deps):
+    """Runs the job. When the box loses it (a Spot eviction, or the VM
+    stopped under it), starts the box again and re-submits, up to
+    REQUEUE_TRIES times in a row."""
+    client = azure.Azure(cfg, deps.opener, clock=deps.clock)
+    tries = 0
+    while True:
+        code, outcome, job_id = box.run_job_outcome(
+            shipment, command, backend=args.backend, timeout=args.timeout, still_up=lambda: vm_up(client))
+        if outcome == "done" or (outcome == "lost" and vm_up(client)):
+            return code
+        job = "job %s" % job_id if job_id else "the job"
+        if outcome == "evicted":
+            why = "Azure is evicting the Spot VM, which stopped %s" % job
+        else:
+            why = "the VM stopped under %s (a Spot eviction or the uptime cap)" % job
+        if tries == REQUEUE_TRIES:
+            say(deps, "%s; it was re-submitted %d times already, giving up. Try again later, or push and "
+                      "let CI build" % (why, REQUEUE_TRIES))
+            return DEVBOX_ERROR
+        tries += 1
+        say(deps, "%s; re-queueing it: starting the box again and re-submitting (try %d of %d)"
+                  % (why, tries, REQUEUE_TRIES))
+        wait_until_stopped(client, deps)
+        box = bring_up(cfg, deps)
 
 
 def cmd_up(args, deps):
@@ -146,7 +258,7 @@ def cmd_run(args, deps):
         say(deps, str(error))
         say(deps, "use --fallback-local for one small local slot, or push and let CI build")
         return DEVBOX_ERROR
-    return box.run_job(shipment, command, backend=args.backend, timeout=args.timeout)
+    return run_requeued(cfg, box, shipment, command, args, deps)
 
 
 def cmd_ci(args, deps):

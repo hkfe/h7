@@ -218,7 +218,8 @@ gh api -X POST repos/hkfe/h7/actions/runs/<run id>/pending_deployments -F "envir
 
 ## Costs and budget
 
-- About 1.99 EUR per running hour and about 90 EUR a month while off
+- About 0.42 EUR per running hour (a Spot VM; 1.99 EUR as a regular VM,
+  see the terraform README's "Spot VM") and about 90 EUR a month while off
   (disks and the public IP). The box stops itself after 5 minutes idle
   and after 12 hours up.
 - Where to look: Azure portal > Resource groups > `h7-devbox` > Cost

@@ -21,7 +21,9 @@ class TempBox(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.tmp = Path(self._dir.name)
         # tmp stands in for /tmp, so no test sweeps the real one.
-        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp")
+        self.paths = Paths(
+            root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp", preempt=self.tmp / "spot" / "preempt"
+        )
         self.paths.ensure()
         self.paths.tmp.mkdir()
 
@@ -34,7 +36,9 @@ class AsyncTempBox(unittest.IsolatedAsyncioTestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.tmp = Path(self._dir.name)
         # tmp stands in for /tmp, so no test sweeps the real one.
-        self.paths = Paths(root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp")
+        self.paths = Paths(
+            root=self.tmp / "srv", run=self.tmp / "run", tmp=self.tmp / "tmp", preempt=self.tmp / "spot" / "preempt"
+        )
         self.paths.ensure()
         self.paths.tmp.mkdir()
 

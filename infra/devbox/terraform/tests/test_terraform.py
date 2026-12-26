@@ -129,6 +129,38 @@ class SafetyTest(unittest.TestCase):
         attach = blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment")["data"]
         self.assertRegex(attach, r"lun\s*=\s*1\n")
 
+    def test_vm_is_spot_by_default_and_can_switch_back(self):
+        # Spot: about 0.42 instead of 1.99 EUR an hour. Deallocate on
+        # eviction (disks and IP stay) and a max price of -1 (up to the
+        # regular price), so only capacity can evict it, never the price.
+        var = blocks(self.tf, "variable")["spot"]
+        self.assertRegex(var, r"type\s*=\s*bool")
+        self.assertRegex(var, r"default\s*=\s*true")
+        vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
+        self.assertRegex(vm, r'priority\s*=\s*var\.spot \? "Spot" : "Regular"')
+        self.assertRegex(vm, r'eviction_policy\s*=\s*var\.spot \? "Deallocate" : null')
+        self.assertRegex(vm, r"max_bid_price\s*=\s*var\.spot \? -1 : null")
+        self.assertNotIn('"Delete"', vm)
+        # Changing priority replaces the VM: the data disk must not go with it.
+        disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
+        self.assertNotIn("azurerm_linux_virtual_machine", disk)
+        self.assertRegex(disk, r"prevent_destroy\s*=\s*true")
+
+    def test_spot_eviction_watcher_is_on_the_box(self):
+        flake = read(TF_DIR.parent / "nixos" / "flake.nix")
+        self.assertIn("./modules/spot.nix", flake)
+        spot = read(TF_DIR.parent / "nixos" / "modules" / "spot.nix")
+        self.assertIn("/metadata/scheduledevents?api-version=", spot)
+        self.assertIn('select(.EventType == "Preempt")', spot)
+        self.assertIn("DEVBOX_PREEMPT = cfg.markerFile", spot)
+        self.assertIn('RuntimeDirectoryMode = "0755"', spot)
+
+    def test_readme_says_what_the_spot_switch_replaces(self):
+        readme = read(TF_DIR / "README.md")
+        section = readme[readme.index("## Spot VM") :]
+        for what in ("OS disk", "role assignments", "data disk", "quota", "Low-priority"):
+            self.assertIn(what, section)
+
     def test_host_key_is_in_the_user_data(self):
         # The NixOS side reads the host key from IMDS userData (identity.nix);
         # custom_data only reaches Ubuntu.

@@ -7,7 +7,12 @@ job keeps running there, so devbox reattaches with `devbox-job attach <id>`
 (up to 3 times) and skips the output it already showed. `devbox-job`
 writes everything to stdout, so ssh's stderr is kept apart: it never
 counts as job output, and a command that itself exits 255 (with no ssh
-complaint) is not mistaken for a dropped connection."""
+complaint) is not mistaken for a dropped connection.
+
+A job the box lost to a Spot eviction ends with exit code 75 and
+`devbox: evicted` as its last line (infra/devbox/scheduler); `run_job_outcome`
+reports that as "evicted", and a connection that stays lost as "lost", so
+`devbox run` can start the box again and re-submit."""
 
 import base64
 import codecs
@@ -22,6 +27,8 @@ from . import DevboxError
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SSH_DROPPED = 255
+EXIT_EVICTED = 75
+EVICTED_LINE = b"devbox: evicted"
 REATTACH_TRIES = 3
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"]
 PROBE_OPTIONS = ["-o", "ConnectTimeout=10"]
@@ -181,6 +188,26 @@ class Tracker:
             self.body_bytes += len(data)
 
 
+class Tail:
+    """Keeps the last bytes of a stream, to read its last line."""
+
+    def __init__(self, keep=1024):
+        self.keep = keep
+        self.data = b""
+
+    def feed(self, chunk):
+        self.data = (self.data + chunk)[-self.keep:]
+
+    def last_line(self):
+        return self.data.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+
+
+def evicted(code, tail):
+    """True when `devbox-job` said the box lost the job (exit 75 and the
+    eviction line last), not when the command itself exited 75."""
+    return code == EXIT_EVICTED and tail.last_line().startswith(EVICTED_LINE)
+
+
 class Skipper:
     """Passes a replayed log through, dropping the first `skip` bytes."""
 
@@ -252,26 +279,51 @@ class Remote:
         return self._ssh(["devbox-job", "attach", job_id], out or self.write)
 
     def run_job(self, shipment, command, backend=None, timeout=None):
+        return self.run_job_outcome(shipment, command, backend, timeout)[0]
+
+    def run_job_outcome(self, shipment, command, backend=None, timeout=None, still_up=None):
+        """Runs the job, reattaching after a dropped connection. Returns
+        (exit code, outcome, job id): outcome is "done", "evicted" (the box
+        lost the job to a Spot eviction) or "lost" (the connection stayed
+        lost). `still_up()`, when given, is asked before each reattach; once
+        it says the VM is gone, reattaching stops."""
         remote_argv = job_argv(shipment, command, backend, timeout)
         tracker = Tracker()
+        tail = Tail()
 
         def out(chunk):
             tracker.feed(chunk)
+            tail.feed(chunk)
             self.write(chunk)
+
+        def result(code, stderr):
+            if evicted(code, tail):
+                return code, "evicted", tracker.job_id
+            if connection_lost(code, stderr):
+                return code, "lost", tracker.job_id
+            return code, "done", tracker.job_id
 
         code, stderr = self._ssh(remote_argv, out, stdin=shipment.bundle)
         if tracker.job_id is None or not connection_lost(code, stderr):
-            return code
+            return result(code, stderr)
         shown = tracker.body_bytes
         for attempt in range(1, REATTACH_TRIES + 1):
+            if still_up is not None and not still_up():
+                return result(code, stderr)
             self.deps.err.write("devbox: connection lost, reattaching to job %s (try %d of %d)\n"
                                 % (tracker.job_id, attempt, REATTACH_TRIES))
             self.deps.err.flush()
             skipper = Skipper(shown, self.write)
-            code, stderr = self._attach(tracker.job_id, skipper)
+
+            def replay(chunk):
+                skipper(chunk)
+                tail.feed(chunk)
+
+            code, stderr = self._attach(tracker.job_id, replay)
             shown += skipper.forwarded
             if not connection_lost(code, stderr):
-                return code
-        self.deps.err.write("devbox: gave up reattaching; the job may still be running: "
-                            "devbox logs %s\n" % tracker.job_id)
-        return code
+                return result(code, stderr)
+        if still_up is None or still_up():
+            self.deps.err.write("devbox: gave up reattaching; the job may still be running: "
+                                "devbox logs %s\n" % tracker.job_id)
+        return result(code, stderr)

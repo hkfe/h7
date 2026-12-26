@@ -40,6 +40,7 @@
           ./modules/scheduler.nix
           ./modules/tailscale.nix
           ./modules/idle-stop.nix
+          ./modules/spot.nix
         ];
       };
 

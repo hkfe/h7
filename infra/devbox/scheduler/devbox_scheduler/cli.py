@@ -12,7 +12,9 @@ each slot's state: busy, idle, clean-pending or cleaning.
 
 `run` prints `devbox: job <id>`, then `devbox: queued, position <n>`
 lines while waiting, then the command's output live, and exits with the
-command's code: 124 on timeout, 125 for devbox errors.
+command's code: 124 on timeout, 125 for devbox errors. A job the box lost
+(a Spot eviction, see server.py) exits 75 with `devbox: evicted` as the
+last line, which tells the client to start the box again and re-submit.
 """
 
 import argparse
@@ -24,7 +26,7 @@ import sys
 import time
 
 from .config import BACKENDS, Paths
-from .jobs import EXIT_DEVBOX, valid_job_id
+from .jobs import EVICTED_LINE, EXIT_DEVBOX, EXIT_EVICTED, valid_job_id
 
 
 def parse(argv):
@@ -57,6 +59,10 @@ def parse(argv):
 
 class DevboxError(Exception):
     pass
+
+
+class Evicted(Exception):
+    """The scheduler refused the job: Azure is evicting the VM."""
 
 
 def _say(out, text):
@@ -121,6 +127,9 @@ def follow(paths, job_id, out, sleep=time.sleep, poll=0.2):
             offset += len(chunk)
         if status.get("state") == "done":
             code = status.get("exit_code")
+            if status.get("evicted") and code == EXIT_EVICTED:
+                out.write(f"{EVICTED_LINE}\n".encode())
+                out.flush()
             return code if isinstance(code, int) else EXIT_DEVBOX
         sleep(poll)
 
@@ -165,6 +174,8 @@ def _read_run_events(stream, out):
             _say(out, f"queued, position {event['position']}")
         elif kind in ("started", "done"):
             break
+        elif kind == "evicted":
+            raise Evicted(event.get("message", "Azure is evicting the VM"))
         elif kind == "error":
             raise DevboxError(event.get("message", "the scheduler refused the job"))
     return job_id
@@ -207,6 +218,12 @@ def cmd_status(args, paths, out):
         lines.append(f"last cleanup: {last['reason']}, freed {last['freed_gb']} GB: {', '.join(last['removed'])}")
     idle = status["idle_seconds"]
     lines.append("idle: no, busy" if idle is None else f"idle: {idle} s")
+    evicting = status.get("evicting")
+    if evicting:
+        lines.append(
+            f"evicting: Azure is taking this Spot VM back (not before {evicting.get('not_before')}); "
+            "no new jobs start"
+        )
     out.write(("\n".join(lines) + "\n").encode())
     out.flush()
     return 0
@@ -247,6 +264,10 @@ def main(argv=None, stdin=None, stdout=None, env=None, poll=0.2):
         if args.cmd == "clean":
             return cmd_clean(args, paths, out)
         return cmd_status(args, paths, out)
+    except Evicted as e:
+        out.write(f"{EVICTED_LINE}: {e}\n".encode())
+        out.flush()
+        return EXIT_EVICTED
     except DevboxError as e:
         _say(out, f"error: {e}")
         return EXIT_DEVBOX
