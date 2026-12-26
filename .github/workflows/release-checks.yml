@@ -90,13 +90,20 @@ jobs:
             echo "::error::tests/e2e-06 is absent from this ref, so the e2e release scenarios cannot run. A release needs them: land tests/e2e-06 (crate h7-e2e) first."
             exit 1
           fi
+      # The shared `rust` cache ci saves on staging, read only.
       - uses: ./.github/actions/rust
-        with:
-          cache-key: release-checks
       - name: Build fake-claude
         run: cargo build --locked -p fake-claude
+      # An empty run covers nothing, so it is red: at least one scenario
+      # must run and pass.
       - name: The e2e scenarios
-        run: cargo test --locked -p h7-e2e -- --ignored
+        run: |
+          set -euo pipefail
+          cargo test --locked -p h7-e2e -- --ignored 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/e2e.log"; then
+            echo "::error::cargo test -p h7-e2e ran no scenario on this ref. A release needs the tests/e2e-06 scenarios to run: land them first."
+            exit 1
+          fi
 
   # Every soak script in the server tree (server/**/soak.sh), side by side,
   # for SOAK_MINUTES each. None on the ref is a notice, not a failure: the
@@ -125,6 +132,7 @@ jobs:
           find server -type f -name soak.sh | sort > "$RUNNER_TEMP/soaks.txt"
           if [ ! -s "$RUNNER_TEMP/soaks.txt" ]; then
             echo "::notice::No server/**/soak.sh on this ref: nothing to soak."
+            echo "soak: none on this ref, so this green leg covered nothing." >> "$GITHUB_STEP_SUMMARY"
             echo "any=false" >> "$GITHUB_OUTPUT"
           else
             cat "$RUNNER_TEMP/soaks.txt"
@@ -132,14 +140,15 @@ jobs:
           fi
       - uses: ./.github/actions/rust
         if: steps.find.outputs.any == 'true'
-        with:
-          cache-key: release-checks
       - name: Soak
         if: steps.find.outputs.any == 'true'
         run: |
           set -uo pipefail
-          # The wire chaos soak reads its length in seconds.
+          # The wire chaos soak reads its length in seconds, and writes its
+          # failing seeds and their logs where the next step uploads them.
           export H7_CHAOS_SECS=$((SOAK_MINUTES * 60))
+          export H7_CHAOS_FAILS="$GITHUB_WORKSPACE/target/chaos-failures.txt"
+          export H7_CHAOS_LOGS="$GITHUB_WORKSPACE/target/chaos-logs"
           n=0
           pids=()
           while IFS= read -r script; do
@@ -158,10 +167,23 @@ jobs:
             if [ "$status" = failed ]; then echo "::error::$name failed"; fi
           done
           exit "$failed"
+      # A soak that fails on one OS only has no other place to be read.
+      - name: Keep the failing soaks' seeds and logs
+        if: failure() && steps.find.outputs.any == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-${{ matrix.os }}
+          path: |
+            target/chaos-failures.txt
+            target/chaos-logs/
+            ${{ runner.temp }}/soak-*.log
+          if-no-files-found: ignore
 
   # The install scripts against a fake release, on the 3 OS.
   installers:
     uses: ./.github/workflows/install.yml
+    with:
+      ref: ${{ inputs.ref }}
     permissions:
       contents: read
 
@@ -173,10 +195,13 @@ jobs:
     needs: installers
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/upgrade.yml
+    with:
+      ref: ${{ inputs.ref }}
     permissions:
       contents: read
 
-  # The one check to require: green only when every job above passed.
+  # Green only when every job above passed. Tag release reads this check on
+  # the merged release PR's head and tags nothing without a green one.
   release-checks:
     if: always()
     needs: [nightly-clear, e2e, soak, installers, upgrade]

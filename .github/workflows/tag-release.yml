@@ -20,6 +20,7 @@ permissions:
   pull-requests: write # open the back-merge pull request
   actions: write # start CI on the back-merge branch
   issues: read # the nightly block lists open `nightly` issues
+  checks: read # the release PR's `release-checks` result
 
 # One release at a time, and never cancel one halfway.
 concurrency:
@@ -70,6 +71,23 @@ jobs:
             echo "$open"
             exit 1
           fi
+          # Layer 3 must be green on the release PR (RELEASING.md, "Release
+          # checks (layer 3)"): a green `release-checks` check on the head of
+          # the pull request this push merged. Any green run on that commit
+          # counts; it is the same code. Re-run this workflow once it is green.
+          head="$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.base.ref == "master" and .merged_at != null)] | first | .head.sha // empty')"
+          if [ -z "$head" ]; then
+            echo "::error::$GITHUB_SHA merged no pull request into master, so it has no release checks: $tag is not tagged."
+            exit 1
+          fi
+          green="$(gh api "repos/$GH_REPO/commits/$head/check-runs?check_name=release-checks&filter=all" \
+            --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+          if [ "$green" = 0 ]; then
+            echo "::error::No green release-checks on the release PR head $head: $tag is not tagged. Make Release checks green on the PR (re-run it), then re-run this workflow."
+            exit 1
+          fi
+          echo "release-checks is green on the release PR head $head."
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "$tag" -m "Release $tag" "$GITHUB_SHA"

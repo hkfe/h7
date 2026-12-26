@@ -29,6 +29,12 @@ on:
         description: "Release tag to upgrade from (must be an ancestor of the ref)"
         default: v0.2.1
   workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check out (default: the caller's ref)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -54,6 +60,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
@@ -67,7 +74,11 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           FROM: ${{ inputs.from || 'v0.2.1' }}
+          REF: ${{ inputs.ref }}
         run: |
+          # A caller's ref (Release checks) is what was checked out: test
+          # that commit, not the one the run started on.
+          if [ -n "$REF" ]; then HEAD_SHA="$(git rev-parse HEAD)"; fi
           # Forward slashes: bash and the native programs (git, python) both
           # read D:/a/_temp/... on Windows.
           tmp="${RUNNER_TEMP//\\//}"

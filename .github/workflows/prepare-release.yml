@@ -189,8 +189,13 @@ jobs:
           # Layer 3 (e2e, soaks, installers on Linux, Windows and macOS, and
           # the nightly block again), the same way. A branch cut before
           # release-checks.yml existed has none to start.
+          # The dispatch needs release-checks.yml on the default branch too;
+          # until it is there, it fails, and the release checks are started
+          # by hand.
           if [ -f .github/workflows/release-checks.yml ]; then
-            gh workflow run release-checks.yml --ref "$branch" -f ref="$branch"
+            if ! gh workflow run release-checks.yml --ref "$branch" -f ref="$branch"; then
+              echo "::warning::Could not start Release checks on $branch: start it by hand."
+            fi
           else
             echo "::warning::$branch has no release-checks.yml: it predates the release checks."
           fi
