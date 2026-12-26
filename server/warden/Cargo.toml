@@ -17,7 +17,12 @@ zeroize.workspace = true
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
+criterion.workspace = true
 tempfile.workspace = true
+
+[[bench]]
+name = "check"
+harness = false
 
 [lints]
 workspace = true
