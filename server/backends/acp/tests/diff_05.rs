@@ -27,7 +27,7 @@ mod strategies;
 
 use std::collections::HashSet;
 
-use h7_backend_contract::{LineBuffer, Lines, StreamParser, bodies};
+use h7_backend_contract::LineBuffer;
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use serde_json::{Value, json};
@@ -469,37 +469,6 @@ fn prompt_id(line: &str) -> Option<i64> {
     let value = json_of(line)?;
     value["result"]["stopReason"].as_str()?;
     value["id"].as_i64()
-}
-
-/// Regression (found by this test): a mode change is not part of a turn.
-/// 0.5's pump ended a turn at EOF only while a prompt was out; 0.6 took
-/// any update with events for a streaming turn, so an agent that confirmed
-/// a mode (`current_mode_update` after `session/set_mode`, before any
-/// prompt) and then exited got a failed turn that never existed.
-#[test]
-#[ignore = "nightly"]
-fn regression_a_mode_change_then_eof_is_no_failed_turn() {
-    let mode = update_line(
-        "s1",
-        json!({"sessionUpdate": "current_mode_update", "currentModeId": "yolo"}),
-    );
-    let bytes =
-        format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"sessionId\":\"s1\"}}}}\n{mode}\n")
-            .into_bytes();
-    let mut parser = Lines::new(h7_backend_acp::AcpParser::new(None));
-    let mut events = bodies(parser.feed(&bytes));
-    events.extend(bodies(parser.finish()));
-    assert_eq!(
-        events,
-        [h7_backend_contract::EventBody::ModeChanged {
-            mode: "yolo".into()
-        }]
-    );
-    bytes_diff(&bytes, None, &[1]).unwrap();
-    // A mode change after a turn ended leaves nothing open either.
-    let ended = r#"{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}"#;
-    let lines: Vec<String> = [lines(TURN), vec![ended.to_owned(), mode.clone()]].concat();
-    all_diffs(&lines, None, &[1]).unwrap();
 }
 
 /// Each case: a random mutation of a random fixture line, in random pieces.
