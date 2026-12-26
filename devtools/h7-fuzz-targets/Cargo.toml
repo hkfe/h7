@@ -17,7 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+bytes.workspace = true
+# tests/seeds_kernel.rs includes server/kernel/fuzz/checks.rs.
+h7-kernel = { path = "../../server/kernel" }
 toml.workspace = true
 
 [lints]
