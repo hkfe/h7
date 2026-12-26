@@ -20,17 +20,22 @@ pub struct ProviderModel {
     /// The name to show.
     pub label: String,
     /// A line about the model, as the provider words it; may be empty.
+    #[serde(default)]
     pub help: String,
     /// Offered only by its id, not in pickers.
+    #[serde(default)]
     pub hidden: bool,
     /// Takes images.
+    #[serde(default)]
     pub images: bool,
     /// The provider's default model.
+    #[serde(default)]
     pub is_default: bool,
     /// Context window in tokens, when the provider says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     /// What the user can choose for this model.
+    #[serde(default)]
     pub options: Vec<ModelOption>,
 }
 
@@ -42,9 +47,11 @@ pub struct ModelOption {
     /// `effort`, `mode`, or the provider's own id of the option.
     pub id: String,
     pub label: String,
+    #[serde(default)]
     pub help: String,
     pub kind: OptionKind,
     /// The allowed values of a `choice` option; empty for other kinds.
+    #[serde(default)]
     pub choices: Vec<OptionChoice>,
     /// The provider's default value, when it says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +76,7 @@ pub enum OptionKind {
 pub struct OptionChoice {
     pub value: String,
     pub label: String,
+    #[serde(default)]
     pub help: String,
 }
 
@@ -77,6 +85,7 @@ pub struct OptionChoice {
 pub struct ProviderCommand {
     /// Without the leading `/`.
     pub name: String,
+    #[serde(default)]
     pub description: String,
     /// What goes after the name, as the provider words it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -84,12 +93,17 @@ pub struct ProviderCommand {
     pub source: CommandSource,
 }
 
-/// Where a provider's command comes from.
+/// Where a provider's command comes from, inside the provider. A hint
+/// only: the catalog service maps EVERY backend command, whatever its
+/// `CommandSource`, to `source = skill:<provider>` in `catalog/commands`.
+/// None of these is H7's own `builtin` source (commands built into H7),
+/// so a backend command never outranks an H7 or plugin command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandSource {
-    /// Built into the agent CLI.
-    Builtin,
+    /// Built into the agent CLI (for example its own `/compact`); not
+    /// built into H7.
+    Agent,
     /// A skill.
     Skill,
     /// The user's own command (their home directory).
@@ -102,9 +116,10 @@ pub enum CommandSource {
 
 /// `models` made fit to report as one whole list: drops models and
 /// options with an empty id, drops repeated model ids and repeated option
-/// ids within a model (the first one wins), clears a `choice` default that
-/// is not among its choices, and keeps only the first `is_default`. Each
-/// fix comes back as one warning notice with a code; order is kept.
+/// ids within a model (the first one wins), gives a model with an empty
+/// label its id as label, clears a `choice` default that is not among its
+/// choices, and keeps only the first `is_default`. Each fix comes back as
+/// one warning notice with a code; order is kept.
 pub fn tidy(models: Vec<ProviderModel>) -> (Vec<ProviderModel>, Vec<EventBody>) {
     let mut notices = Vec::new();
     let mut seen = HashSet::new();
@@ -130,6 +145,16 @@ pub fn tidy(models: Vec<ProviderModel>) -> (Vec<ProviderModel>, Vec<EventBody>) 
                 ),
             ));
             continue;
+        }
+        if model.label.trim().is_empty() {
+            notices.push(EventBody::warn(
+                codes::CATALOG_NO_LABEL,
+                format!(
+                    "The backend listed model \"{}\" with no name; its id is shown instead.",
+                    model.id
+                ),
+            ));
+            model.label = model.id.clone();
         }
         if model.is_default {
             if has_default {
@@ -195,4 +220,41 @@ fn tidy_options(
         kept.push(option);
     }
     kept
+}
+
+/// `commands` made fit to report as one whole list: strips one leading
+/// `/` from each name, drops commands with an empty name, and drops
+/// repeated names (the first one wins). Each fix that drops a command
+/// comes back as one warning notice with a code; order is kept.
+pub fn tidy_commands(commands: Vec<ProviderCommand>) -> (Vec<ProviderCommand>, Vec<EventBody>) {
+    let mut notices = Vec::new();
+    let mut seen = HashSet::new();
+    let mut kept = Vec::with_capacity(commands.len());
+    for mut command in commands {
+        if let Some(name) = command.name.strip_prefix('/') {
+            command.name = name.to_owned();
+        }
+        if command.name.trim().is_empty() {
+            notices.push(EventBody::warn(
+                codes::CATALOG_EMPTY_ID,
+                format!(
+                    "The backend listed a command with no name (\"{}\"); it is left out.",
+                    command.description
+                ),
+            ));
+            continue;
+        }
+        if !seen.insert(command.name.clone()) {
+            notices.push(EventBody::warn(
+                codes::CATALOG_DUPLICATE,
+                format!(
+                    "The backend listed command \"/{}\" more than once; the first one is kept.",
+                    command.name
+                ),
+            ));
+            continue;
+        }
+        kept.push(command);
+    }
+    (kept, notices)
 }

@@ -27,3 +27,5 @@ pub const CATALOG_DUPLICATE: &str = "h7/backend_catalog_duplicate";
 pub const CATALOG_BAD_DEFAULT: &str = "h7/backend_catalog_bad_default";
 /// More than one model marked as the default; only the first one stays.
 pub const CATALOG_MANY_DEFAULTS: &str = "h7/backend_catalog_many_defaults";
+/// A model the backend listed with no name; its id is shown instead.
+pub const CATALOG_NO_LABEL: &str = "h7/backend_catalog_no_label";
