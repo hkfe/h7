@@ -417,7 +417,7 @@ async fn second_store_on_the_same_dir_is_refused() {
     let _s = LogStore::open(dir.path(), opts(10)).unwrap();
     assert!(matches!(
         LogStore::open(dir.path(), opts(10)),
-        Err(StoreError::Locked { .. })
+        Err(StoreError::Locked { path }) if path == dir.path()
     ));
 }
 
