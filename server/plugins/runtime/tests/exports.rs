@@ -32,11 +32,15 @@ fn export_lists_functions_and_copies_data() {
     let (mut vm, _rx) = make(&[]);
     vm.run(Entry::Load, |lua| {
         exports::set_version(lua, "1.2.0");
-        lua.load("h7:GetService('Plugins'):Export({ Branch = function() return 'main' end, Limit = 3 })")
-            .exec()
+        lua.load(
+            "h7:GetService('Plugins'):Export({ Branch = function() return 'main' end, Limit = 3 })",
+        )
+        .exec()
     })
     .unwrap();
-    let l = vm.run(Entry::Event, |lua| Ok(exports::listing(lua))).unwrap();
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
     assert_eq!(l.version, "1.2.0");
     assert_eq!(l.functions, ["Branch"]);
     assert_eq!(
@@ -48,7 +52,9 @@ fn export_lists_functions_and_copies_data() {
 #[test]
 fn a_plugin_that_exported_nothing_lists_an_empty_object() {
     let (mut vm, _rx) = make(&[]);
-    let l = vm.run(Entry::Event, |lua| Ok(exports::listing(lua))).unwrap();
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
     assert!(l.functions.is_empty());
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&l.data).unwrap(),
@@ -79,7 +85,9 @@ fn exporting_twice_or_a_live_value_is_refused() {
     assert!(err.to_string().contains("h7/bad_argument"), "{err}");
     assert!(err.to_string().contains("live value"), "{err}");
     // A failed Export keeps nothing.
-    let l = vm.run(Entry::Event, |lua| Ok(exports::listing(lua))).unwrap();
+    let l = vm
+        .run(Entry::Event, |lua| Ok(exports::listing(lua)))
+        .unwrap();
     assert!(l.functions.is_empty());
 }
 
@@ -186,8 +194,10 @@ fn serve_runs_the_function_and_answers_and_an_error_answers_call_failed() {
         .exec()
     })
     .unwrap();
-    vm.run(Entry::Event, |lua| exports::serve(lua, 7, "Add", "[2, 3]", 0))
-        .unwrap();
+    vm.run(Entry::Event, |lua| {
+        exports::serve(lua, 7, "Add", "[2, 3]", 0)
+    })
+    .unwrap();
     vm.deliver();
     assert_eq!(
         rx.try_recv().unwrap(),
@@ -215,8 +225,10 @@ fn serve_runs_the_function_and_answers_and_an_error_answers_call_failed() {
     );
     assert!(faults.iter().all(|f| !f.counts()));
     // A refusal answers at once, without deliver.
-    vm.run(Entry::Event, |lua| exports::serve(lua, 9, "Missing", "[]", 0))
-        .unwrap();
+    vm.run(Entry::Event, |lua| {
+        exports::serve(lua, 9, "Missing", "[]", 0)
+    })
+    .unwrap();
     let Outgoing::Answer {
         id: 9,
         result: Err(e),
@@ -350,9 +362,6 @@ fn copies_refuse_functions_cycles_and_depth() {
         .eval()
         .unwrap();
     assert!(exports::copy_of(&deep).unwrap_err().contains("deep"));
-    let cyc: mlua::Value = lua
-        .load("local t = {} t.self = t return t")
-        .eval()
-        .unwrap();
+    let cyc: mlua::Value = lua.load("local t = {} t.self = t return t").eval().unwrap();
     assert!(exports::copy_of(&cyc).is_err());
 }
