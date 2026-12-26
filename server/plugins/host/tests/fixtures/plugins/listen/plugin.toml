@@ -1,0 +1,8 @@
+schema = 3
+name = "listen"
+version = "1.0.0"
+description = "test"
+[services]
+plugins = { version = "^1" }
+[load]
+eager = true

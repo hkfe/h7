@@ -1,0 +1,376 @@
+//! Kernel doubles for the plugin actor tests (Plan 10 Task 14): a memory
+//! store, two gates (allow all, and a tool check like the Warden's), a
+//! notice sink, and stand-ins for Plan 7's service actors.
+
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use h7_identity::{KeyKind, Keypair, TrustedIssuers, verify};
+use h7_kernel::budget::RestartPolicy;
+use h7_kernel::gate::Gate;
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
+use h7_kernel::{
+    ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
+    Kernel, KernelConfig, Kind, Letter,
+};
+use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
+use h7_plugins_host::books::{Books, PluginNotices};
+use h7_plugins_runtime::rt::{About, Budgets, Pool};
+use h7_services_api::pb::common::{Call, Event, call::Target, event};
+use h7_services_api::{registry, rt};
+use prost::Message;
+
+/// What each test kernel stored: (actor, kind, taint, payload).
+#[derive(Default)]
+pub struct MemStore {
+    pub entries: Mutex<Vec<(Address, String, u32, Vec<u8>)>>,
+}
+
+impl MemStore {
+    pub fn kinds(&self, addr: &Address) -> Vec<String> {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, ..)| a == addr)
+            .map(|(_, k, ..)| k.clone())
+            .collect()
+    }
+
+    pub fn last(&self, addr: &Address, kind: &str) -> Option<Vec<u8>> {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(a, k, ..)| a == addr && k == kind)
+            .map(|(.., p)| p.clone())
+    }
+
+    pub fn taints(&self, addr: &Address) -> Vec<u32> {
+        self.entries
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(a, ..)| a == addr)
+            .map(|(_, _, t, _)| *t)
+            .collect()
+    }
+}
+
+impl ActorStore for MemStore {
+    fn append<'a>(
+        &'a self,
+        addr: &'a Address,
+        e: &'a NewEntry,
+    ) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
+        Box::pin(async move {
+            let mut v = self.entries.lock().unwrap();
+            v.push((addr.clone(), e.kind.clone(), e.taint, e.payload.to_vec()));
+            let mut head = ChainHead::genesis(addr);
+            head.seq = v.iter().filter(|(a, ..)| a == addr).count() as u64;
+            Ok(head)
+        })
+    }
+
+    fn head<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
+        Box::pin(async move { Ok(ChainHead::genesis(addr)) })
+    }
+
+    fn since<'a>(
+        &'a self,
+        _: &'a Address,
+        _: ChainHead,
+        _: usize,
+    ) -> BoxFuture<'a, Result<Since, StoreFault>> {
+        Box::pin(async move {
+            Err(StoreFault::failed(
+                "h7/internal",
+                std::io::Error::other("not in tests"),
+            ))
+        })
+    }
+
+    fn flush<'a>(&'a self, _: &'a Address) -> BoxFuture<'a, Result<(), StoreFault>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn evict(&self, _: &Address) -> bool {
+        true
+    }
+}
+
+pub struct AllowAll;
+
+impl Gate<Body> for AllowAll {
+    fn admit(
+        &self,
+        env: Envelope<Body>,
+        _: Option<(u64, [u8; 32])>,
+    ) -> Result<Envelope<Body>, (&'static str, String)> {
+        Ok(env)
+    }
+}
+
+/// The Warden's tool check for calls and stream opens: a grant that
+/// verifies under the node key, has not expired, and holds the tool
+/// Plan 5's registry names for the method. Clients are let through (the
+/// tests' callers have no grant), and `subscribe` too (Plan 7 names its tool).
+pub struct ToolGate {
+    pub trusted: TrustedIssuers,
+}
+
+impl Gate<Body> for ToolGate {
+    fn admit(
+        &self,
+        env: Envelope<Body>,
+        _: Option<(u64, [u8; 32])>,
+    ) -> Result<Envelope<Body>, (&'static str, String)> {
+        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) || env.from.kind() == Some("client")
+        {
+            return Ok(env);
+        }
+        let Body::Wire(bytes) = &env.payload else {
+            return Err(("h7/denied", "not a wire call".into()));
+        };
+        let Ok(Call {
+            target: Some(Target::Method(method)),
+            ..
+        }) = Call::decode(bytes.as_ref())
+        else {
+            return Err(("h7/denied", "not a call".into()));
+        };
+        if method == "subscribe" {
+            return Ok(env);
+        }
+        let service = if env.to.kind() == Some("plugin") {
+            "plugin".to_string()
+        } else {
+            env.to.id().unwrap_or_default().to_string()
+        };
+        let tool = registry::method(&service, &method)
+            .map(|m| m.requires.tool)
+            .ok_or(("h7/denied", format!("no {service}.{method}")))?;
+        let Grant::Token(token) = &env.grant else {
+            return Err(("h7/denied", "no grant".into()));
+        };
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let v = verify(token, &self.trusted, now).map_err(|e| ("h7/denied", e.to_string()))?;
+        if !v.effective.tools.allows(tool) {
+            return Err(("h7/denied", format!("the grant lacks {tool}")));
+        }
+        Ok(env)
+    }
+}
+
+/// Every notice the kernel and the host raised, after `PluginNotices`.
+#[derive(Default)]
+pub struct Notices(pub Mutex<Vec<Notice>>);
+
+impl NoticeSink for Notices {
+    fn notice(&self, n: Notice) {
+        self.0.lock().unwrap().push(n)
+    }
+}
+
+/// Polls `f` every 10 ms for up to 5 s.
+pub async fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..500 {
+        if let Some(v) = f() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/plugins")
+        .join(name)
+}
+
+pub fn addr(name: &str) -> Address {
+    format!("h7://you/laptop/plugin/{name}").parse().unwrap()
+}
+
+pub fn node() -> Address {
+    "h7://you/laptop".parse().unwrap()
+}
+
+pub struct Fx {
+    pub kernel: Kernel,
+    pub store: Arc<MemStore>,
+    pub notices: Arc<Notices>,
+    pub shared: Arc<Shared>,
+}
+
+pub enum Check {
+    AllowAll,
+    Tools,
+}
+
+/// A kernel with the plugin route registered and `names` loaded from the fixtures.
+pub fn start(names: &[&str]) -> Fx {
+    start_with(
+        names,
+        Check::AllowAll,
+        h7_plugins_host::grant::GRANT_LIFETIME,
+    )
+}
+
+pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx {
+    let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
+    let gate: Arc<dyn Gate<Body>> = match check {
+        Check::AllowAll => Arc::new(AllowAll),
+        Check::Tools => {
+            let mut trusted = TrustedIssuers::new();
+            trusted.trust(key.public());
+            Arc::new(ToolGate { trusted })
+        }
+    };
+    let store = Arc::new(MemStore::default());
+    let notices = Arc::new(Notices::default());
+    let books = Books::default();
+    let plugin_notices = PluginNotices::new(notices.clone(), books.clone());
+    let kernel = Kernel::start(
+        KernelConfig::new(store.clone(), gate).with_notices(plugin_notices.clone()),
+    )
+    .unwrap();
+    plugin_notices.attach(kernel.clone());
+    let mut specs = BTreeMap::new();
+    for n in names {
+        let dir = fixture(n);
+        let manifest = h7_plugins_host::manifest::parse_dir(&dir).unwrap();
+        specs.insert(
+            n.to_string(),
+            PluginSpec {
+                name: n.to_string(),
+                dir,
+                manifest,
+                origin: Origin::Dev,
+                tier: "unverified",
+            },
+        );
+    }
+    let about = About {
+        version: "0.6.0".into(),
+        channel: "dev".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+        home: "/tmp/h7".into(),
+    };
+    let shared = Arc::new(Shared {
+        owner: "you".into(),
+        key,
+        pool: Arc::new(Pool::new(1)),
+        budgets: Budgets::default(),
+        plugin_agents: 3,
+        specs: Arc::new(RwLock::new(specs)),
+        books,
+        appended: Arc::new(|_| {}),
+        about,
+        grant_lifetime,
+    });
+    kernel.register_with(
+        AddrPattern::parse("h7://you/laptop/plugin/*", &node()).unwrap(),
+        Arc::new(PluginFactory {
+            shared: shared.clone(),
+        }),
+        RestartPolicy::plugin(),
+    );
+    Fx {
+        kernel,
+        store,
+        notices,
+        shared,
+    }
+}
+
+type Handler = Arc<dyn Fn(&Ctx, Letter) + Send + Sync>;
+
+/// A behaviour made fresh by the kernel each time from a shared closure.
+struct Stand(Handler);
+
+impl Behaviour for Stand {
+    fn start<'a>(&'a mut self, _: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        (self.0)(ctx, letter);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct StandFactory(Handler);
+
+impl Factory for StandFactory {
+    fn make(&self, _: &Address) -> Box<dyn Behaviour> {
+        Box::new(Stand(Arc::clone(&self.0)))
+    }
+}
+
+/// Stands in for Plan 7's service actor at `at`: records each call's
+/// `pb::common::Call` bytes and answers `reply_ok`.
+pub fn record(kernel: &Kernel, at: &str, reply_ok: Vec<u8>) -> Arc<Mutex<Vec<Vec<u8>>>> {
+    let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind != Kind::Call {
+            return;
+        }
+        if let Body::Wire(b) = &letter.payload {
+            log.lock().unwrap().push(b.to_vec());
+        }
+        let _ = ctx.reply(
+            &letter,
+            Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec()),
+        );
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// Stands in for a service that publishes `event`: answers a subscription
+/// to it (decision 10) with one `Kind::Event` caused by the open.
+pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
+    let f: Handler = Arc::new(move |ctx, letter| {
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        let Ok(call) = Call::decode(b.as_ref()) else {
+            return;
+        };
+        if letter.kind == Kind::StreamOpen
+            && call.target == Some(Target::Method("subscribe".into()))
+            && call.args == event.as_bytes()
+        {
+            let ev = Event {
+                name: Some(event::Name::Event(event.into())),
+                body: body.clone(),
+            };
+            let _ = ctx.follow(
+                letter.from.clone(),
+                Kind::Event,
+                letter.id,
+                Body::wire(ev.encode_to_vec()),
+            );
+        }
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
