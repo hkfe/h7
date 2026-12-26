@@ -7,7 +7,8 @@
 use anthropic::pagination::Page;
 use anthropic::types::messages::EffortLevel;
 use anthropic::types::models::{ModelCapabilities, ModelInfo, ModelInfoLifecycle};
-use h7_backend_contract::{EventBody, ModelOption, OptionChoice, OptionKind, ProviderModel, tidy};
+use h7_backend_contract::catalog::tidy;
+use h7_backend_contract::{EventBody, ModelOption, OptionChoice, OptionKind, ProviderModel};
 use serde_json::Value;
 
 use crate::Effort;
