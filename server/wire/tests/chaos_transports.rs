@@ -1369,14 +1369,15 @@ async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
             "{what}: the reader never saw the end; it saw {seen:?}"
         );
     } else {
+        let more = batch(&[1000, BIG, 50, BIG, 50, BIG]);
+        let first = more[..1].to_vec();
         let (died_tx, died) = tokio::sync::oneshot::channel();
         let reader = tokio::spawn(async move {
             let mut r = r;
-            read_all(&mut r.rx, &envs[..1]).await;
+            read_all(&mut r.rx, &first).await;
             drop(r);
             let _ = died_tx.send(Instant::now());
         });
-        let more = batch(&[1000, BIG, 50, BIG, 50, BIG]);
         let sent = tokio::time::timeout(QUIC_DEAD_PEER, send_until_error(&mut s.tx, &more)).await;
         let sent = sent.unwrap_or_else(|_| panic!("{what}: the sender never stopped"));
         watchdog(&what, reader).await.unwrap();
