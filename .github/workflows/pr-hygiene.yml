@@ -52,7 +52,7 @@ jobs:
         continue-on-error: true
         run: python3 .github/scripts/coauthor_check.py "$PR"
 
-  # Warns (never fails) on a title that is not `area/sub: Summary`.
+  # Warns (never fails) on a title that is not `(area/sub): Summary`.
   # Reads only the event payload: no checkout, no token.
   title:
     runs-on: ubuntu-latest
@@ -64,10 +64,10 @@ jobs:
       - name: Title
         run: |
           doc="docs/contributing/pr-titles.md"
-          re_scoped='^[a-z0-9][a-z0-9.-]*(/[a-z0-9.<>_-]+)?: [A-Z0-9]'
+          re_scoped='^\([a-z0-9][a-z0-9.-]*(/[a-z0-9._-]+)?\): [A-Z0-9]'
           re_release='^(Release v[0-9]|Back-merge v[0-9])'
           if [[ ! "$TITLE" =~ $re_scoped && ! "$TITLE" =~ $re_release ]]; then
-            echo "::warning title=PR title::Use 'area/sub: Summary', for example 'server/store: Add log compaction'. See $doc."
+            echo "::warning title=PR title::Use '(area/sub): Summary', for example '(server/store): Add log compaction'. See $doc."
           fi
           if [ "${#TITLE}" -gt 72 ]; then
             echo "::warning title=PR title::The title has ${#TITLE} characters; keep it to 72 or fewer. See $doc."
