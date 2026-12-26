@@ -437,7 +437,7 @@ fn an_answer_is_posted_even_when_the_backlog_is_full() {
     let mut answers = Vec::new();
     let mut count = 0;
     loop {
-        let waiting = vm.run(Entry::Event, |lua| Outbox::drain(lua)).unwrap();
+        let waiting = vm.run(Entry::Event, Outbox::drain).unwrap();
         while let Ok(out) = rx.try_recv() {
             count += 1;
             if let Outgoing::Answer { id, result } = out {
