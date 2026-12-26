@@ -46,3 +46,4 @@ h7-server debug chrome %TEMP%\h7-evidence\rust\<test>\trace-server-<pid>.jsonl -
 ## Reproduce
 
 Write the failing case as an h7-qa scenario when you can (the `h7-qa` skill), and push it so CI runs it. The scenario commit goes first, then the fix.
+For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.
