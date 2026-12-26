@@ -32,15 +32,15 @@ export function fromPbValue(v: Value | undefined): Prop {
 }
 
 /**
- * A safe integer number becomes `int`; any other number (fractions, NaN,
- * infinities, integers past 2^53) becomes `real`. A bigint becomes `int` when
- * negative, else `uint`; one outside the 64-bit range fails when encoded.
+ * A safe integer number other than -0 becomes `int`; any other number
+ * (-0, fractions, NaN, infinities, integers past 2^53) becomes `real`.
+ * A bigint becomes `int` when negative, else `uint`; one outside the 64-bit range fails when encoded.
  */
 export function toPbValue(p: Prop): Value {
   if (p === null) return create(ValueSchema, {})
   if (typeof p === "boolean") return create(ValueSchema, { flag: p })
   if (typeof p === "bigint") return create(ValueSchema, p < 0n ? { int: p } : { uint: p })
-  if (typeof p === "number") return create(ValueSchema, Number.isSafeInteger(p) ? { int: BigInt(p) } : { real: p })
+  if (typeof p === "number") return create(ValueSchema, Number.isSafeInteger(p) && !Object.is(p, -0) ? { int: BigInt(p) } : { real: p })
   if (typeof p === "string") return create(ValueSchema, { text: p })
   if (p instanceof Uint8Array) return create(ValueSchema, { raw: p })
   if (Array.isArray(p)) return create(ValueSchema, { items: { items: p.map(toPbValue) } })
