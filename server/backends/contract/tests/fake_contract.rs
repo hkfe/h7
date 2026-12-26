@@ -8,6 +8,7 @@ use h7_backend_contract::*;
 use serde_json::json;
 
 /// A turn with every kind of event body, after the events that open none.
+/// The subagent bodies are in [`subagents`].
 fn every_kind() -> Script {
     Script::new()
         .event(EventBody::Started {
@@ -20,10 +21,23 @@ fn every_kind() -> Script {
             slash_commands: vec!["review".into()],
         })
         .event(EventBody::ModelsOffered {
-            models: vec![ModelInfo {
+            models: vec![ProviderModel {
                 id: "m".into(),
-                ..ModelInfo::default()
+                label: "M".into(),
+                ..ProviderModel::default()
             }],
+        })
+        .event(EventBody::CommandsOffered {
+            commands: vec![ProviderCommand {
+                name: "review".into(),
+                description: "review the diff".into(),
+                args_hint: None,
+                source: CommandSource::Skill,
+            }],
+        })
+        .event(EventBody::SelectionReported {
+            model: Some("m".into()),
+            options: [("effort".to_owned(), "high".to_owned())].into(),
         })
         .event(EventBody::notice("hello".into()))
         .event(EventBody::TurnStarted)
@@ -90,8 +104,10 @@ fn subagents() -> Script {
                 })
                 .tool_call("t2", "Read", json!({"path": "x"}))
                 .tool_result("t2", "x", false)
-                .subagent("a2", Script::new().text("grandchild")),
+                .subagent("a2", Script::new().text("grandchild"))
+                .subagent_usage("a2", 40, 300),
         )
+        .subagent_usage("a1", 100, 900)
         .text("back")
         .turn_end(TurnStatus::Completed)
 }
@@ -147,10 +163,34 @@ backend_contract_suite!(
 );
 
 #[test]
+fn the_fake_is_the_cli_backend_fake() {
+    let backend = fake_backend();
+    assert_eq!(backend.id(), "fake");
+    assert_eq!(backend.manifest().backend.kind, BackendKind::Cli);
+    assert_eq!(backend.manifest().backend.protocol, "fake-jsonl");
+}
+
+#[test]
 fn a_script_reads_back_as_its_events_with_turn_starts_added() {
-    for script in [every_kind(), subagents()] {
+    let started = || BackendEvent::main(EventBody::TurnStarted);
+    // every_kind writes its TurnStarted itself: nothing is added.
+    let mut subagents_want = subagents().events();
+    subagents_want.insert(0, started());
+    let two_turns = Script::new()
+        .text("one")
+        .turn_end(TurnStatus::Completed)
+        .text("two")
+        .turn_end(TurnStatus::Completed);
+    let mut two_turns_want = two_turns.events();
+    two_turns_want.insert(2, started());
+    two_turns_want.insert(0, started());
+    for (name, script, want) in [
+        ("every kind", every_kind(), every_kind().events()),
+        ("subagents", subagents(), subagents_want),
+        ("two turns", two_turns, two_turns_want),
+    ] {
         let events = replay(&mut fake_backend().lines(), &script.bytes(), 4096);
-        assert_eq!(events, TurnGate::default().pass(script.events()));
+        assert_eq!(events, want, "{name}");
     }
 }
 
@@ -215,14 +255,16 @@ fn a_line_that_is_not_a_fake_line_is_one_bad_line() {
 fn output_ending_mid_turn_fails_it_with_an_error_notice() {
     let bytes = Script::new().text("a").bytes();
     let events = replay(&mut fake_backend().lines(), &bytes, 4096);
-    let tail: Vec<_> = events[2..].iter().map(|e| &e.body).collect();
+    let bodies: Vec<_> = events.iter().map(|e| (&e.agent, &e.body)).collect();
     assert!(
         matches!(
-            &tail[..],
+            &bodies[..],
             [
-                EventBody::Notice { level: Level::Error, code: Some(code), .. },
-                EventBody::TurnEnded { status: TurnStatus::Failed, .. },
-            ] if code == codes::TURN_FAILED
+                (None, EventBody::TurnStarted),
+                (None, EventBody::Text { text }),
+                (None, EventBody::Notice { level: Level::Error, code: Some(code), .. }),
+                (None, EventBody::TurnEnded { status: TurnStatus::Failed, .. }),
+            ] if text == "a" && code == codes::TURN_FAILED
         ),
         "{events:?}"
     );

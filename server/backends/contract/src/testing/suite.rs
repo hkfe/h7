@@ -8,18 +8,6 @@ use crate::rpc::{self, RpcResponse};
 use crate::{AgentId, BackendEvent, EventBody, Level, LineBuffer, ParserOptions, StreamParser};
 use crate::{TurnStatus, codes, opens_turn};
 
-/// Every code in [`codes`]: a warning or error must carry one of them.
-pub const KNOWN_CODES: &[&str] = &[
-    codes::BAD_LINE,
-    codes::TURN_FAILED,
-    codes::TURN_STOPPED,
-    codes::REFUSED,
-    codes::UNSUPPORTED,
-    codes::DECLINED,
-    codes::BACKEND_ERROR,
-    codes::MANIFEST,
-];
-
 /// What a parser does when the output ends with a turn open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Eof {
@@ -116,6 +104,15 @@ impl Suite {
         inputs
     }
 
+    /// The fixtures, and each with CRLF endings.
+    fn with_crlf(&self) -> Vec<(String, Vec<u8>)> {
+        let mut inputs = self.fixtures.clone();
+        for (name, bytes) in &self.fixtures {
+            inputs.push((format!("{name} (crlf)"), crlf(bytes)));
+        }
+        inputs
+    }
+
     /// Events, replies and responses are the same however the output is
     /// split: whole, in chunks of 1, 2, 3, 7 and 64 bytes, and cut just
     /// before and just after every newline.
@@ -198,7 +195,7 @@ impl Suite {
         }
     }
 
-    /// Every warning and error notice carries a code from [`codes`].
+    /// Every warning and error notice carries a code from [`codes::ALL`].
     pub fn every_warning_and_error_carries_a_known_code(&self) {
         for (name, bytes) in self.inputs() {
             for event in self.whole(&bytes).events {
@@ -207,15 +204,15 @@ impl Suite {
                 } = &event.body
                     && *level != Level::Info
                 {
-                    let known = code.as_deref().is_some_and(|c| KNOWN_CODES.contains(&c));
+                    let known = code.as_deref().is_some_and(|c| codes::ALL.contains(&c));
                     assert!(known, "{name}: {level:?} notice {text:?} has code {code:?}");
                 }
             }
         }
     }
 
-    /// A subagent's events come only after its `SubagentSpawned`, and it
-    /// finishes at most once.
+    /// A subagent's events, and the progress, usage and finish that name
+    /// it, come only after its `SubagentSpawned`; it finishes at most once.
     pub fn subagent_events_follow_their_spawn(&self) {
         for (name, bytes) in self.inputs() {
             if let Err(why) = check_subagents(&self.whole(&bytes).events) {
@@ -251,7 +248,7 @@ impl Suite {
     /// Output that ends between turns ends with nothing more said, also
     /// when the last line was an event that opens no turn.
     pub fn finish_with_no_turn_open_says_nothing(&self) {
-        for (name, bytes) in &self.fixtures {
+        for (name, bytes) in &self.with_crlf() {
             for cut in cuts(bytes) {
                 let mut parser = self.parser();
                 let fed = parser.feed(&bytes[..cut]);
@@ -275,7 +272,7 @@ impl Suite {
     /// no turn ends.
     pub fn output_ending_mid_turn_ends_as_declared(&self) {
         let mut checked = 0;
-        for (name, bytes) in &self.fixtures {
+        for (name, bytes) in &self.with_crlf() {
             for cut in cuts(bytes) {
                 let mut parser = self.parser();
                 let fed = parser.feed(&bytes[..cut]);
@@ -520,6 +517,9 @@ fn check_subagents(events: &[BackendEvent]) -> Result<(), String> {
             }
             EventBody::SubagentProgress { id, .. } if !spawned.contains(id) => {
                 return Err(format!("event {i}: progress of {} before its spawn", id.0));
+            }
+            EventBody::SubagentUsage { id, .. } if !spawned.contains(id) => {
+                return Err(format!("event {i}: usage of {} before its spawn", id.0));
             }
             EventBody::SubagentFinished { id, .. } => {
                 if !spawned.contains(id) {

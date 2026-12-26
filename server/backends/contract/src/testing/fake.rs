@@ -1,21 +1,40 @@
 //! `fake_backend`: a backend whose output is scripted, and the [`Script`]
 //! builder and [`FakeAgent`] that write that output.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 
 use crate::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use crate::{
-    AgentId, Backend, BackendEvent, EventBody, LineBuffer, LineHandler, Lines, ParserOptions,
-    Question, QuestionOption, StreamParser, SubagentKind, SubagentStatus, TurnStatus, Usage, codes,
-    opens_turn,
+    AgentId, Backend, BackendEvent, BackendInfo, BackendKind, BackendManifest, Capabilities,
+    EventBody, LineBuffer, LineHandler, Lines, ParserOptions, Question, QuestionOption,
+    StreamParser, SubagentKind, SubagentStatus, TurnStatus, Usage, codes, opens_turn,
 };
 
 /// The fake backend, with the default line limit.
 pub fn fake_backend() -> FakeBackend {
     FakeBackend {
+        manifest: fake_manifest(),
         max_line: LineBuffer::DEFAULT_MAX,
+    }
+}
+
+/// The fake's `backend.toml`: id `fake`, a CLI backend with protocol
+/// `fake-jsonl`, no capabilities, models, modes, install or settings.
+fn fake_manifest() -> BackendManifest {
+    BackendManifest {
+        backend: BackendInfo {
+            id: "fake".into(),
+            name: "Fake".into(),
+            kind: BackendKind::Cli,
+            protocol: "fake-jsonl".into(),
+        },
+        capabilities: Capabilities::default(),
+        models: Vec::new(),
+        modes: Vec::new(),
+        install: None,
+        settings: BTreeMap::new(),
     }
 }
 
@@ -23,6 +42,7 @@ pub fn fake_backend() -> FakeBackend {
 /// `fake`; its parser is [`Lines`] over a [`FakeHandler`].
 #[derive(Debug, Clone)]
 pub struct FakeBackend {
+    manifest: BackendManifest,
     max_line: usize,
 }
 
@@ -40,8 +60,8 @@ impl FakeBackend {
 }
 
 impl Backend for FakeBackend {
-    fn id(&self) -> &str {
-        "fake"
+    fn manifest(&self) -> &BackendManifest {
+        &self.manifest
     }
 
     fn parser(&self, _options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
@@ -282,6 +302,16 @@ impl Script {
             id: child,
             status: SubagentStatus::Completed,
             result: String::new(),
+        })
+    }
+
+    /// Usage of subagent `id` of this script's agent (written after its
+    /// spawn, for example after [`Script::subagent`]).
+    pub fn subagent_usage(self, id: &str, total_tokens: u64, duration_ms: u64) -> Script {
+        self.event(EventBody::SubagentUsage {
+            id: AgentId::new(id),
+            total_tokens,
+            duration_ms,
         })
     }
 

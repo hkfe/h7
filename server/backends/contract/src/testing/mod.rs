@@ -71,4 +71,4 @@ mod fake;
 mod suite;
 
 pub use fake::{FakeAgent, FakeBackend, FakeHandler, JUNK, Script, fake_backend};
-pub use suite::{Eof, KNOWN_CODES, MakeLimitedParser, MakeParser, Output, SUITE_JUNK, Suite, run};
+pub use suite::{Eof, MakeLimitedParser, MakeParser, Output, SUITE_JUNK, Suite, run};
