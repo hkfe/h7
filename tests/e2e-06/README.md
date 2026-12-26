@@ -6,39 +6,39 @@ layer (layer 3) only; see `docs/contributing/testing.md` for the layers.
 
 ## Run it
 
-    cargo build -p fake-claude && cargo test -p h7-e2e --features release
+    cargo build -p fake-claude && cargo test -p h7-e2e -- --ignored
 
 This is the release job's command (`release-checks.yml`, job `e2e`, with
-`--locked`), on Linux, Windows and macOS. Every test file starts with
-`#![cfg(feature = "release")]`; without the feature there is no test to
-run.
+`--locked`), on Linux, Windows and macOS. Every test is
+`#[ignore = "nightly"]`; without `--ignored` no scenario runs.
 
 `H7_E2E_FAKE=<path>` picks another `fake-claude`; otherwise the debug or
 release build in `CARGO_TARGET_DIR` (or `target/`) is used. A missing fake
-is an error that says how to build it, so the run fails. Nothing is skipped.
+fails the test with the command that builds it. Nothing is skipped.
 
-## Why it is not in the PR gate or nightly
+## Which layer runs what
 
 - **PR gate (layer 1)** runs contract tests with fakes, crate by crate, and
   should take minutes. A scenario is a whole-app, multi-step flow across
   many crates and real processes: that is release-layer work. The gate
-  builds and lints `src/lib.rs` (no feature) and compiles no scenario.
-- **Nightly (layer 2)** runs the heavy tests marked `#[ignore = "nightly"]`
-  with `--ignored`. The scenarios are not marked that way, and without the
-  `release` feature they do not compile, so that run finds none here.
+  builds and lints every scenario file (`cargo clippy --workspace
+  --all-targets`), so an API change that breaks one fails the PR, but it
+  runs none of them: every test is `#[ignore = "nightly"]`.
+- **Nightly (layer 2)** runs `-- --ignored` with `--exclude h7-e2e`. This
+  crate is the one exception to "the nightly runs every
+  `#[ignore = "nightly"]` test"; its ignored tests run at release. Keep the
+  exclusion: it is how each layer runs each test once.
 - **Release (layer 3)** runs them on release PRs. The release job's own
   time limit bounds a hang; no scenario has a time limit of its own.
 
 ## Rules for a scenario
 
-- One file per scenario under `tests/`, starting with
-  `#![cfg(feature = "release")]`.
+- One file per scenario under `tests/`, each test `#[ignore = "nightly"]`.
 - It drives real processes or real transports end to end. A rule that one
   crate owns is tested in that crate, not here.
 - No per-test timeouts and no sleeps. Wait on explicit signals: a stdout
-  line (`Proc::next_line`), a stderr line (`Proc::stderr_line`, woken by
-  the stderr reader), a channel, a `Notify` or the child's exit
-  (`Proc::wait`).
+  line (`Proc::next_line`), the child's exit (`Proc::wait`, which also
+  reads stderr to the end), a channel or a `Notify`.
 - No skips: a scenario whose crates are not merged yet is not added yet
   (see "Not buildable yet").
 - Interim scenarios wire crates together inside the test (an adapter in
@@ -53,14 +53,10 @@ killed on drop).
 
 ## Scenarios
 
+Each scenario PR adds its row here.
+
 | File | Scenario |
 |---|---|
-| `tests/record_reopen.rs` | a message is recorded in the thread log, the reopened log has the same head and appends continue its chain; subagent events go to child logs; a backend that dies mid-turn leaves a whole log |
-| `tests/approval_warden.rs` | approvals decided by the Warden's Jail take effect in the Codex fake (allowed command, command outside the jail, patch inside and outside the chat); a vault secret reaches the process and no event or record |
-| `tests/wire_resume.rs` | a dropped link resumes exactly once and in order per lane; busy holds back one lane while the other flows |
-
-All three are interim scenarios (see the last rule above). Their files
-land in their own PR on top of this crate.
 
 ## Not buildable yet
 

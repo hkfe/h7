@@ -1,29 +1,25 @@
 //! The harness the H7 0.6 release scenarios share.
 //!
-//! These scenarios run in the release layer only. Every test file starts
-//! with `#![cfg(feature = "release")]`, so the PR gate compiles this library
-//! and no scenario, and nightly's `-- --ignored` run finds none. The release
-//! job runs `cargo build -p fake-claude && cargo test -p h7-e2e --features
-//! release`. A test makes a throwaway [`Home`] (never the owner's `~/.h7`),
-//! finds the fake CLI with [`fake_claude`], copies a recorded [`scenario`]
-//! into a chat folder and drives processes through [`Proc`].
+//! These scenarios run in the release layer only. Every test in this crate
+//! is `#[ignore = "nightly"]`, so the PR gate never runs it. This crate is
+//! the one exception to "the nightly job runs the ignored tests": the
+//! nightly suite runs with `--exclude h7-e2e`, and the release job runs
+//! `cargo test -p h7-e2e -- --ignored` after it builds `fake-claude`. A test makes a throwaway [`Home`] (never the owner's
+//! `~/.h7`), finds the fake CLI with [`fake_claude`], copies a recorded
+//! [`scenario`] into a chat folder and drives processes through [`Proc`].
 //!
-//! Nothing here skips: a missing `fake-claude` build is an error that says
-//! how to build it. Nothing here times out either: a scenario waits on
-//! explicit signals (a stdout line, a stderr line through
-//! [`Proc::stderr_line`], the child's exit), and the release job's time
-//! slice bounds a hang.
+//! Nothing here skips: a missing `fake-claude` build fails the test with
+//! the command that builds it. Nothing here times out either: the release
+//! job's time slice bounds a hang.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use h7_kernel::{Address, AddressError};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 /// The command that builds the fake CLI the scenarios drive.
@@ -64,37 +60,31 @@ fn exe(name: &str) -> String {
 /// The `fake-claude` binary: `H7_E2E_FAKE` if set, else the debug or the
 /// release build in [`target_dir`].
 ///
-/// A missing file is an error (`NotFound`) whose message says
-/// `build it first: cargo build -p fake-claude`: a release run must fail,
-/// never skip.
-pub fn fake_claude() -> io::Result<PathBuf> {
+/// # Panics
+///
+/// When there is no such file: the message says how to build it.
+pub fn fake_claude() -> PathBuf {
     if let Some(path) = std::env::var_os("H7_E2E_FAKE").filter(|p| !p.is_empty()) {
         let path = PathBuf::from(path);
-        if path.is_file() {
-            return Ok(path);
-        }
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!(
-                "H7_E2E_FAKE is {}, which is not a file; unset it, or build it first: {BUILD_FAKE}",
-                path.display()
-            ),
-        ));
+        assert!(
+            path.is_file(),
+            "H7_E2E_FAKE is {}, which is not a file; unset it or run `{BUILD_FAKE}`",
+            path.display()
+        );
+        return path;
     }
     let target = target_dir();
-    ["debug", "release"]
+    let found = ["debug", "release"]
         .iter()
         .map(|profile| target.join(profile).join(exe("fake-claude")))
-        .find(|path| path.is_file())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!(
-                    "fake-claude is not in {}: build it first: {BUILD_FAKE}",
-                    target.display()
-                ),
-            )
-        })
+        .find(|path| path.is_file());
+    match found {
+        Some(path) => path,
+        None => panic!(
+            "fake-claude is not built in {}: run `{BUILD_FAKE}` first",
+            target.display()
+        ),
+    }
 }
 
 /// The recorded scenarios `fake-claude` replays.
@@ -169,8 +159,8 @@ pub fn agent(parent: &Address, id: &str) -> Result<Address, AddressError> {
 /// A child process with piped stdin, stdout and stderr, never in a console
 /// window of its own, killed when dropped. Its stderr is read in the
 /// background (so a chatty child cannot block on a full pipe); see
-/// [`Proc::stderr`] and [`Proc::stderr_line`]. [`Proc::wait`] reads the
-/// rest of stdout while it waits; see [`Proc::rest`].
+/// [`Proc::stderr`]. [`Proc::wait`] reads the rest of stdout while it
+/// waits; see [`Proc::rest`].
 pub struct Proc {
     name: String,
     child: Child,
@@ -179,11 +169,6 @@ pub struct Proc {
     /// The stdout bytes [`Proc::wait`] read after the last line the test took.
     rest: Vec<u8>,
     stderr: Arc<Mutex<Vec<u8>>>,
-    /// Raised by the stderr reader after each chunk it reads and once more
-    /// when stderr ends.
-    stderr_seen: Arc<Notify>,
-    /// Set by the stderr reader when stderr ends.
-    stderr_closed: Arc<AtomicBool>,
     /// The stderr reader; it ends when the child closes stderr.
     stderr_done: Option<JoinHandle<()>>,
 }
@@ -230,11 +215,7 @@ impl Proc {
         let stdout = child.stdout.take().ok_or_else(|| missing("stdout"))?;
         let mut stderr_pipe = child.stderr.take().ok_or_else(|| missing("stderr"))?;
         let stderr = Arc::new(Mutex::new(Vec::new()));
-        let stderr_seen = Arc::new(Notify::new());
-        let stderr_closed = Arc::new(AtomicBool::new(false));
         let sink = Arc::clone(&stderr);
-        let seen = Arc::clone(&stderr_seen);
-        let closed = Arc::clone(&stderr_closed);
         let stderr_done = runtime.spawn(async move {
             let mut chunk = [0u8; 4096];
             while let Ok(n) = stderr_pipe.read(&mut chunk).await {
@@ -242,10 +223,7 @@ impl Proc {
                     break;
                 }
                 lock(&sink).extend_from_slice(&chunk[..n]);
-                seen.notify_waiters();
             }
-            closed.store(true, Ordering::SeqCst);
-            seen.notify_waiters();
         });
         Ok(Proc {
             name,
@@ -254,8 +232,6 @@ impl Proc {
             stdout: BufReader::new(stdout).lines(),
             rest: Vec::new(),
             stderr,
-            stderr_seen,
-            stderr_closed,
             stderr_done: Some(stderr_done),
         })
     }
@@ -324,36 +300,6 @@ impl Proc {
     /// What the child has written to stderr so far.
     pub fn stderr(&self) -> String {
         String::from_utf8_lossy(&lock(&self.stderr)).into_owned()
-    }
-
-    /// Waits until the child has written a stderr line that contains
-    /// `text`, and gives that line (the first such one). It wakes on each
-    /// chunk the stderr reader reads, so it neither polls nor sleeps, and
-    /// it has no time limit. When stderr ends without such a line it fails
-    /// with `UnexpectedEof` and all of stderr in the message.
-    pub async fn stderr_line(&self, text: &str) -> io::Result<String> {
-        loop {
-            // Register for the next wake before looking, so a chunk read
-            // between the look and the await still wakes this call.
-            let woken = self.stderr_seen.notified();
-            tokio::pin!(woken);
-            woken.as_mut().enable();
-            let closed = self.stderr_closed.load(Ordering::SeqCst);
-            let all = self.stderr();
-            if let Some(line) = all.lines().find(|line| line.contains(text)) {
-                return Ok(line.to_owned());
-            }
-            if closed {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    format!(
-                        "{} closed stderr with no line containing {text:?}; stderr was:\n{all}",
-                        self.name
-                    ),
-                ));
-            }
-            woken.await;
-        }
     }
 }
 

@@ -272,30 +272,23 @@ class RustTest(Base):
         self.assertRule(problems, "R8")
         self.assertIn("crates/old/Cargo.toml", problems[0])
 
-    def test_r8_only_cargo_fuzz_can_be_excluded(self):
-        tree = self.tree()
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R8")
-        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
-        tree.write("Cargo.toml", root + 'exclude = ["devtools/fuzz", "devtools/other"]\n')
-        self.assertEqual(tree.rust(), [])
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", 'h7-core = "0.2"\n', "\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R7")
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
-        tree.write("devtools/other/Cargo.toml", crate("other"))
-        self.assertRule(tree.rust(), "R8")
-
-    def test_r8_bench_is_a_standalone_excluded_workspace(self):
-        # devtools/bench is the criterion benches' own workspace, like cargo-fuzz's.
-        tree = self.tree()
-        tree.write("devtools/bench/Cargo.toml", crate("h7-bench", extra="\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R8")
-        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
-        tree.write("Cargo.toml", root + 'exclude = ["devtools/bench"]\n')
-        self.assertEqual(tree.rust(), [])
-        # Its dependencies are still checked.
-        tree.write("devtools/bench/Cargo.toml", crate("h7-bench", 'h7-core = "0.2"\n', "\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R7")
+    def test_r8_only_the_standalone_workspaces_can_be_excluded(self):
+        # cargo-fuzz's devtools/fuzz and the benches' devtools/bench.
+        for path in check.STANDALONE:
+            with self.subTest(path=path):
+                tree = self.tree()
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", extra="\n[workspace]\n"))
+                self.assertRule(tree.rust(), "R8")
+                root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+                tree.write("Cargo.toml", root + f'exclude = ["{path}", "devtools/other"]\n')
+                self.assertEqual(tree.rust(), [])
+                # Its dependencies are still checked.
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", 'h7-core = "0.2"\n', "\n[workspace]\n"))
+                self.assertRule(tree.rust(), "R7")
+                # Excluding another folder does not make it standalone.
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", extra="\n[workspace]\n"))
+                tree.write("devtools/other/Cargo.toml", crate("other"))
+                self.assertRule(tree.rust(), "R8")
 
     def test_r8_excluded_spike_workspace_is_allowed(self):
         tree = self.tree()

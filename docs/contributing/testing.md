@@ -125,8 +125,8 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
   an empty `nightly = []` feature. The nightly job builds with
   `--features nightly` for those crates, so the file compiles and runs
   there and nowhere else. One crate differs: `h7-e2e` (`tests/e2e-06`)
-  gates every scenario file with `#![cfg(feature = "release")]`, and only
-  the release job (layer 3) turns the feature on.
+  marks its scenarios `#[ignore = "nightly"]` too, but the nightly runs
+  with `--exclude h7-e2e` and the release job runs them (layer 3).
 - **Property tests use a low case count in layer 1:**
   `Config::with_cases(cases(32))`. `cases(n)` reads `PROPTEST_CASES` when
   it is set, else returns `n`. The helper is `h7_test_support::cases`, in

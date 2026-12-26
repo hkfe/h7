@@ -66,9 +66,9 @@ jobs:
           echo "No open issue is labelled nightly."
 
   # The whole-app scenarios in tests/e2e-06 (crate h7-e2e), against the
-  # fake agent CLIs in devtools/fake-claude. Every test file is gated by the
-  # crate's `release` feature, so no other layer compiles them. A ref without
-  # the crate fails here: a release check that skips covers nothing.
+  # fake agent CLIs in devtools/fake-claude. They are #[ignore]d so no other
+  # layer runs them. A ref without the crate fails here: a release check that
+  # skips covers nothing.
   e2e:
     name: e2e (${{ matrix.os }})
     strategy:
@@ -99,7 +99,7 @@ jobs:
       - name: The e2e scenarios
         run: |
           set -euo pipefail
-          cargo test --locked -p h7-e2e --features release 2>&1 | tee "$RUNNER_TEMP/e2e.log"
+          cargo test --locked -p h7-e2e -- --ignored 2>&1 | tee "$RUNNER_TEMP/e2e.log"
           if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/e2e.log"; then
             echo "::error::cargo test -p h7-e2e ran no scenario on this ref. A release needs the tests/e2e-06 scenarios to run: land them first."
             exit 1
