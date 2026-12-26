@@ -205,5 +205,5 @@
 "option-kind:number" = "gap: comes with the catalog wiring"
 "option-kind:text" = "gap: comes with the catalog wiring"
 "option-kind:toggle" = "gap: comes with the catalog wiring"
-"remote:gateway.answer_prompt" = "gap: a lost answer is not shown (tui-prompt)"
+"remote:gateway.answer_prompt" = "gap: free-text prompts are not shown"
 "remote:gateway.presence" = "supported"
