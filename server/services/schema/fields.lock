@@ -78,6 +78,282 @@ status = "string"
 
 [messages."h7.svc.activity.StatusRequest".retired]
 
+[messages."h7.svc.approvals.AddRuleReply".live]
+rule = 1
+
+[messages."h7.svc.approvals.AddRuleReply".retired]
+
+[messages."h7.svc.approvals.AddRuleReply".types]
+rule = "Rule"
+
+[messages."h7.svc.approvals.AddRuleRequest".live]
+decision = 3
+folder = 4
+pattern = 2
+tool = 1
+
+[messages."h7.svc.approvals.AddRuleRequest".retired]
+
+[messages."h7.svc.approvals.AddRuleRequest".types]
+decision = "string"
+folder = "string?"
+pattern = "string"
+tool = "string"
+
+[messages."h7.svc.approvals.ApprovalsBadRuleDetails".live]
+why = 1
+
+[messages."h7.svc.approvals.ApprovalsBadRuleDetails".retired]
+
+[messages."h7.svc.approvals.ApprovalsBadRuleDetails".types]
+why = "string"
+
+[messages."h7.svc.approvals.ListRulesReply".live]
+rules = 1
+
+[messages."h7.svc.approvals.ListRulesReply".retired]
+
+[messages."h7.svc.approvals.ListRulesReply".types]
+rules = "list<Rule>"
+
+[messages."h7.svc.approvals.ListRulesRequest".live]
+folder = 1
+
+[messages."h7.svc.approvals.ListRulesRequest".retired]
+
+[messages."h7.svc.approvals.ListRulesRequest".types]
+folder = "string?"
+
+[messages."h7.svc.approvals.RemoveRuleReply".live]
+removed = 1
+
+[messages."h7.svc.approvals.RemoveRuleReply".retired]
+
+[messages."h7.svc.approvals.RemoveRuleReply".types]
+removed = "bool"
+
+[messages."h7.svc.approvals.RemoveRuleRequest".live]
+id = 1
+
+[messages."h7.svc.approvals.RemoveRuleRequest".retired]
+
+[messages."h7.svc.approvals.RemoveRuleRequest".types]
+id = "string"
+
+[messages."h7.svc.approvals.Rule".live]
+by = 7
+created_ms = 6
+decision = 4
+folder = 5
+id = 1
+pattern = 3
+tool = 2
+
+[messages."h7.svc.approvals.Rule".retired]
+
+[messages."h7.svc.approvals.Rule".types]
+by = "address"
+created_ms = "time"
+decision = "string"
+folder = "string?"
+id = "string"
+pattern = "string"
+tool = "string"
+
+[messages."h7.svc.approvals.RuleAddedEvent".live]
+rule = 1
+
+[messages."h7.svc.approvals.RuleAddedEvent".retired]
+
+[messages."h7.svc.approvals.RuleAddedEvent".types]
+rule = "Rule"
+
+[messages."h7.svc.approvals.RuleRemovedEvent".live]
+id = 1
+
+[messages."h7.svc.approvals.RuleRemovedEvent".retired]
+
+[messages."h7.svc.approvals.RuleRemovedEvent".types]
+id = "string"
+
+[messages."h7.svc.approvals.RulesForReply".live]
+rules = 1
+
+[messages."h7.svc.approvals.RulesForReply".retired]
+
+[messages."h7.svc.approvals.RulesForReply".types]
+rules = "list<Rule>"
+
+[messages."h7.svc.approvals.RulesForRequest".live]
+folder = 1
+
+[messages."h7.svc.approvals.RulesForRequest".retired]
+
+[messages."h7.svc.approvals.RulesForRequest".types]
+folder = "string"
+
+[messages."h7.svc.backends.BackendInfo".live]
+fork = 4
+id = 1
+images = 7
+install_hint = 11
+kind = 3
+models = 9
+modes = 10
+name = 2
+resume = 5
+steer = 8
+subagents = 6
+
+[messages."h7.svc.backends.BackendInfo".retired]
+
+[messages."h7.svc.backends.BackendInfo".types]
+fork = "bool"
+id = "string"
+images = "bool"
+install_hint = "string"
+kind = "string"
+models = "list<ModelInfo>"
+modes = "list<ModeInfo>"
+name = "string"
+resume = "bool"
+steer = "bool"
+subagents = "string"
+
+[messages."h7.svc.backends.BackendsNoHelperDetails".live]
+why = 1
+
+[messages."h7.svc.backends.BackendsNoHelperDetails".retired]
+
+[messages."h7.svc.backends.BackendsNoHelperDetails".types]
+why = "string"
+
+[messages."h7.svc.backends.BackendsUnknownDetails".live]
+id = 1
+
+[messages."h7.svc.backends.BackendsUnknownDetails".retired]
+
+[messages."h7.svc.backends.BackendsUnknownDetails".types]
+id = "string"
+
+[messages."h7.svc.backends.CompleteReply".live]
+input_tokens = 2
+output_tokens = 3
+text = 1
+
+[messages."h7.svc.backends.CompleteReply".retired]
+
+[messages."h7.svc.backends.CompleteReply".types]
+input_tokens = "u64"
+output_tokens = "u64"
+text = "string"
+
+[messages."h7.svc.backends.CompleteRequest".live]
+backend = 1
+max_tokens = 5
+model = 2
+prompt = 4
+system = 3
+
+[messages."h7.svc.backends.CompleteRequest".retired]
+
+[messages."h7.svc.backends.CompleteRequest".types]
+backend = "string?"
+max_tokens = "u32?"
+model = "string?"
+prompt = "string"
+system = "string?"
+
+[messages."h7.svc.backends.GetReply".live]
+backend = 1
+
+[messages."h7.svc.backends.GetReply".retired]
+
+[messages."h7.svc.backends.GetReply".types]
+backend = "BackendInfo?"
+
+[messages."h7.svc.backends.GetRequest".live]
+id = 1
+
+[messages."h7.svc.backends.GetRequest".retired]
+
+[messages."h7.svc.backends.GetRequest".types]
+id = "string"
+
+[messages."h7.svc.backends.ListReply".live]
+backends = 1
+
+[messages."h7.svc.backends.ListReply".retired]
+
+[messages."h7.svc.backends.ListReply".types]
+backends = "list<BackendInfo>"
+
+[messages."h7.svc.backends.ListRequest".live]
+
+[messages."h7.svc.backends.ListRequest".retired]
+
+[messages."h7.svc.backends.ModeInfo".live]
+bypass = 4
+description = 3
+id = 1
+name = 2
+
+[messages."h7.svc.backends.ModeInfo".retired]
+
+[messages."h7.svc.backends.ModeInfo".types]
+bypass = "bool"
+description = "string"
+id = "string"
+name = "string"
+
+[messages."h7.svc.backends.ModelInfo".live]
+context = 4
+default = 9
+default_effort = 7
+description = 3
+efforts = 6
+hidden = 10
+id = 1
+images = 8
+max_output = 5
+name = 2
+price_input_per_mtok = 11
+price_output_per_mtok = 12
+
+[messages."h7.svc.backends.ModelInfo".retired]
+
+[messages."h7.svc.backends.ModelInfo".types]
+context = "u64"
+default = "bool"
+default_effort = "string?"
+description = "string"
+efforts = "list<string>"
+hidden = "bool"
+id = "string"
+images = "bool"
+max_output = "u64"
+name = "string"
+price_input_per_mtok = "f64?"
+price_output_per_mtok = "f64?"
+
+[messages."h7.svc.backends.ModelLabelReply".live]
+label = 1
+
+[messages."h7.svc.backends.ModelLabelReply".retired]
+
+[messages."h7.svc.backends.ModelLabelReply".types]
+label = "string"
+
+[messages."h7.svc.backends.ModelLabelRequest".live]
+backend = 1
+model = 2
+
+[messages."h7.svc.backends.ModelLabelRequest".retired]
+
+[messages."h7.svc.backends.ModelLabelRequest".types]
+backend = "string"
+model = "string"
+
 [messages."h7.svc.catalog.CatalogBadValueDetails".live]
 id = 1
 value = 2
@@ -1032,6 +1308,186 @@ folder = 1
 [messages."h7.svc.git.WorktreesRequest".types]
 folder = "string"
 
+[messages."h7.svc.history.HistoryChat".live]
+backend = 2
+cwd = 4
+here = 6
+id = 1
+modified_ms = 5
+title = 3
+
+[messages."h7.svc.history.HistoryChat".retired]
+
+[messages."h7.svc.history.HistoryChat".types]
+backend = "string"
+cwd = "string?"
+here = "bool"
+id = "string"
+modified_ms = "time"
+title = "string"
+
+[messages."h7.svc.history.HistoryEntry".live]
+is_error = 4
+kind = 1
+text = 2
+tool = 3
+
+[messages."h7.svc.history.HistoryEntry".retired]
+
+[messages."h7.svc.history.HistoryEntry".types]
+is_error = "bool"
+kind = "string"
+text = "string"
+tool = "string?"
+
+[messages."h7.svc.history.HistoryFailedDetails".live]
+why = 1
+
+[messages."h7.svc.history.HistoryFailedDetails".retired]
+
+[messages."h7.svc.history.HistoryFailedDetails".types]
+why = "string"
+
+[messages."h7.svc.history.HistoryNotFoundDetails".live]
+id = 1
+
+[messages."h7.svc.history.HistoryNotFoundDetails".retired]
+
+[messages."h7.svc.history.HistoryNotFoundDetails".types]
+id = "string"
+
+[messages."h7.svc.history.HistoryUnknownBackendDetails".live]
+backend = 1
+
+[messages."h7.svc.history.HistoryUnknownBackendDetails".retired]
+
+[messages."h7.svc.history.HistoryUnknownBackendDetails".types]
+backend = "string"
+
+[messages."h7.svc.history.ListReply".live]
+chats = 1
+
+[messages."h7.svc.history.ListReply".retired]
+
+[messages."h7.svc.history.ListReply".types]
+chats = "list<HistoryChat>"
+
+[messages."h7.svc.history.ListRequest".live]
+backend = 1
+cwd = 2
+
+[messages."h7.svc.history.ListRequest".retired]
+
+[messages."h7.svc.history.ListRequest".types]
+backend = "string?"
+cwd = "string?"
+
+[messages."h7.svc.history.ReadReply".live]
+entries = 1
+
+[messages."h7.svc.history.ReadReply".retired]
+
+[messages."h7.svc.history.ReadReply".types]
+entries = "list<HistoryEntry>"
+
+[messages."h7.svc.history.ReadRequest".live]
+backend = 1
+id = 2
+limit = 3
+
+[messages."h7.svc.history.ReadRequest".retired]
+
+[messages."h7.svc.history.ReadRequest".types]
+backend = "string"
+id = "string"
+limit = "u32?"
+
+[messages."h7.svc.history.ScanItem".live]
+at_ms = 4
+chat_id = 1
+cwd = 2
+entry_id = 3
+role = 5
+text = 6
+
+[messages."h7.svc.history.ScanItem".retired]
+
+[messages."h7.svc.history.ScanItem".types]
+at_ms = "time?"
+chat_id = "string"
+cwd = "string?"
+entry_id = "string?"
+role = "string"
+text = "string"
+
+[messages."h7.svc.history.ScanReply".live]
+cursor = 1
+done = 2
+gone = 5
+items = 6
+reset = 4
+restarted = 3
+
+[messages."h7.svc.history.ScanReply".retired]
+
+[messages."h7.svc.history.ScanReply".types]
+cursor = "string"
+done = "bool"
+gone = "list<string>"
+items = "list<ScanItem>"
+reset = "list<string>"
+restarted = "bool"
+
+[messages."h7.svc.history.ScanRequest".live]
+backend = 1
+cursor = 2
+max_bytes = 3
+
+[messages."h7.svc.history.ScanRequest".retired]
+
+[messages."h7.svc.history.ScanRequest".types]
+backend = "string"
+cursor = "string?"
+max_bytes = "u64?"
+
+[messages."h7.svc.history.UsageReply".live]
+rows = 1
+
+[messages."h7.svc.history.UsageReply".retired]
+
+[messages."h7.svc.history.UsageReply".types]
+rows = "list<UsageRow>"
+
+[messages."h7.svc.history.UsageRequest".live]
+backend = 1
+since_ms = 2
+
+[messages."h7.svc.history.UsageRequest".retired]
+
+[messages."h7.svc.history.UsageRequest".types]
+backend = "string?"
+since_ms = "time?"
+
+[messages."h7.svc.history.UsageRow".live]
+cache_creation_tokens = 5
+cache_read_tokens = 6
+day = 1
+input_tokens = 3
+messages = 7
+model = 2
+output_tokens = 4
+
+[messages."h7.svc.history.UsageRow".retired]
+
+[messages."h7.svc.history.UsageRow".types]
+cache_creation_tokens = "u64"
+cache_read_tokens = "u64"
+day = "string"
+input_tokens = "u64"
+messages = "u64"
+model = "string"
+output_tokens = "u64"
+
 [messages."h7.svc.net.Header".live]
 name = 1
 value = 2
@@ -1108,6 +1564,88 @@ method = "string"
 timeout_ms = "u32?"
 url = "string"
 
+[messages."h7.svc.notices.ClearReply".live]
+cleared = 1
+
+[messages."h7.svc.notices.ClearReply".retired]
+
+[messages."h7.svc.notices.ClearReply".types]
+cleared = "bool"
+
+[messages."h7.svc.notices.ClearRequest".live]
+id = 1
+
+[messages."h7.svc.notices.ClearRequest".retired]
+
+[messages."h7.svc.notices.ClearRequest".types]
+id = "string"
+
+[messages."h7.svc.notices.ListReply".live]
+notices = 1
+
+[messages."h7.svc.notices.ListReply".retired]
+
+[messages."h7.svc.notices.ListReply".types]
+notices = "list<Notice>"
+
+[messages."h7.svc.notices.ListRequest".live]
+limit = 1
+
+[messages."h7.svc.notices.ListRequest".retired]
+
+[messages."h7.svc.notices.ListRequest".types]
+limit = "u32?"
+
+[messages."h7.svc.notices.Notice".live]
+at_ms = 6
+code = 3
+id = 1
+level = 2
+message = 4
+next = 5
+source = 7
+
+[messages."h7.svc.notices.Notice".retired]
+
+[messages."h7.svc.notices.Notice".types]
+at_ms = "time"
+code = "string"
+id = "string"
+level = "string"
+message = "string"
+next = "string"
+source = "address"
+
+[messages."h7.svc.notices.NoticesBadNoticeDetails".live]
+why = 1
+
+[messages."h7.svc.notices.NoticesBadNoticeDetails".retired]
+
+[messages."h7.svc.notices.NoticesBadNoticeDetails".types]
+why = "string"
+
+[messages."h7.svc.notices.RaiseReply".live]
+id = 1
+
+[messages."h7.svc.notices.RaiseReply".retired]
+
+[messages."h7.svc.notices.RaiseReply".types]
+id = "string"
+
+[messages."h7.svc.notices.RaiseRequest".live]
+code = 2
+level = 1
+message = 3
+next = 4
+
+[messages."h7.svc.notices.RaiseRequest".retired]
+
+[messages."h7.svc.notices.RaiseRequest".types]
+code = "string"
+level = "string"
+message = "string"
+next = "string"
+
 [messages."h7.svc.notify.NotifyBadUrgencyDetails".live]
 urgency = 1
 
@@ -1145,6 +1683,64 @@ body = "string"
 tag = "string?"
 title = "string"
 urgency = "string?"
+
+[messages."h7.svc.search.Hit".live]
+kind = 3
+score = 4
+seq = 2
+thread = 1
+
+[messages."h7.svc.search.Hit".retired]
+
+[messages."h7.svc.search.Hit".types]
+kind = "string"
+score = "f64"
+seq = "u64"
+thread = "address"
+
+[messages."h7.svc.search.QueryReply".live]
+hits = 1
+
+[messages."h7.svc.search.QueryReply".retired]
+
+[messages."h7.svc.search.QueryReply".types]
+hits = "list<Hit>"
+
+[messages."h7.svc.search.QueryRequest".live]
+limit = 3
+text = 1
+thread = 2
+
+[messages."h7.svc.search.QueryRequest".retired]
+
+[messages."h7.svc.search.QueryRequest".types]
+limit = "u32?"
+text = "string"
+thread = "address?"
+
+[messages."h7.svc.search.ReindexReply".live]
+threads = 1
+
+[messages."h7.svc.search.ReindexReply".retired]
+
+[messages."h7.svc.search.ReindexReply".types]
+threads = "u32"
+
+[messages."h7.svc.search.ReindexRequest".live]
+thread = 1
+
+[messages."h7.svc.search.ReindexRequest".retired]
+
+[messages."h7.svc.search.ReindexRequest".types]
+thread = "address?"
+
+[messages."h7.svc.search.SearchFailedDetails".live]
+why = 1
+
+[messages."h7.svc.search.SearchFailedDetails".retired]
+
+[messages."h7.svc.search.SearchFailedDetails".types]
+why = "string"
 
 [messages."h7.svc.secrets.NamesInReply".live]
 names = 1
@@ -2387,6 +2983,90 @@ name = 1
 
 [messages."h7.svc.tools.UnregisterRequest".types]
 name = "string"
+
+[messages."h7.svc.usage.Budget".live]
+concurrency = 4
+expires_at = 5
+isolation = 6
+token_budget = 1
+tokens_used = 2
+wall_budget_ms = 3
+
+[messages."h7.svc.usage.Budget".retired]
+
+[messages."h7.svc.usage.Budget".types]
+concurrency = "u32?"
+expires_at = "time"
+isolation = "string"
+token_budget = "u64?"
+tokens_used = "u64?"
+wall_budget_ms = "u64?"
+
+[messages."h7.svc.usage.BudgetReply".live]
+budget = 1
+
+[messages."h7.svc.usage.BudgetReply".retired]
+
+[messages."h7.svc.usage.BudgetReply".types]
+budget = "Budget"
+
+[messages."h7.svc.usage.BudgetRequest".live]
+
+[messages."h7.svc.usage.BudgetRequest".retired]
+
+[messages."h7.svc.usage.DayUsage".live]
+cache_read_tokens = 5
+cache_write_tokens = 6
+cost_usd = 7
+day = 1
+input_tokens = 3
+model = 2
+output_tokens = 4
+turns = 8
+
+[messages."h7.svc.usage.DayUsage".retired]
+
+[messages."h7.svc.usage.DayUsage".types]
+cache_read_tokens = "u64"
+cache_write_tokens = "u64"
+cost_usd = "f64"
+day = "string"
+input_tokens = "u64"
+model = "string"
+output_tokens = "u64"
+turns = "u32"
+
+[messages."h7.svc.usage.DaysReply".live]
+rows = 1
+
+[messages."h7.svc.usage.DaysReply".retired]
+
+[messages."h7.svc.usage.DaysReply".types]
+rows = "list<DayUsage>"
+
+[messages."h7.svc.usage.DaysRequest".live]
+since_day = 1
+
+[messages."h7.svc.usage.DaysRequest".retired]
+
+[messages."h7.svc.usage.DaysRequest".types]
+since_day = "string?"
+
+[messages."h7.svc.usage.UsageBook".live]
+rows = 1
+
+[messages."h7.svc.usage.UsageBook".retired]
+
+[messages."h7.svc.usage.UsageBook".types]
+rows = "list<DayUsage>"
+
+[messages."h7.svc.usage.UsageFailedDetails".live]
+why = 1
+
+[messages."h7.svc.usage.UsageFailedDetails".retired]
+
+[messages."h7.svc.usage.UsageFailedDetails".types]
+why = "string"
 
 [messages."h7.svc.workspace.DescribeReply".live]
 folder = 1
