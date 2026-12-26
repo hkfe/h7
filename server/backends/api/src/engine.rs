@@ -624,11 +624,16 @@ impl ApiRun {
             if !blocks.is_empty() {
                 self.messages.push(ApiMessage::Assistant(blocks));
             }
-            if finished.stop != StopReason::ToolUse {
+            // Held tool calls are checked first when the model waits for
+            // their results; otherwise they are shown as they are.
+            let held = if finished.stop == StopReason::ToolUse {
+                held
+            } else {
                 for event in held {
                     self.emit_event(event).await;
                 }
-            }
+                Vec::new()
+            };
             match finished.stop {
                 StopReason::ToolUse => {
                     let (results, ended) = self.tool_results(&finished.tool_uses, held, ctl).await;
