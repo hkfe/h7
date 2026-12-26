@@ -27,6 +27,10 @@ fn the_shared_parts_exist_before_any_service() {
 fn every_error_is_in_the_h7_errors_registry() {
     let reg = h7_errors::Registry::from_parts(&[h7_errors::BUILTIN, error_specs::SPECS]).unwrap();
     for e in registry::ERRORS {
-        assert!(reg.by_text(e.code).is_some(), "{} is not in h7_errors", e.code);
+        assert!(
+            reg.by_text(e.code).is_some(),
+            "{} is not in h7_errors",
+            e.code
+        );
     }
 }
