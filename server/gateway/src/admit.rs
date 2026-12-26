@@ -213,7 +213,7 @@ impl ClientAdmission {
             return Ok(());
         };
         let norm = normalise_origin(o);
-        if !origin_never_allowed(&norm) && self.origins.iter().any(|x| *x == norm) {
+        if !origin_never_allowed(&norm) && self.origins.contains(&norm) {
             return Ok(());
         }
         Err(GatewayError::NotGranted(format!(
