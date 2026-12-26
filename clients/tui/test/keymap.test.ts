@@ -1,6 +1,8 @@
-// The key map in the TUI: chords sent whole, which-key, help from the bindings.
+// The key map in the TUI: its own keys bound to the shared action ids, the
+// keys it keeps, chords sent whole, which-key, help from the bindings.
 
 import { afterEach, expect, test } from "bun:test"
+import { type ActionId, actionInfo, Capabilities } from "@h7/client"
 import { KeyEvent, parseKeypress } from "@opentui/core"
 
 import type { Script } from "../mock/server"
@@ -9,7 +11,8 @@ import { GUARD_MS } from "../src/state/app"
 import { keyName } from "../src/state/keys"
 import { char } from "../src/input/key"
 import { fromTerminal } from "../src/input/terminal"
-import { keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
+import { actionFor, BINDINGS, keyProblems, type KeyMode } from "../src/input/actions"
+import { h7Help, h7Shortcuts, keyReserved, keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
 import { frameText, screen } from "../src/ui/screen"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
 
@@ -30,6 +33,59 @@ const bindings: KeyBinding[] = [
 const chords: Script = { ...demo, ui: [{ kind: "keys", bindings }] }
 const keysSent = (w: World) => w.server.keys.map((k) => (k.type === "ui.key" ? k.key : ""))
 const space = char(" ", { ctrl: true })
+
+/** The capabilities a server lists when it has the TUI's actions: taken from the registry, never written here. */
+const cap = actionInfo("ui.send").capability
+const listed = Capabilities.from(cap === null ? [] : [cap])
+const none = Capabilities.from([])
+
+test("a key runs the action its mode binds it to; a plain character in a non-empty composer is text", () => {
+  const cases: [KeyMode, string, boolean, ActionId | undefined][] = [
+    ["composer", "enter", false, "ui.send"],
+    ["composer", "ctrl+enter", false, "ui.steer"],
+    ["composer", "esc", true, "ui.stop"],
+    ["composer", "up", true, "ui.history_prev"],
+    ["composer", "/", true, "ui.commands"],
+    ["composer", "/", false, undefined],
+    ["composer", "?", false, undefined],
+    ["composer", "y", true, undefined],
+    ["composer", "y", false, undefined],
+    ["composer", "ctrl+r", false, "ui.recent_chats"],
+    ["card", "y", true, "ui.approve"],
+    ["card", "e", true, "ui.approve_edit"],
+    ["card", "n", true, "ui.deny"],
+    ["card", "esc", true, "ui.deny"],
+    ["card", "ctrl+enter", false, "ui.steer"],
+    ["card", "enter", true, undefined],
+    ["card", "/", true, undefined],
+    ["card", "ctrl+o", true, "ui.tool_detail"],
+  ]
+  for (const [mode, key, empty, want] of cases) expect([mode, key, empty, actionFor(mode, key, { caps: listed, empty })]).toEqual([mode, key, empty, want])
+})
+
+test("an action the server did not list is not run and not shown", () => {
+  expect(actionFor("composer", "enter", { caps: none, empty: false })).toBeUndefined()
+  expect(actionFor("card", "y", { caps: none, empty: true })).toBeUndefined()
+  expect(h7Help(none)).toEqual([])
+  expect(h7Shortcuts(none)).toEqual([])
+})
+
+test("help and shortcuts have one row per bound action the server listed", () => {
+  const actions = new Set(Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]))
+  expect(h7Help(listed)).toHaveLength(actions.size)
+  expect(h7Shortcuts(listed)).toHaveLength(actions.size)
+})
+
+test("the default keys bind only known actions, and no key twice in one mode", () => {
+  expect(keyProblems()).toEqual([])
+})
+
+test("a plugin binding that starts with a key the TUI uses never runs; a free key does", () => {
+  const own = Object.values(BINDINGS).flatMap((b) => [...b.byKey.keys()])
+  const taken: KeyBinding[] = [...own, "ctrl+c", "ctrl+w", "tab"].map((key) => ({ key: `${key} x`, description: "taken", action: "p.taken" }))
+  for (const b of taken) expect([b.key, keyReserved(b.key.split(" ")[0]!), step(taken, [], b.key.split(" ")[0]!).kind]).toEqual([b.key, true, "none"])
+  expect(step([{ key: "ctrl+b", description: "free", action: "p.free" }], [], "ctrl+b")).toEqual({ kind: "run", key: "ctrl+b" })
+})
 
 test("ctrl+space is named so a leader chord can start with it", () => {
   expect(keyName(space)).toBe("ctrl+space")
@@ -172,11 +228,8 @@ test("a long key gets its own row in the shortcuts; which-key widens for a long 
   await waitFor(() => w!.app.bindings.length > 0, "the bindings")
   press(w.app, char("?"))
   let rows = shown(w, 100, 30)
-  // Two keys of one action: a row of their own, the columns stay in line.
+  // Two keys of one action: a row of their own.
   expect(rows.some((r) => /│ ctrl\+b, ctrl\+space t threads +│$/.test(r))).toBe(true)
-  const enter = rows.find((r) => r.includes("shift+enter"))!
-  const ctrlN = rows.find((r) => r.includes("ctrl+n"))!
-  expect(enter.indexOf("shift+enter")).toBe(ctrlN.indexOf("ctrl+n"))
   press(w.app, char("?"))
   press(w.app, space)
   w.advance(WHICH_KEY_MS)

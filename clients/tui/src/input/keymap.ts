@@ -1,68 +1,46 @@
-// The key map as the TUI reads it (spec §6.7). The server resolves it
-// (`server/h7-lua/src/keymap.rs`): the user's `[keys]` overrides, the
-// leader, conflicts. Each binding it sends is an action id and a key or
-// a chord (`ctrl+space t`, keys split by a space). Here: H7's reserved
-// keys, matching a chord key by key, which-key, and the help rows.
+// The key map as the TUI reads it (spec §6.7). The TUI's own keys are its
+// defaults in `actions.ts`, each bound to a shared action id; their wording
+// comes from the server's action registry. Plugin bindings still come from the
+// 0.5 server (each an action id and a key or a chord, `ctrl+space t`, keys
+// split by a space) until the TUI reads them from the `@h7/client` replica.
+// Here: the keys H7 keeps, matching a chord key by key, which-key, and the
+// help rows.
+
+import { actionInfo, type CapabilitySet } from "@h7/client"
 
 import type { KeyBinding } from "../protocol"
+import { BINDINGS, boundActions, LIST_KEYS, UNBOUND_KEYS } from "./actions"
 
 /** How long after a leader or a chord prefix which-key shows the next keys. */
 export const WHICH_KEY_MS = 400
 
-/** Keys H7 uses in every mode, which no binding takes (h7-manifest keys.rs `CORE_KEYS`; test/keymap_parity.test.ts keeps them equal). */
-export const CORE_KEYS = new Set(["ctrl+c", "ctrl+d", "ctrl+r", "ctrl+n", "ctrl+j", "ctrl+o", "alt+o", "ctrl+v", "alt+v", "ctrl+w", "ctrl+up", "ctrl+down", "ctrl+home", "ctrl+end"])
+/** Every named key the TUI answers to itself, in any mode: its defaults, the list keys and the unbound ones. */
+const OWN_KEYS = new Set(
+  [...Object.values(BINDINGS).flatMap((b) => [...b.byKey.keys()]), ...LIST_KEYS, ...UNBOUND_KEYS].filter((key) => [...key].length > 1),
+)
+
+/** A key with ctrl or alt held. */
+const modified = (key: string) => key.startsWith("ctrl+") || key.startsWith("alt+")
+
+/** Keys H7 uses in every mode, which no binding takes: its own keys with ctrl or alt held, but for the enter keys. */
+export const CORE_KEYS: ReadonlySet<string> = new Set([...OWN_KEYS].filter((key) => modified(key) && !key.endsWith("+enter")))
 
 /**
  * Keys the cards, the lists and the composer answer to, and any plain
- * character (h7-manifest keys.rs `INPUT_KEYS`): a binding for one would take it
- * from them, so it never fires.
+ * character: a binding for one would take it from them, so it never fires.
  */
-export const INPUT_KEYS = new Set([
-  "enter", "shift+enter", "alt+enter", "ctrl+enter", "esc", "tab", "shift+tab", "up", "down", "left", "right",
-  "home", "end", "pageup", "pagedown", "backspace", "delete",
-])
+export const INPUT_KEYS: ReadonlySet<string> = new Set([...OWN_KEYS].filter((key) => !CORE_KEYS.has(key)))
 
 /** True for a key H7 uses itself, which starts no binding. */
 export const keyReserved = (name: string) => CORE_KEYS.has(name) || INPUT_KEYS.has(name) || [...name].length === 1
 
-/** H7's own keys for `/help`: keys, what they do. */
-export const H7_HELP: [string, string][] = [
-  ["enter", "send (while Claude works: queue it)"],
-  ["ctrl+enter", "steer: add it to the running turn, or send it first after it (never answers a card)"],
-  ["shift+enter, ctrl+j", "new line"],
-  ["up, down", "recall sent messages"],
-  ["esc", "stop the turn"],
-  ["esc (idle, empty input)", "transcript mode: j, k move a cursor over the rows; enter opens the row (a plugin's card); ? says who drew it; esc leaves"],
-  ["ctrl+c", "copy the selection, stop the turn, clear the input, or quit (twice)"],
-  ["ctrl+r", "open another chat"],
-  ["/", "commands"],
-  ["pgup, pgdn, ctrl+up, ctrl+down, wheel", "scroll the chat (ctrl+end: back to the bottom)"],
-  ["ctrl+o", "the newest tool's whole input and output (an approval's, when one waits); left, right: the tools before and after"],
-  ["alt+o, click", "unfold tools and thoughts"],
-  ["drag", "select chat text and copy it (shift+drag: the terminal's own selection)"],
-  ["up, down (empty chat)", "pick a recent chat; enter opens it"],
-  ["? (empty input)", "show the shortcuts"],
-  ["1, 2, 3 or y, e, n", "answer an approval: yes, edit the input first, no"],
-]
+/** H7's own keys for `/help`, for the actions the server listed: the keys, then the server's help. */
+export const h7Help = (caps: CapabilitySet): [string, string][] =>
+  boundActions(caps).map(([action, keys]) => [keys.join(", "), actionInfo(action).help])
 
-/** H7's own keys for the `?` box: short, to fit in columns. */
-export const H7_SHORTCUTS: [string, string][] = [
-  ["enter", "send"],
-  ["shift+enter", "new line"],
-  ["/", "commands"],
-  ["ctrl+r", "recent chats"],
-  ["ctrl+n", "a thread that needs you"],
-  ["↑ ↓", "history, queue"],
-  ["alt+o", "expand tools"],
-  ["@", "a file"],
-  [process.platform === "win32" ? "alt+v" : "ctrl+v", "paste an image"],
-  ["esc", "stop the turn"],
-  ["pgup pgdn", "scroll"],
-  ["ctrl+c", "copy, stop or quit"],
-  ["drag", "select and copy"],
-  ["shift+drag", "terminal select"],
-  ["ctrl+d", "quit"],
-]
+/** H7's own keys for the `?` box, for the actions the server listed: the first key and the server's label. */
+export const h7Shortcuts = (caps: CapabilitySet): [string, string][] =>
+  boundActions(caps).map(([action, keys]) => [keys[0] ?? "", actionInfo(action).label])
 
 /** The bindings a key can run: not an idle one, nor one that starts with a reserved key. */
 const live = (bindings: KeyBinding[]) => bindings.filter((b) => b.after_ms === undefined && !keyReserved(b.key.split(" ")[0]!))
