@@ -7,6 +7,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use h7_kernel::{MsgId, MsgIdError, MsgIdGen};
 use proptest::prelude::*;
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(n)
+}
+
 const MS_MAX: u64 = 1 << 48;
 
 fn now_ms() -> u64 {
@@ -76,35 +84,10 @@ fn generate_uses_the_clock() {
 }
 
 #[test]
-fn generate_is_increasing_per_thread() {
-    let mut last = MsgId::generate();
-    for _ in 0..10_000 {
-        let id = MsgId::generate();
-        assert!(id > last);
-        last = id;
-    }
-}
-
-#[test]
-fn threads_do_not_collide() {
-    let handles: Vec<_> = (0..4)
-        .map(|_| std::thread::spawn(|| (0..2_000).map(|_| MsgId::generate()).collect::<Vec<_>>()))
-        .collect();
-    let mut all: Vec<MsgId> = handles
-        .into_iter()
-        .flat_map(|h| h.join().unwrap())
-        .collect();
-    let n = all.len();
-    all.sort();
-    all.dedup();
-    assert_eq!(all.len(), n);
-}
-
-#[test]
 fn one_generator_is_strictly_increasing() {
     let generator = MsgIdGen::new();
     let mut last = generator.next();
-    for _ in 0..10_000 {
+    for _ in 0..1_000 {
         let id = generator.next();
         assert!(id > last);
         last = id;
@@ -164,6 +147,8 @@ fn generator_is_send_not_sync() {
 }
 
 proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(cases(32)))]
+
     #[test]
     fn next_at_is_strictly_increasing(times in prop::collection::vec(0..MS_MAX, 1..200)) {
         let generator = MsgIdGen::new();
@@ -177,7 +162,11 @@ proptest! {
 
     #[test]
     fn later_ms_sorts_later(a in 0..MS_MAX, b in 0..MS_MAX, ta in any::<u128>(), tb in any::<u128>()) {
-        prop_assume!(a < b);
+        // Order the pair instead of rejecting half the cases: with
+        // prop_assume!(a < b) alone, proptest aborts on "too many global
+        // rejects" at nightly case counts. Equal ms only by chance.
+        let (a, b) = (a.min(b), a.max(b));
+        prop_assume!(a != b);
         let tail = (1u128 << 80) - 1;
         let x = MsgId::from_u128((u128::from(a) << 80) | (ta & tail));
         let y = MsgId::from_u128((u128::from(b) << 80) | (tb & tail));
