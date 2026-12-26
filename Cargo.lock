@@ -1199,6 +1199,7 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "proptest",
  "prost",
  "tempfile",
  "thiserror",
