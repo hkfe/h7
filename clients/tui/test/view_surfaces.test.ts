@@ -123,7 +123,7 @@ test("two bottom splits: the first opened is the outermost, the lowest", async (
 test("with a bottom split open, the slash menu keeps the newest chat rows in view", async () => {
   const w = await world()
   try {
-    await waitFor(() => w.app.commands.length > 0, "the commands")
+    await waitFor(() => w.app.commandList().length > 0, "the commands")
     let seq = 1000
     const say = (text: string) =>
       (w.app as unknown as { event(m: { type: "event"; session_id: string; seq: number; event: unknown }): void }).event({
@@ -150,7 +150,7 @@ test("with a bottom split open, the slash menu keeps the newest chat rows in vie
 test("a fractional bottom split is a share of the window: the slash menu does not shrink it", async () => {
   const w = await world()
   try {
-    await waitFor(() => w.app.commands.length > 0, "the commands")
+    await waitFor(() => w.app.commandList().length > 0, "the commands")
     mount(w, "logs/tail#w1", SPLIT("bottom", { size: 0.25, title: "TAILBOX" }), text("BOTTOMSIDE"))
     await waitFor(() => w.app.views.size === 1, "the mount")
     const height = () => {

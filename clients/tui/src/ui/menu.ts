@@ -1,18 +1,18 @@
 // The `/` menu: no box, a hairline over it with what is typed and how many
-// commands match, the commands grouped under where they come from, `▌`
-// and a bold name for the highlighted one, and the keys on its last row.
+// commands match, the commands in the server's order under where they come
+// from (a header where the source changes), `▌` and a bold name for the
+// highlighted one, and the keys on its last row.
 //
 //  ── / ──────────────────────────────────────────────────── 21 commands ──
-//    h7 ────────────────────────
-//  ▌   /model            switch the model                              h7
-//      /mode             switch the permission mode                    h7
-//    claude ────────────────────
-//      /compact          summarise the chat so far                 claude
+//    builtin ───────────────────
+//  ▌   /model            switch the model                         builtin
+//      /mode             switch the permission mode               builtin
+//    provider:claude ───────────
+//      /compact          summarise the chat so far        provider:claude
 //      ↓ 17 more                          tab complete   enter run   esc close
 
+import type { CatalogCommand } from "../connection/port"
 import type { App } from "../state/app"
-import { tag } from "../state/menu"
-import type { Command } from "../protocol"
 import { type Line, type Style, clip, cutTo, plain, span, width } from "../view/text"
 
 /** Commands the menu shows at most; with their group headers it is two rows more. */
@@ -25,16 +25,9 @@ const T3: Style = { fg: "t3" }
 const T4: Style = { fg: "t4" }
 const HAIR: Style = { fg: "hair" }
 
-/** A source's colour. */
-export const sourceColor = (source: Command["source"]) => `src_${source}`
-
-/** `full` in `room` columns: when too wide, its last part (`sends /x`, `runs`), cut to fit. */
-export function fitTag(full: string, room: number): string {
-  if (width(full) <= room) return full
-  if (room <= 0) return ""
-  const at = full.lastIndexOf(" · ")
-  return cutTo(at < 0 ? full : full.slice(at + 3), room)
-}
+/** The colour of a source's kind (`builtin`, `plugin:<name>`, `skill`, `provider:<id>`). */
+const SOURCE_COLORS: Record<string, string> = { builtin: "src_h7", plugin: "src_plugin", skill: "src_skill", provider: "src_claude" }
+const sourceColor = (source: string) => SOURCE_COLORS[source.split(":")[0] ?? ""] ?? "t3"
 
 /** `name` with the typed part underlined in the accent. */
 function nameSpans(name: string, typed: string, style: Style, on: boolean): Line {
@@ -56,11 +49,11 @@ function rightAt(line: Line, parts: Line, end: number): Line {
 }
 
 /** The menu's rows, `columns` wide, showing at most `rows` rows of commands and headers. */
-export function menuRows(app: App, entries: Command[], columns: number, rows = MENU_ROWS + 2): Line[] {
+export function menuRows(app: App, entries: CatalogCommand[], columns: number, rows = MENU_ROWS + 2): Line[] {
   const typed = app.composer.text().slice(1)
   const list = entries
   const selected = Math.min(app.menuSelected, list.length - 1)
-  const display: ({ head: Command["source"] } | { at: number })[] = []
+  const display: ({ head: string } | { at: number })[] = []
   list.forEach((entry, i) => {
     if (i === 0 || list[i - 1]!.source !== entry.source) display.push({ head: entry.source })
     display.push({ at: i })
@@ -98,8 +91,8 @@ export function menuRows(app: App, entries: Command[], columns: number, rows = M
     const name = `/${entry.name}`
     const row: Line = [span(" "), span(on ? "▌" : " ", { fg: "accent" }), span("   "), ...nameSpans(name, typed, on ? { fg: "accent", bold: true } : T1, on)]
     const pad = Math.max(2, 18 - width(name))
-    // The tag gives way before the name: the name and the marker are never clipped.
-    const right = fitTag(tag(entry, app.commands, app.claudePicks()), columns - 2 - (5 + width(name) + 1))
+    // The source gives way before the name: the name and the marker are never clipped.
+    const right = cutTo(entry.source, Math.max(0, columns - 2 - (5 + width(name) + 1)))
     const room = Math.max(0, columns - 5 - width(name) - pad - width(right) - 4)
     row.push(span(" ".repeat(pad)), span(cutTo(entry.description, room), on ? T0 : T3))
     out.push(rightAt(row, [span(right, on ? { fg: sourceColor(entry.source) } : T4)], columns - 2))

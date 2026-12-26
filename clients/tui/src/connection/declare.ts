@@ -8,7 +8,7 @@ import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "../proto
 import { COMPONENT_NAMES } from "../view/components"
 
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
-export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "window.state"]
+export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "window.state"]
 
 /** What plugin views a window draws (with the `view` capability): every component, on every surface. */
 export const VIEW: ViewCaps = { components: [...COMPONENT_NAMES], surfaces: ["segment", "decoration", "row", "split", "float", "screen"], anim: true, color: "truecolor" }

@@ -4,9 +4,14 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { Address, Catalog, H7Client, newSeed, signerFromSeed } from "@h7/client"
+import { catalog as catalogSvc } from "@h7/client/gen"
+
+import { MOCK_NODE, type MockCatalog } from "../mock/catalog"
 import { MockServer, type Script } from "../mock/server"
 import { serverAddress } from "../src/connection/address"
 import { Client } from "../src/connection/client"
+import type { CatalogPick } from "../src/connection/port"
 import { char, type Key, key } from "../src/input/key"
 import { App, type AppOptions } from "../src/state/app"
 
@@ -26,6 +31,8 @@ export interface World {
   turns: () => number
   /** Moves the app's clock on by `ms`; it stands still otherwise. */
   advance: (ms: number) => void
+  /** Runs `write` (the server writing one property of its catalog, as a commands list) and waits until the app's tree has it. */
+  written: (write: () => void) => Promise<void>
   close: () => Promise<void>
 }
 
@@ -35,10 +42,11 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   const server = new MockServer(script)
   await server.listen(address)
   const client = await Client.connect(address)
+  const link = await catalogLink(server.catalog)
   // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
   let now = 1_000_000
   // Never the real clipboard: a test that wants one gives a fake.
-  const app = new App(client, {
+  const app = new App(Object.assign(client, link.port), {
     cwd,
     version: "0.1.0",
     now: () => now,
@@ -51,6 +59,9 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
     if (m.event.kind === "turn_ended") turns++
   })
   await app.open()
+  // The thread's selection, written as it opened, is in the app's tree before the test looks.
+  const thread = app.session?.session_id
+  if (thread !== undefined) await waitFor(() => link.port.catalog.selection(thread) !== undefined, "the thread's selection")
   return {
     server,
     address,
@@ -60,10 +71,38 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
     advance: (ms) => {
       now += ms
     },
+    written: link.written,
     close: async () => {
       client.close()
+      await link.close()
       await server.close()
     },
+  }
+}
+
+/**
+ * A client of the mock's catalog, as a 0.6 server's port has one: an
+ * H7Client on its gateway, one tree subscription holding the catalog and the
+ * threads' selections, the SDK Catalog over it, and `catalog.select` and
+ * `catalog.set` through the generated CatalogClient.
+ */
+export async function catalogLink(mock: MockCatalog) {
+  const h7 = await H7Client.connect({ endpoint: "mem:", client: Address.parse(MOCK_NODE).child("client", "tui-test"), signer: await signerFromSeed(newSeed()), dial: mock.gateway.dial })
+  const tree = h7.tree(`${MOCK_NODE}/**`)
+  await tree.ready
+  const svc = new catalogSvc.CatalogClient(h7.transport)
+  return {
+    port: {
+      catalog: new Catalog(tree.replica),
+      select: async (thread: string, pick: CatalogPick) => void (await svc.select({ thread, ...pick })),
+      set: async (id: string, value: string) => void (await svc.set({ id, value })),
+    },
+    written: async (write: () => void) => {
+      const next = tree.replica.changed.next()
+      write()
+      await next
+    },
+    close: () => h7.close(),
   }
 }
 

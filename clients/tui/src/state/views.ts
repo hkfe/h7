@@ -1,10 +1,9 @@
 // What scripts put on the window: status segments, panels, full-window
-// screens (lines, a list or a settings form) and popups. A redraw keeps a
+// screens (lines or a list) and popups. A redraw keeps a
 // view's place and what the user did in it; only a new one goes on top.
 
 import type { Transition, UiPiece } from "../protocol"
 import { type Line, type Style, pluginStyle, span } from "../view/text"
-import { type FormView, adoptForm } from "./form"
 import { type ListView, adopt } from "./list"
 
 /** A status line segment from a script: styled spans. */
@@ -29,8 +28,6 @@ export interface PluginScreen {
   transition?: Transition
   /** A list (the `list` piece) in place of the lines. */
   list?: ListView
-  /** A settings form (the `form` piece) in place of the lines. */
-  form?: FormView
 }
 
 /** A script's popup over the chat. */
@@ -60,13 +57,11 @@ export class PluginViews {
   /** Scripts' full-window screens and popups, by key; the last opened is on top. */
   screens = new Map<string, PluginScreen>()
   popups = new Map<string, PluginPopup>()
-  /** Settings forms closed here, by ui_id: a redraw of one that comes late is dropped. */
-  private closedForms = new Set<string>()
   /** When each screen last had its `tick`. */
   private ticked = new Map<string, number>()
 
-  /** Takes a status, panel, list, form, screen or popup piece (item `uiId`); false for any other. */
-  take(piece: UiPiece, uiId: string): boolean {
+  /** Takes a status, panel, list, screen or popup piece; false for any other. */
+  take(piece: UiPiece): boolean {
     switch (piece.kind) {
       case "status": {
         const spans: Line = piece.spans
@@ -104,14 +99,6 @@ export class PluginViews {
         }
         return true
       }
-      case "form": {
-        // A form closed here comes back no more (a save's redraw after esc).
-        if (this.closedForms.has(uiId)) return true
-        // A redraw (after a save, a reset or a refused value) keeps the place and the edits not saved.
-        const old = this.screens.get(piece.key)?.form
-        this.screens.set(piece.key, { key: piece.key, lines: [], form: adoptForm(old, piece, uiId) })
-        return true
-      }
       case "screen":
         // A redraw keeps the screen's place; only a new one goes on top.
         this.screens.set(piece.key, {
@@ -145,11 +132,6 @@ export class PluginViews {
   /** The list screen or popup `key` shows, if it is one. */
   listOf(key: string): ListView | undefined {
     return this.screens.get(key)?.list ?? this.popups.get(key)?.list
-  }
-
-  /** The user closed form `uiId`: a redraw of it that comes late is dropped. */
-  closeForm(uiId: string) {
-    this.closedForms.add(uiId)
   }
 
   /** Forgets screen or popup `key` and its tick. */

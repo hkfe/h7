@@ -5,6 +5,9 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { create, toBinary } from "@bufbuild/protobuf"
+import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
+
 import { GUARD_MS } from "../src/state/app"
 import { hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
@@ -50,6 +53,28 @@ test("prompt: a Prompt node is a pick, and choosing answers it through the gatew
   press(w.app, "enter")
   await waitFor(() => w!.gw.answers.length === 1, "the answer")
   expect(w.gw.answers[0]).toMatchObject({ prompt: p, answer: "yes" })
+})
+
+test("catalog: the / menu is the catalog's commands, and an effort pick is catalog.select", async () => {
+  w = await sdkWorld()
+  const catalog = "h7://you/laptop/catalog/main"
+  const model = `${catalog}/provider/claude/model/opus`
+  const effort = { id: "effort", label: "Effort", help: "", kind: OptionKind.CHOICE, choices: ["low", "high"].map((v) => ({ value: v, label: v, help: "" })), default: "low", enabled: true, source: "builtin" }
+  w.gw.set(catalog, "Catalog", "commands", [toBinary(CommandSchema, create(CommandSchema, { name: "plan", description: "Make a plan", source: "builtin" }))])
+  w.gw.set(`${catalog}/provider/claude`, "Provider", "enabled", true)
+  w.gw.set(model, "Model", "label", "Opus")
+  w.gw.set(model, "Model", "options", [toBinary(OptionSchema, create(OptionSchema, effort))])
+  w.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
+  w.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
+  await waitFor(() => w!.app.selectedLabels().model === "Opus" && w!.app.commandList().length === 1, "the catalog")
+  type(w.app, "/")
+  expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
+  w.app.composer.clear()
+  w.app.runAction("ui.pick_effort")
+  press(w.app, "down")
+  press(w.app, "enter")
+  await waitFor(() => w!.calls.some((c) => c.startsWith("select")), "the select")
+  expect(w.calls.filter((c) => c.startsWith("select"))).toEqual([`select ${T1} {"thread":"${T1}","options":{"effort":"high"}}`])
 })
 
 test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {

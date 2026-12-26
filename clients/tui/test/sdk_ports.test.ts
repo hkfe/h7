@@ -1,5 +1,5 @@
 // The 0.6 service ports (thread at its own address, threads, commands,
-// backends) over FakeGateway and a scripted Transport, and the log
+// backends, catalog) over FakeGateway and a scripted Transport, and the log
 // decoders that turn thread.* entries into the TUI's v8 events.
 
 import { afterEach, describe, expect, test } from "bun:test"
@@ -8,6 +8,7 @@ import { create, type DescMessage, fromBinary, type MessageInitShape, toBinary }
 import { H7Client, newSeed, signerFromSeed } from "@h7/client"
 import type { Transport } from "@h7/client/gen"
 import * as bk from "@h7/client/pb/h7/svc/backends_pb"
+import * as cat from "@h7/client/pb/h7/svc/catalog_pb"
 import * as cmd from "@h7/client/pb/h7/svc/commands_pb"
 import * as th from "@h7/client/pb/h7/svc/thread_pb"
 import * as ths from "@h7/client/pb/h7/svc/threads_pb"
@@ -84,8 +85,16 @@ describe("thread calls go to the thread's own address", () => {
     gw.handle("1", "interrupt", () => (seen.push("interrupt"), bin(th.InterruptReplySchema, {})))
     gw.handle("1", "close", () => (seen.push("close"), bin(th.CloseReplySchema, {})))
     gw.handle("1", "remove_context", (a) => (seen.push(`chip ${fromBinary(th.RemoveContextRequestSchema, a).id}`), bin(th.RemoveContextReplySchema, { removed: true })))
-    gw.handle("1", "set_model", (a) => (seen.push(`model ${fromBinary(th.SetModelRequestSchema, a).model}`), bin(th.SetModelReplySchema, {})))
-    gw.handle("1", "set_mode", (a) => (seen.push(`mode ${fromBinary(th.SetModeRequestSchema, a).mode}`), bin(th.SetModeReplySchema, {})))
+    gw.handle("catalog", "select", (a) => {
+      const r = fromBinary(cat.SelectRequestSchema, a)
+      seen.push(`select ${r.thread === T1 ? "t1" : r.thread} ${r.provider ?? "-"} ${r.model ?? "-"} ${JSON.stringify(r.options)}`)
+      return bin(cat.SelectReplySchema, {})
+    })
+    gw.handle("catalog", "set", (a) => {
+      const r = fromBinary(cat.SetRequestSchema, a)
+      seen.push(`set ${r.id} ${r.value}`)
+      return bin(cat.SetReplySchema, {})
+    })
 
     expect(await ports.open({ thread: T1, cwd: "/work" })).toEqual({ thread: T1 })
     expect(await ports.open({ chatId: T1, cwd: "/work" })).toEqual({ thread: T1 })
@@ -105,8 +114,10 @@ describe("thread calls go to the thread's own address", () => {
     await ports.answer(T1, "q1", { "Which?": "A" })
     await ports.interrupt(T1)
     await ports.chipRemove(T1, 7)
-    await ports.setModel(T1, "opus")
-    await ports.setMode(T1, "plan")
+    // The model and mode are picks from the catalog: catalog.select.
+    await ports.select({ thread: T1, provider: "claude", model: "opus", options: {} })
+    await ports.select({ thread: T1, options: { mode: "plan" } })
+    await ports.set("theme", "light")
     await ports.close(T1)
 
     expect(seen).toEqual([
@@ -123,8 +134,9 @@ describe("thread calls go to the thread's own address", () => {
       `answer q1 {"Which?":"A"}`,
       "interrupt",
       "chip 7",
-      "model opus",
-      "mode plan",
+      "select t1 claude opus {}",
+      `select t1 - - {"mode":"plan"}`,
+      "set theme light",
       "close",
     ])
   })
@@ -203,11 +215,10 @@ describe("open refusals", () => {
   })
 })
 
-describe("commands and backends", () => {
-  test("list, run, an unknown command and the backends", async () => {
+describe("commands", () => {
+  test("run, an unknown command and a usage error", async () => {
     const { gw, ports } = await world()
     const runs: cmd.RunRequest[] = []
-    gw.handle("commands", "list", () => bin(cmd.ListReplySchema, { commands: [{ name: "plan", summary: "make a plan", usage: "/plan <goal>" }] }))
     gw.handle("commands", "run", (a) => {
       const r = fromBinary(cmd.RunRequestSchema, a)
       runs.push(r)
@@ -215,9 +226,7 @@ describe("commands and backends", () => {
       if (r.line.startsWith("/bad")) throw Object.assign(new Error("usage"), { code: "h7/command_usage" })
       return bin(cmd.RunReplySchema, { text: "0.6.0" })
     })
-    gw.handle("backends", "list", () => bin(bk.ListReplySchema, { backends: [CLAUDE] }))
 
-    expect(await ports.commands("/w")).toEqual([{ name: "plan", description: "make a plan", source: "h7", runs: true, detail: "/plan <goal>" }])
     expect(await ports.runCommand({ cwd: "/w", name: "version", args: "" })).toEqual({ handled: true })
     expect(await ports.runCommand({ cwd: "/w", thread: T1, name: "log", args: "tail 5" })).toEqual({ handled: true })
     expect(await ports.runCommand({ cwd: "/w", name: "nope", args: "" })).toEqual({ handled: false })
@@ -231,7 +240,6 @@ describe("commands and backends", () => {
     ])
     expect(runs[0]?.client?.kind).toBe("tui")
     expect(runs[0]?.client?.os).toBe(process.platform)
-    expect(await ports.backends()).toEqual([{ id: "claude", name: "Claude", enabled: true, experimental: false }])
   })
 })
 

@@ -243,37 +243,14 @@ describe("recall history", () => {
   test("a draft kept while a sent message is recalled leaves the recall as it is", () => {
     const c = new Composer()
     c.insert("sent")
-    c.takeMessage("status")
+    c.takeMessage()
     c.up()
     c.keep({ text: "not sent", cursor: 8, pastes: [] })
     expect(c.text()).toBe("sent")
     expect(c.recalling()).toBe(true)
     expect(c.draft()).toBeUndefined()
-    expect(c.recalledPick()).toBe("status")
     c.down()
     expect(c.text()).toBe("not sent")
-  })
-
-  test("two drafts kept with the same text are two, each with its own pick", () => {
-    const c = new Composer()
-    c.keep({ text: "/status", cursor: 7, pastes: [] }, "status")
-    c.keep({ text: "/status", cursor: 7, pastes: [] })
-    c.up()
-    expect(c.recalledPick()).toBeUndefined()
-    c.up()
-    expect(c.text()).toBe("/status")
-    expect(c.recalledPick()).toBe("status")
-  })
-
-  test("a recalled command's pick stays while arguments are typed, and goes with the command", () => {
-    const c = new Composer()
-    c.keep({ text: "/status", cursor: 7, pastes: [] }, "status")
-    c.up()
-    c.insert(" now")
-    expect(c.recalledPick()).toBe("status")
-    for (let i = 0; i < 11; i++) c.backspace()
-    c.insert("/status now")
-    expect(c.recalledPick()).toBeUndefined()
   })
 
   test("a kept draft recalled and sent with its text as it was is not kept on", () => {

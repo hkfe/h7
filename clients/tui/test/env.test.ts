@@ -48,7 +48,7 @@ test("a window given none sends none", async () => {
 test("/info tells what the thread kept", async () => {
   const w = await world(undefined, "/work/demo", { env: { PATH: "/shell/bin", VIRTUAL_ENV: "/v" } })
   try {
-    await waitFor(() => w.app.commands.length > 0, "the commands")
+    await waitFor(() => w.app.commandList().length > 0, "the commands")
     type(w.app, "/info")
     press(w.app, key("enter"))
     await waitFor(() => JSON.stringify(w.app.transcript.items).includes("kept: VIRTUAL_ENV"), "the /info notices")
