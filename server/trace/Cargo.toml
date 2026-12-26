@@ -30,6 +30,7 @@ libc = "0.2"
 [dev-dependencies]
 h7-config.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
+proptest.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 
