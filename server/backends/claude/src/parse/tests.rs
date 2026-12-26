@@ -619,7 +619,8 @@ fn subagent_lines_carry_their_task_as_agent() {
 fn a_subagent_message_counts_its_tokens_once() {
     let mut parser = Parser::new();
     let line = r#"{"type":"assistant","parent_tool_use_id":"p","message":{"id":"m1","usage":{"output_tokens":9},"content":[{"type":"text","text":"a"}]}}"#;
-    assert_eq!(parser.line(line).len(), 2);
+    // An implicit start of `p`, its text and its tokens.
+    assert_eq!(parser.line(line).len(), 3);
     assert_eq!(parser.line(line).len(), 1);
     let streamed = r#"{"type":"stream_event","parent_tool_use_id":"p","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#;
     assert!(parser.line(streamed).is_empty());
