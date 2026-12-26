@@ -101,6 +101,8 @@ jobs:
             if ! bash -c "$2"; then echo "$1" >> "$RUNNER_TEMP/failed"; fi
             echo "::endgroup::"
           }
+          # The command expands $RUNNER_TEMP in its own bash.
+          # shellcheck disable=SC2016
           step "fields.lock" \
             'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out "$RUNNER_TEMP/schema-out" --write-lock'
           step "h7-kernel golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-kernel --test golden_sdk'
