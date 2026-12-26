@@ -11,6 +11,7 @@ mod jail;
 mod refusal;
 mod taint;
 mod vault;
+mod warden;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
@@ -19,3 +20,6 @@ pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
 pub use vault::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
+pub use warden::{
+    Admitted, Origin, Request, StaticWorkspaces, Warden, WardenConfig, Workspaces, budget_chain,
+};
