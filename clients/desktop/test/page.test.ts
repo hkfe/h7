@@ -554,3 +554,20 @@ test("a server that names no agent changes nothing in the window", async () => {
   expect(w.text(".picker-foot .quiet")).toBe("Claude Code's chats and H7's, from every folder")
   expect(w.get(".picker-filter").attributes.get("placeholder")).toBe("Type to filter by title or folder")
 })
+
+test("in the agents' sidebar the keys stay in the list when the row they are on folds away, and Esc stops nothing", async () => {
+  const agent = (n: number, state: "running" | "done") => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state, started_at: 0, tools: 0, tokens: 0, todos: [] } }) as Event
+  const w = await on([1, 2, 3, 4, 5, 6].map((n) => agent(n, n < 6 ? "done" : "running")))
+  if (!w.has(".swarm")) w.get(".swarm-button").click()
+  await w.settle()
+  const last = w.all(".swarm .swarm-agent").at(-1)!
+  expect(last.textContent).toContain("agent 6")
+  last.focus()
+  w.app.session.event({ type: "event", session_id: "s1", seq: 0, event: agent(6, "done") })
+  await w.settle()
+  expect(w.text(".swarm-done")).toBe("6 done")
+  expect(w.focused().closest(".swarm-list")).not.toBeNull()
+  w.press("Escape")
+  await w.settle()
+  expect(w.mock.requests("session.interrupt")).toEqual([])
+})
