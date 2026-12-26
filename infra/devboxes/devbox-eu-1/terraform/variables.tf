@@ -105,6 +105,13 @@ variable "tailscale_oauth_client_secret" {
   sensitive   = true
 }
 
+variable "vercel_dns_token" {
+  description = "Vercel access token for the adam.lol team, for the box's ACME DNS challenge (docs.intra.adam.lol). Empty: the box stays on its ts.net name."
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
 variable "tailscale_key_expiry_days" {
   description = "Lifetime of the auth keys. Tailscale allows at most 90 days; nodes stay joined after it."
   type        = number

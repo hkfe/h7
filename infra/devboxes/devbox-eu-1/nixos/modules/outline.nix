@@ -1,7 +1,8 @@
 # Outline, with local Postgres and Redis (made by the module) and
 # attachments on local disk (/var/lib/outline/data). It listens on
-# localhost:3000; tailscale.nix serves it on the tailnet. Sign-in is OIDC
-# through tsidp (tsidp.nix).
+# localhost:3000. docs.nix serves it at https://docs.intra.adam.lol (once
+# box.yaml holds vercel_dns_token); before that, tailscale.nix serves it on
+# the ts.net name. Sign-in is OIDC through tsidp (tsidp.nix).
 { config, pkgs, ... }:
 
 let
@@ -21,7 +22,7 @@ in
         NODE_OPTIONS = "--max-old-space-size=12288";
       };
     });
-    publicUrl = names.outlineUrl;
+    publicUrl = if config.devbox.docs.enable then names.docsUrl else names.tsUrl;
     port = 3000;
     forceHttps = true;
     databaseUrl = "local";
@@ -55,7 +56,7 @@ in
       # filter), and Tailscale's 100.64.0.0/10 is one. The token and
       # userinfo calls to tsidp go there.
       ALLOWED_PRIVATE_IP_ADDRESSES = "100.64.0.0/10,fd7a:115c:a1e0::/48";
-      # tailscale serve is the one proxy in front.
+      # nginx (docs.nix) or tailscale serve is the one proxy in front.
       PROXY_MAX_IPS_COUNT = "1";
       # Show Outline's sign-in page instead of jumping to tsidp, so signing
       # out works.

@@ -16,7 +16,7 @@ let
     ${pkgs.jq}/bin/jq -n \
       --rawfile secret "$CREDENTIALS_DIRECTORY/outline-secret" \
       --arg id ${names.oidcClientId} \
-      --arg redirect "${names.outlineUrl}/auth/oidc.callback" \
+      --arg redirect "${config.services.outline.publicUrl}/auth/oidc.callback" \
       '{($id): {
          client_id: $id,
          client_secret: ($secret | rtrimstr("\n")),

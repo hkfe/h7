@@ -25,13 +25,17 @@ output "box_ssh_host_public_key" {
 
 # Secrets for ../secrets/box.yaml. Never print them.
 output "box_secrets" {
-  description = "Encrypted into ../secrets/box.yaml by devbox-eu-1-deploy phase 1."
+  description = "Encrypted into ../secrets/box.yaml by devbox-eu-1-deploy: phase 1, a renewed auth key, or a key box.yaml lacks."
   sensitive   = true
-  value = {
-    tailscale_auth_key         = tailscale_tailnet_key.box.key
-    tsidp_auth_key             = tailscale_tailnet_key.idp.key
-    outline_secret_key         = random_id.outline_secret_key.hex
-    outline_utils_secret       = random_id.outline_utils_secret.hex
-    outline_oidc_client_secret = random_password.outline_oidc_client_secret.result
-  }
+  value = merge(
+    {
+      tailscale_auth_key         = tailscale_tailnet_key.box.key
+      tsidp_auth_key             = tailscale_tailnet_key.idp.key
+      outline_secret_key         = random_id.outline_secret_key.hex
+      outline_utils_secret       = random_id.outline_utils_secret.hex
+      outline_oidc_client_secret = random_password.outline_oidc_client_secret.result
+    },
+    # Its presence in box.yaml turns on docs.intra.adam.lol (nixos/modules/docs.nix).
+    var.vercel_dns_token == "" ? {} : { vercel_dns_token = var.vercel_dns_token },
+  )
 }

@@ -30,11 +30,25 @@
           ./modules/tailscale.nix
           ./modules/tsidp.nix
           ./modules/outline.nix
+          ./modules/docs.nix
           ./modules/backup.nix
         ];
       };
 
-      checks.${system}.toplevel = self.nixosConfigurations.devbox-eu-1.config.system.build.toplevel;
+      checks.${system} = {
+        toplevel = self.nixosConfigurations.devbox-eu-1.config.system.build.toplevel;
+        # The box with docs.nix on, whether or not box.yaml holds
+        # vercel_dns_token yet (so sops-nix may not check the file for it).
+        docs =
+          (self.nixosConfigurations.devbox-eu-1.extendModules {
+            modules = [
+              {
+                devbox.docs.enable = nixpkgs.lib.mkForce true;
+                sops.validateSopsFiles = false;
+              }
+            ];
+          }).config.system.build.toplevel;
+      };
 
       formatter.${system} = nixpkgs.legacyPackages.${system}.nixfmt-rfc-style;
     };

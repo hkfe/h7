@@ -1,8 +1,9 @@
 # devbox-eu-1: the Outline wiki
 
 H7's self-hosted [Outline](https://www.getoutline.com/) for the owner and
-Bressie10, at **https://devbox-eu-1.tail9d2e7c.ts.net**, reachable only over
-Tailscale. Despite the name it runs in Azure **westus3**: the cheapest
+Bressie10, at **https://docs.intra.adam.lol**, reachable only over
+Tailscale. The old name, https://devbox-eu-1.tail9d2e7c.ts.net, redirects
+there. Despite the name it runs in Azure **westus3**: the cheapest
 region with quota for its size.
 
 | | |
@@ -13,9 +14,9 @@ region with quota for its size.
 | OS | NixOS 26.11 from `nixos/`, with `services.outline` 1.13 |
 | Data | Postgres and Redis on the box; attachments in `/var/lib/outline/data` |
 | Sign-in | OIDC through [tsidp](https://github.com/tailscale/tsidp), its own tailnet node `idp` |
-| Network | no inbound rules at all (NSG deny-all); `tailscale serve` gives HTTPS on the ts.net name |
+| Network | no inbound rules at all (NSG deny-all); nginx on 443, open on `tailscale0` only (see [docs.intra.adam.lol](#docsintraadamlol)) |
 | Backups | nightly at 03:00 UTC (and 30 min after boot): pg_dump, attachments and tsidp state to the private blob container `h7devboxeu1/backups`, kept 30 days |
-| Secrets | `secrets/box.yaml` (sops): auth keys, SECRET_KEY, UTILS_SECRET, the OIDC client secret. The Terraform state is the second copy |
+| Secrets | `secrets/box.yaml` (sops): auth keys, SECRET_KEY, UTILS_SECRET, the OIDC client secret, the Vercel DNS token. The Terraform state is the second copy |
 
 ## Layout
 
@@ -40,9 +41,48 @@ store paths cache.nixos.org lacks, signed, to the public container
 itself from staging every day at 05:00 UTC; merge Nix changes early enough
 for the cache job to run first.
 
+## docs.intra.adam.lol
+
+`nixos/modules/docs.nix`. The A record `docs.intra.adam.lol` on Vercel DNS
+(team heliosssssssssss-projects, which owns adam.lol) points at the box's
+Tailscale IPv4 (`tailscale ip -4 devbox-eu-1`). Anyone can resolve the
+name; only the tailnet can connect: nginx listens on 443, the firewall opens
+443 on `tailscale0` only, and the NSG lets nothing in.
+
+The certificate is Let's Encrypt by a DNS-01 challenge on Vercel DNS (lego's
+`vercel` provider), with a Vercel access token in `box.yaml` as
+`vercel_dns_token`. The ts.net name answers with a 301 to the new one, with
+a certificate from `tailscale cert`; `tailscale serve` is off.
+
+docs.nix turns itself on only when `box.yaml` holds `vercel_dns_token`.
+Before that the box serves Outline on the ts.net name as it did, so a
+config on staging never asks sops-nix for a key it lacks. To turn it on, or
+to put in a new token:
+
+1. Make a Vercel access token: vercel.com > Account Settings > Tokens,
+   scope **heliosssssssssss-projects**, name `h7-devbox-eu-1-acme`, with an
+   expiry (note it; the certificate stops renewing after it).
+2. `gh secret set VERCEL_DNS_TOKEN --env devbox-eu-1 --repo hkfe/h7` and
+   paste it.
+3. Run devbox-eu-1-deploy (phase `full`) and approve it. Terraform keeps the
+   token in the state, and the run pushes `devbox-eu-1/box-secrets-<run>`
+   with `box.yaml` encrypted again from the state. Merge its PR.
+4. The box switches at its next 05:00 UTC update, or now:
+   `tailscale ssh admin@devbox-eu-1` then
+   `sudo nixos-rebuild switch --refresh --flake 'github:hkfe/h7/staging?dir=infra/devboxes/devbox-eu-1/nixos#devbox-eu-1'`.
+
+A new token later: steps 1 to 3 update the GitHub secret and the state, but
+`box.yaml` already has the key, so no branch is pushed. Put it in as the
+owner with `sops set secrets/box.yaml '["vercel_dns_token"]'` (CI cannot
+decrypt) and merge that.
+
+After an OS rebuild the node, and so its tailnet address, is new: change
+the A record (`vercel dns ls adam.lol --scope heliosssssssssss-projects`).
+
 ## First login (the owner)
 
-1. Open https://devbox-eu-1.tail9d2e7c.ts.net on a device on the tailnet.
+1. Open https://docs.intra.adam.lol on a device on the tailnet (until
+   docs.nix is on, https://devbox-eu-1.tail9d2e7c.ts.net).
 2. Choose **Continue with Tailscale**. tsidp signs you in as your tailnet
    login; the first person to sign in creates the workspace and becomes its
    admin.
