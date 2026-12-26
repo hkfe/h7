@@ -132,8 +132,12 @@ GROUPS = {
     # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, and the
     # protos and service schema it generates src/gen from (the pb files of
     # the committed protos are checked there; the schema's .ts half is
-    # also sdk_ts_fresh's, in `rust`).
-    "sdk": ["sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*"],
+    # also sdk_ts_fresh's, in `rust`), plus the golden vectors that
+    # test/golden_contract.test.ts checks (a Rust re-bless must run it too).
+    "sdk": [
+        "sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*",
+        "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
+    ],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
