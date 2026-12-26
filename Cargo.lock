@@ -1569,6 +1569,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "bytes",
+ "criterion",
  "h7-kernel",
  "proptest",
  "redb",

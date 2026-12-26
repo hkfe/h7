@@ -16,12 +16,12 @@ use h7_kernel::{
     Letter, verify_chain,
 };
 use h7_store::StoreConfig;
+use h7_store::actor_store::SINCE_PAGE;
 use h7_store::log::{LogOptions, LogStore};
 use tokio::sync::oneshot;
 
-/// No background sync during a test: the syncer holds thread handles while
-/// it runs, and an `evict` in that window answers false. Park flushes
-/// explicitly, so nothing here needs the syncer.
+/// No background sync, for tests that count syncs or fill the tail. The
+/// tests named `..._sync_window` run the syncer on purpose.
 const NO_SYNC: Duration = Duration::from_secs(3600);
 
 fn a(i: u64) -> Address {
@@ -35,6 +35,13 @@ fn open(home: &Path, sync_window: Duration, max_tail_bytes: usize) -> LogStore {
     opts.max_tail_bytes = max_tail_bytes;
     std::fs::create_dir_all(cfg.logs_dir()).unwrap();
     LogStore::open(&cfg.logs_dir(), opts).unwrap()
+}
+
+/// The store as the server opens it: the default sync window.
+fn open_default(home: &Path) -> LogStore {
+    let cfg = StoreConfig::new(home);
+    std::fs::create_dir_all(cfg.logs_dir()).unwrap();
+    LogStore::open(&cfg.logs_dir(), LogOptions::from(&cfg)).unwrap()
 }
 
 #[tokio::test]
@@ -103,10 +110,72 @@ async fn a_full_tail_is_a_typed_busy() {
     let t = a(1);
     let e = NewEntry::new(t.clone(), "send", Bytes::from_static(b"x"));
     store.append(&t, &e).await.unwrap();
+    // The wait comes through: `Ctx::append` sleeps for it before a retry.
     assert!(matches!(
         store.append(&t, &e).await,
-        Err(StoreFault::Busy { .. })
+        Err(StoreFault::Busy { retry_after }) if retry_after == NO_SYNC
     ));
+}
+
+#[tokio::test]
+async fn since_pages_are_clamped() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = open(home.path(), NO_SYNC, 4 << 20);
+    let store: &dyn ActorStore = &logs;
+    let t = a(1);
+    let e = NewEntry::new(t.clone(), "send", Bytes::from_static(b"x"));
+    let mut head = ChainHead::genesis(&t);
+    for _ in 0..=SINCE_PAGE {
+        head = store.append(&t, &e).await.unwrap();
+    }
+    store.flush(&t).await.unwrap();
+    let Since::Entries { entries, more } = store
+        .since(&t, ChainHead::genesis(&t), usize::MAX)
+        .await
+        .unwrap()
+    else {
+        panic!("expected entries");
+    };
+    assert_eq!(entries.len(), SINCE_PAGE, "one page, whatever `max` asks");
+    assert!(more);
+    let last = verify_chain(ChainHead::genesis(&t), &entries).unwrap();
+    let Since::Entries { entries, more } = store.since(&t, last, usize::MAX).await.unwrap() else {
+        panic!("expected entries");
+    };
+    assert_eq!((entries.len(), more), (1, false));
+    assert_eq!(verify_chain(last, &entries).unwrap(), head);
+}
+
+/// A background sync pass that is queued or running must not keep a flushed
+/// thread in memory: park flushes, then evicts, and the eviction must win.
+/// A 1 ms window keeps a pass running for most of the test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn flush_then_evict_evicts_during_a_sync_window() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = open(home.path(), Duration::from_millis(1), 4 << 20);
+    let n = 2_000u64;
+    for i in 0..n {
+        let t = a(i);
+        let e = h7_store::log::NewEntry::new(t.clone(), "send", Bytes::from_static(b"x"));
+        logs.append(&t, e).await.unwrap();
+    }
+    let mut kept = Vec::new();
+    for i in 0..n {
+        let t = a(i);
+        logs.flush(&t).await.unwrap();
+        if !logs.evict(&t) {
+            kept.push(i);
+        }
+    }
+    assert!(kept.is_empty(), "flushed threads kept in memory: {kept:?}");
+    assert_eq!(logs.loaded_threads(), 0);
+    for i in [0, n / 2, n - 1] {
+        assert_eq!(
+            logs.head(&a(i)).await.unwrap().0,
+            1,
+            "evicted after the sync"
+        );
+    }
 }
 
 #[tokio::test]
@@ -199,6 +268,38 @@ async fn write(k: &Kernel, t: &Address) -> u64 {
     rx.await.unwrap()
 }
 
+/// Park right after a write, with the server's sync window: every park
+/// evicts, so nothing parked stays in memory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn park_after_a_write_evicts_with_the_default_sync_window() {
+    let home = tempfile::tempdir().unwrap();
+    let logs = open_default(home.path());
+    let k = Arc::new(kernel(&logs));
+    let n = 500u64;
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..n {
+        if set.len() >= 64 {
+            set.join_next().await.unwrap().unwrap();
+        }
+        let k = k.clone();
+        set.spawn(async move {
+            let t = a(i);
+            assert_eq!(write(&k, &t).await, 1);
+            assert_eq!(
+                k.park(&t).await.unwrap(),
+                Parked::Parked { evicted: true },
+                "thread {i}"
+            );
+        });
+    }
+    while let Some(done) = set.join_next().await {
+        done.unwrap();
+    }
+    let s = k.stats();
+    assert_eq!((s.live, s.parks, s.evictions), (0, n, n));
+    assert_eq!(logs.loaded_threads(), 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn park_evicts_the_thread_from_the_real_store() {
     let home = tempfile::tempdir().unwrap();
@@ -284,13 +385,18 @@ async fn ten_thousand_cold_threads() {
     assert_eq!(logs.loaded_threads(), 1);
 }
 
+/// Spec 1.2 sizes (100,000 cold threads). Counts only: no `#[test]` asserts
+/// a time (Global Constraints). The wake time is the `store.kernel/wake_cold`
+/// bench (`benches/cold_wake.rs`); this run prints its numbers too, for the
+/// record: `cargo test -p h7-store --release --test actor_store -- --ignored
+/// --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "spec 1.2 targets: cargo test -p h7-store --release --test actor_store -- --ignored --nocapture"]
-async fn a_hundred_thousand_cold_threads_and_their_wake_time() {
-    let (k, _logs, _home, cycle) = cold_threads(100_000).await;
+#[ignore = "spec 1.2 size, release build: cargo test -p h7-store --release --test actor_store -- --ignored --nocapture"]
+async fn a_hundred_thousand_cold_threads() {
+    let (k, logs, _home, cycle) = cold_threads(100_000).await;
     let cold_ms = cycle.as_millis();
-    // Spec 1.2 "wake a cold thread < 50 ms": the first letter to 1,000
-    // parked threads, timed from send to the reply (wake, start, append).
+    // The first letter to 1,000 parked threads, timed from send to the
+    // reply (wake, start, append).
     let mut wake = Vec::with_capacity(1_000);
     for i in (0..100_000u64).step_by(100) {
         let t1 = std::time::Instant::now();
@@ -304,8 +410,5 @@ async fn a_hundred_thousand_cold_threads_and_their_wake_time() {
         p50.as_secs_f64() * 1e3,
         p99.as_secs_f64() * 1e3
     );
-    assert!(
-        p99 < Duration::from_millis(50),
-        "spec 1.2: wake a cold thread < 50 ms, p99 {p99:?}"
-    );
+    assert_eq!(logs.loaded_threads(), 1_000, "only the woken threads");
 }

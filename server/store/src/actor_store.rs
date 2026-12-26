@@ -3,16 +3,24 @@
 //! store decides nothing here (spec 3).
 //!
 //! `head` on a thread with no log answers genesis without loading anything,
-//! so a thread that never wrote is never resident and its park evicts
-//! nothing (`evict` false). Kernel `parks` can therefore exceed `evictions`
-//! without a leak.
-
-use h7_kernel::store::{ActorStore, BoxFuture, NewEntry as KernelEntry, Since, StoreFault};
-use h7_kernel::{Address, ChainHead};
+//! so a thread that never wrote is never resident and its park has nothing
+//! to evict: `evict` answers false (not loaded) and the kernel counts a park
+//! with no eviction. Kernel `parks` can therefore exceed `evictions` without
+//! a leak; `LogStore::is_loaded` tells the two cases apart.
+//!
+//! After `flush`, `evict` answers true unless the thread got a new entry or
+//! a reader holds it: a background sync pass, queued or running, does not
+//! keep it in memory (`log::sync`).
 
 use crate::catchup::CatchUp;
 use crate::error::StoreError;
+use crate::kernel::{ActorStore, Address, BoxFuture, ChainHead, KernelEntry, Since, StoreFault};
 use crate::log::{LogStore, NewEntry};
+
+/// The most entries one `since` page holds, whatever `max` the caller asks
+/// for: a page is one `Vec` in memory, and a remote peer may choose `max`.
+/// `more` tells the caller to ask again.
+pub const SINCE_PAGE: usize = 1024;
 
 /// `Busy` stays typed (the kernel waits it out); everything else keeps
 /// its store code.
@@ -62,6 +70,7 @@ impl ActorStore for LogStore {
         max: usize,
     ) -> BoxFuture<'a, Result<Since, StoreFault>> {
         Box::pin(async move {
+            let max = max.min(SINCE_PAGE);
             let page = LogStore::catch_up(self, addr, have.seq, have.hash, max)
                 .await
                 .map_err(fault)?;
