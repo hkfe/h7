@@ -460,11 +460,13 @@ fn an_expanded_slash_command_replies_like_any_turn() {
     assert_eq!(Parser::new().bodies(synthetic), []);
 }
 
+// A line that is not JSON: the contract suite's
+// `a_junk_line_is_one_bad_line_and_the_next_line_still_parses` (tests/contract.rs).
 #[test]
-fn a_line_that_is_not_json_is_a_notice() {
+fn a_blank_line_says_nothing() {
     let mut parser = Parser::new();
-    assert!(matches!(&parser.bodies("oops")[..], [Event::Notice { .. }]));
     assert!(parser.bodies("").is_empty());
+    assert!(parser.bodies(" \t").is_empty());
 }
 
 #[test]
