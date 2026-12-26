@@ -83,10 +83,10 @@ export class ModelPicker {
     this.follow()
   }
 
-  /** Closes the list once another thread shows, or a subagent's page, which has no model to choose. */
+  /** Closes the list once another thread was asked for or shows, or a subagent's page, which has no model to choose. */
   follow() {
-    const { info, viewing } = this.app.session
-    if (info?.session_id !== this.thread || viewing !== undefined) this.close()
+    const { info, viewing, switching } = this.app.session
+    if (info?.session_id !== this.thread || viewing !== undefined || switching !== undefined) this.close()
   }
 
   /** What a key does to the list; false when the list leaves it to the window. */

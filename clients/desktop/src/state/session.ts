@@ -678,7 +678,7 @@ export function targetOf(info: SessionInfo): Target {
 }
 
 /** Whether both name one thread, or one chat. */
-function same(a: Target, b: Target): boolean {
+export function same(a: Target, b: Target): boolean {
   return (a.session_id !== undefined && a.session_id === b.session_id) || (a.chat_id !== undefined && a.chat_id === b.chat_id)
 }
 

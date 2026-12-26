@@ -220,10 +220,10 @@ export class Surfaces {
     }
   }
 
-  /** Closes a view about one thread once another shows, or a subagent's page. */
+  /** Closes a view about one thread once another was asked for or shows, or a subagent's page. */
   private follow() {
-    const { info, viewing } = this.app.session
-    for (const [id, thread] of [...this.threads]) if (thread !== info?.session_id || viewing !== undefined) this.close(id)
+    const { info, viewing, switching } = this.app.session
+    for (const [id, thread] of [...this.threads]) if (thread !== info?.session_id || viewing !== undefined || switching !== undefined) this.close(id)
   }
 
   /** Drops what waits for view `id`, and what it did not take. */

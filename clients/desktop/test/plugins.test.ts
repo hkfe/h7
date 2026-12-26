@@ -134,6 +134,22 @@ test("a list that comes once another thread shows is closed at once", async () =
   expect(w.mock.opened()).toEqual([])
 })
 
+test("a list that comes while another thread opens is closed at once, and takes no key of what is typed for that one", async () => {
+  for (const name of ["backend", "rename"]) {
+    const w = await world()
+    w.mock.slow.set("command.run", 20)
+    w.mock.slow.set("session.open", 80)
+    const ran = w.run(name)
+    const opened = w.open("two")
+    await ran
+    await w.settle()
+    expect(w.app.session.switching).toBeDefined()
+    expect(w.has(".surface")).toBe(false)
+    expect(w.focused()).toBe(w.box)
+    await opened
+  }
+})
+
 test("/usage: the tabs, the table, a thread's turns over it, and back", async () => {
   const w = await world()
   await w.opens("usage", "usage/usage")
