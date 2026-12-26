@@ -24,6 +24,7 @@ import { LogEntrySchema } from "../gen/pb/log_entry_pb.js"
 import { generatedNodeTypes } from "../replica/types.js"
 import { type Prop, toPbValue } from "../replica/value.js"
 import type { DialFn } from "../wire/dialer.js"
+import { Signal } from "../signal.js"
 import { TestPeer } from "./peer.js"
 
 export type CallHandler = (args: Uint8Array, from: Address) => Uint8Array | Promise<Uint8Array>
@@ -53,6 +54,8 @@ export class FakeGateway {
   limits: { remote: string; count: number; perSecs: number }[] = []
   /** Streams opened, by kind (refused and held ones count). */
   readonly opens = { attach: 0, tree: 0, summary: 0, log: 0 }
+  /** Fires with the method of each stream open it receives, before it answers. */
+  readonly opened = new Signal<string>()
   /** Codes the next attaches are refused with, one each, in order. */
   refuseAttach: string[] = []
   /** Keep AttachInfo back until releaseAttach(). */
@@ -212,6 +215,7 @@ export class FakeGateway {
   private openStream(env: Envelope, method: string, args: Uint8Array): void {
     const key = idHex(env.id)
     if (method in this.opens) this.opens[method as keyof typeof this.opens]++
+    this.opened.fire(method)
     if (method === "attach") {
       const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach") ? "h7/gateway_already_attached" : undefined)
       if (refused) return this.close(env, refused, "attach refused")

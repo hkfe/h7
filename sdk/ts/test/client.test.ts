@@ -31,11 +31,26 @@ async function setup(extra: Partial<ConnectOptions> = {}, gw?: FakeGateway) {
 }
 
 /**
- * Runs every queued job. The client and the fake gateway talk over memPair
- * with promises only, and the fake clock holds every timer, so after this
- * nothing moves until the test advances the clock. Takes no time.
+ * Runs every queued job. Once a link is up, the client and the fake gateway
+ * talk over memPair with promises only, and the fake clock holds every
+ * timer, so after this nothing moves until the test advances the clock.
+ * Takes no time. (A handshake signs with real crypto: use redial for it.)
  */
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+/**
+ * Passes the redial backoff (redialInitialMs, 5 ms) and waits until the
+ * gateway gets the new connection's attach open (both ends of the handshake
+ * sign with real crypto), then settles. With `attach` false it waits only
+ * for this side's handshake.
+ */
+async function redial(c: H7Client, gw: FakeGateway, attach = true): Promise<void> {
+  const ready = attach ? gw.opened.next((m) => m === "attach") : c.status.next((s) => s === "up")
+  await settle()
+  clock.advance(5)
+  await ready
+  await settle()
+}
 
 /** Lets `ms` of fake time pass, 1 ms at a time, running all queued work after each step. */
 async function pass(ms: number): Promise<void> {
@@ -99,8 +114,7 @@ test("after a drop the client attaches again and resumes from its marks", async 
   sub.replica.changed.connect((ch) => fulls.push(ch.full))
   await gw.drop()
   gw.set(T1, "Thread", "tokens", 9, T1)
-  // The redial waits redialInitialMs (5 ms).
-  await pass(10)
+  await redial(c, gw)
   expect(sub.replica.node(T1)?.props.get("tokens")).toBe(9)
   expect(gw.attaches).toBe(2)
   expect(fulls).toEqual([false])
@@ -117,7 +131,7 @@ test("a log subscription streams entries, and reopens from its head after a drop
   expect(kinds).toEqual(["thread.text#1"])
   await gw.drop()
   gw.append(T1, "thread.text", Uint8Array.of(2))
-  await pass(10)
+  await redial(c, gw)
   expect(kinds).toEqual(["thread.text#1", "thread.text#2"])
   expect(sub.head?.seq).toBe(2n)
 })
@@ -199,8 +213,10 @@ test("an attach open that was never acked is not resent: the next connection att
   c.gone.connect((e) => gone.push(e.code))
   cut = true
   await gw.drop()
-  // Two redials: the second connection is cut before its attach is acked, the third attaches.
-  await pass(50)
+  // The second connection is cut before its attach is acked; the third attaches.
+  await redial(c, gw, false)
+  await redial(c, gw)
+  await pass(30)
   expect(gw.attaches).toBe(2)
   expect(gw.opens.attach).toBe(2)
   expect(gone).toEqual([])
@@ -214,8 +230,9 @@ test("a refused re-attach fires failures and attaches again; it does not end the
   c.failures.connect((f) => failures.push(f.code))
   gw.refuseAttach = ["h7/busy"]
   await gw.drop()
-  // The redial (5 ms), then the attach retry (attachRetryMs 5 ms).
-  await pass(20)
+  await redial(c, gw)
+  // The attach retry waits attachRetryMs (5 ms).
+  await pass(10)
   expect(gw.attaches).toBe(2)
   expect(failures).toEqual(["h7/busy"])
   expect(c.status.size).toBeGreaterThan(0)
@@ -228,7 +245,7 @@ test("a fatal re-attach refusal closes the client and fires gone", async () => {
   const gone = c.gone.next()
   gw.refuseAttach = ["h7/denied"]
   await gw.drop()
-  await pass(10)
+  await redial(c, gw)
   expect((await gone).code).toBe("h7/denied")
   expect(() => c.tree("thread/**")).not.toThrow()
   await settle()
@@ -249,7 +266,7 @@ test("a tree opened between the connection and its AttachInfo opens one stream, 
   const { gw, c } = await setup()
   gw.holdAttach = true
   await gw.drop()
-  await pass(10)
+  await redial(c, gw)
   expect(gw.opens.attach).toBe(2)
   const sub = c.tree("thread/**")
   await settle()
@@ -283,7 +300,7 @@ test("a log is not live from the drop until its reopened stream says so", async 
   expect(sub.live).toBe(true)
   gw.holdLogs = true
   await gw.drop()
-  await pass(10)
+  await redial(c, gw)
   expect(gw.opens.log).toBe(2)
   expect(sub.live).toBe(false)
   gw.append(T1, "thread.text", Uint8Array.of(2))
@@ -316,7 +333,7 @@ test("a node removed with no thread while the client was away is gone after the 
   await gw.drop()
   gw.remove(`${T1}/agent/7`, "Agent")
   gw.releaseAttach()
-  await pass(10)
+  await redial(c, gw)
   expect(sub.replica.node(`${T1}/agent/7`)).toBeUndefined()
   expect(sub.replica.node(T1)?.props.get("title")).toBe("first")
 })
