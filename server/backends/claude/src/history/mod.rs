@@ -112,28 +112,28 @@ mod tests {
         let wide_key = format!("{}\u{e9}{}", "a".repeat(KEY_CUT - 1), "b".repeat(10));
         let wide_folder = format!("-{}\u{e9}-hash", "a".repeat(KEY_CUT - 2));
         let rows: [(&str, String, &str, bool); 13] = [
-            ("the key itself", long.clone(), &long, true),
+            ("the key itself", long.clone(), long.as_str(), true),
             (
                 "its cut, a dash and a hash",
                 format!("{head}-1x2y3z"),
-                &long,
+                long.as_str(),
                 true,
             ),
-            ("a one-letter hash", format!("{head}-h"), &long, true),
+            ("a one-letter hash", format!("{head}-h"), long.as_str(), true),
             (
                 "a key of exactly the cut is not cut",
                 format!("{exact}-abc"),
-                &exact,
+                exact.as_str(),
                 false,
             ),
-            ("but matches itself", exact.clone(), &exact, true),
-            ("no hash after the dash", format!("{head}-"), &long, false),
-            ("no dash", format!("{head}xhash"), &long, false),
-            ("another start", format!("{other}-hash"), &long, false),
+            ("but matches itself", exact.clone(), exact.as_str(), true),
+            ("no hash after the dash", format!("{head}-"), long.as_str(), false),
+            ("no dash", format!("{head}xhash"), long.as_str(), false),
+            ("another start", format!("{other}-hash"), long.as_str(), false),
             (
                 "cut one short",
                 format!("{}-1x", &long[..KEY_CUT - 1]),
-                &long,
+                long.as_str(),
                 false,
             ),
             (
@@ -151,13 +151,13 @@ mod tests {
             (
                 "a folder with a character across the cut",
                 wide_folder,
-                &long,
+                long.as_str(),
                 false,
             ),
             (
                 "a key with a character across the cut",
                 format!("{}-hash", "a".repeat(KEY_CUT)),
-                &wide_key,
+                wide_key.as_str(),
                 false,
             ),
         ];
