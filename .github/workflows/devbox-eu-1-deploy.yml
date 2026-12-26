@@ -169,7 +169,7 @@ jobs:
             [ "$code" = 200 ] || echo "$1"
           }
           export -f missing
-          xargs -P 32 -I{} bash -c 'missing {}' < all | sort > mine
+          xargs -P 32 -n 1 bash -c 'missing "$1"' _ < all | sort > mine
           echo "$(wc -l < mine) of $(wc -l < all) paths are not on cache.nixos.org"
           umask 077
           printf '%s' "$NIX_CACHE_SIGNING_KEY" > "$RUNNER_TEMP/key"
@@ -203,8 +203,8 @@ jobs:
           export -f put
           cd cache
           # NARs before the narinfos that point at them.
-          find nar -type f | xargs -P 8 -I{} bash -c 'put {}'
-          find . -maxdepth 1 -name '*.narinfo' -printf '%f\n' | xargs -P 8 -I{} bash -c 'put {}'
+          find nar -type f -print0 | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
+          find . -maxdepth 1 -name '*.narinfo' -printf '%f\0' | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
           put nix-cache-info always
           echo "uploaded to $CACHE_URL"
 
