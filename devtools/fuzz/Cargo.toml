@@ -58,8 +58,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_envelope_proto"
-path = "fuzz_targets/kernel_envelope_proto.rs"
 name = "contract_lines"
 path = "fuzz_targets/contract_lines.rs"
 test = false
@@ -67,8 +65,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_log_entry_proto"
-path = "fuzz_targets/kernel_log_entry_proto.rs"
 name = "contract_lenient"
 path = "fuzz_targets/contract_lenient.rs"
 test = false
@@ -76,8 +72,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_envelope_json"
-path = "fuzz_targets/kernel_envelope_json.rs"
 name = "contract_rpc"
 path = "fuzz_targets/contract_rpc.rs"
 test = false
@@ -85,8 +79,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_log_entry_json"
-path = "fuzz_targets/kernel_log_entry_json.rs"
 name = "contract_event_json"
 path = "fuzz_targets/contract_event_json.rs"
 test = false
@@ -94,8 +86,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_address_text"
-path = "fuzz_targets/kernel_address_text.rs"
 name = "contract_agents"
 path = "fuzz_targets/contract_agents.rs"
 test = false
@@ -103,8 +93,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_pattern_text"
-path = "fuzz_targets/kernel_pattern_text.rs"
 name = "contract_parser"
 path = "fuzz_targets/contract_parser.rs"
 test = false
@@ -112,8 +100,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_workspace_text"
-path = "fuzz_targets/kernel_workspace_text.rs"
 name = "trace_tree_root"
 path = "fuzz_targets/trace_tree_root.rs"
 test = false
@@ -121,8 +107,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_id_text"
-path = "fuzz_targets/kernel_id_text.rs"
 name = "trace_cause_spans"
 path = "fuzz_targets/trace_cause_spans.rs"
 test = false
@@ -130,8 +114,6 @@ doc = false
 bench = false
 
 [[bin]]
-name = "kernel_msgid_gen"
-path = "fuzz_targets/kernel_msgid_gen.rs"
 name = "trace_rotating_log"
 path = "fuzz_targets/trace_rotating_log.rs"
 test = false
@@ -141,6 +123,69 @@ bench = false
 [[bin]]
 name = "trace_rotating_log_faults"
 path = "fuzz_targets/trace_rotating_log_faults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_envelope_proto"
+path = "fuzz_targets/kernel_envelope_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_log_entry_proto"
+path = "fuzz_targets/kernel_log_entry_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_envelope_json"
+path = "fuzz_targets/kernel_envelope_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_log_entry_json"
+path = "fuzz_targets/kernel_log_entry_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_address_text"
+path = "fuzz_targets/kernel_address_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_pattern_text"
+path = "fuzz_targets/kernel_pattern_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_workspace_text"
+path = "fuzz_targets/kernel_workspace_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_id_text"
+path = "fuzz_targets/kernel_id_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_msgid_gen"
+path = "fuzz_targets/kernel_msgid_gen.rs"
 test = false
 doc = false
 bench = false
