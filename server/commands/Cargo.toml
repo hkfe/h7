@@ -12,6 +12,7 @@ h7-services-api = { path = "../services/api" }
 prost.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 tokio.workspace = true
 
 [lints]

@@ -28,6 +28,11 @@ pub const COMMANDS: &[Builtin] = &[
         summary: "H7's version and debug details",
         usage: "/version",
     },
+    Builtin {
+        name: "log",
+        summary: "The server's recent log records",
+        usage: crate::log::USAGE,
+    },
 ];
 
 /// What /version says about the server.
