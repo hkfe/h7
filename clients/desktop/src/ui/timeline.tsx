@@ -90,7 +90,7 @@ export function TimeAxis(props: { line: Timeline; to: (end: number) => void }) {
       <div class="time-axis" aria-hidden="true">
         <Index each={props.line.ticks}>
           {(tick) => (
-            <span data-minor={tick().minor ? "" : undefined} data-late={props.line.live && tick().at > 86 ? "" : undefined} style={{ left: `${tick().at}%` }}>
+            <span data-minor={tick().minor ? "" : undefined} data-late={props.line.live && tick().at > 80 ? "" : undefined} style={{ left: `max(${tick().at}%, var(--edge))` }}>
               {tick().label}
             </span>
           )}

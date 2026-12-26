@@ -16,7 +16,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* No label is nearer to the start: half of it would be over the arrow there. */
 .time-axis {
+  --edge: 14px;
+
   position: relative;
   grid-column: 2;
   align-self: stretch;
@@ -190,6 +193,10 @@
 
 /* As narrow as in swarm.css. */
 @media (max-width: 720px), (min-width: 760px) and (max-width: 992px) {
+  .time-axis {
+    --edge: 22px;
+  }
+
   .time-axis > [data-minor] {
     display: none;
   }

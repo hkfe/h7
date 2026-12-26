@@ -635,19 +635,26 @@ if (process.platform === "darwin") {
       return opened
     }
 
-    test("the times over it stand clear of each other, of the day and of now, in every window and range", async () => {
-      const H = 60 * M
+    test("the times over it stand clear of each other, of the day and of now, in every window and range, all day long", async () => {
       for (const width of [1440, 1200, 1000, 760, 640]) {
-        for (const agents of [[[87 * M]], [[30 * H, 29 * H], [5 * H, 0]]] as [number, number?][][]) {
-          const { page, get } = await timed(width, agents)
+        for (const live of [true, false]) {
+          const { page, get } = await timed(width, live ? [[1000]] : [[1000, 0]])
           for (const range of [0, 1, 2, 3]) {
             await get(`press(document.querySelectorAll(".agents-ranges button")[${range}])`)
-            const touch = await get(`(() => {
-              const r = (e) => e.getBoundingClientRect()
-              const labels = [...document.querySelectorAll(".time-days > *, .time-axis > span")].filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden").sort((a, b) => r(a).left - r(b).left)
-              return labels.length < 5 ? "too few" : labels.slice(1).filter((e, i) => r(e).left < r(labels[i]).right - 0.5).map((e) => e.textContent)
+            const wrong = await get(`(async () => {
+              const r = (e) => e.getBoundingClientRect(), wrong = [], day = new Date().setHours(24, 0, 0, 0)
+              for (let n = 0; n < 80; n++) {
+                // One that ends then moves the end of the line there.
+                const end = day + n * 1087_000
+                mock.play("live", { kind: "agent", agent: { id: "z", n: 9, name: "z", kind: "", state: "done", started_at: end - 360_000_000, ended_at: end, tools: 1, tokens: 1, todos: [] } })
+                await new Promise((go) => setTimeout(go, 0))
+                const labels = [...document.querySelectorAll(".time-days > *, .time-axis > span")].filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden").sort((a, b) => r(a).left - r(b).left)
+                if (labels.length < 5) wrong.push(n + " few")
+                labels.slice(1).forEach((e, i) => r(e).left < r(labels[i]).right - 0.5 && wrong.push(n + " " + labels[i].textContent + "|" + e.textContent))
+              }
+              return wrong
             })()`)
-            expect([width, range, touch]).toEqual([width, range, []])
+            expect([width, live, range, wrong]).toEqual([width, live, range, []])
           }
           page.close()
         }
