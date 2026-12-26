@@ -558,7 +558,7 @@ fn a_body_under_a_foreign_kind_is_refused() {
 #[tokio::test]
 async fn a_folding_mirror_stores_entries_that_decode_as_their_kind() {
     use pb::thread as t;
-    let root = addr("h7://you/laptop/thread/1");
+    let root: Address = "h7://you/laptop/thread/1".parse().unwrap();
     let mut mirror =
         Mirror::new(root.clone(), Arc::new(NoTaint)).with_support(SubagentSupport::None);
     let store = Arc::new(MemStore::default());
