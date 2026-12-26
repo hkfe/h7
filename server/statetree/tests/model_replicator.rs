@@ -744,3 +744,38 @@ async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     fresh.drain().await.unwrap();
     assert_eq!(rep.image(), fresh.image());
 }
+
+/// Concurrent catch-ups on different threads publish the changed signal in
+/// any order; it must still end at the tree version (it once stored each
+/// task's version as it came, so a late, older one could win).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_changed_signal_ends_at_the_tree_version_after_concurrent_catch_ups() {
+    for round in 0..200u64 {
+        let (src, _counts, rep) = small(1);
+        for t in 0..6 {
+            for k in 0..3u64 {
+                let e = Entry::SetOwn {
+                    node: u8::try_from(k).unwrap(),
+                    prop: 0,
+                    seed: u8::try_from(k).unwrap(),
+                };
+                push(&src, t, &e, round * 100 + k);
+            }
+        }
+        let mut set = tokio::task::JoinSet::new();
+        for t in 0..6 {
+            let rep = rep.clone();
+            set.spawn(async move { rep.catch_up_thread(&thread_addr(t)).await });
+        }
+        let eph = {
+            let rep = rep.clone();
+            tokio::spawn(async move { rep.set_ephemeral(&client_addr(0), "typing", Value::from(true)) })
+        };
+        while let Some(done) = set.join_next().await {
+            done.unwrap().unwrap();
+        }
+        eph.await.unwrap().unwrap();
+        let signalled = *rep.subscribe().borrow();
+        assert_eq!(signalled, rep.read().version(), "round {round}");
+    }
+}
