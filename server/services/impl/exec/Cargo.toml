@@ -1,0 +1,29 @@
+[package]
+name = "h7-svc-exec"
+description = "The exec service: runs programs the grant names."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "sync"] }
+
+# The job object that stops a program and everything it started, and the
+# warning when one cannot be made.
+[target.'cfg(windows)'.dependencies]
+tracing.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+# The tests check that a process a run started is gone.
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[lints]
+workspace = true
