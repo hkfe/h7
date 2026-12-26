@@ -33,7 +33,8 @@ fn instant(mock: &MockHttpClient) -> anthropic::Client {
         .unwrap()
 }
 
-/// A client on the mock with real time (a stalled answer waits).
+/// A client on the mock with tokio's timer: a stalled answer waits (on the
+/// paused clock, until the runtime has nothing else to do).
 fn timed(mock: &MockHttpClient) -> anthropic::Client {
     let key = ApiKey::new("sk-engine-test".into());
     client_builder(&key, &ClientOptions::default())
@@ -151,12 +152,7 @@ async fn until(
 ) -> Vec<EventBody> {
     let mut out = Vec::new();
     loop {
-        if let SessionEvent::Backend(e) =
-            tokio::time::timeout(Duration::from_secs(5), events.recv())
-                .await
-                .unwrap()
-                .unwrap()
-        {
+        if let SessionEvent::Backend(e) = events.recv().await.unwrap() {
             let hit = pick(&e.body);
             out.push(e.body);
             if hit {
@@ -166,13 +162,19 @@ async fn until(
     }
 }
 
+/// Lets every other task run until it waits. On the paused clock a sleep
+/// returns only when the runtime is idle, and no real time passes.
+async fn until_idle() {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+}
+
 fn has_code(bodies: &[EventBody], wanted: &str) -> bool {
     bodies
         .iter()
         .any(|b| matches!(b, EventBody::Notice { code: Some(code), .. } if code == wanted))
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_turn_streams_text_and_ends_with_usage_and_cost() {
     let mock = MockHttpClient::new();
     push(&mock, reply("Hello", "end_turn"));
@@ -213,7 +215,7 @@ async fn a_turn_streams_text_and_ends_with_usage_and_cost() {
     assert_eq!(second[1]["role"], "assistant");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_overloaded_api_is_retried_with_a_notice() {
     let mock = MockHttpClient::new();
     mock.push_api_error(529, ErrorType::Overloaded, "Overloaded");
@@ -237,7 +239,7 @@ async fn an_overloaded_api_is_retried_with_a_notice() {
     assert_eq!(mock.requests().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_bad_request_fails_the_turn_with_a_code() {
     let mock = MockHttpClient::new();
     mock.push_api_error(400, ErrorType::InvalidRequest, "bad");
@@ -254,7 +256,7 @@ async fn a_bad_request_fails_the_turn_with_a_code() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_stream_that_goes_silent_fails_the_turn_with_a_stall_notice() {
     let mock = MockHttpClient::new();
     let mut half = reply("Hal", "end_turn");
@@ -281,7 +283,7 @@ async fn a_stream_that_goes_silent_fails_the_turn_with_a_stall_notice() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn silence_before_anything_was_shown_is_retried() {
     let mock = MockHttpClient::new();
     push_then_silence(&mock, vec![start_event()]);
@@ -302,7 +304,7 @@ async fn silence_before_anything_was_shown_is_retried() {
     assert_eq!(mock.requests().len(), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_tool_call_waits_for_its_result_and_sends_it_back() {
     let mock = MockHttpClient::new();
     push(&mock, tool_call("toolu_1", "{\"path\": \"a.rs\"}"));
@@ -311,7 +313,7 @@ async fn a_tool_call_waits_for_its_result_and_sends_it_back() {
     engine.send(user("read a.rs")).await.unwrap();
     let before = until(&mut events, |b| matches!(b, EventBody::ToolCall { .. })).await;
     assert!(before.iter().any(|b| matches!(b, EventBody::ToolCall { id, input, .. } if id == "toolu_1" && input == &json!({"path": "a.rs"}))));
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    until_idle().await;
     assert_eq!(mock.requests().len(), 1, "waits for the result");
     let wrong = engine
         .send(Input::ToolResult {
@@ -349,7 +351,7 @@ async fn a_tool_call_waits_for_its_result_and_sends_it_back() {
     assert_eq!(last["content"][0]["tool_use_id"], "toolu_1");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_invalid_tool_input_is_answered_with_an_error_at_once() {
     let mock = MockHttpClient::new();
     push(&mock, tool_call("toolu_1", "{\"file\": 3}"));
@@ -368,7 +370,7 @@ async fn an_invalid_tool_input_is_answered_with_an_error_at_once() {
     assert_eq!(last["content"][0]["is_error"], true);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_paused_turn_is_continued_with_its_server_tool_blocks() {
     let mock = MockHttpClient::new();
     let mut paused = vec![
@@ -390,7 +392,7 @@ async fn a_paused_turn_is_continued_with_its_server_tool_blocks() {
     assert_eq!(kept["id"], "srvtoolu_1");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refusal_stops_the_turn_with_a_warning() {
     let mock = MockHttpClient::new();
     push(&mock, reply("", "refusal"));
@@ -400,10 +402,12 @@ async fn a_refusal_stops_the_turn_with_a_warning() {
     assert!(has_code(&bodies, codes::TURN_STOPPED));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn interrupt_ends_a_waiting_turn() {
     let mock = MockHttpClient::new();
     mock.push_stall();
+    // The idle timeout is a paused-clock timer: it fires only when the
+    // runtime is idle, and the interrupt wakes the engine before that.
     let (engine, mut events) = spawn(timed(&mock), None);
     engine.send(user("long")).await.unwrap();
     until(&mut events, |b| matches!(b, EventBody::TurnStarted)).await;
@@ -418,7 +422,7 @@ async fn interrupt_ends_a_waiting_turn() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stop_returns_the_conversation_and_a_new_engine_continues_it() {
     let mock = MockHttpClient::new();
     push(&mock, reply("first", "end_turn"));
@@ -527,7 +531,7 @@ fn images_go_before_any_exchange_does() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unknown_model_refuses_to_start() {
     let backend = ApiBackend::new().unwrap();
     let mut c = config();
@@ -545,13 +549,20 @@ async fn an_unknown_model_refuses_to_start() {
     assert_eq!(err.code(), codes::MANIFEST);
 }
 
-#[tokio::test]
-async fn requests_wait_in_the_rate_gate() {
+// The gate waits on governor's own timer (real time, see
+// `h7_backend_runtime::rate`), which the paused clock cannot advance. So this
+// test uses a bucket that refills once a minute and checks the outcome
+// instead of the time: the second request waits in the gate and is not sent,
+// and an interrupt ends the waiting turn. The gate's own rules are in
+// `runtime/tests/rate.rs`.
+#[tokio::test(start_paused = true)]
+async fn a_request_waits_in_the_rate_gate_until_it_may_go() {
+    let key = RateKey::new("work", MODEL);
     let gate = Arc::new(
         RateGate::new([(
-            RateKey::new("work", MODEL),
+            key.clone(),
             Bucket {
-                per_minute: 600,
+                per_minute: 1,
                 burst: 1,
             },
         )])
@@ -561,15 +572,41 @@ async fn requests_wait_in_the_rate_gate() {
     let mock = MockHttpClient::new();
     push(&mock, reply("a", "end_turn"));
     push(&mock, reply("b", "end_turn"));
-    let (engine, mut events) =
-        ApiEngine::spawn(config(), backend.manifest(), instant(&mock), gate, None).unwrap();
-    let started = std::time::Instant::now();
+    let (engine, mut events) = ApiEngine::spawn(
+        config(),
+        backend.manifest(),
+        instant(&mock),
+        Arc::clone(&gate),
+        None,
+    )
+    .unwrap();
     engine.send(user("one")).await.unwrap();
-    turn(&mut events).await;
+    let first = turn(&mut events).await;
+    assert!(matches!(
+        first.last(),
+        Some(EventBody::TurnEnded {
+            status: TurnStatus::Completed,
+            ..
+        })
+    ));
     engine.send(user("two")).await.unwrap();
-    turn(&mut events).await;
-    assert!(
-        started.elapsed() >= Duration::from_millis(50),
-        "the second request waited its turn"
+    until(&mut events, |b| matches!(b, EventBody::TurnStarted)).await;
+    while gate.waiting(&key) == 0 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(mock.requests().len(), 1, "the second request waits");
+    engine.send(Input::Interrupt).await.unwrap();
+    let second = turn(&mut events).await;
+    assert!(matches!(
+        second.last(),
+        Some(EventBody::TurnEnded {
+            status: TurnStatus::Interrupted,
+            ..
+        })
+    ));
+    assert_eq!(
+        mock.requests().len(),
+        1,
+        "an interrupted wait sends nothing"
     );
 }
