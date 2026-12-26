@@ -1422,6 +1422,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-test-support"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "h7-trace"
 version = "0.5.0"
 dependencies = [
