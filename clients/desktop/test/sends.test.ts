@@ -446,8 +446,131 @@ test("nothing is sent between the new connection and the thread opened on it", a
   await waitFor(() => tried.length === 1, "the connection")
   expect(tried).toEqual(["Opening the thread: send once it is shown"])
   await waitFor(() => w.app.sends.blocked() === undefined, "the thread again")
+  // Then it goes by itself, once: the user pressed Enter, and nothing would say that it did not count.
+  await waitFor(() => w.users().includes("hello"), "the message")
+  expect(w.box()).toBe("")
+  expect(w.said()).toBe("")
+  await settle()
+  expect(w.sends()).toHaveLength(1)
+})
+
+test("Enter while the link is down says that the message goes later, and it goes once", async () => {
+  const w = await window()
+  w.mock.kill()
+  await waitFor(() => w.app.status === "reconnecting", "the drop")
+  await w.enter("hello")
+  await w.enter()
+  expect(w.said()).toBe("Reconnecting to h7-server: this goes once it is back")
   expect(w.box()).toBe("hello")
-  expect(w.sends()).toEqual([])
+  w.mock.start()
+  await waitFor(() => w.users().includes("hello"), "the message")
+  await settle()
+  expect(w.sends().map((m) => m.text)).toEqual(["hello"])
+  expect([w.box(), w.said()]).toEqual(["", ""])
+})
+
+test("Enter while the link is down no longer counts once the user writes on, presses Esc or goes elsewhere", async () => {
+  for (const step of ["type", "escape", "home"] as const) {
+    const w = await window()
+    w.mock.kill()
+    await waitFor(() => w.app.status === "reconnecting", "the drop")
+    await w.enter("hello")
+    if (step === "type") w.app.composer.type("hello you")
+    else if (step === "escape") expect(w.app.composer.escape()).toBe(true)
+    else w.app.session.home()
+    w.mock.start()
+    await waitFor(() => w.app.status === "connected" && w.app.sends.blocked() === undefined, "the thread again")
+    await settle()
+    expect([step, w.sends()]).toEqual([step, []])
+    if (step === "home") await w.open("t1")
+    expect(w.box()).toBe(step === "type" ? "hello you" : "hello")
+  }
+})
+
+test("Enter on a message the server may have had is not sent by itself: it says so", async () => {
+  const w = await window()
+  w.mock.silent.add("session.send")
+  await w.enter("hello")
+  await waitFor(() => w.sends().length === 1, "the send")
+  w.mock.kill()
+  await waitFor(() => w.app.status === "reconnecting" && w.box() === "hello", "the words back")
+  w.mock.silent.clear()
+  await w.enter()
+  w.mock.start()
+  await waitFor(() => w.said() === "Your message was not sent: Enter sends it", "the word")
+  await settle()
+  expect(w.sends()).toHaveLength(1)
+  expect(w.box()).toBe("hello")
+})
+
+test("Enter while the link is down, and the chat comes back in another thread: it goes there, once", async () => {
+  const w = await window()
+  w.mock.kill()
+  await waitFor(() => w.app.status === "reconnecting", "the drop")
+  await w.enter("hello")
+  w.mock.forget("t1")
+  w.mock.start()
+  await waitFor(() => w.users().includes("hello"), "the message")
+  await settle()
+  const { info } = w.app.session
+  expect(info!.session_id).not.toBe("t1")
+  expect(w.sends().map((m) => [m.session_id, m.text])).toEqual([[info!.session_id, "hello"]])
+})
+
+test("Enter after h7 stop: the message goes once a server is there, also one the user has started", async () => {
+  for (const by of ["itself", "the user"]) {
+    const mock = new MockServer()
+    mock.thread({ session_id: "t1", chat_id: "c1", title: "t1" }, [{ kind: "user", text: "earlier" }])
+    const connect = () => Client.connect(mock.open)
+    const start = new Start(
+      async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }),
+      (link) => {
+        links.push(link)
+        return new App(link, noNative)
+      },
+    )
+    await start.begin()
+    await start.app!.session.open(targetOf(mock.record("t1")))
+    mock.stop()
+    await waitFor(() => start.app!.status === "stopped", "the stop")
+    start.app!.composer.type("hello")
+    await start.app!.composer.enter()
+    expect(start.app!.composer.said?.text).toBe("h7-server was stopped: this goes once it is back")
+    mock.start()
+    if (by === "the user") await start.begin()
+    await waitFor(() => mock.requests("session.send").length > 0, "the message")
+    await settle()
+    expect(mock.requests("session.send")).toHaveLength(1)
+    expect(start.app!.composer.draft.text).toBe("")
+  }
+})
+
+test("Enter once no server came back: the message waits for another Enter, and it says so", async () => {
+  const mock = new MockServer()
+  mock.thread({ session_id: "t1", chat_id: "c1", title: "t1" }, [{ kind: "user", text: "earlier" }])
+  const connect = () => Client.connect(mock.open)
+  const start = new Start(
+    async () => new Link(await connect(), { connect, windowMs: 0 }),
+    (link) => {
+      links.push(link)
+      return new App(link, noNative)
+    },
+  )
+  await start.begin()
+  await start.app!.session.open(targetOf(mock.record("t1")))
+  mock.kill()
+  await waitFor(() => start.app!.status === "gone", "giving up")
+  start.app!.composer.type("hello")
+  await start.app!.composer.enter()
+  expect(start.app!.composer.said?.text).toBe("No connection to h7-server: send once it is back")
+  mock.start()
+  await start.begin()
+  const { composer } = start.app!
+  await waitFor(() => composer.said?.text === "Your message was not sent: Enter sends it", "the word")
+  expect(composer.draft.text).toBe("hello")
+  expect(mock.requests("session.send")).toEqual([])
+  await composer.enter()
+  await waitFor(() => mock.requests("session.send").length === 1, "the message")
 })
 
 test("a message followed over a drop: its turn ended meanwhile, or the transcript does not have it", async () => {

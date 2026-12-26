@@ -41,7 +41,9 @@ JetBrains Mono, OFL-1.1) come with the app; their licences are in
 When the connection drops, the thread stays in sight and opens again once
 the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
-new chat there.
+new chat there. Enter pressed meanwhile sends the message once the thread is
+back, unless the user presses Esc or writes on; once the app gave up, the
+message waits in the box for another Enter, and it says so.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
 knows little of the user's PATH, and nothing of what a shell sets. When it
