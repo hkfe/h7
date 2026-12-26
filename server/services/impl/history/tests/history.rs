@@ -1,0 +1,338 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use h7_services_api::pb::history as h;
+use h7_services_api::{registry, rt};
+use h7_services_host::testing::{TestEnv, unary};
+use h7_services_host::{CallCtx, Hosted, check_requires};
+use h7_svc_history::{DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_SCAN};
+use h7_warden::{PathAccess, Paths};
+use prost::Message;
+
+fn chat(backend: &str, id: &str, here: bool, ms: u64) -> h::HistoryChat {
+    h::HistoryChat {
+        id: id.into(),
+        backend: backend.into(),
+        title: id.into(),
+        cwd: None,
+        modified_ms: ms,
+        here,
+    }
+}
+
+fn entry(text: &str) -> h::HistoryEntry {
+    h::HistoryEntry {
+        kind: "user".into(),
+        text: text.into(),
+        tool: None,
+        is_error: false,
+    }
+}
+
+fn row(day: &str, model: &str, input: u64, messages: u64) -> h::UsageRow {
+    h::UsageRow {
+        day: day.into(),
+        model: model.into(),
+        input_tokens: input,
+        output_tokens: input * 2,
+        cache_creation_tokens: 1,
+        cache_read_tokens: 3,
+        messages,
+    }
+}
+
+async fn call(svc: &History, ctx: &CallCtx, method: &str, args: Vec<u8>) -> Result<Vec<u8>, rt::ServiceError> {
+    unary(svc.dispatch(ctx, method, &args)).await
+}
+
+/// The plan's source: one backend, `claude`, whose usage always fails.
+struct Fake {
+    root: PathBuf,
+}
+
+impl HistorySource for Fake {
+    fn backend(&self) -> &str {
+        "claude"
+    }
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+        assert_eq!(cwd, Some(self.root.as_path()));
+        Ok(vec![chat("claude", "old", false, 1), chat("claude", "here", true, 0), chat("claude", "new", false, 9)])
+    }
+    fn read(&self, id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+        Ok((id == "here").then(|| vec![entry(&format!("limit {limit:?}"))]))
+    }
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String> {
+        Ok(h::ScanReply {
+            cursor: format!("{cursor:?}/{max_bytes}"),
+            done: true,
+            ..Default::default()
+        })
+    }
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+        Err("disk on fire".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_reads_scans_through_the_source() {
+    let env = TestEnv::new();
+    let svc = History::new(vec![Arc::new(Fake { root: env.root() })]);
+    let ctx = env.i1(&["history:read"]);
+    let full = env.i0(&["history:read"]);
+
+    let list = h::ListReply::decode(
+        call(&svc, &ctx, "list", h::ListRequest { backend: None, cwd: Some(".".into()) }.encode_to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(list.chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["here", "new", "old"]);
+
+    let read = h::ReadReply::decode(
+        call(&svc, &full, "read", h::ReadRequest { backend: "claude".into(), id: "here".into(), limit: Some(5) }.encode_to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(read.entries[0].text, "limit Some(5)");
+
+    let missing = call(&svc, &full, "read", h::ReadRequest { backend: "claude".into(), id: "nope".into(), limit: None }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(missing.code, "h7/history_not_found");
+
+    let scan = h::ScanReply::decode(
+        call(&svc, &full, "scan", h::ScanRequest { backend: "claude".into(), cursor: None, max_bytes: None }.encode_to_vec())
+            .await
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(scan.cursor, "None/4194304");
+
+    let unknown = call(&svc, &full, "scan", h::ScanRequest { backend: "codex".into(), cursor: None, max_bytes: None }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.code, "h7/history_unknown_backend");
+
+    let failed = call(&svc, &ctx, "usage", h::UsageRequest { backend: None, since_ms: None }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "h7/history_failed");
+
+    let outside = call(&svc, &ctx, "list", h::ListRequest { backend: None, cwd: Some("..".into()) }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(outside.code, "h7/path_outside_workspace");
+}
+
+/// A source that records what it was asked and answers with set data.
+struct Rec {
+    name: &'static str,
+    chats: Vec<h::HistoryChat>,
+    entries: usize,
+    rows: Vec<h::UsageRow>,
+    seen: Mutex<Vec<String>>,
+}
+
+impl Rec {
+    fn new(name: &'static str) -> Rec {
+        Rec {
+            name,
+            chats: Vec::new(),
+            entries: 0,
+            rows: Vec::new(),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl HistorySource for Rec {
+    fn backend(&self) -> &str {
+        self.name
+    }
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+        self.seen.lock().unwrap().push(format!("list {}", cwd.is_some()));
+        Ok(self.chats.clone())
+    }
+    fn read(&self, _id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+        self.seen.lock().unwrap().push(format!("read {limit:?}"));
+        Ok(Some((0..self.entries).map(|i| entry(&i.to_string())).collect()))
+    }
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String> {
+        Ok(h::ScanReply {
+            cursor: format!("{cursor:?}/{max_bytes}"),
+            ..Default::default()
+        })
+    }
+    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+        self.seen.lock().unwrap().push(format!("usage {since_ms:?}"));
+        Ok(self.rows.clone())
+    }
+}
+
+async fn read_texts(svc: &History, ctx: &CallCtx, limit: Option<u32>) -> Result<Vec<String>, rt::ServiceError> {
+    let bytes = call(svc, ctx, "read", h::ReadRequest { backend: "claude".into(), id: "c".into(), limit }.encode_to_vec()).await?;
+    Ok(h::ReadReply::decode(bytes.as_slice()).unwrap().entries.into_iter().map(|e| e.text).collect())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_limits_default_cap_and_keep_newest() {
+    let env = TestEnv::new();
+    let ctx = env.i0(&["history:read"]);
+    let mut rec = Rec::new("claude");
+    rec.entries = 10;
+    let rec = Arc::new(rec);
+    let svc = History::new(vec![rec.clone()]);
+
+    assert_eq!(read_texts(&svc, &ctx, None).await.unwrap().len(), 10);
+    read_texts(&svc, &ctx, Some(9_999)).await.unwrap();
+    assert_eq!(rec.seen(), [format!("read Some({DEFAULT_LIMIT})"), format!("read Some({MAX_LIMIT})")]);
+    assert_eq!((DEFAULT_LIMIT, MAX_LIMIT), (500, 5_000));
+
+    // A source that ignores the limit still yields only the newest ones.
+    assert_eq!(read_texts(&svc, &ctx, Some(3)).await.unwrap(), ["7", "8", "9"]);
+
+    let zero = read_texts(&svc, &ctx, Some(0)).await.unwrap_err();
+    assert_eq!(zero.code, "h7/bad_argument");
+    assert_eq!(rec.seen().len(), 3, "a bad limit never reaches the source");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scan_bytes_are_capped() {
+    let env = TestEnv::new();
+    let ctx = env.i0(&["history:read"]);
+    let svc = History::new(vec![Arc::new(Rec::new("claude"))]);
+    let scan = |cursor: Option<&str>, max_bytes: Option<u64>| {
+        call(&svc, &ctx, "scan", h::ScanRequest { backend: "claude".into(), cursor: cursor.map(str::to_owned), max_bytes }.encode_to_vec())
+    };
+    let cursor = |b: Vec<u8>| h::ScanReply::decode(b.as_slice()).unwrap().cursor;
+    assert_eq!(cursor(scan(None, Some(10 * 1024 * 1024)).await.unwrap()), format!("None/{MAX_SCAN}"));
+    assert_eq!(cursor(scan(Some("at 7"), Some(1)).await.unwrap()), "Some(\"at 7\")/1");
+    assert_eq!(scan(None, Some(0)).await.unwrap_err().code, "h7/bad_argument");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_and_usage_merge_every_source() {
+    let env = TestEnv::new();
+    let ctx = env.i1(&["history:read"]);
+    let mut claude = Rec::new("claude");
+    claude.chats = vec![chat("claude", "a", false, 5), chat("claude", "dup", false, 7), chat("claude", "dup", false, 3)];
+    claude.rows = vec![row("2026-12-02", "m1", 10, 1), row("2026-12-01", "m1", 1, 1)];
+    let mut codex = Rec::new("codex");
+    codex.chats = vec![chat("codex", "a", false, 5), chat("codex", "b", true, 1)];
+    codex.rows = vec![row("2026-12-02", "m1", 5, 2), row("2026-12-02", "m0", 4, 1)];
+    let (claude, codex) = (Arc::new(claude), Arc::new(codex));
+    let svc = History::new(vec![claude.clone(), codex.clone()]);
+
+    let list = |backend: Option<&str>| call(&svc, &ctx, "list", h::ListRequest { backend: backend.map(str::to_owned), cwd: None }.encode_to_vec());
+    let ids = |b: Vec<u8>| {
+        h::ListReply::decode(b.as_slice())
+            .unwrap()
+            .chats
+            .into_iter()
+            .map(|c| format!("{}/{}", c.backend, c.id))
+            .collect::<Vec<_>>()
+    };
+    // here first, then newest, then (backend, id); duplicates dropped.
+    assert_eq!(ids(list(None).await.unwrap()), ["codex/b", "claude/dup", "claude/a", "codex/a"]);
+    assert_eq!(ids(list(Some("codex")).await.unwrap()), ["codex/b", "codex/a"]);
+    assert_eq!(list(Some("gemini")).await.unwrap_err().code, "h7/history_unknown_backend");
+    assert_eq!(claude.seen(), ["list false"], "no cwd reaches the source as None");
+
+    let usage = |backend: Option<&str>| call(&svc, &ctx, "usage", h::UsageRequest { backend: backend.map(str::to_owned), since_ms: Some(42) }.encode_to_vec());
+    let rows = h::UsageReply::decode(usage(None).await.unwrap().as_slice()).unwrap().rows;
+    assert_eq!(rows, [row("2026-12-01", "m1", 1, 1), row("2026-12-02", "m0", 4, 1), h::UsageRow { cache_creation_tokens: 2, cache_read_tokens: 6, ..row("2026-12-02", "m1", 15, 3) }]);
+    assert_eq!(claude.seen().last().unwrap(), "usage Some(42)");
+    assert_eq!(codex.seen().last().unwrap(), "usage Some(42)");
+
+    let only = h::UsageReply::decode(usage(Some("codex")).await.unwrap().as_slice()).unwrap().rows;
+    assert_eq!(only, [row("2026-12-02", "m0", 4, 1), row("2026-12-02", "m1", 5, 2)]);
+    assert_eq!(usage(Some("gemini")).await.unwrap_err().code, "h7/history_unknown_backend");
+}
+
+struct Broken {
+    panics: bool,
+}
+
+impl HistorySource for Broken {
+    fn backend(&self) -> &str {
+        "claude"
+    }
+    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+        if self.panics {
+            panic!("source bug");
+        }
+        Err("disk on fire".into())
+    }
+    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+        Err("disk on fire".into())
+    }
+    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, String> {
+        Err("disk on fire".into())
+    }
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+        Err("disk on fire".into())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_or_panicking_source_is_history_failed() {
+    let env = TestEnv::new();
+    let ctx = env.i0(&["history:read"]);
+    let svc = History::new(vec![Arc::new(Broken { panics: false })]);
+    let err = call(&svc, &ctx, "list", h::ListRequest::default().encode_to_vec()).await.unwrap_err();
+    assert_eq!(err.code, "h7/history_failed");
+    assert!(err.message.contains("claude: disk on fire"), "{}", err.message);
+    let err = call(&svc, &ctx, "read", h::ReadRequest { backend: "claude".into(), id: "x".into(), limit: None }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "h7/history_failed");
+    let err = call(&svc, &ctx, "scan", h::ScanRequest { backend: "claude".into(), cursor: None, max_bytes: None }.encode_to_vec())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "h7/history_failed");
+
+    let svc = History::new(vec![Arc::new(Broken { panics: true })]);
+    let err = call(&svc, &ctx, "list", h::ListRequest::default().encode_to_vec()).await.unwrap_err();
+    assert_eq!(err.code, "h7/history_failed");
+    assert!(err.message.contains("claude"), "{}", err.message);
+}
+
+#[test]
+fn read_and_scan_need_i0() {
+    let env = TestEnv::new();
+    let req = |m: &str| &registry::method("history", m).unwrap().requires;
+    let i1 = env.i1(&["history:read"]);
+    let i0 = env.i0(&["history:read"]);
+    for m in ["read", "scan"] {
+        assert!(check_requires(req(m), i1.limits(), i1.runs_as()).is_err(), "{m} at I1");
+        assert!(check_requires(req(m), i0.limits(), i0.runs_as()).is_ok(), "{m} at I0");
+    }
+    for m in ["list", "usage"] {
+        assert!(check_requires(req(m), i1.limits(), i1.runs_as()).is_ok(), "{m} at I1");
+    }
+    let none = env.i0(&["files:read"]);
+    for m in ["list", "read", "scan", "usage"] {
+        assert_eq!(req(m).tool, "history:read", "{m}");
+        assert_eq!(check_requires(req(m), none.limits(), none.runs_as()).unwrap_err().code, "h7/tool_not_granted", "{m}");
+    }
+}
+
+#[test]
+fn hosted_key_and_paths() {
+    let svc = History::new(Vec::new());
+    assert_eq!(svc.key(), "history");
+    let with_cwd = h::ListRequest { backend: None, cwd: Some(".".into()) }.encode_to_vec();
+    assert_eq!(svc.paths("list", &with_cwd), Paths::Listed(vec![PathAccess::read(".")]));
+    assert_eq!(svc.paths("list", &h::ListRequest::default().encode_to_vec()), Paths::None);
+    assert_eq!(svc.paths("list", &[0xff, 0xff, 0xff]), Paths::Unknown);
+    assert_eq!(svc.paths("read", &[]), Paths::None);
+}
