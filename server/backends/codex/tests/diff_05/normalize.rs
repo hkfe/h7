@@ -92,13 +92,16 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
         plan: "plan-6a:1331 (`value.get(\"id\").filter(|id| !id.is_null())`)",
         what: "a null id with a method is a notification",
     },
-    // 0.6 reads the models a backend offers as an event; Plan 6B makes it
-    // from Codex's `model/list` reply, the parser never does. The
-    // normalizer drops one from the 0.6 side should it appear.
+    // 0.6 reads the models a backend offers as an event. The 0.6 parser
+    // lists them itself (client parity design, section 2): on
+    // `account/updated` it queues a `model/list` request, which 0.5 never
+    // did, and a complete list becomes `ModelsOffered`. The normalizer
+    // drops that event from the 0.6 side, and the harness drops the
+    // queued `model/list` request lines from 0.6's replies.
     Divergence {
         id: "models-offered",
-        plan: "plan-6a:103 (new in 0.6: ModelsOffered), plan-6a:44 (6B turns a Codex `model/list` answer into `ModelsOffered`)",
-        what: "ModelsOffered is new",
+        plan: "plan-6a:103 (new in 0.6: ModelsOffered), plan-6a:44 (a Codex `model/list` answer becomes `ModelsOffered`)",
+        what: "ModelsOffered is new, and the parser asks for the model list itself",
     },
 ];
 
