@@ -1,19 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_identity::{KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
+use h7_identity::{IdentityError, KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
 
 fn node() -> Keypair {
     Keypair::from_seed(KeyKind::Node, &[7u8; 32])
-}
-
-#[test]
-fn a_signature_verifies_and_a_changed_message_does_not() {
-    let kp = node();
-    let sig = kp.sign(b"hello");
-    assert_eq!(sig.len(), SIGNATURE_LEN);
-    kp.public().verify(b"hello", &sig).unwrap();
-    assert!(kp.public().verify(b"hellp", &sig).is_err());
-    assert!(kp.public().verify(b"hello", &sig[..10]).is_err());
 }
 
 #[test]
@@ -79,30 +69,81 @@ fn kinds_parse_their_names() {
     assert_eq!(KeyKind::parse("robot"), None);
 }
 
+/// A signature verifies only for its own message, its own key and its
+/// exact bytes.
 #[test]
-fn a_signature_does_not_verify_under_another_key() {
-    let sig = node().sign(b"hello");
-    let other = Keypair::from_seed(KeyKind::Node, &[8u8; 32]);
-    assert!(other.public().verify(b"hello", &sig).is_err());
+fn signature_verification() {
+    let kp = node();
+    let other = Keypair::from_seed(KeyKind::Node, &[8u8; 32]).public();
+    let sig = kp.sign(b"hello");
+    let mut flipped = sig;
+    flipped[10] ^= 1;
+    let zeros = [0u8; SIGNATURE_LEN];
+    let long = [sig.as_slice(), &[0u8][..]].concat();
+    let rows: &[(&str, &[u8], &[u8], &PublicKey, bool)] = &[
+        (
+            "its own message and key",
+            b"hello",
+            &sig,
+            &kp.public(),
+            true,
+        ),
+        ("a changed message", b"hellp", &sig, &kp.public(), false),
+        ("another key", b"hello", &sig, &other, false),
+        (
+            "a truncated signature",
+            b"hello",
+            &sig[..10],
+            &kp.public(),
+            false,
+        ),
+        (
+            "one byte short",
+            b"hello",
+            &sig[..SIGNATURE_LEN - 1],
+            &kp.public(),
+            false,
+        ),
+        ("one byte long", b"hello", &long, &kp.public(), false),
+        ("an empty signature", b"hello", &[], &kp.public(), false),
+        ("one flipped bit", b"hello", &flipped, &kp.public(), false),
+        ("all zeros", b"hello", &zeros, &kp.public(), false),
+    ];
+    for (name, msg, sig, key, ok) in rows {
+        match key.verify(msg, sig) {
+            Ok(()) => assert!(*ok, "{name}: verified"),
+            Err(IdentityError::BadSignature) => assert!(!*ok, "{name}: refused"),
+            Err(e) => panic!("{name}: {e}"),
+        }
+    }
 }
 
+/// Each encoding refuses the identity point (small order, so no signature
+/// verifies under it) and still reads a real key.
 #[test]
 fn weak_public_keys_are_refused() {
-    // The identity point: small order, so no signature verifies under it.
-    let mut weak = [0u8; 32];
-    weak[0] = 1;
-    assert!(PublicKey::from_bytes(&weak).is_err());
-    let mut hex = String::from("01");
-    hex.push_str(&"00".repeat(31));
-    assert!(PublicKey::from_hex(&hex).is_err());
-    // Ed25519 SubjectPublicKeyInfo prefix, then the 32 key bytes.
-    let mut der = vec![
+    // Ed25519 SubjectPublicKeyInfo prefix; the 32 key bytes follow.
+    const SPKI: [u8; 12] = [
         0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
     ];
-    der.extend_from_slice(&weak);
-    assert!(PublicKey::from_spki_der(&der).is_err());
-    // The same prefix with a real key still parses.
-    let mut good = der[..12].to_vec();
-    good.extend_from_slice(&node().public().to_bytes());
-    assert_eq!(PublicKey::from_spki_der(&good).unwrap(), node().public());
+    type Parse = fn(&[u8; 32]) -> Result<PublicKey, IdentityError>;
+    let rows: &[(&str, Parse)] = &[
+        ("bytes", |b| PublicKey::from_bytes(b)),
+        ("hex", |b| {
+            PublicKey::from_hex(&b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+        }),
+        ("spki", |b| {
+            PublicKey::from_spki_der(&[&SPKI[..], &b[..]].concat())
+        }),
+    ];
+    let mut weak = [0u8; 32];
+    weak[0] = 1;
+    let real = node().public();
+    for (name, parse) in rows {
+        assert!(
+            matches!(parse(&weak), Err(IdentityError::BadPublicKey)),
+            "{name}: weak key accepted"
+        );
+        assert_eq!(parse(&real.to_bytes()).unwrap(), real, "{name}: real key");
+    }
 }

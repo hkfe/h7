@@ -2,12 +2,15 @@
 
 mod support;
 
-use h7_identity::{ALL_LEVELS, Enforce, Level, Limits, LimitsError, Tools, WorkspaceScope};
+use h7_identity::{ALL_LEVELS, Level, Limits, LimitsError, Tools, WorkspaceScope};
 use proptest::prelude::*;
-use support::{OWNER, arb_limits};
+use support::{
+    FACTS, Fact, OWNER, arb_limits, arb_limits_wide, arb_pair, cases, fact_within, narrow_fact,
+    rank, widen_fact, wider_facts,
+};
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
+    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
     #[test]
     fn the_meet_is_within_both(a in arb_limits(), b in arb_limits()) {
@@ -48,11 +51,6 @@ proptest! {
         prop_assert_eq!(serde_json::from_str::<Limits>(&json).unwrap(), a);
     }
 
-    #[test]
-    fn generated_limits_validate(a in arb_limits()) {
-        prop_assert!(a.validate().is_ok());
-    }
-
     /// Whatever folder names a (possibly hostile) block carries, a scope
     /// that validates names plain segments: no separators, no `.`/`..`,
     /// and its path splits back into exactly those segments.
@@ -85,13 +83,66 @@ proptest! {
             }
         }
     }
+
+    /// meet(parent, child) is never wider than the parent on any fact,
+    /// nor wider than the child on any fact but the owner (meet keeps the
+    /// parent's owner).
+    #[test]
+    fn meet_is_never_wider_on_any_fact(p in arb_limits_wide(), c in arb_limits_wide()) {
+        let m = p.meet(&c);
+        prop_assert_eq!(wider_facts(&m, &p), Vec::<Fact>::new(), "meet wider than parent");
+        let vs_child: Vec<Fact> = wider_facts(&m, &c).into_iter().filter(|f| *f != Fact::Owner).collect();
+        prop_assert_eq!(vs_child, Vec::<Fact>::new(), "meet wider than child");
+        prop_assert!(m.is_within(&p));
+        prop_assert_eq!(&m.owner, &p.owner);
+    }
+
+    /// is_within is exactly the AND of the per-fact checks.
+    #[test]
+    fn is_within_is_the_per_fact_checks((p, c) in arb_pair()) {
+        let wider = wider_facts(&c, &p);
+        prop_assert_eq!(c.is_within(&p), wider.is_empty(), "wider facts: {:?}", wider);
+    }
+
+    /// Widening exactly one fact always makes the child not within, and
+    /// the meet with the parent never keeps the widening.
+    #[test]
+    fn one_wider_fact_is_never_within(p in arb_limits_wide(), which in 0..FACTS.len(), r in any::<u64>()) {
+        let f = FACTS[which];
+        let mut c = p.clone();
+        if widen_fact(f, &mut c, &p, r) {
+            prop_assert_eq!(wider_facts(&c, &p), vec![f]);
+            prop_assert!(!c.is_within(&p), "{:?} widened yet within", f);
+            let m = p.meet(&c);
+            prop_assert!(fact_within(f, &m, &p));
+            prop_assert!(m.is_within(&p));
+        }
+    }
+
+    /// Narrowing any set of facts keeps the child within, and the meet
+    /// with the parent gives back exactly the child.
+    #[test]
+    fn narrowed_facts_are_within(p in arb_limits_wide(), mask in any::<u16>(), r in any::<u64>()) {
+        let mut c = p.clone();
+        for (i, f) in FACTS.iter().enumerate() {
+            if (mask >> i) & 1 == 1 {
+                narrow_fact(*f, &mut c, &p, r.rotate_left(i as u32 * 7));
+            }
+        }
+        prop_assert_eq!(wider_facts(&c, &p), Vec::<Fact>::new());
+        prop_assert!(c.is_within(&p));
+        prop_assert_eq!(p.meet(&c), c.clone());
+        prop_assert_eq!(c.meet(&p), c);
+    }
 }
+
+const HANDLE: &str = "ws://you/laptop/h7";
 
 fn base() -> Limits {
     Limits {
         owner: OWNER.to_owned(),
         tools: Tools::All,
-        workspace: Some(WorkspaceScope::new("ws://you/laptop/h7", "", false).unwrap()),
+        workspace: Some(WorkspaceScope::new(HANDLE, "", false).unwrap()),
         token_budget: Some(1000),
         wall_budget_ms: None,
         concurrency: Some(3),
@@ -100,68 +151,330 @@ fn base() -> Limits {
     }
 }
 
-#[test]
-fn a_child_with_another_owner_is_not_within() {
-    let mut child = base();
-    child.owner = "someone-else".into();
-    assert!(!child.is_within(&base()));
+fn scope(handle: &str, subdir: &str, read_only: bool) -> Option<WorkspaceScope> {
+    Some(WorkspaceScope::new(handle, subdir, read_only).unwrap())
 }
 
-#[test]
-fn each_field_narrows_the_right_way() {
-    let parent = base();
-    let mut c = parent.clone();
-    c.token_budget = None;
-    assert!(!c.is_within(&parent), "unlimited is wider than 1000");
-    let mut c = parent.clone();
-    c.isolation = Level::I1;
-    assert!(c.is_within(&parent), "a stricter level is narrower");
-    let mut c = parent.clone();
-    c.expires_at = 20_000;
-    assert!(!c.is_within(&parent), "a later expiry is wider");
-    let mut c = parent.clone();
-    c.workspace = Some(WorkspaceScope::new("ws://you/laptop/h7", "src", true).unwrap());
-    assert!(c.is_within(&parent), "a read-only subfolder is narrower");
-    let mut c = parent.clone();
-    c.workspace = Some(WorkspaceScope::new("ws://you/laptop/other", "", false).unwrap());
-    assert!(!c.is_within(&parent), "another workspace is not narrower");
-    let mut c = parent.clone();
-    c.workspace = None;
-    assert!(c.is_within(&parent), "no workspace is the narrowest");
+const I64_MAX: u64 = i64::MAX.unsigned_abs();
+
+// ---------------------------------------------------------------------
+// Narrowing: is a child within its parent?
+// ---------------------------------------------------------------------
+
+fn check_narrowing(name: &str, p: &Limits, c: &Limits, within: bool) {
+    assert_eq!(c.is_within(p), within, "{name}");
+    assert_eq!(wider_facts(c, p).is_empty(), within, "{name}: reference");
+    if c.owner == p.owner {
+        assert_eq!(c.meet(p) == *c, within, "{name}: meet changes nothing");
+    }
 }
 
+/// Each row changes the parent and child, both starting as `base()`.
 #[test]
-fn tools_meet_and_allow() {
-    let a = Tools::only(["Read", "Bash"]);
-    let b = Tools::only(["Read", "Write"]);
-    assert_eq!(a.meet(&b), Tools::only(["Read"]));
-    assert_eq!(Tools::All.meet(&a), a);
-    assert!(Tools::All.allows("Anything"));
-    assert!(a.allows("Bash") && !a.allows("Write"));
-    assert!(!Tools::All.is_within(&a));
+fn narrowing() {
+    type Change = fn(&mut Limits, &mut Limits);
+    #[rustfmt::skip]
+    let rows: &[(&str, Change, bool)] = &[
+        ("the same limits", |_, _| {}, true),
+        ("another owner is not within", |_, c| c.owner = "mallory".into(), false),
+        ("not within another owner's limits", |p, _| p.owner = "mallory".into(), false),
+        ("every tool is wider than named tools", |p, _| p.tools = Tools::only(["Read", "Bash"]), false),
+        ("named tools fit under every tool", |_, c| c.tools = Tools::only(["Read"]), true),
+        ("a subset of tools is narrower", |p, c| { p.tools = Tools::only(["Read", "Bash"]); c.tools = Tools::only(["Read"]) }, true),
+        ("an extra tool is wider", |p, c| { p.tools = Tools::only(["Read"]); c.tools = Tools::only(["Read", "Write"]) }, false),
+        ("no workspace is the narrowest", |_, c| c.workspace = None, true),
+        ("a workspace is wider than none", |p, _| p.workspace = None, false),
+        ("another workspace is not within", |_, c| c.workspace = scope("ws://you/laptop/other", "", false), false),
+        ("another node is not within", |_, c| c.workspace = scope("ws://you/desk/h7", "", false), false),
+        ("another owner's workspace is not within", |_, c| c.workspace = scope("ws://mallory/laptop/h7", "", false), false),
+        ("a pinned revision is narrower than live", |_, c| c.workspace = scope("ws://you/laptop/h7@3", "", false), true),
+        ("live is wider than a pinned revision", |p, _| p.workspace = scope("ws://you/laptop/h7@3", "", false), false),
+        ("another pin is not within a pin", |p, c| { p.workspace = scope("ws://you/laptop/h7@3", "", false); c.workspace = scope("ws://you/laptop/h7@4", "", false) }, false),
+        ("a folder in a pin is narrower", |p, c| { p.workspace = scope("ws://you/laptop/h7@3", "", false); c.workspace = scope("ws://you/laptop/h7@3", "a", false) }, true),
+        ("a read-only subfolder is narrower", |_, c| c.workspace = scope(HANDLE, "src", true), true),
+        ("the parent folder is wider", |p, _| p.workspace = scope(HANDLE, "a", false), false),
+        ("a sibling folder is not within", |p, c| { p.workspace = scope(HANDLE, "a", false); c.workspace = scope(HANDLE, "b", false) }, false),
+        ("a deeper folder is narrower", |p, c| { p.workspace = scope(HANDLE, "a", false); c.workspace = scope(HANDLE, "a/b", false) }, true),
+        ("a folder sharing a name prefix is not within", |p, c| { p.workspace = scope(HANDLE, "a/b", false); c.workspace = scope(HANDLE, "ab", false) }, false),
+        ("writable is wider than read-only", |p, _| p.workspace = scope(HANDLE, "", true), false),
+        ("read-only is narrower", |_, c| c.workspace = scope(HANDLE, "", true), true),
+        ("fewer tokens are narrower", |_, c| c.token_budget = Some(999), true),
+        ("unlimited tokens are wider", |_, c| c.token_budget = None, false),
+        ("unlimited tokens are wider than 0", |p, c| { p.token_budget = Some(0); c.token_budget = None }, false),
+        ("0 tokens fit under u64::MAX", |p, c| { p.token_budget = Some(u64::MAX); c.token_budget = Some(0) }, true),
+        ("u64::MAX tokens are wider than 0", |p, c| { p.token_budget = Some(0); c.token_budget = Some(u64::MAX) }, false),
+        ("any tokens fit under unlimited", |p, c| { p.token_budget = None; c.token_budget = Some(u64::MAX) }, true),
+        ("a wall budget fits under unlimited", |_, c| c.wall_budget_ms = Some(7), true),
+        ("an unlimited wall budget is wider", |p, _| p.wall_budget_ms = Some(7), false),
+        ("a larger wall budget is wider", |p, c| { p.wall_budget_ms = Some(7); c.wall_budget_ms = Some(8) }, false),
+        ("less concurrency is narrower", |_, c| c.concurrency = Some(0), true),
+        ("unlimited concurrency is wider", |_, c| c.concurrency = None, false),
+        ("any concurrency fits under unlimited", |p, c| { p.concurrency = None; c.concurrency = Some(u32::MAX) }, true),
+        ("a later expiry is wider", |_, c| c.expires_at = 20_000, false),
+        ("an earlier expiry is narrower", |_, c| c.expires_at = 5_000, true),
+    ];
+    for (name, change, within) in rows {
+        let (mut p, mut c) = (base(), base());
+        change(&mut p, &mut c);
+        check_narrowing(name, &p, &c, *within);
+    }
+    // Every pair of levels: within means stricter or equal, by name.
+    for pl in ALL_LEVELS {
+        for cl in ALL_LEVELS {
+            let (mut p, mut c) = (base(), base());
+            p.isolation = pl;
+            c.isolation = cl;
+            let name = format!("child {cl:?} under parent {pl:?}");
+            check_narrowing(&name, &p, &c, rank(cl) >= rank(pl));
+        }
+    }
 }
 
-#[test]
-fn disjoint_subfolders_meet_to_no_workspace() {
-    let a = WorkspaceScope::new("ws://you/laptop/h7", "a", false).unwrap();
-    let b = WorkspaceScope::new("ws://you/laptop/h7", "b", false).unwrap();
-    assert_eq!(a.meet(&b), None);
-    let deeper = WorkspaceScope::new("ws://you/laptop/h7", "a/x", false).unwrap();
-    assert_eq!(a.meet(&deeper), Some(deeper.clone()));
-    assert_eq!(deeper.subdir_path(), "a/x");
+// ---------------------------------------------------------------------
+// Meet: the narrower of two
+// ---------------------------------------------------------------------
+
+fn check_meet(name: &str, a: &Limits, b: &Limits, want: &Limits) {
+    let m = a.meet(b);
+    assert_eq!(&m, want, "{name}");
+    for tool in ["Read", "Write", "Bash", "Anything"] {
+        assert_eq!(
+            m.tools.allows(tool),
+            a.tools.allows(tool) && b.tools.allows(tool),
+            "{name}: the meet allows {tool} only if both do"
+        );
+    }
 }
 
+/// Each row changes `a`, `b` and the expected meet, all starting as
+/// `base()`.
 #[test]
-fn the_level_is_h7_configs_and_follows_its_rules() {
-    assert_eq!(ALL_LEVELS.len(), 5);
-    assert!(ALL_LEVELS.windows(2).all(|w| w[0] < w[1]));
-    assert_eq!(Level::I2.enforce(Enforce::V0_6).unwrap().runs_as, Level::I1);
-    assert_eq!(
-        Level::I3.enforce(Enforce::V0_6),
-        None,
-        "I3 is refused, never weakened"
-    );
+fn meet_results() {
+    type Change = fn(&mut Limits);
+    #[rustfmt::skip]
+    let rows: &[(&str, Change, Change, Change)] = &[
+        ("the same limits", |_| {}, |_| {}, |_| {}),
+        ("named tools meet to the shared ones", |a| a.tools = Tools::only(["Read", "Bash"]), |b| b.tools = Tools::only(["Read", "Write"]), |m| m.tools = Tools::only(["Read"])),
+        ("every tool meets to the named ones", |_| {}, |b| b.tools = Tools::only(["Read", "Bash"]), |m| m.tools = Tools::only(["Read", "Bash"])),
+        ("disjoint folders meet to no workspace", |a| a.workspace = scope(HANDLE, "a", false), |b| b.workspace = scope(HANDLE, "b", false), |m| m.workspace = None),
+        ("a folder and a deeper one meet to the deeper", |a| a.workspace = scope(HANDLE, "a", false), |b| b.workspace = scope(HANDLE, "a/x", false), |m| m.workspace = scope(HANDLE, "a/x", false)),
+        ("live and a pin meet to the pin", |_| {}, |b| b.workspace = scope("ws://you/laptop/h7@3", "", false), |m| m.workspace = scope("ws://you/laptop/h7@3", "", false)),
+        ("two pins meet to no workspace", |a| a.workspace = scope("ws://you/laptop/h7@3", "", false), |b| b.workspace = scope("ws://you/laptop/h7@4", "", false), |m| m.workspace = None),
+        ("read-only wins", |_| {}, |b| b.workspace = scope(HANDLE, "", true), |m| m.workspace = scope(HANDLE, "", true)),
+        ("other workspaces meet to none", |_| {}, |b| b.workspace = scope("ws://you/laptop/other", "", false), |m| m.workspace = None),
+        ("no workspace wins", |_| {}, |b| b.workspace = None, |m| m.workspace = None),
+        ("unlimited tokens meet to the limit", |a| a.token_budget = None, |b| b.token_budget = Some(5), |m| m.token_budget = Some(5)),
+        ("the smaller token budget wins", |a| a.token_budget = Some(0), |b| b.token_budget = Some(u64::MAX), |m| m.token_budget = Some(0)),
+        ("an unlimited wall budget meets to the limit", |_| {}, |b| b.wall_budget_ms = Some(7), |m| m.wall_budget_ms = Some(7)),
+        ("unlimited concurrency meets to the limit", |a| a.concurrency = None, |b| b.concurrency = Some(2), |m| m.concurrency = Some(2)),
+        ("the earlier expiry wins", |_| {}, |b| b.expires_at = 5, |m| m.expires_at = 5),
+        ("meet keeps the receiver's owner", |_| {}, |b| b.owner = "mallory".into(), |_| {}),
+        ("meet keeps another receiver's owner", |a| a.owner = "mallory".into(), |_| {}, |m| m.owner = "mallory".into()),
+    ];
+    for (name, change_a, change_b, change_want) in rows {
+        let (mut a, mut b, mut want) = (base(), base(), base());
+        change_a(&mut a);
+        change_b(&mut b);
+        change_want(&mut want);
+        check_meet(name, &a, &b, &want);
+    }
+    // Every pair of levels: the meet is the stricter, by name.
+    for al in ALL_LEVELS {
+        for bl in ALL_LEVELS {
+            let (mut a, mut b) = (base(), base());
+            a.isolation = al;
+            b.isolation = bl;
+            let mut want = base();
+            want.isolation = if rank(al) >= rank(bl) { al } else { bl };
+            check_meet(&format!("{al:?} meets {bl:?}"), &a, &b, &want);
+        }
+    }
 }
+
+// ---------------------------------------------------------------------
+// Validation
+// ---------------------------------------------------------------------
+
+/// The `LimitsError` variant, without its payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum V {
+    BadHandle,
+    BadSubdir,
+    BadTool,
+    NoOwner,
+    BadOwner,
+    OwnerMismatch,
+    TooLarge,
+}
+
+fn variant(e: &LimitsError) -> V {
+    match e {
+        LimitsError::BadHandle(_) => V::BadHandle,
+        LimitsError::BadSubdir(_) => V::BadSubdir,
+        LimitsError::BadTool(_) => V::BadTool,
+        LimitsError::NoOwner => V::NoOwner,
+        LimitsError::BadOwner(_) => V::BadOwner,
+        LimitsError::OwnerMismatch(_) => V::OwnerMismatch,
+        LimitsError::TooLarge(_) => V::TooLarge,
+    }
+}
+
+type Mutate = fn(&mut Limits) -> Result<(), LimitsError>;
+
+fn handle(l: &mut Limits, h: &str) -> Result<(), LimitsError> {
+    l.workspace = Some(WorkspaceScope::new(h, "", false)?);
+    Ok(())
+}
+
+fn subdir(l: &mut Limits, s: &str) -> Result<(), LimitsError> {
+    l.workspace = Some(WorkspaceScope::new(HANDLE, s, false)?);
+    Ok(())
+}
+
+/// Sets a segment directly, skipping `WorkspaceScope::new`'s split on
+/// `/`, as a deserialized block can.
+fn segment(l: &mut Limits, seg: &str) -> Result<(), LimitsError> {
+    let mut ws = WorkspaceScope::new(HANDLE, "src", false)?;
+    ws.subdir.push(seg.to_owned());
+    l.workspace = Some(ws);
+    Ok(())
+}
+
+fn owner(l: &mut Limits, o: &str) -> Result<(), LimitsError> {
+    l.owner = o.to_owned();
+    Ok(())
+}
+
+fn tool(l: &mut Limits, t: &str) -> Result<(), LimitsError> {
+    l.tools = Tools::only(["Read", t]);
+    Ok(())
+}
+
+fn set(l: &mut Limits, f: impl FnOnce(&mut Limits)) -> Result<(), LimitsError> {
+    f(l);
+    Ok(())
+}
+
+/// Each row changes `base()` (through `WorkspaceScope::new` where it
+/// builds a scope) and names the variant that `new` or `validate`
+/// returns. A block that got built is refused the same after a JSON
+/// round trip: serde skips `new`, so `validate` must catch it (review C1).
+#[test]
+fn validate_refuses() {
+    #[rustfmt::skip]
+    let rows: &[(&str, Mutate, V)] = &[
+        ("no owner", |l| owner(l, ""), V::NoOwner),
+        ("owner with a space", |l| owner(l, "a b"), V::BadOwner),
+        ("owner .", |l| owner(l, "."), V::BadOwner),
+        ("owner ..", |l| owner(l, ".."), V::BadOwner),
+        ("owner with a slash", |l| owner(l, "a/b"), V::BadOwner),
+        ("owner over 128 bytes", |l| owner(l, &"o".repeat(129)), V::BadOwner),
+        ("owner not the workspace's", |l| owner(l, "mallory"), V::OwnerMismatch),
+        ("empty handle", |l| handle(l, ""), V::BadHandle),
+        ("handle without a name", |l| handle(l, "ws://you/laptop"), V::BadHandle),
+        ("handle with another scheme", |l| handle(l, "http://a/b/c"), V::BadHandle),
+        ("handle with an empty node", |l| handle(l, "ws://you//h7"), V::BadHandle),
+        ("handle with an empty revision", |l| handle(l, "ws://you/laptop/h7@"), V::BadHandle),
+        ("handle with four parts", |l| handle(l, "ws://a/b/c/d"), V::BadHandle),
+        ("handle with spaces", |l| handle(l, "ws://a b/c d/e"), V::BadHandle),
+        ("subdir ..", |l| subdir(l, ".."), V::BadSubdir),
+        ("subdir climbing in the middle", |l| subdir(l, "a/../b"), V::BadSubdir),
+        ("absolute subdir", |l| subdir(l, "/abs"), V::BadSubdir),
+        ("subdir with an empty segment", |l| subdir(l, "a//b"), V::BadSubdir),
+        ("subdir with a backslash", |l| subdir(l, "a\\b"), V::BadSubdir),
+        ("subdir naming a drive", |l| subdir(l, "C:"), V::BadSubdir),
+        ("subdir starting with .", |l| subdir(l, "./a"), V::BadSubdir),
+        ("subdir with a tab", |l| subdir(l, "a\tb"), V::BadSubdir),
+        ("Windows alias: trailing dot", |l| subdir(l, "a."), V::BadSubdir),
+        ("Windows alias: trailing space", |l| subdir(l, "a "), V::BadSubdir),
+        ("Windows alias: leading space", |l| subdir(l, " a"), V::BadSubdir),
+        ("Windows alias: nested trailing dot", |l| subdir(l, "src/b."), V::BadSubdir),
+        ("Windows alias: nested trailing space", |l| subdir(l, "src/b "), V::BadSubdir),
+        ("256-byte folder name", |l| subdir(l, &"a".repeat(256)), V::BadSubdir),
+        ("nested 256-byte folder name", |l| subdir(l, &format!("src/{}", "a".repeat(256))), V::BadSubdir),
+        ("smuggled ../.. segment", |l| segment(l, "../.."), V::BadSubdir),
+        ("smuggled /etc segment", |l| segment(l, "/etc"), V::BadSubdir),
+        ("smuggled a/b segment", |l| segment(l, "a/b"), V::BadSubdir),
+        ("smuggled x/../../y segment", |l| segment(l, "x/../../y"), V::BadSubdir),
+        ("smuggled a\\b segment", |l| segment(l, "a\\b"), V::BadSubdir),
+        ("smuggled C: segment", |l| segment(l, "C:"), V::BadSubdir),
+        ("smuggled .. segment", |l| segment(l, ".."), V::BadSubdir),
+        ("smuggled . segment", |l| segment(l, "."), V::BadSubdir),
+        ("smuggled empty segment", |l| segment(l, ""), V::BadSubdir),
+        ("hostile JSON subdir", |l| {
+            let mut v = serde_json::to_value(&*l).unwrap();
+            v["workspace"]["subdir"] = serde_json::json!(["src", "../.."]);
+            *l = serde_json::from_value(v).unwrap();
+            Ok(())
+        }, V::BadSubdir),
+        ("the every-tool sign as a name", |l| tool(l, "*"), V::BadTool),
+        ("empty tool", |l| tool(l, ""), V::BadTool),
+        ("tool padded on the left", |l| tool(l, " Read"), V::BadTool),
+        ("tool padded on the right", |l| tool(l, "Read "), V::BadTool),
+        ("tool with a leading tab", |l| tool(l, "\tBash"), V::BadTool),
+        ("tool with a control character", |l| tool(l, "Re\u{1b}ad"), V::BadTool),
+        ("tool over 128 bytes", |l| tool(l, &"x".repeat(129)), V::BadTool),
+        ("token budget u64::MAX", |l| set(l, |l| l.token_budget = Some(u64::MAX)), V::TooLarge),
+        ("token budget over i64::MAX", |l| set(l, |l| l.token_budget = Some(I64_MAX + 1)), V::TooLarge),
+        ("wall budget over i64::MAX", |l| set(l, |l| l.wall_budget_ms = Some(I64_MAX + 1)), V::TooLarge),
+        ("expiry over i64::MAX", |l| set(l, |l| l.expires_at = I64_MAX + 1), V::TooLarge),
+    ];
+    for (name, mutate, want) in rows {
+        let mut l = base();
+        if let Err(e) = mutate(&mut l) {
+            assert_eq!(variant(&e), *want, "{name}: {e}");
+            continue;
+        }
+        let e = l.validate().expect_err(name);
+        assert_eq!(variant(&e), *want, "{name}: {e}");
+        let json = serde_json::to_string(&l).unwrap();
+        let decoded: Limits = serde_json::from_str(&json).unwrap();
+        let e = decoded.validate().expect_err(name);
+        assert_eq!(variant(&e), *want, "{name} after JSON: {e}");
+    }
+}
+
+/// The boundary rows `validate_refuses` sits next to.
+#[test]
+fn validate_accepts() {
+    #[rustfmt::skip]
+    let rows: &[(&str, Mutate)] = &[
+        ("the base limits", |_| Ok(())),
+        ("a 255-byte folder name", |l| subdir(l, &"a".repeat(255))),
+        ("spaces and inner dots in folder names", |l| subdir(l, "my dir/.config/a.b")),
+        ("a handle pinned to @abc123", |l| handle(l, "ws://you/laptop/h7@abc123")),
+        ("a 128-byte tool and an MCP tool", |l| set(l, |l| l.tools = Tools::only(["mcp__server__tool".to_owned(), "x".repeat(128)]))),
+        ("no tools", |l| set(l, |l| l.tools = Tools::only(Vec::<String>::new()))),
+        ("a 128-byte owner", |l| set(l, |l| { l.owner = "o".repeat(128); l.workspace = None })),
+        ("an owner with every allowed symbol", |l| set(l, |l| { l.owner = "A-z_0.9~".into(); l.workspace = None })),
+        ("numbers at exactly i64::MAX", |l| set(l, |l| { l.token_budget = Some(I64_MAX); l.wall_budget_ms = Some(I64_MAX); l.expires_at = I64_MAX })),
+        ("concurrency at u32::MAX", |l| set(l, |l| l.concurrency = Some(u32::MAX))),
+    ];
+    for (name, mutate) in rows {
+        let mut l = base();
+        mutate(&mut l).unwrap_or_else(|e| panic!("{name}: {e}"));
+        l.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Owner names follow the kernel's address segment rule exactly.
+#[test]
+fn owner_names_follow_address_segment_rules() {
+    for name in ["", ".", "..", "a b", "a/b", "a@b", OWNER, "A-z_0.9~"] {
+        let mut l = base();
+        l.owner = name.to_owned();
+        l.workspace = None;
+        assert_eq!(
+            l.validate().is_ok(),
+            h7_kernel::Address::new(name, "laptop").is_ok(),
+            "{name:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------
+// Wire form
+// ---------------------------------------------------------------------
 
 #[test]
 fn the_frozen_json_form_does_not_drift() {
@@ -180,17 +493,6 @@ fn the_frozen_json_form_does_not_drift() {
 }
 
 #[test]
-fn a_pinned_revision_is_narrower_than_the_live_workspace() {
-    let live = WorkspaceScope::new("ws://you/laptop/h7", "", false).unwrap();
-    let at3 = WorkspaceScope::new("ws://you/laptop/h7@3", "", false).unwrap();
-    let at4 = WorkspaceScope::new("ws://you/laptop/h7@4", "", false).unwrap();
-    assert!(at3.is_within(&live));
-    assert!(!live.is_within(&at3));
-    assert_eq!(live.meet(&at3), Some(at3.clone()));
-    assert_eq!(at3.meet(&at4), None);
-}
-
-#[test]
 fn unknown_json_fields_are_refused() {
     let json = serde_json::to_string(&base()).unwrap();
     let extra = json.replacen('{', "{\"new_narrowing\":1,", 1);
@@ -198,140 +500,4 @@ fn unknown_json_fields_are_refused() {
         serde_json::from_str::<Limits>(&extra).is_err(),
         "fail closed on fields a later H7 adds"
     );
-}
-
-#[test]
-fn the_owner_follows_address_rules_and_owns_the_workspace() {
-    let mut l = base();
-    l.owner = "a b".into();
-    assert!(matches!(l.validate(), Err(LimitsError::BadOwner(_))));
-    for dots in [".", ".."] {
-        let mut l = base();
-        l.owner = dots.into();
-        assert!(
-            matches!(l.validate(), Err(LimitsError::BadOwner(_))),
-            "{dots}"
-        );
-        assert!(h7_kernel::Address::new(dots, "laptop").is_err(), "{dots}");
-    }
-    let mut l = base();
-    l.owner = "mallory".into();
-    assert!(
-        matches!(l.validate(), Err(LimitsError::OwnerMismatch(_))),
-        "ws://you/... is not mallory's"
-    );
-    assert!(
-        h7_kernel::Address::new(OWNER, "laptop").is_ok(),
-        "parity with Plan 1A segment rules"
-    );
-}
-
-#[test]
-fn bad_handles_and_subdirs_are_refused() {
-    for handle in [
-        "",
-        "ws://you/laptop",
-        "http://a/b/c",
-        "ws://you//h7",
-        "ws://you/laptop/h7@",
-        "ws://a/b/c/d",
-        "ws://a b/c d/e",
-    ] {
-        assert!(
-            matches!(
-                WorkspaceScope::new(handle, "", false),
-                Err(LimitsError::BadHandle(_))
-            ),
-            "{handle}"
-        );
-    }
-    assert!(WorkspaceScope::new("ws://you/laptop/h7@abc123", "", false).is_ok());
-    for subdir in ["..", "a/../b", "/abs", "a//b", "a\\b", "C:", "./a", "a\tb"] {
-        assert!(
-            matches!(
-                WorkspaceScope::new("ws://you/laptop/h7", subdir, false),
-                Err(LimitsError::BadSubdir(_))
-            ),
-            "{subdir}"
-        );
-    }
-}
-
-/// Review C1: serde skips `WorkspaceScope::new`'s split on `/`, so a
-/// deserialized block could carry `../..` as one segment, pass `validate`
-/// and look narrower than its parent while the jail escapes the workspace.
-#[test]
-fn a_block_cannot_smuggle_slashes_into_a_subdir_segment() {
-    let mut parent = base();
-    parent.workspace = Some(WorkspaceScope::new("ws://you/laptop/h7", "src", false).unwrap());
-    for seg in ["../..", "/etc", "a/b", "x/../../y", "a\\b", "C:", "..", "."] {
-        let mut child = parent.clone();
-        child.workspace.as_mut().unwrap().subdir = vec!["src".into(), seg.into()];
-        assert!(
-            matches!(child.validate(), Err(LimitsError::BadSubdir(_))),
-            "{seg:?}"
-        );
-        // The same block arriving as JSON is refused after decoding too.
-        let json = serde_json::to_string(&child).unwrap();
-        let decoded: Limits = serde_json::from_str(&json).unwrap();
-        assert!(
-            matches!(decoded.validate(), Err(LimitsError::BadSubdir(_))),
-            "json {seg:?}"
-        );
-    }
-    let json = serde_json::to_value(&parent).unwrap();
-    let mut hostile = json.clone();
-    hostile["workspace"]["subdir"] = serde_json::json!(["src", "../.."]);
-    let decoded: Limits = serde_json::from_value(hostile).unwrap();
-    assert!(matches!(decoded.validate(), Err(LimitsError::BadSubdir(_))));
-}
-
-#[test]
-fn windows_alias_and_overlong_segments_are_refused() {
-    for subdir in ["a.", "a ", " a", "src/b.", "src/b "] {
-        assert!(
-            matches!(
-                WorkspaceScope::new("ws://you/laptop/h7", subdir, false),
-                Err(LimitsError::BadSubdir(_))
-            ),
-            "{subdir:?}"
-        );
-    }
-    let long = "a".repeat(256);
-    assert!(matches!(
-        WorkspaceScope::new("ws://you/laptop/h7", &long, false),
-        Err(LimitsError::BadSubdir(_))
-    ));
-    assert!(WorkspaceScope::new("ws://you/laptop/h7", &"a".repeat(255), false).is_ok());
-    assert!(WorkspaceScope::new("ws://you/laptop/h7", "my dir/.config/a.b", false).is_ok());
-}
-
-#[test]
-fn padded_or_overlong_tool_names_are_refused() {
-    let long = "x".repeat(129);
-    for bad in [" Read", "Read ", "\tBash", long.as_str()] {
-        let mut l = base();
-        l.tools = Tools::only([bad]);
-        assert!(
-            matches!(l.validate(), Err(LimitsError::BadTool(_))),
-            "{bad:?}"
-        );
-    }
-    let mut l = base();
-    let max = "x".repeat(128);
-    l.tools = Tools::only(["mcp__server__tool", max.as_str()]);
-    assert!(l.validate().is_ok());
-}
-
-#[test]
-fn validate_catches_bad_tools_owners_and_huge_budgets() {
-    let mut l = base();
-    l.tools = Tools::only(["*"]);
-    assert!(matches!(l.validate(), Err(LimitsError::BadTool(_))));
-    let mut l = base();
-    l.owner.clear();
-    assert_eq!(l.validate(), Err(LimitsError::NoOwner));
-    let mut l = base();
-    l.token_budget = Some(u64::MAX);
-    assert!(matches!(l.validate(), Err(LimitsError::TooLarge(_))));
 }

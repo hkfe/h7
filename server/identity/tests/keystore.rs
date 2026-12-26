@@ -38,45 +38,81 @@ fn save_replaces_and_load_reads_it_back() {
     assert!(leftovers.is_empty(), "temporary files left: {leftovers:?}");
 }
 
+/// Key and petname rule: 1 to 64 of `a-z 0-9 - _`, not a Windows device
+/// name (refused on every OS, as names move between nodes).
 #[test]
-fn bad_names_are_refused() {
+fn key_names() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());
+    let max = "x".repeat(64);
     let long = "x".repeat(65);
-    for name in [
-        "",
-        "../x",
-        "A",
-        "a/b",
-        "a.b",
-        long.as_str(),
-        "con",
-        "nul",
-        "aux",
-        "prn",
-        "com1",
-        "lpt9",
-    ] {
-        assert!(
-            matches!(
-                store.path(KeyKind::Node, name),
-                Err(IdentityError::BadName(_))
-            ),
-            "{name:?} was accepted"
-        );
+    let rows: &[(&str, bool)] = &[
+        ("laptop", true),
+        ("a-b_c9", true),
+        (max.as_str(), true),
+        ("", false),
+        (long.as_str(), false),
+        ("A", false),
+        ("../x", false),
+        ("..", false),
+        ("a/b", false),
+        ("a\\b", false),
+        ("a.b", false),
+        ("a:b", false),
+        ("a b", false),
+        ("\u{fc}", false),
+        ("con", false),
+        ("nul", false),
+        ("aux", false),
+        ("prn", false),
+        ("com0", false),
+        ("com1", false),
+        ("lpt0", false),
+        ("lpt9", false),
+        ("con1", true),
+        ("console", true),
+        ("nul-0", true),
+        ("com10", true),
+        ("lpt", true),
+        ("aux_", true),
+    ];
+    for (name, accepted) in rows {
+        match store.path(KeyKind::Node, name) {
+            Ok(_) => assert!(*accepted, "{name:?} was accepted"),
+            Err(IdentityError::BadName(_)) => assert!(!*accepted, "{name:?} was refused"),
+            Err(e) => panic!("{name:?}: {e}"),
+        }
     }
 }
 
+/// A key file of the wrong length is a coded error, and creating the key
+/// never overwrites it.
 #[test]
-fn a_corrupt_key_file_is_a_coded_error() {
+fn wrong_length_key_files_are_bad_key_file() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());
     let path = store.path(KeyKind::Node, "laptop").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, b"short").unwrap();
-    let err = store.load(KeyKind::Node, "laptop").unwrap_err();
-    assert!(matches!(err, IdentityError::BadKeyFile { .. }));
-    assert!(err.to_string().starts_with("h7/identity_bad_key"));
+    for len in [5usize, 33, 1 << 20] {
+        std::fs::write(&path, vec![7u8; len]).unwrap();
+        let err = store.load(KeyKind::Node, "laptop").unwrap_err();
+        assert!(
+            matches!(err, IdentityError::BadKeyFile { .. }),
+            "{len}: {err}"
+        );
+        assert!(
+            err.to_string().starts_with("h7/identity_bad_key"),
+            "{len}: {err}"
+        );
+        assert!(
+            matches!(
+                store.load_or_create(KeyKind::Node, "laptop"),
+                Err(IdentityError::BadKeyFile { .. })
+            ),
+            "{len}: load_or_create"
+        );
+        assert_eq!(std::fs::read(&path).unwrap().len(), len, "{len}: kept");
+    }
 }
 
 #[cfg(unix)]
@@ -93,20 +129,11 @@ fn key_files_are_owner_only() {
     assert_eq!(mode & 0o777, 0o600);
 }
 
-#[test]
-fn names_near_device_names_are_fine() {
-    let home = tempfile::tempdir().unwrap();
-    let store = KeyStore::open(home.path());
-    for name in ["con1", "console", "nul-0", "com10", "lpt", "aux_"] {
-        assert!(store.path(KeyKind::Node, name).is_ok(), "{name:?} refused");
-    }
-}
-
 /// A crash can leave `<name>.key.tmp-<pid>-<n>` behind, and a restarted
 /// daemon often gets the same pid. Those leftovers must not block
 /// creating or saving the key.
 #[test]
-fn leftover_temp_files_do_not_block_writes() {
+fn crash_leftovers_do_not_block_writes() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());
     let path = store.path(KeyKind::Node, "laptop").unwrap();
@@ -159,22 +186,4 @@ fn racing_load_or_create_calls_agree_on_one_key() {
     assert!(keys.iter().all(|k| *k == keys[0]), "keys differ: {keys:?}");
     let on_disk = store.load(KeyKind::Node, "laptop").unwrap().unwrap();
     assert_eq!(on_disk.public(), keys[0]);
-}
-
-#[test]
-fn an_oversized_key_file_is_refused() {
-    let home = tempfile::tempdir().unwrap();
-    let store = KeyStore::open(home.path());
-    let path = store.path(KeyKind::Node, "laptop").unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, [0u8; 33]).unwrap();
-    assert!(matches!(
-        store.load(KeyKind::Node, "laptop"),
-        Err(IdentityError::BadKeyFile { .. })
-    ));
-    std::fs::write(&path, vec![0u8; 1 << 20]).unwrap();
-    assert!(matches!(
-        store.load(KeyKind::Node, "laptop"),
-        Err(IdentityError::BadKeyFile { .. })
-    ));
 }
