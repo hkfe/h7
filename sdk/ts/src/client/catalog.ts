@@ -61,15 +61,30 @@ export interface Selection {
 export interface CommandFilter {
   /** Matched case-insensitively against a command's name or description. */
   readonly text?: string
-  /** Matched exactly against a command's source. */
+  /**
+   * Matched against a command's source. A full source (`plugin:ship`,
+   * `skill:claude`) matches only itself. A category with no colon
+   * (`builtin`, `plugin`, `skill`) matches itself and every
+   * `<category>:<name>` source, so a client can group commands by category
+   * without splitting source strings.
+   */
   readonly source?: string
 }
 
-/** A thread address or any address on the node: the catalog is that node's `catalog/main`. */
+/**
+ * A thread address or any address on the node: the catalog is that node's
+ * `catalog/main`. Selectors that take an optional `Where` read, with none,
+ * the only catalog the replica holds; when it holds the catalogs of more
+ * than one machine they give nothing, so pass an address.
+ */
 export type Where = Address | string
 
 function parse(a: Where): Address | undefined {
   return typeof a === "string" ? Address.tryParse(a) : a
+}
+
+function sourceMatches(source: string, want: string): boolean {
+  return source === want || (!want.includes(":") && source.startsWith(`${want}:`))
 }
 
 const byOrder = <T extends { order: number; address: string }>(a: T, b: T): number =>
@@ -166,14 +181,14 @@ export class Catalog {
     })
   }
 
-  /** Commands in server order, optionally filtered by text (name or description, any case) and exact source. */
+  /** Commands in server order, optionally filtered by text (name or description, any case) and source (see CommandFilter). */
   commands(filter: CommandFilter & { where?: Where } = {}): Command[] {
     const node = this.catalogNode(filter.where)
     if (!node) return []
     const text = filter.text?.toLowerCase() ?? ""
     return decodeCommands(node.props.get("commands"), this.warnings, node.address).filter(
       (c) =>
-        (filter.source === undefined || c.source === filter.source) &&
+        (filter.source === undefined || sourceMatches(c.source, filter.source)) &&
         (text === "" || c.name.toLowerCase().includes(text) || c.description.toLowerCase().includes(text)),
     )
   }
@@ -193,19 +208,24 @@ export class Catalog {
   }
 
   /**
-   * `<node>/catalog/main` for a given address; with none, the catalog the
-   * replica holds (found from a Catalog node or a Provider's parent).
+   * `<node>/catalog/main` for a given address. With none, the only catalog
+   * the replica holds (found from a Catalog node or any node under one), or
+   * undefined when it holds none or more than one: picking one of several
+   * machines' catalogs would be arbitrary.
    */
   private catalogAddress(where?: Where): Address | undefined {
     if (where !== undefined) return parse(where)?.nodeAddress().child(kindOf("Catalog"), CATALOG_ID)
     const kind = kindOf("Catalog")
+    let found: Address | undefined
     for (const n of this.replica.nodes()) {
       const a = Address.tryParse(n.address)
       if (!a) continue
       const root = a.nodeAddress().child(kind, CATALOG_ID)
-      if (a.isWithin(root)) return root
+      if (!a.isWithin(root)) continue
+      if (found === undefined) found = root
+      else if (!found.equals(root)) return undefined
     }
-    return undefined
+    return found
   }
 
   private isCatalogAddress(address: string): boolean {
