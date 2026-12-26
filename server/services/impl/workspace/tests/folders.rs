@@ -365,8 +365,7 @@ fn a_head_link_pointing_outside_the_jail_is_not_read() {
     repo(&secret, "secret-branch");
     let proj = mkdir(&base.join("proj"));
     mkdir(&proj.join(".git"));
-    std::os::unix::fs::symlink(secret.join(rel(".git/HEAD")), proj.join(rel(".git/HEAD")))
-        .unwrap();
+    std::os::unix::fs::symlink(secret.join(rel(".git/HEAD")), proj.join(rel(".git/HEAD"))).unwrap();
     assert_eq!(
         repo_facts(&proj, Some(&proj)),
         RepoFacts {
@@ -432,13 +431,19 @@ fn head_is_read_by_its_first_line_and_bounded() {
         "the first line only"
     );
     std::fs::write(&head, "ref: refs/heads/main\r\n").unwrap();
-    assert_eq!(repo_facts(&root, Some(&root)).branch.as_deref(), Some("main"));
+    assert_eq!(
+        repo_facts(&root, Some(&root)).branch.as_deref(),
+        Some("main")
+    );
 
     // A big HEAD: only its start is read.
     let mut big = b"ref: refs/heads/main\n".to_vec();
     big.resize(8 << 20, b'x');
     std::fs::write(&head, &big).unwrap();
-    assert_eq!(repo_facts(&root, Some(&root)).branch.as_deref(), Some("main"));
+    assert_eq!(
+        repo_facts(&root, Some(&root)).branch.as_deref(),
+        Some("main")
+    );
 
     // A first line past the limit is not git's: no branch, still a repo.
     let long = format!("ref: refs/heads/{}", "y".repeat(5000));

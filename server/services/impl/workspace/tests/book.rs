@@ -305,14 +305,24 @@ fn a_relative_root_is_skipped_and_kept() {
     let a = folder(dir.path(), "a");
     write_book(dir.path(), &[("rel", "src".into())]);
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
-    assert!(book.entries().is_empty(), "a relative root is not a jail root");
-    assert!(matches!(book.add("rel", a.clone()), Err(AddError::NameTaken(_))));
+    assert!(
+        book.entries().is_empty(),
+        "a relative root is not a jail root"
+    );
+    assert!(matches!(
+        book.add("rel", a.clone()),
+        Err(AddError::NameTaken(_))
+    ));
     book.add("a", a).unwrap();
     let doc: toml::Table = std::fs::read_to_string(dir.path().join("workspaces.toml"))
         .unwrap()
         .parse()
         .unwrap();
-    assert_eq!(doc["workspaces"]["rel"].as_str(), Some("src"), "kept as written");
+    assert_eq!(
+        doc["workspaces"]["rel"].as_str(),
+        Some("src"),
+        "kept as written"
+    );
 }
 
 #[test]
@@ -366,7 +376,11 @@ fn handle_for_ignores_case_and_the_verbatim_prefix_on_windows() {
     let a = folder(dir.path(), "a");
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
     book.add("a", a.clone()).unwrap();
-    let plain = a.to_str().unwrap().trim_start_matches(r"\\?\").to_uppercase();
+    let plain = a
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .to_uppercase();
     assert_eq!(
         book.handle_for(&Path::new(&plain).join("x")),
         Some(handle("ws://you/laptop/a"))
