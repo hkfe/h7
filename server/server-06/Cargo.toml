@@ -19,8 +19,11 @@ path = "src/main.rs"
 bytes.workspace = true
 h7-config = { path = "../config" }
 h7-errors = { path = "../errors" }
+h7-gateway = { path = "../gateway" }
+h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
+h7-store = { path = "../store" }
 h7-trace = { path = "../trace" }
 # Not used by `wire dump`; the 0.6 server wires the Warden (Plan 11b Task 10),
 # and the I6 import rule wants it beside h7-wire.
@@ -31,6 +34,7 @@ prost.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+toml.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

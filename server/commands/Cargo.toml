@@ -8,10 +8,15 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+bytes.workspace = true
+h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
 prost.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+h7-store = { path = "../store" }
 tempfile.workspace = true
 tokio.workspace = true
 

@@ -1028,6 +1028,62 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
               with an error result.",
     },
+    // The plugin runtime's codes (h7_plugins_runtime::error); h7/bad_argument
+    // is above with the service runtime's.
+    ErrorSpec {
+        code: Code::new("h7/plugin_flood"),
+        title: "A plugin asks for too much at once",
+        next: "look for a loop that calls without waiting; /plugin log {plugin} shows it",
+        doc: "The plugin has more requests waiting than any real load makes, so it is asking in a loop.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/call_failed"),
+        title: "Another plugin's exported function failed",
+        next: "/plugin log {plugin} shows why",
+        doc: "A call to another plugin's export raised an error or ran past its budget.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/cancelled"),
+        title: "The plugin gave up on a call",
+        next: "nothing to do",
+        doc: "The plugin cancelled a Future before its answer came (Future:Cancel()).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/dep_missing"),
+        title: "A plugin needs another plugin that is not there",
+        next: "install the dependency, or add it under [dependencies]",
+        doc: "A dependency is not installed, not loaded, or exports nothing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/export_cycle"),
+        title: "Calls between plugins nest too deep",
+        next: "look for two plugins that call each other while answering",
+        doc: "Exported calls between plugins nest past the depth limit, which a cycle of awaits does.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/lazy_lasting"),
+        title: "A lazy plugin made a lasting call while it loaded",
+        next: "make the plugin eager, or move the call out of load",
+        doc: "A lazy plugin may only make calls that end while it loads; subscriptions and streams wait.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/not_async"),
+        title: "A plugin waited outside a task",
+        next: "wrap the code in Tasks:Spawn",
+        doc: "Waiting (Signal:Wait(), Future:Await()) only works inside a task, not in plain code.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_undeclared"),
+        title: "A plugin used a service it did not declare",
+        next: "add it under [services] in plugin.toml",
+        doc: "h7:GetService names a service the plugin's manifest does not list.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unavailable"),
+        title: "The service exists but this build has no host for it",
+        next: "update H7, or use another service",
+        doc: "The schema declares the service, but this H7 build does not serve it yet.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

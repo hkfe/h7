@@ -18,6 +18,8 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 criterion = { workspace = true }
+# The kernel's fakes and contract suites (`h7_kernel::testing`).
+h7-kernel = { path = "../kernel", features = ["testing"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
