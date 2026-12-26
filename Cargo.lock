@@ -1521,6 +1521,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-server-06"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-errors",
+ "h7-services-api",
+ "h7-trace",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-services-api"
 version = "0.5.0"
 dependencies = [
