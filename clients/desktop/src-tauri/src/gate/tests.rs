@@ -466,6 +466,7 @@ fn writing() -> Vec<Value> {
         json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-1"}),
         json!({"id":2,"type":"session.send","session_id":"s","text":"[Image #1]","send_id":"w-2",
                "attachments":[{"kind":"image","media_type":"image/png","data":"aGk="}]}),
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-3","steer":true}),
         op(json!({"kind":"edit","text":"new"})),
         op(json!({"kind":"withdraw"})),
         op(json!({"kind":"move","to":0})),
@@ -522,7 +523,7 @@ fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
     for mode in ["bypassPermissions", "BypassPermissions"] {
         set_mode(&mut gate, mode, now);
         let asked = asks_for_words(&gate, now);
-        assert_eq!(asked.len(), 4);
+        assert_eq!(asked.len(), 5);
         for (request, question) in &asked {
             assert!(question.text.contains("Fix it") && question.text.contains("/a"));
             assert!(question.clone().readable().is_some(), "{question:?}");
@@ -530,14 +531,14 @@ fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
             assert_eq!(request.value["session_id"], "s");
         }
         // Being asked is no yes, and one for another thread is none here.
-        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        assert_eq!(asks_for_words(&gate, now).len(), 5);
         let (request, question) = &asked[0];
         let other = Question {
             about: "bypass t".into(),
             ..question.clone()
         };
         assert!(gate.confirmed(request, &other, Reach::Page, now).is_err());
-        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        assert_eq!(asks_for_words(&gate, now).len(), 5);
 
         assert_eq!(gate.confirmed(request, question, Reach::Page, now), Ok(()));
         assert!(asks_nothing(&gate, now));
@@ -573,7 +574,7 @@ fn the_yes_to_a_thread_without_approvals_outlives_the_link_and_not_the_mode() {
     let (mut gate, now) = open();
     assert!(asks_nothing(&gate, now));
     set_mode(&mut gate, "plan", now);
-    assert_eq!(asks_for_words(&open().0, now).len(), 4);
+    assert_eq!(asks_for_words(&open().0, now).len(), 5);
 }
 
 #[test]
@@ -588,7 +589,7 @@ fn no_yes_is_kept_for_a_thread_that_has_approvals_by_then() {
         Ok(())
     );
     set_mode(&mut gate, "bypassPermissions", now);
-    assert_eq!(asks_for_words(&gate, now).len(), 4);
+    assert_eq!(asks_for_words(&gate, now).len(), 5);
 }
 
 #[test]
@@ -626,19 +627,6 @@ fn no_way_round_the_rules_of_what_is_written() {
     };
     use ErrorCode::{BadRequest, Forbidden};
     for (line, code) in [
-        // Steering, plain, as the last of two, and by an escaped name.
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":true}"#,
-            Forbidden,
-        ),
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":false,"steer":true}"#,
-            Forbidden,
-        ),
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","st\u0065er":true}"#,
-            Forbidden,
-        ),
         (
             r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":{"kind":"steer"}}"#,
             BadRequest,
@@ -721,7 +709,6 @@ fn the_table_holds_a_request_to_its_rule() {
                "decision":"allow","scope":"global"}),
         json!({"id":2,"type":"session.approve","session_id":"s","request_id":"q",
                "decision":"allow"}),
-        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","steer":true}),
         json!({"id":2,"type":"ui.reply","ui_id":"u","value":2}),
         unasked,
     ] {

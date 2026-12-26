@@ -57,7 +57,9 @@ const ALT = { altKey: true }
 const SHIFT = { shiftKey: true }
 
 test("the text box's keys", () => {
-  for (const more of [{}, CTRL, META]) expect(boxKey(press("Enter", more))).toBe("send")
+  expect(boxKey(press("Enter"))).toBe("send")
+  for (const more of [CTRL, META]) expect(boxKey(press("Enter", more))).toBe("steer")
+  for (const more of [CTRL, META]) expect(boxKey(press("Enter", { ...more, ...ALT }))).toBe("line")
   expect(boxKey(press("Enter", ALT))).toBe("line")
   // The box's own line.
   expect(boxKey(press("Enter", SHIFT))).toBeUndefined()

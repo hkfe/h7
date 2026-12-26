@@ -54,6 +54,10 @@ describe("clean", function()
 			{
 				"I can't open those screenshots or files.",
 				"I can’t help with that",
+				"I cannot see a chat",
+				"I don't have access",
+				"I need more context",
+				"I am unable to",
 				"\"I'm sorry, but\"",
 				"Sorry, there is no chat here",
 				"Unfortunately I see no text",
@@ -61,7 +65,7 @@ describe("clean", function()
 		do
 			expect(Title.clean(said)):toBeNil()
 		end
-		for _, title in { "I/O errors in the parser", "Ideas for the login" } do
+		for _, title in { "I/O errors in the parser", "Ideas for the login", "I test del parser", "I file di log" } do
 			expect(Title.clean(title)):toBe(title)
 		end
 		-- Nor is one kept from before asked about.

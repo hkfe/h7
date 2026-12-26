@@ -439,12 +439,14 @@ impl Gate {
                 text: _,
                 attachments,
                 send_id,
-                steer,
+                // Into the turn that runs, as `SendNow` below may: it
+                // answers no approval, and needs the same yes as any words.
+                steer: _,
             } => {
                 on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)?;
+                threads::send(attachments, send_id.as_deref())?;
                 Ok(threads.unasked(session_id))
             }
             M::SessionQueue {

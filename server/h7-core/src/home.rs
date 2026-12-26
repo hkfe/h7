@@ -642,6 +642,16 @@ pub struct ChatExtras {
     pub other: BTreeMap<String, serde_json::Value>,
 }
 
+/// The bundled plugin that names chats by itself: its names are no user's.
+const AUTOTITLE: &str = "autotitle";
+
+impl ChatExtras {
+    /// Whether its name is one autotitle gave, not the user.
+    pub fn named_automatically(&self) -> bool {
+        self.named_by.as_deref() == Some(AUTOTITLE)
+    }
+}
+
 pub type AllExtras = BTreeMap<String, ChatExtras>;
 
 fn extras_path(home: &Path) -> PathBuf {
@@ -779,6 +789,26 @@ pub fn update_extras(
     let mut extras = read_extras(home)?;
     change(extras.entry(id.to_string()).or_default());
     save_extras(home, &extras)
+}
+
+/// Removes the names autotitle gave the chats `ids`, all in one write; none
+/// if none has one now.
+pub fn drop_automatic_names(home: &Path, ids: &[String]) -> io::Result<()> {
+    let _held = extras_held(home);
+    let mut extras = read_extras(home)?;
+    let mut any = false;
+    for id in ids {
+        if let Some(extra) = extras.get_mut(id).filter(|e| e.named_automatically()) {
+            extra.name = None;
+            extra.named_by = None;
+            any = true;
+        }
+    }
+    if any {
+        save_extras(home, &extras)
+    } else {
+        Ok(())
+    }
 }
 
 /// Moves chat `from`'s extras to `to`, when Claude gives a resumed chat a
