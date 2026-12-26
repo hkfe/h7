@@ -328,9 +328,11 @@ export class Composer {
     const { text } = messageOf(draft)
     if (text.startsWith("/") && (await this.commandAtHome(draft, text, cwd))) return false
     if (!(await this.startIn(cwd, draft))) return false
-    // By the user's own config.toml, and the home screen could not know: nothing runs before they saw it.
-    if (app.session.info?.mode === "bypassPermissions") {
-      this.say("New threads run everything here without asking you (bypass permissions). Enter again sends your message", "warn")
+    // By the user's own config.toml or Claude's settings, and the home screen could not know: nothing runs before they saw it.
+    const { mode, may_bypass } = app.session.info ?? {}
+    if (mode === "bypassPermissions" || may_bypass) {
+      const runs = mode === "bypassPermissions" ? "New threads run everything here without asking you (bypass permissions)" : "Claude's own settings may run everything here without asking you (bypass permissions)"
+      this.say(`${runs}. Enter again sends your message`, "warn")
       return false
     }
     return true

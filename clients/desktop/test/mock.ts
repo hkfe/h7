@@ -260,6 +260,8 @@ export class MockServer {
   cutSends = 0
   /** The mode new threads start in, as `permission_mode` in config.toml. */
   newMode = "default"
+  /** Claude's own settings start new threads in bypass mode. */
+  newMayBypass = false
   /** The reply to a message comes after its turn's first events, as it may from the server. */
   replyLast = false
   private readonly pickedFolders = new Set<string>()
@@ -1106,22 +1108,28 @@ export class MockServer {
   private rule(c: Connection, m: Asked, line: string, agreed?: string): Refused | Dialog | undefined {
     const no = this.forbidden(c, m, line)
     if (no) return no
-    if (m.type === "session.approve") return c.asks.approve(m)
-    if (m.type === "session.answer") return c.asks.answer(m)
-    if (m.type === "ui.reply") return c.asks.pick(m)
-    if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) {
-      const id = m.session_id
-      const info = this.threads.get(id)?.info
-      if (info?.mode !== "bypassPermissions") return void this.bypass.delete(id)
-      const dialog = bypassDialog(id, info.title || "a thread without a title", c.sessions.get(id) ?? "")
-      if (agreed === dialog.about) this.bypass.add(id)
-      return this.bypass.has(id) ? undefined : dialog
+    if (m.type === "session.approve") return c.asks.approve(m) ?? (m.reason?.trim() ? this.unasked(c, m.session_id, agreed) : undefined)
+    if (m.type === "session.answer") {
+      const own = c.asks.answer(m)
+      return own === true ? this.unasked(c, m.session_id, agreed) : own || undefined
     }
+    if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) return this.unasked(c, m.session_id, agreed)
     const titled = (id: string) => ({ id, title: this.threads.get(id)?.info.title || "a thread without a title", folder: c.sessions.get(id) ?? "" })
     if (m.type === "command.run" && m.name === "wt") return wtRule(m.args.trim(), m.session_id === undefined ? undefined : titled(m.session_id))
     if (m.type === "view.event") return this.viewRule(c, m)
     if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
     return undefined
+  }
+
+  /** Asked before the page's words go to thread `id` while it is, or may be, in bypass mode (`Threads::unasked`; the mock is never a server too old to tell). */
+  private unasked(c: Connection, id: string, agreed?: string): Dialog | undefined {
+    const info = this.threads.get(id)?.info
+    const sure = info?.mode === "bypassPermissions"
+    if (!info || !(sure || info.may_bypass)) return void this.bypass.delete(id)
+    const dialog = bypassDialog(id, info.title || "a thread without a title", c.sessions.get(id) ?? "", sure)
+    if (agreed === dialog.about) this.bypass.add(id)
+    return this.bypass.has(id) ? undefined : dialog
   }
 
   /** What the page was told of: why `m` does not pass, if it does not. */
@@ -1291,7 +1299,7 @@ export class MockServer {
   private resolve(m: Extract<Asked, { type: "session.open" }>): Thread | undefined {
     const held = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     if (held) return held
-    if (m.chat_id === undefined) return this.held(this.thread({ cwd: m.cwd, mode: this.newMode }))
+    if (m.chat_id === undefined) return this.held(this.thread({ cwd: m.cwd, mode: this.newMode, may_bypass: this.newMayBypass }))
     const id = m.chat_id
     const holds = [...this.threads.values()].find((t) => t.info.chat_id === id || t.info.aliases?.includes(id))
     if (holds) return holds

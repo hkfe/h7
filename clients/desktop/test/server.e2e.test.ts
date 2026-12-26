@@ -113,7 +113,7 @@ function core(open: OpenTransport, cut: () => "before" | "after" | undefined): O
       send(line) {
         const m = JSON.parse(line) as ClientMessage
         const ruling = m.type === "session.approve" ? gate.approve(m) : m.type === "session.answer" ? gate.answer(m) : m.type === "ui.reply" ? gate.pick(m) : undefined
-        if (ruling && "code" in ruling) {
+        if (typeof ruling === "object" && "code" in ruling) {
           const refused: ServerMessage = { type: "error", id: m.id, ...ruling }
           return void setTimeout(() => over || handlers.message(refused))
         }

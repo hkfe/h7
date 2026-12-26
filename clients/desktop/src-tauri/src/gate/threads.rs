@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use h7_protocol::{Attachment, ErrorCode, MAX_IMAGE_BYTES, MAX_IMAGES};
 use serde_json::Value;
@@ -46,6 +47,11 @@ pub(super) struct Threads {
     folders: Named,
     /// The threads that run without approvals.
     bypass: Named,
+    /// Those whose mode is not known yet, and that Claude's own settings
+    /// may start in bypass mode.
+    may_bypass: Named,
+    /// Those of which the server, an older one, cannot tell.
+    untold: Named,
     /// The threads this link opened and has not detached from or lost.
     opened: Named,
     picked: Arc<Picked>,
@@ -110,6 +116,8 @@ impl Threads {
             chats: Named::default(),
             folders: Named::default(),
             bypass: Named::default(),
+            may_bypass: Named::default(),
+            untold: Named::default(),
             opened: Named::default(),
             picked,
             windows: cfg!(windows),
@@ -177,16 +185,34 @@ impl Threads {
         if let Some(id) = id(&session["session_id"]) {
             self.sessions.add(id, folder);
             self.titles.add(id, text(&session["title"]));
-            match session["mode"].as_str() {
-                Some(mode) if settings::is_bypass(mode) => self.bypass.add(id, ""),
-                // Turned on again, it is asked about again.
-                Some(_) => self.asks_again(id),
-                None => {}
-            }
+            self.mode(id, session);
         }
         let aliases = items(&session["aliases"]);
         for chat in aliases.chain([&session["chat_id"]]).filter_map(id) {
             self.chats.add(chat, folder);
+        }
+    }
+
+    /// What the `SessionInfo` of thread `id` says of its approvals.
+    fn mode(&mut self, id: &str, session: &Value) {
+        let Some(mode) = session["mode"].as_str() else {
+            return;
+        };
+        if settings::is_bypass(mode) {
+            return self.bypass.add(id, "");
+        }
+        let may = session["may_bypass"].as_bool();
+        // Turned on again, it is asked about again.
+        if may != Some(true) || self.bypass.has(id) {
+            self.asks_again(id);
+        }
+        if may == Some(true) {
+            self.may_bypass.add(id, "");
+        }
+        // `default` is also what a thread has before its mode is known.
+        // Only Claude has settings of its own that H7 leaves it to.
+        if may.is_none() && mode == "default" && session["backend"].is_null() {
+            self.untold.add(id, "");
         }
     }
 
@@ -272,20 +298,38 @@ impl Threads {
 
     fn asks_again(&mut self, session: &str) {
         self.bypass.remove(session);
+        self.may_bypass.remove(session);
+        self.untold.remove(session);
         self.picked.bypass().remove(session);
     }
 
     /// What the user is asked before the page's words go to `session`: once
-    /// while it is in bypass mode, where nothing else would ask.
+    /// while it is in bypass mode, or may be, where nothing else would ask.
     pub(super) fn unasked(&self, session: &str) -> Option<Question> {
-        let ask = self.bypass.has(session) && !self.picked.bypass().contains(session);
-        ask.then(|| settings::bypass(&self.shown(session), session))
+        if self.picked.bypass().contains(session) {
+            return None;
+        }
+        let shown = || self.shown(session);
+        if self.bypass.has(session) {
+            return Some(settings::bypass(&shown(), session));
+        }
+        if self.may_bypass.has(session) {
+            return Some(settings::may_bypass(&shown(), session));
+        }
+        let ask = self.untold.has(session) && !self.picked.untold.load(Ordering::Relaxed);
+        ask.then(|| settings::untold(&shown()))
     }
 
-    /// The user said yes to [`Threads::unasked`].
-    pub(super) fn may_write(&self, session: &str) {
-        if self.bypass.has(session) {
+    /// The user said yes to `question`: if it is that of
+    /// [`Threads::unasked`], it is not asked again.
+    pub(super) fn may_write(&self, session: &str, question: &Question) {
+        if self.unasked(session).map(|asked| asked.about) != Some(question.about.clone()) {
+            return;
+        }
+        if self.bypass.has(session) || self.may_bypass.has(session) {
             self.picked.bypass().insert(session.to_owned());
+        } else {
+            self.picked.untold.store(true, Ordering::Relaxed);
         }
     }
 

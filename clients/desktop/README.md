@@ -121,9 +121,10 @@ untrusted.
 **A new thread** starts with its first message, written on the home screen, in
 the folder named under the box. A click on the name offers the known folders
 and the system's folder picker, until that message; then the folder stays. `New thread` and `/clear` go to the home screen; the
-TUI makes the thread at once. If the user's own `config.toml` starts threads in
-bypass mode, the page says so and sends the first message only on a second
-`enter`; the core does not hold it back.
+TUI makes the thread at once. If the user's own `config.toml` or Claude's own
+settings (`defaultMode`) start threads in bypass mode, the page says so and
+sends the first message only on a second `enter`; then the core asks in a
+system dialog, whatever the page did ([below](#what-the-page-may-ask)).
 
 | Key in the text box | What it does |
 | --- | --- |
@@ -231,15 +232,25 @@ nothing the server sends does. It gets these events and commands, and no others.
 What outlives the moment (a rule kept for a folder, an edited command, a
 trusted folder, `acceptEdits` or `auto` mode, a worktree made or removed,
 another agent for a thread) also needs the user's yes in a
-system dialog, which the page cannot draw or press. So does the first message
-to a thread in bypass mode, or a change to one queued there: nothing else
+system dialog, which the page cannot draw or press. So do the first words of
+the page's own to a thread in bypass mode, be it a message, a change to one
+queued there, a typed answer or a no with a reason: nothing else
 would ask before Claude acts on it. That yes is for the one thread, until its
-mode is changed or the app is closed. The request waits
+mode is changed or the app is closed. A thread whose mode was not chosen starts
+in the one of Claude's own settings, which H7 knows only once Claude runs: if
+they name bypass mode, its first message asks too (`may_bypass` in the thread's
+record). H7 0.5.0's server cannot tell; there the first message to such a thread
+asks once for all threads, until the app is closed. The request waits
 meanwhile and others go on. A no is `forbidden`, with a message that starts
 "declined". Neither the box nor an approval takes a yes in its first second.
 One box is up at a time, and after two noes in a row the next has to wait
 (`busy`), longer with each no. An edited command may change only the fields
 that were asked for, and only as much as the box can show whole.
+
+The window itself stays on the app's own page (in a dev build, the page's dev
+server): a link or script that would take it to another address does nothing,
+and no new window opens (`src-tauri/src/app.rs`, `onNewWindow` in
+`src-tauri/tauri.conf.json`).
 
 The page's other ways out are six commands:
 
@@ -247,7 +258,8 @@ The page's other ways out are six commands:
 - `open_link`: opens only http, https and mailto addresses.
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
-  name each: at most 200, 64 MiB in all, and no other file.
+  name each: at most 200, 64 MiB in all, and no other file. Those of windows
+  that are gone are taken over up to that; the rest wait for a later window.
 - `list_files`: the names of the files below a folder, for `@`; never what
   is in them. The folder must be one a new thread may use, and not a whole
   drive. Links are not followed, folders such as `.git` and `node_modules`

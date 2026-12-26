@@ -234,14 +234,15 @@ impl Asks {
         }
     }
 
-    /// `session.answer`: question text to the chosen label.
+    /// `session.answer`: question text to the chosen label. True if one is
+    /// in words of the page's own, and no option of its question.
     pub(super) fn answer(
         &self,
         session: &str,
         request: &str,
         answers: &BTreeMap<String, String>,
         now: Instant,
-    ) -> Ruling {
+    ) -> Result<bool, Refusal> {
         let (_, ask) = self.open(session, request, &["question"], now)?;
         let questions = list(&ask.what["questions"]);
         let asked: BTreeSet<&str> = (questions.iter())
@@ -254,6 +255,7 @@ impl Asks {
         // One cut to be sent takes no typed answer: the user has not seen
         // all of what it would be for.
         let cut = ask.what["cut"] == true;
+        let mut own = false;
         for (question, answer) in answers {
             let chosen = (questions.iter())
                 .filter(|q| q["question"].as_str() == Some(question))
@@ -265,8 +267,9 @@ impl Asks {
                 };
                 return Err(Refusal::forbidden(why));
             }
+            own |= !chosen;
         }
-        Ok(None)
+        Ok(own)
     }
 
     /// `ui.reply`: the chosen index of a pick that trusts a folder, or none
@@ -1248,11 +1251,11 @@ mod tests {
             asks.answer("s", request, &answers(pairs), later(at))
         };
         let good = [("Which?", "Red"), ("Also?", "A, b, D")];
-        assert_eq!(answer("q", &good), Ok(None));
-        assert_eq!(answer("cut", &good), Ok(None));
+        assert_eq!(answer("q", &good), Ok(false));
+        assert_eq!(answer("cut", &good), Ok(false));
         // Typed into `Other`: not where the question was cut.
         let typed = [("Which?", "Green"), ("Also?", "C, and more")];
-        assert_eq!(answer("q", &typed), Ok(None));
+        assert_eq!(answer("q", &typed), Ok(true));
         assert!(answer("cut", &typed).is_err());
         assert!(answer("cut", &[("Which?", "Red"), ("Also?", "D, C")]).is_err());
         assert!(answer("q", &[]).is_err());

@@ -264,6 +264,24 @@ for (const state of Object.keys(ANSWERS) as (keyof typeof ANSWERS)[]) {
   })
 }
 
+test("in a thread that may be without approvals the page's own words ask, an answer or a no as well", async () => {
+  const { mock, id, why, approve, answer, wait } = await asking(question("q"), bash("r1"), bash("r2"))
+  mock.update(id, { may_bypass: true })
+  mock.confirm = () => "no"
+  wait(GUARD_MS)
+  expect(await answer({ "One?": "my own", "Many?": "z" })).toContain("declined")
+  expect(await answer({ "One?": "a", "Many?": "z" })).toBe("ok")
+  wait(GUARD_MS)
+  expect(await approve("r1", { decision: "deny", reason: "do this" })).toContain("declined")
+  expect(await approve("r1", { decision: "deny" })).toBe("ok")
+  expect(mock.asked).toHaveLength(2)
+  mock.confirm = () => "yes"
+  wait(120_000)
+  expect(await approve("r2", { decision: "deny", reason: "do this" })).toBe("ok")
+  expect(await why({ type: "session.send", session_id: id, text: "go on" })).toBe("ok")
+  expect(mock.asked).toHaveLength(3)
+})
+
 test("a thread in bypass can be taken out of it, and the folder nobody trusts is asked about", async () => {
   const { mock, app } = await sample("bypass")
   expect(app.session.info!.mode).toBe("bypassPermissions")
