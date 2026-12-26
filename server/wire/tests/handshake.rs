@@ -614,7 +614,8 @@ const UPGRADE_SERVER: &str = "upgrade the H7 server to this client's version";
 #[test]
 fn a_client_must_speak_the_servers_newest_version() {
     // (server range, client range, the version, or the code and next step)
-    let cases: &[((u32, u32), (u32, u32), Result<u32, (&str, &str)>)] = &[
+    type Want = Result<u32, (&'static str, &'static str)>;
+    let cases: &[((u32, u32), (u32, u32), Want)] = &[
         ((2, 2), (2, 2), Ok(2)),
         ((1, 3), (2, 3), Ok(3)),
         ((1, 3), (3, 3), Ok(3)),
