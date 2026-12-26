@@ -304,7 +304,9 @@ fn on_control(env: &Envelope, state: &mut LinkState, ctx: &LinkCtx) -> Result<()
         });
     };
     if env.kind == Kind::Busy {
-        let after = busy_retry_after(env)?;
+        let after = busy_retry_after(env).map_err(|e| WireError::Protocol {
+            what: format!("malformed busy: {e}"),
+        })?;
         state.outbox.on_busy(id, after, Instant::now());
     } else {
         state.outbox.on_ack(id);
@@ -351,6 +353,9 @@ async fn drive(
         if !submit_open && state.outbox.pending() == 0 && backlog.is_empty() {
             return LinkEnd::Drained;
         }
+        // Again after `poll_send`: what it just sent starts the timer, and
+        // an idle link must still wake when that timer runs out.
+        let stale = state.outbox.oldest_unacked().map(|t| t + cfg.ack_timeout);
         let deadline = [state.outbox.next_deadline(), stale]
             .into_iter()
             .flatten()
