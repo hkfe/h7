@@ -239,7 +239,7 @@ fn an_account_change_reports_a_second_whole_list() {
     let [again] = queued.as_slice() else {
         panic!("one request: {queued:?}")
     };
-    assert_eq!(listing(again)["params"], json!({}));
+    assert_eq!(listing(again)["params"], json!({"includeHidden": true}));
     let (events, _) = run(&mut parser, again, pages("after_change"));
     let lists = offered(&events);
     assert_eq!(lists.len(), 1, "{events:?}");
