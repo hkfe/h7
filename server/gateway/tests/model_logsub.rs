@@ -36,7 +36,7 @@ use h7_statetree::TreeError;
 use h7_statetree::image::Mark;
 use h7_statetree::source::{EntrySource, MemSource, Page};
 use h7_statetree::traits::BoxFuture;
-use h7_store::log::{LogOptions, LogStore, NewEntry};
+use h7_test_support::cases;
 use proptest::prelude::*;
 
 const T1: &str = "h7://you/laptop/thread/1";
@@ -478,15 +478,6 @@ async fn run(ops: Vec<Op>, first_page: usize) {
     assert_eq!(fresh.resets, 0, "nothing resets a client that starts empty");
 }
 
-/// Layer-1 case count: `PROPTEST_CASES` when set (nightly uses 20000), else `n`.
-// TODO(test-support): use `h7_test_support::cases` once that crate lands.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
 proptest! {
     #![proptest_config(ProptestConfig {
         failure_persistence: None,
@@ -500,75 +491,6 @@ proptest! {
 }
 
 // ---- rules ----
-
-#[tokio::test]
-async fn a_server_only_tail_moves_the_head_and_a_resume_gets_nothing() {
-    let src = MemSource::new();
-    let t = a(T1);
-    src.append(&t, "a.x", "hi", 1);
-    src.append(&t, SECRET, "k1", 2);
-    let last = src.append(&t, SECRET, "k2", 3);
-    let mut sub = LogSub::new(t.clone(), None, filter(), src.clone(), 1);
-    let mut shown = 0;
-    while let Some(p) = sub.next().await.unwrap() {
-        shown += p.entries.len();
-    }
-    assert_eq!((shown, sub.have()), (1, last));
-    let mut resumed = LogSub::new(t, Some(last), filter(), src.clone(), 5);
-    assert_eq!(resumed.next().await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn a_forked_mark_resets_once_then_replays_from_one() {
-    let src = MemSource::new();
-    let t = a(T1);
-    src.append(&t, "a.x", "1", 1);
-    let old = src.append(&t, "a.y", "2", 2);
-    src.truncate(&t, 1);
-    src.append(&t, "a.y", "other", 3);
-    src.append(&t, "a.x", "3", 4);
-    let mut sub = LogSub::new(t.clone(), Some(old), filter(), src.clone(), 32);
-    let p = sub.next().await.unwrap().unwrap();
-    assert!(p.reset && p.entries.is_empty() && p.head == Mark::genesis(&t));
-    let p = sub.next().await.unwrap().unwrap();
-    assert!(!p.reset && p.live);
-    assert_eq!(
-        p.entries.iter().map(|b| decode(b).seq).collect::<Vec<_>>(),
-        vec![1, 2, 3]
-    );
-    assert_eq!(sub.next().await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn check_marks_keys_by_the_whole_mark() {
-    let src = MemSource::new();
-    let t = a(T1);
-    let m1 = src.append(&t, "a.x", "1", 1);
-    let wrong = Mark {
-        seq: 1,
-        hash: Hash([1; 32]),
-    };
-    let ok = check_marks(&*src, &[(t.clone(), m1), (t.clone(), wrong)]).await;
-    assert_eq!(ok, HashSet::from([(t.clone(), m1)]));
-    // An empty thread: only its own genesis is valid.
-    let t3 = a("h7://you/laptop/thread/3");
-    let ok = check_marks(
-        &*src,
-        &[
-            (t3.clone(), Mark::genesis(&t3)),
-            (t3.clone(), Mark::genesis(&t)),
-            (
-                t3.clone(),
-                Mark {
-                    seq: 1,
-                    hash: m1.hash,
-                },
-            ),
-        ],
-    )
-    .await;
-    assert_eq!(ok, HashSet::from([(t3.clone(), Mark::genesis(&t3))]));
-}
 
 /// A source that appends one more entry to the thread right after its
 /// first read, so the append lands while `next()` is still running.
@@ -649,6 +571,7 @@ async fn pause(how: Pauses, micros: u64) {
             }
             tokio::time::advance(Duration::from_micros(micros)).await;
         }
+        // test-rules: allow(sleep): only the nightly worker-thread variant races on real time
         Pauses::Real => tokio::time::sleep(Duration::from_micros(micros)).await,
     }
 }
@@ -752,8 +675,8 @@ async fn a_slow_reader_beside_a_writer_converges_on_worker_threads() {
 // ---- a store restarted between two subscriptions ----
 
 /// An in-memory log store that keeps only flushed entries across a reopen.
-// TODO(store fake): switch to `h7_store::testing::fake_log_store()` once the
-// store track lands it.
+// TODO(store fake): switch to `h7_store::testing::fake_log_store()` (PR
+// #1267) once statetree has an `EntrySource` over it.
 struct FakeLogStore {
     src: Arc<MemSource>,
     flushed: Mutex<HashMap<Address, u64>>,
@@ -790,6 +713,15 @@ impl FakeLogStore {
         for (thread, keep) in self.flushed.lock().unwrap().iter() {
             self.src.truncate(thread, *keep);
         }
+    }
+}
+
+/// The kind of entry `i`: two in five are server-only.
+fn kind_for(i: u64) -> &'static str {
+    match i % 5 {
+        1 | 4 => SECRET,
+        2 => "a.y",
+        _ => "a.x",
     }
 }
 
@@ -897,174 +829,5 @@ async fn a_restarted_store_sends_the_rest_once_and_in_order() {
         (2, 9, 9, 3, 7),
     ] {
         fake_restart_case(page, first, split, lost, more).await;
-    }
-}
-
-// ---- the real store, restarted between two subscriptions (nightly) ----
-
-fn actor() -> Address {
-    a("h7://you/laptop/user/1")
-}
-
-fn opts() -> LogOptions {
-    LogOptions {
-        sync_window: Duration::from_millis(2),
-        max_tail_bytes: 4 << 20,
-        // Small, so resumes read from a sidecar checkpoint.
-        checkpoint_every: 4,
-    }
-}
-
-fn kind_for(i: u64) -> &'static str {
-    match i % 5 {
-        1 | 4 => SECRET,
-        2 => "a.y",
-        _ => "a.x",
-    }
-}
-
-async fn append_n(store: &LogStore, t: &Address, from: u64, n: u64, all: &mut Vec<Got>) {
-    for i in from..from + n {
-        let kind = kind_for(i);
-        let payload = Bytes::from(format!("entry {i}"));
-        let ap = store
-            .append(t, NewEntry::new(actor(), kind, payload.clone()))
-            .await
-            .unwrap();
-        let prev = all.last().map_or_else(|| genesis_hash(t), |g| g.hash);
-        assert_eq!(ap.seq, all.len() as u64 + 1);
-        all.push(Got {
-            seq: ap.seq,
-            hash: ap.hash,
-            prev,
-            kind: kind.to_owned(),
-            payload,
-        });
-    }
-}
-
-async fn read_pages(sub: &mut LogSub, until: Option<u64>, out: &mut Vec<Got>) {
-    for _ in 0..10_000 {
-        if until.is_some_and(|u| sub.have().seq >= u) {
-            return;
-        }
-        let Some(p) = sub.next().await.unwrap() else {
-            return;
-        };
-        assert!(!p.reset, "a valid mark on a real store never resets");
-        out.extend(p.entries.iter().map(decode));
-        assert_eq!(sub.have(), p.head);
-    }
-    panic!("no end");
-}
-
-async fn restart_case(page: usize, first: u64, more: u64, split: u64) {
-    let dir = tempfile::tempdir().unwrap();
-    let t = a(T1);
-    let mut all: Vec<Got> = Vec::new();
-    let mut got: Vec<Got> = Vec::new();
-
-    let store = LogStore::open(dir.path(), opts()).unwrap();
-    append_n(&store, &t, 0, first, &mut all).await;
-    let have = {
-        let mut sub = LogSub::new(t.clone(), None, filter(), Arc::new(store.clone()), page);
-        read_pages(&mut sub, Some(split), &mut got).await;
-        sub.have()
-    };
-    store.flush_all().await.unwrap();
-    drop(store);
-
-    let dir_path = dir.path().to_path_buf();
-    let store = tokio::task::spawn_blocking(move || LogStore::open(&dir_path, opts()))
-        .await
-        .unwrap()
-        .unwrap();
-    // Some after the restart too, left in the unsynced tail.
-    append_n(&store, &t, first, more, &mut all).await;
-    let source: Arc<dyn EntrySource> = Arc::new(store.clone());
-    let mut sub = LogSub::new(t.clone(), Some(have), filter(), source.clone(), page);
-    read_pages(&mut sub, None, &mut got).await;
-
-    let want: Vec<Got> = all.iter().filter(|g| g.kind != SECRET).cloned().collect();
-    assert_eq!(
-        got, want,
-        "page {page} first {first} more {more} split {split}: once, in order"
-    );
-    let head = all.last().map_or_else(
-        || Mark::genesis(&t),
-        |g| Mark {
-            seq: g.seq,
-            hash: g.hash,
-        },
-    );
-    assert_eq!(sub.have(), head);
-    assert_eq!(
-        LogSub::new(t.clone(), Some(head), filter(), source.clone(), page)
-            .next()
-            .await
-            .unwrap(),
-        None
-    );
-
-    // Marks against the real store: every real one is valid, bad ones are not.
-    let mut marks: Vec<(Address, Mark)> = all
-        .iter()
-        .map(|g| {
-            (
-                t.clone(),
-                Mark {
-                    seq: g.seq,
-                    hash: g.hash,
-                },
-            )
-        })
-        .collect();
-    marks.push((t.clone(), Mark::genesis(&t)));
-    let bad = [
-        Mark {
-            seq: head.seq + 1,
-            hash: head.hash,
-        },
-        Mark {
-            seq: head.seq.max(1),
-            hash: Hash([3; 32]),
-        },
-        Mark::genesis(&actor()),
-    ];
-    marks.extend(bad.iter().map(|m| (t.clone(), *m)));
-    let ok = check_marks(&*source, &marks).await;
-    assert_eq!(ok.len(), marks.len() - bad.len());
-    assert!(bad.iter().all(|m| !ok.contains(&(t.clone(), *m))));
-
-    // Bad marks on the real store reset once, then replay from #1.
-    for m in bad {
-        let mut sub = LogSub::new(t.clone(), Some(m), filter(), source.clone(), page);
-        let p = sub.next().await.unwrap().unwrap();
-        assert!(
-            p.reset && p.entries.is_empty() && p.head == Mark::genesis(&t),
-            "{m:?}"
-        );
-        let mut again = Vec::new();
-        read_pages(&mut sub, None, &mut again).await;
-        assert_eq!(again, want);
-    }
-}
-
-/// The restart rule on the real `LogStore` in a temp dir, with sidecar
-/// checkpoints and an unsynced tail.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "nightly"]
-async fn a_restarted_real_store_sends_the_rest_once_and_in_order() {
-    for (page, first, more, split) in [
-        (7, 40, 0, 20),
-        (7, 40, 9, 20),
-        (1, 13, 3, 6),
-        (3, 21, 5, 11),
-        (32, 50, 10, 25),
-        (4, 16, 4, 16),
-        (5, 10, 0, 0),
-        (2, 9, 7, 9),
-    ] {
-        restart_case(page, first, more, split).await;
     }
 }

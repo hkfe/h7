@@ -30,6 +30,7 @@ use h7_kernel::{AddrPattern, Address};
 use h7_statetree::Value;
 use h7_statetree::image::{Mark, Src};
 use h7_statetree::tree::{Change, StateTree};
+use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::{Config, TestRunner};
@@ -741,15 +742,6 @@ fn schedule() -> impl Strategy<Value = (usize, Vec<Step>)> {
         prop::sample::select(vec![1usize, 2, 4, 16, 4096]),
         prop::collection::vec(step(), 1..160),
     )
-}
-
-/// Layer-1 case count: `PROPTEST_CASES` when set (nightly uses 20000), else `n`.
-// TODO(test-support): use `h7_test_support::cases` once that crate lands.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
 }
 
 proptest! {
