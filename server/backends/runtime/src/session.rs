@@ -174,11 +174,18 @@ pub enum EngineError {
     Gone,
     #[error(transparent)]
     Driver(#[from] DriverError),
+    /// The session could not record the input, so it was not sent: a tool
+    /// never runs on an approval or answer that is not durable.
+    #[error("the input was not sent: the session could not record it")]
+    Unrecorded,
 }
 
 impl EngineError {
     pub fn code(&self) -> &'static str {
-        codes::INPUT_REFUSED
+        match self {
+            EngineError::Unrecorded => codes::RECORD_FAILED,
+            EngineError::Gone | EngineError::Driver(_) => codes::INPUT_REFUSED,
+        }
     }
 }
 
