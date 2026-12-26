@@ -16,5 +16,9 @@ h7-services-api = { path = "../../services/api" }
 prost.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
+
 [lints]
 workspace = true

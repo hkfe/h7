@@ -83,7 +83,9 @@ fn natural_kind(body: &RecordBody) -> Option<&'static str> {
             | EventBody::ThinkingStarted
             | EventBody::ThinkingDelta { .. }
             | EventBody::ToolOutput { .. }
-            | EventBody::ModelsOffered { .. } => return None,
+            | EventBody::ModelsOffered { .. }
+            | EventBody::CommandsOffered { .. }
+            | EventBody::SelectionReported { .. } => return None,
         },
         RecordBody::AgentStarted { .. } => kinds::AGENT_STARTED,
         RecordBody::AgentReopened { .. } => kinds::AGENT_REOPENED,
@@ -326,7 +328,9 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
             model: model.clone(),
         }
         .encode_to_vec(),
-        EventBody::ModeChanged { mode } => t::ModeChangedEvent { mode: mode.clone() }.encode_to_vec(),
+        EventBody::ModeChanged { mode } => {
+            t::ModeChangedEvent { mode: mode.clone() }.encode_to_vec()
+        }
         EventBody::Goal {
             condition,
             state,
@@ -366,6 +370,8 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
         EventBody::ThinkingDelta { .. } => return Err(live_only("thinking_delta")),
         EventBody::ToolOutput { .. } => return Err(live_only("tool_output")),
         EventBody::ModelsOffered { .. } => return Err(live_only("models_offered")),
+        EventBody::CommandsOffered { .. } => return Err(live_only("commands_offered")),
+        EventBody::SelectionReported { .. } => return Err(live_only("selection_reported")),
     })
 }
 
@@ -385,7 +391,10 @@ fn folded(body: &EventBody) -> Option<t::AgentProgressEvent> {
             id,
             total_tokens,
             duration_ms,
-        } => (id, format!("used {total_tokens} tokens in {duration_ms} ms")),
+        } => (
+            id,
+            format!("used {total_tokens} tokens in {duration_ms} ms"),
+        ),
         _ => return None,
     };
     Some(t::AgentProgressEvent {
