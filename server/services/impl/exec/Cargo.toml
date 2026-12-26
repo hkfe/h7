@@ -1,0 +1,23 @@
+[package]
+name = "h7-svc-exec"
+description = "The exec service: runs programs the grant names."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "sync"] }
+
+# The job object that stops a program and everything it started; the same
+# version and features as h7-core's, already in Cargo.lock.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
