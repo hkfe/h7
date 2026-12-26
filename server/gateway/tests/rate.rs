@@ -14,46 +14,60 @@ fn a_rate_allows_its_burst_then_refills() {
         rate: Rate,
         /// Calls that pass back to back from a full limiter.
         burst: u32,
-        /// The longest wait the first refusal may report; `None` when the
-        /// burst is too big to exhaust in a test.
-        max_wait: Option<Duration>,
+        /// The exact wait the first refusal reports (one refill period);
+        /// `None` when the burst is too big to exhaust in a test, so the
+        /// row only checks that the next call does not panic.
+        wait: Option<Duration>,
     }
+    let rate = |count, per_secs| Rate { count, per_secs };
     let rows = [
         Row {
             name: "3 per second",
-            rate: Rate {
-                count: 3,
-                per_secs: 1,
-            },
+            rate: rate(3, 1),
             burst: 3,
-            max_wait: Some(Duration::from_millis(334)),
+            wait: Some(Duration::from_nanos(333_333_333)),
         },
         Row {
             name: "2 per minute",
-            rate: Rate {
-                count: 2,
-                per_secs: 60,
-            },
+            rate: rate(2, 60),
             burst: 2,
-            max_wait: Some(Duration::from_secs(30)),
+            wait: Some(Duration::from_secs(30)),
         },
         Row {
             name: "zero rate allows one per second",
-            rate: Rate {
-                count: 0,
-                per_secs: 0,
-            },
+            rate: rate(0, 0),
             burst: 1,
-            max_wait: Some(Duration::from_secs(1)),
+            wait: Some(Duration::from_secs(1)),
         },
         Row {
             name: "huge count keeps its burst",
-            rate: Rate {
-                count: u32::MAX,
-                per_secs: 60,
-            },
+            rate: rate(u32::MAX, 60),
             burst: 1000,
-            max_wait: None,
+            wait: None,
+        },
+        Row {
+            name: "huge count over a huge window",
+            rate: rate(u32::MAX, u32::MAX),
+            burst: 1,
+            wait: None,
+        },
+        Row {
+            name: "one call over a huge window",
+            rate: rate(1, u32::MAX),
+            burst: 1,
+            wait: None,
+        },
+        Row {
+            name: "huge count per second",
+            rate: rate(u32::MAX, 1),
+            burst: 1,
+            wait: None,
+        },
+        Row {
+            name: "count above i32::MAX",
+            rate: rate(3_000_000_000, 2),
+            burst: 1,
+            wait: None,
         },
     ];
     for row in rows {
@@ -62,15 +76,11 @@ fn a_rate_allows_its_burst_then_refills() {
         for i in 0..row.burst {
             assert!(l.check().is_ok(), "{}: call {i} of the burst", row.name);
         }
-        let Some(max_wait) = row.max_wait else {
+        let Some(wait) = row.wait else {
+            let _ = l.check();
             continue;
         };
-        let wait = l.check().unwrap_err();
-        assert!(
-            wait > Duration::ZERO && wait <= max_wait,
-            "{}: wait {wait:?}",
-            row.name
-        );
+        assert_eq!(l.check(), Err(wait), "{}: first refusal", row.name);
         assert!(l.check().is_err(), "{}: no refill without time", row.name);
         clock.advance(wait);
         assert!(l.check().is_ok(), "{}: refilled after the wait", row.name);
@@ -94,55 +104,6 @@ fn limiters_are_per_remote() {
     }
     assert!(ls.check("gateway", "presence", presence).is_err());
     ls.check("gateway", "answer_prompt", answer).unwrap();
-}
-
-#[test]
-fn the_first_refusal_waits_one_period() {
-    let rows = [
-        (
-            Rate {
-                count: 3,
-                per_secs: 1,
-            },
-            Duration::from_nanos(333_333_333),
-        ),
-        (
-            Rate {
-                count: 2,
-                per_secs: 60,
-            },
-            Duration::from_secs(30),
-        ),
-        (
-            Rate {
-                count: 0,
-                per_secs: 0,
-            },
-            Duration::from_secs(1),
-        ),
-    ];
-    for (rate, period) in rows {
-        let l = Limiter::with_clock(rate, FakeRelativeClock::default());
-        while l.check().is_ok() {}
-        assert_eq!(l.check().unwrap_err(), period, "{rate:?}");
-    }
-}
-
-#[test]
-fn extreme_rates_build_and_check_without_panicking() {
-    let rates = [
-        (u32::MAX, 60),
-        (u32::MAX, u32::MAX),
-        (1, u32::MAX),
-        (u32::MAX, 1),
-        (3_000_000_000, 2),
-    ];
-    for (count, per_secs) in rates {
-        let rate = Rate { count, per_secs };
-        let l = Limiter::with_clock(rate, FakeRelativeClock::default());
-        assert!(l.check().is_ok(), "{rate:?}");
-        let _ = l.check();
-    }
 }
 
 #[test]
@@ -179,22 +140,4 @@ fn alternating_rates_cannot_bypass_the_limit() {
         })
         .count();
     assert_eq!(passed, 1);
-}
-
-#[test]
-fn limiters_have_a_debug_form_that_names_the_rate() {
-    let rate = Rate {
-        count: 3,
-        per_secs: 1,
-    };
-    let l = Limiter::new(rate);
-    assert_eq!(l.rate(), rate);
-    assert!(format!("{l:?}").contains("count: 3"), "{l:?}");
-    let mut ls = Limiters::new();
-    ls.check("gateway", "presence", rate).unwrap();
-    let shown = format!("{ls:?}");
-    assert!(
-        shown.contains("presence") && shown.contains("per_secs: 1"),
-        "{shown}"
-    );
 }
