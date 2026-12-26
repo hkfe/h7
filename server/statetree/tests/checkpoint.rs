@@ -65,7 +65,6 @@ impl StateStore for Mem {
 }
 
 fn heads_now(src: &MemSource, threads: &[Address]) -> Vec<(Address, Mark)> {
-    use std::future::Future;
     threads
         .iter()
         .map(|t| {
@@ -452,8 +451,8 @@ fn a_large_tree_checkpoint_has_a_known_size() {
         "a 10,000-thread checkpoint is {} bytes",
         bytes.len()
     );
-    panic!(
-        "TEMP-SIZE checkpoint of {N} threads: {} bytes, encode {encoded:?}, put {put:?}",
+    eprintln!(
+        "checkpoint of {N} threads: {} bytes, encode {encoded:?}, put {put:?}",
         bytes.len()
     );
 }
