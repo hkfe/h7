@@ -1905,6 +1905,7 @@ dependencies = [
  "h7-kernel",
  "h7-statetree",
  "h7-store",
+ "h7-test-support",
  "proptest",
  "prost",
  "tempfile",

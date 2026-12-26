@@ -46,14 +46,6 @@ const OWNER: &str = "h7://you/laptop";
 const POISON: &str = "POISON";
 const PANIC_MSG: &str = "t.panic deriver: a deriver bug on purpose";
 
-/// `PROPTEST_CASES` when set, else `n`. Nightly sets 20000.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(n)
-}
-
 // ---------------------------------------------------------------------------
 // The test deriver.
 // ---------------------------------------------------------------------------
@@ -761,11 +753,7 @@ fn parallel_runtime() -> Runtime {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: cases(32),
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn replicator_converges_to_a_rebuild_from_the_logs(s in schedule()) {

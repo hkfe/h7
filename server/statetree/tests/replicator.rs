@@ -347,58 +347,6 @@ async fn supervise_restarts_a_panicking_task_with_a_notice() {
     assert_eq!(*seen.0.lock().unwrap(), vec!["h7/tree_stopped"]);
 }
 
-#[tokio::test]
-async fn mem_source_catch_up_matches_the_store_contract() {
-    let src = MemSource::new();
-    let t = a(T1);
-    let m1 = src.append(&t, "status", "a", 1);
-    let m2 = src.append(&t, "status", "b", 2);
-    match src.catch_up(&t, Mark::genesis(&t), 10).await.unwrap() {
-        Page::Entries { entries, more } => {
-            assert_eq!(entries.len(), 2);
-            assert!(!more);
-            assert_eq!(entries[1].hash, m2.hash);
-            assert_eq!(entries[1].entry.prev_hash, m1.hash);
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(matches!(
-        src.catch_up(&t, m1, 1).await.unwrap(),
-        Page::Entries { more: false, .. }
-    ));
-    assert!(matches!(
-        src.catch_up(
-            &t,
-            Mark {
-                seq: 1,
-                hash: m2.hash
-            },
-            10
-        )
-        .await
-        .unwrap(),
-        Page::Fork { seq: 1 }
-    ));
-    assert!(matches!(
-        src.catch_up(
-            &t,
-            Mark {
-                seq: 9,
-                hash: m2.hash
-            },
-            10
-        )
-        .await
-        .unwrap(),
-        Page::Ahead { head: 2 }
-    ));
-    assert_eq!(src.head(&t).await.unwrap(), m2);
-    assert_eq!(
-        src.head(&a("h7://you/laptop/thread/9")).await.unwrap(),
-        Mark::genesis(&a("h7://you/laptop/thread/9"))
-    );
-}
-
 #[derive(Clone, Copy)]
 enum Mode {
     Panic,
