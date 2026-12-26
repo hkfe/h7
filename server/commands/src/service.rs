@@ -64,7 +64,6 @@ impl Commands {
         req: RunRequest,
         caller: &C,
     ) -> Result<RunReply, CommandsError> {
-        let _ = caller; // Task 6 (/plugin) is the first command that calls a service
         match parse(&req.line).map_err(|e| e.into_error())? {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
@@ -73,6 +72,8 @@ impl Commands {
                 req.client.as_ref(),
                 req.thread.as_deref(),
             )),
+            Line::Log(q) => crate::log::read(&self.log_dir, &q).map(builtin::show),
+            Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
     }
 }

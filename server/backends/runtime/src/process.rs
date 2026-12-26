@@ -1,1 +1,486 @@
-//! Plan 6B Task 12: the CLI process engine.
+//! One backend CLI process: stdin, stdout, stderr, its requests, its exit.
+//! Three tasks: the run loop (stdout, inputs, ticks, exit), a stdin writer
+//! (a large write never stops the reading of stdout) and a stopper (`stop`
+//! never depends on anyone reading the events).
+
+use std::collections::VecDeque;
+use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use h7_backend_contract::{BackendEvent, EventBody, TurnStatus, Usage};
+use h7_warden::Vault;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStderr, ChildStdin};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+use crate::codes;
+use crate::launch::{self, SpawnError};
+use crate::rpc::RpcOutbox;
+use crate::session::{
+    BoxFuture, CliDriver, Engine, EngineError, Input, Observed, Reaction, RunEnd, SessionEvent,
+    SessionStart,
+};
+use crate::tree::ProcessTree;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProcessOptions {
+    /// How long a request may wait for its answer before it is reported.
+    pub stall: Duration,
+    pub tick: Duration,
+    /// After the process exits, how long its last output may take.
+    pub exit_drain: Duration,
+    pub stderr_tail: usize,
+    pub channel: usize,
+}
+
+impl Default for ProcessOptions {
+    fn default() -> ProcessOptions {
+        ProcessOptions {
+            stall: Duration::from_secs(60),
+            tick: Duration::from_secs(1),
+            exit_drain: Duration::from_secs(2),
+            stderr_tail: 8192,
+            channel: 1024,
+        }
+    }
+}
+
+enum Ctl {
+    Input(Input, oneshot::Sender<Result<(), EngineError>>),
+}
+
+/// `None` while running; the grace once a stop is asked.
+type StopSignal = watch::Receiver<Option<Duration>>;
+
+pub struct CliEngine {
+    ctl: mpsc::Sender<Ctl>,
+    stop: watch::Sender<Option<Duration>>,
+    done: oneshot::Receiver<RunEnd>,
+    pid: Option<u32>,
+}
+
+impl CliEngine {
+    pub fn spawn(
+        driver: Box<dyn CliDriver>,
+        start: &SessionStart,
+        vault: &Vault,
+        options: ProcessOptions,
+    ) -> Result<(CliEngine, mpsc::Receiver<SessionEvent>), SpawnError> {
+        let spec = driver.launch()?;
+        let spawned = launch::spawn(&spec, vault)?;
+        let pid = spawned.pid;
+        let (events_tx, events_rx) = mpsc::channel(options.channel.max(1));
+        let (ctl_tx, ctl_rx) = mpsc::channel(64);
+        let (stop_tx, stop_rx) = watch::channel(None);
+        let (done_tx, done_rx) = oneshot::channel();
+        let rpc = RpcOutbox::new(driver.jsonrpc_version());
+        let observed = Observed::new(start);
+        let program = spec.program.display().to_string();
+        let run = Run {
+            driver,
+            rpc,
+            observed,
+            events: events_tx,
+            options,
+            program,
+            stop: stop_rx,
+            lines: None,
+        };
+        tokio::spawn(async move {
+            let end = run.run(spawned, ctl_rx).await;
+            let _ = done_tx.send(end);
+        });
+        Ok((
+            CliEngine {
+                ctl: ctl_tx,
+                stop: stop_tx,
+                done: done_rx,
+                pid,
+            },
+            events_rx,
+        ))
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+}
+
+impl Engine for CliEngine {
+    fn send(&self, input: Input) -> BoxFuture<'_, Result<(), EngineError>> {
+        Box::pin(async move {
+            let (tx, rx) = oneshot::channel();
+            self.ctl
+                .send(Ctl::Input(input, tx))
+                .await
+                .map_err(|_| EngineError::Gone)?;
+            rx.await.map_err(|_| EngineError::Gone)?
+        })
+    }
+
+    fn stop(self: Box<Self>, grace: Duration) -> BoxFuture<'static, RunEnd> {
+        let CliEngine {
+            ctl, stop, done, ..
+        } = *self;
+        // The stop is asked now, not when the future is first polled, and
+        // before `ctl` drops: a closed `ctl` with no stop asked reads as a
+        // dropped engine, which kills the process without its grace.
+        // A watch send never waits: the stopper and the writer act on it
+        // even while the run loop is waiting on a full event channel.
+        stop.send_replace(Some(grace));
+        drop(ctl);
+        Box::pin(async move {
+            // Kept until the run ends: a dropped watch sender also reads as a stop.
+            let _stop = stop;
+            // `Err` only if the run task panicked: its events channel closed
+            // without `Exited`, and the session id is lost (no warm resume).
+            done.await.unwrap_or_default()
+        })
+    }
+}
+
+/// Writes queued lines to stdin until the queue closes, a write fails, or a
+/// stop is asked; then drops stdin, which closes the pipe. A CLI that never
+/// reads stdin keeps a write waiting here (later inputs queue, without a
+/// limit: what H7 sends is bounded by its user); `stop` still ends it, since
+/// the write selects on the stop signal. A failed write is told once, with
+/// the lines it lost: their inputs were already acknowledged.
+fn writer(
+    mut stdin: ChildStdin,
+    mut lines: mpsc::UnboundedReceiver<String>,
+    mut stop: StopSignal,
+    gone: Arc<AtomicBool>,
+    events: mpsc::Sender<SessionEvent>,
+    program: String,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            let next = tokio::select! {
+                line = lines.recv() => line,
+                _ = stop.wait_for(Option::is_some) => None,
+            };
+            let Some(mut line) = next else { break };
+            if !line.ends_with('\n') {
+                line.push('\n');
+            }
+            let wrote = tokio::select! {
+                result = async {
+                    stdin.write_all(line.as_bytes()).await?;
+                    stdin.flush().await
+                } => result.is_ok(),
+                _ = stop.wait_for(Option::is_some) => break,
+            };
+            if !wrote {
+                // Later inputs are refused from now on.
+                gone.store(true, Ordering::SeqCst);
+                lines.close();
+                let mut lost = 1;
+                while lines.try_recv().is_ok() {
+                    lost += 1;
+                }
+                let text = format!("{program} closed its input: {lost} message(s) to it were lost");
+                let event = SessionEvent::Backend(BackendEvent::main(EventBody::warn(
+                    codes::INPUT_REFUSED,
+                    text,
+                )));
+                tokio::select! {
+                    _ = events.send(event) => {}
+                    _ = stop.wait_for(Option::is_some) => {}
+                }
+                break;
+            }
+        }
+        gone.store(true, Ordering::SeqCst);
+    })
+}
+
+/// Waits for a stop, then its grace, then kills the tree.
+fn stopper(tree: Arc<ProcessTree>, mut stop: StopSignal) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let grace = match stop.wait_for(Option::is_some).await {
+            Ok(grace) => grace.unwrap_or_default(),
+            Err(_) => return,
+        };
+        tokio::time::sleep(grace).await;
+        tree.kill();
+    })
+}
+
+/// Keeps the last `limit` bytes of a stream.
+fn tail_of(mut stderr: ChildStderr, limit: usize) -> (Arc<Mutex<VecDeque<u8>>>, JoinHandle<()>) {
+    let tail = Arc::new(Mutex::new(VecDeque::with_capacity(limit)));
+    let keep = tail.clone();
+    let task = tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stderr.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut tail) = keep.lock() {
+                tail.extend(&buf[..n]);
+                let over = tail.len().saturating_sub(limit);
+                tail.drain(..over);
+            }
+        }
+    });
+    (tail, task)
+}
+
+fn exit_code(status: Option<ExitStatus>) -> Option<i32> {
+    status.and_then(|s| s.code())
+}
+
+/// How an exit reads in a notice: its code, else the signal that ended it.
+fn exit_text(status: Option<ExitStatus>) -> String {
+    if let Some(code) = exit_code(status) {
+        return format!("code {code}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.and_then(|s| s.signal()) {
+            return format!("signal {signal}");
+        }
+    }
+    "a signal".to_owned()
+}
+
+/// A wait in a notice: milliseconds below a second, else whole seconds.
+fn wait_text(wait: Duration) -> String {
+    if wait < Duration::from_secs(1) {
+        format!("{} ms", wait.as_millis())
+    } else {
+        format!("{} s", wait.as_secs())
+    }
+}
+
+struct Run {
+    driver: Box<dyn CliDriver>,
+    rpc: RpcOutbox,
+    observed: Observed,
+    events: mpsc::Sender<SessionEvent>,
+    options: ProcessOptions,
+    program: String,
+    stop: StopSignal,
+    lines: Option<mpsc::UnboundedSender<String>>,
+}
+
+impl Run {
+    fn stopping(&self) -> bool {
+        self.stop.borrow().is_some()
+    }
+
+    /// Reports one event: waits on a full channel while running; once a stop
+    /// is asked, never waits (what does not fit is dropped).
+    async fn emit(&mut self, event: BackendEvent) {
+        self.observed.observe(&event);
+        let event = SessionEvent::Backend(event);
+        if self.stopping() {
+            let _ = self.events.try_send(event);
+            return;
+        }
+        let mut stop = self.stop.clone();
+        tokio::select! {
+            _ = self.events.send(event) => {}
+            _ = stop.wait_for(Option::is_some) => {}
+        }
+    }
+
+    fn write(&self, lines: Vec<String>) {
+        if let Some(queue) = &self.lines {
+            for line in lines {
+                let _ = queue.send(line);
+            }
+        }
+    }
+
+    async fn react(&mut self, reaction: Reaction) {
+        for event in reaction.events {
+            self.emit(event).await;
+        }
+        self.write(reaction.lines);
+    }
+
+    /// Events, replies and answers after the driver read some output.
+    async fn after_feed(&mut self, events: Vec<BackendEvent>) {
+        for event in events {
+            self.emit(event).await;
+        }
+        let lines = self.driver.take_lines();
+        self.write(lines);
+        for response in self.driver.take_responses() {
+            if let Some(sent) = self.rpc.resolve(&response) {
+                let reaction = self.driver.on_response(sent, response, &mut self.rpc);
+                self.react(reaction).await;
+            }
+        }
+    }
+
+    async fn run(mut self, spawned: launch::Spawned, mut ctl: mpsc::Receiver<Ctl>) -> RunEnd {
+        let launch::Spawned {
+            mut child,
+            tree,
+            stdin,
+            mut stdout,
+            stderr,
+            ..
+        } = spawned;
+        let tree = Arc::new(tree);
+        let (stderr_tail, stderr_task) = tail_of(stderr, self.options.stderr_tail);
+        let gone = Arc::new(AtomicBool::new(false));
+        let (lines_tx, lines_rx) = mpsc::unbounded_channel();
+        let writer = writer(
+            stdin,
+            lines_rx,
+            self.stop.clone(),
+            gone.clone(),
+            self.events.clone(),
+            self.program.clone(),
+        );
+        let stopper = stopper(tree.clone(), self.stop.clone());
+        self.lines = Some(lines_tx);
+        let hello = self.driver.hello(&mut self.rpc);
+        self.write(hello);
+        let mut ticker = tokio::time::interval(self.options.tick);
+        // While `emit` waits on a full channel, missed ticks must not fire in a burst.
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut ctl_open = true;
+        let mut stdout_open = true;
+        let mut dropped = false;
+        let status: Option<ExitStatus> = loop {
+            tokio::select! {
+                read = stdout.read(&mut buf), if stdout_open => match read {
+                    Ok(0) | Err(_) => stdout_open = false,
+                    Ok(n) => {
+                        let events = self.driver.feed(&buf[..n]);
+                        self.after_feed(events).await;
+                    }
+                },
+                msg = ctl.recv(), if ctl_open => match msg {
+                    Some(Ctl::Input(input, reply)) => {
+                        let result = if self.stopping() || gone.load(Ordering::SeqCst) {
+                            Err(EngineError::Gone)
+                        } else {
+                            match self.driver.input(input, &mut self.rpc) {
+                                Ok(reaction) => {
+                                    self.react(reaction).await;
+                                    Ok(())
+                                }
+                                Err(e) => Err(EngineError::Driver(e)),
+                            }
+                        };
+                        let _ = reply.send(result);
+                    }
+                    None => {
+                        // The engine was dropped without `stop`: end the process now.
+                        // Its watch sender is gone too, so the writer and `emit` act
+                        // as if stopped (the queue closes, events may be dropped):
+                        // a dropped engine has no consumer. `kill_on_drop` (launch)
+                        // is the last line of defence if the runtime shuts down.
+                        ctl_open = false;
+                        if !self.stopping() {
+                            dropped = true;
+                            self.lines = None;
+                            tree.kill();
+                        }
+                    }
+                },
+                _ = ticker.tick() => {
+                    let now = Instant::now();
+                    // A request reported stalled stays pending: a late answer still
+                    // reaches `on_response` (a CLI may apply a mode or model after
+                    // the stall limit). Growth is bounded by what H7 sends, and
+                    // `drain` clears it at exit.
+                    for sent in self.rpc.overdue(now, self.options.stall) {
+                        let text = format!("{} has not answered {} for {}", self.program, sent.method, wait_text(self.options.stall));
+                        self.emit(BackendEvent::main(EventBody::warn(codes::STALLED, text))).await;
+                    }
+                },
+                status = child.wait() => break status.ok(),
+            }
+        };
+        // At once: whatever the CLI left running dies before its process
+        // group id could be reused by an unrelated process.
+        tree.kill();
+        stopper.abort();
+        self.lines = None;
+        writer.abort();
+        // The last output after the exit.
+        let drain_until = tokio::time::Instant::now() + self.options.exit_drain;
+        while stdout_open {
+            match tokio::time::timeout_at(drain_until, stdout.read(&mut buf)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    let events = self.driver.feed(&buf[..n]);
+                    self.after_feed(events).await;
+                }
+                _ => stdout_open = false,
+            }
+        }
+        // A grandchild that left the process group may hold stderr open: do
+        // not leave its reader running behind.
+        let abort = stderr_task.abort_handle();
+        if tokio::time::timeout(self.options.exit_drain, stderr_task)
+            .await
+            .is_err()
+        {
+            abort.abort();
+        }
+        let tail = stderr_tail
+            .lock()
+            .map(|mut t| String::from_utf8_lossy(t.make_contiguous()).into_owned())
+            .unwrap_or_default();
+        let expected = self.stopping() || dropped;
+        for event in self.driver.finish() {
+            self.emit(event).await;
+        }
+        if !expected {
+            let last = tail
+                .lines()
+                .rev()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("no message");
+            let text = format!("{} exited ({}): {last}", self.program, exit_text(status));
+            self.emit(BackendEvent::main(EventBody::error(codes::EXITED, text)))
+                .await;
+        }
+        if self.observed.turn_open {
+            let status = if expected {
+                TurnStatus::Interrupted
+            } else {
+                TurnStatus::Failed
+            };
+            let body = EventBody::TurnEnded {
+                status,
+                usage: Usage::default(),
+                context_tokens: 0,
+                context_window: 0,
+                cost_usd: None,
+                duration_ms: 0,
+            };
+            self.emit(BackendEvent::main(body)).await;
+        }
+        for sent in self.rpc.drain() {
+            if !expected {
+                let text = format!("{} never answered {}", self.program, sent.method);
+                self.emit(BackendEvent::main(EventBody::warn(codes::RPC_ERROR, text)))
+                    .await;
+            }
+        }
+        let exited = SessionEvent::Exited {
+            code: exit_code(status),
+            expected,
+            stderr_tail: tail,
+        };
+        let _ = tokio::time::timeout(self.options.exit_drain, self.events.send(exited)).await;
+        // Inputs that raced the exit learn it is gone.
+        ctl.close();
+        while let Ok(Ctl::Input(_, reply)) = ctl.try_recv() {
+            let _ = reply.send(Err(EngineError::Gone));
+        }
+        self.observed.run_end(None)
+    }
+}

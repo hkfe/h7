@@ -1,0 +1,87 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use h7_services_api::registry;
+use h7_services_api::rt::Isolation;
+
+#[test]
+fn every_plugin_actor_call_has_its_tool() {
+    for (m, tool) in [
+        ("command", "plugin:command"),
+        ("key", "plugin:key"),
+        ("action", "plugin:action"),
+        ("invoke", "plugin:invoke"),
+        ("exports", "plugin:exports"),
+    ] {
+        assert_eq!(registry::method("plugin", m).unwrap().requires.tool, tool);
+    }
+}
+
+#[test]
+fn the_plugins_service_reads_and_manages() {
+    assert_eq!(
+        registry::method("plugins", "list").unwrap().requires.tool,
+        "plugins:read"
+    );
+    assert_eq!(
+        registry::method("plugins", "log").unwrap().requires.tool,
+        "plugins:read"
+    );
+    for m in ["reload", "install", "update", "remove"] {
+        let info = registry::method("plugins", m).unwrap();
+        assert_eq!(info.requires.tool, "plugins:manage");
+        // I1 lets paired clients (Plan 8 pairs them at I1) manage plugins.
+        // Plugins never hold plugins:manage (catalog::NEVER_GRANTED), so
+        // isolation is not what keeps a plugin out.
+        assert_eq!(info.requires.isolation, Isolation::I1, "{m}");
+    }
+}
+
+#[test]
+fn started_and_stopped_are_logged_and_the_plugin_node_exists() {
+    assert_eq!(
+        registry::event("plugins", "started").unwrap().log_kind,
+        Some("plugins.started")
+    );
+    assert_eq!(
+        registry::event("plugins", "stopped").unwrap().log_kind,
+        Some("plugins.stopped")
+    );
+    assert!(
+        registry::NODES
+            .iter()
+            .any(|n| n.service == "plugins" && n.node == "Plugin" && n.path == "plugin/{name}")
+    );
+    for code in [
+        "h7/plugin_unknown",
+        "h7/plugin_install",
+        "h7/plugin_declined",
+        "h7/plugin_stopped",
+    ] {
+        assert!(registry::error(code).is_some(), "{code}");
+    }
+}
+
+#[test]
+fn the_messages_have_the_fields_the_host_fills() {
+    let s = h7_services_api::pb::plugins::StoppedEvent {
+        name: "manager".into(),
+        code: "h7/plugin_error".into(),
+        message: "m".into(),
+        cause: "c".into(),
+        restarts: 1,
+    };
+    assert_eq!(s.restarts, 1);
+    let i = h7_services_api::pb::plugins::PluginInfo {
+        next: "it restarts in 30 s".into(),
+        retry_ms: Some(30_000),
+        ..Default::default()
+    };
+    assert_eq!(i.retry_ms, Some(30_000));
+    let a = h7_services_api::pb::plugin::ActionRequest {
+        surface: "b".into(),
+        path: "".into(),
+        kind: "activate".into(),
+        value: "null".into(),
+    };
+    assert_eq!(a.kind, "activate");
+}

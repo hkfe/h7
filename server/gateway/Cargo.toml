@@ -12,6 +12,7 @@ bytes.workspace = true
 governor.workspace = true
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
+h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
 prost.workspace = true
 serde.workspace = true
@@ -20,7 +21,14 @@ tokio.workspace = true
 toml.workspace = true
 tracing.workspace = true
 
+[build-dependencies]
+# build.rs reads the schema IR for the node-type statics; prost code
+# comes from h7-services-api.
+h7-services-gen = { path = "../services/gen" }
+
 [dev-dependencies]
+h7-errors.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]

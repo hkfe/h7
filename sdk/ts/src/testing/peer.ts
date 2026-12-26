@@ -1,5 +1,5 @@
 // The node side of client links, in memory, for tests of the SDK and of
-// its users. Not exported from "@h7/sdk": import "@h7/sdk/testing".
+// its users. Not exported from "@h7/client": import "@h7/client/testing".
 
 import { Address } from "../address.js"
 import { type Envelope, envelope, type Kind } from "../envelope.js"
