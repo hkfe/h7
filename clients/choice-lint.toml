@@ -1,0 +1,16 @@
+# Known hits of tools/choice_lint.py (client parity: no hard-coded choice lists).
+#
+# Each [[allow]] entry suppresses one category of hits in one file. Prefer
+# fixing the code (read the list from the catalog through @h7/client) or an
+# in-place `// choice-lint: allow <reason>` escape. An entry that no longer
+# matches anything prints a warning: delete it then.
+
+[[allow]]
+file = "clients/tui/src/ui/chrome.ts"
+category = "mode"
+reason = "0.5 TUI code; the tui track replaces it with catalog modes"
+
+[[allow]]
+file = "sdk/ts/src/wire/handshake.ts"
+category = "command"
+reason = "handshake transcript role labels (/dialer, /acceptor), not slash commands"
