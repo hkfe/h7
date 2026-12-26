@@ -470,6 +470,12 @@ fn a_thread_that_is_not_free_refuses_and_nothing_changes() {
     });
     refuses(&thread, &a, &SwapError::Waiting);
     thread.session.close();
+    // A closed session has no listener left to wait for: this one still
+    // reads what was queued.
+    wait_for("the end is heard", || {
+        let kept = thread.kept.lock().unwrap();
+        matches!(kept.heard.last(), Some(Update::Event(Event::Ended { .. })))
+    });
     refuses(&thread, &a, &SwapError::Closed);
 }
 
