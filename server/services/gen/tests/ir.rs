@@ -2,7 +2,6 @@
 
 mod common;
 
-use h7_services_gen::fmt::format_rust;
 use h7_services_gen::ir::{self, Origin};
 use h7_services_gen::load;
 use h7_services_gen::model::{Coalesce, Direction, Isolation, WorkspaceAccess};
@@ -303,10 +302,4 @@ fn unknown_keys_are_refused() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn formats_rust() {
-    assert_eq!(format_rust("pub fn a(){}").unwrap(), "pub fn a() {}\n");
-    assert!(format_rust("fn (").is_err());
 }

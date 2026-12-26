@@ -4,10 +4,16 @@
 //! Display, Clone, Serialize or getter and are zeroed on drop, so they
 //! cannot reach logs, replicas or envelopes by accident.
 //!
-//! One gap: when the vault file is not valid TOML, the `toml` crate's
-//! parse error holds its own copy of the file text, which is freed
-//! without being zeroed when the error drops. That copy is never
-//! displayed; [`Vault::load`] reports only the line number.
+//! Every heap copy of a value is zeroed before it is freed: the file
+//! buffer, the values, and whatever parsed strings are not kept (values
+//! outside `[secrets]`, non-string values, the rest of the file after an
+//! error). One gap: when the vault file is not valid TOML, the `toml`
+//! crate's parse error holds its own copy of the file text, which is
+//! freed without being zeroed when the error drops. That copy is never
+//! displayed; [`Vault::load`] reports only the line number. A
+//! `std::process::Command` keeps its own unzeroed copy of each injected
+//! value, and its `Debug` prints them: format commands only through
+//! [`RedactedCommand`].
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -15,7 +21,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The name a secret is stored under: 1 to 64 of `A-Z a-z 0-9 _ - .`.
 /// Names are not secret; they show up in `Debug` and errors.
@@ -89,6 +95,58 @@ impl SecretSink for tokio::process::Command {
     }
 }
 
+/// `Debug` for a command that may hold injected secrets. The standard
+/// `Command`'s own `Debug` prints the value of every variable set with
+/// `env`, so `{cmd:?}` in a log, error or panic leaks what
+/// [`Vault::inject`] put there. This prints the program, arguments,
+/// folder and variable names only: every value is `[redacted]` (or
+/// `[removed]`). Log or format commands only through it; for a tokio
+/// command use `RedactedCommand::new(cmd.as_std())`. Arguments are shown,
+/// so never pass a secret as one.
+pub struct RedactedCommand<'a>(&'a std::process::Command);
+
+impl<'a> RedactedCommand<'a> {
+    pub fn new(command: &'a std::process::Command) -> RedactedCommand<'a> {
+        RedactedCommand(command)
+    }
+}
+
+impl fmt::Debug for RedactedCommand<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// Writes its text unquoted.
+        struct Marker(&'static str);
+        impl fmt::Debug for Marker {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        /// The variables as `{"NAME": [redacted], ...}`.
+        struct Env<'a>(&'a std::process::Command);
+        impl fmt::Debug for Env<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut map = f.debug_map();
+                for (key, value) in self.0.get_envs() {
+                    let shown = if value.is_some() {
+                        "[redacted]"
+                    } else {
+                        "[removed]"
+                    };
+                    map.entry(&key, &Marker(shown));
+                }
+                map.finish()
+            }
+        }
+        let cmd = self.0;
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        f.debug_struct("Command")
+            .field("program", &cmd.get_program())
+            .field("args", &args)
+            .field("cwd", &cmd.get_current_dir())
+            .field("env", &Env(cmd))
+            .finish()
+    }
+}
+
 /// The largest vault file [`Vault::load`] reads: 1 MiB.
 pub const MAX_VAULT_BYTES: usize = 1 << 20;
 
@@ -152,9 +210,11 @@ impl Vault {
     /// Reads `[secrets] NAME = "value"` from a TOML file only its owner can
     /// read. A missing file is an empty vault. Permissions are checked on
     /// the open handle before anything is read, so a too-open file's
-    /// secrets never enter memory. Errors never quote the file.
+    /// secrets never enter memory. Errors never quote the file. The path
+    /// in an error renders with `{:?}`, so control characters and ANSI
+    /// escapes in it reach logs and the TUI escaped, never raw.
     pub fn load(path: &Path) -> Result<Vault, VaultError> {
-        let shown = path.display().to_string();
+        let shown = format!("{path:?}");
         let io_err = |e: io::Error| VaultError::Io(format!("{shown}: {}", e.kind()));
         let mut file = match File::open(path) {
             Ok(file) => file,
@@ -171,10 +231,14 @@ impl Vault {
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| VaultError::Parse(format!("{shown}: not UTF-8")))?;
 
-        let mut table: toml::Table = toml::from_str(text)
+        let table: toml::Table = toml::from_str(text)
             .map_err(|e| VaultError::Parse(format!("{shown}: {}", line_of(text, e.span()))))?;
+        // Whatever is not moved into the vault (values outside
+        // `[secrets]`, a value that is not a string, the rest of the file
+        // after an error) is zeroed when this drops.
+        let mut table = Scrubbed(table);
         let mut vault = Vault::new();
-        let secrets = match table.remove("secrets") {
+        let secrets = match table.0.get_mut("secrets") {
             None => return Ok(vault),
             Some(toml::Value::Table(secrets)) => secrets,
             Some(_) => {
@@ -183,8 +247,8 @@ impl Vault {
                 )));
             }
         };
-        for (name, value) in secrets {
-            let Ok(secret_name) = SecretName::new(&name) else {
+        for (name, value) in secrets.iter_mut() {
+            let Ok(secret_name) = SecretName::new(name) else {
                 return Err(VaultError::Parse(format!(
                     "{shown}: bad secret name {name:?}"
                 )));
@@ -195,10 +259,38 @@ impl Vault {
                 )));
             };
             // Moved, not copied: the parsed string becomes the zeroized value.
-            let value = SecretValue::new(value);
+            let value = SecretValue::new(std::mem::take(value));
             vault.insert(secret_name, value);
         }
         Ok(vault)
+    }
+}
+
+/// A parsed vault file whose strings are zeroed on drop. Only strings can
+/// hold a secret's bytes; keys are names, which are not secret.
+struct Scrubbed(toml::Table);
+
+impl Drop for Scrubbed {
+    fn drop(&mut self) {
+        for (_, value) in self.0.iter_mut() {
+            scrub(value);
+        }
+    }
+}
+
+fn scrub(value: &mut toml::Value) {
+    match value {
+        toml::Value::String(s) => s.zeroize(),
+        toml::Value::Array(items) => items.iter_mut().for_each(scrub),
+        toml::Value::Table(table) => {
+            for (_, v) in table.iter_mut() {
+                scrub(v);
+            }
+        }
+        toml::Value::Integer(_)
+        | toml::Value::Float(_)
+        | toml::Value::Boolean(_)
+        | toml::Value::Datetime(_) => {}
     }
 }
 
@@ -274,18 +366,45 @@ fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
     Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX))
 }
 
+/// Why the vault refused. Messages carry no code; `code()` returns it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
-    #[error("h7/vault_bad_name: {0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
+    #[error("{0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
     BadName(String),
-    #[error("h7/vault_bad_env_key: {0:?}")]
+    #[error("{0:?} is not a valid environment variable name")]
     BadEnvKey(String),
-    #[error("h7/vault_missing: no secret named {0}")]
+    #[error("no secret named {0}")]
     Missing(String),
-    #[error("h7/vault_io: {0}")]
+    #[error("{0}")]
     Io(String),
-    #[error("h7/vault_parse: {0}")]
+    #[error("{0}")]
     Parse(String),
-    #[error("h7/vault_too_open: {0} can be read by other users; chmod 600 it")]
+    #[error("{0} can be read by other users; chmod 600 it")]
     TooOpen(String),
+}
+
+impl VaultError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "h7/vault_bad_name",
+            VaultError::BadEnvKey(_) => "h7/vault_bad_env_key",
+            VaultError::Missing(_) => "h7/vault_missing",
+            VaultError::Io(_) => "h7/vault_io",
+            VaultError::Parse(_) => "h7/vault_parse",
+            VaultError::TooOpen(_) => "h7/vault_too_open",
+        }
+    }
+
+    /// Word for word the registry's `next` for `code()` (spec 10.2: one
+    /// registry); a test holds the two together.
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "use 1 to 64 of A-Z a-z 0-9 _ - .",
+            VaultError::BadEnvKey(_) => "use a plain environment variable name",
+            VaultError::Missing(_) => "add it with h7 vault set, or check its name",
+            VaultError::Io(_) => "check that H7_HOME is writable",
+            VaultError::Parse(_) => "fix the vault file, or restore it from a backup",
+            VaultError::TooOpen(_) => "chmod 600 the vault file",
+        }
+    }
 }
