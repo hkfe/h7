@@ -169,6 +169,7 @@ jobs:
             [ "$code" = 200 ] || echo "$1"
           }
           export -f missing
+          # shellcheck disable=SC2016 # $1 expands in the child bash
           xargs -P 32 -n 1 bash -c 'missing "$1"' _ < all | sort > mine
           echo "$(wc -l < mine) of $(wc -l < all) paths are not on cache.nixos.org"
           umask 077
@@ -203,7 +204,9 @@ jobs:
           export -f put
           cd cache
           # NARs before the narinfos that point at them.
+          # shellcheck disable=SC2016 # $1 expands in the child bash
           find nar -type f -print0 | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
+          # shellcheck disable=SC2016 # $1 expands in the child bash
           find . -maxdepth 1 -name '*.narinfo' -printf '%f\0' | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
           put nix-cache-info always
           echo "uploaded to $CACHE_URL"
