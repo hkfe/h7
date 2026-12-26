@@ -14,6 +14,7 @@ h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
+h7-warden = { path = "../warden" }
 prost.workspace = true
 serde.workspace = true
 thiserror.workspace = true
@@ -28,6 +29,8 @@ h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
 h7-errors.workspace = true
+# Reads the schema IR to check the generated node types against it.
+h7-services-gen = { path = "../services/gen" }
 h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-test-support = { workspace = true, features = ["proptest"] }
 proptest.workspace = true

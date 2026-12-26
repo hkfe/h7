@@ -15,7 +15,7 @@ use h7_services_api::{pb, registry};
 use h7_statetree::Value;
 use h7_statetree::derive::{Deriver, Derivers};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
-use h7_statetree::schema::Lifetime;
+use h7_statetree::schema::{Lifetime, Visibility};
 use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::TreeRead;
 use prost::Message;
@@ -42,6 +42,52 @@ fn every_schema_node_has_a_node_type() {
     for n in t.iter().filter(|n| n.kind != "client") {
         assert_eq!(n.lifetime, Lifetime::Derived, "{} is not derived", n.name);
     }
+}
+
+/// The gateway's build.rs turns schema props into node types. A prop is
+/// server-only when it says so, else it takes its node's visibility, and
+/// its coalesce flag passes through. A wrong visibility sends server-only
+/// data (Thread.session_id) to every client.
+#[test]
+fn every_schema_prop_keeps_its_visibility_and_coalesce_in_the_tree() {
+    let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../services/schema");
+    let ir = h7_services_gen::build::load_checked(&schema, &schema.join("fields.lock")).unwrap();
+    let t = node_types().unwrap();
+    let to_tree = |v: h7_services_gen::model::Visibility| match v {
+        h7_services_gen::model::Visibility::Replicated => Visibility::Replicated,
+        h7_services_gen::model::Visibility::ServerOnly => Visibility::ServerOnly,
+    };
+    let (mut server_only, mut coalesced) = (0, 0);
+    for svc in &ir.services {
+        for node in &svc.nodes {
+            let ty = t
+                .for_name(&node.name)
+                .unwrap_or_else(|| panic!("{} has no node type", node.name));
+            assert_eq!(ty.visibility, to_tree(node.visibility), "{}", node.name);
+            let msg = svc.message(&node.message).unwrap();
+            assert_eq!(ty.props.len(), msg.fields.len(), "{}", node.name);
+            for f in &msg.fields {
+                let p = ty
+                    .prop(&f.name)
+                    .unwrap_or_else(|| panic!("{}.{} is missing", node.name, f.name));
+                let want = to_tree(f.visibility.unwrap_or(node.visibility));
+                assert_eq!(p.visibility, want, "{}.{} visibility", node.name, f.name);
+                assert_eq!(p.coalesce, f.coalesce, "{}.{} coalesce", node.name, f.name);
+                server_only += usize::from(want == Visibility::ServerOnly);
+                coalesced += usize::from(f.coalesce);
+            }
+        }
+    }
+    // The schema has both kinds of prop, so both rules are exercised.
+    assert!(server_only > 0 && coalesced > 0);
+}
+
+/// The deriver's name is hashed into the tree's rules. A checkpoint with
+/// other rules is dropped, so a changed name rebuilds the whole tree at
+/// startup and invalidates every client mark.
+#[test]
+fn the_tree_kinds_identity_never_changes() {
+    assert_eq!(TreeKinds.name(), "h7_gateway::kinds::TreeKinds");
 }
 
 #[test]
