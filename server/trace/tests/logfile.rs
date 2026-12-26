@@ -129,10 +129,11 @@ fn line(n: usize) -> String {
 }
 
 // file-rotate asserts when a rotated log is on disk but not in its cached
-// list (a delete that failed, another writer). That must not panic the
-// writer thread: the write fails with an Err, and logging goes on.
+// list (a delete that failed, another writer). Each rotation rescans the
+// folder first, so a stray one is shifted like the others: no panic (even
+// a caught one runs the panic hook) and no lost line.
 #[test]
-fn a_stray_rotated_log_is_an_error_not_a_panic() {
+fn a_stray_rotated_log_is_shifted_not_a_panic() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = RotatingLog::open(
         dir.path(),
@@ -146,9 +147,7 @@ fn a_stray_rotated_log_is_an_error_not_a_panic() {
     log.write_all(line(2).as_bytes()).unwrap();
     std::fs::write(dir.path().join("server.log.1"), b"stray\n").unwrap();
 
-    assert!(log.write_all(line(3).as_bytes()).is_err());
-    log.write_all(line(4).as_bytes()).unwrap();
-    log.write_all(line(5).as_bytes()).unwrap();
+    log.write_all(line(3).as_bytes()).unwrap();
     log.flush().unwrap();
 
     assert_eq!(
@@ -158,11 +157,38 @@ fn a_stray_rotated_log_is_an_error_not_a_panic() {
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     assert_eq!(read("server.log.2"), "stray\n");
     assert_eq!(read("server.log.1"), line(1) + &line(2));
-    assert_eq!(read("server.log"), line(4) + &line(5));
+    assert_eq!(read("server.log"), line(3));
+}
+
+// A rotated log deleted behind the log's back (a user cleaning up): the
+// next rotation does not trip on it.
+#[test]
+fn a_deleted_rotated_log_is_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=3 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    std::fs::remove_file(dir.path().join("server.log.1")).unwrap();
+    for n in 4..=5 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log", "server.log.1"]);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(3) + &line(4));
+    assert_eq!(read("server.log"), line(5));
 }
 
 // Two writers on one folder (a second server on the same H7_HOME): the
-// one whose cached list went stale gets an Err once, then writes again.
+// one whose view of the folder went stale rescans it and keeps writing.
 #[test]
 fn a_second_writer_on_the_folder_does_not_panic() {
     let dir = tempfile::tempdir().unwrap();
@@ -176,13 +202,87 @@ fn a_second_writer_on_the_folder_does_not_panic() {
         a.write_all(line(n).as_bytes()).unwrap();
     }
     assert!(dir.path().join("server.log.1").exists());
-    let results: Vec<bool> = (10..14)
-        .map(|n| b.write_all(line(n).as_bytes()).is_ok())
-        .collect();
-    assert_eq!(results, [true, true, false, true]);
+    for n in 10..14 {
+        b.write_all(line(n).as_bytes()).unwrap();
+    }
     b.write_all(line(20).as_bytes()).unwrap();
     b.flush().unwrap();
     for name in names(dir.path()) {
         assert!(name.starts_with("server.log"), "{name}");
     }
+}
+
+// Rotation happens before the write that finds the log past max_bytes,
+// and each file holds exactly the lines written while it was current, in
+// order (mutation testing: the old checks passed with `>` turned to `<`).
+#[test]
+fn each_rotated_log_holds_its_own_lines_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=10 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(
+        names(dir.path()),
+        ["server.log", "server.log.1", "server.log.2"]
+    );
+    assert_eq!(read("server.log"), line(9) + &line(10));
+    assert_eq!(read("server.log.1"), line(7) + &line(8));
+    assert_eq!(read("server.log.2"), line(5) + &line(6));
+}
+
+// "Past max_bytes" is strictly past: a log exactly at the limit takes one
+// more write before it moves aside (mutation testing: `>` vs `>=`).
+#[test]
+fn a_log_exactly_at_the_limit_is_not_rotated_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 120,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=3 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log"]);
+    log.write_all(line(4).as_bytes()).unwrap();
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log", "server.log.1"]);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(1) + &line(2) + &line(3));
+    assert_eq!(read("server.log"), line(4));
+}
+
+// Bytes already in a server.log from an earlier run count toward the
+// limit: the first write of a new run rotates a full old log.
+#[test]
+fn an_old_full_log_is_rotated_on_the_first_write() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("server.log"), line(0).repeat(3)).unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    log.write_all(line(1).as_bytes()).unwrap();
+    log.flush().unwrap();
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(0).repeat(3));
+    assert_eq!(read("server.log"), line(1));
 }
