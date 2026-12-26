@@ -392,7 +392,8 @@ fn drop_thread_never_leaves_an_all_null_node() {
     // (case, sets as (prop, value, setting thread), drops as (thread, node
     // left after it)). Every drop here changes exactly one thing.
     type Set = (&'static str, Value, &'static str);
-    let rows: [(&str, Vec<Set>, Vec<(&str, bool)>); 2] = [
+    type Row = (&'static str, Vec<Set>, Vec<(&'static str, bool)>);
+    let rows: [Row; 2] = [
         (
             "a prop cleared by an earlier drop is left as null",
             vec![
