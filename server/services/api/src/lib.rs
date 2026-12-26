@@ -12,4 +12,6 @@ pub mod error_specs {
     include!(concat!(env!("OUT_DIR"), "/error_specs.rs"));
 }
 
+#[path = "catalog.rs"]
+pub mod catalog_rules;
 pub mod json;
