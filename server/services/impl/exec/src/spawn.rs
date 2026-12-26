@@ -373,6 +373,9 @@ mod tests {
             ),
             Ok("big") => print!("{}", "x".repeat(MAX_OUTPUT + 10)),
             Ok("sleep") => std::thread::sleep(Duration::from_secs(30)),
+            // Past the test's 10 s bound, short enough not to hold the
+            // test process (on Windows it inherits the harness's pipes).
+            Ok("left-behind") => std::thread::sleep(Duration::from_secs(12)),
             Ok("echo") => {
                 let mut input = String::new();
                 std::io::stdin().read_to_string(&mut input).unwrap();
@@ -384,7 +387,7 @@ mod tests {
                 #[allow(clippy::zombie_processes)]
                 let _left_behind = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(child_args())
-                    .env("H7_RUN_CHILD", "sleep")
+                    .env("H7_RUN_CHILD", "left-behind")
                     .stdin(std::process::Stdio::null())
                     .spawn()
                     .unwrap();
