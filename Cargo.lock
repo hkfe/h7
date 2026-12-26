@@ -1402,6 +1402,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-plugins-host"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "h7-errors",
+ "h7-kernel",
+ "h7-plugins-runtime",
+ "regex-lite",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "h7-plugins-runtime"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "h7-services-api",
+ "h7-services-gen",
+ "memchr",
+ "mlua",
+ "proptest",
+ "prost",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "h7-protocol"
 version = "0.5.0"
 dependencies = [
@@ -1460,6 +1502,23 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-services-api"
+version = "0.5.0"
+dependencies = [
+ "futures-core",
+ "h7-errors",
+ "h7-services-gen",
+ "h7-services-gen-sample",
+ "heck",
+ "miette",
+ "mlua",
+ "prost",
+ "prost-reflect",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

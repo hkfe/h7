@@ -113,6 +113,19 @@ pub fn forget(lua: &Lua, id: CallId) {
     }
 }
 
+/// Whether call `id` is pending with nothing to see its outcome: no
+/// `Then` handler and no task in `Await`. A settled, cancelled or unknown
+/// id is not: the plugin saw it or let it go.
+pub(crate) fn unobserved(lua: &Lua, id: CallId) -> bool {
+    let Ok(fs) = futures(lua) else {
+        return false;
+    };
+    let calls = fs.calls.borrow();
+    calls.get(&id).is_some_and(|state| {
+        state.pending() && state.signal.connections() == 0 && state.signal.waiting() == 0
+    })
+}
+
 /// How many calls wait for a reply.
 pub fn in_flight(lua: &Lua) -> usize {
     futures(lua).map(|fs| fs.calls.borrow().len()).unwrap_or(0)
