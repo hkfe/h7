@@ -112,6 +112,17 @@ if (process.platform === "darwin") {
       expect(await get(`!$(".panel")`)).toBe(true)
     })
 
+    test("a login shell that did not answer is said, not that Claude Code is missing", async () => {
+      const { get, until } = await open("thread=agents")
+      await get(`(start.lacking(["shell"]), 0)`)
+      await until(`$(".lacks")`)
+      const said = await get<string>(`$(".lacks").textContent`)
+      expect(said).toContain("Your login shell did not answer in time")
+      expect(said).not.toContain("Claude Code was not found")
+      await get(`press($(".lacks .button"))`)
+      await until(`!$(".lacks")`)
+    })
+
     test("a message that cannot be drawn says so in its place, and those after it still come", async () => {
       const { get, until } = await open("thread=agents")
       // It stands for a fault in the drawing: no text throws.
