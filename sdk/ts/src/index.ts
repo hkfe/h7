@@ -50,6 +50,17 @@ export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/w
 export { type Changes, type Mark, markFromPb, markToPb, Replica, type ReplicaNode } from "./replica/replica.js"
 export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js"
 export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
+// Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
+export {
+  Catalog,
+  type CommandFilter,
+  type ModelEntry,
+  type ProviderEntry,
+  type Selection,
+  type Where,
+} from "./client/catalog.js"
+export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
+export { type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
