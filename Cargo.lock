@@ -1539,6 +1539,7 @@ dependencies = [
 name = "h7-backend-runtime"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "governor",
  "h7-backend-contract",
  "h7-errors",
