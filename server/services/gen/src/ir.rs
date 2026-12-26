@@ -255,8 +255,9 @@ impl Ir {
         out
     }
 
-    /// The feature capabilities the schema gives: one `<key>.v<major>` per
-    /// service, sorted. The client acceptor lists them in its hello reply.
+    /// Every capability the schema can give: one `<key>.v<major>` per
+    /// service, sorted. An upper bound: a server lists only the services it
+    /// runs (schema README, Capabilities).
     pub fn capabilities(&self) -> Vec<String> {
         let mut out: Vec<String> = self.services.iter().map(Service::capability).collect();
         out.sort();

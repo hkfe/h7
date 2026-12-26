@@ -501,8 +501,8 @@ pub mod registry {
     ];
     /// Every client action, by id.
     pub static ACTIONS: &[ActionInfo] = &[];
-    /// The feature capabilities this schema gives, one `<key>.v<major>` per
-    /// service, sorted. The client acceptor appends them to `Welcome.features`.
+    /// Every capability this schema can give, one `<key>.v<major>` per
+    /// service, sorted: an upper bound (schema README, Capabilities).
     pub static CAPABILITIES: &[&str] = &["other.v1", "sample.v1"];
     /// Every error: built in and declared, by code.
     pub static ERRORS: &[ErrorInfo] = &[

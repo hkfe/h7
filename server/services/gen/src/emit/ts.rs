@@ -228,7 +228,7 @@ fn actions(ir: &Ir) -> String {
 
 fn capabilities(ir: &Ir) -> String {
     let mut o = format!(
-        "// {HEADER_LINE}\n/** The feature capabilities the server lists in its hello reply, one `<service key>.v<major>` per service. Clients show only listed features. */\nexport const CAPABILITIES = [\n"
+        "// {HEADER_LINE}\n/** Every capability this schema can give, one `<service key>.v<major>` per service. A server lists only those of the services it runs in its hello reply, and clients show only listed features. */\nexport const CAPABILITIES = [\n"
     );
     for c in ir.capabilities() {
         let _ = writeln!(o, "  {},", js(&c));

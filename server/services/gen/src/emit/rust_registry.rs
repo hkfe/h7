@@ -460,7 +460,7 @@ fn registry(ir: &Ir) -> String {
             a.doc.trim()
         );
     }
-    o.push_str("    ];\n\n    /// The feature capabilities this schema gives, one `<key>.v<major>` per\n    /// service, sorted. The client acceptor appends them to `Welcome.features`.\n    pub static CAPABILITIES: &[&str] = &[\n");
+    o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");
     for c in ir.capabilities() {
         let _ = writeln!(o, "        {c:?},");
     }
