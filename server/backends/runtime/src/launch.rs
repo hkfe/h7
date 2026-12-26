@@ -81,6 +81,8 @@ pub enum SpawnError {
         #[source]
         source: std::io::Error,
     },
+    #[error("{program} started without its {pipe} pipe")]
+    NoPipe { program: String, pipe: &'static str },
     #[error(transparent)]
     Driver(#[from] DriverError),
 }
@@ -235,7 +237,10 @@ pub fn spawn(spec: &LaunchSpec, vault: &Vault) -> Result<Spawned, SpawnError> {
     let mut child = command(spec, vault)?.spawn().map_err(io)?;
     // The tree first: the Job Object must hold the CLI before it starts children.
     let tree = ProcessTree::of(&child);
-    let missing = |pipe: &str| io(std::io::Error::other(format!("no {pipe} pipe")));
+    let missing = |pipe: &'static str| SpawnError::NoPipe {
+        program: program.clone(),
+        pipe,
+    };
     let stdin = child.stdin.take().ok_or_else(|| missing("stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| missing("stdout"))?;
     let stderr = child.stderr.take().ok_or_else(|| missing("stderr"))?;

@@ -9,8 +9,8 @@ publish = false
 [dependencies]
 h7-backend-contract = { path = "../contract" }
 h7-kernel = { path = "../../kernel" }
-h7-warden = { path = "../../warden", features = ["tokio"] }
 governor.workspace = true
+h7-warden = { path = "../../warden", features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
