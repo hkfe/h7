@@ -852,7 +852,7 @@ fn check_pages(tree: &StateTree, m: &Model, pattern: &str, size: usize) {
     let p = pat(pattern);
     for view in [View::Client, View::Server] {
         for filtered in [false, true] {
-            let keep_it = |c: &Change| !filtered || c.ver() % 2 == 0;
+            let keep_it = |c: &Change| !filtered || c.ver().is_multiple_of(2);
             let mut from: Option<String> = None;
             let mut joined: Vec<Change> = Vec::new();
             let mut last_key: Option<String> = None;
