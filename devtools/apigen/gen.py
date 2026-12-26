@@ -15,6 +15,7 @@ file) and writes what is generated from it (design spec 12.2).
     server/h7-api/src/gen/registry.rs       emit_registry
     server/h7-api/src/gen/mod.rs, <key>.rs  emit_host (the hosted services)
     server/h7-manifest/src/gen/services.rs  emit_manifest
+    server/plugins/host/src/manifest/gen/services.rs  emit_manifest (copy)
     server/h7-api/types/h7.d.luau, h7-test.d.luau, and the GetService
       overloads of apis/_shared/Global.d.luau  emit_bundle
     protocol/rust/src/view/components.json,
