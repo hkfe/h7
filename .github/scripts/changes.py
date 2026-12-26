@@ -144,6 +144,8 @@ GROUPS = {
         "server/h7-claude/tests/fixtures/shape.json",
         ".github/scripts/*",
         "scripts/registry.py",
+        # The choice lint's baseline (tools/choice_lint.py).
+        "clients/choice-lint.toml",
         # plugins/registry.toml and the index (tools/test_registry_index.py),
         # and the publish gates (tools/test_plugin_gates.py, which reads the
         # maintainers from CODEOWNERS).
