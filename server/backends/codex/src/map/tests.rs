@@ -3,7 +3,7 @@ use h7_backend_contract::{EventBody as Event, Question, QuestionOption, TurnStat
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Mapper, usage_of};
+use super::{Mapper, Prompt, usage_of};
 
 const TURN: &str = include_str!("../../tests/fixtures/codex-0.178.0/turn.jsonl");
 const QUESTION: &str = include_str!("../../tests/fixtures/codex-0.178.0/question.jsonl");
@@ -237,8 +237,35 @@ fn only_an_open_question_is_cancelled_and_only_once() {
 #[test]
 fn ignored_and_unknown_notifications_are_silent_but_unsupported_requests_are_visible() {
     let mut mapper = Mapper::default();
-    for method in ["skills/changed", "unknown", "unknown"] {
-        assert!(mapper.notification(method, &json!({})).is_empty());
+    for method in [
+        "skills/changed",
+        "unknown",
+        "unknown",
+        "thread/started",
+        "thread/status/changed",
+        "mcpServer/startupStatus/updated",
+        "turn/diff/updated",
+        "turn/plan/updated",
+        "item/reasoning/summaryPartAdded",
+        "account/updated",
+        "account/",
+        "thread/tokenUsage/updated",
+        "item/fileChange/patchUpdated",
+        "",
+        "item/agentMessage",
+        "ITEM/AGENTMESSAGE/DELTA",
+        "serverRequest/resolved",
+    ] {
+        assert!(
+            mapper
+                .notification(method, &json!({"threadId": "t"}))
+                .is_empty(),
+            "{method}"
+        );
+    }
+    // Null params never panic.
+    for method in ["item/started", "item/completed", "turn/completed", "error"] {
+        let _ = mapper.notification(method, &Value::Null);
     }
     assert!(matches!(
         mapper.request(&Id::Num(1), "attestation/generate", &json!({})),
@@ -358,18 +385,235 @@ fn compaction_and_a_failed_turn_without_usage() {
 }
 
 #[test]
-fn an_interrupted_turn_ends_interrupted() {
+fn turn_statuses_codex_does_not_name_end_completed() {
+    for (status, want) in [
+        (json!("failed"), TurnStatus::Failed),
+        (json!("interrupted"), TurnStatus::Interrupted),
+        (json!("completed"), TurnStatus::Completed),
+        (json!("inProgress"), TurnStatus::Completed),
+        (json!(null), TurnStatus::Completed),
+        (json!(3), TurnStatus::Completed),
+    ] {
+        let mut mapper = Mapper::with_context(42);
+        let events = mapper.notification("turn/completed", &json!({"turn": {"status": status}}));
+        // No usage yet: the resumed context stands.
+        assert_eq!(
+            events,
+            [Event::TurnEnded {
+                status: want,
+                usage: usage_of(&json!({})),
+                cost_usd: None,
+                duration_ms: 0,
+                context_tokens: 42,
+                context_window: 0,
+            }],
+            "{status}"
+        );
+    }
+}
+
+#[test]
+fn requests_h7_shows_are_pending_until_answered() {
+    let cases = [
+        (
+            "item/permissions/requestApproval",
+            json!({"threadId": "t", "itemId": "x", "permissions": {"network": true}}),
+            "Permissions",
+            json!({"threadId": "t", "itemId": "x", "permissions": {"network": true}}),
+        ),
+        // A patch approval for an item never seen shows no changes.
+        (
+            "item/fileChange/requestApproval",
+            json!({"threadId": "t", "itemId": "x"}),
+            "Patch",
+            json!({"changes": []}),
+        ),
+        (
+            "item/commandExecution/requestApproval",
+            json!({"itemId": "x", "command": "rm -rf build", "cwd": "/w", "networkApprovalContext": null}),
+            "Bash",
+            json!({"command": "rm -rf build", "cwd": "/w", "reason": null}),
+        ),
+    ];
+    for (method, params, tool, input) in cases {
+        let mut mapper = Mapper::new();
+        assert_eq!(
+            mapper.request(&Id::Num(1), method, &params),
+            Event::ApprovalNeeded {
+                request_id: "codex-n1".into(),
+                tool: tool.into(),
+                input,
+                tool_use_id: Some("x".into()),
+            },
+            "{method}"
+        );
+        let prompt = mapper.pending("codex-n1").map(|(_, p)| p);
+        match tool {
+            "Permissions" => {
+                assert!(matches!(prompt, Some(Prompt::Permissions(p)) if p["network"] == true));
+            }
+            _ => assert!(matches!(prompt, Some(Prompt::Decision)), "{method}"),
+        }
+        mapper.answered("codex-n1");
+        assert!(mapper.pending("codex-n1").is_none(), "{method}");
+    }
+    // An unsupported request leaves nothing pending.
     let mut mapper = Mapper::new();
-    let interrupted = json!({"threadId":"t","turn":{"id":"c","items":[],"status":"interrupted"}});
-    assert_eq!(
-        mapper.notification("turn/completed", &interrupted),
-        [Event::TurnEnded {
-            status: TurnStatus::Interrupted,
-            usage: usage_of(&json!({})),
-            cost_usd: None,
-            duration_ms: 0,
-            context_tokens: 0,
-            context_window: 0,
-        }]
-    );
+    let event = mapper.request(&Id::Num(6), "item/unknown/requestApproval", &json!({}));
+    assert!(matches!(event, Event::Notice { code: Some(c), .. } if c == codes::UNSUPPORTED));
+    assert!(mapper.pending("codex-n6").is_none());
+}
+
+#[test]
+fn a_question_with_parts_missing_gets_empty_ones() {
+    let mut mapper = Mapper::new();
+    let params = json!({"itemId": "q", "questions": [
+        {"id": "a", "header": "H", "question": "Which?", "options": [{"label": "one", "description": "1"}, {"label": "two"}]},
+        {"id": "b", "question": "Free?"}
+    ]});
+    let Event::Question { questions, .. } =
+        mapper.request(&Id::Str("s".into()), "item/tool/requestUserInput", &params)
+    else {
+        panic!("no question");
+    };
+    assert_eq!(questions[0].options[1].description, "");
+    assert!(!questions[0].multi_select);
+    assert_eq!(questions[1].header, "");
+    assert!(questions[1].options.is_empty());
+    assert!(matches!(
+        mapper.pending("codex-ss"),
+        Some((Id::Str(s), Prompt::Questions(q))) if s == "s" && q[1] == ("b".to_string(), "Free?".to_string())
+    ));
+}
+
+#[test]
+fn error_notifications_are_backend_errors() {
+    // (params, the notice's text, whether limits are reported reached)
+    let cases = [
+        (
+            json!({"threadId": "t", "error": {"message": "overloaded"}, "willRetry": true}),
+            "overloaded",
+            false,
+        ),
+        // A usage-limit refusal Codex retries itself says nothing of limits.
+        (
+            json!({"error": {"message": "limit", "codexErrorInfo": "usageLimitExceeded"}, "willRetry": true}),
+            "limit",
+            false,
+        ),
+        (
+            json!({"error": {"message": "limit", "codexErrorInfo": "usageLimitExceeded"}, "willRetry": false}),
+            "limit",
+            true,
+        ),
+    ];
+    for (params, text, limited) in cases {
+        let events = Mapper::new().notification("error", &params);
+        assert_eq!(
+            events[0],
+            Event::error(codes::BACKEND_ERROR, text.into()),
+            "{params}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Limits(l) if l.limited)),
+            limited,
+            "{params}"
+        );
+    }
+    // An error with no message object is still a coded notice.
+    let events = Mapper::new().notification("error", &json!({}));
+    assert!(matches!(&events[0], Event::Notice { code: Some(c), .. } if c == codes::BACKEND_ERROR));
+}
+
+#[test]
+fn items_of_unknown_or_missing_type_are_dropped() {
+    let mut mapper = Mapper::new();
+    for item in [
+        json!({"id": "a", "type": "userMessage"}),
+        json!({"id": "a", "type": "imageView"}),
+        json!({"id": "a", "type": "hologram"}),
+        json!({"id": "a"}),
+        json!({"id": "a", "type": null}),
+        json!({"id": "a", "type": 7}),
+        json!({"id": "a", "type": ["commandExecution"]}),
+        json!("commandExecution"),
+    ] {
+        let params = json!({ "item": item });
+        assert!(
+            mapper.notification("item/started", &params).is_empty(),
+            "{params}"
+        );
+        assert!(
+            mapper.notification("item/completed", &params).is_empty(),
+            "{params}"
+        );
+    }
+    // Reasoning and messages start nothing; their deltas and completion do.
+    for kind in ["reasoning", "agentMessage"] {
+        let params = json!({"item": {"id": "r", "type": kind}});
+        assert!(
+            mapper.notification("item/started", &params).is_empty(),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn completed_items_become_results() {
+    let ok = |id: &str, output: &str| Event::ToolResult {
+        id: id.into(),
+        output: output.into(),
+        is_error: false,
+    };
+    let failed = |id: &str, output: &str| Event::ToolResult {
+        id: id.into(),
+        output: output.into(),
+        is_error: true,
+    };
+    let cases = [
+        (
+            json!({"id": "c", "type": "commandExecution", "status": "completed", "exitCode": 0, "aggregatedOutput": "ok"}),
+            ok("c", "ok"),
+        ),
+        (
+            json!({"id": "c", "type": "commandExecution", "status": "completed"}),
+            ok("c", ""),
+        ),
+        (
+            json!({"id": "f", "type": "fileChange", "status": "failed"}),
+            failed("f", "failed"),
+        ),
+        (
+            json!({"id": "m", "type": "mcpToolCall", "status": "failed", "error": {"message": "denied"}}),
+            failed("m", "denied"),
+        ),
+        (
+            json!({"id": "m", "type": "mcpToolCall", "status": "failed", "error": {"code": 1}}),
+            failed("m", "null"),
+        ),
+        (
+            json!({"id": "w", "type": "webSearch", "results": null}),
+            ok("w", ""),
+        ),
+        (
+            json!({"id": "w", "type": "webSearch", "results": ["a"]}),
+            ok("w", "[\"a\"]"),
+        ),
+        (
+            json!({"id": "r", "type": "reasoning", "summary": ["a", 5, "b"]}),
+            Event::Thinking {
+                text: "a\nb".into(),
+            },
+        ),
+    ];
+    for (item, want) in cases {
+        let mut mapper = Mapper::new();
+        assert_eq!(
+            mapper.notification("item/completed", &json!({ "item": item })),
+            [want],
+            "{item}"
+        );
+    }
 }

@@ -163,36 +163,91 @@ async fn images_go_as_base64_blocks() {
 #[test]
 fn bad_turns_are_refused_with_a_code() {
     let user = || ApiMessage::User(vec![UserBlock::Text("hi".into())]);
-    assert!(matches!(
-        build(&turn(vec![])).unwrap_err(),
-        BuildError::NoMessages
-    ));
-    assert!(matches!(
-        build(&turn(vec![ApiMessage::Assistant(vec![
-            AssistantBlock::Text("x".into())
-        ])]))
-        .unwrap_err(),
-        BuildError::FirstNotUser
-    ));
+    let image = |media_type: &str| UserBlock::Image {
+        media_type: media_type.into(),
+        data: "x".into(),
+    };
+    let tool = |name: &str, input_schema: Value| ApiTool {
+        name: name.into(),
+        description: String::new(),
+        input_schema,
+    };
     let mut zero = turn(vec![user()]);
     zero.max_tokens = 0;
-    assert!(matches!(build(&zero).unwrap_err(), BuildError::MaxTokens));
-    let bmp = turn(vec![ApiMessage::User(vec![UserBlock::Image {
-        media_type: "image/bmp".into(),
-        data: "x".into(),
-    }])]);
-    assert!(matches!(build(&bmp).unwrap_err(), BuildError::ImageType(t) if t == "image/bmp"));
     let mut bad_tool = turn(vec![user()]);
-    bad_tool.tools.push(ApiTool {
-        name: "t".into(),
-        description: String::new(),
-        input_schema: json!("not a schema"),
-    });
-    let error = build(&bad_tool).unwrap_err();
-    assert!(matches!(&error, BuildError::ToolSchema { name, .. } if name == "t"));
-    // The SDK's reason is kept as the source, not flattened into text.
-    assert!(std::error::Error::source(&error).is_some());
-    assert_eq!(BuildError::NoMessages.code(), "h7/backend_api_request");
+    bad_tool.tools.push(tool("t", json!("not a schema")));
+    let mut second_bad_tool = turn(vec![user()]);
+    second_bad_tool.tools.extend([
+        tool("good", json!({"type": "object"})),
+        tool("bad", json!(null)),
+    ]);
+    let cases = [
+        (turn(vec![]), "the turn has no messages"),
+        (
+            turn(vec![ApiMessage::Assistant(vec![AssistantBlock::Text(
+                "x".into(),
+            )])]),
+            "the first message of a turn must be the user's",
+        ),
+        (zero, "max_tokens must be above zero"),
+        (
+            turn(vec![
+                user(),
+                ApiMessage::Assistant(vec![AssistantBlock::Text("ok".into())]),
+                ApiMessage::User(vec![]),
+            ]),
+            "message 2 is empty or has an empty text block",
+        ),
+        (
+            turn(vec![ApiMessage::User(vec![image("image/bmp")])]),
+            "image type image/bmp is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        // In a later message too.
+        (
+            turn(vec![
+                user(),
+                ApiMessage::Assistant(vec![AssistantBlock::Text("send it".into())]),
+                ApiMessage::User(vec![UserBlock::Text("here".into()), image("image/svg+xml")]),
+            ]),
+            "image type image/svg+xml is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        // Media types match exactly.
+        (
+            turn(vec![ApiMessage::User(vec![image("IMAGE/PNG")])]),
+            "image type IMAGE/PNG is not one the API takes (png, jpeg, gif, webp)",
+        ),
+        (bad_tool, "tool t has a bad input schema"),
+        (second_bad_tool, "tool bad has a bad input schema"),
+    ];
+    for (turn, message) in cases {
+        let error = build(&turn).unwrap_err();
+        assert_eq!(error.code(), "h7/backend_api_request", "{message}");
+        assert_eq!(error.to_string(), message);
+        // Only a schema error has a cause: the SDK's reason is kept as the
+        // source, not flattened into the message.
+        let source = std::error::Error::source(&error);
+        assert_eq!(
+            source.is_some(),
+            matches!(error, BuildError::ToolSchema { .. }),
+            "{message}"
+        );
+        if let Some(source) = source {
+            assert!(!message.contains(&source.to_string()), "{message}");
+        }
+    }
+}
+
+#[test]
+fn refusals_are_checked_in_order() {
+    // max_tokens comes first, then empty messages, then the first's role.
+    let mut both = turn(vec![]);
+    both.max_tokens = 0;
+    assert!(matches!(build(&both).unwrap_err(), BuildError::MaxTokens));
+    let empty_assistant_first = turn(vec![ApiMessage::Assistant(vec![])]);
+    assert!(matches!(
+        build(&empty_assistant_first).unwrap_err(),
+        BuildError::EmptyMessage(0)
+    ));
 }
 
 #[test]
