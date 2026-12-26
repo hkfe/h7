@@ -7,12 +7,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use ractor::{ActorCell, ActorId, ActorRuntime, ActorStatus, MessagingErr};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::actor::{Ctx, Factory};
 use crate::budget::{Budgets, RestartPolicy};

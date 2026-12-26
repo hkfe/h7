@@ -28,10 +28,13 @@ not depend on the split, that turns start and end in pairs, that
 subagent events follow their spawn, that every warning or error has a
 `h7_backend_contract::codes` code and that each bad or oversized line
 gives exactly one `h7/backend_bad_line` warning.
-Their seeds (`tests/seeds_backends.rs`) are `#[ignore = "nightly"]`:
-the backends' own tests cover the same streams in the PR gate, so only
-the nightly fuzz job, or a local run with `--ignored`, writes
-them.
+Their seeds (`tests/seeds_backends.rs`) are `#[ignore = "nightly"]`,
+so a plain `cargo test` skips them; the nightly fuzz job writes them
+with the `--tests -- --ignored` command above before it fuzzes. The
+layer-1 guard for these stream rules is the Backend contract suite run
+by each backend; until that lands, `tests/parse.rs` in codex re-chunks
+only `turn.jsonl` and ACP does not re-chunk, so the nightly fuzz job
+is the only full guard.
 
 The `trace_*` targets (`trace_tree_root`, `trace_cause_spans`,
 `trace_rotating_log`, `trace_rotating_log_faults`) include
@@ -99,3 +102,22 @@ cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-d
 
 A kernel crash reproducer goes in `regressions/kernel_<name>/`, which
 the fuzz job replays; the fix gets a test only for the rule it broke.
+
+## Wire targets
+
+The `wire_*` targets fuzz what h7-wire adds on top of the kernel's
+decoders: `wire_frame_codec` and `wire_frame_read` (framing against a
+prost reference), `wire_codec` and `wire_codec_struct` (the codec's error
+mapping, frame limits and control envelopes), and `wire_dump` and
+`wire_undump` (the `h7 wire dump` streams). Their checks live in
+[server/wire/fuzz/](../../server/wire/fuzz/). h7-wire's
+`tests/fuzz_frame_props.rs` and `tests/fuzz_codec_props.rs` run the same
+checks under proptest: a few cases in the PR gate, many in the nightly.
+The ignored tests in
+[h7-fuzz-targets/tests/seeds_wire.rs](../h7-fuzz-targets/tests/seeds_wire.rs)
+write a seed corpus for each target to `seeds/wire_<name>/`:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_wire -- --ignored
+cargo +nightly fuzz run wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz
+```

@@ -7,6 +7,7 @@
 mod backend;
 mod catalog;
 pub mod codes;
+pub mod engine;
 mod request;
 pub mod stream;
 pub mod transport;

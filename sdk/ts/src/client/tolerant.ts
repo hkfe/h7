@@ -3,9 +3,9 @@
 // not asked for, and gives the fallback for a missing value or a value of
 // the wrong type.
 
-// TODO: import `Prop` from "../replica/value.js" once the replica lands on
-// core-0.6. Until then this is a copy of the same alias.
-export type Prop = null | boolean | number | bigint | string | Uint8Array | readonly Prop[] | { readonly [key: string]: Prop }
+import type { Prop } from "../replica/value.js"
+
+export type { Prop } from "../replica/value.js"
 
 /** A dict value: string keys to values. */
 export type Dict = { readonly [key: string]: Prop }

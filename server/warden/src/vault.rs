@@ -366,18 +366,45 @@ fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
     Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX))
 }
 
+/// Why the vault refused. Messages carry no code; `code()` returns it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
-    #[error("h7/vault_bad_name: {0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
+    #[error("{0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
     BadName(String),
-    #[error("h7/vault_bad_env_key: {0:?}")]
+    #[error("{0:?} is not a valid environment variable name")]
     BadEnvKey(String),
-    #[error("h7/vault_missing: no secret named {0}")]
+    #[error("no secret named {0}")]
     Missing(String),
-    #[error("h7/vault_io: {0}")]
+    #[error("{0}")]
     Io(String),
-    #[error("h7/vault_parse: {0}")]
+    #[error("{0}")]
     Parse(String),
-    #[error("h7/vault_too_open: {0} can be read by other users; chmod 600 it")]
+    #[error("{0} can be read by other users; chmod 600 it")]
     TooOpen(String),
+}
+
+impl VaultError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "h7/vault_bad_name",
+            VaultError::BadEnvKey(_) => "h7/vault_bad_env_key",
+            VaultError::Missing(_) => "h7/vault_missing",
+            VaultError::Io(_) => "h7/vault_io",
+            VaultError::Parse(_) => "h7/vault_parse",
+            VaultError::TooOpen(_) => "h7/vault_too_open",
+        }
+    }
+
+    /// Word for word the registry's `next` for `code()` (spec 10.2: one
+    /// registry); a test holds the two together.
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "use 1 to 64 of A-Z a-z 0-9 _ - .",
+            VaultError::BadEnvKey(_) => "use a plain environment variable name",
+            VaultError::Missing(_) => "add it with h7 vault set, or check its name",
+            VaultError::Io(_) => "check that H7_HOME is writable",
+            VaultError::Parse(_) => "fix the vault file, or restore it from a backup",
+            VaultError::TooOpen(_) => "chmod 600 the vault file",
+        }
+    }
 }

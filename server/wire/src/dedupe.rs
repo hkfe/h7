@@ -11,6 +11,11 @@ use h7_kernel::{Address, MsgId};
 
 /// The last `per_sender` delivered ids of at most `max_senders` senders
 /// (keyed by `from`), least recently seen sender evicted first.
+///
+/// Single owner (`&mut`). If it is ever shared between tasks, hold one lock
+/// across `seen`, the delivery and `record`: two callers that both pass
+/// `seen` before either records deliver one id twice
+/// (tests/shuttle_models.rs).
 pub struct DedupeWindow {
     per_sender: usize,
     max_senders: usize,
