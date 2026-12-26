@@ -430,6 +430,46 @@ fn a_restart_keeps_the_count_and_the_suffix() {
     assert_full(dir.path(), rotation, &lines, LEN);
 }
 
+// A failed rotation is an Err from the write it came from, and the next
+// write that is reported Ok is really on disk. The rotation restarts on a
+// fresh, empty server.log (as after another writer rotated it) and cannot
+// move it to server.log.1, which is a folder. A failure reported as Ok, or
+// a broken file-rotate kept after the failure (it then answers Ok and
+// writes nothing), fails here.
+#[test]
+fn a_failed_rotation_is_an_err_and_the_next_ok_write_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let rotation = LogRotation {
+        max_bytes: 100,
+        files: 3,
+    };
+    let mut log = RotatingLog::open(dir.path(), rotation).unwrap();
+    // Past max_bytes: the next write rotates first.
+    log.write_all(&line(0, 0, 0, 200)).unwrap();
+    log.flush().unwrap();
+    std::fs::remove_file(dir.path().join("server.log")).unwrap();
+    let blocker = dir.path().join("server.log.1");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("keep"), b"x").unwrap();
+
+    let failed = line(0, 1, 0, 64);
+    assert!(log.write_all(&failed).is_err(), "a failed rotation was reported Ok");
+    let now = std::fs::read(dir.path().join("server.log")).unwrap_or_default();
+    assert!(now.is_empty(), "the failed write is on disk: {now:?}");
+
+    // The fresh server.log is below max_bytes, so this write needs no
+    // rotation: it must land.
+    let next = line(0, 2, 0, 64);
+    log.write_all(&next).unwrap();
+    log.flush().unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join("server.log")).unwrap(),
+        next,
+        "a write after a failed rotation was reported Ok and is not on disk"
+    );
+    assert!(blocker.join("keep").exists());
+}
+
 /// Files the two-writer race may show besides `files + 1` while rotations
 /// are in flight. `file-rotate` renames `server.log.<files>` to
 /// `.<files + 1>` and only then deletes it, and it keeps shifting while the
@@ -439,24 +479,29 @@ fn a_restart_keeps_the_count_and_the_suffix() {
 /// quarter of 62 runs and never 3; the third is headroom against flakes.
 const RACE_SLACK: usize = 3;
 
-// Two RotatingLogs on one folder, as two servers on one H7_HOME, each on
-// its own thread with small rotations. No panic escapes; each failure is
-// an Err from write; the file count stays bounded; a line reported Ok is
-// on disk unless a later rotation pruned it.
-#[test]
-fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
-    const LEN: usize = 64;
-    const PER_WRITER: usize = 20_000;
-    let dir = tempfile::tempdir().unwrap();
-    let rotation = LogRotation {
-        max_bytes: 4096,
-        files: 3,
-    };
+/// Line length in the two-writer tests.
+const TWO_WRITER_LEN: usize = 64;
+
+/// What each writer of [`two_writers`] got: the `(number, seq)` of every
+/// write reported Ok, and how many were Errs.
+type WriterResult = (Vec<(usize, u64)>, usize);
+
+/// Two `RotatingLog`s on one folder, as two servers on one H7_HOME, each
+/// on its own thread, writing `per_writer` lines of `LEN` bytes numbered
+/// by one shared `seq`. No panic may escape a writer. While they run, a
+/// watcher counts the files in the folder; returns the results and the
+/// most files seen at once.
+fn two_writers(
+    dir: &Path,
+    rotation: LogRotation,
+    per_writer: usize,
+) -> (Vec<WriterResult>, usize) {
+    const LEN: usize = TWO_WRITER_LEN;
     let seq = Arc::new(AtomicU64::new(0));
     let stop = Arc::new(AtomicBool::new(false));
     let most = Arc::new(AtomicUsize::new(0));
     let watcher = {
-        let (stop, most, path) = (stop.clone(), most.clone(), dir.path().to_owned());
+        let (stop, most, path) = (stop.clone(), most.clone(), dir.to_owned());
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 // A file can vanish between listing and reading its name.
@@ -470,13 +515,13 @@ fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
     let barrier = Arc::new(Barrier::new(2));
     let writers: Vec<_> = (0..2)
         .map(|t| {
-            let (seq, barrier, path) = (seq.clone(), barrier.clone(), dir.path().to_owned());
+            let (seq, barrier, path) = (seq.clone(), barrier.clone(), dir.to_owned());
             std::thread::spawn(move || {
                 let mut log = RotatingLog::open(&path, rotation).unwrap();
                 barrier.wait();
                 let mut ok = Vec::new();
                 let mut errs = 0usize;
-                for n in 0..PER_WRITER {
+                for n in 0..per_writer {
                     let s = seq.fetch_add(1, Ordering::SeqCst);
                     match log.write_all(&line(t, n, s, LEN)) {
                         Ok(()) => ok.push((n, s)),
@@ -488,24 +533,28 @@ fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
             })
         })
         .collect();
-    let results: Vec<(Vec<(usize, u64)>, usize)> = writers
+    let results = writers
         .into_iter()
         .map(|h| h.join().expect("a panic escaped a writer"))
         .collect();
     stop.store(true, Ordering::Relaxed);
     watcher.join().unwrap();
+    (results, most.load(Ordering::Relaxed))
+}
 
-    let most = most.load(Ordering::Relaxed);
-    assert!(
-        most <= rotation.files + 1 + RACE_SLACK,
-        "{most} files at once, cap {} plus slack {RACE_SLACK}",
-        rotation.files + 1
-    );
-    let names = names(dir.path());
+
+/// Reads what [`two_writers`] left: at most `files + 1` files, all named
+/// as rotation names them, every line whole, from a write reported Ok, and
+/// there only once. Returns `(thread, number) -> seq` for every line on
+/// disk and the seqs in the final `server.log`.
+fn read_two_writers(
+    dir: &Path,
+    rotation: LogRotation,
+    results: &[WriterResult],
+) -> (BTreeMap<(usize, usize), u64>, Vec<u64>) {
+    const LEN: usize = TWO_WRITER_LEN;
+    let names = names(dir);
     assert!(names.len() <= rotation.files + 1, "{names:?}");
-
-    // Every surviving line is whole, from a write reported Ok, and there
-    // only once.
     let mut on_disk: BTreeMap<(usize, usize), u64> = BTreeMap::new();
     let mut in_server_log = Vec::new();
     for name in &names {
@@ -517,7 +566,7 @@ fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
                     .is_some_and(|n| (1..=rotation.files).contains(&n)),
             "unexpected file {name}"
         );
-        let text = std::fs::read_to_string(dir.path().join(name)).unwrap();
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
         assert_eq!(text.len() % LEN, 0, "{name}: a line was split");
         for l in text.lines() {
             assert_eq!(l.len() + 1, LEN, "{name}: a line was split");
@@ -535,6 +584,28 @@ fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
     for &(t, n) in on_disk.keys() {
         assert!(ok[t].contains(&n), "t{t} n{n} reported Err but on disk");
     }
+    (on_disk, in_server_log)
+}
+
+// Two writers with small rotations and pruning. No panic escapes; the file
+// count stays bounded; a line reported Ok is on disk unless a later
+// rotation pruned it. Pruning drops nearly every line here, so the test
+// below, which prunes nothing, is the one that checks no Ok line is lost.
+#[test]
+fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
+    const PER_WRITER: usize = 20_000;
+    let dir = tempfile::tempdir().unwrap();
+    let rotation = LogRotation {
+        max_bytes: 4096,
+        files: 3,
+    };
+    let (results, most) = two_writers(dir.path(), rotation, PER_WRITER);
+    assert!(
+        most <= rotation.files + 1 + RACE_SLACK,
+        "{most} files at once, cap {} plus slack {RACE_SLACK}",
+        rotation.files + 1
+    );
+    let (on_disk, in_server_log) = read_two_writers(dir.path(), rotation, &results);
 
     // A line reported Ok and missing was pruned by a later rotation: it is
     // older than everything in the final server.log, which a rotation
@@ -559,4 +630,42 @@ fn two_writers_on_one_folder_fail_loudly_and_stay_bounded() {
          lines kept {}",
         on_disk.len()
     );
+}
+
+// The same race with room for every rotated file, so nothing is pruned:
+// every write reported Ok must be on disk, exactly once. A line one writer
+// appends through a handle the other renamed lands in a renamed file, not
+// a deleted one. A failed rotation that is reported Ok, or that leaves a
+// broken file-rotate answering Ok and writing nothing, loses lines here.
+#[test]
+fn two_writers_without_pruning_lose_no_line_reported_ok() {
+    const PER_WRITER: usize = 5_000; // about 150 rotations in all
+    let dir = tempfile::tempdir().unwrap();
+    let rotation = LogRotation {
+        max_bytes: 4096,
+        files: 10_000,
+    };
+    let (results, most) = two_writers(dir.path(), rotation, PER_WRITER);
+    let (on_disk, _) = read_two_writers(dir.path(), rotation, &results);
+    let lost: Vec<(usize, usize, u64)> = results
+        .iter()
+        .enumerate()
+        .flat_map(|(t, (oks, _))| oks.iter().map(move |&(n, s)| (t, n, s)))
+        .filter(|&(t, n, _)| !on_disk.contains_key(&(t, n)))
+        .collect();
+    let errs: Vec<usize> = results.iter().map(|(_, e)| *e).collect();
+    let files = names(dir.path()).len();
+    eprintln!(
+        "two writers, no pruning: errs {errs:?}, lost {}, files {files}, most at once {most}, \
+         lines kept {}",
+        lost.len(),
+        on_disk.len()
+    );
+    assert!(
+        lost.is_empty(),
+        "{} lines reported Ok are not on disk (thread, number, seq): {:?}",
+        lost.len(),
+        &lost[..lost.len().min(20)]
+    );
+    assert!(files > 50, "only {files} files: too few rotations to race");
 }
