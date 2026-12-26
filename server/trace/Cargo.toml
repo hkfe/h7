@@ -23,6 +23,7 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
+proptest.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 
