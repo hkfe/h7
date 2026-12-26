@@ -142,6 +142,8 @@ test.skipIf(!SERVER)("the model Claude picks for a new thread is kept for the ne
 
     await app.session.startNew(cwd)
     await runs(2)
+    // The record that has the chat's id comes just before the event that names the model.
+    await until(() => keptModel() !== undefined, "the model to be kept")
     expect(app.session.info?.model).toBeTruthy()
     expect(keptModel()).toEqual({ model: app.session.info!.model!, backend: "" })
   } finally {
