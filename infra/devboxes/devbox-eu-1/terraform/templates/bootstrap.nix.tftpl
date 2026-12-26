@@ -14,6 +14,14 @@
   # swap file is only a safety net while nixos-infect and the first switch run.
   swapDevices = [ { device = "/var/lib/swapfile"; size = 4096; } ];
 
+  # nixos-infect leaves /etc/NIXOS_LUSTRATE for the first boot: only the
+  # scripted stage 1 acts on it, moving Ubuntu's root to /old-root. With the
+  # systemd stage 1 Ubuntu's /etc stays, its units shadow NixOS's, and the
+  # switch below never runs. nixos_channel (25.11) still has the scripted
+  # one; this keeps it on. The flake's 26.11 config, after the switch, uses
+  # the systemd stage 1, with nothing left to lustrate.
+  boot.initrd.systemd.enable = false;
+
   virtualisation.hypervGuest.enable = true;
   boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" ];
 

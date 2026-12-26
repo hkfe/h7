@@ -67,9 +67,9 @@ variable "nixos_infect_rev" {
 }
 
 variable "nixos_channel" {
-  description = "Channel nixos-infect installs before the first switch to the flake."
+  description = "Channel nixos-infect installs before the first switch to the flake. Not 26.05 or later: nixos-infect needs the scripted stage 1 to act on /etc/NIXOS_LUSTRATE, which 26.11 removed and 26.05 turns off by default. Same as h7-devbox."
   type        = string
-  default     = "nixos-26.11"
+  default     = "nixos-25.11"
 }
 
 variable "nixos_flake" {
