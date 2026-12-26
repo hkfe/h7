@@ -39,7 +39,7 @@ fn load_reads_a_file_and_names_a_missing_one() {
     assert_eq!(BackendManifest::load(&path).unwrap().backend.id, "api");
     let missing = BackendManifest::load(Path::new("no/such/backend.toml")).unwrap_err();
     assert!(matches!(missing, ManifestError::Io { .. }));
-    assert_eq!(missing.code(), "h7/backend_manifest");
+    assert_eq!(h7_errors::Coded::code(&missing).as_str(), "h7/backend_manifest");
 }
 
 #[test]
@@ -209,7 +209,10 @@ fn bad_install_versions_are_refused_so_the_check_cannot_fail_open() {
         "checked_version = \"latest\"",
     );
     assert!(matches!(err(&checked), ManifestError::BadInstall { .. }));
-    assert_eq!(err(&checked).code(), "h7/backend_manifest");
+    assert_eq!(
+        h7_errors::Coded::code(&err(&checked)).as_str(),
+        "h7/backend_manifest"
+    );
     let inverted = FULL.replace("min_version = \"2.1.346\"", "min_version = \"2.2.0\"");
     assert!(matches!(err(&inverted), ManifestError::BadInstall { why } if why.contains("above")));
     let no_program = FULL.replace("program = \"claude\"", "program = \" \"");

@@ -192,7 +192,10 @@ fn bad_turns_are_refused_with_a_code() {
     assert!(matches!(&error, BuildError::ToolSchema { name, .. } if name == "t"));
     // The SDK's reason is kept as the source, not flattened into text.
     assert!(std::error::Error::source(&error).is_some());
-    assert_eq!(BuildError::NoMessages.code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::NoMessages).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
@@ -234,7 +237,10 @@ fn empty_messages_and_empty_text_are_refused() {
         is_error: false,
     }])]);
     assert!(build(&quiet).is_ok());
-    assert_eq!(BuildError::EmptyMessage(0).code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::EmptyMessage(0)).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
@@ -274,4 +280,12 @@ fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
     );
     assert_eq!(blocks[1], server_call);
     assert_eq!(blocks[2]["text"], "Found it.");
+}
+
+#[test]
+fn a_build_error_is_coded() {
+    let e = BuildError::NoMessages;
+    assert_eq!(h7_errors::Coded::code(&e), codes::typed::API_REQUEST);
+    assert_eq!(h7_errors::Coded::code(&e).as_str(), codes::API_REQUEST);
+    assert!(h7_errors::Coded::next_step(&e).is_some());
 }
