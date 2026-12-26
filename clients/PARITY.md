@@ -22,7 +22,7 @@ lists these ids, sorted:
 | `call:<key>.<name>` | `[calls.<name>]` | |
 | `remote:<key>.<name>` | `[remotes.<name>]` | Any direction. |
 | `option-kind:<value>` | each value of the `OptionKind` enum | How to draw an unknown kind is up to each client, so each says which kinds it draws. |
-| `action:<id>` | the schema's action registry | Added once the schema has an action registry (not yet). |
+| `action:<key>.<name>` | `[actions.<name>]` (the action-id registry) | The shared action ids clients bind keys to. |
 
 A file without `[service]` holds only shared errors and adds nothing.
 
@@ -65,7 +65,7 @@ it creates the file if it does not exist yet. All commands take `--root`
 ## When the schema changes
 
 A PR that adds, renames or removes a replicated node, call, remote, action or
-Option kind changes the ledger, so every client's `parity.toml` goes stale.
+Option kind value changes the ledger, so every client's `parity.toml` goes stale.
 In the same PR, run:
 
 ```

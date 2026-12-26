@@ -55,6 +55,19 @@ version = "1.0.0"
 values = { choice = 1, toggle = 2 }
 """
 
+# The action registry format the schema track names: [actions.<name>]
+# with label and doc in a service file; the id is <key>.<name>.
+UI = """
+[service]
+name = "Ui"
+key = "ui"
+version = "1.0.0"
+
+[actions.open_palette]
+label = "Open the command palette"
+doc = "Shows every command."
+"""
+
 NOTES_IDS = ["call:notes.add", "node:notes.Pinboard", "remote:notes.drafting"]
 
 
@@ -101,6 +114,7 @@ class LedgerTest(unittest.TestCase):
             ("service entries", {"notes.toml": NOTES}, NOTES_IDS),
             ("shared errors file adds nothing", {"errors.toml": SHARED_ERRORS}, []),
             ("OptionKind values", {"options.toml": OPTIONS}, ["option-kind:choice", "option-kind:toggle"]),
+            ("actions", {"ui.toml": UI}, ["action:ui.open_palette"]),
             (
                 "files together, sorted",
                 {"notes.toml": NOTES, "errors.toml": SHARED_ERRORS, "options.toml": OPTIONS},

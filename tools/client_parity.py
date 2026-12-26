@@ -13,13 +13,13 @@ cargo). Item ids, sorted:
   skipped. The ledger also keeps the node's path and doc for people.
 - ``call:<key>.<name>``: every ``[calls.<name>]``.
 - ``remote:<key>.<name>``: every ``[remotes.<name>]``, in any direction.
+- ``action:<key>.<name>``: every ``[actions.<name>]`` (the action-id
+  registry clients bind keys to; ``label`` and ``doc`` per action).
 - ``option-kind:<value>``: every value of an enum named ``OptionKind``,
   once the schema declares one. How to draw an unknown kind is up to each
   client, so each client says which kinds it draws.
 
 Files without ``[service]`` hold only shared errors and add nothing.
-``action:<id>`` items join the ledger once the schema has an action
-registry; it has none yet, so there is nothing to read.
 
 Each client marks the ledger in ``clients/<name>/parity.toml``::
 
@@ -125,6 +125,8 @@ def build_ledger(root: Path) -> list[Item]:
             found.append(Item(f"call:{key}.{name}", "call", _doc(call)))
         for name, remote in _section(data, "remotes").items():
             found.append(Item(f"remote:{key}.{name}", "remote", _doc(remote)))
+        for name, action in _section(data, "actions").items():
+            found.append(Item(f"action:{key}.{name}", "action", _doc(action)))
         option_kind = _section(data, "enums").get("OptionKind")
         if isinstance(option_kind, dict):
             for value in _section(option_kind, "values"):
