@@ -88,10 +88,10 @@ pub enum ClientMessage {
         /// twice: the reply says what became of the first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         send_id: Option<String>,
-        /// Steer (`ctrl+enter`): write it into the running turn where
-        /// the CLI takes it and the main agent waits on an approval;
-        /// else it goes first in the queue, and a notice says so. Idle,
-        /// it is sent as any message.
+        /// Steer (`ctrl+enter`): it goes ahead of the queued messages.
+        /// Any message goes into the running turn where the agent takes
+        /// one; where this one cannot, a notice says that it is first in
+        /// the queue. Idle, it is sent as any message.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[cfg_attr(test, ts(as = "Option<bool>", optional))]
         steer: bool,

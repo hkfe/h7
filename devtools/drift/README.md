@@ -47,32 +47,24 @@ once.
 A scenario with `steer = "..."` sends that user line while the turn
 waits on its first tool request, before H7 answers it. The answer waits
 until the CLI has been quiet for 2 seconds, as a user takes a moment.
-The line must ask for the word `pineapple`. The report adds `steer: <name>: proven` when
-the run has one result whose text has the word (the CLI took the line
-into the running turn), and `not proven` otherwise (for example two
-results: it answered the line as a turn of its own). After the last
+The line must ask for the word `pineapple`. After the last
 expected result stdin stays open until the CLI has been quiet for 15
 seconds, as H7 keeps it open, so a turn the steered line starts only
-then is counted too. While
-`STEER_SINCE` is `None` this does not change the exit code. Once it is
-set, H7 steers that version and every later one, so `not proven` is
-reported as `breaking` (exit 1): turn steering off (`STEER_SINCE = None`)
-until a newer recording proves it again.
+then is recorded too.
 
 With `stop = true` as well, the recorder sends an `interrupt` right
 after the answer, as No or Esc on the card does in the TUI (Ctrl+C on
 the card says no first too). The scenario needs a second message, sent
 after the stopped turn ends, that asks for the steered line's word and
-does not name it. That run is proven when it has exactly two results
-and the second names the word: the steered line starts no turn of its
-own after the stop, and it was not lost.
+does not name it.
 
-H7 steers Claude Code only after both are proven. To turn it on, promote
-reviewed `steer_mid_turn.jsonl` and `steer_then_stop.jsonl` recordings to
-`server/h7-claude/tests/fixtures/steer.jsonl` and `steer_stop.jsonl`,
-and set `STEER_SINCE` in `server/h7-claude/src/steer.rs` to the version
-they were recorded with. `cargo test -p h7-claude --test steer` replays
-them and fails if they do not prove it.
+H7 keeps count of the turns by what the CLI says of the line
+(`command_lifecycle`): it was read, in the running turn or in one of its
+own after that turn's end, or dropped. A recording in which it does not
+say so, or whose last reply does not have the word, is `breaking`
+(exit 1). To renew the fixtures, promote reviewed recordings to
+`server/h7-claude/tests/fixtures/steer*.jsonl`; the tests in
+`server/h7-claude/src/steer.rs` replay them.
 
 `steer_at = "running"` sends the line 1.5 seconds after the tool was
 allowed, and `steer_at = "replying"` at the reply's first words; with

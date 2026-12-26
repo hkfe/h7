@@ -29,7 +29,7 @@ function hintOf({ session, composer, sends }: App): string {
   if (sends.clearing) return "Going to a new thread"
   if (composer.editing) return "Esc keeps the queued message as it was"
   if (!session.info) return "Ask h7 to change, explain or run something"
-  if (session.cards.length > 0) return "Claude waits for your answer: what you send now is queued"
+  if (session.cards.length > 0) return "Claude waits for your answer: what you send now is read after it"
   if (composer.goesOn) return "Enter goes on with the turn that was cut"
   return "Reply, / for commands, @ for files"
 }

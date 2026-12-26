@@ -352,9 +352,24 @@ fn line_entries(value: &Value) -> Vec<Entry> {
         "queue-operation" => tasks_ended(value["content"].as_str().unwrap_or_default()),
         // Read by Claude in the middle of a turn.
         "attachment" if value["attachment"]["type"] == "queued_command" => {
-            tasks_ended(value["attachment"]["prompt"].as_str().unwrap_or_default())
+            mid_turn(&value["attachment"])
         }
         _ => Vec::new(),
+    }
+}
+
+/// What Claude read in the middle of a turn: the ends of tasks, or what the
+/// user wrote meanwhile. Text from anyone else (another session, a plugin
+/// of the CLI's) has an `origin` that says so.
+fn mid_turn(read: &Value) -> Vec<Entry> {
+    let text = content_text(&read["prompt"]);
+    let ended = tasks_ended(&text);
+    let typed = read["commandMode"] == "prompt"
+        && read["isMeta"] != true
+        && matches!(read["origin"]["kind"].as_str(), None | Some("human"));
+    match ended.is_empty() && typed && !text.trim().is_empty() {
+        true => vec![Entry::User(text)],
+        false => ended,
     }
 }
 

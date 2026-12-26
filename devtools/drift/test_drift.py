@@ -503,115 +503,76 @@ print(json.dumps({"type": "control_request", "request_id": "r",
                   "request": {"subtype": "can_use_tool", "tool_name": "Bash",
                               "input": {"command": "echo one"}}}), flush=True)
 steered = json.loads(input())
-print(json.dumps({"type": "system", "subtype": "steered"}), flush=True)
+def tell(ref, state):
+    print(json.dumps({"type": "command_lifecycle", "command_uuid": ref, "state": state}), flush=True)
+tell("first", "queued")
+tell(steered["uuid"], "queued")
 spoke = time.monotonic()
 reply = json.loads(input())
 assert time.monotonic() - spoke >= 0.2, "answered before the CLI was quiet"
 assert steered["type"] == "user" and reply["type"] == "control_response"
 text = "done, " + steered["message"]["content"].split()[-1].strip(".")
-for _ in range(RESULTS):
+for turn in range(RESULTS):
+    if TELLS and turn == RESULTS - 1:
+        tell(steered["uuid"], "started")
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                       "result": text, "usage": {}}), flush=True)
 """
 
-    def steer_record(self, results):
+    def steer_record(self, results, tells=True):
         scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
                     "steer": "Also end with the word pineapple."}
-        self.claude.write_text(self.STEERED.replace("RESULTS", str(results)), encoding="utf-8")
+        fake = self.STEERED.replace("RESULTS", str(results)).replace("TELLS", str(tells))
+        self.claude.write_text(fake, encoding="utf-8")
         with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
             return self.record("steer_mid_turn")
 
-    def test_a_steered_line_answered_in_the_same_turn_proves_steering(self):
-        status, report = self.steer_record(1)
-        self.assertIn("steer: steer_mid_turn: proven", report)
-        self.assertNotIn("inconclusive", report)
-        self.assertNotIn("exited with status", report)
+    def test_a_line_read_in_the_turn_or_after_it_is_followed(self):
+        for results in (1, 2):
+            with self.subTest(results=results):
+                status, report = self.steer_record(results)
+                self.assertNotIn("breaking: steer", report)
+                self.assertNotIn("inconclusive", report)
+                self.assertNotIn("exited with status", report)
 
-    # Steered, then No and Esc: denied, then stopped. The stopped turn's
-    # end and the follow-up's prove the steered line starts no turn of its
-    # own; the follow-up's reply naming the word proves it was kept.
+    def test_a_cli_that_does_not_say_when_it_reads_the_line_breaks(self):
+        status, report = self.steer_record(1, tells=False)
+        self.assertEqual(status, 1, report)
+        self.assertIn("breaking: steer: steer_mid_turn", report)
+
+    # Steered, then No and Esc: denied, then stopped; the line is dropped or
+    # read in a turn of its own, and the follow-up's reply says it was kept.
     STOPPED = STEERED.split("assert steered")[0] + """
 stop = json.loads(input())
 assert reply["response"]["response"]["behavior"] == "deny"
 assert stop["type"] == "control_request" and stop["request"]["subtype"] == "interrupt"
-for _ in range(RESULTS):
-    print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
-                      "usage": {}}), flush=True)
+print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                  "usage": {}}), flush=True)
+tell(steered["uuid"], "STATE")
 follow = json.loads(input())
 assert follow["type"] == "user" and follow["message"]["content"] == "which word?"
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": "WORD", "usage": {}}), flush=True)
 """
 
-    def stop_record(self, results, word="pineapple"):
+    def stop_record(self, state, word="pineapple"):
         scenario = {"messages": ["run it", "which word?"], "tools": {"Bash": "deny"},
                     "steer": "Also end with the word pineapple.", "stop": True}
-        fake = self.STOPPED.replace("RESULTS", str(results)).replace("WORD", word)
+        fake = self.STOPPED.replace("STATE", state).replace("WORD", word)
         self.claude.write_text(fake, encoding="utf-8")
         with mock.patch.object(drift, "load_scenarios", return_value={"steer_then_stop": scenario}):
             return self.record("steer_then_stop")
 
-    def test_a_steered_turn_denied_and_stopped_must_end_once(self):
-        _, report = self.stop_record(1)
-        self.assertIn("steer: steer_then_stop: proven", report)
-        self.assertNotIn("inconclusive", report)
-        _, report = self.stop_record(2)
-        self.assertIn("steer: steer_then_stop: not proven", report)
+    def test_a_steered_turn_denied_and_stopped_is_followed(self):
+        for state in ("started", "cancelled"):
+            with self.subTest(state=state):
+                _, report = self.stop_record(state)
+                self.assertNotIn("breaking: steer", report)
+                self.assertNotIn("inconclusive", report)
 
-    def test_a_steered_line_lost_on_the_stop_proves_nothing(self):
-        _, report = self.stop_record(1, word="no idea")
-        self.assertIn("steer: steer_then_stop: not proven", report)
-
-    # A CLI that answers the steered line in a turn of its own only while
-    # stdin stays open: the recorder keeps it open after the last result,
-    # as H7 does, so that turn is counted.
-    LATE = STEERED.replace("RESULTS", "1") + """
-import threading
-rest = threading.Thread(target=sys.stdin.read, daemon=True)
-rest.start()
-rest.join(0.2)
-if rest.is_alive():
-    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                      "result": "pineapple", "usage": {}}), flush=True)
-    rest.join()
-"""
-
-    def test_a_turn_for_the_steered_line_after_the_last_result_is_counted(self):
-        self.claude.write_text(self.LATE, encoding="utf-8")
-        scenario = {"messages": ["run it"], "tools": {"Bash": "allow"},
-                    "steer": "Also end with the word pineapple."}
-        with mock.patch.object(drift, "load_scenarios", return_value={"steer_mid_turn": scenario}):
-            _, report = self.record("steer_mid_turn")
-        self.assertIn("steer: steer_mid_turn: not proven", report)
-        self.assertNotIn("inconclusive", report)
-
-    def test_a_steered_line_answered_as_a_turn_of_its_own_proves_nothing(self):
-        _, report = self.steer_record(2)
-        self.assertIn("steer: steer_mid_turn: not proven", report)
-
-    def test_not_proven_is_drift_once_h7_steers(self):
-        with mock.patch.object(drift, "steer_since", return_value="2.1.353"):
-            status, report = self.steer_record(2)
-            self.assertEqual(status, 1)
-            self.assertIn("breaking: steer: steer_mid_turn: not proven", report)
-            status, report = self.steer_record(1)
-            self.assertIn("steer: steer_mid_turn: proven", report)
-        with mock.patch.object(drift, "steer_since", return_value=None):
-            status, report = self.steer_record(2)
-            self.assertNotIn("breaking: steer", report)
-
-    def test_steer_since_reads_steer_rs(self):
-        text = drift.STEER_RS.read_text(encoding="utf-8")
-        self.assertIn("pub const STEER_SINCE", text)
-        if "STEER_SINCE: Option<&str> = None;" in text:
-            self.assertIsNone(drift.steer_since())
-        else:
-            self.assertIsNotNone(drift.steer_since())
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "steer.rs"
-            path.write_text('pub const STEER_SINCE: Option<&str> = Some("2.1.353");\n', encoding="utf-8")
-            with mock.patch.object(drift, "STEER_RS", path):
-                self.assertEqual(drift.steer_since(), "2.1.353")
+    def test_a_steered_line_lost_on_the_stop_breaks(self):
+        _, report = self.stop_record("cancelled", word="no idea")
+        self.assertIn("breaking: steer: steer_then_stop", report)
 
     def test_a_steer_scenario_needs_the_marker_word(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -655,7 +616,6 @@ print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
 """, tools={"Bash": "allow"}, steer_at="running")
         self.assertIn("steer: steer_at: end(success, waiting=0, word)", report)
         self.assertNotIn("inconclusive", report)
-        self.assertNotIn("proven", report)
 
     def test_a_line_in_a_running_tool_is_followed_by_the_stop(self):
         status, report = self.at_record(self.RUNNING + """

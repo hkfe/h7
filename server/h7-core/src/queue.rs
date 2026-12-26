@@ -313,6 +313,15 @@ impl Queue {
         Ok(item)
     }
 
+    /// Takes item `id` out, whatever its rev: the agent has it.
+    pub fn take(&mut self, id: &str) -> Option<Arc<Item>> {
+        let at = self.items.iter().position(|item| item.id == id)?;
+        let item = self.items.remove(at)?;
+        self.going.remove(&item.id);
+        self.settle();
+        Some(item)
+    }
+
     /// Whether a message sent with `send_id` waits here.
     pub fn has_send(&self, send_id: &str) -> bool {
         (self.items.iter()).any(|item| item.send_id.as_deref() == Some(send_id))

@@ -6,8 +6,10 @@
 "system|subtype=init" = [
     "session_id", "model", "permissionMode", "cwd",
     "tools", "tools[]", "mcp_servers", "mcp_servers[]", "mcp_servers[].name",
-    "slash_commands", "slash_commands[]"
+    "slash_commands", "slash_commands[]", "capabilities", "capabilities[]"
 ]
+# What became of a user line written into a running turn (steer.rs).
+"command_lifecycle" = ["type", "state", "command_uuid"]
 "system|subtype=compact_boundary" = [
     "compact_metadata", "compact_metadata.pre_tokens", "compact_metadata.post_tokens"
 ]

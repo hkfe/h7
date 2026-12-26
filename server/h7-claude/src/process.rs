@@ -10,7 +10,6 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -21,6 +20,7 @@ use h7_backend::{Approval, Event};
 use serde_json::{Value, json};
 
 use crate::parse::Parser;
+use crate::steer::Steering;
 use crate::wire;
 use crate::workflow::Workflows;
 
@@ -321,9 +321,9 @@ pub struct Claude {
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
     next_request: u64,
-    /// Whether this launch takes a user line mid-turn: false until the
-    /// steer probe answers ([`crate::ClaudeBackend`] asks it).
-    steers: Arc<AtomicBool>,
+    /// Shared with the stdout reader, which learns whether this launch
+    /// takes a user line mid-turn and what becomes of each.
+    steering: Arc<Steering>,
 }
 
 impl Claude {
@@ -374,6 +374,7 @@ impl Claude {
         });
         let mut parser = Parser::with_context(launch.context_tokens)
             .learning([Some(&launch.program), launch.named.as_ref()]);
+        let steering = parser.steering();
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
@@ -387,7 +388,7 @@ impl Claude {
         let claude = Claude {
             stdin: Arc::clone(&stdin),
             next_request: 0,
-            steers: Arc::default(),
+            steering,
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
@@ -462,14 +463,27 @@ impl Claude {
         self.reply(wire::answer(request_id, input, answers))
     }
 
-    /// Whether this launch takes a user line mid-turn (see `steer.rs`).
+    /// Whether this launch takes a user line mid-turn (see `steer.rs`):
+    /// false until its `init` line, which comes with the first turn.
     pub fn steers(&self) -> bool {
-        self.steers.load(Ordering::Relaxed)
+        self.steering.on()
     }
 
-    /// Where the steer probe's answer for this launch goes.
-    pub(crate) fn steering(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.steers)
+    /// Writes a user line into the running turn, known by `uuid`: what
+    /// becomes of it comes as [`Event::Steered`].
+    pub fn steer(
+        &mut self,
+        uuid: &str,
+        text: &str,
+        images: &[h7_backend::Image],
+    ) -> io::Result<()> {
+        // First: the answer can come before `write` returns.
+        self.steering.wrote(uuid);
+        let sent = self.write(wire::steered_message(uuid, text, images));
+        if sent.is_err() {
+            self.steering.settled(uuid);
+        }
+        sent
     }
 
     /// Closes stdin: the CLI finishes its turn and exits.
@@ -478,7 +492,11 @@ impl Claude {
     }
 
     pub fn interrupt(&mut self) -> io::Result<()> {
-        self.request(Queue::Reply, json!({"subtype": "interrupt"}))
+        let mut request = json!({"subtype": "interrupt"});
+        if self.steering.drops_now() {
+            request["cancel_queued"] = json!(true);
+        }
+        self.request(Queue::Reply, request)
     }
 
     pub fn set_model(&mut self, model: &str) -> io::Result<()> {
@@ -775,13 +793,8 @@ fn help_text_in(
     cli_text_in(program, "--help", env, cwd)
 }
 
-/// What `program <arg>` prints (`--help`, `--version`); `None` as for
-/// [`help_text`].
-pub(crate) fn cli_text(program: &Path, arg: &str) -> Option<String> {
-    cli_text_in(program, arg, &BTreeMap::new(), &std::env::temp_dir())
-}
-
-/// [`cli_text`] in a thread's environment `env` and folder `cwd`.
+/// What `program <arg>` prints in a thread's environment `env` and folder
+/// `cwd`; `None` as for [`help_text`].
 fn cli_text_in(
     program: &Path,
     arg: &str,

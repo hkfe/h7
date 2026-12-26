@@ -67,6 +67,16 @@
 //! `--help` adds a line to that file once it has answered: the name it
 //! runs as (`old-claude` for a copy by that name).
 //!
+//! With `fake-claude.steer` in the folder it takes messages in the middle
+//! of a turn as Claude Code 2.1.358 does (recorded: h7-claude's `steer*`
+//! fixtures): it says `msg_lifecycle_v1` in its `init` line, and tells what
+//! becomes of each user line that has a `uuid` with `command_lifecycle`
+//! lines. One read while a request waits for its answer is `queued`, then
+//! `started` in the same turn once that is answered; an `interrupt` with
+//! `cancel_queued` before that has it `cancelled`, a plain one leaves it
+//! for a turn of its own, as does a turn that ends first. Without the file
+//! the `init` line does not say so, whatever the script has.
+//!
 //! With `--mcp-config <file>` it reads the file as the real CLI does: one
 //! that is missing, or not JSON with an `mcpServers` object, exits 1 with
 //! the reason on stderr. A good one is copied, parsed, to
@@ -257,6 +267,10 @@ struct Fake {
     /// What the chat cost at the last `result` line sent: the CLI reports
     /// the total of its process.
     cost: f64,
+    /// User lines read in the middle of a turn that the turn has not taken.
+    steered: Vec<Value>,
+    /// An `interrupt` came since the turn's last step.
+    stopped: bool,
     store: Store,
 }
 
@@ -357,6 +371,19 @@ impl Store {
     }
 }
 
+/// Whether it takes messages in the middle of a turn.
+fn steers() -> bool {
+    std::path::Path::new("fake-claude.steer").exists()
+}
+
+/// Tells what became of user line `line`, if it has a `uuid`.
+fn tell_state(line: &Value, state: &str) {
+    if let Some(uuid) = line["uuid"].as_str() {
+        let told = json!({"type": "command_lifecycle", "command_uuid": uuid, "state": state});
+        emit(&told.to_string());
+    }
+}
+
 impl Fake {
     /// Reads one stdin line, logging it. `None` at end of input.
     fn read(&mut self) -> Option<Value> {
@@ -382,10 +409,33 @@ impl Fake {
     /// Reads until a line of type `wanted` arrives, answering H7's control
     /// requests on the way. `false` at end of input.
     fn wait_for(&mut self, wanted: &str) -> bool {
+        // Steered into a turn that was stopped or ended first: its own now.
+        if wanted == "user" && !self.steered.is_empty() {
+            self.last = self.steered.remove(0);
+            tell_state(&self.last, "started");
+            return true;
+        }
         while let Some(value) = self.read() {
             let kind = value["type"].as_str().unwrap_or_default();
             if kind == "control_request" {
                 answer_control(&value);
+                if value["request"]["subtype"] == "interrupt" {
+                    self.stopped = true;
+                    if value["request"]["cancel_queued"] == true {
+                        for line in self.steered.drain(..) {
+                            tell_state(&line, "cancelled");
+                        }
+                    }
+                }
+            }
+            if kind == "user" && steers() {
+                tell_state(&value, "queued");
+                if wanted == "user" {
+                    tell_state(&value, "started");
+                } else {
+                    self.steered.push(value);
+                    continue;
+                }
             }
             if kind == wanted {
                 self.last = value;
@@ -393,6 +443,17 @@ impl Fake {
             }
         }
         false
+    }
+
+    /// The turn takes its next step: it reads what was steered into it,
+    /// unless it was stopped.
+    fn step(&mut self) {
+        if !std::mem::take(&mut self.stopped) {
+            for line in self.steered.drain(..) {
+                self.store.user(&line);
+                tell_state(&line, "started");
+            }
+        }
     }
 
     /// Reads until a message the script has to answer: the turns of
@@ -592,11 +653,19 @@ impl Launched {
 
     /// `line`, changed if it is an `init` line.
     fn report(&self, line: &str) -> String {
-        if self.mode.is_none() && self.chat.is_none() {
+        const TELLS: &str = "msg_lifecycle_v1";
+        let as_is = self.mode.is_none() && self.chat.is_none() && !steers();
+        if as_is && !line.contains(TELLS) {
             return line.to_string();
         }
         match serde_json::from_str::<Value>(line) {
             Ok(mut value) if is_init(&value) => {
+                if let Some(can) = value.get_mut("capabilities").and_then(Value::as_array_mut) {
+                    can.retain(|c| c != TELLS);
+                }
+                if steers() {
+                    value["capabilities"] = json!([TELLS, "interrupt_cancel_queued_v1"]);
+                }
                 if let Some(mode) = &self.mode {
                     value["permissionMode"] = json!(mode);
                 }
@@ -760,6 +829,8 @@ fn main() {
         init: None,
         chat: Value::Null,
         cost: 0.0,
+        steered: Vec::new(),
+        stopped: false,
         store: Store::new(),
     };
     if let Some(log) = &mut fake.log {
@@ -865,6 +936,7 @@ fn main() {
                 }
             }
             asked = 0;
+            fake.step();
         }
     }
     if std::path::Path::new("fake-claude.exit").exists() {

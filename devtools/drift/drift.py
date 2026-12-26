@@ -26,8 +26,6 @@ ROOT = HERE.parents[1]
 READS = HERE / "reads.toml"
 SCENARIOS = HERE / "scenarios.toml"
 FIXTURES = ROOT / "server/h7-claude/tests/fixtures"
-STEER_RS = ROOT / "server/h7-claude/src/steer.rs"
-STEER_SINCE = re.compile(r'pub const STEER_SINCE: Option<&str> = Some\("([^"]+)"\);')
 OUT = HERE / "out"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VERSION_TIMEOUT = 15
@@ -727,23 +725,25 @@ def steer_story(lines):
     return " > ".join(story)
 
 
-def steer_since():
-    # The version H7 steers from (steer.rs STEER_SINCE), or None while off.
-    found = STEER_SINCE.search(STEER_RS.read_text(encoding="utf-8"))
-    return found.group(1) if found else None
-
-
-def steer_proven(lines, scenario):
-    # One turn that answered the steered line; see steer.rs `proven`.
-    # With stop, the stopped turn and the follow-up's: the steered line, a
-    # denial and a stop start no turn of their own, and the follow-up's
-    # reply names the word, so the line was not lost (steer.rs `stops`).
-    results = [line for line in lines if line.get("type") == "result"]
-    expected = 2 if scenario.get("stop") else 1
-    last = results[-1] if results else {}
-    return (len(results) == expected and last.get("is_error") is not True
-            and isinstance(last.get("result"), str)
-            and STEER_MARKER in last["result"].lower())
+def steer_followed(lines):
+    # What H7 stands on (server/h7-claude/src/steer.rs): the CLI says of the
+    # steered line, the second message, that it was read or dropped, and a
+    # turn's end before that is followed by another. The last reply names
+    # the word: the line was not lost.
+    queued, settled, owed = [], False, False
+    last = {}
+    for line in lines:
+        if line.get("type") == "command_lifecycle":
+            ref, state = line.get("command_uuid"), line.get("state")
+            if state == "queued":
+                queued.append(ref)
+            elif len(queued) > 1 and ref == queued[1] and state in ("started", "cancelled"):
+                settled, owed = True, state == "started" and owed
+        elif line.get("type") == "result":
+            last = line
+            owed = len(queued) > 1 and not settled
+    return (settled and not owed and last.get("is_error") is not True
+            and STEER_MARKER in str(last.get("result", "")).lower())
 
 
 def sampled_paths(entries, observed, optional):
@@ -848,18 +848,9 @@ def record(args):
         issues.extend(("inconclusive", f"{name}: {problem}") for problem in problems)
         if scenario.get("steer") is not None:
             issues.append(("steer", f"{name}: {steer_story(lines)}"))
-        # The others are not what STEER_SINCE stands on: only their story.
-        if scenario.get("steer") is not None and scenario.get("steer_at", "request") == "request":
-            what = ("two results, the follow-up's naming the steered line's word"
-                    if scenario.get("stop") else "one result that answers the steered line")
-            if steer_proven(lines, scenario):
-                issues.append(("steer", f"{name}: proven ({what})"))
-            elif steer_since() is None:
-                issues.append(("steer", f"{name}: not proven ({what})"))
-            else:
-                # H7 steers this version and later: not proven is drift.
-                issues.append(("breaking", f"steer: {name}: not proven, but H7 steers this CLI; "
-                               "set STEER_SINCE to None or record a new fixture"))
+            if not steer_followed(lines):
+                issues.append(("breaking", f"steer: {name}: the CLI no longer says when it reads a line "
+                               "written into a running turn, so H7 loses count of its turns"))
 
     denied = any("deny" in s["tools"].values() for s in scenarios.values())
     changes = recording_changes(old, list(read_lines(files)), denied)

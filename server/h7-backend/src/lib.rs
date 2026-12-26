@@ -19,7 +19,7 @@ mod tool_view;
 pub mod tree;
 mod types;
 
-pub use backend::{Backend, Driver, Launch, McpServer, Probe, Written, without_suffix};
+pub use backend::{Backend, Driver, Launch, McpServer, Probe, Written, message_id, without_suffix};
 pub use caps::{AskKind, Caps, Effort, Gate, QUESTION_TOOL, Subagents, Thinking};
 pub use catalog::{Catalog, H7Mode, ModeInfo, ModelInfo};
 pub use event::{Event, Level, Limits, Question, QuestionOption};

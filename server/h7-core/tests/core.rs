@@ -1229,39 +1229,44 @@ fn a_queued_message_moves_and_send_now_puts_it_first_while_a_turn_runs() {
     session.close();
 }
 
-// The real CLI's steer recording (2.1.353), replayed. Steering stays off
-// (`STEER_SINCE` is `None`: a steered line comes back as a turn of its own
-// after a stop), so the steered line goes first in the queue, says so, and
-// is sent when the recorded turn ends.
+/// The session once no turn runs.
+fn idle(session: &h7_core::Session) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.status().busy {
+        assert!(std::time::Instant::now() < deadline, "still busy");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// Through the driver to a `claude` that takes messages mid-turn: sent
+// while the turn waits on a request, a message is read in that turn once
+// it is answered, and sent once.
 #[test]
-fn the_recorded_steer_turn_replays_and_a_steer_waits_for_its_end() {
+fn a_message_is_read_in_the_running_turn() {
     let world = World::new();
-    let dir = world.folder("steer_replay", "steer.jsonl");
+    let dir = asking_folder(&world, "steer_turn", 2);
+    fs::write(dir.join("fake-claude.steer"), "").unwrap();
     let session = world.core.open(Open::New(dir.clone())).unwrap();
     let events = session.subscribe();
-    session
-        .send("Use Bash once to run 'echo one > one.txt'. Then reply done.")
-        .unwrap();
+    session.send("start").unwrap();
     let asked = until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
-    let line = "One more thing: end your reply with the word pineapple.";
-    session.steer_with(line, &[]).unwrap();
-    until(
-        &events,
-        |e| matches!(e, Event::Notice { text, .. } if text.starts_with("Queued first")),
+    session
+        .deliver("also the docs", &[], Some("s1"), true, false)
+        .unwrap();
+    assert_eq!(queued(&session)[0].2, "also the docs");
+    let Some(Event::ApprovalNeeded { request_id, .. }) = asked.last() else {
+        unreachable!()
+    };
+    session.approve(request_id, Approval::Allow).unwrap();
+    let turn = until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    assert!(
+        (turn.iter())
+            .any(|e| matches!(e, Event::UserMessage { text, .. } if text == "also the docs"))
     );
-    assert_eq!(queued(&session)[0].2, line);
-    allow_and_end(&session, &events, &asked);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while sent_texts(&dir).len() < 2 && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(
-        sent_texts(&dir),
-        [
-            "Use Bash once to run 'echo one > one.txt'. Then reply done.",
-            line
-        ]
-    );
+    idle(&session);
+    assert!(queued(&session).is_empty());
+    assert_eq!(sent_texts(&dir), ["start", "also the docs"]);
+    assert!(session.take_fates().contains(&Fate::Steered("s1".into())));
     session.close();
 }
 

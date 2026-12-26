@@ -20,7 +20,7 @@ messages = ["Use AskUserQuestion once to ask which color I prefer, Blue or Green
 tools.AskUserQuestion = "allow"
 
 # Steering: the steer line goes in while the turn waits on its Bash
-# request. Proven when one result answers it (server/h7-claude/src/steer.rs).
+# request (server/h7-claude/src/steer.rs).
 # The command writes a file: Claude 2.1.353 runs a plain `echo one`
 # without asking, and then there is no request to steer during.
 [steer_mid_turn]
@@ -29,9 +29,8 @@ tools.Bash = "allow"
 steer = "One more thing: end your reply with the word pineapple."
 
 # Steered, then No and Esc on the card: the request is denied and the
-# turn stopped. The follow-up asks for the steered line's word. Proven
-# when only the stopped turn and the follow-up's end, and the follow-up's
-# reply names the word: the line was kept (steer.rs `stops`).
+# turn stopped. The follow-up asks for the steered line's word: its reply
+# names the word only if the line was kept.
 [steer_then_stop]
 messages = ["Use Bash once to run 'echo one > one.txt'. Then reply done.", "Which word did I ask you to end your reply with? Reply with only that word."]
 tools.Bash = "deny"

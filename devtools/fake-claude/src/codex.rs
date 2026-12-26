@@ -335,6 +335,8 @@ pub fn run() -> io::Result<()> {
     let mut turns = 0;
     // The turn that waits for an approval.
     let mut pending: Option<Turn> = None;
+    // The messages steered into it, read once that is answered.
+    let mut steered: Vec<Value> = Vec::new();
     for line in io::stdin().lock().lines() {
         let line = line?;
         folder::log_line(&mut log, &line)?;
@@ -400,11 +402,29 @@ pub fn run() -> io::Result<()> {
             }
             None if id == 900 => {
                 if let Some(turn) = pending.take() {
+                    for (n, client) in steered.drain(..).enumerate() {
+                        turn.tell(
+                            "item/completed",
+                            json!({"item":{"id":format!("steered-{n}"), "type":"userMessage",
+                                           "clientId":client, "content":[]}}),
+                        )?;
+                    }
                     turn.completed("Approval answered")?;
                 }
             }
+            // As its schema says: only into the turn that runs.
+            Some("turn/steer") => match &pending {
+                Some(turn) if params["expectedTurnId"] == turn.id.as_str() => {
+                    steered.push(params["clientUserMessageId"].clone());
+                    emit(json!({"id":id, "result":{"turnId":turn.id}}))?;
+                }
+                _ => emit(json!({"id":id, "error":{
+                    "code":-32600, "message":"no active turn to steer"
+                }}))?,
+            },
             Some("turn/interrupt") => {
                 emit(json!({"id":id, "result":{}}))?;
+                steered.clear();
                 if let Some(turn) = pending.take() {
                     turn.completed("Interrupted")?;
                 }

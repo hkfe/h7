@@ -142,6 +142,7 @@ impl Backend for CodexBackend {
             context: true,
             resume: true,
             compaction: true,
+            steer: true,
             ..Caps::default()
         }
     }

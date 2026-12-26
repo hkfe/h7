@@ -55,6 +55,16 @@ struct Session {
     /// One entry per unanswered turn/start, in the reply worker's order.
     starts: VecDeque<TurnStart>,
     queued: Vec<Vec<Value>>,
+    /// Messages given to the running turn ([`Driver::steer`]) that the
+    /// agent has not read yet, by their ids, in the order given.
+    steered: Vec<String>,
+    /// Those of `turn/steer` requests not answered yet, in order.
+    asked: VecDeque<String>,
+    /// The turn's user messages seen so far, by item id: the first is the
+    /// one that started it.
+    read: Vec<String>,
+    /// This Codex has no `turn/steer`.
+    no_steer: bool,
     overrides: Map<String, Value>,
     /// Resumed with the model `default` before Codex said which one that
     /// is: it is set once Codex has.
@@ -115,6 +125,10 @@ impl CodexDriver {
             turn_id: None,
             starts: VecDeque::new(),
             queued: Vec::new(),
+            steered: Vec::new(),
+            asked: VecDeque::new(),
+            read: Vec::new(),
+            no_steer: false,
             overrides: Map::new(),
             awaits_default: false,
             replies: Some(replies),
@@ -419,6 +433,10 @@ fn handshake(watch: &Watch, launch: &Launch, mode: &str) -> io::Result<Event> {
     })
 }
 
+/// The request that gives the running turn a message.
+const STEER: &str = "turn/steer";
+const METHOD_NOT_FOUND: i64 = -32601;
+
 impl Session {
     fn emit(&self, event: Event) {
         if let Some(events) = &self.events {
@@ -464,12 +482,69 @@ impl Session {
                 self.turn_started(peer, id, start == Some(TurnStart::Interrupted));
             }
         }
+        if method == STEER {
+            return self.steer_answered(result);
+        }
         if let Err(error) = result {
             // Peer fails unanswered requests at EOF. Ended covers that case.
             if error.code == -32000 && error.message == "connection closed" {
                 return;
             }
             self.failed(method, &error.message);
+        }
+    }
+
+    /// Codex answered the oldest `turn/steer`: taken into the turn, it is
+    /// read at the turn's next step ([`Session::user_message`]). Refused
+    /// (the turn ended, or takes none, as a `/review`), or for a turn over
+    /// since, the message is H7's again.
+    fn steer_answered(&mut self, result: Result<Value, RpcError>) {
+        let Some(id) = self.asked.pop_front() else {
+            return;
+        };
+        let held = match &result {
+            Ok(result) => {
+                self.turn_id.is_some() && self.turn_id.as_deref() == result["turnId"].as_str()
+            }
+            Err(error) => {
+                self.no_steer |= error.code == METHOD_NOT_FOUND;
+                false
+            }
+        };
+        if !held {
+            self.give_back(|steered| *steered == id);
+        }
+    }
+
+    /// Tells that the steered messages `which` picks were not read.
+    fn give_back(&mut self, which: impl Fn(&String) -> bool) {
+        let (back, kept) = std::mem::take(&mut self.steered)
+            .into_iter()
+            .partition(|id| which(id));
+        self.steered = kept;
+        let back: Vec<String> = back;
+        for id in back {
+            self.emit(Event::Steered { id, taken: false });
+        }
+    }
+
+    /// The agent reads a user message: the turn's own, or a steered one,
+    /// named by its `clientId` or, without one, the oldest waiting.
+    fn user_message(&mut self, item: &Value) {
+        let Some(id) = item["id"]
+            .as_str()
+            .filter(|id| !self.read.iter().any(|r| r == id))
+        else {
+            return;
+        };
+        self.read.push(id.into());
+        let at = match item["clientId"].as_str() {
+            Some(client) => self.steered.iter().position(|id| id == client),
+            None => (self.read.len() > 1 && !self.steered.is_empty()).then_some(0),
+        };
+        if let Some(at) = at {
+            let id = self.steered.remove(at);
+            self.emit(Event::Steered { id, taken: true });
         }
     }
 
@@ -481,6 +556,7 @@ impl Session {
 
     fn turn_started(&mut self, peer: &Peer, id: &str, interrupt: bool) {
         self.turn_id = Some(id.into());
+        self.read.clear();
         if interrupt && let Err(error) = self.interrupt(peer) {
             self.failed("turn/interrupt", &error.to_string());
         }
@@ -506,12 +582,21 @@ impl Session {
                     }
                     ("turn/completed", Some(id)) if self.turn_id.as_deref() == Some(id) => {
                         self.turn_id = None;
+                        // Codex keeps none for a later turn. Those not
+                        // answered yet are given back with the answer.
+                        let asked = self.asked.clone();
+                        self.give_back(|id| !asked.contains(id));
                     }
                     ("turn/completed", _) if self.turn_id.is_none() => {
                         // A short turn can finish before the reply worker sees its id.
                         if let Some(start) = self.waiting_start() {
                             *start = TurnStart::Notified;
                         }
+                    }
+                    ("item/started" | "item/completed", _)
+                        if params["item"]["type"] == "userMessage" =>
+                    {
+                        self.user_message(&params["item"]);
                     }
                     _ => {}
                 }
@@ -568,6 +653,25 @@ impl Session {
         Ok(())
     }
 
+    fn steer(&mut self, peer: &Peer, id: &str, input: Vec<Value>) -> io::Result<()> {
+        let Some(turn) = self.turn_id.clone() else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        // First: Codex can say it is read before the request returns.
+        self.steered.push(id.into());
+        let sent = self.request(
+            peer,
+            STEER,
+            json!({"threadId": self.thread_id, "expectedTurnId": turn,
+                   "clientUserMessageId": id, "input": input}),
+        );
+        match sent {
+            Ok(()) => self.asked.push_back(id.into()),
+            Err(_) => self.steered.retain(|steered| steered != id),
+        }
+        sent
+    }
+
     fn interrupt(&mut self, peer: &Peer) -> io::Result<()> {
         if self.thread_id.is_none() {
             for _ in std::mem::take(&mut self.queued) {
@@ -607,14 +711,29 @@ impl Session {
     }
 }
 
+/// A message as `turn/start` and `turn/steer` take it.
+fn user_input(text: &str, images: &[Image]) -> Vec<Value> {
+    let mut input = vec![json!({"type": "text", "text": text})];
+    for image in images {
+        let url = format!("data:{};base64,{}", image.media_type, image.data);
+        input.push(json!({"type": "image", "url": url}));
+    }
+    input
+}
+
 impl Driver for CodexDriver {
     fn send(&mut self, text: &str, images: &[Image]) -> io::Result<()> {
-        let mut input = vec![json!({"type": "text", "text": text})];
-        for image in images {
-            let url = format!("data:{};base64,{}", image.media_type, image.data);
-            input.push(json!({"type": "image", "url": url}));
-        }
-        lock(&self.session).send(&self.peer, input)
+        lock(&self.session).send(&self.peer, user_input(text, images))
+    }
+
+    /// From the running turn's id on, which Codex says as it starts.
+    fn steers(&self) -> bool {
+        let session = lock(&self.session);
+        session.turn_id.is_some() && session.events.is_some() && !session.no_steer
+    }
+
+    fn steer(&mut self, id: &str, text: &str, images: &[Image]) -> io::Result<()> {
+        lock(&self.session).steer(&self.peer, id, user_input(text, images))
     }
 
     fn approve(

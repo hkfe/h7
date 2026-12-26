@@ -1,212 +1,162 @@
-//! Steering: a user line written into a running turn (`ctrl+enter` and
-//! "send now", D10). [`Caps::steer`] stays off until a recorded fixture
-//! proves the CLI takes such a line in the same turn: the drift
-//! recorder's `steer_mid_turn` scenario (`devtools/drift`) records it as
-//! `tests/fixtures/steer.jsonl`, and [`STEER_SINCE`] names the version it
-//! was recorded with. Its `steer_then_stop` scenario, recorded as
-//! `tests/fixtures/steer_stop.jsonl`, proves a steered turn the user then
-//! denies and stops (No, Esc or Ctrl+C on the card) ends once, and that the
-//! steered line is kept for the next turn ([`stops`]).
-//! The probe then turns it on for that version and later ones only.
+//! Steering: a user line written into a running turn. The CLI keeps such
+//! a line in a queue of its own and takes it at the turn's next step; if
+//! no step follows, or the turn is stopped, it answers it as a turn of its
+//! own. Nothing in a `result` says which. A line written with a `uuid` is
+//! followed by `command_lifecycle` lines that do: `queued`, then `started`
+//! when Claude reads it or `cancelled` if it never will.
 //!
-//! [`Caps::steer`]: h7_backend::Caps::steer
+//! So only a CLI that tells ([`TELLS`]) is steered. Recorded with 2.1.358
+//! by the drift recorder's `steer_*` scenarios (`devtools/drift`): see
+//! `tests/steer.rs`.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use h7_backend::Event;
+use serde_json::Value;
 
-use crate::Parser;
+/// The capability in the `init` line of a CLI that tells what becomes of
+/// each user line.
+pub const TELLS: &str = "msg_lifecycle_v1";
+/// The one of a CLI whose `interrupt` can also drop the lines it holds.
+pub const DROPS: &str = "interrupt_cancel_queued_v1";
 
-/// The first Claude Code version reviewed `steer.jsonl` and
-/// `steer_stop.jsonl` fixtures prove
-/// takes a user line in the middle of a turn. `None`: not proven yet, so
-/// no `claude` is steered. It opens every later version too, so once it
-/// is set, `devtools/drift` reads it and reports a `steer_mid_turn`
-/// recording that does not prove steering as breaking drift.
-///
-/// Still `None` after recording 2.1.353: it takes the steered line into
-/// the turn (`steer.jsonl`), but once the request is denied and the turn
-/// stopped it answers the line again as a turn of its own
-/// (`steer_stop.jsonl`, three turns' ends).
-pub const STEER_SINCE: Option<&str> = None;
-
-/// The word the scenario's steered line asks for. It is not in the first
-/// message: the reply has it only if the model read the steered line.
-/// `devtools/drift/drift.py` uses the same word.
-pub const STEER_MARKER: &str = "pineapple";
-
-/// Whether the `claude` at `program` takes a user line mid-turn: only
-/// with [`STEER_SINCE`] set, and only if `--version` says that version or
-/// a later one. Without it nothing runs.
-pub(crate) fn probe(program: &Path) -> bool {
-    let Some(since) = STEER_SINCE else {
-        return false;
-    };
-    at_least(
-        &crate::process::cli_text(program, "--version").unwrap_or_default(),
-        since,
-    )
+/// One process's steering: the reader learns, the writer asks.
+#[derive(Debug, Default)]
+pub(crate) struct Steering {
+    tells: AtomicBool,
+    drops: AtomicBool,
+    /// The steered lines Claude has not read yet, by uuid.
+    waiting: Mutex<HashSet<String>>,
 }
 
-/// Whether a `--version` answer (`2.1.353 (Claude Code)`) is `since` or
-/// later. False if it is not a version.
-pub(crate) fn at_least(answer: &str, since: &str) -> bool {
-    match (version(answer), version(since)) {
-        (Some(have), Some(need)) => have >= need,
-        _ => false,
+impl Steering {
+    /// What the CLI's `init` line says it can do.
+    pub(crate) fn learn(&self, capabilities: &Value) {
+        let has = |name| {
+            capabilities
+                .as_array()
+                .is_some_and(|c| c.iter().any(|c| c == name))
+        };
+        self.tells.store(has(TELLS), Ordering::Relaxed);
+        self.drops.store(has(DROPS), Ordering::Relaxed);
     }
-}
 
-fn version(text: &str) -> Option<Vec<u64>> {
-    let word = text.split_whitespace().next()?;
-    let parts: Option<Vec<u64>> = word.split('.').map(|p| p.parse().ok()).collect();
-    parts.filter(|p| p.len() == 3)
-}
-
-/// Whether a recording of the `steer_mid_turn` scenario proves steering:
-/// replayed, it has exactly one turn's end, not failed, and the reply
-/// has [`STEER_MARKER`]. A CLI that answered the steered line as a turn
-/// of its own ends two turns.
-pub fn proven(recording: &str) -> bool {
-    let mut parser = Parser::new();
-    let mut ends = 0;
-    let mut failed = false;
-    let mut reply = String::new();
-    for line in recording.lines() {
-        for event in parser.line(line) {
-            match event {
-                Event::TurnEnded { is_error, .. } => {
-                    ends += 1;
-                    failed |= is_error;
-                }
-                Event::Text { text } | Event::TextDelta { text } => reply.push_str(&text),
-                _ => {}
-            }
-        }
-        drop(parser.take_replies());
+    pub(crate) fn on(&self) -> bool {
+        self.tells.load(Ordering::Relaxed)
     }
-    ends == 1 && !failed && reply.to_lowercase().contains(STEER_MARKER)
-}
 
-/// Whether a recording of the `steer_then_stop` scenario (a steered
-/// line, the request denied and the turn stopped, then a follow-up that
-/// asks for the line's word) has exactly two turns' ends, the second not
-/// failed and its reply with [`STEER_MARKER`]. The steered line starts no
-/// turn of its own after the stop, which H7, waiting for one, would take
-/// as the next message's; and it is not lost: H7 shows it as sent and
-/// does not send it again.
-pub fn stops(recording: &str) -> bool {
-    let mut parser = Parser::new();
-    let mut ends = 0;
-    let mut failed = false;
-    let (mut reply, mut last) = (String::new(), String::new());
-    for line in recording.lines() {
-        for event in parser.line(line) {
-            match event {
-                Event::TurnEnded { is_error, .. } => {
-                    ends += 1;
-                    failed = is_error;
-                    last = std::mem::take(&mut reply);
-                }
-                Event::Text { text } | Event::TextDelta { text } => reply.push_str(&text),
-                _ => {}
-            }
-        }
-        drop(parser.take_replies());
+    pub(crate) fn wrote(&self, uuid: &str) {
+        self.waiting().insert(uuid.into());
     }
-    ends == 2 && !failed && last.to_lowercase().contains(STEER_MARKER)
+
+    /// Whether `uuid` was a steered line still waiting: it no longer is.
+    pub(crate) fn settled(&self, uuid: &str) -> bool {
+        self.waiting().remove(uuid)
+    }
+
+    /// Whether an interrupt has lines to drop, and the CLI can: stopped,
+    /// Claude must not go on with them by itself.
+    pub(crate) fn drops_now(&self) -> bool {
+        self.drops.load(Ordering::Relaxed) && !self.waiting().is_empty()
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::Parser;
+    use h7_backend::Event;
     use serde_json::json;
 
-    // Hand-written lines in the CLI's shape, to test the check itself:
-    // they prove nothing about the real CLI.
-    fn reply(text: &str) -> String {
-        json!({"type": "assistant", "message": {"id": "m1", "model": "haiku",
-               "content": [{"type": "text", "text": text}]}})
-        .to_string()
+    /// What a recording tells a session that steered the scenario's second
+    /// user line: `taken` or `dropped`, and each turn's `end`.
+    fn told(name: &str) -> Vec<&'static str> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let recording = std::fs::read_to_string(path.join(name)).unwrap();
+        let queued: Vec<String> = (recording.lines())
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|v| v["type"] == "command_lifecycle" && v["state"] == "queued")
+            .map(|v| v["command_uuid"].as_str().unwrap().into())
+            .collect();
+        let mut parser = Parser::new();
+        parser.steering().wrote(&queued[1]);
+        let told = (recording.lines())
+            .flat_map(|line| parser.line(line))
+            .filter_map(|event| match event {
+                Event::Steered { id, taken } => {
+                    assert_eq!(id, queued[1]);
+                    Some(if taken { "taken" } else { "dropped" })
+                }
+                Event::TurnEnded { .. } => Some("end"),
+                _ => None,
+            })
+            .collect();
+        assert!(parser.steering().on(), "{name}: no {TELLS}");
+        told
     }
 
-    fn result(is_error: bool) -> String {
-        json!({"type": "result", "subtype": "success", "is_error": is_error,
-               "result": "", "total_cost_usd": 0.0, "usage": {}})
-        .to_string()
+    // The CLI's own recordings. Taken in the running turn, whether it
+    // waits on a request or a command runs; else, after the reply or a
+    // stop, in a turn of its own right after that turn's end. Before a
+    // turn's end nothing but the missing `taken` says that one follows.
+    #[test]
+    fn each_recorded_line_is_told_where_it_is_taken() {
+        assert_eq!(told("steer.jsonl"), ["taken", "end"]);
+        assert_eq!(told("steer_running.jsonl"), ["taken", "end"]);
+        assert_eq!(told("steer_late.jsonl"), ["end", "taken", "end"]);
+        // The last end is the follow-up's.
+        assert_eq!(told("steer_stop.jsonl"), ["end", "taken", "end", "end"]);
+        // The follow-up went into the steered line's turn.
+        assert_eq!(told("steer_halt.jsonl"), ["end", "taken", "end"]);
     }
 
     #[test]
-    fn one_turn_that_answers_the_steered_line_proves_it() {
-        let lines = [reply("Done. Pineapple."), result(false)].join("\n");
-        assert!(proven(&lines));
+    fn a_cli_that_does_not_tell_is_not_steered() {
+        let steering = Steering::default();
+        assert!(!steering.on());
+        steering.learn(&Value::Null);
+        steering.learn(&json!([DROPS]));
+        assert!(!steering.on());
+        steering.learn(&json!([TELLS]));
+        assert!(steering.on());
+    }
+
+    // An interrupt drops the lines Claude has not read, if there are any
+    // and the CLI can.
+    #[test]
+    fn an_interrupt_drops_only_lines_that_wait() {
+        let steering = Steering::default();
+        steering.learn(&json!([TELLS]));
+        steering.wrote("a");
+        assert!(!steering.drops_now());
+        steering.learn(&json!([TELLS, DROPS]));
+        assert!(steering.drops_now());
+        assert!(steering.settled("a"));
+        assert!(!steering.settled("a"));
+        assert!(!steering.drops_now());
     }
 
     #[test]
-    fn a_turn_of_its_own_for_the_steered_line_proves_nothing() {
-        let lines = [
-            reply("Done."),
-            result(false),
-            reply("pineapple"),
-            result(false),
-        ]
-        .join("\n");
-        assert!(!proven(&lines));
-    }
-
-    #[test]
-    fn a_reply_without_the_word_or_a_failed_turn_proves_nothing() {
-        assert!(!proven(&[reply("Done."), result(false)].join("\n")));
-        assert!(!proven(&[reply("pineapple"), result(true)].join("\n")));
-        assert!(!proven(""));
-    }
-
-    #[test]
-    fn a_stopped_steered_turn_ends_once_and_keeps_the_line() {
-        let kept = [
-            reply("Stopped."),
-            result(true),
-            reply("Pineapple"),
-            result(false),
-        ];
-        assert!(stops(&kept.join("\n")));
-        // The steered line answered as a turn of its own after the stop.
-        let again = [
-            reply("Stopped."),
-            result(true),
-            reply("pineapple"),
-            result(false),
-            reply("pineapple"),
-            result(false),
-        ];
-        assert!(!stops(&again.join("\n")));
-        // The line was lost: the follow-up does not know the word.
-        let lost = [
-            reply("Stopped."),
-            result(true),
-            reply("No word."),
-            result(false),
-        ];
-        assert!(!stops(&lost.join("\n")));
-        assert!(!stops(&[reply("pineapple"), result(true)].join("\n")));
-        assert!(!stops(""));
-    }
-
-    #[test]
-    fn versions_compare_by_number() {
-        assert!(at_least("2.1.353 (Claude Code)", "2.1.353"));
-        assert!(at_least("2.1.400 (Claude Code)", "2.1.353"));
-        assert!(at_least("2.10.0", "2.9.99"));
-        assert!(!at_least("2.1.99 (Claude Code)", "2.1.353"));
-        assert!(!at_least("", "2.1.353"));
-        assert!(!at_least("Usage: claude [options]", "2.1.353"));
-        assert!(!at_least("2.1.353", "not a version"));
-    }
-
-    #[test]
-    fn nothing_runs_and_nothing_steers_until_a_version_is_proven() {
-        if STEER_SINCE.is_none() {
-            assert!(!probe(Path::new("no-such-claude-anywhere")));
-        }
+    fn a_dropped_line_is_told_and_others_are_not() {
+        let mut parser = Parser::new();
+        parser.steering().wrote("a");
+        let mut line = |id: &str, state: &str| {
+            let line = json!({"type": "command_lifecycle", "command_uuid": id, "state": state});
+            parser.line(&line.to_string())
+        };
+        assert_eq!(line("a", "queued"), []);
+        assert_eq!(line("b", "cancelled"), []);
+        let dropped = Event::Steered {
+            id: "a".into(),
+            taken: false,
+        };
+        assert_eq!(line("a", "cancelled"), [dropped]);
+        assert_eq!(line("a", "cancelled"), []);
     }
 }

@@ -25,8 +25,11 @@ folder no longer ask `can_use_tool`.
 | `compact.jsonl` | 2.1.346, iteration 02 spike | `/compact`, then a turn that still knows the earlier answer |
 | `goal_met.jsonl` | 2.1.353, shortened | `/goal you have replied with the word hi`: the CLI's `Goal set: ...` message (`local_command_run`), then a reply that meets it: the turn ends with nothing more |
 | `goal_unmet.jsonl` | 2.1.353, shortened | a `/goal` the turn does not meet: the goal's Stop hook feedback (user lines marked `goal_not_met`) twice, then the CLI overriding the hook (`stop-hook-block-cap`) to end the turn |
-| `steer.jsonl` | 2.1.353, drift `steer_mid_turn` | a user line written while the turn waits on its Bash request, then the request allowed: one turn's end, the reply ends with `pineapple` (proven) |
-| `steer_stop.jsonl` | 2.1.353, drift `steer_then_stop` | the same steered line, then the request denied and the turn stopped: the stopped turn ends, the CLI answers the steered line as a turn of its own, then the follow-up's turn ends (three ends: not proven, so `STEER_SINCE` stays `None`) |
+| `steer.jsonl` | 2.1.358, drift `steer_mid_turn` | a user line written while the turn waits on its Bash request, then the request allowed: read in that turn, the reply ends with `pineapple` |
+| `steer_running.jsonl` | 2.1.358, drift `steer_while_running` | a user line written while the command runs: read in that turn as the command ends |
+| `steer_late.jsonl` | 2.1.358, drift `steer_while_replying`, shortened | a user line written while the only reply is written: the turn ends, then the CLI answers it in a turn of its own |
+| `steer_stop.jsonl` | 2.1.358, drift `steer_then_stop` | a user line, then the request denied and the turn stopped: the stopped turn ends, the CLI answers the line in a turn of its own, then the follow-up's turn ends |
+| `steer_halt.jsonl` | 2.1.358, drift `steer_running_stop` | a user line written while a command runs, then the turn stopped: as above, the follow-up read in the line's turn |
 
 The iteration 02 spike ran
 `claude -p --input-format stream-json --output-format stream-json --verbose

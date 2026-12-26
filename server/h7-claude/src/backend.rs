@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
-use std::thread;
 use std::time::Duration;
 
 use h7_backend::{
@@ -28,9 +26,6 @@ pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 #[derive(Debug, Clone)]
 pub struct ClaudeBackend {
     program: PathBuf,
-    /// How each launch is asked whether it takes a user line mid-turn:
-    /// [`crate::steer::probe`].
-    steer_probe: fn(&Path) -> bool,
     /// Whether launches may ask for subagents' text.
     forward_subagent_text: bool,
 }
@@ -68,7 +63,6 @@ impl ClaudeBackend {
     pub fn forwarding_subagent_text(program: impl Into<PathBuf>, on: bool) -> ClaudeBackend {
         ClaudeBackend {
             program: program.into(),
-            steer_probe: crate::steer::probe,
             forward_subagent_text: on,
         }
     }
@@ -172,10 +166,7 @@ impl Backend for ClaudeBackend {
             history: true,
             compaction: true,
             slash_commands: true,
-            // Off until a recorded fixture proves a version (see
-            // `steer.rs`); then each launch answers for itself
-            // ([`Driver::steers`]).
-            steer: crate::steer::STEER_SINCE.is_some(),
+            steer: true,
             fork: true,
             mcp: true,
             usage_limits: true,
@@ -211,7 +202,6 @@ impl Backend for ClaudeBackend {
 
     fn spawn(&self, launch: &h7_backend::Launch) -> io::Result<(Box<dyn Driver>, Receiver<Event>)> {
         let (claude, events) = Claude::spawn(&self.launch(launch)?)?;
-        ask_steering(self.steer_probe, &self.program, claude.steering());
         Ok((Box::new(claude), events))
     }
 
@@ -269,22 +259,6 @@ pub fn model_label(model: &str) -> String {
         return format!("{f} {}", v.replace('-', "."));
     }
     name.to_string()
-}
-
-/// Asks the `claude` at `program` whether it takes a user line mid-turn,
-/// on a thread of its own: a launch runs under the session's lock, and
-/// `--version` can take seconds. The launch is not steered until it
-/// answers; each launch keeps its own answer in `into`.
-fn ask_steering(
-    probe: fn(&Path) -> bool,
-    program: &Path,
-    into: Arc<AtomicBool>,
-) -> Option<thread::JoinHandle<()>> {
-    let program = program.to_path_buf();
-    let asked = thread::Builder::new()
-        .name("h7-steer-probe".into())
-        .spawn(move || into.store(probe(&program), Ordering::Relaxed));
-    asked.ok()
 }
 
 /// Claude Code's models (its aliases), modes and efforts, as H7 knows them
@@ -369,6 +343,10 @@ impl Driver for Claude {
 
     fn steers(&self) -> bool {
         Claude::steers(self)
+    }
+
+    fn steer(&mut self, id: &str, text: &str, images: &[Image]) -> io::Result<()> {
+        Claude::steer(self, id, text, images)
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {
@@ -637,7 +615,7 @@ mod tests {
 
     #[test]
     fn claude_caps_say_reads_are_not_asked_about() {
-        // A program that is not there: the steer probe runs nothing.
+        // A program that is not there: the caps run nothing.
         let caps = ClaudeBackend::forwarding_subagent_text("no-such-claude-anywhere", false).caps();
         assert!(!caps.gate.asks.contains(&AskKind::Reads));
         assert!(caps.gate.asks.contains(&AskKind::Commands));
@@ -668,43 +646,5 @@ mod tests {
                 .all(|m| m.efforts.len() == EFFORTS.len())
         );
         assert_eq!(catalog.all_efforts(), EFFORTS);
-    }
-
-    static ANSWER: AtomicBool = AtomicBool::new(true);
-    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn gated(_: &Path) -> bool {
-        drop(GATE.lock());
-        ANSWER.load(Ordering::Relaxed)
-    }
-
-    // Each launch keeps its own answer: an old CLI and an updated one
-    // side by side each answer for themselves. A launch never waits for
-    // the probe, and is not steered until it answers.
-    #[test]
-    fn each_launch_is_asked_whether_it_steers_off_the_lock() {
-        let program = Path::new("no-such-claude-anywhere");
-        let (old, new) = (Arc::<AtomicBool>::default(), Arc::<AtomicBool>::default());
-        ANSWER.store(false, Ordering::Relaxed);
-        ask_steering(gated, program, Arc::clone(&old))
-            .unwrap()
-            .join()
-            .unwrap();
-        ANSWER.store(true, Ordering::Relaxed);
-        let held = GATE.lock().unwrap();
-        let asked = ask_steering(gated, program, Arc::clone(&new)).unwrap();
-        assert!(!new.load(Ordering::Relaxed));
-        drop(held);
-        asked.join().unwrap();
-        assert!(new.load(Ordering::Relaxed));
-        assert!(!old.load(Ordering::Relaxed));
-    }
-
-    // The caps say only whether some version is proven: they never ask
-    // the CLI.
-    #[test]
-    fn the_caps_ask_nothing() {
-        let backend = ClaudeBackend::new("no-such-claude-anywhere");
-        assert_eq!(backend.caps().steer, crate::steer::STEER_SINCE.is_some());
     }
 }
