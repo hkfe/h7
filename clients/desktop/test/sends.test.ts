@@ -183,6 +183,51 @@ test("a command that is refused, by the page or by the core, never goes to Claud
   expect(w.sends()).toEqual([])
 })
 
+test("/mode sets the mode the way the button does, and never bypass", async () => {
+  const w = await window()
+  await w.enter("/mode plan")
+  await waitFor(() => w.mock.record("t1").mode === "plan", "the mode")
+  expect(w.mock.requests("command.run")).toEqual([])
+  let asked = 0
+  w.app.modeAsked.on(() => asked++)
+  await w.enter("/mode")
+  await waitFor(() => asked === 1, "the list")
+  await w.enter("/mode bypassPermissions")
+  await waitFor(() => w.box() === "/mode bypassPermissions", "the words back")
+  expect(w.said()).toContain("never turns approvals off")
+  expect(w.mock.record("t1").mode).toBe("plan")
+  expect(w.sends()).toEqual([])
+})
+
+test("a command of the user's own plugin runs after one yes, and never goes to Claude as words", async () => {
+  const w = await window()
+  const ran: string[] = []
+  const asked: string[] = []
+  let answer: "yes" | "no" = "no"
+  w.mock.commands = [...w.mock.commands, { name: "note", description: "", source: "script", detail: "notes/src/init.luau", runs: true }]
+  w.mock.onOwn = (plugin, name, args) => (ran.push(`${plugin} ${name} ${args}`), true)
+  w.mock.confirm = (dialog) => (asked.push(dialog.text), answer)
+  w.app.commands.clear()
+  await w.enter("/note one")
+  await waitFor(() => w.box() === "/note one", "the words back")
+  expect(ran).toEqual([])
+  answer = "yes"
+  await w.enter("/note one")
+  await waitFor(() => ran.length === 1, "the command")
+  await w.enter("/note two")
+  await waitFor(() => ran.length === 2, "the next one")
+  expect(ran).toEqual(["notes note one", "notes note two"])
+  expect(asked.length).toBe(2)
+  expect(asked[0]).toContain("notes")
+  // Turned off since it was listed.
+  w.mock.off.add("note")
+  w.mock.onOwn = () => false
+  await w.enter("/note three")
+  await waitFor(() => w.box() === "/note three", "the words back")
+  expect(w.said()).toContain("notes has no /note any more")
+  expect(w.sends()).toEqual([])
+})
+
 test("a command goes by its own thread's list when the user has moved on", async () => {
   const w = await window()
   w.mock.slow.set("commands.list", 20)
@@ -803,6 +848,82 @@ test("the queue: edit, move, take out and send now, at the rev the window saw", 
   expect(await w.app.sends.sendNow(w.app.sends.queue()[1]!)).toBe("done")
   await waitFor(() => w.users().includes("one, better"), "its turn")
   expect(w.sends()).toHaveLength(3)
+})
+
+/** Types `text` and presses ctrl+Enter. */
+async function steer(w: Window, text: string) {
+  w.app.composer.type(text)
+  await w.app.composer.enter(true)
+}
+
+const ASK: Event = { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } }
+const notices = (w: Window) => w.app.session.page!.transcript.items.flatMap((item) => (item.kind === "notice" ? [item.text] : []))
+
+test("steered while a card waits, a message goes into the turn with its picture and answers nothing", async () => {
+  for (const replyLast of [false, true]) {
+    const w = await window()
+    await queued(w, ["later"])
+    w.mock.replyLast = replyLast
+    w.mock.play("t1", ASK)
+    await waitFor(() => w.app.session.cards.length === 1 && w.app.session.info?.waiting === true, "the card")
+    const seen = watching(w, "use docs [Image #1]")
+    w.app.composer.put({ text: "use docs [Image #1]", chips: [{ kind: "image", mark: "[Image #1]", image: RED }] })
+    await w.app.composer.enter(true)
+    expect([w.box(), w.rows()]).toEqual(["", ["use docs [Image #1]"]])
+    await waitFor(() => w.users().includes("use docs [Image #1]") && w.app.sends.all.length === 0, "its row")
+    await settle()
+    expect(seen).toEqual([1])
+    expect(w.sends().at(-1)).toMatchObject({ steer: true, attachments: [{ kind: "image", ...RED }] })
+    expect(w.sends()[0]!.steer).toBeUndefined()
+    const row = w.app.session.page!.transcript.items.findLast((item) => item.kind === "user")!
+    expect(w.app.sends.picturesOf(row)).toHaveLength(1)
+    expect([w.queue(), w.app.session.cards.length, w.mock.requests("session.approve").length]).toEqual([["later"], 1, 0])
+  }
+})
+
+test("a message the turn cannot take goes first in the queue, and the chat says why", async () => {
+  for (const [text, can, why] of [["also this", true, "waits on an approval"], ["also this", false, "this CLI cannot"], ["/compact", true, "a command never"]] as const) {
+    const w = await window()
+    await queued(w, ["one"])
+    w.mock.steers = can
+    await steer(w, text)
+    await waitFor(() => w.queue()[0] === text && w.app.sends.all.length === 0, "it first")
+    expect(w.queue()).toEqual([text, "one"])
+    await waitFor(() => notices(w).some((said) => said.startsWith("Queued first") && said.includes(why)), "the reason")
+  }
+})
+
+test("H7's own command is run and not sent, steered or not", async () => {
+  const w = await window()
+  await queued(w, ["one"])
+  await steer(w, "/pin")
+  await waitFor(() => w.mock.record("t1").pinned, "the pin")
+  expect([w.sends().length, w.queue(), w.box()]).toEqual([1, ["one"], ""])
+})
+
+test("a turn that ends before the steered message arrives: it starts the next one", async () => {
+  const w = await window()
+  await queued(w, [])
+  // Not awaited: the window still shows the turn.
+  w.mock.reply("t1")
+  expect(w.app.session.info?.busy).toBe(true)
+  await steer(w, "too late")
+  await waitFor(() => w.users().includes("too late") && w.app.session.info?.busy === true, "its own turn")
+  expect([w.queue(), w.rows(), w.box()]).toEqual([[], [], ""])
+})
+
+test("a steered message that is refused comes back, and Enter then sends it as any other under its id", async () => {
+  const w = await window()
+  await queued(w, [])
+  w.mock.refuse.set("session.send", { code: "unavailable", message: "the server is stopping" })
+  await steer(w, "keep me")
+  await waitFor(() => w.box() === "keep me", "the words back")
+  expect(w.said()).toBe("Could not send: the server is stopping")
+  w.mock.refuse.clear()
+  await w.enter()
+  await waitFor(() => w.queue().includes("keep me"), "the queue")
+  const [first, second] = w.sends().slice(-2)
+  expect([first!.steer, second!.steer, second!.send_id === first!.send_id]).toEqual([true, undefined, true])
 })
 
 test("a change to a queued message another window changed first, or that went, says so", async () => {

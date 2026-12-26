@@ -554,6 +554,13 @@ impl Links {
         self.dialogs.open_link(url)
     }
 
+    /// `link` is window `conn` to the server, as its `hello_ok` said.
+    pub fn is_window(&self, link: u32, conn: Option<u64>) {
+        if let Some(link) = self.open().links.get(&link) {
+            lock(&link.gate).is_window(conn);
+        }
+    }
+
     /// The page has taken all it was sent before it was asked.
     pub fn caught_up(&self, link: u32) {
         if let Some(link) = self.open().links.get(&link) {

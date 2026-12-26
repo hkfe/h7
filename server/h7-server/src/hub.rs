@@ -603,6 +603,8 @@ pub struct Origin {
 struct Naming {
     chat_id: Option<String>,
     name: Option<String>,
+    /// The name is one autotitle gave.
+    automatic: bool,
     pinned: bool,
     claude_title: Option<String>,
 }
@@ -761,6 +763,7 @@ impl Hub {
         kept: Option<String>,
         since_ms: Option<u64>,
     ) -> String {
+        session.read_start_mode();
         let events = session.listen();
         let log = stored_log(&session);
         let reopened = !log.is_empty();
@@ -1188,6 +1191,7 @@ impl Hub {
                 Some(fork) => Naming {
                     chat_id: None,
                     name: fork.name.clone(),
+                    automatic: false,
                     pinned: false,
                     claude_title: None,
                 },
@@ -1195,6 +1199,7 @@ impl Hub {
                 None if thread.chat_id.is_empty() => Naming {
                     chat_id: None,
                     name: None,
+                    automatic: false,
                     pinned: false,
                     claude_title: thread.title.clone(),
                 },
@@ -1202,6 +1207,7 @@ impl Hub {
                     let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
                     Naming {
                         chat_id: Some(thread.chat_id.clone()),
+                        automatic: extra.named_automatically(),
                         name: extra.name,
                         pinned: extra.pinned,
                         claude_title: thread.title.clone(),
@@ -1905,6 +1911,7 @@ impl Hub {
         let extra = extras.get(&thread.chat_id).cloned().unwrap_or_default();
         let naming = Naming {
             chat_id: Some(thread.chat_id.clone()),
+            automatic: extra.named_automatically(),
             name: extra.name,
             pinned: extra.pinned,
             claude_title: thread.title.clone(),
@@ -2064,6 +2071,7 @@ impl Hub {
         let naming = Naming {
             chat_id: None,
             name,
+            automatic: false,
             pinned: false,
             claude_title: None,
         };
@@ -2518,6 +2526,8 @@ impl Hub {
             log::write(format!("session {session_id}: cannot read its chat: {e}"));
         }
         self.reload(&session_id);
+        // Again for a thread held already: they may have changed.
+        session.read_start_mode();
         let now = session.snapshot();
         self.keep_queue(&session_id, &now, 1);
         let mut state = self.state();
@@ -3176,6 +3186,7 @@ impl Hub {
                 }
                 if !moved {
                     naming.name = live.naming.name.take();
+                    naming.automatic = live.naming.automatic;
                     naming.pinned = live.naming.pinned;
                 }
                 live.naming = naming;
@@ -3552,6 +3563,7 @@ impl Hub {
         for (id, live) in state.sessions.iter_mut() {
             if live.naming.chat_id.as_deref() == Some(chat_id) {
                 live.naming.name = extra.name.clone();
+                live.naming.automatic = extra.named_automatically();
                 live.naming.pinned = extra.pinned;
                 let info = update(id, live, None);
                 // A chat Claude has not written yet is listed as the session has it.
@@ -5199,6 +5211,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         backend: backend_tag(&live.snapshot.backend, &live.snapshot.backend_name),
         model: status.model,
         mode: status.mode,
+        may_bypass: Some(live.snapshot.may_bypass),
         effort: status.effort,
         busy: status.busy,
         waiting,
@@ -5287,6 +5300,7 @@ fn named(core: &Core, chat_id: Option<String>) -> Naming {
     let extra = core.chat_extras().remove(&id).unwrap_or_default();
     Naming {
         claude_title: None,
+        automatic: extra.named_automatically(),
         name: extra.name,
         pinned: extra.pinned,
         chat_id: Some(id),

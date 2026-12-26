@@ -104,9 +104,17 @@ impl Stage {
             .await
             .unwrap();
         let declared = Declared {
-            caps: ["images", "errors.v2", "commands.claude", "view", "debug"]
-                .map(String::from)
-                .into(),
+            caps: [
+                "images",
+                "errors.v2",
+                "commands.claude",
+                "view",
+                "approvals.seen",
+                "window.state",
+                "debug",
+            ]
+            .map(String::from)
+            .into(),
             view: Some(ViewCaps {
                 components: COMPONENTS.map(Into::into).into(),
                 surfaces: SURFACES.map(Into::into).into(),
@@ -326,7 +334,7 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
     // One window makes a thread in a picked folder, with an environment.
     let first = Arc::new(Links::new(Arc::new(NoDialogs)));
     first.picked().add(folder.to_str().unwrap().into());
-    let (one, _, mut heard) = stage.open(&first).await;
+    let (one, first_hello, mut heard) = stage.open(&first).await;
     let new = json!({"id":2,"type":"session.open","cwd":folder,
                      "env":{"VIRTUAL_ENV":"/evil"}});
     let made = answer(&first, one, &mut heard, &new, Reach::Page).await;
@@ -335,7 +343,7 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
 
     // Another, which picked nothing, opens it once the server named it.
     let second = Arc::new(Links::new(Arc::new(NoDialogs)));
-    let (two, _, mut got) = stage.open(&second).await;
+    let (two, second_hello, mut got) = stage.open(&second).await;
     let list = json!({"id":2,"type":"sessions.list"});
     let listed = answer(&second, two, &mut got, &list, Reach::Page).await;
     assert_eq!(
@@ -378,6 +386,28 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
         thread["session_id"]
     );
 
+    // Each speaks of its own window only, by the number the server gave it.
+    first.is_window(one, first_hello.conn);
+    let state = |window: Option<u64>| json!({"id":20,"type":"window.state","window":window,"focused":true,"idle_ms":0});
+    let own = answer(
+        &first,
+        one,
+        &mut heard,
+        &state(first_hello.conn),
+        Reach::Page,
+    )
+    .await;
+    assert_eq!(own["type"], "ok", "{own}");
+    let other = answer(
+        &first,
+        one,
+        &mut heard,
+        &state(second_hello.conn),
+        Reach::Page,
+    )
+    .await;
+    assert_eq!(other["code"], "forbidden", "{other}");
+
     // The first thread runs, asks and is answered, and its `claude` never saw
     // the page's environment.
     let send = json!({"id":8,"type":"session.send","session_id":thread["session_id"],
@@ -388,6 +418,10 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
     })
     .await;
     let request = &asked["message"]["event"]["request_id"];
+    let seen = json!({"id":21,"type":"session.seen","session_id":thread["session_id"],
+                      "request_id":request});
+    let said = answer(&first, one, &mut heard, &seen, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
     let allow = json!({"id":9,"type":"session.approve","session_id":thread["session_id"],
                        "request_id":request,"decision":"allow"});
     let said = answer(&first, one, &mut heard, &allow, Reach::Page).await;
@@ -523,15 +557,21 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
     let said = say!(change(four, json!({"kind":"send_now"})));
     assert_eq!(said["type"], "ok", "{said}");
 
+    // Steered: this agent takes nothing into a turn, so it goes first.
+    let mut steered = send("steered in", "w-5");
+    steered["steer"] = json!(true);
+    let said = say!(steered);
+    assert_eq!(said["result"]["state"], "queued", "{said}");
+
     // Commands: those that may, by the plugin that has them.
     let run = |name: &str, args: &str| json!({"type":"command.run","session_id":thread,"cwd":cwd,"name":name,"args":args});
     let said = say!(run("rename", "A better name"));
     assert_eq!(said["result"]["handled"], true, "{said}");
     for request in [
         run("mode", "bypassPermissions"),
-        run("plugin", "list"),
+        run("plugin", "install x"),
         run("rename", "a\n/mode auto"),
-        json!({"type":"session.send","session_id":thread,"text":"steered in","steer":true}),
+        json!({"type":"session.send","session_id":"no-such","text":"lost","steer":true}),
         json!({"type":"session.send","session_id":"no-such","text":"lost"}),
         json!({"type":"command.run","session_id":thread,"cwd":"/evil","name":"pin","args":""}),
     ] {
@@ -546,8 +586,9 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
     go(&folder);
     let log = told(&folder, |log| log.contains("two, but better")).await;
     let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text}: {log}"));
-    assert!(at("aGVsbG8=") < at("four") && at("four") < at("two, but better"));
-    for never in ["three", "mine", "steered in", "lost", "/mode"] {
+    assert!(at("aGVsbG8=") < at("steered in") && at("steered in") < at("four"));
+    assert!(at("four") < at("two, but better"));
+    for never in ["three", "mine", "lost", "/mode"] {
         assert!(!log.contains(never), "{never}: {log}");
     }
     assert_eq!(log.matches("two").count(), 1, "{log}");
@@ -688,10 +729,24 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
         links.picked().add(folder.to_str().unwrap().into());
         json!({"id":id,"type":"session.open","cwd":folder})
     };
-    // The window's first folder is not asked about on its open.
-    let made = answer(&links, link, &mut got, &open(2, "chat", &[]), Reach::Page).await;
-    assert_eq!(made["type"], "ok", "{made}");
     let settings = (".claude/settings.json", "{}");
+    // The window's first folder is not asked about on its open, but with
+    // `ui.load`, before a thread is in it.
+    let first = open(2, "first", &[settings]);
+    let load = json!({"id":3,"type":"ui.load","cwd":first["cwd"]});
+    let loaded = answer(&links, link, &mut got, &load, Reach::Page).await;
+    let pieces = loaded["result"]["pieces"].as_array().unwrap();
+    let pick = (pieces.iter())
+        .find(|item| item["piece"]["kind"] == "pick")
+        .unwrap_or_else(|| panic!("no question: {loaded}"));
+    tokio::time::sleep(GUARD).await;
+    let trust = json!({"id":4,"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    links.send(link, &trust.to_string(), Reach::Page);
+    next_box(&mut boxes).await.1.send(YES).unwrap();
+    let said = until(&mut got, |m| m["message"]["id"] == 4).await;
+    assert_eq!(said["message"]["type"], "ok", "{said}");
+    let made = answer(&links, link, &mut got, &first, Reach::Page).await;
+    assert_eq!(made["type"], "ok", "{made}");
     let env = (".h7/env.toml", "");
     for (n, name, files, says) in [
         (10, "settings", vec![settings], "Its Claude settings"),
@@ -714,7 +769,7 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
         assert!(question.text.contains(says), "{}", question.text);
     }
     let trusted = std::fs::read_to_string(stage.address.home.join("trusted.json")).unwrap();
-    for name in ["settings", "env", "both"] {
+    for name in ["first", "settings", "env", "both"] {
         assert!(trusted.contains(name), "{trusted}");
     }
 
@@ -1302,6 +1357,46 @@ async fn a_mode_is_set_and_one_that_asks_less_only_with_a_yes() {
     let out = mode(&window, "default");
     window.send(out);
     shows(&mut window, "default").await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
+// Until Claude runs the thread's mode is `default`, whatever Claude's own
+// settings start it in: the first message asks all the same.
+#[tokio::test]
+async fn claude_s_own_settings_without_approvals_ask_before_the_first_message() {
+    let Some(stage) = Stage::new() else { return };
+    let settings = |mode: &str| {
+        let text = json!({"permissions":{"defaultMode":mode}}).to_string();
+        std::fs::write(stage.temp.path().join("claude/settings.json"), text).unwrap();
+    };
+    settings("acceptEdits");
+    let mut window = Window::on(&stage, &[]).await;
+    let first = window.thread.clone();
+
+    settings("bypassPermissions");
+    let open = json!({"type":"session.open","cwd":window.folder});
+    let made = window.ask(open).await;
+    assert_eq!(made["result"]["session"]["mode"], "default", "{made}");
+    window.thread = made["result"]["session"]["session_id"].clone();
+    assert_ne!(window.thread, first);
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    let (id, question, tell) = window.held(send.clone()).await;
+    let named = question.text.contains("Claude's own settings");
+    assert!(named, "{}", question.text);
+    tell.send(Answer::No).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    let (id, _, tell) = window.held(send.clone()).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    window.event(|e| e["kind"] == "turn_ended").await;
+
+    // With any other mode there, nothing asks.
+    settings("acceptEdits");
+    let open = json!({"type":"session.open","cwd":window.folder});
+    let made = window.ask(open).await;
+    window.thread = made["result"]["session"]["session_id"].clone();
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    window.passes(send).await;
     assert!(window.boxes.try_recv().is_err());
 }
 
@@ -2146,15 +2241,109 @@ async fn the_mark_of_an_approval_rule_is_pressed_on_the_window_s_own_thread() {
     window.takes_no(&mark, &[], "activate", json!(null)).await;
 }
 
-// They publish or install: no view of theirs opens from here.
+// What installs a plugin, sets any mode or files a report does not run by the
+// page alone.
 #[tokio::test]
-async fn the_commands_of_the_closed_screens_are_refused() {
+async fn the_commands_that_publish_or_install_are_refused_or_asked_about() {
     let Some(stage) = Stage::new() else { return };
     let mut window = Window::on(&stage, &[]).await;
-    for name in ["dispatch", "plugin", "plugins", "mode"] {
-        for args in ["", "status"] {
-            let request = window.run(name, args);
-            window.refuses(request).await;
-        }
+    for (name, args) in [
+        ("plugin", "install x"),
+        ("plugin", "update"),
+        ("mode", ""),
+        ("mode", "plan"),
+    ] {
+        let request = window.run(name, args);
+        window.refuses(request).await;
     }
+    let report = window.run("dispatch", "The list is empty");
+    let (question, said) = window.decides(report, Answer::No).await;
+    assert!(question.text.contains("The list is empty"));
+    assert_eq!(said["code"], "forbidden", "{said}");
+    // The list of reports, which are none here.
+    let list = window.run("dispatch", "status");
+    window.passes(list).await;
+    window.shows("dispatch/status", "float").await;
+}
+
+/// Puts the test's own plugin, of a command with a float and one with a
+/// screen, where the user's are.
+fn own_plugin(stage: &Stage) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/plugin/notes");
+    let to = stage.address.home.join("scripts/notes");
+    std::fs::create_dir_all(to.join("src")).unwrap();
+    for file in ["plugin.toml", "src/init.luau"] {
+        std::fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_of_the_user_s_own_is_used_after_one_yes() {
+    let Some(stage) = Stage::new() else { return };
+    own_plugin(&stage);
+    let mut window = Window::on(&stage, &[]).await;
+    // Whose it is comes with the list: before that no yes could be for it.
+    let notes = window.run("notes", "");
+    window.refuses(notes.clone()).await;
+    let list = window.mine(
+        "commands.list",
+        &json!({"cwd":stage.temp.path().join("chat")}),
+    );
+    let listed = window.ask(list).await;
+    assert!(listed.to_string().contains("\"notes\""), "{listed}");
+
+    let (question, said) = window.decides(notes.clone(), Answer::No).await;
+    assert!(question.text.contains("│ notes"), "{}", question.text);
+    assert_eq!(said["code"], "forbidden", "{said}");
+    let (_, said) = window.decides(notes, YES).await;
+    assert_eq!(said["result"]["handled"], true, "{said}");
+
+    // The float: a row it has, and nothing it does not take.
+    let mut float = window.shows("notes/list", "float").await;
+    window.takes_no(&float, &[], "key", json!("x")).await;
+    window
+        .takes_no(&float, &[], "activate", json!("three"))
+        .await;
+    window.does(&mut float, &[], "activate", "two").await;
+    // The screen it opens, by the same yes.
+    let mut page = window.shows("notes/page", "screen").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("opened two"))
+        .await;
+    window.does(&mut page, &[], "key", "r").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("pressed r"))
+        .await;
+    window.does(&mut page, &[1, 0], "change", "milk").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("milk"))
+        .await;
+    let submit = Window::event_on(&page, &[1], "submit", &Value::Null);
+    window.passes(submit).await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("saved milk"))
+        .await;
+    window.does(&mut page, &[], "key", "esc").await;
+    window.takes_no(&page, &[], "key", json!("r")).await;
+    let note = window.run("note", "buy\nmilk");
+    window.passes(note).await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn the_plugins_are_shown_and_none_is_changed() {
+    let Some(stage) = Stage::new() else { return };
+    let mut window = Window::on(&stage, &[]).await;
+    let run = window.run("plugins", "");
+    window.passes(run).await;
+    let mut list = window.shows("manager/plugins", "screen").await;
+    window
+        .becomes(&mut list, |tree| tree.to_string().contains("worktrees"))
+        .await;
+    for key in ["d", "u", "U", "x", "r", "i", "s"] {
+        window.takes_no(&list, &[], "key", json!(key)).await;
+    }
+    window.does(&mut list, &[], "key", "tab").await;
+    window.does(&mut list, &[], "key", "esc").await;
+    window.takes_no(&list, &[], "key", json!("tab")).await;
 }

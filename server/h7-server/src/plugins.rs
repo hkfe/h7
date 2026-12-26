@@ -92,9 +92,11 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         dormant,
         // `SessionSnapshot.interrupted` (@since 1.1).
         interrupted,
-        // Unsent prompts are not in the v1 API, nor is the agent.
+        // Unsent prompts are not in the v1 API, nor is the agent, nor
+        // what the mode may turn out to be.
         queued: _,
         backend: _,
+        may_bypass: _,
     } = info;
     h7_protocol::SessionInfo {
         session_id,
@@ -119,6 +121,7 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         interrupted,
         queued: Vec::new(),
         backend: None,
+        may_bypass: None,
     }
 }
 
@@ -1645,6 +1648,9 @@ struct Host {
     forms: HashMap<String, String>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, TrustPick>,
+    /// Questions of threads whose change went ahead with the yes to another
+    /// question of their folder: a window may still answer them.
+    trust_done: HashSet<String>,
     /// Folders whose question the user answered since the server started.
     trust_asked: HashSet<PathBuf>,
     /// Folders told since the server started that their `.h7/scripts` no
@@ -1705,6 +1711,7 @@ impl Host {
             picks: HashMap::new(),
             forms: HashMap::new(),
             trust_picks: HashMap::new(),
+            trust_done: HashSet::new(),
             trust_asked: HashSet::new(),
             scripts_told: HashSet::new(),
             disabled,
@@ -1943,16 +1950,23 @@ impl Host {
                     return true;
                 };
                 let trusted = value == Some(0);
-                // Answered: the folder's other copies of the question
-                // (asked again of an unanswered window) are void. An agent
-                // turned down says nothing of the folder's scripts.
-                if trusted || agent.is_none() {
+                let scripts = agent.is_none();
+                let changing = match &agent {
+                    Some((_, TrustFor::Thread { session_id, .. })) => Some(session_id.clone()),
+                    _ => None,
+                };
+                let shown = self.trust_answer(&cwd, agent, trusted);
+                if trusted && self.core.folder_trusted(&cwd) {
+                    self.trust_settled(&cwd, changing);
+                } else if scripts {
+                    // Its other copies (asked again of an unanswered window)
+                    // are void. An agent waiting for the folder still is.
                     let folder = folder_of(&cwd);
-                    self.trust_picks
-                        .retain(|_, asked| folder_of(&asked.cwd) != folder);
+                    self.trust_picks.retain(|_, asked| {
+                        asked.agent.is_some() || folder_of(&asked.cwd) != folder
+                    });
                     self.trust_asked.insert(folder);
                 }
-                let shown = self.trust_answer(&cwd, agent, trusted);
                 let _ = reply.send(Some(shown));
             }
             Job::Reply {
@@ -1960,6 +1974,10 @@ impl Host {
                 value,
                 reply,
             } => {
+                if self.trust_done.remove(&ui_id) {
+                    let _ = reply.send(Some(Shown::default()));
+                    return true;
+                }
                 let pick = self.picks.remove(&ui_id);
                 self.at(pick.as_ref().and_then(|(_, here)| here.as_deref()));
                 let answered = pick.and_then(|(session_id, _)| {
@@ -2269,6 +2287,33 @@ impl Host {
         };
         self.trust_picks.insert(ui.ui_id.clone(), pick);
         ui
+    }
+
+    /// The user trusted `cwd`: its other open questions are answered too, and
+    /// the threads that waited for it change their agents, but for
+    /// `changing`, which does already.
+    fn trust_settled(&mut self, cwd: &Path, changing: Option<String>) {
+        let folder = folder_of(cwd);
+        let settled: Vec<(String, TrustPick)> = (self.trust_picks)
+            .extract_if(|_, asked| folder_of(&asked.cwd) == folder)
+            .collect();
+        let mut changing: HashSet<String> = changing.into_iter().collect();
+        for (ui_id, asked) in settled {
+            if let Some((
+                _,
+                TrustFor::Thread {
+                    session_id,
+                    backend,
+                },
+            )) = asked.agent
+            {
+                self.trust_done.insert(ui_id);
+                if changing.insert(session_id.clone()) {
+                    self.take_over(session_id, backend);
+                }
+            }
+        }
+        self.trust_asked.insert(folder);
     }
 
     /// Changes the agent of thread `session_id` to `backend`, which waited

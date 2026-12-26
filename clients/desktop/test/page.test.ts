@@ -70,6 +70,25 @@ test("an approval shows, and its rows take the keys once its first second is ove
   expect(await w.sent()).toEqual([YES])
 })
 
+test("an ask is said to be seen once, when its card is in sight", async () => {
+  const w = await on([bash("r1"), asks(COLOUR)])
+  const seen = () => w.mock.requests("session.seen").map(({ type: _, ...rest }) => rest)
+  await w.settle()
+  // The window is out of sight: nobody has seen it.
+  expect(seen()).toEqual([])
+  w.sight(true)
+  w.sight(false)
+  w.sight(true)
+  await w.settle()
+  expect(seen()).toEqual([{ session_id: "s1", request_id: "r1" }])
+  // The question comes up behind it.
+  w.press("y")
+  await w.settle()
+  await w.settle()
+  expect(seen()).toEqual([{ session_id: "s1", request_id: "r1" }, { session_id: "s1", request_id: "q1" }])
+  w.sight(false)
+})
+
 test("each key and each row gives its own answer", async () => {
   const kept = { ...YES, decision: "always" }
   for (const [keys, answer] of [

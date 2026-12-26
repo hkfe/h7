@@ -4,7 +4,8 @@
 // system dialog. Same words in a refusal, as src/state/asks.ts reads them.
 // ../src-tauri/tests/server.rs and server.e2e.test.ts test the real ones.
 
-import type { ClientMessage, ErrorCode, Event, ServerMessage } from "../src/protocol"
+import type { ClientMessage, ErrorCode, Event, ServerMessage, UiLoadResult } from "../src/protocol"
+import { trustedFolder } from "../src/state/trust"
 
 export interface Refused {
   code: ErrorCode
@@ -51,13 +52,6 @@ const LOAD = [
 /** The server's question whether to trust `folder`. */
 export const trustPick = (folder: string): Pick => ({ kind: "pick", title: `Trust ${folder}? ${CLAUDE}`, options: LOAD })
 
-/** The folder `pick` trusts, if it is the server's question. */
-function trusts(pick: Pick): string | undefined {
-  const known = pick.options.length === LOAD.length && LOAD.every((o, i) => pick.options[i]!.label === o.label && pick.options[i]!.description === o.description)
-  if (!known || !pick.title.startsWith("Trust ") || !pick.title.endsWith(`? ${CLAUDE}`)) return undefined
-  return pick.title.slice("Trust ".length, -`? ${CLAUDE}`.length) || undefined
-}
-
 interface Open {
   what: AskEvent
   shown: number
@@ -71,6 +65,7 @@ export class AskGate {
   /** The opens and detaches without a whole answer yet. */
   private readonly opens = new Set<number>()
   private readonly detaches = new Map<number, string>()
+  private readonly loads = new Set<number>()
 
   constructor(private readonly now: () => number) {}
 
@@ -78,6 +73,7 @@ export class AskGate {
   sent(m: ClientMessage) {
     if (m.type === "session.open") this.opens.add(m.id)
     else if (m.type === "session.detach") this.detaches.set(m.id, m.session_id)
+    else if (m.type === "ui.load") this.loads.add(m.id)
   }
 
   /** Learns from a message of the server, before the page gets it. */
@@ -86,6 +82,7 @@ export class AskGate {
       this.opens.delete(message.id)
       this.detaches.delete(message.id)
     } else if (message.type === "ok") {
+      if (this.loads.delete(message.id)) for (const { ui_id, piece } of (message.result as UiLoadResult).pieces) this.heard({ type: "ui", ui_id, piece })
       this.left(this.detaches.get(message.id))
       this.detaches.delete(message.id)
       if (this.opens.has(message.id)) this.opened(message.id, message.result as { session: { session_id: string; cwd: string }; transcript: Event[]; more?: boolean })
@@ -104,7 +101,8 @@ export class AskGate {
       const { ui_id, piece } = message
       if (piece.kind === "answered") this.picks.delete(piece.ui_id)
       if (piece.kind !== "pick") return
-      const folder = trusts(piece)
+      // The page has the core's words (words.test.ts), an agent's question too.
+      const folder = trustedFolder(piece)
       if (folder === undefined) this.picks.delete(ui_id)
       else this.picks.set(ui_id, { what: piece, shown: this.now(), folder })
     }
@@ -210,8 +208,8 @@ export class AskGate {
     return { title: "Run this edited input?", text: `This is not what was asked for: it was edited in the app. ${what.tool} would run with\n${fields(m.input)}\n\n${folder}`, yes: "Run edited", about }
   }
 
-  /** `session.answer`: each question asked has an answer, and nothing else does. */
-  answer(m: Reply<"session.answer">): Refused | undefined {
+  /** `session.answer`: each question asked has an answer, and nothing else does. True if one is in words of the page's own. */
+  answer(m: Reply<"session.answer">): Refused | boolean {
     const ask = this.open(m.session_id, m.request_id)
     if ("code" in ask) return ask
     const { what } = ask
@@ -221,14 +219,22 @@ export class AskGate {
     const asked = new Set(what.questions.map((q) => q.question))
     const given = Object.keys(m.answers)
     if (given.length !== asked.size || !given.every((q) => asked.has(q))) return no("an answer is for each question asked, and for no other")
+    let own = false
     for (const question of what.questions) {
       const answer = m.answers[question.question]!
       const labels = question.options.map((o) => o.label)
       if (chosen(labels, question.multi_select, answer)) continue
       if (what.cut) return no("a question too long to show whole takes only its options")
       if (!answer.trim()) return no("an answer is empty")
+      own = true
     }
-    return undefined
+    return own
+  }
+
+  /** `session.seen`: of the open asks only the oldest is on the screen. */
+  seen(m: Reply<"session.seen">): Refused | undefined {
+    const front = this.thread?.id === m.session_id ? this.thread.open[0]?.what.request_id : undefined
+    return front === m.request_id ? undefined : no("that ask is not on the screen")
   }
 
   /** `ui.reply`: only to the server's question whether to trust a folder. */
@@ -241,7 +247,7 @@ export class AskGate {
     if (m.value !== 0) return no("the question has no such option")
     const long = tooLong("folder", pick.folder)
     if (long) return long
-    return { title: "Trust this folder?", text: `${pick.folder}\n\n${CLAUDE}\n\nIt stays trusted from now on.`, yes: "Trust folder", about: JSON.stringify(pick.what) }
+    return { title: "Trust this folder?", text: `${pick.folder}\n\n${pick.what.title.slice(`Trust ${pick.folder}? `.length)}\n\nIt stays trusted from now on.`, yes: "Trust folder", about: JSON.stringify(pick.what) }
   }
 }
 
@@ -255,10 +261,10 @@ export function modeRule(mode: string, title: string, folder: string): Refused |
   return { title: edits ? "Accept edits without asking?" : "Turn on auto mode?", text: `${title}\n${folder}\n\n${may} It stays so there until the mode is changed.`, yes: "Turn on", about: folder }
 }
 
-/** Asked before the first message to a thread in bypass mode (`settings::bypass`). */
-export const bypassDialog = (session: string, title: string, folder: string): Dialog => ({
-  title: "Write to a thread without approvals?",
-  text: `${title}\n${folder}\n\nIt is in bypass mode: the agent changes files and runs commands without asking you, there and elsewhere on this machine. You are asked this once, until the mode is changed or H7 is closed.`,
+/** Asked before the first message to a thread in bypass mode (`settings::bypass`), or, if not `sure`, to one that Claude's own settings may start in it (`settings::may_bypass`). */
+export const bypassDialog = (session: string, title: string, folder: string, sure = true): Dialog => ({
+  title: sure ? "Write to a thread without approvals?" : "Write to a thread that may not ask you?",
+  text: `${title}\n${folder}\n\n${sure ? "It is in bypass mode: the agent" : "It may run without asking, because Claude's own settings decide, and they name bypass mode: the agent then"} changes files and runs commands without asking you, there and elsewhere on this machine. You are asked this once, until the mode is changed or H7 is closed.`,
   yes: "Send",
   about: `bypass ${session}`,
 })
@@ -290,6 +296,14 @@ export class Dialogs {
     return no(answer === "no" ? "declined in the system's dialog" : "answered less than a second after it came up: ask again")
   }
 }
+
+/** Asked before the page first uses `plugin`, one of the user's own (`gate/plugins.rs`). */
+export const pluginDialog = (plugin: string, wants: string): Dialog => ({
+  title: "Use a plugin that is not H7's own?",
+  text: `│ ${plugin}\n\n${wants}\n\nFrom this window it can then do all that it was allowed when it was installed, in every thread. That may be to run programs, to change files, or to turn approvals off. You are asked this once for this plugin, until H7 is closed.`,
+  yes: "Use it",
+  about: `plugin ${plugin}`,
+})
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 

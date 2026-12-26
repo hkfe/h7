@@ -29,6 +29,9 @@ const TAKE = [START[0], ["Not now", "the thread stays on its agent"]] as const
 /** Every text above, for the test. */
 export const TRUST_WORDS = { CLAUDE, CLAUDE_ENV, ENV, AGENT, AGENT_CLAUDE, AGENT_ENV, LOAD, START, TAKE }
 
+/** Whether `options` are of the question that only has the folder's own settings load: nothing waits for its answer, and an open one is asked again. */
+export const onlyLoads = (options: readonly { label: string }[]) => options[1]?.label === LOAD[1][0]
+
 /** `text` without `end`; none if it does not end so. */
 const before = (text: string, end: string): string | undefined => (text.endsWith(end) ? text.slice(0, text.length - end.length) : undefined)
 

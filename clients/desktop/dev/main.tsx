@@ -25,6 +25,7 @@ import { Link } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
+import { watchPresence } from "../src/ui/presence"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
@@ -59,8 +60,13 @@ const start = new Start(
     if (mock.down) mock.start()
     return new Link(await connect(), { connect, windowMs: down === "gone" ? 0 : Number.POSITIVE_INFINITY })
   },
-  (link) => new App(link, native),
+  (link) => {
+    const app = new App(link, native)
+    present(app.presence)
+    return app
+  },
 )
+const present = watchPresence(() => start.app?.presence)
 
 render(() => <Window start={start} />, document.getElementById("root")!)
 Object.assign(window, { mock, start })

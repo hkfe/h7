@@ -505,6 +505,22 @@ describe("the home screen", () => {
     expect(sent(mock)).toEqual(["delete it all"])
   })
 
+  test("so does Claude's own settings' bypass mode, while the thread's mode is not known", async () => {
+    const { mock, app } = await world()
+    app.newThread("/work/demo")
+    mock.newMayBypass = true
+    app.composer.type("delete it all")
+    await app.composer.enter()
+    expect(app.session.info?.mode).toBe("default")
+    expect(shown(app)).toBe("delete it all")
+    expect(app.composer.said).toMatchObject({ level: "warn", text: expect.stringContaining("Claude's own settings") })
+    await Bun.sleep(10)
+    expect(sent(mock)).toEqual([])
+    await app.composer.enter()
+    await waitFor(() => sent(mock).length === 1)
+    expect(mock.asked.map((dialog) => dialog.title)).toEqual(["Write to a thread that may not ask you?"])
+  })
+
   test("/resume opens the chat list, another command of H7's says what it needs, and one of Claude's is a message", async () => {
     const { mock, app } = await world()
     let lists = 0
@@ -865,6 +881,36 @@ describe("the queue", () => {
     await waitFor(() => texts(app).length === 1, "it to go")
     expect(ops(mock)).toEqual([{ kind: "send_now" }])
     expect(texts(app)).toEqual(["one"])
+  })
+})
+
+describe("steering", () => {
+  const steers = (mock: MockServer) => mock.requests("session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).steer)
+
+  test("with nothing written it answers no card, and says so", async () => {
+    const { mock, app } = await world()
+    await say(app, "go")
+    mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
+    await waitFor(() => app.session.cards.length === 1)
+    await app.composer.enter(true)
+    expect(said(app)).toBe("Nothing to steer: type the message first, or answer the card")
+    expect([app.session.cards.length, mock.requests("session.approve").length, sent(mock)]).toEqual([1, 0, ["go"]])
+  })
+
+  test("on a queued message being edited it saves, as Enter does", async () => {
+    const { mock, app } = await waiting(["one"])
+    await app.composer.edit(app.sends.queue()[0]!)
+    app.composer.type("one, better")
+    await app.composer.enter(true)
+    expect(ops(mock)).toEqual([{ kind: "edit", text: "one, better" }])
+    expect(sent(mock)).toEqual([])
+  })
+
+  test("idle, and with a cut turn, it does what Enter does", async () => {
+    const { mock, app } = await world({ interrupted: true })
+    await app.composer.enter(true)
+    await waitFor(() => sent(mock).length === 1, "the continue")
+    expect([sent(mock), steers(mock)]).toEqual([["continue"], [true]])
   })
 })
 

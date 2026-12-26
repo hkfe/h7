@@ -82,6 +82,12 @@ impl Asks {
         match (message["type"].as_str(), answers) {
             (Some("ok"), Some(Asked::Open)) => self.opened(&message["result"], now),
             (Some("ok"), Some(Asked::Detach(session))) => self.left(session),
+            // Its pieces are what a `ui` message has.
+            (Some("ok"), Some(Asked::Load)) => {
+                for item in list(&message["result"]["pieces"]) {
+                    self.piece(item, now);
+                }
+            }
             (Some("transcript"), Some(Asked::Open)) => self.part(message, now),
             (Some("event"), _) => {
                 let session = message["session_id"].as_str();
@@ -234,14 +240,15 @@ impl Asks {
         }
     }
 
-    /// `session.answer`: question text to the chosen label.
+    /// `session.answer`: question text to the chosen label. True if one is
+    /// in words of the page's own, and no option of its question.
     pub(super) fn answer(
         &self,
         session: &str,
         request: &str,
         answers: &BTreeMap<String, String>,
         now: Instant,
-    ) -> Ruling {
+    ) -> Result<bool, Refusal> {
         let (_, ask) = self.open(session, request, &["question"], now)?;
         let questions = list(&ask.what["questions"]);
         let asked: BTreeSet<&str> = (questions.iter())
@@ -254,6 +261,7 @@ impl Asks {
         // One cut to be sent takes no typed answer: the user has not seen
         // all of what it would be for.
         let cut = ask.what["cut"] == true;
+        let mut own = false;
         for (question, answer) in answers {
             let chosen = (questions.iter())
                 .filter(|q| q["question"].as_str() == Some(question))
@@ -265,6 +273,17 @@ impl Asks {
                 };
                 return Err(Refusal::forbidden(why));
             }
+            own |= !chosen;
+        }
+        Ok(own)
+    }
+
+    /// `session.seen`: of the open asks only the oldest is on the screen.
+    pub(super) fn seen(&self, session: &str, request: &str) -> Ruling {
+        let thread = self.thread.as_ref().filter(|t| t.session == session);
+        let front = thread.and_then(|t| t.open.first()).and_then(Ask::id);
+        if front != Some(request) {
+            return Err(Refusal::forbidden("that ask is not on the screen"));
         }
         Ok(None)
     }
@@ -1248,11 +1267,11 @@ mod tests {
             asks.answer("s", request, &answers(pairs), later(at))
         };
         let good = [("Which?", "Red"), ("Also?", "A, b, D")];
-        assert_eq!(answer("q", &good), Ok(None));
-        assert_eq!(answer("cut", &good), Ok(None));
+        assert_eq!(answer("q", &good), Ok(false));
+        assert_eq!(answer("cut", &good), Ok(false));
         // Typed into `Other`: not where the question was cut.
         let typed = [("Which?", "Green"), ("Also?", "C, and more")];
-        assert_eq!(answer("q", &typed), Ok(None));
+        assert_eq!(answer("q", &typed), Ok(true));
         assert!(answer("cut", &typed).is_err());
         assert!(answer("cut", &[("Which?", "Red"), ("Also?", "D, C")]).is_err());
         assert!(answer("q", &[]).is_err());
