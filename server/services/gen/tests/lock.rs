@@ -5,7 +5,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use h7_services_gen::lock::{self, Lock};
-use h7_services_gen::{ir, load};
+use h7_services_gen::{GenError, ir, load};
 
 const HEAD: &str = "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n";
 const V1: &str =
@@ -300,4 +300,16 @@ fn a_broken_lock_is_refused() {
             "{phrase}: {d:#?}"
         );
     }
+}
+
+#[test]
+fn only_a_missing_lock_reads_as_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        lock::read(&dir.path().join("fields.lock")).unwrap(),
+        Lock::default()
+    );
+    // A folder is not a missing file: reading it is an error, not an empty lock.
+    let e = lock::read(dir.path()).unwrap_err();
+    assert!(matches!(e, GenError::Io { .. }), "{e:?}");
 }

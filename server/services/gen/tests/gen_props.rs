@@ -27,16 +27,9 @@ use h7_services_gen::model::{
 };
 use h7_services_gen::types::{FieldType, Scalar, TypeRef, parse_rate, parse_type};
 use h7_services_gen::validate::{self, placeholders};
+use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::test_runner::Config;
-
-/// `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
 
 const SAMPLE: &str = include_str!("fixtures/sample/sample.toml");
 const OTHER: &str = include_str!("fixtures/sample/other.toml");

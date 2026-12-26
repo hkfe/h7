@@ -17,16 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use h7_services_gen::ir::{self, Ir};
 use h7_services_gen::lock::{self, Lock, Numbers};
 use h7_services_gen::{load, validate};
+use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::test_runner::Config;
-
-/// `PROPTEST_CASES` when set, else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
 
 const T_HEAD: &str = "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\ndoc = \"t\"\n";
 const U_FILE: &str = "[service]\nname = \"U\"\nkey = \"u\"\nversion = \"1.0.0\"\ndoc = \"u\"\n\n[types.Ext.fields]\na = { n = 1, type = \"string\" }\n";

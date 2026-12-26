@@ -2,8 +2,9 @@
 
 mod common;
 
-use h7_services_gen::validate::{placeholders, validate};
-use h7_services_gen::{ir, load};
+use h7_services_gen::types::parse_type;
+use h7_services_gen::validate::{is_pascal, is_snake, placeholders, validate};
+use h7_services_gen::{Diag, GenError, ir, load};
 
 fn problems(files: &[(&str, &str)]) -> Vec<String> {
     let parsed: Vec<_> = files
@@ -101,6 +102,23 @@ fn numbers() {
     has(&p, "types.A.fields.y", "also `x`");
     has(&p, "types.A.fields.z", "19000..=19999");
     has(&p, "types.A.fields.w", "outside");
+}
+
+#[test]
+fn field_numbers_end_at_the_protobuf_maximum() {
+    let field = |n: u32| {
+        one(&format!(
+            "[types.A.fields]\nx = {{ n = {n}, type = \"string\" }}\n"
+        ))
+    };
+    for n in [1, 536_870_911] {
+        assert_eq!(field(n), Vec::<String>::new(), "{n}");
+    }
+    has(
+        &field(536_870_912),
+        "types.A.fields.x",
+        "outside 1..=536870911",
+    );
 }
 
 #[test]
@@ -270,11 +288,12 @@ fn remotes() {
 
 #[test]
 fn tools() {
-    has(
-        &one("[calls.c]\nrequires = { tool = \"Bad Tool\" }\n"),
-        "calls.c.requires.tool",
-        "area:name",
-    );
+    // Both halves of `area:name` are checked; the name may be dotted.
+    let call = |tool: &str| one(&format!("[calls.c]\nrequires = {{ tool = \"{tool}\" }}\n"));
+    for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
+        has(&call(bad), "calls.c.requires.tool", "");
+    }
+    assert_eq!(call("area:ok.fine"), Vec::<String>::new());
     has(
         &one(
             "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",
@@ -700,4 +719,93 @@ fn a_map_of_enums_is_never_named_with_a_keyword() {
     for ty in ["Phase", "Phase?", "list<Phase>", "map<string, string>"] {
         assert_eq!(holder("type", ty), Vec::<String>::new(), "{ty}");
     }
+}
+
+#[test]
+fn name_cases_hold_at_their_boundaries() {
+    // (name, is PascalCase, is snake_case)
+    let table: &[(&str, bool, bool)] = &[
+        ("FooBar", true, false),
+        ("Foo2", true, false),
+        ("Foo", true, false),
+        ("foo_bar", false, true),
+        ("foo2", false, true),
+        ("", false, false),
+        ("Foo_bar", false, false),
+        ("fooBar", false, false),
+        ("FOO", false, false),
+        ("foo-bar", false, false),
+        ("foo__bar", false, false),
+        ("foo_", false, false),
+        ("2foo", false, false),
+    ];
+    for (name, pascal, snake) in table {
+        assert_eq!(
+            (is_pascal(name), is_snake(name)),
+            (*pascal, *snake),
+            "{name:?}"
+        );
+    }
+    has(
+        &problems(&[("t.toml", &svc("", "t", ""))]),
+        "service.name",
+        "PascalCase",
+    );
+}
+
+#[test]
+fn half_braced_node_ids_are_not_placeholders() {
+    let p = one(
+        "[nodes.A]\npath = \"x/{a\"\nvisibility = \"server-only\"\n[nodes.B]\npath = \"x/{b\"\nvisibility = \"server-only\"\n",
+    );
+    has(&p, "nodes.A.path", "kind/id pairs");
+    has(&p, "nodes.B.path", "kind/id pairs");
+    assert!(
+        !p.iter().any(|p| p.contains("matches the same addresses")),
+        "`{{a` and `{{b` are different ids, not placeholders: {p:#?}"
+    );
+}
+
+#[test]
+fn an_enum_and_a_message_sharing_a_name_are_reported_once() {
+    let p = one(
+        "[types.Foo]\nfields = { a = { n = 1, type = \"string\" } }\n[enums.Foo]\nvalues = { a = 1 }\n",
+    );
+    let shared: Vec<_> = p
+        .iter()
+        .filter(|p| p.contains("an enum and a message share this name"))
+        .collect();
+    assert_eq!(shared.len(), 1, "{p:#?}");
+    assert!(
+        !p.iter().any(|p| p.contains("Luau type")),
+        "the Luau rule is only for names across services: {p:#?}"
+    );
+}
+
+#[test]
+fn qualified_type_names_need_two_identifiers_and_a_capital() {
+    // (type text, parses)
+    let table = [
+        ("other.Foo", true),
+        ("other.Foo-x", false),
+        ("9x.Foo", false),
+        ("other.foo", false),
+        ("other.", false),
+        (".Foo", false),
+    ];
+    for (text, ok) in table {
+        assert_eq!(parse_type(text).is_ok(), ok, "{text:?}");
+    }
+}
+
+#[test]
+fn a_schema_error_lists_every_problem() {
+    let e = GenError::Schema(vec![
+        Diag::new("a.toml", "types.A", "first"),
+        Diag::new("b.toml", "calls.c", "second"),
+    ]);
+    assert_eq!(
+        e.to_string(),
+        "the schema has 2 problem(s):\n  a.toml: types.A: first\n  b.toml: calls.c: second"
+    );
 }
