@@ -12,6 +12,8 @@ pub mod replicator;
 pub mod schema;
 pub mod source;
 pub mod summary;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod traits;
 pub mod tree;
 pub mod value;

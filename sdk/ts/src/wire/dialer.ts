@@ -4,6 +4,7 @@
 // and duplicates of delivered ones are dropped.
 
 import type { Address } from "../address.js"
+import { type Clock, realClock, type Timer } from "../clock.js"
 import type { Envelope } from "../envelope.js"
 import { asH7, H7Error } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
@@ -27,6 +28,9 @@ export interface DialerOptions {
   deliver: Deliver
   cfg?: WireConfig
   gen?: MsgIdGen
+  /** The backoff's, the handshake's and the link's timers (default realClock). */
+  clock?: Clock
+  /** Overrides clock.now for the link. */
   now?: () => number
   /** After the first connection, give up when this many redials in a row fail (default: never). */
   maxRedials?: number
@@ -44,6 +48,21 @@ export const FATAL_CODES: ReadonlySet<string> = new Set([
   "h7/sdk_refused",
 ])
 
+/**
+ * What a client shows when the link ends for good: the error's message and,
+ * when not empty, its `next` on its own line, both as the SDK gives them. A
+ * next step the message already ends with (a version refusal's upgrade step
+ * is in its message, for clients that show only the message) is shown once.
+ * Undefined for a code not in FATAL_CODES, so the client shows its usual
+ * lost-connection text. Clients add no words of their own (design section 4).
+ */
+export function refusalText(error: Pick<H7Error, "code" | "message" | "next">): string | undefined {
+  if (!FATAL_CODES.has(error.code)) return undefined
+  const next = error.next.trim()
+  if (!next || error.message.trimEnd().endsWith(next)) return error.message
+  return `${error.message}\n${error.next}`
+}
+
 export class Dialer {
   readonly status = new Signal<LinkStatus>()
   /** Each new connection, after the handshake and before anything is resent. */
@@ -54,6 +73,7 @@ export class Dialer {
   private readonly outbox: Outbox
   private readonly inbox: Inbox
   private readonly generator: MsgIdGen
+  private readonly clock: Clock
   private current: LinkStatus = "down"
   private link: Link | undefined
   private linkPeer: Peer | undefined
@@ -67,6 +87,7 @@ export class Dialer {
   constructor(private readonly opts: DialerOptions) {
     this.cfg = opts.cfg ?? DEFAULT_WIRE
     this.generator = opts.gen ?? new MsgIdGen()
+    this.clock = opts.clock ?? realClock
     this.outbox = new Outbox(this.cfg)
     this.inbox = new Inbox(this.cfg, this.generator)
   }
@@ -98,6 +119,11 @@ export class Dialer {
     this.link?.kick()
   }
 
+  /** Drops unacked envelopes by id or cause (hex) so the next connection does not resend them (Outbox.withdraw). */
+  withdraw(ids: ReadonlySet<string>): void {
+    this.outbox.withdraw(ids)
+  }
+
   async close(): Promise<void> {
     this.closing = true
     this.wake?.()
@@ -117,7 +143,7 @@ export class Dialer {
     this.pending = conn
     try {
       if (this.closing) throw H7Error.sdk("h7/sdk_closed", "closed while dialing")
-      const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer), this.cfg.handshakeTimeoutMs, this.generator)
+      const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer), this.cfg.handshakeTimeoutMs, this.generator, this.clock)
       return { conn, peer }
     } catch (e) {
       await conn.close().catch(() => {})
@@ -168,6 +194,7 @@ export class Dialer {
         outbox: this.outbox,
         inbox: this.inbox,
         deliver: this.opts.deliver,
+        clock: this.clock,
         ...(this.opts.now ? { now: this.opts.now } : {}),
       })
       this.link = link
@@ -198,13 +225,13 @@ export class Dialer {
   private sleep(ms: number): Promise<void> {
     if (this.closing) return Promise.resolve()
     return new Promise((resolve) => {
-      let t: ReturnType<typeof setTimeout> | undefined
+      let t: Timer | undefined
       const done = () => {
-        clearTimeout(t)
+        t?.cancel()
         if (this.wake === done) this.wake = undefined
         resolve()
       }
-      t = setTimeout(done, ms)
+      t = this.clock.setTimer(done, ms)
       this.wake = done
     })
   }

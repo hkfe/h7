@@ -2,6 +2,7 @@
 //! `[isolation]` (spec 8), with built-in defaults and validation. Every
 //! bad value is a coded error that names the layer that set it.
 
+mod coded;
 mod error;
 mod host;
 pub mod isolation;

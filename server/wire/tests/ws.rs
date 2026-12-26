@@ -1,55 +1,49 @@
+//! WebSocket-only rules: loopback policy, text and broken frames, the
+//! upgrade timeouts. What every ws conn does (round trips, close, drop,
+//! frame limits, dialing nothing) is the transport contract, in
+//! tests/transport_contract.rs.
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use bytes::Bytes;
+use std::time::Duration;
+
 use futures_util::SinkExt;
-use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::transport::split_endpoint;
-use h7_wire::transport::ws::WsTransport;
-use h7_wire::{Conn, Transport};
+use h7_wire::transport::ws::{UPGRADE_TIMEOUT, WsTransport};
+use h7_wire::{Listener, Transport, WireError};
+use tokio::io::AsyncWriteExt;
+use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::tungstenite::Message;
 
-fn env(payload: Vec<u8>) -> Envelope {
-    let a: Address = "h7://o/a/client/web-1".parse().unwrap();
-    let b: Address = "h7://o/b/gateway/0".parse().unwrap();
-    Envelope::new(Kind::Event, a, b, Bytes::from(payload))
+/// A listener on 127.0.0.1 and the address to reach it.
+async fn listener(t: &WsTransport) -> (Box<dyn Listener>, String) {
+    let l = t.listen("127.0.0.1:0").await.unwrap();
+    let addr = split_endpoint(&l.local_endpoint()).unwrap().1.to_owned();
+    (l, addr)
 }
 
-async fn connected(t: &WsTransport) -> (Conn, Conn) {
-    let mut listener = t.listen("127.0.0.1:0").await.unwrap();
-    let local = listener.local_endpoint();
-    let target = split_endpoint(&local).unwrap().1.to_owned();
-    let (dialed, accepted) = tokio::join!(t.dial(&target), listener.accept());
-    (dialed.unwrap(), accepted.unwrap())
-}
-
-#[tokio::test]
-async fn round_trips_binary_envelopes() {
-    let t = WsTransport::new(1 << 20);
-    let mut listener = t.listen("127.0.0.1:0").await.unwrap();
-    let local = listener.local_endpoint();
-    let (scheme, target) = split_endpoint(&local).unwrap();
-    assert_eq!(scheme, "ws");
-    let target = target.to_owned();
-    let (dialed, accepted) = tokio::join!(t.dial(&target), listener.accept());
-    let (mut d, mut a) = (dialed.unwrap(), accepted.unwrap());
-    let e = env(b"hi".to_vec());
-    d.tx.send(e.clone()).await.unwrap();
-    assert_eq!(a.rx.recv().await.unwrap(), Some(e));
-    let big = env(vec![3; 200_000]);
-    a.tx.send(big.clone()).await.unwrap();
-    assert_eq!(d.rx.recv().await.unwrap(), Some(big));
-    d.tx.close().await.unwrap();
-    assert_eq!(a.rx.recv().await.unwrap(), None);
+fn assert_timeout(err: &WireError) {
+    assert!(
+        matches!(
+            err,
+            WireError::Timeout { after, during: "websocket upgrade" } if *after == UPGRADE_TIMEOUT
+        ),
+        "{err:?}"
+    );
+    assert_eq!(err.code(), "h7/wire_timeout");
 }
 
 #[tokio::test]
 async fn text_messages_are_refused_with_a_code() {
     let t = WsTransport::new(1 << 20);
-    let mut listener = t.listen("127.0.0.1:0").await.unwrap();
-    let local = listener.local_endpoint();
-    let url = format!("ws://{}/h7", split_endpoint(&local).unwrap().1);
+    let (mut listener, addr) = listener(&t).await;
     let raw = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/h7"))
+            .await
+            .unwrap();
+        // Pings and pongs are skipped; the text after them is refused.
+        ws.send(Message::Ping(vec![1u8].into())).await.unwrap();
+        ws.send(Message::Pong(vec![2u8].into())).await.unwrap();
         ws.send(Message::text("{\"ver\":1}")).await.unwrap();
         ws
     };
@@ -58,89 +52,24 @@ async fn text_messages_are_refused_with_a_code() {
     assert_eq!(a.rx.recv().await.unwrap_err().code(), "h7/wire_text_frame");
 }
 
+/// Plain ws:// would carry grant tokens in clear, so listen and dial take
+/// loopback IP literals only, refused before any I/O.
 #[tokio::test]
-async fn only_loopback_listens() {
+async fn only_loopback_listens_and_dials() {
     let t = WsTransport::new(1 << 20);
-    assert_eq!(
-        t.listen("0.0.0.0:0").await.err().unwrap().code(),
-        "h7/wire_public_listen"
-    );
-    assert_eq!(
-        t.listen("192.0.2.1:0").await.err().unwrap().code(),
-        "h7/wire_public_listen"
-    );
-    assert_eq!(
-        t.listen("localhost:0").await.err().unwrap().code(),
-        "h7/wire_endpoint"
-    );
-}
-
-#[tokio::test]
-async fn a_peer_gone_without_closing_reads_as_end_of_stream() {
-    let t = WsTransport::new(1 << 20);
-    let (d, mut a) = connected(&t).await;
-    drop(d);
-    assert_eq!(a.rx.recv().await.unwrap(), None);
-}
-
-#[tokio::test]
-async fn sending_after_the_peer_closed_gives_closed() {
-    let t = WsTransport::new(1 << 20);
-    let (mut d, mut a) = connected(&t).await;
-    d.tx.close().await.unwrap();
-    // The acceptor reads the Close frame, which makes tungstenite reply and
-    // finish the closing handshake on its side.
-    assert_eq!(a.rx.recv().await.unwrap(), None);
-    let err = a.tx.send(env(b"late".to_vec())).await.unwrap_err();
-    assert_eq!(err.code(), "h7/wire_closed");
-}
-
-#[tokio::test]
-async fn an_oversized_envelope_is_refused_on_send_and_the_link_lives_on() {
-    let t = WsTransport::new(1024);
-    let (mut d, mut a) = connected(&t).await;
-    let err = d.tx.send(env(vec![7; 4096])).await.unwrap_err();
-    assert_eq!(err.code(), "h7/wire_frame_too_large");
-    let small = env(b"still here".to_vec());
-    d.tx.send(small.clone()).await.unwrap();
-    assert_eq!(a.rx.recv().await.unwrap(), Some(small));
-}
-
-#[tokio::test]
-async fn an_oversized_message_received_gives_frame_too_large() {
-    let t = WsTransport::new(1024);
-    let mut listener = t.listen("127.0.0.1:0").await.unwrap();
-    let local = listener.local_endpoint();
-    let url = format!("ws://{}/h7", split_endpoint(&local).unwrap().1);
-    // A raw client with tungstenite's default (much larger) limits.
-    let raw = async {
-        let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
-        ws.send(Message::binary(vec![1u8; 4096])).await.unwrap();
-        ws
-    };
-    let (_ws, accepted) = tokio::join!(raw, listener.accept());
-    let mut a = accepted.unwrap();
-    assert_eq!(
-        a.rx.recv().await.unwrap_err().code(),
-        "h7/wire_frame_too_large"
-    );
-}
-
-#[tokio::test]
-async fn only_loopback_dials() {
-    let t = WsTransport::new(1 << 20);
-    assert_eq!(
-        t.dial("192.0.2.1:7457").await.err().unwrap().code(),
-        "h7/wire_public_listen"
-    );
-    assert_eq!(
-        t.dial("host.example:7457").await.err().unwrap().code(),
-        "h7/wire_endpoint"
-    );
-    assert_eq!(
-        t.dial("127.0.0.1:1/x?").await.err().unwrap().code(),
-        "h7/wire_endpoint"
-    );
+    for (at, code) in [
+        ("0.0.0.0:0", "h7/wire_public_listen"),
+        ("192.0.2.1:7457", "h7/wire_public_listen"),
+        ("[2001:db8::1]:7457", "h7/wire_public_listen"),
+        ("localhost:0", "h7/wire_endpoint"),
+        ("host.example:7457", "h7/wire_endpoint"),
+        ("127.0.0.1:1/x?", "h7/wire_endpoint"),
+    ] {
+        let listen = t.listen(at).await.err().expect(at);
+        assert_eq!(listen.code(), code, "listen {at}: {listen:?}");
+        let dial = t.dial(at).await.err().expect(at);
+        assert_eq!(dial.code(), code, "dial {at}: {dial:?}");
+    }
 }
 
 #[tokio::test]
@@ -155,10 +84,84 @@ async fn ipv6_loopback_is_not_refused() {
 #[tokio::test(start_paused = true)]
 async fn a_silent_client_times_out_the_upgrade() {
     let t = WsTransport::new(1 << 20);
-    let mut listener = t.listen("127.0.0.1:0").await.unwrap();
-    let local = listener.local_endpoint();
-    let addr = split_endpoint(&local).unwrap().1.to_owned();
+    let (mut listener, addr) = listener(&t).await;
     let (tcp, accepted) = tokio::join!(tokio::net::TcpStream::connect(addr), listener.accept());
     let _tcp = tcp.unwrap();
-    assert_eq!(accepted.err().unwrap().code(), "h7/wire_timeout");
+    assert_timeout(&accepted.err().unwrap());
+}
+
+/// A listener whose accept loop is gone (its socket still open) never
+/// answers the upgrade, and the dial ends with its timeout. One deadline
+/// covers connect and upgrade, so under the paused clock it may fire
+/// before the TCP connect completes; without the deadline the dial hangs.
+#[tokio::test(start_paused = true)]
+async fn a_ws_dial_to_a_listener_that_never_upgrades_times_out() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap().to_string();
+    let t = WsTransport::new(1 << 20);
+    assert_timeout(&t.dial(&addr).await.err().unwrap());
+    drop(silent);
+}
+
+#[tokio::test]
+async fn accepting_a_client_that_is_not_websocket_is_a_ws_error() {
+    let t = WsTransport::new(1 << 20);
+    let (mut listener, addr) = listener(&t).await;
+    let client = async {
+        let mut tcp = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        tcp.write_all(b"GET /h7 HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .unwrap();
+        tcp
+    };
+    let (_tcp, accepted) = tokio::join!(client, listener.accept());
+    let err = accepted
+        .err()
+        .expect("a plain HTTP request must not upgrade");
+    assert_eq!(err.code(), "h7/wire_ws", "{err:?}");
+}
+
+#[tokio::test]
+async fn a_broken_frame_after_the_upgrade_is_a_ws_error() {
+    let t = WsTransport::new(1 << 20);
+    let (mut listener, addr) = listener(&t).await;
+    let raw = async {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/h7"))
+            .await
+            .unwrap();
+        ws
+    };
+    let (mut ws, accepted) = tokio::join!(raw, listener.accept());
+    let mut a = accepted.unwrap();
+    // A client frame must be masked; this binary frame is not.
+    let MaybeTlsStream::Plain(tcp) = ws.get_mut() else {
+        panic!("plain ws:// is a plain TCP stream");
+    };
+    tcp.write_all(&[0x82, 0x01, 0x41]).await.unwrap();
+    tcp.flush().await.unwrap();
+    let err = a.rx.recv().await.unwrap_err();
+    assert_eq!(err.code(), "h7/wire_ws", "{err:?}");
+}
+
+/// A reset (RST, not FIN) reads as the end, like a clean close.
+#[tokio::test]
+async fn a_peer_that_resets_reads_as_end_of_stream() {
+    let t = WsTransport::new(1 << 20);
+    let (mut listener, addr) = listener(&t).await;
+    let raw = async {
+        let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/h7"))
+            .await
+            .unwrap();
+        ws
+    };
+    let (mut ws, accepted) = tokio::join!(raw, listener.accept());
+    let mut a = accepted.unwrap();
+    let MaybeTlsStream::Plain(tcp) = ws.get_mut() else {
+        panic!("plain ws:// is a plain TCP stream");
+    };
+    // A zero linger makes the close an RST instead of a FIN.
+    #[allow(deprecated)]
+    tcp.set_linger(Some(Duration::ZERO)).unwrap();
+    drop(ws);
+    assert_eq!(a.rx.recv().await.unwrap(), None);
 }
