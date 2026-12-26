@@ -26,7 +26,16 @@ fn a_rate_allows_its_burst_then_refills() {
                 per_secs: 1,
             },
             burst: 3,
-            max_wait: Some(Duration::from_secs(1)),
+            max_wait: Some(Duration::from_millis(334)),
+        },
+        Row {
+            name: "2 per minute",
+            rate: Rate {
+                count: 2,
+                per_secs: 60,
+            },
+            burst: 2,
+            max_wait: Some(Duration::from_secs(30)),
         },
         Row {
             name: "zero rate allows one per second",
@@ -88,7 +97,56 @@ fn limiters_are_per_remote() {
 }
 
 #[test]
-fn a_changed_rate_takes_effect() {
+fn the_first_refusal_waits_one_period() {
+    let rows = [
+        (
+            Rate {
+                count: 3,
+                per_secs: 1,
+            },
+            Duration::from_nanos(333_333_333),
+        ),
+        (
+            Rate {
+                count: 2,
+                per_secs: 60,
+            },
+            Duration::from_secs(30),
+        ),
+        (
+            Rate {
+                count: 0,
+                per_secs: 0,
+            },
+            Duration::from_secs(1),
+        ),
+    ];
+    for (rate, period) in rows {
+        let l = Limiter::with_clock(rate, FakeRelativeClock::default());
+        while l.check().is_ok() {}
+        assert_eq!(l.check().unwrap_err(), period, "{rate:?}");
+    }
+}
+
+#[test]
+fn extreme_rates_build_and_check_without_panicking() {
+    let rates = [
+        (u32::MAX, 60),
+        (u32::MAX, u32::MAX),
+        (1, u32::MAX),
+        (u32::MAX, 1),
+        (3_000_000_000, 2),
+    ];
+    for (count, per_secs) in rates {
+        let rate = Rate { count, per_secs };
+        let l = Limiter::with_clock(rate, FakeRelativeClock::default());
+        assert!(l.check().is_ok(), "{rate:?}");
+        let _ = l.check();
+    }
+}
+
+#[test]
+fn the_first_rate_for_a_remote_sticks() {
     let mut ls = Limiters::with_clock(FakeRelativeClock::default());
     let one = Rate {
         count: 1,
@@ -100,5 +158,43 @@ fn a_changed_rate_takes_effect() {
     };
     ls.check("gateway", "presence", one).unwrap();
     assert!(ls.check("gateway", "presence", one).is_err());
-    ls.check("gateway", "presence", many).unwrap();
+    assert!(ls.check("gateway", "presence", many).is_err());
+}
+
+#[test]
+fn alternating_rates_cannot_bypass_the_limit() {
+    let mut ls = Limiters::with_clock(FakeRelativeClock::default());
+    let a = Rate {
+        count: 1,
+        per_secs: 60,
+    };
+    let b = Rate {
+        count: 1,
+        per_secs: 61,
+    };
+    let passed = (0..10)
+        .filter(|i| {
+            let rate = if i % 2 == 0 { a } else { b };
+            ls.check("gateway", "presence", rate).is_ok()
+        })
+        .count();
+    assert_eq!(passed, 1);
+}
+
+#[test]
+fn limiters_have_a_debug_form_that_names_the_rate() {
+    let rate = Rate {
+        count: 3,
+        per_secs: 1,
+    };
+    let l = Limiter::new(rate);
+    assert_eq!(l.rate(), rate);
+    assert!(format!("{l:?}").contains("count: 3"), "{l:?}");
+    let mut ls = Limiters::new();
+    ls.check("gateway", "presence", rate).unwrap();
+    let shown = format!("{ls:?}");
+    assert!(
+        shown.contains("presence") && shown.contains("per_secs: 1"),
+        "{shown}"
+    );
 }

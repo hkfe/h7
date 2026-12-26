@@ -8,6 +8,7 @@
 //! any other (a fake one in tests) through `with_clock`.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -44,7 +45,14 @@ impl Rate {
 
 /// One GCRA limiter for one remote, reading time from `C`.
 pub struct Limiter<C: Clock = DefaultClock> {
+    rate: Rate,
     inner: RateLimiter<NotKeyed, InMemoryState, C, NoOpMiddleware<C::Instant>>,
+}
+
+impl<C: Clock> fmt::Debug for Limiter<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Limiter").field("rate", &self.rate).finish()
+    }
 }
 
 impl Limiter {
@@ -58,8 +66,14 @@ impl<C: Clock> Limiter<C> {
     /// A limiter with a full burst for `rate`, reading time from `clock`.
     pub fn with_clock(rate: Rate, clock: C) -> Limiter<C> {
         Limiter {
+            rate,
             inner: RateLimiter::direct_with_clock(rate.quota(), clock),
         }
+    }
+
+    /// The rate this limiter was built for.
+    pub fn rate(&self) -> Rate {
+        self.rate
     }
 
     /// `Ok` takes one call from the budget; `Err` says how long to wait
@@ -77,7 +91,13 @@ impl<C: Clock> Limiter<C> {
 /// time from one clock.
 pub struct Limiters<C: Clock = DefaultClock> {
     clock: C,
-    map: HashMap<(&'static str, &'static str), (Rate, Limiter<C>)>,
+    map: HashMap<(&'static str, &'static str), Limiter<C>>,
+}
+
+impl<C: Clock> fmt::Debug for Limiters<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.map.iter()).finish()
+    }
 }
 
 impl Limiters {
@@ -103,8 +123,11 @@ impl<C: Clock + Clone> Limiters<C> {
     }
 
     /// Checks the limiter for `service.remote`, creating it for `rate`
-    /// on first use. If `rate` differs from the one the limiter was built
-    /// for, the limiter is rebuilt with a full burst for the new rate.
+    /// on first use. The first rate sticks: callers pass a constant rate
+    /// per remote (it comes from the static generated registry), and a
+    /// later, different `rate` is ignored. Rebuilding on a changed rate
+    /// would hand out a fresh burst each time, so alternating two rates
+    /// would bypass the limit.
     pub fn check(
         &mut self,
         service: &'static str,
@@ -112,13 +135,9 @@ impl<C: Clock + Clone> Limiters<C> {
         rate: Rate,
     ) -> Result<(), Duration> {
         let clock = &self.clock;
-        let entry = self
-            .map
+        self.map
             .entry((service, remote))
-            .or_insert_with(|| (rate, Limiter::with_clock(rate, clock.clone())));
-        if entry.0 != rate {
-            *entry = (rate, Limiter::with_clock(rate, clock.clone()));
-        }
-        entry.1.check()
+            .or_insert_with(|| Limiter::with_clock(rate, clock.clone()))
+            .check()
     }
 }
