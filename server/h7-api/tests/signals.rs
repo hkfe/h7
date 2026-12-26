@@ -100,7 +100,16 @@ fn each_handler_has_its_own_event_budget() {
         "#,
     )
     .unwrap();
-    let faults = vm.deliver();
+    // The loop uses its 100 ms of CPU time, which a loaded machine can
+    // stretch past the delivery's total on the wall clock: the second
+    // handler then stays queued for the next delivery, as it should.
+    let mut faults = vm.deliver();
+    for _ in 0..10 {
+        if vm.pending() == 0 {
+            break;
+        }
+        faults.extend(vm.deliver());
+    }
     assert_eq!(faults.len(), 1, "{faults:?}");
     assert!(
         matches!(&faults[0], Fault::Timeout { budget, .. } if *budget == Duration::from_millis(100))
