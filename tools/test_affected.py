@@ -210,7 +210,15 @@ class ExtraTest(unittest.TestCase):
             ("devtools/fuzz/regressions/wire_handshake/case", ["h7-fuzz-targets", "h7-wire"]),
             (
                 "devtools/fake-claude/src/main.rs",
-                ["fake-claude", "h7-claude", "h7-core", "h7-lua", "h7-qa", "h7-server"],
+                [
+                    "fake-claude",
+                    "h7-backend-claude",
+                    "h7-claude",
+                    "h7-core",
+                    "h7-lua",
+                    "h7-qa",
+                    "h7-server",
+                ],
             ),
             ("clients/tui/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-lua", "h7-manifest", "h7-server"]),
