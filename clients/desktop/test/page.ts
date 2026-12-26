@@ -226,7 +226,7 @@ class Page extends Target {
   readonly body = new Element("body")
   activeElement: Element = this.body
   /** Out of sight, so that nothing moves by itself. */
-  readonly visibilityState = "hidden"
+  visibilityState = "hidden"
   querySelector(selector: string) {
     return this.documentElement.querySelector(selector)
   }
@@ -336,6 +336,11 @@ export async function openWindow(mock: MockServer, clock: Clock, id?: string, { 
     },
     /** The mouse goes down on `target`. */
     pointer: (target: Element) => happen(target, new Happened("pointerdown")),
+    /** The window comes in sight, or goes out of it. */
+    sight: (visible: boolean) => {
+      page.visibilityState = visible ? "visible" : "hidden"
+      page.hear(new Happened("visibilitychange"), false)
+    },
     /** `ms` go by: a card's first second, mostly. */
     pass: (ms = 1000) => {
       clock.time += ms

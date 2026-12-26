@@ -21,6 +21,13 @@ use crate::search_path::{self, Found};
 pub const START_TIMEOUT: Duration = Duration::from_secs(20);
 const RETRY: Duration = Duration::from_millis(100);
 
+/// The app's id (`identifier` in tauri.conf.json), and the variable that
+/// makes the server's notifications this app's on macOS: they have its name
+/// and icon, and a click on one opens it, not Terminal (h7-notify's
+/// `APP_ENV`).
+const APP_ID: &str = "lol.adam.h7";
+const NOTIFY_APP: &str = "H7_NOTIFY_APP";
+
 /// The most of the log's end read for its last line.
 const LOG_TAIL: u64 = 64 * 1024;
 
@@ -109,6 +116,14 @@ pub fn command(path: &Path, home: &Path) -> Command {
         );
     }
     command
+}
+
+/// Whether `exe` is the program of a macOS app: only one of those can
+/// notifications come from, not a build run from its target folder.
+fn in_app(exe: &Path) -> bool {
+    let dir = exe.parent().filter(|dir| dir.ends_with("Contents/MacOS"));
+    dir.and_then(|dir| dir.ancestors().nth(2))
+        .is_some_and(|app| app.extension().is_some_and(|e| e == "app"))
 }
 
 /// Runs `command` in a session of its own, which has no terminal.
@@ -338,6 +353,9 @@ async fn launch(
         if let Some(on) = on {
             command.env("PATH", on);
         }
+        if std::env::current_exe().is_ok_and(|exe| in_app(&exe)) {
+            command.env(NOTIFY_APP, APP_ID);
+        }
         Ok(command)
     };
     // Another window may have started one meanwhile: that one is taken.
@@ -386,6 +404,21 @@ mod tests {
         assert!(found.is_absolute() && found.ends_with(relative));
         let gone = find_server(Some(temp.path().join("no/server")), &home, None);
         assert!(gone.unwrap_err().message.contains("H7_SERVER"));
+    }
+
+    #[test]
+    fn notifications_are_the_app_s_only_when_it_is_one() {
+        for (exe, app) in [
+            ("/Applications/H7.app/Contents/MacOS/h7-desktop", true),
+            ("/Users/a/h7/target/debug/h7-desktop", false),
+            ("/Users/a/Contents/MacOS/h7-desktop", false),
+            ("/usr/bin/h7-desktop", false),
+        ] {
+            assert_eq!(in_app(Path::new(exe)), app, "{exe}");
+        }
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], APP_ID);
     }
 
     // `current` can name a version an update has since removed.

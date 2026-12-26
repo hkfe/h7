@@ -188,6 +188,8 @@ pub struct Gate {
     threads: threads::Threads,
     asks: asks::Asks,
     floats: floats::Floats,
+    /// The connection's number in the server, which is the window's.
+    window: Option<u64>,
     /// The requests without an answer yet, by id.
     waiting: HashMap<u64, Asked>,
 }
@@ -198,8 +200,14 @@ impl Gate {
             threads: threads::Threads::new(picked),
             asks: asks::Asks::default(),
             floats: floats::Floats::default(),
+            window: None,
             waiting: HashMap::new(),
         }
+    }
+
+    /// Hello is said: the server knows this window as `conn`.
+    pub fn is_window(&mut self, conn: Option<u64>) {
+        self.window = conn;
     }
 
     /// Learns from a message of the server. Called before the page gets it,
@@ -434,12 +442,14 @@ impl Gate {
                 text: _,
                 attachments,
                 send_id,
-                steer,
+                // Into the turn that runs, as `SendNow` below may: it
+                // answers no approval, and needs the same yes as any words.
+                steer: _,
             } => {
                 on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)?;
+                threads::send(attachments, send_id.as_deref())?;
                 Ok(threads.unasked(session_id))
             }
             M::SessionQueue {
@@ -483,6 +493,30 @@ impl Gate {
                     scope: *scope,
                 };
                 self.asks.approve(session_id, request_id, &answer, now)
+            }
+            // Keeps a notification from coming: only for what is on the
+            // screen.
+            M::SessionSeen {
+                id: _,
+                session_id,
+                request_id,
+            } => {
+                on(Page)?;
+                threads.mine(session_id)?;
+                self.asks.seen(session_id, request_id)
+            }
+            // So does this: the page speaks for its own window only.
+            M::WindowState {
+                id: _,
+                window,
+                focused: _,
+                idle_ms: _,
+            } => {
+                on(Page)?;
+                if self.window != Some(*window) {
+                    return Err(Refusal::forbidden("that is not this window"));
+                }
+                Ok(None)
             }
             M::SessionAnswer {
                 id: _,
@@ -574,13 +608,11 @@ impl Gate {
             | M::DebugState { .. }
             | M::SessionClose { .. }
             | M::SessionChipRemove { .. }
-            | M::SessionSeen { .. }
             | M::UiFormReply { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
             | M::ViewSize { .. }
-            | M::ClipboardReply { .. }
-            | M::WindowState { .. } => Err(never()),
+            | M::ClipboardReply { .. } => Err(never()),
         }
     }
 }

@@ -58,6 +58,15 @@ If `claude` is still not found, and `config.toml` names none, a line over the
 thread says so, and what to install. A turn that fails as nobody is signed in
 to Claude Code says to do that in a terminal. A second app started is a second window on the same server.
 
+**Notifications** are the server's (`plugins/notifications`), with or without
+a terminal. The window tells it whether it has the focus and is in sight, when
+the last key or click was, and which card is on the screen
+(`src/state/presence.ts`), so none comes for what the user looks at. On macOS
+they have the name and icon of H7 when the packaged app started the server, and
+a click opens the app, on the thread it was on. From a server that the TUI or a
+build outside an app started they are Terminal's, and a click opens that. On
+Windows and Linux a click does nothing.
+
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
@@ -137,15 +146,21 @@ bypass mode, the page says so and sends the first message only on a second
 | Key in the text box | What it does |
 | --- | --- |
 | `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `ctrl+enter`, `cmd+enter` | sends to the front of the queue while a turn runs; into the turn once an agent can take it |
 | `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
 | `up`, `down` | in the empty box: the queued messages, then those sent before |
 | `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
 | `/`, `@` | the commands, and the files of the folder |
 
 On a queued message `enter` edits, `s` sends it now, `del` takes it out and
-`shift+up` and `shift+down` move it; its buttons do the same. There is no key
-that sends into a running turn (the TUI's `ctrl+enter`), as the core refuses
-`steer`.
+`shift+up` and `shift+down` move it; its buttons do the same.
+
+**Steering** is the TUI's `ctrl+enter`. Today the message goes to the front of
+the queue, and a line in the chat says why: the server steers no coding agent
+yet (`STEER_SINCE` in `server/h7-claude/src/steer.rs`). Once an agent can take
+one, it goes into the running turn while that waits on an approval, which it
+does not answer; a command never does. With no turn running it is sent as with
+`enter`.
 
 **Pictures** are pasted, dropped anywhere in the window, or chosen with the
 button in the box: PNG, JPEG, GIF or WebP, at most 10, of 3.75 MB and 8000
@@ -208,11 +223,13 @@ On now:
 | `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
 | `session.detach`, `session.agent` | this connection opened the thread |
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
-| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
+| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; with `steer` or without |
 | `session.queue`, `session.interrupt` | this connection opened the thread |
 | `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.seen` | this connection is on the thread, and the ask is the oldest open one there: the card on the screen |
+| `window.state` | it is about this window, by the number the server gave the connection |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
 | `ui.load` | the folder is known or picked: the server says what it asks about it |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |

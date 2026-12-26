@@ -229,6 +229,12 @@ export class AskGate {
     return undefined
   }
 
+  /** `session.seen`: of the open asks only the oldest is on the screen. */
+  seen(m: Reply<"session.seen">): Refused | undefined {
+    const front = this.thread?.id === m.session_id ? this.thread.open[0]?.what.request_id : undefined
+    return front === m.request_id ? undefined : no("that ask is not on the screen")
+  }
+
   /** `ui.reply`: only to the server's question whether to trust a folder. */
   pick(m: Reply<"ui.reply">): Refused | Dialog | undefined {
     const pick = this.picks.get(m.ui_id)

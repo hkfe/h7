@@ -43,14 +43,16 @@ const FORWARDED = new Set<string>([
   "command.run",
   "session.approve",
   "session.answer",
+  "session.seen",
   "session.set_mode",
   "ui.load",
   "ui.reply",
   "view.event",
+  "window.state",
 ])
 
 /** Those that are about a thread this connection opened, and nothing else. */
-const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.set_mode"])
+const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.seen", "session.set_mode"])
 
 /** The core's longest `session.send` or `session.queue`, and its longest other line, in bytes. */
 const MAX_SEND = 12 * 1024 * 1024 + 64 * 1024
@@ -158,7 +160,7 @@ interface Waiting {
 type Decoration = Extract<ViewSurface, { kind: "decoration" }>
 
 /** What the server grants to a client that asks. */
-const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen"]
+const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen", "window.state"]
 
 interface Thread {
   info: SessionInfo
@@ -869,14 +871,20 @@ export class MockServer {
   }
 
   /** Takes a message: a turn starts, or while one runs it waits, ahead of those that wait for a "send now". */
-  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string) {
+  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string, steer = false) {
     if (!thread.info.busy) return this.startTurn(thread, text, send_id)
     const waiting = thread.queue.findIndex((q) => q.waits)
     const item: Waiting = { id: `q${thread.nextQueued++}`, rev: 1, text, attachments, waits: false, ...(send_id !== undefined ? { send_id } : {}) }
-    thread.queue.splice(waiting < 0 ? thread.queue.length : waiting, 0, item)
+    thread.queue.splice(steer ? 0 : waiting < 0 ? thread.queue.length : waiting, 0, item)
     this.queueChanged(thread)
+    if (steer) return void this.notes(thread, `Queued first: ${this.notInto(text)}, so it is sent when this turn ends.`)
     this.notes(thread, waiting < 0 ? "Queued: this message is sent when the current turn ends." : "Queued, ahead of the messages that wait: it is sent when the current turn ends.")
   }
+
+  /** Whether the turn that runs takes `text` now; and why not. */
+  private intoTurn = (thread: Thread, text: string) => this.steers && thread.info.waiting === true && !text.startsWith("/")
+  private notInto = (text: string) =>
+    text.startsWith("/") ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
 
   private startTurn(thread: Thread, text: string, send_id?: string) {
     const { session_id } = thread.info
@@ -963,12 +971,11 @@ export class MockServer {
         queue.splice(at, 1)
         for (const q of queue) q.waits = false
         item.waits = false
-        const command = item.text.startsWith("/")
         if (!thread.info.busy) {
           this.queueChanged(thread)
           return void this.startTurn(thread, item.text, item.send_id)
         }
-        if (this.steers && thread.info.waiting && !command) {
+        if (this.intoTurn(thread, item.text)) {
           // Into the turn that runs, which stays the one it is.
           this.queueChanged(thread)
           if (item.send_id !== undefined) thread.sends.set(item.send_id, "accepted")
@@ -977,8 +984,7 @@ export class MockServer {
         queue.unshift(item)
         thread.nextNow = item.id
         this.queueChanged(thread)
-        const why = command ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
-        return void this.notes(thread, `It goes next: ${why}, so it is sent when this turn ends.`)
+        return void this.notes(thread, `It goes next: ${this.notInto(item.text)}, so it is sent when this turn ends.`)
       }
     }
   }
@@ -994,6 +1000,13 @@ export class MockServer {
     const say = (state: SendState, duplicate = false) => this.write(c, { type: "ok", id: m.id, result: send_id === undefined ? {} : { send_id, state, ...(duplicate ? { duplicate } : {}) } })
     const had = send_id === undefined ? undefined : thread.sends.get(send_id)
     if (had !== undefined) return say(had, true)
+    if (m.steer && thread.info.busy && this.intoTurn(thread, text)) {
+      if (send_id !== undefined) thread.sends.set(send_id, "accepted")
+      if (!this.replyLast) say("accepted")
+      this.play(m.session_id, { kind: "user", text, ...(send_id !== undefined ? { send_id } : {}) })
+      if (this.replyLast) say("accepted")
+      return
+    }
     if (thread.info.busy && thread.queue.length >= MAX_QUEUED) return error("busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
     if (send_id !== undefined && this.holdSends > 0) {
       this.holdSends--
@@ -1014,10 +1027,10 @@ export class MockServer {
       setTimeout(() => {
         if (!c.deaf) c.handlers.closed()
       })
-      return this.deliver(thread, text, attachments, send_id)
+      return this.deliver(thread, text, attachments, send_id, m.steer)
     }
     if (!this.replyLast) say(state)
-    this.deliver(thread, text, attachments, send_id)
+    this.deliver(thread, text, attachments, send_id, m.steer)
     if (this.replyLast) say(state)
   }
 
@@ -1110,6 +1123,8 @@ export class MockServer {
     if (m.type === "session.approve") return c.asks.approve(m)
     if (m.type === "session.answer") return c.asks.answer(m)
     if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.seen") return c.asks.seen(m)
+    if (m.type === "window.state" && m.window !== c.id) return { code: "forbidden", message: "that is not this window" }
     if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) {
       const id = m.session_id
       const info = this.threads.get(id)?.info
@@ -1153,7 +1168,6 @@ export class MockServer {
       if (why !== undefined) return no(why)
     }
     if (m.type === "session.send") {
-      if (m.steer) return no("the app does not steer a turn yet")
       if (m.send_id !== undefined) {
         const bytes = new TextEncoder().encode(m.send_id).length
         if (bytes === 0 || bytes > 128) return bad("a send_id is 1 to 128 bytes")
@@ -1223,6 +1237,9 @@ export class MockServer {
         if (!thread) return error("not_found", `no chat ${m.chat_id}`)
         return this.attach(c, m.id, thread, m.full ?? false)
       }
+      case "session.seen":
+      case "window.state":
+        return ok()
       case "session.detach":
         if (!this.threads.has(m.session_id)) return error("not_found", `no session ${m.session_id}`)
         // Another thread opened in its place leaves the list open, for the thread it was asked in.

@@ -698,6 +698,13 @@ async fn a_dormant_thread_takes_the_name_and_time_its_chat_got_in_claude() {
     let extras: Value = serde_json::from_str(&text).unwrap();
     assert!(extras["c-auto"]["name"].is_null(), "{text}");
     assert_eq!(extras["c-auto"]["pinned"], true);
+    // While the file cannot be read, the threads keep the names they have.
+    fs::write(server.home.join("chats.json"), "{,}").unwrap();
+    client
+        .request(json!({"type":"chats.list","cwd":here,"scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(names(&sessions(&mut client).await, "chat_id"), wanted);
 }
 
 /// A protocol-7 window, `instance` its own: it reads the queue (a
