@@ -7,13 +7,16 @@ start, so the set of busy slots cannot grow underneath it.
   the disk is fine.
 - Emergency: under a third of the floor, every idle target dir goes.
 - Temp: old top-level entries in /tmp that the scheduler's user owns go.
-- Busy slots are never touched, and no running job is ever killed.
+- Busy slots are never touched, and no running job is ever killed. The
+  size check measures them too, so the scheduler can clean them between
+  jobs (server.py); a slot it is cleaning is skipped here.
 
 sccache trims itself to SCCACHE_CACHE_SIZE, which jobs set. Finished job
 dirs lose their bundle and patch, and old ones are pruned."""
 
 import json
 import os
+import secrets
 import shutil
 import stat
 from dataclasses import dataclass, field
@@ -46,6 +49,84 @@ def dir_size_bytes(path):
     return total
 
 
+def remove_tree(path, progress=None):
+    """Deletes the tree at path, bottom up, and returns the bytes on disk
+    it held. progress, a one-item list, holds the bytes freed so far.
+    Symlinks go, never what they point at. Whatever cannot be removed is
+    left; a missing tree frees nothing."""
+    path = os.fspath(path)
+    freed = 0
+
+    def count(st):
+        nonlocal freed
+        freed += _disk_bytes(st)
+        if progress is not None:
+            progress[0] = freed
+
+    try:
+        top = os.lstat(path)
+    except OSError:
+        return 0
+    if not stat.S_ISDIR(top.st_mode):
+        try:
+            os.unlink(path)
+            count(top)
+        except OSError:
+            pass
+        return freed
+    for root, dirs, files in os.walk(path, topdown=False):
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            entry = os.path.join(root, name)
+            try:
+                st = os.lstat(entry)
+                os.unlink(entry)
+                count(st)
+            except OSError:
+                continue
+        for name in dirs:
+            entry = os.path.join(root, name)
+            try:
+                st = os.lstat(entry)
+                if stat.S_ISDIR(st.st_mode):
+                    os.rmdir(entry)
+                    count(st)
+            except OSError:
+                continue
+    try:
+        os.rmdir(path)
+        count(top)
+    except OSError:
+        pass
+    return freed
+
+
+def move_target_aside(paths, n, now):
+    """Renames slot n's target dir into the trash dir, which is instant,
+    and returns where it went; None when the slot has no target dir. The
+    caller deletes it later."""
+    target = paths.slot_target(n)
+    if not os.path.lexists(target):
+        return None
+    paths.trash.mkdir(parents=True, exist_ok=True)
+    aside = paths.trash / f"slot{n}-{int(now)}-{secrets.token_hex(3)}"
+    os.rename(target, aside)
+    return aside
+
+
+def measure_targets(paths, slot_count, skip=(), sizer=None):
+    """{slot: bytes} for every slot with a target dir, busy or not, except
+    those in skip."""
+    sizer = sizer or dir_size_bytes
+    sizes = {}
+    for n in range(slot_count):
+        if n in skip:
+            continue
+        target = paths.slot_target(n)
+        if target.is_dir():
+            sizes[n] = sizer(target)
+    return sizes
+
+
 def idle_targets(paths, slot_count, busy):
     """Idle slots that have a target dir, least recently used first."""
     found = []
@@ -59,20 +140,30 @@ def idle_targets(paths, slot_count, busy):
     return [n for _mtime, n in sorted(found)]
 
 
-def ensure_disk(paths, slot_count, floor_gb, target_gb, busy, disk_reader, emergency=False):
+def ensure_disk(paths, slot_count, floor_gb, target_gb, busy, disk_reader, emergency=False, freed=None):
     """The watermarks. Nothing happens while free disk is at or above
     floor_gb. Under it, idle target dirs are removed, least recently used
     first, until free disk is at least target_gb or none is left. In an
-    emergency every idle target dir goes. Returns the removed slots."""
+    emergency every idle target dir goes. Returns the removed slots; the
+    bytes each held go into the freed dict when one is given."""
     removed = []
     if not emergency and disk_reader(paths.root) >= floor_gb:
         return removed
     for n in idle_targets(paths, slot_count, busy):
-        shutil.rmtree(paths.slot_target(n), ignore_errors=True)
+        size = _remove_target(paths, n)
+        if freed is not None:
+            freed[n] = size
         removed.append(n)
         if not emergency and disk_reader(paths.root) >= target_gb:
             break
     return removed
+
+
+def _remove_target(paths, n):
+    target = paths.slot_target(n)
+    size = remove_tree(target)
+    shutil.rmtree(target, ignore_errors=True)  # anything remove_tree left
+    return size
 
 
 def oversized_targets(paths, slot_count, busy, max_gb, sizer=None):
@@ -163,17 +254,27 @@ def clean_tmp(tmp_dir, cutoff, uid, keep=()):
 
 @dataclass
 class Report:
-    """What one cleanup did. removed lists (what, reason) pairs."""
+    """What one cleanup did. removed lists (what, reason) pairs.
+    target_bytes is what the removed target dirs held. sizes has every
+    measured slot's target size when the size check ran, and
+    oversized_busy the busy slots over the cap, which are left alone."""
 
     free_before: float
     free_after: float = 0.0
     removed: list = field(default_factory=list)
     tmp_bytes: int = 0
+    target_bytes: int = 0
     pruned: list = field(default_factory=list)
+    sizes: dict = field(default_factory=dict)
+    oversized_busy: list = field(default_factory=list)
 
     @property
     def freed_gb(self):
-        return max(self.free_after - self.free_before, 0.0) + self.tmp_bytes / GB
+        """What cleanup deleted. Running jobs can fill the disk as fast as
+        cleanup empties it, so the rise in free disk is used only when it
+        is larger than the bytes counted."""
+        rise = max(self.free_after - self.free_before, 0.0)
+        return max(rise, self.target_bytes / GB) + self.tmp_bytes / GB
 
     @property
     def reason(self):
@@ -198,21 +299,36 @@ def run_cleanup(
     prune=False,
     keep=(),
     busy_since=None,
+    cleaning=(),
 ):
-    """One cleanup pass: the size cap (when due), the watermarks, temp
+    """One cleanup pass: the size check (when due), the watermarks, temp
     entries (when due) and old job dirs. Temp entries touched since
     busy_since (when the oldest running job started) stay, as they may be
-    that job's. Returns a Report."""
+    that job's. Slots in cleaning are being cleaned by the scheduler and
+    are left alone. Returns a Report."""
     report = Report(free_before=disk_reader(paths.root))
+    busy = set(busy) | set(cleaning)
     if size_check and not emergency:
-        for n, _size in oversized_targets(paths, config.slots, busy, config.slot_target_max_gb):
-            shutil.rmtree(paths.slot_target(n), ignore_errors=True)
+        report.sizes = measure_targets(paths, config.slots, skip=set(cleaning))
+        cap = config.slot_target_max_gb * GB
+        for n, size in sorted(report.sizes.items()):
+            if config.slot_target_max_gb <= 0 or size <= cap:
+                continue
+            if n in busy:
+                report.oversized_busy.append(n)
+                continue
+            report.target_bytes += _remove_target(paths, n)
+            report.sizes[n] = 0
             report.removed.append((f"slot {n} target", "size cap"))
     why = "emergency" if emergency else "low disk"
+    freed = {}
     for n in ensure_disk(
-        paths, config.slots, config.disk_floor_gb, config.disk_target_gb, busy, disk_reader, emergency
+        paths, config.slots, config.disk_floor_gb, config.disk_target_gb, busy, disk_reader, emergency, freed
     ):
         report.removed.append((f"slot {n} target", why))
+        report.target_bytes += freed.get(n, 0)
+        if n in report.sizes:
+            report.sizes[n] = 0
     if tmp or emergency:
         cutoff = now - config.tmp_max_age_hours * 3600
         if busy_since is not None:
