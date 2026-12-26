@@ -48,6 +48,7 @@ impl Default for LogQuery {
 /// Reads `/log`'s words in any order: a count, a level, a code. A count
 /// above [`MAX_LINES`] is lowered to it; 0, a second count, level or code,
 /// or any other word is a usage error.
+// h7-lint: allow(plain-error) the error is the usage line; parse() wraps it in ParseError::Usage -> h7/command_usage
 pub fn parse_words(words: &[&str]) -> Result<LogQuery, &'static str> {
     let mut q = LogQuery::default();
     let (mut count, mut level, mut code) = (false, false, false);
