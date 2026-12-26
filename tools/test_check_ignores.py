@@ -37,6 +37,22 @@ class ProblemsTest(unittest.TestCase):
         text = '#[test]\n#[ignore =\n    "slow"]\nfn t() {}\n#[ignore =\n    "nightly"]\nfn u() {}\n'
         self.assertEqual(check_ignores.problems_in(text), [(2, '#[ignore = "slow"]')])
 
+    def test_an_ignore_behind_cfg_attr_passes_only_for_miri(self):
+        cases = [
+            ('#[cfg_attr(miri, ignore = "too slow under miri")]', False),
+            ('#[cfg_attr(miri, ignore)]', False),
+            ('#[cfg_attr(windows, ignore)]', True),
+            ('#[cfg_attr(not(unix), ignore = "nightly")]', True),
+            ('#[cfg_attr(all(windows, target_env = "msvc"), allow(dead_code), ignore)]', True),
+            ('#[cfg_attr(windows, allow(dead_code))]', False),
+            ('#![cfg_attr(not(feature = "nightly"), allow(unused))]', True),
+            ('#![cfg_attr(not(test), allow(unused))]', False),
+        ]
+        for attribute, bad in cases:
+            with self.subTest(attribute):
+                text = f"{attribute}\n#[test]\nfn t() {{}}\n"
+                self.assertEqual(bool(check_ignores.problems_in(text)), bad)
+
     def test_comment_lines_and_other_attributes_are_not_ignores(self):
         text = '// #[ignore = "old"]\n    /// #[ignore]\n#[ignored_by_nothing]\n#[test]\nfn t() {}\n'
         self.assertEqual(check_ignores.problems_in(text), [])

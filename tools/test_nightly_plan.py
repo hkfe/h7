@@ -78,6 +78,12 @@ class PlanTest(unittest.TestCase):
             seen.update(tonight)
         self.assertEqual(seen, set(TARGETS))
 
+    def test_the_rotation_moves_on_across_the_new_year(self):
+        dec_31 = self.ws.plan(datetime.date(2026, 12, 31))["fuzz"]
+        jan_1 = self.ws.plan(datetime.date(2027, 1, 1))["fuzz"]
+        start = TARGETS.index(dec_31[0])
+        self.assertEqual(TARGETS.index(jan_1[0]), (start + 6) % len(TARGETS))
+
     def test_the_same_date_gives_the_same_plan(self):
         day = datetime.date(2027, 3, 9)
         self.assertEqual(self.ws.plan(day), self.ws.plan(day))

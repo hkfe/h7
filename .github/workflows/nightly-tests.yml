@@ -7,30 +7,38 @@ name: Nightly tests
 # picks tonight's slice of each rotating suite from the date.
 #
 #   ignores  every #[ignore] says "nightly" (check_ignores.py)     5 min
-#   deep     every test, ignored ones too, PROPTEST_CASES=20000  120 min
+#   deep     every test, ignored ones too, PROPTEST_CASES=20000,
+#            split in hash partitions, one job each                120 min a partition
 #   fuzz     6 cargo-fuzz targets a night, 15 minutes each         40 min a target
 #
-# A red suite opens or updates the issue "Nightly red: <suite>" (labels
-# `nightly` and `nightly:<suite>`); its next green run closes it, a
-# skipped run never does (nightly_issue.py). Only the default branch's
-# and core-0.6's runs touch issues. An open `nightly` issue blocks the
-# next release.
+# A red suite opens or updates the issue "Nightly red: <suite>", and a
+# red fuzz target the issue "Nightly red: fuzz <target>" (labels
+# `nightly` and `nightly:<suite>`). The next green run of the same suite,
+# or of the same target, closes it; a skipped run never does
+# (nightly_issue.py). Only the default branch's and core-0.6's runs touch
+# issues. An open `nightly` issue blocks the next release.
 #
 # A crashing input never reaches a log or an issue: the fuzzer's output
-# goes to a file kept with the input as a 3-day artifact of the run
+# goes to a file kept with the input as a 14-day artifact of the run
 # (readable by anyone who can read the repository); triage it as
 # devtools/fuzz/README.md says.
 #
 # GitHub starts schedules only from the default branch. A manual run can
 # pick suites and override the plan; another workflow can call this one
-# (workflow_call) and must grant it `issues: write`. A pull request that
-# changes this workflow or its scripts runs every suite for 2 minutes.
+# (workflow_call), must grant it `issues: write`, and passes `ref` to
+# test a branch other than its own (a caller on staging passes
+# `ref: core-0.6`). A pull request that changes this workflow or its
+# scripts runs every suite for 2 minutes.
 
 on:
   schedule:
     - cron: "30 2 * * *"
   workflow_dispatch:
     inputs:
+      ref:
+        description: "Branch, tag or commit to test (empty: the run's own)"
+        type: string
+        default: ""
       suites:
         description: "Suites to run: all, or a list (deep,fuzz); ignores always runs"
         type: string
@@ -53,6 +61,9 @@ on:
         default: ""
   workflow_call:
     inputs:
+      ref:
+        type: string
+        default: ""
       suites:
         type: string
         default: all
@@ -98,6 +109,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -125,6 +137,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
@@ -140,9 +153,15 @@ jobs:
     env:
       PROPTEST_CASES: "20000"
       SMOKE: ${{ fromJSON(needs.plan.outputs.plan).smoke }}
+      PARTITION: hash:${{ matrix.shard }}/${{ fromJSON(needs.plan.outputs.plan).deep_shards }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.plan).deep }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       # A harness that forgot its own lock dir writes here, never in ~/.h7.
       - name: Lock dir backstop
@@ -150,6 +169,9 @@ jobs:
           echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
           echo "H7_ARTIFACTS=$RUNNER_TEMP/h7-artifacts" >> "$GITHUB_ENV"
       - uses: ./.github/actions/rust
+        with:
+          cache-key: nightly-deep-${{ inputs.ref || github.ref_name }}
+          save-if: ${{ github.event_name != 'pull_request' && matrix.shard == 1 }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
@@ -160,24 +182,30 @@ jobs:
           cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit \
             --profile nightly --no-run
       # --run-ignored all: the #[ignore = "nightly"] tests and every other
-      # test, the property tests at PROPTEST_CASES. A smoke run stops after
-      # 2 minutes and is green if nothing failed by then.
+      # test, the property tests at PROPTEST_CASES. This job runs one hash
+      # partition of them; the partitions together run every test.
       - name: Every test, many property cases
         run: |
           set -uo pipefail
           run=(cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit
-               --run-ignored all --profile nightly)
+               --run-ignored all --profile nightly --partition "$PARTITION")
           if [ "$SMOKE" != true ]; then
             "${run[@]}"
             exit
           fi
-          # Actions runs bash with -e: keep going to read the status. The
-          # first failure stops the run, so a timeout (124) means none.
+          # A smoke run checks the job, not the tests: it stops after 2
+          # minutes. --fail-fast ends the run at the first real failure
+          # (red). At the cut (timeout's 124), the tests that were still
+          # running are stopped, and nextest counts them as failed: they
+          # are neither a pass nor a failure, so the step says how many
+          # tests finished and stays green. Actions runs bash with -e:
+          # keep going to read the status.
           set +e
-          timeout -s INT 2m "${run[@]}" --fail-fast
-          code=$?
+          timeout -s INT 2m "${run[@]}" --fail-fast 2>&1 | tee "$RUNNER_TEMP/deep.log"
+          code=${PIPESTATUS[0]}
+          ran=$(grep -E 'tests? run:' "$RUNNER_TEMP/deep.log" | tail -n 1 | sed -E 's/.*\] *//')
           if [ "$code" -eq 124 ]; then
-            echo "Smoke run: the 2 minute slice ended with no failure."
+            echo "::notice::Smoke run of partition $PARTITION, cut at 2 minutes, not a full run: ${ran:-no summary}. The tests the cut stopped count as neither pass nor fail."
             exit 0
           fi
           exit "$code"
@@ -185,7 +213,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: junit-nightly-deep
+          name: junit-nightly-deep-${{ matrix.shard }}
           path: target/nextest/nightly/junit.xml
           retention-days: 14
           if-no-files-found: ignore
@@ -205,6 +233,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@nightly
@@ -231,8 +260,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: devtools/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: fuzz-${{ matrix.target }}-
+          key: fuzz-${{ inputs.ref || github.ref_name }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-${{ inputs.ref || github.ref_name }}-${{ matrix.target }}-
       # The corpus folder takes new inputs; the seeds and the committed
       # reproducers (regressions/<target>) are read too, so every saved
       # crash is replayed first.
@@ -281,15 +310,33 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: devtools/fuzz/corpus/${{ matrix.target }}
-          key: fuzz-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Keep a crashing input and the fuzzer's output (3 days)
+          key: fuzz-${{ inputs.ref || github.ref_name }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # 14 days: longer than a full rotation of the targets, plus triage.
+      - name: Keep a crashing input and the fuzzer's output (14 days)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-crash-${{ matrix.target }}
           path: devtools/fuzz/artifacts/${{ matrix.target }}
-          retention-days: 3
+          retention-days: 14
           if-no-files-found: ignore
+      # The report gives each target its own issue: it reads this result.
+      # A target with no result (its job was cancelled before this step)
+      # counts as red there.
+      - name: This target's result
+        if: always()
+        env:
+          TARGET: ${{ matrix.target }}
+          STATUS: ${{ job.status }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/fuzz-result"
+          echo "$STATUS" > "$RUNNER_TEMP/fuzz-result/$TARGET"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-result-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz-result/${{ matrix.target }}
+          retention-days: 3
 
   report:
     needs: [plan, ignores, deep, fuzz]
@@ -302,16 +349,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref || '' }}
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Summary, and an issue per red suite
+      - name: The fuzz targets' results
+        if: needs.fuzz.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fuzz-result-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/fuzz-result
+      - name: Summary, and an issue per red suite or fuzz target
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          BRANCH: ${{ github.ref_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          BRANCH: ${{ inputs.ref || github.ref_name }}
+          # A schedule's event has no repository object, and a
+          # workflow_call gets its caller's event: ask the API then.
+          FROM_EVENT: ${{ github.event.repository.default_branch }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PLAN: ${{ needs.plan.outputs.plan }}
           PLAN_RESULT: ${{ needs.plan.result }}
@@ -320,10 +378,31 @@ jobs:
           FUZZ: ${{ needs.fuzz.result }}
         run: |
           set -euo pipefail
-          # The plan is empty when its job failed.
-          targets=$(jq -r '.fuzz | join(", ")' <<< "$PLAN" 2>/dev/null || true)
+          default_branch="${FROM_EVENT:-$(gh api "repos/$REPO" --jq .default_branch)}"
+          results=(--result "plan=$PLAN_RESULT" --result "ignores=$IGNORES" --result "deep=$DEEP")
+          # One result per fuzz target that ran tonight (the plan is empty
+          # when its job failed). A target with no result file while the
+          # fuzz jobs were not all green counts as cancelled, so red.
+          if [ "$FUZZ" != skipped ]; then
+            while read -r target; do
+              [ -n "$target" ] || continue
+              file="$RUNNER_TEMP/fuzz-result/$target"
+              if [ -f "$file" ]; then
+                result=$(tr -d '[:space:]' < "$file")
+              elif [ "$FUZZ" = success ]; then
+                result=success
+              else
+                result=cancelled
+              fi
+              results+=(--result "fuzz/$target=$result")
+            done < <(jq -r '.fuzz[]' <<< "$PLAN" 2>/dev/null || true)
+          fi
           python .github/scripts/nightly_issue.py --repo "$REPO" --branch "$BRANCH" \
-            --default-branch "$DEFAULT_BRANCH" --run-url "$RUN" \
-            --result "plan=$PLAN_RESULT" --result "ignores=$IGNORES" \
-            --result "deep=$DEEP" --result "fuzz=$FUZZ" \
-            --note "fuzz=Targets tonight: ${targets:-none}"
+            --default-branch "$default_branch" --run-url "$RUN" "${results[@]}"
+      # The fake gh of tools/test_nightly_issue.py passes the same check.
+      - name: gh still takes what nightly_issue.py passes
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python .github/scripts/nightly_issue.py --repo "$REPO" --check-gh

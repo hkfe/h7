@@ -59,8 +59,8 @@ The fuzz suite of `.github/workflows/nightly-tests.yml` (layer 2, see
 RELEASING.md, "Nightly (layer 2)") fuzzes 6 targets a night for 15
 minutes each. `.github/scripts/nightly_plan.py` takes the targets from
 the `[[bin]]` list in `Cargo.toml` here and moves the window 6 places a
-night by the day of the year, so a new target joins the rotation with no
-workflow change, and each comes round every few nights. A manual run
+night (counted from 2026-01-01), so a new target joins the rotation with
+no workflow change, and each comes round every few nights. A manual run
 (*Actions -> Nightly tests -> Run workflow*) can name targets with
 `fuzz`.
 
@@ -68,11 +68,12 @@ Each target's job first runs the seed tests, then fuzzes with three
 folders: its corpus from earlier nights (kept in the Actions cache and
 minimized on Sundays), its seeds and its `regressions/<target>/`. The
 fuzzer's output never reaches the log: a crashing input and that output
-are the run's `fuzz-crash-<target>` artifact for three days (anyone who
-can read the repository can download it). Download it, triage it as
+are the run's `fuzz-crash-<target>` artifact for 14 days, longer than a
+full rotation (anyone who can read the repository can download it). Download it, triage it as
 above, and never paste it into an issue.
 
-A red run on the default branch or on `core-0.6` opens or updates the
-issue "Nightly red: fuzz" (labels `nightly` and `nightly:fuzz`); the
-next run where the fuzz suite is green closes it. An open `nightly`
-issue blocks the next release.
+A red target on the default branch or on `core-0.6` opens or updates
+the issue "Nightly red: fuzz <target>" (labels `nightly` and
+`nightly:fuzz`). Only the next green run of that same target closes it:
+the other targets' green nights do not. An open `nightly` issue blocks
+the next release.

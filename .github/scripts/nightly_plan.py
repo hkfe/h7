@@ -6,8 +6,9 @@ Standard library only (Python 3.11+, for tomllib).
                     [--fuzz a,b] [--sanitizer CRATE] [--mutants CRATE]
                     [--loom a,b] [--shuttle a,b] [--root DIR]
 
-The plan rotates by the date's day of the year, so each night tests a
-different slice and every slice comes round again:
+The plan rotates by the number of days since 2026-01-01 (so it does not
+jump at the new year): each night tests a different slice and every
+slice comes round again:
 
 - `fuzz`: 6 of the cargo-fuzz targets (the `[[bin]]` list of
   devtools/fuzz/Cargo.toml, sorted by name), a window that moves 6 places
@@ -17,6 +18,10 @@ different slice and every slice comes round again:
   are two or more.
 - `loom` and `shuttle`: every crate whose Cargo.toml has a
   `cfg(loom)` / `cfg(shuttle)` target dependency (all of them, nightly).
+
+`deep` does not rotate: it runs every test every night, split in
+`deep_shards` partitions (nextest `--partition hash:k/n`), one job each,
+so that each fits its time slice.
 
 Each option overrides its part of the plan (a manual run of the
 workflow passes them through); an override naming a target or crate that
@@ -34,6 +39,8 @@ import tomllib
 from pathlib import Path
 
 SUITES = ("ignores", "deep", "fuzz")
+EPOCH = datetime.date(2026, 1, 1)
+DEEP_SHARDS = 6
 FUZZ_PER_NIGHT = 6
 FUZZ_SECONDS = 900
 SMOKE_SECONDS = 120
@@ -126,7 +133,7 @@ def pick(crates, name, what):
 
 
 def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutants=None, loom=None, shuttle=None):
-    night = date.timetuple().tm_yday - 1
+    night = (date - EPOCH).days
 
     if suites in (None, "", "all"):
         chosen = list(SUITES)
@@ -165,6 +172,8 @@ def plan(root, date, suites="all", smoke=False, fuzz=None, sanitizer=None, mutan
         "date": date.isoformat(),
         "smoke": smoke,
         "suites": chosen,
+        "deep": list(range(1, DEEP_SHARDS + 1)),
+        "deep_shards": DEEP_SHARDS,
         "fuzz": tonight,
         "fuzz_seconds": SMOKE_SECONDS if smoke else FUZZ_SECONDS,
         "sanitizer": san,

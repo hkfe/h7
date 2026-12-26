@@ -9,7 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -31,7 +31,25 @@ FAKE_GH = textwrap.dedent('''
     def opt(name):
         return [args[i + 1] for i, a in enumerate(args) if a == name]
 
+    # The flags each command takes, as `gh <kind> <verb> --help` lists
+    # them; any other flag is an error, as it is for the real gh.
+    FLAGS = {
+        ("label", "list"): ["--repo", "--limit", "--json"],
+        ("label", "create"): ["--repo", "--color", "--description"],
+        ("issue", "list"): ["--repo", "--label", "--state", "--limit", "--json"],
+        ("issue", "create"): ["--repo", "--title", "--label", "--body"],
+        ("issue", "comment"): ["--repo", "--body"],
+        ("issue", "close"): ["--repo", "--comment"],
+    }
     kind, verb = args[0], args[1]
+    if (kind, verb) not in FLAGS:
+        sys.exit(f"fake gh: unknown command {args}")
+    if "--help" in args:
+        print("FLAGS\\n" + "\\n".join(f"  {f} string" for f in FLAGS[(kind, verb)]))
+        sys.exit(0)
+    unknown = [a for a in args if a.startswith("--") and a not in FLAGS[(kind, verb)]]
+    if unknown:
+        sys.exit(f"unknown flag: {unknown[0]}")
     if (kind, verb) == ("label", "list"):
         print(json.dumps([{"name": n} for n in state["labels"]]))
     elif (kind, verb) == ("label", "create"):
@@ -39,9 +57,9 @@ FAKE_GH = textwrap.dedent('''
             sys.exit("label already exists")
         state["labels"].append(args[2])
     elif (kind, verb) == ("issue", "list"):
-        label = opt("--label")[0]
+        label, wanted = opt("--label")[0], opt("--state")[0]
         print(json.dumps([{"number": i["number"], "title": i["title"]} for i in state["issues"]
-                          if i["state"] == "open" and label in i["labels"]]))
+                          if wanted in ("all", i["state"]) and label in i["labels"]]))
     elif (kind, verb) == ("issue", "create"):
         labels = opt("--label")
         missing = [l for l in labels if l not in state["labels"]]
@@ -55,8 +73,6 @@ FAKE_GH = textwrap.dedent('''
         issue["comments"] += opt("--body") + opt("--comment")
         if verb == "close":
             issue["state"] = "closed"
-    else:
-        sys.exit(f"fake gh: unknown command {args}")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(state, f)
 ''')
@@ -90,19 +106,21 @@ class FakeGh:
         self.dir.cleanup()
 
 
-def run(*results, branch="core-0.6", notes=()):
-    argv = ["--repo", "hkfe/h7", "--branch", branch, "--default-branch", "staging", "--run-url", RUN]
+def run(*results, branch="core-0.6", default_branch="staging", notes=()):
+    argv = ["--repo", "hkfe/h7", "--branch", branch, "--default-branch", default_branch, "--run-url", RUN]
     for r in results:
         argv += ["--result", r]
     for n in notes:
         argv += ["--note", n]
     env = {k: v for k, v in os.environ.items() if k != "GITHUB_STEP_SUMMARY"}
-    with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()):
+    with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(io.StringIO()), \
+            redirect_stderr(io.StringIO()):
         return nightly_issue.main(argv)
 
 
-def open_issue(number, suite, state="open"):
-    return {"number": number, "title": f"Nightly red: {suite}", "labels": ["nightly", f"nightly:{suite}"],
+def open_issue(number, suite, state="open", part=""):
+    name = f"{suite} {part}" if part else suite
+    return {"number": number, "title": f"Nightly red: {name}", "labels": ["nightly", f"nightly:{suite}"],
             "state": state, "comments": []}
 
 
@@ -160,6 +178,48 @@ class IssueTest(unittest.TestCase):
         self.assertIn("`fuzz` is failure", text)
         self.assertIn("Targets: scrub, rules", text)
         self.assertEqual(text, nightly_issue.body("fuzz", "failure", RUN, "Targets: scrub, rules"))
+
+    def test_a_slice_has_its_own_issue_that_only_its_own_green_run_closes(self):
+        gh = self.fake(labels=["nightly", "nightly:fuzz"], issues=[open_issue(7, "fuzz", part="contract_rpc")])
+        run("fuzz/scrub=success", "fuzz/rules=failure")
+        self.assertEqual(gh.issue("Nightly red: fuzz contract_rpc")[0]["state"], "open")
+        [rules] = gh.issue("Nightly red: fuzz rules")
+        self.assertEqual((rules["state"], rules["labels"]), ("open", ["nightly", "nightly:fuzz"]))
+        run("fuzz/contract_rpc=success")
+        self.assertEqual(gh.issue("Nightly red: fuzz contract_rpc")[0]["state"], "closed")
+        self.assertEqual(gh.issue("Nightly red: fuzz rules")[0]["state"], "open")
+
+    def test_an_empty_default_branch_is_an_error_not_a_quiet_no_op(self):
+        gh = self.fake()
+        self.assertEqual(run("deep=failure", branch="staging", default_branch=""), 2)
+        self.assertEqual(gh.state["issues"], [])
+
+
+class GhContractTest(unittest.TestCase):
+    """The same contract check the workflow runs against the real gh."""
+
+    def test_the_fake_gh_keeps_the_contract(self):
+        gh = FakeGh(labels=["nightly"], issues=[open_issue(7, "deep", state="closed")])
+        self.addCleanup(gh.close)
+        self.assertEqual(nightly_issue.gh_contract("hkfe/h7"), [])
+
+    def test_a_gh_without_a_flag_or_a_field_breaks_it(self):
+        gh = FakeGh(labels=["nightly"])
+        self.addCleanup(gh.close)
+        broken = Path(gh.dir.name) / "broken.py"
+        broken.write_text(textwrap.dedent('''
+            import json, sys
+            if "--help" in sys.argv:
+                print("--repo --limit --json --label --state --title --body --color --description")
+            elif sys.argv[1:3] == ["label", "list"]:
+                print(json.dumps([{"title": "nightly"}]))
+            else:
+                print("[]")
+        '''), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"GH_CMD": json.dumps([sys.executable, str(broken)])}):
+            problems = nightly_issue.gh_contract("hkfe/h7")
+        self.assertIn("gh issue close has no --comment", problems)
+        self.assertTrue(any(p.startswith("gh label list: wants items with exactly name") for p in problems))
 
 
 if __name__ == "__main__":

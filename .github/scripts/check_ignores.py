@@ -9,6 +9,12 @@ and the nightly runs every ignored test (`--run-ignored all`). A bare
 `#[ignore]`, or another reason ("flaky", "run by hand"), would hide a
 test that no layer runs on purpose, so it fails here.
 
+The same goes for an ignore behind `cfg_attr`: `#[cfg_attr(windows,
+ignore)]` hides a test from every layer on Windows, so it fails too. Only
+`cfg_attr(miri, ignore ...)` passes (miri is not a layer). A file-wide
+`#![cfg_attr(... feature = "nightly" ...)]` fails as well: no layer turns
+on a `nightly` feature, so those tests would never run.
+
 Scans the .rs files of the repo, apart from `target/`, `.git/`,
 `node_modules/` and the folders in the root Cargo.toml's
 `[workspace] exclude` (they are not in the workspace the nightly runs).
@@ -27,6 +33,8 @@ from pathlib import Path
 SKIP_DIRS = {"target", ".git", "node_modules"}
 IGNORE = re.compile(r"#\s*\[\s*ignore\b(?P<rest>[^\]]*)\]")
 NIGHTLY = re.compile(r'\s*=\s*"nightly"\s*')
+CFG_ATTR = re.compile(r"#\s*(?P<bang>!?)\s*\[\s*cfg_attr\s*\(")
+NIGHTLY_FEATURE = re.compile(r'feature\s*=\s*"nightly"')
 
 
 def excluded(root):
@@ -51,17 +59,62 @@ def rust_files(root):
                 yield Path(dirpath) / name
 
 
+def commented(text, start):
+    line_start = text.rfind("\n", 0, start) + 1
+    return text[line_start:start].lstrip().startswith("//")
+
+
+def top_level(args):
+    """`args` split at the commas outside parentheses and strings."""
+    out, depth, quoted, current = [], 0, False, ""
+    for i, ch in enumerate(args):
+        if ch == '"' and (i == 0 or args[i - 1] != "\\"):
+            quoted = not quoted
+        elif not quoted and ch == "(":
+            depth += 1
+        elif not quoted and ch == ")":
+            depth -= 1
+        elif not quoted and ch == "," and depth == 0:
+            out.append(current.strip())
+            current = ""
+            continue
+        current += ch
+    out.append(current.strip())
+    return out
+
+
+def cfg_attr_problems(text):
+    """(line, attribute) for each cfg_attr that hides a test from a layer."""
+    found = []
+    for match in CFG_ATTR.finditer(text):
+        if commented(text, match.start()):
+            continue
+        depth, end = 1, match.end()
+        while end < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            end += 1
+        args = top_level(text[match.end():end - 1])
+        cond, attrs = args[0], args[1:]
+        attribute = " ".join(text[match.start():end].split()) + "]"
+        line = text.count("\n", 0, match.start()) + 1
+        if match.group("bang") and NIGHTLY_FEATURE.search(cond):
+            found.append((line, attribute))
+        elif any(re.match(r"ignore\b", a) for a in attrs) and cond != "miri":
+            found.append((line, attribute))
+    return found
+
+
 def problems_in(text):
-    """(line, attribute) for each ignore whose reason is not "nightly"."""
+    """(line, attribute) for each ignore whose reason is not "nightly",
+    and each cfg_attr that hides a test from every layer."""
     found = []
     for match in IGNORE.finditer(text):
-        line_start = text.rfind("\n", 0, match.start()) + 1
-        if text[line_start:match.start()].lstrip().startswith("//"):
+        if commented(text, match.start()):
             continue
         if not NIGHTLY.fullmatch(match.group("rest")):
             line = text.count("\n", 0, match.start()) + 1
             found.append((line, " ".join(match.group(0).split())))
-    return found
+    return sorted(found + cfg_attr_problems(text))
 
 
 def check(root):
@@ -80,7 +133,7 @@ def main(argv=None):
     problems = check(args.root)
     actions = os.environ.get("GITHUB_ACTIONS") == "true"
     for path, line, attribute in problems:
-        message = f'{attribute}: the reason must be exactly "nightly" (#[ignore = "nightly"])'
+        message = f'{attribute}: a test leaves the pull request gate only as #[ignore = "nightly"]'
         if actions:
             print(f"::error file={path},line={line}::{message}")
         print(f"{path}:{line}: {message}")
