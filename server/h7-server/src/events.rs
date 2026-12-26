@@ -269,20 +269,35 @@ pub fn convert_keep_ask(event: &Core, cwd: &Path) -> Option<Event> {
     })
 }
 
-/// The size of `event` as JSON.
+/// `value` as JSON, `None` if it is not JSON.
+///
+/// Written by serde_json's own code (`Value`'s `Display`), which builds
+/// with the dependencies' optimisation. `serde_json::to_string` of one of
+/// our types builds its writer in this crate instead, unoptimised in a
+/// debug build (the tests'), where it escapes long texts many times
+/// slower: every open of a long chat paid for it twice, once to fit each
+/// event and once to send it. Maps come out in serde_json's map order
+/// (as written where its `preserve_order` is on, sorted otherwise): JSON
+/// readers take either (see the workspace Cargo.toml).
+pub fn json(value: &impl serde::Serialize) -> Option<String> {
+    serde_json::to_value(value)
+        .ok()
+        .map(|value| value.to_string())
+}
+
+/// The size of `event` as JSON, as [`json`] counts it (without the text).
 pub fn size(event: &impl serde::Serialize) -> usize {
     struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
+    impl std::fmt::Write for Count {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += text.len();
             Ok(())
         }
     }
     let mut count = Count(0);
-    let _ = serde_json::to_writer(&mut count, event);
+    if let Ok(value) = serde_json::to_value(event) {
+        let _ = std::fmt::Write::write_fmt(&mut count, format_args!("{value}"));
+    }
     count.0
 }
 
@@ -1149,6 +1164,28 @@ mod tests {
             &content[content.len() - 40..]
         );
         assert!(content.len() < KEEP + 64);
+    }
+
+    // `json` and `size` go through `Value`: the same JSON as `to_string`,
+    // escapes, non-ASCII text and numbers included.
+    #[test]
+    fn json_and_size_are_what_to_string_writes() {
+        let events = [
+            Event::Text {
+                text: "quote \" back \\ tab \t nul \u{0} bell \u{7} é 中 🙂".into(),
+            },
+            output("t1", &"x".repeat(70_000)),
+            ask(serde_json::json!({"command": "ls", "n": 1.5, "big": u64::MAX, "neg": -3})),
+            notice("a notice", Level::Warn),
+        ];
+        for event in events {
+            let written = serde_json::to_string(&event).unwrap();
+            let ours = json(&event).unwrap();
+            assert_eq!(size(&event), written.len());
+            assert_eq!(ours.len(), written.len());
+            let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            assert_eq!(read(&ours), read(&written));
+        }
     }
 
     // Many texts each under the first cut's size: cut harder, still a card.

@@ -1914,13 +1914,13 @@ fn paged_lines<'a>(
 ) -> Vec<String> {
     let events: Vec<String> = events
         .map(|e| {
-            let line = serde_json::to_string(e).unwrap_or_else(|_| "null".into());
+            let line = crate::events::json(e).unwrap_or_else(|| "null".into());
             // The log keeps only events that fit; never a line too long.
             if line.len() <= crate::events::MAX_ASK {
                 return line;
             }
             let fitted = crate::events::fit(e.clone());
-            serde_json::to_string(&fitted).unwrap_or_else(|_| "null".into())
+            crate::events::json(&fitted).unwrap_or_else(|| "null".into())
         })
         .collect();
     // From the end: the reply's part, then the earlier parts.
