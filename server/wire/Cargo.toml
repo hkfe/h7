@@ -36,12 +36,18 @@ tracing.workspace = true
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Model tests only: RUSTFLAGS="--cfg shuttle" (see tests/shuttle_models.rs).
+[target.'cfg(shuttle)'.dependencies]
+shuttle = "0.9"
+
 [build-dependencies]
 prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+arbitrary.workspace = true
 criterion.workspace = true
+h7-test-support = { path = "../test-support" }
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true

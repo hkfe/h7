@@ -51,6 +51,7 @@ rust-version = "1.95"
 # does not, maps are sorted. Code must not depend on either: sort keys
 # explicitly where order shows (hashes, golden text, canonical JSON).
 anthropic = { version = "0.5", default-features = false }
+arbitrary = { version = "1", features = ["derive"] }
 biscuit-auth = { version = "7.1", default-features = false }
 blake3 = "1"
 bytes = "1"
