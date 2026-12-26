@@ -29,7 +29,7 @@ export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
 export type { LogEntry } from "./gen/pb/log_entry_pb.js"
-export { type ConnectOptions, H7Client, SDK_VERSION } from "./client/client.js"
+export { type ConnectOptions, H7Client, type PromptAnswer, SDK_VERSION } from "./client/client.js"
 export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
 export {
   ACTIONS,
@@ -80,3 +80,5 @@ export {
   saveSettings,
   selectOptions,
 } from "./client/form.js"
+// Prompts as Options, and answering them (client parity design section 3).
+export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
