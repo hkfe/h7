@@ -1544,6 +1544,7 @@ dependencies = [
 name = "h7-fuzz-targets"
 version = "0.5.0"
 dependencies = [
+ "arbitrary",
  "bytes",
  "h7-backend-acp",
  "h7-backend-codex",
@@ -1552,8 +1553,11 @@ dependencies = [
  "h7-core",
  "h7-kernel",
  "h7-lua",
+ "h7-wire",
+ "prost",
  "serde",
  "serde_json",
+ "tokio-util",
  "toml",
 ]
 
@@ -1893,6 +1897,7 @@ dependencies = [
  "getrandom 0.4.4",
  "h7-identity",
  "h7-kernel",
+ "h7-test-support",
  "h7-wire",
  "interprocess",
  "libc",

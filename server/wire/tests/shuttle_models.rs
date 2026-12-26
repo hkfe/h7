@@ -136,7 +136,7 @@ fn spawn_dialer(
 /// listener or dropped (its dialer then sees `None`, never a hang), no
 /// dialer id repeats, and a dial that starts after the drop fails.
 #[test]
-fn mem_listen_dial_drop() {
+fn shuttle_mem_listen_dial_drop() {
     check(|| {
         let t = MemTransport::new(1);
         let dropped = Arc::new(AtomicBool::new(false));
@@ -212,7 +212,7 @@ fn mem_listen_dial_drop() {
 /// listener holds the name at a time, a dropped listener never removes a
 /// newer listener's entry, and a dial after the last listen reaches it.
 #[test]
-fn mem_relisten_races() {
+fn shuttle_mem_relisten_races() {
     check(|| {
         let t = MemTransport::new(1);
         let first = block_on(t.listen("x")).ok().unwrap();
@@ -279,7 +279,7 @@ fn mem_relisten_races() {
 /// distinct `mem:dialer-N`, and every tag arrives exactly once, on the
 /// conn of its own dialer.
 #[test]
-fn mem_dialer_ids_are_unique() {
+fn shuttle_mem_dialer_ids_are_unique() {
     check(|| {
         let t = MemTransport::new(1);
         let mut l = block_on(t.listen("x")).ok().unwrap();
@@ -343,7 +343,7 @@ fn spawn_writer(tx: &SharedTx, tags: Vec<u8>) -> thread::JoinHandle<Vec<u8>> {
 /// nothing sent at or after the close arrives, and once the reader sees
 /// `None` it never sees `Some` again.
 #[test]
-fn chan_close_and_send_race() {
+fn shuttle_chan_close_and_send_race() {
     check(|| {
         let (a, b) = Conn::pair(1);
         let Conn { tx, .. } = a;
@@ -394,7 +394,7 @@ fn chan_close_and_send_race() {
 /// The reader drops its half while a writer is blocked on a full buffer:
 /// the writer gets `Closed` (never hangs), and later sends fail too.
 #[test]
-fn chan_reader_drop_unblocks_writer() {
+fn shuttle_chan_reader_drop_unblocks_writer() {
     check(|| {
         let (mut a, b) = Conn::pair(1);
         let Conn { rx, .. } = b;
@@ -560,7 +560,7 @@ fn spawn_feeder(
 /// remembered id is accepted twice, a new id is never reported seen, and
 /// every id is delivered at least once.
 #[test]
-fn dedupe_shared_reader_and_retry() {
+fn shuttle_dedupe_shared_reader_and_retry() {
     check(|| {
         let refuse = [(0, 2), (2, 1)];
         let shared = Arc::new(Mutex::new(Shared::new(2, 2, &refuse)));
@@ -578,7 +578,7 @@ fn dedupe_shared_reader_and_retry() {
 
 /// Same id from both paths with nothing evicted: delivered exactly once.
 #[test]
-fn dedupe_shared_exactly_once_within_window() {
+fn shuttle_dedupe_shared_exactly_once_within_window() {
     check(|| {
         let shared = Arc::new(Mutex::new(Shared::new(8, 8, &[(0, 1)])));
         let a = spawn_feeder(&shared, vec![(0, 1), (0, 2), (1, 5)], false);
@@ -597,7 +597,7 @@ fn dedupe_shared_exactly_once_within_window() {
 /// model must find that schedule, which shows it explores the race the
 /// lock rule in `DedupeWindow`'s docs exists for.
 #[test]
-fn dedupe_split_check_and_record_double_delivers() {
+fn shuttle_dedupe_split_check_and_record_double_delivers() {
     let found = catch_unwind(AssertUnwindSafe(|| {
         shuttle::check_random(
             || {

@@ -2,7 +2,7 @@
 //! `h7 wire dump` streams. The cargo-fuzz targets `wire_codec`,
 //! `wire_codec_struct`, `wire_dump` and `wire_undump` (devtools/fuzz) call
 //! these, and `tests/fuzz_codec_props.rs` runs them under proptest and
-//! replays the saved corpora and regressions.
+//! replays the committed crash regressions.
 //!
 //! The kernel's own envelope decoders are fuzzed by h7-kernel
 //! (`kernel_envelope_proto`, `kernel_envelope_json`); these checks cover
@@ -227,10 +227,6 @@ fn varint(mut v: u64) -> Vec<u8> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 // ---- (a) codec::decode on raw bytes ---------------------------------------
 
 /// `codec::decode` never panics; an error is a bad frame (bad protobuf) or
@@ -275,11 +271,12 @@ fn assert_decode_error(e: &WireError) {
     assert!(!e.next_step().is_empty());
 }
 
-// ---- (b) structure-aware round trip, frame limit, Debug ------------------
+// ---- (b) structure-aware round trip and frame limit ----------------------
 
 /// An arbitrary envelope round-trips; `FrameCodec` refuses an encoding over
-/// its limit without writing anything; `Debug` never shows token bytes.
-/// Then the control-envelope checks on the same envelope.
+/// its limit without writing anything. Then the control-envelope checks on
+/// the same envelope. (`Debug` hiding grant tokens is the kernel's rule:
+/// h7-kernel `debug_never_prints_grant_tokens`.)
 pub fn codec_struct(data: &[u8]) {
     let mut s = Src::new(data);
     let max = max_frame(&mut s);
@@ -288,7 +285,6 @@ pub fn codec_struct(data: &[u8]) {
     let back = codec::decode(&enc).expect("an encoded envelope decodes");
     assert_eq!(back, env, "encode/decode changed the envelope");
     frame_limit(&enc, max, &mut s);
-    debug_hides_token(&env);
     control(&env, &mut s);
 }
 
@@ -338,41 +334,6 @@ pub fn frame_limit(enc: &Bytes, max: usize, s: &mut Src<'_>) {
                     .expect_err("a frame over the reader's limit is refused");
                 assert_eq!(e.code(), "h7/wire_frame_too_large");
             }
-        }
-    }
-}
-
-/// `Debug` of an envelope shows a token's length and fingerprint only.
-/// Bytes that also appear elsewhere in the envelope (its id, addresses or
-/// payload) are not counted.
-pub fn debug_hides_token(env: &Envelope) {
-    let Grant::Token(token) = &env.grant else {
-        return;
-    };
-    let mut shown = env.clone();
-    shown.payload = shown.payload.slice(..shown.payload.len().min(64));
-    let dbg = format!("{shown:?}");
-    assert!(
-        dbg.contains(&format!("Token({} bytes, blake3 ", token.len())),
-        "Debug lost the token summary: {dbg}"
-    );
-    let mut base = shown.clone();
-    base.grant = Grant::None;
-    let base = format!("{base:?}");
-    let head = &token[..token.len().min(32)];
-    if head.len() < 4 {
-        return;
-    }
-    let slice = format!("{head:?}");
-    let bytes = format!("{:?}", Bytes::copy_from_slice(head));
-    let needles = [
-        hex(head),
-        slice.trim_end_matches(']').to_owned(),
-        bytes.trim_end_matches('"').to_owned(),
-    ];
-    for needle in needles {
-        if !base.contains(&needle) {
-            assert!(!dbg.contains(&needle), "Debug printed token bytes: {dbg}");
         }
     }
 }

@@ -7,13 +7,14 @@
 //! is nightly (`#[ignore = "nightly"]`, run with `PROPTEST_CASES=20000`):
 //! the codec checks (layer 1 has `codec_props`), the structured envelope
 //! check (it builds tokens up to 16 MiB), the edited-line twin of
-//! `undump_text`, the big-token round trip, the
-//! replay of the fuzz corpora (`devtools/fuzz/corpus/wire_<name>/`, kept
-//! in the nightly cache) and crash regressions
-//! (`devtools/fuzz/regressions/wire_<name>/`), and `write_fuzz_seeds`.
+//! `undump_text`, the big-token round trip, and the replay of the
+//! committed crash reproducers (`devtools/fuzz/regressions/wire_<name>/`).
+//! The fuzz job itself runs the corpus, and its seeds come from
+//! `devtools/h7-fuzz-targets/tests/seeds_wire.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[allow(dead_code)]
 #[path = "../fuzz/codec.rs"]
 mod checks;
 
@@ -21,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
 use h7_kernel::{Address, Envelope, Grant, Kind};
+use h7_test_support::cases;
 use h7_wire::codec;
-use h7_wire::frame::write_frame;
 use proptest::prelude::*;
 
 fn raw() -> impl Strategy<Value = Vec<u8>> {
@@ -48,14 +49,6 @@ fn mutated_encoding() -> impl Strategy<Value = Vec<u8>> {
             }
             bytes
         })
-}
-
-/// `PROPTEST_CASES` when set (the nightly sets 20000), else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
 }
 
 proptest! {
@@ -136,17 +129,17 @@ fn tokens_from_1_to_16_mib_round_trip() {
         assert_eq!(codec::decode(&enc).unwrap(), env);
         let mut s = checks::Src::new(&[]);
         checks::frame_limit(&enc, checks::default_max_frame(), &mut s);
-        checks::debug_hides_token(&env);
     }
 }
 
-// ---- corpora, regressions and seeds -------------------------------------------
+// ---- regressions ---------------------------------------------------------------
 
+/// The committed reproducers in `dir`. A missing folder fails, so a wrong
+/// path cannot pass with nothing replayed.
 fn files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = read
+    assert!(dir.is_dir(), "no regressions folder {}", dir.display());
+    let mut out: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.is_file() && p.file_name().is_some_and(|n| n != ".gitkeep"))
         .collect();
@@ -154,75 +147,15 @@ fn files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn replay(root: &Path) -> usize {
-    let mut n = 0;
+#[test]
+#[ignore = "nightly"]
+fn replays_crash_regressions() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions");
     for (name, check) in checks::TARGETS {
         for file in files(&root.join(format!("wire_{name}"))) {
             let data = std::fs::read(&file).unwrap();
             let caught = std::panic::catch_unwind(|| check(&data));
             assert!(caught.is_ok(), "wire_{name} fails on {}", file.display());
-            n += 1;
         }
-    }
-    n
-}
-
-#[test]
-#[ignore = "nightly"]
-fn replays_crash_regressions() {
-    replay(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions"));
-}
-
-/// The corpora live in the nightly fuzz job's cache, not in git.
-#[test]
-#[ignore = "nightly"]
-fn replays_the_fuzz_corpora() {
-    replay(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/corpus"));
-}
-
-/// SplitMix64, for repeatable seed bytes.
-fn seed_bytes(seed: u64, len: usize) -> Vec<u8> {
-    let mut x = seed;
-    (0..len)
-        .map(|_| {
-            x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            let mut z = x;
-            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-            (z ^ (z >> 31)) as u8
-        })
-        .collect()
-}
-
-/// Writes starting inputs for each target to devtools/fuzz/seeds/wire_<name>/.
-#[test]
-#[ignore = "nightly"]
-fn write_fuzz_seeds() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/seeds");
-    let mut seeds: Vec<(&str, Vec<u8>)> = Vec::new();
-    for i in 0..48u64 {
-        let choices = seed_bytes(i, 32 + (i as usize * 7) % 200);
-        let env = checks::small_envelope(&mut checks::Src::new(&choices));
-        seeds.push(("codec", codec::encode(&env).to_vec()));
-        seeds.push(("codec_struct", choices.clone()));
-        let mut frames = Vec::new();
-        for k in 0..(i % 4) {
-            let e = checks::small_envelope(&mut checks::Src::new(&seed_bytes(i * 31 + k, 96)));
-            write_frame(&mut frames, &codec::encode(&e)).unwrap();
-        }
-        seeds.push(("dump", [choices.clone(), frames].concat()));
-        let text = format!(
-            "{}{}\r\n\n  {}\n",
-            if i.is_multiple_of(2) { "\u{feff}" } else { "" },
-            env.to_canonical_json(),
-            env.to_canonical_json()
-        );
-        seeds.push(("undump", text.into_bytes()));
-        seeds.push(("undump", choices));
-    }
-    for (i, (name, data)) in seeds.iter().enumerate() {
-        let dir = root.join(format!("wire_{name}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("seed-{i:04}")), data).unwrap();
     }
 }

@@ -251,10 +251,3 @@ path = "fuzz_targets/wire_undump.rs"
 test = false
 doc = false
 bench = false
-
-[[bin]]
-name = "wire_handshake_msg"
-path = "fuzz_targets/wire_handshake_msg.rs"
-test = false
-doc = false
-bench = false

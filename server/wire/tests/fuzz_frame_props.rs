@@ -10,10 +10,10 @@
 //! `tests/frame.rs`, the envelope round trip in `tests/codec_props.rs`.
 //!
 //! Nightly (`#[ignore = "nightly"]`, `PROPTEST_CASES=20000`): the reader
-//! with short reads and failures, the encoder round trip, the replay of
-//! the fuzz corpus (`devtools/fuzz/corpus/wire_frame_*`, kept in the
-//! nightly cache) and of the crash reproducers
-//! (`devtools/fuzz/regressions/wire_frame_*`), and `write_fuzz_seeds`.
+//! with short reads and failures, the encoder round trip, and the replay
+//! of the committed crash reproducers (`devtools/fuzz/regressions/wire_frame_*`).
+//! The fuzz job itself runs the corpus, and its seeds come from
+//! `devtools/h7-fuzz-targets/tests/seeds_wire.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,6 +22,7 @@ mod frame;
 
 use std::path::Path;
 
+use h7_test_support::cases;
 use h7_wire::frame::peek_varint;
 use proptest::prelude::*;
 
@@ -32,14 +33,6 @@ const TARGETS: [(&str, Check); 2] = [
     ("wire_frame_codec", frame::codec),
     ("wire_frame_read", frame::read),
 ];
-
-/// `PROPTEST_CASES` when set (the nightly sets 20000), else `n`.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(cases(32)))]
@@ -81,13 +74,13 @@ proptest! {
     }
 }
 
-// ---- corpus and regressions ------------------------------------------------
+// ---- regressions -----------------------------------------------------------
 
+/// Replays every committed reproducer in `dir`. A missing folder fails,
+/// so a wrong path cannot pass with nothing replayed.
 fn replay(dir: &Path, check: Check) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries {
+    assert!(dir.is_dir(), "no regressions folder {}", dir.display());
+    for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.is_file() && path.file_name().is_some_and(|f| f != ".gitkeep") {
             check(&std::fs::read(&path).unwrap());
@@ -97,39 +90,9 @@ fn replay(dir: &Path, check: Check) {
 
 #[test]
 #[ignore = "nightly"]
-fn corpus_and_regressions_replay() {
-    let fuzz = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz");
+fn regressions_replay() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/regressions");
     for (target, check) in TARGETS {
-        replay(&fuzz.join("corpus").join(target), check);
-        replay(&fuzz.join("regressions").join(target), check);
-    }
-}
-
-/// Writes starting inputs for the cargo-fuzz targets to
-/// `devtools/fuzz/seeds/` (ignored by git).
-#[test]
-#[ignore = "nightly"]
-fn write_fuzz_seeds() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../devtools/fuzz/seeds");
-    let seeds: [&[u8]; 6] = [
-        b"",
-        &[0, 0, 0, 0, 1, 1, 3, b'a', b'b', b'c'],
-        &[
-            0xff, 0, 0, 0, 2, 0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
-        ],
-        &[
-            0x40, 0, 0, 0, 0, 0, 2, 6, 0xff, 0xff, 0xff, 0xff, 0x0f, 1, 2, 3,
-        ],
-        &[
-            0, 1, 2, 3, 4, 5, 6, 7, 1, 2, 0x05, 1, 2, 3, 4, 5, 0x80, 0x00,
-        ],
-        &[0x10; 64],
-    ];
-    for (target, _) in TARGETS {
-        let dir = root.join(target);
-        std::fs::create_dir_all(&dir).unwrap();
-        for (i, seed) in seeds.iter().enumerate() {
-            std::fs::write(dir.join(format!("seed-{i}")), seed).unwrap();
-        }
+        replay(&root.join(target), check);
     }
 }
