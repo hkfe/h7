@@ -1426,7 +1426,9 @@ name = "h7-svc-exec"
 version = "0.5.0"
 dependencies = [
  "tempfile",
+ "thiserror",
  "tokio",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

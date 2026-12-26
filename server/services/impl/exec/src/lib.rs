@@ -4,11 +4,13 @@
 //! time limit, capped output, and no console window or prompt.
 //!
 //! A program the grant names is trusted with what it can do. The service
-//! refuses the variables that would make the child load other code than
-//! the program (`PATH`, the loader's, the interpreters' startup hooks,
-//! git's), but a program's own arguments can still make it run other code
-//! (git's `-c core.sshCommand=...`, a cargo build script). That is why
-//! `run` is I0 only.
+//! refuses the variables known to make the child load other code than
+//! the program (`PATH`, the home and config folders, the loader's, the
+//! interpreters' and runtimes' startup hooks, git's and cargo's). The list
+//! is a deny-list, so it cannot be complete, and a program's own arguments
+//! can still make it run other code (git's `-c core.sshCommand=...`, a
+//! cargo build script). That is why `run` is I0 only. An allow-list of
+//! variables is the later, stricter policy.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -22,21 +24,43 @@ pub const DEFAULT_TIMEOUT_MS: u32 = 60_000;
 pub const MAX_TIMEOUT_MS: u32 = 600_000;
 
 /// Variables the caller may not set, compared without case: they would
-/// make the program (or what it starts) load other code.
+/// make the program (or what it starts) load other code. The home folders
+/// are here because git and others read config (hooks, pagers, aliases)
+/// from them.
 const REFUSED_ENV: &[&str] = &[
     "PATH",
     "PATHEXT",
+    "HOME",
+    "USERPROFILE",
+    "SYSTEMROOT",
+    "COMSPEC",
     "IFS",
     "BASH_ENV",
     "ENV",
+    "SHELLOPTS",
+    "BASHOPTS",
+    "PS4",
+    "EDITOR",
+    "VISUAL",
+    "GCONV_PATH",
     "NODE_OPTIONS",
+    "NODE_PATH",
     "PYTHONPATH",
     "PYTHONSTARTUP",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
     "PERL5OPT",
+    "PERL5LIB",
     "RUBYOPT",
+    "RUBYLIB",
+    "LUA_INIT",
 ];
-/// Prefixes of refused variables: the loader's and git's.
-const REFUSED_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_"];
+/// Prefixes of refused variables: the loader's, git's, cargo's and
+/// rustc's, the JVM's, .NET's, and the XDG config folders.
+const REFUSED_PREFIXES: &[&str] = &[
+    "LD_", "DYLD_", "GIT_", "CARGO_", "RUSTC", "JAVA_", "_JAVA_", "DOTNET_", "COR_", "CORECLR_",
+    "XDG_",
+];
 
 /// Whether `name` is a bare program name: no path, no shell syntax, and
 /// not starting with `-` or `.` (it could pass for an option or be
@@ -96,22 +120,35 @@ pub fn refused_env(name: &str) -> bool {
     REFUSED_ENV.contains(&upper.as_str()) || REFUSED_PREFIXES.iter().any(|p| upper.starts_with(p))
 }
 
+/// Why a caller's variable cannot be given to a program. The text is the
+/// `h7/bad_argument` message; it names the variable, never its value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EnvError {
+    /// The name is empty or holds `=` or NUL, or the value holds NUL.
+    #[error("Env {name:?} is not a variable")]
+    Malformed { name: String },
+    /// A [`refused_env`] name.
+    #[error(
+        "Env {name} cannot be set for a program: PATH, the home and config folders, \
+         the loader's, the interpreters' and runtimes' startup, git's and cargo's \
+         variables would make it run other code"
+    )]
+    Refused { name: String },
+}
+
 /// Why the caller's variables cannot be given to a program, if they
 /// cannot: a name that is empty or holds `=` or NUL, a value with NUL, or
-/// a [`refused_env`] name. The text is the `h7/bad_argument` message.
-pub fn check_env<'a, I>(env: I) -> Result<(), String>
+/// a [`refused_env`] name.
+pub fn check_env<'a, I>(env: I) -> Result<(), EnvError>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
 {
     for (name, value) in env {
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
-            return Err(format!("Env {name:?} is not a variable"));
+            return Err(EnvError::Malformed { name: name.clone() });
         }
         if refused_env(name) {
-            return Err(format!(
-                "Env {name} cannot be set for a program: PATH, PATHEXT, the loader's, \
-                 the interpreters' startup and git's variables would make it run other code"
-            ));
+            return Err(EnvError::Refused { name: name.clone() });
         }
     }
     Ok(())
@@ -133,7 +170,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::collections::BTreeMap;
-    use std::path::Component;
 
     use super::*;
 
@@ -214,31 +250,25 @@ mod tests {
 
     #[test]
     fn find_skips_relative_path_entries() {
-        let temp = tempfile::tempdir().unwrap();
+        // Under the current folder, so a relative spelling of it reaches
+        // the file on every platform (the temp folder can be on another
+        // drive than the current one on Windows).
+        let cwd = std::env::current_dir().unwrap();
+        let temp = tempfile::tempdir_in(&cwd).unwrap();
         let dir = temp.path().join("rel");
         std::fs::create_dir_all(&dir).unwrap();
         let exe = if cfg!(windows) { "gh.exe" } else { "gh" };
         std::fs::write(dir.join(exe), "").unwrap();
         mark_executable(&dir.join(exe));
         // The same folder, spelled from the current one.
-        let cwd = std::env::current_dir().unwrap();
-        let ups = cwd
-            .components()
-            .filter(|c| matches!(c, Component::Normal(_)))
-            .count();
-        let mut relative = PathBuf::new();
-        for _ in 0..ups {
-            relative.push("..");
-        }
-        relative.extend(
-            dir.components()
-                .filter(|c| matches!(c, Component::Normal(_))),
-        );
+        let relative = dir.strip_prefix(&cwd).unwrap().to_path_buf();
         assert!(relative.is_relative());
+        assert!(relative.join(exe).is_file());
         let path = std::env::join_paths([&relative]).unwrap();
-        if relative.join(exe).is_file() {
-            assert_eq!(find_on("gh", Some(&path)), None);
-        }
+        assert_eq!(find_on("gh", Some(&path)), None);
+        let dotted = Path::new(".").join(&relative);
+        let path = std::env::join_paths([&dotted]).unwrap();
+        assert_eq!(find_on("gh", Some(&path)), None);
         let path = std::env::join_paths([&dir]).unwrap();
         assert_eq!(find_on("gh", Some(&path)), Some(dir.join(exe)));
     }
@@ -273,17 +303,50 @@ mod tests {
             "ld_preload",
             "LD_LIBRARY_PATH",
             "DYLD_INSERT_LIBRARIES",
+            // The home and config folders: git reads hooks, pagers and
+            // aliases from config found there.
+            "HOME",
+            "home",
+            "USERPROFILE",
+            "XDG_CONFIG_HOME",
+            "SYSTEMROOT",
+            "COMSPEC",
+            // Interpreters', runtimes' and toolchains' code paths and hooks.
+            "PERL5LIB",
+            "RUBYLIB",
+            "NODE_PATH",
+            "PYTHONHOME",
+            "PYTHONUSERBASE",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "DOTNET_STARTUP_HOOKS",
+            "COR_ENABLE_PROFILING",
+            "COR_PROFILER_PATH",
+            "CORECLR_PROFILER_PATH",
+            "RUSTC_WRAPPER",
+            "RUSTC",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
+            "GCONV_PATH",
+            "EDITOR",
+            "VISUAL",
+            "SHELLOPTS",
+            "BASHOPTS",
+            "PS4",
+            "LUA_INIT",
         ] {
             assert!(refused_env(name), "{name}");
         }
         for name in [
-            "HOME",
             "H7_X",
             "LANG",
+            "TEMP",
+            "TMP",
             "PATHS",
             "ENVIRONMENT",
             "GITHUB_TOKEN",
             "OLD_PWD",
+            "HOMEBREW_NO_ANALYTICS",
         ] {
             assert!(!refused_env(name), "{name}");
         }
@@ -308,11 +371,24 @@ mod tests {
             env(&[("LD_PRELOAD", "x")]),
             env(&[("OK", "1"), ("PATH", "/tmp")]),
         ] {
-            let why = check_env(&bad).unwrap_err();
+            let why = check_env(&bad).unwrap_err().to_string();
             assert!(why.starts_with("Env "), "{why}");
         }
-        let why = check_env(&env(&[("GIT_DIR", "x")])).unwrap_err();
+        assert_eq!(
+            check_env(&env(&[("A=B", "x")])),
+            Err(EnvError::Malformed { name: "A=B".into() })
+        );
+        let refused = check_env(&env(&[("GIT_DIR", "secret-value")])).unwrap_err();
+        assert_eq!(
+            refused,
+            EnvError::Refused {
+                name: "GIT_DIR".into()
+            }
+        );
+        let why = refused.to_string();
         assert!(why.contains("GIT_DIR"), "{why}");
+        // The message names the variable, never its value.
+        assert!(!why.contains("secret-value"), "{why}");
     }
 
     #[test]

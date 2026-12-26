@@ -6,7 +6,11 @@
 //! program that exits but leaves a process behind holding its stdout (a
 //! build server, `sh -c 'sleep 30 &'`) does not keep the run open. When
 //! the limit passes, or the run is dropped (the call was cancelled or
-//! timed out), the program and every process it started are stopped.
+//! timed out), the program and every process it started are stopped. A
+//! process the program leaves behind does not outlive the run either: it
+//! is stopped once the output is read (0.5 left it running). On Windows
+//! the job is also set to stop everything in it when it closes, so even
+//! a server that dies takes the run's processes with it.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -80,24 +84,17 @@ pub struct Ran {
 }
 
 /// Why a run has no result.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum Failure {
     /// It never started.
-    Start(std::io::Error),
+    #[error("could not start: {0}")]
+    Start(#[source] std::io::Error),
     /// It ran past its limit and was stopped, with what it started.
+    #[error("ran past its time limit and was stopped")]
     TimedOut,
     /// Waiting for it failed.
-    Wait(std::io::Error),
-}
-
-impl std::fmt::Display for Failure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Failure::Start(e) => write!(f, "could not start: {e}"),
-            Failure::TimedOut => f.write_str("ran past its time limit and was stopped"),
-            Failure::Wait(e) => write!(f, "waiting for it failed: {e}"),
-        }
-    }
+    #[error("waiting for it failed: {0}")]
+    Wait(#[source] std::io::Error),
 }
 
 /// Runs `job` to its end or its limit.
@@ -128,13 +125,19 @@ pub async fn spawn_run(job: Job) -> Result<Ran, Failure> {
     tree::prepare(&mut command);
     let child = command.spawn().map_err(Failure::Start)?;
     let tree = tree::Tree::new(&child);
-    let mut running = Running { child, tree };
+    let mut running = Running {
+        child,
+        tree,
+        writer: None,
+    };
     if let (Some(input), Some(mut stdin)) = (job.stdin, running.child.stdin.take()) {
         // On its own task: a program that does not read its input must
-        // not block the time limit. Dropping stdin closes it.
-        tokio::spawn(async move {
+        // not block the time limit. Dropping stdin closes it. Aborted when
+        // the run ends, so a process left behind that holds stdin and
+        // never reads cannot keep the task and its buffer.
+        running.writer = Some(tokio::spawn(async move {
             let _ = stdin.write_all(&input).await;
-        });
+        }));
     }
     let stdout = Capped::read(running.child.stdout.take());
     let stderr = Capped::read(running.child.stderr.take());
@@ -151,6 +154,7 @@ pub async fn spawn_run(job: Job) -> Result<Ran, Failure> {
     let until = deadline.min(Instant::now() + AFTER_EXIT);
     let (stdout, cut_out) = stdout.take(until).await;
     let (stderr, cut_err) = stderr.take(until).await;
+    running.stop_left_behind();
     Ok(Ran {
         code: status.code(),
         stdout,
@@ -164,6 +168,8 @@ pub async fn spawn_run(job: Job) -> Result<Ran, Failure> {
 struct Running {
     child: Child,
     tree: tree::Tree,
+    /// The task writing the caller's stdin, if any.
+    writer: Option<JoinHandle<()>>,
 }
 
 impl Running {
@@ -175,11 +181,20 @@ impl Running {
             let _ = self.child.start_kill();
         }
     }
+
+    /// After the program exited and its output was read: stops what it
+    /// left behind, so no process outlives the run.
+    fn stop_left_behind(&mut self) {
+        self.tree.kill_left_behind();
+    }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         self.stop();
+        if let Some(writer) = &self.writer {
+            writer.abort();
+        }
     }
 }
 
@@ -245,13 +260,16 @@ mod tree {
     use tokio::process::{Child, Command};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
     };
 
     pub fn prepare(_command: &mut Command) {}
 
-    /// The job the child is in; null when it could not be put in one, and
-    /// then only the child itself is stopped.
+    /// The job the child is in, set to stop everything in it when it
+    /// closes; null when the child could not be put in one, and then only
+    /// the child itself is stopped (logged).
     pub struct Tree(HANDLE);
 
     // SAFETY: a job object handle may be used and closed from any thread;
@@ -264,13 +282,32 @@ mod tree {
                 return Tree(ptr::null_mut());
             };
             // SAFETY: plain Win32 calls; the job handle is owned here and
-            // closed in drop, the child's handle is valid while `child` is.
+            // closed in drop (or here on failure), the child's handle is
+            // valid while `child` is, and `limits` outlives the call that
+            // reads it.
             unsafe {
                 let job = CreateJobObjectW(ptr::null(), ptr::null());
                 if job.is_null() {
+                    tracing::warn!(
+                        error = %std::io::Error::last_os_error(),
+                        "exec: no job object for a run; only the program itself can be stopped"
+                    );
                     return Tree(ptr::null_mut());
                 }
-                if AssignProcessToJobObject(job, process) == 0 {
+                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let set = SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                );
+                if set == 0 || AssignProcessToJobObject(job, process) == 0 {
+                    tracing::warn!(
+                        error = %std::io::Error::last_os_error(),
+                        "exec: a run could not be put in a job object; \
+                         only the program itself can be stopped"
+                    );
                     CloseHandle(job);
                     return Tree(ptr::null_mut());
                 }
@@ -286,13 +323,19 @@ mod tree {
                 }
             }
         }
+
+        /// Stops what is still in the job once the program exited. The
+        /// job cannot be reused, so this is always the run's own.
+        pub fn kill_left_behind(&self) {
+            self.kill();
+        }
     }
 
     impl Drop for Tree {
         fn drop(&mut self) {
             if !self.0.is_null() {
                 // SAFETY: the handle is a job this value owns. Closing it
-                // does not stop the processes in it.
+                // stops whatever is still in it (KILL_ON_JOB_CLOSE).
                 unsafe {
                     CloseHandle(self.0);
                 }
@@ -340,6 +383,17 @@ mod tree {
                 }
             }
         }
+
+        /// Stops what the program left in its group after it exited and
+        /// was reaped. While any member is alive the group id cannot be
+        /// given to another process, so the signal reaches only the run's
+        /// own; with none alive it fails with `ESRCH`, ignored. The one
+        /// gap: every member gone and the id reused as a new group's
+        /// within the moments since the program exited, which a pid space
+        /// that hands out ids in turn makes all but impossible.
+        pub fn kill_left_behind(&self) {
+            self.kill();
+        }
     }
 }
 
@@ -357,6 +411,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use std::io::Read;
+    use std::path::Path;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -381,6 +436,29 @@ mod tests {
                 std::io::stdin().read_to_string(&mut input).unwrap();
                 print!("[{input}]");
             }
+            // Starts a process that holds none of the run's pipes, writes
+            // its pid to H7_PID_FILE, then sleeps or exits.
+            Ok(what @ ("tree-sleep" | "tree-exit")) => {
+                // Never waited for, on purpose: the run must stop it.
+                #[allow(clippy::zombie_processes)]
+                let orphan = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(child_args())
+                    .env("H7_RUN_CHILD", "orphan")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let file = std::env::var("H7_PID_FILE").unwrap();
+                std::fs::write(format!("{file}.tmp"), orphan.id().to_string()).unwrap();
+                std::fs::rename(format!("{file}.tmp"), &file).unwrap();
+                std::mem::forget(orphan);
+                if what == "tree-sleep" {
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+                print!("[started]");
+            }
+            Ok("orphan") => std::thread::sleep(Duration::from_secs(60)),
             Ok("linger") => {
                 // Leaves a process behind that holds stdout; never waited
                 // for, on purpose.
@@ -483,6 +561,136 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// A `tree-*` job and the file its orphan's pid is written to.
+    fn tree_job(what: &str, timeout_ms: u32) -> (Job, tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("pid");
+        let job = job(what, &[("H7_PID_FILE", file.to_str().unwrap())], timeout_ms);
+        (job, temp, file)
+    }
+
+    /// The pid in `file`, once the child wrote it.
+    async fn written_pid(file: &Path) -> u32 {
+        for _ in 0..400 {
+            if let Ok(text) = std::fs::read_to_string(file) {
+                return text.trim().parse().unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no pid written to {}", file.display());
+    }
+
+    /// Whether process `pid` still runs (a zombie waiting for its parent
+    /// to reap it does not).
+    #[cfg(target_os = "linux")]
+    fn alive(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            // "pid (comm) S ...": the state follows the last ')'.
+            Ok(stat) => stat
+                .rsplit_once(')')
+                .and_then(|(_, rest)| rest.split_whitespace().next())
+                .is_some_and(|state| state != "Z" && state != "X"),
+            Err(_) => false,
+        }
+    }
+
+    #[cfg(windows)]
+    fn alive(pid: u32) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: plain Win32 calls on a handle opened and closed here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+            CloseHandle(handle);
+            running
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn alive(_pid: u32) -> bool {
+        false
+    }
+
+    /// Whether process `pid` is gone within a few seconds. The orphan
+    /// sleeps 60 s, so gone this soon means it was stopped.
+    async fn gone_soon(pid: u32) -> bool {
+        for _ in 0..100 {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn a_run_past_its_limit_stops_what_the_program_started() {
+        let (job, _temp, file) = tree_job("tree-sleep", 5_000);
+        let run = tokio::spawn(spawn_run(job));
+        let pid = written_pid(&file).await;
+        if cfg!(any(target_os = "linux", windows)) {
+            assert!(alive(pid), "the orphan should run until the limit");
+        }
+        let failed = run.await.unwrap().unwrap_err();
+        assert!(matches!(failed, Failure::TimedOut), "{failed}");
+        assert!(gone_soon(pid).await, "orphan {pid} outlived the time limit");
+    }
+
+    #[tokio::test]
+    async fn a_dropped_run_stops_what_the_program_started() {
+        let (job, _temp, file) = tree_job("tree-sleep", 60_000);
+        let run = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), spawn_run(job)).await
+        });
+        let pid = written_pid(&file).await;
+        if cfg!(any(target_os = "linux", windows)) {
+            assert!(alive(pid), "the orphan should run until the drop");
+        }
+        // The call timed out, so the run was dropped mid-way.
+        assert!(run.await.unwrap().is_err());
+        assert!(
+            gone_soon(pid).await,
+            "orphan {pid} outlived the dropped run"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_process_left_behind_does_not_outlive_the_run() {
+        let (job, _temp, file) = tree_job("tree-exit", 60_000);
+        let ran = spawn_run(job).await.unwrap();
+        assert_eq!(ran.code, Some(0));
+        assert!(text(&ran.stdout).contains("[started]"), "{ran:?}");
+        let pid = written_pid(&file).await;
+        assert!(gone_soon(pid).await, "orphan {pid} outlived the run");
+    }
+
+    #[tokio::test]
+    async fn unread_stdin_does_not_hold_the_run() {
+        // The program never reads, and input bigger than any pipe buffer
+        // keeps the writer blocked until the run ends.
+        let mut job = job("env", &[], 60_000);
+        job.stdin = Some(vec![b'x'; 8 * 1024 * 1024]);
+        let started = Instant::now();
+        let ran = spawn_run(job).await.unwrap();
+        assert_eq!(ran.code, Some(0));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn failures_are_errors_with_their_cause() {
+        let failed = Failure::Start(std::io::Error::other("nope"));
+        let source = std::error::Error::source(&failed).map(ToString::to_string);
+        assert_eq!(source.as_deref(), Some("nope"));
+        assert_eq!(failed.to_string(), "could not start: nope");
+        assert!(std::error::Error::source(&Failure::TimedOut).is_none());
     }
 
     #[tokio::test]
