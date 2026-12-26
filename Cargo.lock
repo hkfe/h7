@@ -1583,7 +1583,10 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "criterion",
+ "h7-identity",
+ "h7-kernel",
  "lru",
  "tempfile",
  "thiserror",
