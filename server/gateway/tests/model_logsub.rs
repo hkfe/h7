@@ -673,8 +673,7 @@ async fn a_slow_reader_beside_a_writer_converges_on_worker_threads() {
 // ---- a store restarted between two subscriptions ----
 
 /// An in-memory log store that keeps only flushed entries across a reopen.
-// TODO(store fake): switch to `h7_store::testing::fake_log_store()` (PR
-// #1267) once statetree has an `EntrySource` over it.
+/// Local because `h7_store`'s `fake_log_store` has no catch-up.
 struct FakeLogStore {
     src: Arc<MemSource>,
     flushed: Mutex<HashMap<Address, u64>>,
