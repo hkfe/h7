@@ -18,7 +18,7 @@ tools/plugin-toolchain/** text eol=lf
 *.luau text eol=lf
 # Signed bytes: the signatures cover them byte for byte.
 qa/fixtures/signed-index/** -text
-# Generator fixtures, golden outputs and the format's JSON Schema are compared byte for byte.
+# Generator fixtures and the format's JSON Schema are compared byte for byte.
 server/services/gen/tests/** text eol=lf
 server/services/schema/schema.json text eol=lf
 server/services/schema/fields.lock text eol=lf

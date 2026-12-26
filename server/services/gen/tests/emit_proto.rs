@@ -148,3 +148,25 @@ fn blank_doc_lines_and_empty_service_docs_leave_no_trailing_space() {
         assert!(!line.ends_with(' '), "trailing space in {line:?}");
     }
 }
+
+/// A type from another service used only inside a list or map still needs
+/// that service's `.proto` imported, or protox cannot compile the output.
+#[test]
+fn types_inside_lists_and_maps_import_their_service() {
+    for ty in ["list<beta.Blob>", "map<string, beta.Blob>"] {
+        let holder = format!(
+            "{}[types.Holder]\ndoc = \"Holds.\"\nfields = {{ blobs = {{ n = 1, type = \"{ty}\" }} }}\n",
+            common::service_head("Alpha", "alpha")
+        );
+        let blob = format!(
+            "{}[types.Blob]\ndoc = \"Bytes.\"\nfields = {{ hash = {{ n = 1, type = \"bytes\" }} }}\n",
+            common::service_head("Beta", "beta")
+        );
+        let ir = common::valid_ir(&[("alpha.toml", holder), ("beta.toml", blob)]);
+        let alpha = proto::service(&ir, ir.service("alpha").unwrap());
+        assert!(
+            alpha.contains("import \"h7/svc/beta.proto\";\n"),
+            "{ty}: {alpha}"
+        );
+    }
+}
