@@ -1,0 +1,131 @@
+#:schema ./schema.json
+[service]
+name = "Catalog"
+key = "catalog"
+version = "1.0.0"
+doc = """
+What a person can pick: providers, models, their options, commands and settings.
+The server owns every list and writes all wording (labels, help, reasons);
+clients only draw what it sends. On any change the server writes the whole
+list again: there are no partial merges."""
+
+[enums.OptionKind]
+doc = "How a client draws an Option and what its value holds."
+values = { choice = 1, toggle = 2, text = 3, number = 4 }
+
+[types.Choice]
+doc = "One value a choice Option can take."
+
+[types.Choice.fields]
+value = { n = 1, type = "string", doc = "What the Option's value is set to when this is picked." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+
+[types.Option]
+doc = """
+One user choice: effort, mode, model, permission mode, a setting or a plugin
+setting. Values are strings: for choice, a Choice.value; for toggle, "true" or
+"false"; for text, the text; for number, a decimal. `source` is "builtin",
+"plugin:<name>" or "provider:<id>". All wording comes from the server."""
+
+[types.Option.fields]
+id = { n = 1, type = "string", doc = "Unique within its list; the key in Selection.options and in set." }
+label = { n = 2, type = "string", doc = "What the person sees." }
+help = { n = 3, type = "string", doc = "One line on what it does; may be empty." }
+kind = { n = 4, type = "OptionKind", doc = "How to draw it." }
+choices = { n = 5, type = "list<Choice>", doc = "The values a choice Option can take, in display order; empty for other kinds." }
+value = { n = 6, type = "string?", doc = "The current value, when one is set." }
+default = { n = 7, type = "string?", doc = "The value used when none is set." }
+enabled = { n = 8, type = "bool", doc = "Whether the person can change it now." }
+reason = { n = 9, type = "string?", doc = "Why it is disabled; set exactly when enabled is false." }
+source = { n = 10, type = "string", doc = "Who offers it: builtin, plugin:<name> or provider:<id>." }
+
+[types.Command]
+doc = "One command a person can run from a client."
+
+[types.Command.fields]
+name = { n = 1, type = "string", doc = "What the person types, without the leading slash." }
+description = { n = 2, type = "string", doc = "One line on what it does." }
+args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
+source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<name>." }
+
+[calls.select]
+doc = "Picks a thread's provider, model and model options. Omitted parts keep their current value."
+args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" } }
+requires = { tool = "catalog:select" }
+errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
+
+[calls.set]
+doc = "Sets one setting from the catalog's settings list."
+args = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+requires = { tool = "catalog:set" }
+errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
+
+[errors.catalog_unknown_option]
+doc = "No option has that id."
+message = "no option {id}"
+next = "pick one the client lists"
+fields = { id = { n = 1, type = "string" } }
+
+[errors.catalog_bad_value]
+doc = "The value is not one the option takes."
+message = "{value} is not a valid value for {id}"
+next = "pick one of the values the client lists"
+fields = { id = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+
+[errors.catalog_disabled]
+doc = "The option cannot be changed now."
+message = "{id} is unavailable: {reason}"
+next = "pick another option, or fix what the reason names"
+fields = { id = { n = 1, type = "string" }, reason = { n = 2, type = "string" } }
+
+[nodes.Catalog]
+doc = """
+The machine's catalog, at h7://<owner>/<node>/catalog/main. The server
+always writes a whole list (no partial merges)."""
+path = "catalog/{id}"
+visibility = "replicated"
+
+[nodes.Catalog.props]
+commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, builtin, plugin and skill ones together." }
+settings = { n = 2, type = "list<Option>", visibility = "replicated", doc = "Every setting; clients draw one generic settings form from them." }
+
+[nodes.Provider]
+doc = """
+One provider, at h7://<owner>/<node>/catalog/main/provider/<id>. The server
+always writes a whole list (no partial merges)."""
+path = "provider/{id}"
+visibility = "replicated"
+
+[nodes.Provider.props]
+label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
+enabled = { n = 2, type = "bool", visibility = "replicated", doc = "Whether it can be picked now." }
+reason = { n = 3, type = "string?", visibility = "replicated", doc = "Why it is disabled; set exactly when enabled is false." }
+order = { n = 4, type = "u32", visibility = "replicated", doc = "Display position among providers, lowest first." }
+
+[nodes.Model]
+doc = """
+One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
+filled from the real provider. The server always writes a whole list (no
+partial merges)."""
+path = "model/{id}"
+visibility = "replicated"
+
+[nodes.Model.props]
+label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
+help = { n = 2, type = "string", visibility = "replicated", doc = "One line on the model; may be empty." }
+options = { n = 3, type = "list<Option>", visibility = "replicated", doc = "Its options, such as effort and mode." }
+default = { n = 4, type = "bool", visibility = "replicated", doc = "Whether it is the provider's default model." }
+order = { n = 5, type = "u32", visibility = "replicated", doc = "Display position among the provider's models, lowest first." }
+
+[nodes.Selection]
+doc = """
+A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
+The server always writes a whole list (no partial merges)."""
+path = "selection/{id}"
+visibility = "replicated"
+
+[nodes.Selection.props]
+provider = { n = 1, type = "string", visibility = "replicated", doc = "The provider id." }
+model = { n = 2, type = "string", visibility = "replicated", doc = "The model id." }
+options = { n = 3, type = "map<string, string>", visibility = "replicated", doc = "Option id to value, such as effort and mode." }
