@@ -62,3 +62,28 @@ export function Logo(props: { width: number }) {
     </svg>
   )
 }
+
+/** The sidebar's icons, as lines in a square of 14. */
+const ICONS = {
+  search: "M10.2 6.1a4.1 4.1 0 1 1-8.2 0 4.1 4.1 0 0 1 8.2 0zM9 9l3.6 3.6",
+  compose: "M7.5 2h-4A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12h7a1.5 1.5 0 0 0 1.5-1.5v-4M6.2 7.8 12.2 1.8",
+  sidebar: "M3 1.5h8A1.5 1.5 0 0 1 12.5 3v8a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 11V3A1.5 1.5 0 0 1 3 1.5zM5 1.5v11",
+  sliders: "M1 4.2h6M10.4 4.2H13M1 9.8h2.6M7 9.8h6M10.4 4.2a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM7 9.8a1.7 1.7 0 1 1-3.4 0A1.7 1.7 0 0 1 7 9.8z",
+  filter: "M2 3h10M4 7h6M6 11h2",
+  plus: "M7 2v10M2 7h10",
+  next: "M5 2.5 9.5 7 5 11.5",
+  back: "M9 2.5 4.5 7 9 11.5",
+  // The three over "Create swarm": a goal, agents that work together, work that goes on.
+  flag: "M3.5 12.5v-11M3.5 2.2h7.5L8.8 5l2.2 2.8H3.5",
+  swarm: "M7 5V7.2M7 7.2 3.8 9.3M7 7.2l3.2 2.1M8.7 3.3a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM4.4 10.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM13 10.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0z",
+  loop: "M12 7a5 5 0 1 1-1.6-3.7M10.8 1v2.6H8.2M7 4.6V7l1.8 1.2",
+}
+
+/** An icon; what it means is said by the button it is in. */
+export function Icon(props: { name: keyof typeof ICONS }) {
+  return (
+    <svg class="icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true">
+      <path d={ICONS[props.name]} />
+    </svg>
+  )
+}

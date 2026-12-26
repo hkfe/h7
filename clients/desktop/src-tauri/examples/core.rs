@@ -159,6 +159,8 @@ async fn run(links: Arc<Links>, drafts: Arc<Drafts>, call: Value, cmd: String, a
             reply(&call, kept.map_err(failed));
         }
         "zoom" => reply(&call, Ok(())),
+        // Not the name of whoever runs the robot.
+        "account_name" => reply(&call, Ok("")),
         other => reply::<()>(&call, Err(OpenError::failed(format!("no command {other}")))),
     }
 }

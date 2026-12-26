@@ -1,6 +1,6 @@
 // The window in a real webview, on the mock server's sample threads (dev/):
 // where the keys go, what a press closes, scrolling, selecting and copying,
-// and that all of it fits the smallest window. Only on macOS, whose WebKit
+// the sidebar, and that all of it fits the smallest window. Only on macOS, whose WebKit
 // bun can drive without a window. On Linux and Windows the smoke run
 // (src/smoke.ts) tries the panels, a copy and the size.
 //
@@ -39,9 +39,9 @@ window.key = (key, more) => !(document.activeElement ?? document.body).dispatchE
 window.press = (element) => { for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "click"]) element.isConnected && element.dispatchEvent(new (type.startsWith("pointer") ? PointerEvent : MouseEvent)(type, { bubbles: true, cancelable: true })) }
 })()`
 
-/** A window `width` by `height` on the address's `query` (dev/main.tsx). */
-async function open(query: string, width = 1200, height = 800) {
-  const page = (view = new Bun.WebView({ width, height }))
+/** A window `width` by `height` on the address's `query` (dev/main.tsx). Each has a storage of its own; `page`: one that loads anew and keeps it. */
+async function open(query: string, width = 1200, height = 800, page = new Bun.WebView({ width, height })) {
+  view = page
   await page.navigate(`http://127.0.0.1:${server.port}/dev/index.html?still&${query}`)
   /** What `script` gives in the page. */
   const get = <T = unknown>(script: string) => page.evaluate<T>(script)
@@ -142,7 +142,7 @@ if (process.platform === "darwin") {
 
     test("ctrl+tab goes to the thread under it, with shift back", async () => {
       const { get, until, key } = await open("thread=tools")
-      const next = await get<string>(`(() => { const rows = start.app.threads.groups().filter((g) => g.key !== "recent").flatMap((g) => g.rows.map((r) => r.key)); return rows[(rows.indexOf("tools") + 1) % rows.length] })()`)
+      const next = await get<string>(`(() => { const rows = start.app.threads.groups().flatMap((g) => g.rows.map((r) => r.key)); return rows[(rows.indexOf("tools") + 1) % rows.length] })()`)
       await key("Tab", CTRL)
       await until(`start.app.session.info.session_id === "${next}" && !start.app.session.switching`)
       await key("Tab", { ...CTRL, shiftKey: true })
@@ -401,6 +401,182 @@ if (process.platform === "darwin") {
         page.close()
       }
       view = undefined
+    })
+
+    /** A button of the sidebar, by its label. */
+    const icon = (label: string) => `$('.sidebar [aria-label="${label}"]')`
+    /** A button of the sidebar, by its words. */
+    const says = (words: string) => `[...document.querySelectorAll(".sidebar button")].find((b) => b.textContent.includes(${JSON.stringify(words)}))`
+    /** One of the two at its bottom. */
+    const way = (words: string) => `[...document.querySelectorAll(".side-ways button")].find((b) => b.textContent.includes(${JSON.stringify(words)}))`
+    const TITLES = `[...document.querySelectorAll(".side-list .thread:not([data-depth]) .thread-title")].map((e) => e.textContent)`
+    const HEADS = `[...document.querySelectorAll(".side-section h2")].map((e) => e.textContent.trim())`
+    /** Nothing has the keys that is not in sight. */
+    const SEEN = `document.activeElement === document.body || (document.activeElement.getClientRects().length > 0 && getComputedStyle(document.activeElement).visibility === "visible")`
+
+    test("Create swarm puts the first words in the box, the caret after them, and sends nothing", async () => {
+      const { get, until } = await open("")
+      await get(`press(${says("Create swarm")})`)
+      const box = `$("textarea.composer-text:not(.composer-measure)")`
+      await until(`document.activeElement === ${box}`)
+      const words = "Use a swarm of agents to "
+      expect(await get<unknown[]>(`[${box}.value, ${box}.selectionStart, ${box}.selectionEnd]`)).toEqual([words, words.length, words.length])
+      expect(await get<number[]>(`["session.send", "session.open"].map((type) => mock.requests(type).length)`)).toEqual([0, 0])
+    })
+
+    test("a thread with subagents is under Swarms and nowhere else, and the section folds away", async () => {
+      const { get, until } = await open("thread=swarm")
+      const title = "Move the shop to the new API"
+      const SWARMS = `$('.side-list[aria-label="Swarms"]')`
+      await until(`${SWARMS}?.textContent.includes("${title}")`)
+      expect((await get<string[]>(TITLES)).filter((one) => one === title)).toHaveLength(1)
+      expect(await get(`Boolean($(".side-card"))`)).toBe(false)
+      await get(`press(${icon("Show the swarms")})`)
+      await until(`!${SWARMS}`)
+      expect(await get(`${icon("Show the swarms")}.getAttribute("aria-expanded")`)).toBe("false")
+      expect(await get<string[]>(TITLES)).not.toContain(title)
+    })
+
+    test("the filter shows what needs the user, and Esc closes its menu and nothing else", async () => {
+      const { get, until, key } = await open("thread=tools")
+      const all = await get<string[]>(TITLES)
+      const button = icon("Filter the threads")
+      await get(`${button}.focus()`)
+      await key("ArrowDown")
+      expect(await get<string[]>(`[...document.querySelectorAll(".side-menu .menu-label")].map((e) => e.textContent)`)).toEqual(["All", "Needs you", "This folder"])
+      await key("Escape")
+      expect(await get(`!$(".side-menu") && document.activeElement === ${button}`)).toBe(true)
+      expect(await get<string[]>(TITLES)).toEqual(all)
+      await key("ArrowDown")
+      await key("ArrowDown")
+      expect(await get(`document.activeElement.textContent`)).toBe("Needs you")
+      await get("document.activeElement.click()")
+      await until(`$(".side-note")?.textContent === "Needs you"`)
+      const marks = await get<string[]>(`[...document.querySelectorAll('.side-list[aria-label="Threads"] .thread:not([data-depth])')].map((row) => row.dataset.mark)`)
+      expect(marks.length).toBeGreaterThan(0)
+      expect(marks.length).toBeLessThan(all.length)
+      expect([...new Set(marks)]).toEqual(["needs"])
+    })
+
+    test("In progress and Archived take the place of the sections, and go by Esc and by their head", async () => {
+      const { get, until, key } = await open("thread=tools")
+      const main = await get<string[]>(HEADS)
+      expect(main).toEqual(["Swarms", "Threads"])
+      const working = await get<number>(`start.app.threads.side("all").progress.rows.length`)
+      expect(await get(`Number($(".side-count").textContent)`)).toBe(working)
+      for (const [name, list] of [["In progress", "progress"], ["Archived", "archived"]] as const) {
+        const titles = await get<string[]>(`start.app.threads.side("all").${list}.rows.map((row) => row.title)`)
+        expect(titles.length).toBeGreaterThan(0)
+        for (const leave of [() => key("Escape"), () => get(`press($(".side-back"))`)]) {
+          await get(`${way(name)}.click()`)
+          await until(`$(".side-back")`)
+          expect(await get<string[]>(HEADS)).toEqual([name])
+          expect((await get<string[]>(TITLES)).slice(0, titles.length)).toEqual(titles)
+          expect(await get(`$(".side-list").contains(document.activeElement)`)).toBe(true)
+          await leave()
+          expect(await get<string[]>(HEADS)).toEqual(main)
+          expect(await get(`document.activeElement === ${way(name)}`)).toBe(true)
+        }
+      }
+      // Esc did no more than that.
+      expect(await get(`mock.requests("session.interrupt").length`)).toBe(0)
+    })
+
+    test("the sidebar hides, stays so after a new start, and comes back by the button and by ctrl+b with the keys", async () => {
+      const { page, get, key } = await open("thread=tools")
+      const shown = () => get<boolean>(`$(".sidebar").getClientRects().length > 0`)
+      const button = () => get<boolean>(`$(".side-open").getClientRects().length > 0`)
+      const inList = () => get<boolean>(`$(".sidebar").contains(document.activeElement)`)
+      const hide = () => get(`($(".side-hide").focus(), $(".side-hide").click())`)
+      expect([await shown(), await button()]).toEqual([true, false])
+      expect(await get<number>(`box(".main").left`)).toBeGreaterThan(200)
+      await hide()
+      expect([await shown(), await button(), await get<number>(`box(".main").left`)]).toEqual([false, true, 0])
+      expect(await get(`document.activeElement === chat()`)).toBe(true)
+      await open("thread=tools", 1200, 800, page)
+      expect([await shown(), await button()]).toEqual([false, true])
+      await key("b", CTRL)
+      expect([await shown(), await button(), await inList(), await get<boolean>(SEEN)]).toEqual([true, false, true, true])
+      // Again: back to the chat, and it stays in sight.
+      await key("b", CTRL)
+      expect([await shown(), await get<boolean>(`document.activeElement === chat()`)]).toEqual([true, true])
+      await hide()
+      await get(`($(".side-open").focus(), $(".side-open").click())`)
+      expect([await shown(), await inList(), await get<boolean>(SEEN)]).toEqual([true, true, true])
+      await open("thread=tools", 1200, 800, page)
+      expect(await shown()).toBe(true)
+    })
+
+    test("in a narrow window the button closes the sidebar over the thread, and a wide one keeps its own", async () => {
+      const { get } = await open("thread=tools", 700, 600)
+      const seen = () => get<string>(`getComputedStyle($(".sidebar")).visibility`)
+      const inert = () => get<boolean>(`$(".main").inert`)
+      expect(await seen()).toBe("hidden")
+      await get(`press($(".side-open"))`)
+      expect([await seen(), await inert()]).toEqual(["visible", true])
+      await get(`$(".side-hide").click()`)
+      expect([await seen(), await inert(), await get<boolean>(SEEN)]).toEqual(["hidden", false, true])
+      expect(await get(`localStorage.getItem("h7.sidebar.hidden")`)).toBeNull()
+    })
+
+    test("the keys leave a sidebar that goes as the window is made narrow", async () => {
+      const { page, get, until, key } = await open("thread=tools")
+      await key("b", CTRL)
+      expect(await get(`$(".sidebar").contains(document.activeElement)`)).toBe(true)
+      await page.resize(700, 600)
+      await until(`innerWidth === 700 && getComputedStyle($(".sidebar")).visibility === "hidden"`)
+      await until(`document.activeElement === chat()`)
+    })
+
+    test("the agents have the room of a hidden sidebar: beside the thread also under 1100 pixels", async () => {
+      const { get, until } = await open("thread=swarm", 1000, 700)
+      expect(await get(`Boolean($(".swarm"))`)).toBe(false)
+      await get(`$(".side-hide").click()`)
+      await until(`$(".swarm")`)
+      expect(await get(`$(".main").inert`)).toBe(false)
+      expect(await get(`box(".main").right <= box(".swarm").left && box(".swarm").right <= innerWidth`)).toBe(true)
+      expect(await get(`$(".swarm").contains(document.activeElement)`)).toBe(false)
+      await get(`$(".side-open").click()`)
+      await until(`!$(".swarm")`)
+      await get(`press($(".swarm-button"))`)
+      await until(`$(".swarm")`)
+      expect(await get(`$(".main").inert && box(".main").right > box(".swarm").left`)).toBe(true)
+    })
+
+    test("the user's menu says the server's version and the link, opens the keys, and gives the focus back", async () => {
+      const { get, until, key } = await open("thread=tools")
+      const user = `$(".side-user")`
+      await get(`(${user}.focus(), ${user}.click())`)
+      expect(await get(`$(".side-server").textContent`)).toBe(`h7-server ${await get<string>("start.app.serverVersion")}Connected`)
+      expect(await get(`(({ top, bottom }) => top >= 0 && bottom <= innerHeight)(box(".side-menu"))`)).toBe(true)
+      await key("Escape")
+      expect(await get(`!$(".side-menu") && document.activeElement === ${user}`)).toBe(true)
+      await get(`${user}.click()`)
+      await get(`document.activeElement.click()`)
+      await until(`${PANEL} === "Keys"`)
+      await key("Escape")
+      expect(await get(`!$(".panel") && document.activeElement === ${user}`)).toBe(true)
+      // Without the server the row says so by itself.
+      await get(`(mock.kill(), 0)`)
+      await until(`$(".side-link")?.textContent && $(".side-avatar .link-dot")`)
+    })
+
+    test("each list is one stop for Tab, which goes with the arrows", async () => {
+      const { get, until, key } = await open("thread=swarm")
+      await until(`document.querySelectorAll(".side-list").length === 2`)
+      const stops = () => get<number[]>(`[...document.querySelectorAll(".side-list")].map((list) => list.querySelectorAll('[tabindex="0"]').length)`)
+      const rows = `[...document.querySelectorAll('.side-list[aria-label="Threads"] .thread')]`
+      const at = () => get<number>(`${rows}.indexOf(document.activeElement)`)
+      expect(await stops()).toEqual([1, 1])
+      await get(`$('.side-list[aria-label="Threads"] [tabindex="0"]').focus()`)
+      await key("Home")
+      expect(await at()).toBe(0)
+      await key("ArrowDown")
+      expect([await at(), await get<number>("document.activeElement.tabIndex")]).toEqual([1, 0])
+      expect(await stops()).toEqual([1, 1])
+      await key("End")
+      expect(await at()).toBe((await get<number>(`${rows}.length`)) - 1)
+      expect(await stops()).toEqual([1, 1])
     })
 
     test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {

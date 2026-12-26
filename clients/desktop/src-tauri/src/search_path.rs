@@ -284,7 +284,14 @@ fn login_shell(set: Option<PathBuf>, recorded: Option<PathBuf>) -> Option<PathBu
 
 #[cfg(unix)]
 fn user_shell() -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::ffi::OsStringExt;
+    let shell = user_record(|user| user.pw_shell)?;
+    Some(PathBuf::from(std::ffi::OsString::from_vec(shell)))
+}
+
+/// A text of the user's record in the system's list of accounts.
+#[cfg(unix)]
+pub(crate) fn user_record(field: fn(&libc::passwd) -> *mut libc::c_char) -> Option<Vec<u8>> {
     let mut text = vec![0 as libc::c_char; 16 * 1024];
     let mut found = std::ptr::null_mut();
     // SAFETY: `passwd` is numbers and pointers, for which zero is a value.
@@ -300,12 +307,12 @@ fn user_shell() -> Option<PathBuf> {
             &mut found,
         )
     };
-    if code != 0 || found.is_null() || user.pw_shell.is_null() {
+    if code != 0 || found.is_null() || field(&user).is_null() {
         return None;
     }
     // SAFETY: the call succeeded, so it is a C string within `text`.
-    let shell = unsafe { std::ffi::CStr::from_ptr(user.pw_shell) };
-    Some(PathBuf::from(OsStr::from_bytes(shell.to_bytes())))
+    let said = unsafe { std::ffi::CStr::from_ptr(field(&user)) };
+    Some(said.to_bytes().to_vec())
 }
 
 #[cfg(unix)]

@@ -534,6 +534,7 @@ export class Session {
     const old = again ? this.page : undefined
     const cards = again ? this.cards : []
     this.info = session
+    const elsewhere = !sameFolder(session.cwd, this.threads.folder)
     this.threads.folder = session.cwd
     this.opening = undefined
     this.starting = undefined
@@ -568,6 +569,8 @@ export class Session {
     if (!this.agents.some((agent) => agent.id === this.viewing)) this.viewing = undefined
     this.onShown?.(session, transcript, before)
     this.watch.changed()
+    // The sidebar may show the threads of this folder only.
+    if (elsewhere) this.threads.watch.changed()
     if (this.viewing !== undefined && !this.agentTranscripts.isComplete(this.viewing)) this.fetchAgent(this.viewing)
   }
 

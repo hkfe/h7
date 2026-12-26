@@ -5,11 +5,12 @@
    their answers; menu.css a button's menu. A later file has the last word.
 
    The classes the components and these files agree on; state goes in data attributes.
-   window      .window[data-link][data-side=open] .scrim .main[data-inside] .start .gone
+   window      .window[data-link][data-side=open|hidden] .scrim .main[data-inside] .start .gone
    topbar      .topbar[data-inside] .side-open .title .path .back .slash .agent-state .topbar-end .waiting .hints
                .segments[data-bar] .segment
    foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta .mode[data-inside] .own .meter
-   sidebar     .sidebar .side-head .side-actions .side-list .side-foot .link-dot
+   sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-card(.side-tiles) .side-none .side-list
+               .side-ways(.side-way .side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
                .group[data-tone] .group-name .group-count
                .thread[data-mark][data-current][data-depth=sub][data-all] > .mark .thread-body(.thread-title .thread-note) .thread-time
    home        .home .logo .problem .notice .recent(-n -title -folder -time)
@@ -30,7 +31,7 @@
    over it     .tell .panel .float .context-menu .lacks and more: see daily.css
    agents      ./swarm.css says its own
    plugins     ./plugins.css says its own
-   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
+   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .icon (the sidebar's), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
 
 @import "./tokens.css";
 @import "./fonts.css";

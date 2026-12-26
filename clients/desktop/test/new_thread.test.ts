@@ -262,6 +262,87 @@ test("New thread takes the folder of the thread shown; so does a thread that was
   expect(app.folders.current()).toBe("/work/one")
 })
 
+test("a new swarm is a new thread with its first words in the box, and nothing is sent", async () => {
+  const mock = new MockServer()
+  const one = mock.thread({ cwd: "/work/one", chat_id: "c1" })
+  const app = await on(mock)
+  await app.session.open({ session_id: one, cwd: "/work/one", title: "one" })
+  app.composer.type("for one")
+  const { puts, calls } = app.composer
+  app.newSwarm()
+  expect(app.session.info).toBeUndefined()
+  expect(app.folders.current()).toBe("/work/one")
+  expect(app.composer.draft.text).toBe("Use a swarm of agents to ")
+  // The box takes the text, with the caret at its end, and the keys.
+  expect([app.composer.puts > puts, app.composer.calls > calls]).toEqual([true, true])
+  app.newSwarm()
+  expect([app.composer.draft.text, app.tells.now]).toEqual(["Use a swarm of agents to ", undefined])
+  expect(mock.requests("session.send")).toEqual([])
+  // The thread's own draft waits there.
+  await app.session.open({ session_id: one, cwd: "/work/one", title: "one" })
+  expect(app.composer.draft.text).toBe("for one")
+})
+
+test("a new swarm leaves what is written for a new thread as it is, and says so", async () => {
+  const mock = new MockServer()
+  const one = mock.thread({ chat_id: "c1" })
+  const app = await on(mock)
+  app.composer.type("my own words")
+  await app.session.open({ session_id: one, cwd: "/w", title: "one" })
+  app.newSwarm()
+  expect(app.composer.draft.text).toBe("my own words")
+  expect(app.tells.now?.text).toBe("Your unsent message is still in the box")
+  app.tells.clear()
+})
+
+test("a new swarm asked for before the drafts are read waits for them, and replaces none on disk", async () => {
+  const words = "Use a swarm of agents to "
+  const mine = JSON.stringify({ draft: { text: "from last time", chips: [] }, label: "" })
+  /** A window whose drafts are read once `read` is called. */
+  const starting = async (left?: string) => {
+    const files = new Map(left === undefined ? [] : [["_home", left]])
+    let read!: () => void
+    const held = new Promise<void>((resolve) => (read = resolve))
+    const native: Native = {
+      ...noNative,
+      loadDrafts: () => held.then(() => [...files].map(([name, text]) => ({ name, text }))),
+      keepDraft: async (name, text) => void (text === null ? files.delete(name) : files.set(name, text)),
+    }
+    const mock = new MockServer()
+    const one = mock.thread({ chat_id: "c1" })
+    const connect = () => Client.connect(mock.open)
+    const link = new Link(await connect(), { connect })
+    links.push(link)
+    const app = new App(link, native)
+    const entered = app.enter()
+    await waitFor(() => app.listed)
+    return { app, files, one, read: () => (read(), entered) }
+  }
+
+  const kept = await starting(mine)
+  kept.app.newSwarm()
+  await kept.read()
+  await kept.app.composer.flush()
+  expect(kept.app.composer.draft.text).toBe("from last time")
+  expect(kept.files.get("_home")).toBe(mine)
+  expect(kept.app.tells.now?.text).toBe("Your unsent message is still in the box")
+  kept.app.tells.clear()
+
+  const none = await starting()
+  none.app.newSwarm()
+  await none.read()
+  expect(none.app.composer.draft.text).toBe(words)
+
+  // The user went to a thread meanwhile: the words come nowhere.
+  const left = await starting()
+  left.app.newSwarm()
+  await left.app.session.open({ session_id: left.one, cwd: "/w", title: "" })
+  await left.read()
+  expect(left.app.composer.draft.text).toBe("")
+  left.app.newThread()
+  expect(left.app.composer.draft.text).toBe("")
+})
+
 test("the home screen lists the chats of the folder chosen", async () => {
   const mock = new MockServer()
   mock.chat({ id: "a", cwd: "/work/a", updated_at: 2 })

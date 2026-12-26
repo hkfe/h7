@@ -593,6 +593,7 @@ export function systemOf(mock: MockServer): Native {
     ...noNative,
     pickFolder: async () => mock.pick(`${HOME}/picked`),
     listFiles: async () => ({ files: FILES, more: false }),
+    accountName: async () => "Ultan",
   }
 }
 

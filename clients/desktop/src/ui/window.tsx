@@ -34,8 +34,31 @@ import { read } from "./watch"
 /** The width up to which style.css puts the sidebar over the thread. */
 const NARROW = "(max-width: 759px)"
 
-/** The width from which the agents' sidebar has room beside the thread; swarm.css has the same. */
+/** The width from which the agents' sidebar has room beside the thread. */
 const ROOMY = "(min-width: 1100px)"
+
+/** The same while the sidebar on the left is hidden: less by its width. */
+const ROOMY_ALONE = "(min-width: 830px)"
+
+/** Where it is kept that the sidebar is hidden. */
+const HIDDEN = "h7.sidebar.hidden"
+
+function keptHidden(): boolean {
+  try {
+    return localStorage.getItem(HIDDEN) === "1"
+  } catch {
+    return false
+  }
+}
+
+function keepHidden(hidden: boolean) {
+  try {
+    if (hidden) localStorage.setItem(HIDDEN, "1")
+    else localStorage.removeItem(HIDDEN)
+  } catch {
+    // Then it holds for this window only.
+  }
+}
 
 /** Whether media `query` holds, as it changes. */
 function matches(query: string): () => boolean {
@@ -98,6 +121,8 @@ function Connected(props: { app: App; start: Start }) {
   const [taskAt, setTaskAt] = createSignal<string>()
   /** The sidebar, over the thread, in a window too narrow for both. */
   const [side, setSide] = createSignal(false)
+  /** The user hid the sidebar of a wide window. */
+  const [hidden, setHidden] = createSignal(keptHidden())
   const status = read(app.watch, () => app.status)
   const page = read(session.watch, () => session.page)
   const viewing = read(session.watch, () => session.viewing)
@@ -107,7 +132,9 @@ function Connected(props: { app: App; start: Start }) {
     }),
   )
   const narrow = matches(NARROW)
-  const roomy = matches(ROOMY)
+  const sideShown = () => (narrow() ? side() : !hidden())
+  const [wide, wideAlone] = [matches(ROOMY), matches(ROOMY_ALONE)]
+  const roomy = createMemo(() => (hidden() ? wideAlone() : wide()))
   const thread = read(session.watch, () => session.info?.session_id)
   const agents = read(session.watch, () => session.agents)
   /** The threads in which a subagent worked while they were shown: there the agents' sidebar comes by itself. */
@@ -163,8 +190,22 @@ function Connected(props: { app: App; start: Start }) {
   const openSide = (on: "current" | "start") => {
     setSwarmOver(false)
     before = document.activeElement
-    setSide(true)
+    if (narrow()) setSide(true)
+    else setSideHidden(false)
     toList(on)
+  }
+  const setSideHidden = (hide: boolean) => {
+    setHidden(hide)
+    keepHidden(hide)
+  }
+  const hideSide = () => {
+    if (narrow()) return closeSide(true)
+    const at = document.activeElement
+    // The agents may come into the room it leaves: not asked for, they take no keys.
+    swarmAsked = false
+    setSideHidden(true)
+    // WebKit gives a pressed button no focus, and takes it from what had it.
+    if (!at || at === document.body || at.closest(".sidebar")) leaveSide(before)
   }
   /** `back`: the keys go where they were, else to what was asked for. */
   const closeSide = (back: boolean) => {
@@ -178,9 +219,12 @@ function Connected(props: { app: App; start: Start }) {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
     giveBack(to)
   }
+  // The window became narrow or wide: the keys stay on nothing that went with it.
+  createEffect(on(narrow, () => document.activeElement?.closest(sideShown() ? ".side-open" : ".sidebar") && leaveSide(null), { defer: true }))
   /** ctrl+b: to the threads, and back to what had the keys. */
   const toThreads = () => {
-    if (narrow()) return side() ? closeSide(true) : openSide("start")
+    if (!sideShown()) return openSide("start")
+    if (narrow()) return closeSide(true)
     if (document.activeElement?.closest(".sidebar")) return leaveSide(before)
     before = document.activeElement
     toList("start")
@@ -298,7 +342,7 @@ function Connected(props: { app: App; start: Start }) {
   })
 
   return (
-    <div class="window" data-link={status()} data-side={side() ? "open" : undefined} data-agents={swarmShown() ? "" : undefined}>
+    <div class="window" data-link={status()} data-side={narrow() ? (side() ? "open" : undefined) : hidden() ? "hidden" : undefined} data-agents={swarmShown() ? (roomy() ? "beside" : "over") : undefined}>
       {/* What was chosen there is what the user wants to see. */}
       <Sidebar
         app={app}
@@ -312,15 +356,15 @@ function Connected(props: { app: App; start: Start }) {
           if (pressed && document.activeElement?.closest(".sidebar")) (document.activeElement as HTMLElement).blur()
         }}
         reach={(focus) => (toList = focus)}
+        hide={hideSide}
         showKeys={() => toggle("keys")}
-        keysShown={panel() === "keys"}
       />
       <Show when={side()}>
         <div class="scrim" onClick={() => closeSide(true)} />
       </Show>
       <main class="main" ref={main} inert={covers()} data-inside={viewing() === undefined ? undefined : ""}>
-        <Show when={viewing()} keyed fallback={<TopBar app={app} side={side()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}>
-          {(id) => <AgentBar app={app} id={id} side={side()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}
+        <Show when={viewing()} keyed fallback={<TopBar app={app} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}>
+          {(id) => <AgentBar app={app} id={id} side={sideShown()} openSide={() => openSide("current")} swarm={swarmShown()} showSwarm={() => showSwarm(true)} />}
         </Show>
         <Lacks start={props.start} />
         <Segments app={app} bar="winbar" />
