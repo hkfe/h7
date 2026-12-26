@@ -1381,7 +1381,9 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
             seed: rng.next_u64(),
         },
         88..97 => Pick::DiesMidAccept(if rig.via == Via::Ws && below(rng, 2) == 0 {
-            let at = below(rng, 200);
+            // Inside the upgrade: the request and the response are both
+            // well over 100 bytes, so the fault always fires there.
+            let at = below(rng, 100);
             match below(rng, 3) {
                 0 => Plan::Through {
                     up: Act::Kill { at },
