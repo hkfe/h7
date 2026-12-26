@@ -2,7 +2,7 @@
 // and logs through @h7/client, other requests through the service ports.
 
 import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/client"
-import { answerPrompt } from "@h7/client"
+import { type AnswerResult, answerPrompt, H7Error, serverText } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
@@ -223,26 +223,7 @@ export class SdkServer implements LinkedServer {
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
         if (r.value === null) return {}
-        const node = this.node(r.ui_id)
-        const choices = node?.props.get("choices")
-        const answer = Array.isArray(choices) ? choices[r.value] : undefined
-        if (typeof answer !== "string") throw new ServerError("not_found", "that prompt is closed")
-        // First answer wins (spec 9.3). The server decides; a lost answer shows its words, once.
-        const replica = (this.trees.find((t) => t.replica.node(r.ui_id)) ?? this.threadTree).replica
-        const out = await answerPrompt(this.client, replica, r.ui_id, answer)
-        if (out.kind === "answered") return {}
-        const thread = threadOf(r.ui_id)
-        const at = thread ? { session_id: thread } : {}
-        if (out.kind === "lost") {
-          // The server's words as sent; the next step only when the message does not already end with it (as refusalText).
-          const step = out.next.trim()
-          const text = !step || out.message.trimEnd().endsWith(step) ? out.message : `${out.message}\n${out.next}`
-          this.ui({ type: "ui", ui_id: r.ui_id, piece: { kind: "notice", text, level: "warn" }, ...at })
-        }
-        // Lost or no longer open: the prompt is closed for every client.
-        this.prompts.delete(r.ui_id)
-        this.ui({ type: "ui", ui_id: r.ui_id, piece: { kind: "answered", ui_id: r.ui_id }, ...at })
-        return {}
+        return this.replyPrompt(r.ui_id, r.value)
       }
       case "server.stop":
         this.stopping = true
@@ -392,6 +373,41 @@ export class SdkServer implements LinkedServer {
       fail(new ServerError("unavailable", why))
     }
     return entry.join(attached)
+  }
+
+  /**
+   * Answers a prompt this window drew; the first answer wins (spec 9.3) and
+   * the server decides. The words are the server's: a lost answer or an error
+   * shows them once, in this window whatever thread it shows, as the answer
+   * was this window's. A prompt that is no longer open, or whose node or
+   * choice is gone, closes with no words, as the server sent none.
+   */
+  private async replyPrompt(address: string, value: number): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    const choices = replica?.node(address)?.props.get("choices")
+    const answer = Array.isArray(choices) ? choices[value] : undefined
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica && typeof answer === "string") {
+      try {
+        out = await answerPrompt(this.client, replica, address, answer)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    // Lost or no longer open: the prompt is closed for every client.
+    this.prompts.delete(address)
+    const thread = threadOf(address)
+    this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+    return {}
+  }
+
+  /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
+  private say(ui_id: string, text: string, level: "warn" | "error"): void {
+    if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
   }
 
   private get threadTree(): TreeSub {
