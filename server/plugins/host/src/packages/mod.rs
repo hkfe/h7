@@ -1,8 +1,9 @@
 //! Registry-only packages (decision 13): the signed index, verified
-//! builds, the lockfile. Install and consent are Task 15.
+//! builds, the lockfile. Install and consent: `install`.
 
 pub mod fetch;
 pub mod index;
+pub mod install;
 pub mod job;
 pub mod keys;
 pub mod lockfile;
