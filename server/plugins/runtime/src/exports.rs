@@ -251,7 +251,7 @@ pub fn plugins_local(deps: BTreeSet<String>) -> LocalFn {
             meta.raw_set("__index", generated)?;
             table.set_metatable(Some(meta))?;
         }
-        Ok(table)
+        Ok::<_, mlua::Error>(table)
     })
 }
 
