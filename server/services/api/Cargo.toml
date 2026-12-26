@@ -1,6 +1,6 @@
 [package]
 name = "h7-services-api"
-description = "The generated service API: prost types, service traits and dispatch, remotes, the permission registry, typed errors, canonical JSON, and Luau bindings behind `luau`."
+description = "The generated service API: prost types, service traits and dispatch, remotes, the permission registry, typed errors, canonical JSON, the catalog Option rules, and Luau bindings behind `luau`."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
