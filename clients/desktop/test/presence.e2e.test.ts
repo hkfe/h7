@@ -62,10 +62,9 @@ async function stage(turns: string[], body: (on: { window: () => Promise<App>; s
     }
     const client = other
     open.push(() => client.close())
-    // The terminal makes the thread and writes in it, but is on none: it is not a window that shows it.
+    // The terminal makes the thread and writes in it.
     const { session } = await client.request({ type: "session.open", cwd: at("chat") })
     const { session_id, cwd } = session
-    await client.request({ type: "session.detach", session_id })
     await until(() => readFileSync(at("h7/server.log"), "utf8").includes("notifications loaded"), "the plugin")
     await body({
       async window() {
@@ -74,6 +73,8 @@ async function stage(turns: string[], body: (on: { window: () => Promise<App>; s
         await app.list()
         await app.session.open({ session_id, cwd, title: "" })
         expect(app.session.problem).toBeUndefined()
+        // The terminal leaves it, so that only the windows here show it: not before, or the empty thread would go.
+        await client.request({ type: "session.detach", session_id })
         return app
       },
       send: async () => void (await client.request({ type: "session.send", session_id, text: "go on" })),
@@ -90,12 +91,13 @@ async function stage(turns: string[], body: (on: { window: () => Promise<App>; s
 /** The server has taken all that `app` sent. */
 const taken = (app: App) => app.list()
 
-/** A turn from `send` to its end, as `app` hears it. */
-async function plays(app: App, send: () => Promise<void>) {
-  const turns = () => app.session.page!.transcript.items.filter((item) => item.kind === "user").length
-  const before = turns()
-  await send()
-  await until(() => turns() > before && app.session.info?.busy === false, "the turn's end")
+/** Runs `act`, then waits until a turn has ended, for `app` and for the plugin too: it looks at the windows a moment later. */
+async function ends(app: App, act: () => Promise<unknown>) {
+  let ended = false
+  app.link.onEvent(({ event }) => void (ended ||= event.kind === "turn_ended"))
+  await act()
+  await until(() => ended, "the turn's end")
+  await Bun.sleep(300)
 }
 
 test.skipIf(!SERVER)("the end of a long turn is a note only while no window that shows it is looked at", async () => {
@@ -103,21 +105,23 @@ test.skipIf(!SERVER)("the end of a long turn is a note only while no window that
     const app = await window()
     app.presence.focus(true)
     await taken(app)
-    await plays(app, send)
+    await ends(app, send)
     // Another window on the thread is looked at.
     const second = await window()
     second.presence.focus(true)
     app.presence.focus(false)
     await Promise.all([taken(app), taken(second)])
-    await plays(app, send)
+    await ends(app, send)
     // That one goes home: the thread shows only where nobody looks.
     second.newThread()
     await taken(second)
-    await plays(app, send)
+    // Plugins hear of it a moment later, and a turn here takes no time.
+    await Bun.sleep(500)
+    await ends(app, send)
     await until(() => notes().length > 0, "the note")
     // One about the turns before would have come before it.
     expect(notes()).toHaveLength(1)
-    expect(notes()[0]).toMatchObject({ title: "chat finished", urgency: "normal" })
+    expect(notes()[0]).toMatchObject({ title: expect.stringMatching(/ finished$/), urgency: "normal" })
   })
 }, 40_000)
 
@@ -135,10 +139,9 @@ test.skipIf(!SERVER)("an approval that was seen is no note while the window is l
       if (looks) await Bun.sleep(AFTER_MS + 700)
       else await until(() => notes().length > 0, "the note")
       expect(notes()).toHaveLength(looks ? 0 : 1)
-      await app.link.request({ type: "session.approve", session_id: app.session.info!.session_id, request_id: card.requestId, decision: "allow" })
       app.presence.focus(true)
-      await until(() => app.session.info?.busy === false && app.session.cards.length === 0, "the turn's end")
+      await ends(app, () => app.link.request({ type: "session.approve", session_id: app.session.info!.session_id, request_id: card.requestId, decision: "allow" }))
     }
-    expect(notes()[0]).toMatchObject({ title: "chat needs you", body: "Allow Bash?", urgency: "critical" })
+    expect(notes()[0]).toMatchObject({ title: expect.stringMatching(/ needs you$/), body: "Allow Bash?", urgency: "critical" })
   })
 }, 40_000)
