@@ -1,0 +1,555 @@
+//! `backend.toml`: what a backend can do, its models and limits, how it
+//! is installed and detected, and its settings schema (spec 11).
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::codes;
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendManifest {
+    pub backend: BackendInfo,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    #[serde(default)]
+    pub models: Vec<ModelSpec>,
+    #[serde(default)]
+    pub modes: Vec<ModeSpec>,
+    pub install: Option<Install>,
+    #[serde(default)]
+    pub settings: BTreeMap<String, SettingField>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackendInfo {
+    pub id: String,
+    pub name: String,
+    pub kind: BackendKind,
+    /// The backend crate's own name of its wire format
+    /// (`example-stream-json`, `example-app-server`...): the contract names no
+    /// agent, so this is a string, not a closed list.
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BackendKind {
+    Cli,
+    Api,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Capabilities {
+    pub fork: bool,
+    pub resume: bool,
+    pub subagents: SubagentSupport,
+    pub sandbox_modes: Vec<String>,
+    pub images: bool,
+    pub text_deltas: bool,
+    pub thinking: bool,
+    pub steer: bool,
+    /// The backend reports cost (or H7 computes it from prices).
+    pub cost: bool,
+    pub context: bool,
+    pub usage_limits: bool,
+    pub mode_live: bool,
+    pub model_live: bool,
+    pub questions: bool,
+    pub effort: EffortWhen,
+    /// Efforts every model takes; a model's own add to them.
+    pub efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubagentSupport {
+    #[default]
+    None,
+    /// One opaque child per subagent, with the parent's status.
+    Opaque,
+    /// A live child per subagent (spec 7.2).
+    Mirrored,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EffortWhen {
+    #[default]
+    None,
+    AtLaunch,
+    PerTurn,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Context window, tokens.
+    pub context: u64,
+    /// Output cap, tokens.
+    pub max_output: u64,
+    pub price_input_per_mtok: Option<f64>,
+    pub price_output_per_mtok: Option<f64>,
+    /// Price of cached input read and written, when the backend caches
+    /// prompts and H7 computes cost.
+    pub price_cache_read_per_mtok: Option<f64>,
+    pub price_cache_write_per_mtok: Option<f64>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    pub default_effort: Option<String>,
+    #[serde(default = "yes")]
+    pub images: bool,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModeSpec {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Which of H7's modes it is, if any.
+    pub h7: Option<String>,
+    /// It runs without asking: it needs bypass consent.
+    #[serde(default)]
+    pub bypass: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Install {
+    pub program: String,
+    pub min_version: Option<String>,
+    /// The last version checked for drift against the fixtures.
+    pub checked_version: Option<String>,
+    #[serde(default = "version_flag")]
+    pub version_args: Vec<String>,
+    #[serde(default)]
+    pub hint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingField {
+    #[serde(rename = "type")]
+    pub kind: SettingKind,
+    #[serde(default)]
+    pub description: String,
+    pub default: Option<toml::Value>,
+    #[serde(default)]
+    pub choices: Vec<String>,
+    /// Filled from the vault; never logged or replicated (spec 8).
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default)]
+    pub required: bool,
+    /// Copied to clients and replicas; server-only when false (spec 8, 9.2).
+    #[serde(default)]
+    pub replicated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingKind {
+    String,
+    Bool,
+    Integer,
+    Enum,
+    StringList,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionCheck {
+    /// The answer holds no version.
+    Unknown,
+    TooOld {
+        min: String,
+    },
+    Supported,
+    /// Newer than the last drift check: it may have changed its format.
+    Newer {
+        checked: String,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ManifestError {
+    #[error("backend.toml is not valid")]
+    Toml(#[source] toml::de::Error),
+    #[error("cannot read {path}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("backend id {0:?} must be lowercase letters, digits and dashes")]
+    BadId(String),
+    #[error("protocol {0:?} must be lowercase letters, digits and dashes")]
+    BadProtocol(String),
+    #[error("an api backend must list its models")]
+    NoModels,
+    #[error("model {0} is listed twice")]
+    DuplicateModel(String),
+    #[error("{0} models are marked default; at most one may be")]
+    DefaultModels(usize),
+    #[error("model {id}: {why}")]
+    BadModel { id: String, why: String },
+    #[error("mode {0} is listed twice")]
+    DuplicateMode(String),
+    #[error("mode {id}: {why}")]
+    BadMode { id: String, why: String },
+    /// The `[install]` table is malformed: an empty program or version
+    /// command, or a version that is not dotted digits. A bad version
+    /// would turn the install check off, so it is refused.
+    #[error("install: {why}")]
+    BadInstall { why: String },
+    #[error("setting {name}: {why}")]
+    Setting { name: String, why: String },
+}
+
+impl ManifestError {
+    /// The error's code (spec 10.2).
+    pub fn code(&self) -> &'static str {
+        codes::MANIFEST
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn version_flag() -> Vec<String> {
+    vec!["--version".to_owned()]
+}
+
+impl BackendManifest {
+    pub fn parse(text: &str) -> Result<BackendManifest, ManifestError> {
+        let manifest: BackendManifest = toml::from_str(text).map_err(ManifestError::Toml)?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    pub fn load(path: &Path) -> Result<BackendManifest, ManifestError> {
+        let text = std::fs::read_to_string(path).map_err(|source| ManifestError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        BackendManifest::parse(&text)
+    }
+
+    /// The model marked default, else the first.
+    pub fn default_model(&self) -> Option<&ModelSpec> {
+        self.models
+            .iter()
+            .find(|m| m.default)
+            .or_else(|| self.models.first())
+    }
+
+    pub fn model(&self, id: &str) -> Option<&ModelSpec> {
+        self.models.iter().find(|m| m.id == id)
+    }
+
+    /// `found` (a `--version` answer) against `install.min_version` and
+    /// `install.checked_version`.
+    pub fn check_version(&self, found: &str) -> VersionCheck {
+        let Some(found) = version_parts(found) else {
+            return VersionCheck::Unknown;
+        };
+        let install = self.install.as_ref();
+        if let Some(min) = install.and_then(|i| i.min_version.as_ref())
+            && version_parts(min).is_some_and(|m| compare(&found, &m) == Ordering::Less)
+        {
+            return VersionCheck::TooOld { min: min.clone() };
+        }
+        if let Some(checked) = install.and_then(|i| i.checked_version.as_ref())
+            && version_parts(checked).is_some_and(|c| compare(&found, &c) == Ordering::Greater)
+        {
+            return VersionCheck::Newer {
+                checked: checked.clone(),
+            };
+        }
+        VersionCheck::Supported
+    }
+
+    /// The settings as a JSON Schema object, for clients and plugins.
+    pub fn settings_schema(&self) -> Value {
+        let mut properties = Map::new();
+        let mut required = Vec::new();
+        for (name, field) in &self.settings {
+            let mut property = Map::new();
+            let kind = match field.kind {
+                SettingKind::String | SettingKind::Enum => json!("string"),
+                SettingKind::Bool => json!("boolean"),
+                SettingKind::Integer => json!("integer"),
+                SettingKind::StringList => json!("array"),
+            };
+            property.insert("type".into(), kind);
+            if field.kind == SettingKind::StringList {
+                property.insert("items".into(), json!({"type": "string"}));
+            }
+            property.insert("description".into(), json!(field.description));
+            if field.kind == SettingKind::Enum {
+                property.insert("enum".into(), json!(field.choices));
+            }
+            if let Some(default) = &field.default {
+                property.insert(
+                    "default".into(),
+                    serde_json::to_value(default).unwrap_or(Value::Null),
+                );
+            }
+            if field.secret {
+                property.insert("writeOnly".into(), json!(true));
+            }
+            if field.replicated {
+                property.insert("x-h7-replicated".into(), json!(true));
+            }
+            if field.required {
+                required.push(json!(name));
+            }
+            properties.insert(name.clone(), Value::Object(property));
+        }
+        let mut schema = Map::new();
+        schema.insert("type".into(), json!("object"));
+        schema.insert("properties".into(), Value::Object(properties));
+        // Draft-04 validators refuse an empty `required`, so it is left out.
+        if !required.is_empty() {
+            schema.insert("required".into(), Value::Array(required));
+        }
+        Value::Object(schema)
+    }
+
+    fn validate(&self) -> Result<(), ManifestError> {
+        let slug = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        };
+        if !slug(&self.backend.id) {
+            return Err(ManifestError::BadId(self.backend.id.clone()));
+        }
+        if !slug(&self.backend.protocol) {
+            return Err(ManifestError::BadProtocol(self.backend.protocol.clone()));
+        }
+        if self.backend.kind == BackendKind::Api && self.models.is_empty() {
+            return Err(ManifestError::NoModels);
+        }
+        let mut ids = HashSet::new();
+        for model in &self.models {
+            if !ids.insert(model.id.as_str()) {
+                return Err(ManifestError::DuplicateModel(model.id.clone()));
+            }
+            check_model(model, &self.capabilities.efforts)?;
+        }
+        let defaults = self.models.iter().filter(|m| m.default).count();
+        if defaults > 1 {
+            return Err(ManifestError::DefaultModels(defaults));
+        }
+        let mut modes = HashSet::new();
+        for mode in &self.modes {
+            if !modes.insert(mode.id.as_str()) {
+                return Err(ManifestError::DuplicateMode(mode.id.clone()));
+            }
+            check_mode(mode)?;
+        }
+        if let Some(install) = &self.install {
+            check_install(install)?;
+        }
+        for (name, field) in &self.settings {
+            check_setting(name, field)?;
+        }
+        Ok(())
+    }
+}
+
+fn check_model(model: &ModelSpec, backend_efforts: &[String]) -> Result<(), ManifestError> {
+    let bad = |why: &str| {
+        Err(ManifestError::BadModel {
+            id: model.id.clone(),
+            why: why.to_owned(),
+        })
+    };
+    if model.id.is_empty() || model.name.is_empty() {
+        return bad("id and name must not be empty");
+    }
+    if model.context == 0 || model.max_output == 0 {
+        return bad("context and max_output must be above zero");
+    }
+    if model.max_output > model.context {
+        return bad("max_output must not be above context");
+    }
+    let price_ok = |p: Option<f64>| p.is_none_or(|p| p.is_finite() && p >= 0.0);
+    let prices = [
+        model.price_input_per_mtok,
+        model.price_output_per_mtok,
+        model.price_cache_read_per_mtok,
+        model.price_cache_write_per_mtok,
+    ];
+    if !prices.into_iter().all(price_ok) {
+        return bad("prices must be zero or more");
+    }
+    // A model takes the backend's efforts plus its own.
+    if let Some(effort) = &model.default_effort
+        && !backend_efforts.contains(effort)
+        && !model.efforts.contains(effort)
+    {
+        return bad("default_effort is not one of its efforts");
+    }
+    Ok(())
+}
+
+fn check_mode(mode: &ModeSpec) -> Result<(), ManifestError> {
+    let bad = |why: &str| {
+        Err(ManifestError::BadMode {
+            id: mode.id.clone(),
+            why: why.to_owned(),
+        })
+    };
+    if mode.id.is_empty() || mode.name.is_empty() {
+        return bad("id and name must not be empty");
+    }
+    // The consent gate keys on `bypass`: H7's bypass mode without it would
+    // skip the consent.
+    if mode.h7.as_deref() == Some("bypassPermissions") && !mode.bypass {
+        return bad("h7 = \"bypassPermissions\" needs bypass = true");
+    }
+    Ok(())
+}
+
+fn check_install(install: &Install) -> Result<(), ManifestError> {
+    let bad = |why: String| Err(ManifestError::BadInstall { why });
+    if install.program.trim().is_empty() {
+        return bad("program must not be empty".to_owned());
+    }
+    if install.version_args.is_empty() {
+        return bad("version_args must not be empty".to_owned());
+    }
+    let mut parsed = Vec::new();
+    for (name, version) in [
+        ("min_version", &install.min_version),
+        ("checked_version", &install.checked_version),
+    ] {
+        let Some(version) = version else {
+            parsed.push(None);
+            continue;
+        };
+        let Some(parts) = manifest_version(version) else {
+            return bad(format!("{name} {version:?} is not a dotted version"));
+        };
+        parsed.push(Some(parts));
+    }
+    if let [Some(min), Some(checked)] = parsed.as_slice()
+        && compare(min, checked) == Ordering::Greater
+    {
+        return bad("min_version is above checked_version".to_owned());
+    }
+    Ok(())
+}
+
+/// A version written in a manifest: dotted digits only (`2.1.346`).
+fn manifest_version(text: &str) -> Option<Vec<u64>> {
+    text.split('.')
+        .map(|p| {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            p.parse().ok()
+        })
+        .collect()
+}
+
+fn check_setting(name: &str, field: &SettingField) -> Result<(), ManifestError> {
+    let bad = |why: &str| {
+        Err(ManifestError::Setting {
+            name: name.to_owned(),
+            why: why.to_owned(),
+        })
+    };
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return bad("names are lowercase letters, digits and underscores");
+    }
+    if field.secret && field.default.is_some() {
+        return bad("a secret has no default");
+    }
+    if field.secret && field.replicated {
+        return bad("a secret is never replicated");
+    }
+    if field.required && field.default.is_some() {
+        return bad("a required setting has no default");
+    }
+    if field.kind == SettingKind::Enum && field.choices.is_empty() {
+        return bad("an enum lists its choices");
+    }
+    if field.kind != SettingKind::Enum && !field.choices.is_empty() {
+        return bad("only an enum has choices");
+    }
+    let mut seen = HashSet::new();
+    if !field.choices.iter().all(|c| seen.insert(c.as_str())) {
+        return bad("a choice is listed twice");
+    }
+    if field.secret && field.kind != SettingKind::String {
+        return bad("a secret is a string");
+    }
+    let Some(default) = &field.default else {
+        return Ok(());
+    };
+    let fits = match field.kind {
+        SettingKind::String => default.is_str(),
+        SettingKind::Bool => default.is_bool(),
+        SettingKind::Integer => default.is_integer(),
+        SettingKind::Enum => default
+            .as_str()
+            .is_some_and(|d| field.choices.iter().any(|c| c == d)),
+        SettingKind::StringList => default
+            .as_array()
+            .is_some_and(|items| items.iter().all(toml::Value::is_str)),
+    };
+    if !fits {
+        return bad("the default does not fit its type or choices");
+    }
+    Ok(())
+}
+
+/// The version in a `--version` answer: the first word that starts with a
+/// digit, cut to its digits and dots (`2.1.353 (Claude Code)` -> [2, 1, 353]).
+pub fn version_parts(text: &str) -> Option<Vec<u64>> {
+    let word = text
+        .split_whitespace()
+        .find(|w| w.starts_with(|c: char| c.is_ascii_digit()))?;
+    let version: String = word
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let parts: Option<Vec<u64>> = version
+        .split('.')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.parse().ok())
+        .collect();
+    parts.filter(|p| !p.is_empty())
+}
+
+/// Compares versions part by part; a missing part is 0.
+fn compare(a: &[u64], b: &[u64]) -> Ordering {
+    let len = a.len().max(b.len());
+    (0..len)
+        .map(|i| a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0)))
+        .find(|o| *o != Ordering::Equal)
+        .unwrap_or(Ordering::Equal)
+}

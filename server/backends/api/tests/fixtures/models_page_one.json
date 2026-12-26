@@ -1,0 +1,147 @@
+{
+  "data": [
+    {
+      "type": "model",
+      "id": "claude-test-e",
+      "display_name": "Test E",
+      "created_at": "2026-11-01T00:00:00Z",
+      "capabilities": {
+        "batch": {
+          "supported": true
+        },
+        "citations": {
+          "supported": true
+        },
+        "code_execution": {
+          "supported": false
+        },
+        "context_management": {
+          "clear_thinking_20251015": {
+            "supported": true
+          },
+          "clear_tool_uses_20250919": {
+            "supported": true
+          },
+          "compact_20260112": null,
+          "supported": true
+        },
+        "effort": {
+          "high": {
+            "supported": true
+          },
+          "low": {
+            "supported": true
+          },
+          "max": {
+            "supported": true
+          },
+          "medium": {
+            "supported": true
+          },
+          "supported": true,
+          "xhigh": {
+            "supported": true
+          }
+        },
+        "image_input": {
+          "supported": true
+        },
+        "pdf_input": {
+          "supported": true
+        },
+        "structured_outputs": {
+          "supported": true
+        },
+        "thinking": {
+          "supported": true,
+          "types": {
+            "adaptive": {
+              "supported": true
+            },
+            "enabled": {
+              "supported": true
+            }
+          }
+        }
+      },
+      "deprecated_at": null,
+      "lifecycle": "active",
+      "line": null,
+      "max_input_tokens": 200000,
+      "max_tokens": 64000,
+      "retires_at": null
+    },
+    {
+      "type": "model",
+      "id": "claude-test-f",
+      "display_name": "Test F",
+      "created_at": "2026-11-01T00:00:00Z",
+      "capabilities": {
+        "batch": {
+          "supported": true
+        },
+        "citations": {
+          "supported": true
+        },
+        "code_execution": {
+          "supported": false
+        },
+        "context_management": {
+          "clear_thinking_20251015": {
+            "supported": true
+          },
+          "clear_tool_uses_20250919": {
+            "supported": true
+          },
+          "compact_20260112": null,
+          "supported": true
+        },
+        "effort": {
+          "high": {
+            "supported": false
+          },
+          "low": {
+            "supported": false
+          },
+          "max": {
+            "supported": false
+          },
+          "medium": {
+            "supported": false
+          },
+          "supported": true,
+          "xhigh": null
+        },
+        "image_input": {
+          "supported": true
+        },
+        "pdf_input": {
+          "supported": true
+        },
+        "structured_outputs": {
+          "supported": true
+        },
+        "thinking": {
+          "supported": true,
+          "types": {
+            "adaptive": {
+              "supported": true
+            },
+            "enabled": {
+              "supported": true
+            }
+          }
+        }
+      },
+      "deprecated_at": null,
+      "lifecycle": "active",
+      "line": null,
+      "max_input_tokens": 200000,
+      "max_tokens": 64000,
+      "retires_at": null
+    }
+  ],
+  "has_more": false,
+  "first_id": "claude-test-e",
+  "last_id": "claude-test-f"
+}

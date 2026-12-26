@@ -16,6 +16,18 @@ fn addr(i: usize) -> Address {
     format!("h7://you/laptop/thread/{i}").parse().unwrap()
 }
 
+/// The sync window of the paused-clock tests, and half of it: they step to
+/// half a window past each pass, so no step ends on the instant a pass runs.
+const WINDOW_MS: u64 = 100;
+const HALF_MS: u64 = WINDOW_MS / 2;
+
+/// Runs the paused clock forward `ms`. A paused clock moves only when every
+/// task is idle and no blocking task (a log write, the sync hook) is
+/// running, so each syncer pass due in that span has finished on return.
+async fn run_for(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
+}
+
 fn opts(window_ms: u64) -> LogOptions {
     LogOptions {
         sync_window: Duration::from_millis(window_ms),
@@ -105,21 +117,49 @@ async fn flush_makes_durable_across_reopen_and_keeps_actor_and_taint() {
     verify_chain(ChainStart::genesis(&a), &entries).unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn background_syncer_makes_durable_without_flush() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(3);
     {
-        let s = LogStore::open(dir.path(), opts(10)).unwrap();
+        let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
         for i in 0..5 {
             s.append(&a, ne(&i.to_string())).await.unwrap();
         }
-        // Poll: a loaded CI runner (Windows) can take longer than a fixed sleep.
-        assert!(eventually(10, async || s.durable_head(&a).await.unwrap().0 == 5).await);
-        assert!(s.syncs() >= 1);
+        run_for(HALF_MS).await;
+        assert_eq!(s.durable_head(&a).await.unwrap().0, 0, "before the window");
+        run_for(WINDOW_MS).await;
+        assert_eq!(s.durable_head(&a).await.unwrap().0, 5);
     }
-    let s = LogStore::open(dir.path(), opts(10)).unwrap();
+    let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
     assert_eq!(s.head(&a).await.unwrap().0, 5);
+}
+
+/// A store dropped while its syncer is mid-pass frees its `LOCK` once the
+/// writes in flight end, even though the reopen blocks the only thread of a
+/// current-thread runtime, so the old syncer task never runs again.
+#[tokio::test(start_paused = true)]
+async fn a_store_dropped_mid_pass_frees_its_lock_for_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    // More threads than one pass writes at once (16): the pass still has
+    // work queued when the store goes.
+    let threads: Vec<Address> = (100..124).map(addr).collect();
+    {
+        let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
+        for a in &threads {
+            s.append(a, ne("x")).await.unwrap();
+        }
+        tokio::time::advance(Duration::from_millis(WINDOW_MS)).await;
+        // The pass has started once its first log file appears.
+        while !threads.iter().any(|a| s.path_for(a).exists()) {
+            tokio::task::yield_now().await;
+        }
+    }
+    let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
+    for a in &threads {
+        let (seq, _) = s.verify(a).await.unwrap();
+        assert!(seq <= 1, "{a} at {seq}");
+    }
 }
 
 #[tokio::test]
@@ -203,16 +243,18 @@ async fn append_is_busy_not_blocking_when_the_tail_is_full() {
     assert_eq!(s.append(&a, ne("more")).await.unwrap().seq, 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fifty_writers_no_cross_talk() {
+/// `writers` tasks append `appends` entries each to their own thread at
+/// the same time, with the syncer running; every thread ends up with its
+/// own entries only, in order, chained.
+async fn writers_do_not_cross_talk(writers: usize, appends: u64) {
     let dir = tempfile::tempdir().unwrap();
     {
         let s = LogStore::open(dir.path(), opts(10)).unwrap();
         let mut tasks = Vec::new();
-        for t in 0..50 {
+        for t in 0..writers {
             let s = s.clone();
             tasks.push(tokio::spawn(async move {
-                for i in 1..=200u64 {
+                for i in 1..=appends {
                     assert_eq!(
                         s.append(&addr(t), ne(&format!("{t}:{i}")))
                             .await
@@ -229,13 +271,26 @@ async fn fifty_writers_no_cross_talk() {
         s.flush_all().await.unwrap();
     }
     let s = LogStore::open(dir.path(), opts(10)).unwrap();
-    for t in 0..50 {
-        assert_eq!(s.head(&addr(t)).await.unwrap().0, 200);
+    for t in 0..writers {
+        assert_eq!(s.head(&addr(t)).await.unwrap().0, appends);
         let entries = file_entries(&s.path_for(&addr(t)));
-        assert_eq!(entries.len(), 200);
-        assert_eq!(entries[199].payload.as_ref(), format!("{t}:200").as_bytes());
+        assert_eq!(entries.len() as u64, appends);
+        for (i, e) in entries.iter().enumerate() {
+            assert_eq!(e.payload.as_ref(), format!("{t}:{}", i + 1).as_bytes());
+        }
         verify_chain(ChainStart::genesis(&addr(t)), &entries).unwrap();
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_writers_do_not_cross_talk() {
+    writers_do_not_cross_talk(8, 25).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
+async fn fifty_writers_no_cross_talk() {
+    writers_do_not_cross_talk(50, 200).await;
 }
 
 #[tokio::test]
@@ -415,20 +470,8 @@ async fn second_store_on_the_same_dir_is_refused() {
     let _s = LogStore::open(dir.path(), opts(10)).unwrap();
     assert!(matches!(
         LogStore::open(dir.path(), opts(10)),
-        Err(StoreError::Locked { .. })
+        Err(StoreError::Locked { path }) if path == dir.path()
     ));
-}
-
-/// Polls `check` every 10 ms for up to `secs` seconds.
-async fn eventually(secs: u64, mut check: impl AsyncFnMut() -> bool) -> bool {
-    let until = tokio::time::Instant::now() + Duration::from_secs(secs);
-    while tokio::time::Instant::now() < until {
-        if check().await {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    check().await
 }
 
 #[tokio::test]
@@ -480,38 +523,42 @@ async fn one_damaged_log_does_not_hide_the_others() {
     assert_eq!(s.head(&addr(30)).await.unwrap().0, 2);
 }
 
+/// A thread whose background sync keeps failing is retried after one
+/// window, then after twice as long each time, not every window; the error
+/// is reported until a retry succeeds, and then it clears.
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failing_background_sync_backs_off_and_its_error_clears() {
     let dir = tempfile::tempdir().unwrap();
-    let s = LogStore::open(dir.path(), opts(10)).unwrap();
+    let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
     let a = addr(40);
     s.append(&a, ne("x")).await.unwrap();
     // The log path is a folder: every write fails until it is removed.
     std::fs::create_dir(s.path_for(&a)).unwrap();
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let errors = s.sync_errors();
-    // Without backoff a 10 ms window tries about 30 times in 300 ms.
-    assert!((1..=8).contains(&errors), "{errors} errors");
-    assert!(s.last_sync_error().unwrap().starts_with("h7/store_io"));
-    assert_eq!(s.durable_head(&a).await.unwrap().0, 0);
+    run_for(HALF_MS).await;
+    // Errors after each window: tries at windows 1, 2, 4 and 8.
+    for (window, errors) in [1, 2, 2, 3, 3, 3, 3, 4].into_iter().enumerate() {
+        run_for(WINDOW_MS).await;
+        assert_eq!(s.sync_errors(), errors, "after window {}", window + 1);
+        assert!(s.last_sync_error().unwrap().starts_with("h7/store_io"));
+        assert_eq!(s.durable_head(&a).await.unwrap().0, 0);
+    }
     std::fs::remove_dir(s.path_for(&a)).unwrap();
-    assert!(
-        eventually(5, async || {
-            s.durable_head(&a).await.unwrap().0 == 1 && s.last_sync_error().is_none()
-        })
-        .await,
-        "retried and cleared: errors {} last {:?}",
-        s.sync_errors(),
-        s.last_sync_error()
-    );
+    // The next try is due at window 16.
+    run_for(7 * WINDOW_MS).await;
+    assert!(s.last_sync_error().is_some(), "still backing off");
+    assert_eq!(s.durable_head(&a).await.unwrap().0, 0);
+    run_for(WINDOW_MS).await;
+    assert_eq!(s.durable_head(&a).await.unwrap().0, 1);
+    assert_eq!(s.last_sync_error(), None);
+    assert_eq!(s.sync_errors(), 4);
     assert_eq!(file_entries(&s.path_for(&a)).len(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn sync_hook_runs_after_a_background_pass() {
     let dir = tempfile::tempdir().unwrap();
-    let s = LogStore::open(dir.path(), opts(10)).unwrap();
+    let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
     let seen: Arc<Mutex<Vec<SyncedHead>>> = Arc::default();
     let sink = seen.clone();
     s.set_sync_hook(Arc::new(move |heads: &[SyncedHead]| {
@@ -519,15 +566,20 @@ async fn sync_hook_runs_after_a_background_pass() {
     }));
     let a = addr(41);
     let e = s.append(&a, ne("x")).await.unwrap();
-    let want = SyncedHead {
-        address: a,
-        seq: 1,
-        hash: e.hash,
-    };
-    assert!(eventually(5, async || seen.lock().unwrap().contains(&want)).await);
+    run_for(WINDOW_MS + HALF_MS).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [SyncedHead {
+            address: a,
+            seq: 1,
+            hash: e.hash
+        }]
+    );
 }
 
-#[tokio::test]
+/// An append refused as `Busy` starts a sync pass at once, without waiting
+/// for the (here one hour) window.
+#[tokio::test(start_paused = true)]
 async fn busy_wakes_the_syncer_early() {
     let dir = tempfile::tempdir().unwrap();
     let o = LogOptions {
@@ -544,7 +596,8 @@ async fn busy_wakes_the_syncer_early() {
         s.append(&a, ne("more")).await,
         Err(StoreError::Busy { .. })
     ));
-    assert!(eventually(5, async || s.durable_head(&a).await.unwrap().0 == 1).await);
+    run_for(HALF_MS).await;
+    assert_eq!(s.durable_head(&a).await.unwrap().0, 1);
     assert_eq!(s.append(&a, ne("more")).await.unwrap().seq, 2);
 }
 
@@ -568,21 +621,26 @@ async fn failed_sidecar_writes_count_as_idx_errors() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+/// A `flush` dropped while its write runs (a caller's timeout) must not let
+/// a second write of the same frames start: the next flush waits for the
+/// first write, so the file has each entry once and nothing torn.
+#[tokio::test]
 async fn a_cancelled_flush_leaves_no_second_writer() {
     let dir = tempfile::tempdir().unwrap();
-    let o = LogOptions {
-        max_tail_bytes: 64 << 20,
-        ..opts(3_600_000)
-    };
-    let s = LogStore::open(dir.path(), o).unwrap();
+    let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
     let a = addr(44);
-    for _ in 0..4 {
-        s.append(&a, NewEntry::new(actor(), "user", vec![1u8; 8 << 20]))
-            .await
-            .unwrap();
+    for i in 0..4 {
+        s.append(&a, ne(&i.to_string())).await.unwrap();
     }
-    let _ = tokio::time::timeout(Duration::from_millis(1), s.flush(&a)).await;
+    {
+        // Poll the flush once (it starts its write), then drop it.
+        let flush = std::pin::pin!(s.flush(&a));
+        tokio::select! {
+            biased;
+            _ = flush => {}
+            () = std::future::ready(()) => {}
+        }
+    }
     s.append(&a, ne("next")).await.unwrap();
     s.flush(&a).await.unwrap();
     let names: Vec<String> = std::fs::read_dir(dir.path())
@@ -591,5 +649,36 @@ async fn a_cancelled_flush_leaves_no_second_writer() {
         .collect();
     assert!(names.iter().all(|n| !n.contains(".torn")), "{names:?}");
     assert_eq!(s.verify(&a).await.unwrap().0, 5);
+    assert_eq!(file_entries(&s.path_for(&a)).len(), 5);
     assert_eq!(s.torn_tails(), 0);
+}
+
+/// An address too long for a log header (over 65,535 bytes as text).
+fn huge_address() -> Address {
+    let seg = "x".repeat(128);
+    let mut s = String::from("h7://you/laptop");
+    while s.len() <= usize::from(u16::MAX) {
+        s.push_str("/thread/");
+        s.push_str(&seg);
+    }
+    s.parse().unwrap()
+}
+
+/// No sync could ever write such a thread, so append refuses it up front
+/// instead of taking entries that would stay unsynced forever.
+#[tokio::test]
+async fn a_thread_whose_address_cannot_head_a_log_refuses_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
+    let a = huge_address();
+    let e = s.append(&a, ne("x")).await.unwrap_err();
+    assert!(
+        matches!(e, StoreError::TooLarge { max, .. } if max == usize::from(u16::MAX)),
+        "{e:?}"
+    );
+    s.flush_all().await.unwrap();
+    assert_eq!(s.head(&a).await.unwrap().0, 0);
+    assert!(!s.path_for(&a).exists());
+    assert!(!s.is_loaded(&a));
+    assert_eq!(s.loaded_threads(), 0);
 }

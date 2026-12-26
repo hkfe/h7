@@ -18,7 +18,12 @@ thiserror.workspace = true
 h7-services-gen = { path = ".." }
 
 [dev-dependencies]
+criterion.workspace = true
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros"] }
+
+[[bench]]
+name = "codec"
+harness = false
 
 [lints]
 workspace = true

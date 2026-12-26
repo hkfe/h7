@@ -1,0 +1,157 @@
+#:schema ./schema.json
+# The state tree (spec 9.2): node types, the dynamic Value carried in
+# replicas, and the log entry kinds the tree derives itself. Thread,
+# agent and workflow properties are set by Plan 9's derivers.
+# A node `path` is the address suffix the node ends with (Plan 8
+# decision 4): `agent/{id}` matches thread/42/agent/7 and
+# thread/42/agent/7/agent/3 alike.
+[service]
+name = "Tree"
+key = "tree"
+version = "1.0.0"
+doc = "State tree node types and the entries it derives from logs."
+
+[types.Value]
+doc = "A dynamic property value. All fields empty means null; otherwise exactly one is set."
+
+[types.Value.fields]
+flag = { n = 1, type = "bool?" }
+int = { n = 2, type = "i64?" }
+uint = { n = 3, type = "u64?" }
+real = { n = 4, type = "f64?" }
+text = { n = 5, type = "string?" }
+raw = { n = 6, type = "bytes?" }
+addr = { n = 7, type = "address?" }
+time = { n = 8, type = "time?" }
+items = { n = 9, type = "ValueList?" }
+dict = { n = 10, type = "ValueMap?" }
+
+[types.ValueList]
+doc = "A list value."
+fields = { items = { n = 1, type = "list<Value>" } }
+
+[types.ValueMap]
+doc = "A map value."
+fields = { entries = { n = 1, type = "map<string, Value>" } }
+
+[events.prompt_open]
+doc = "An actor asks a person. Any client may answer; the first answer wins."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, question = { n = 2, type = "string" }, choices = { n = 3, type = "list<string>" }, timeout_ms = { n = 4, type = "u64?" } }
+
+[events.prompt_closed]
+doc = "The owner closed a prompt: answered, timed out or cancelled."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, outcome = { n = 2, type = "string" }, answer = { n = 3, type = "string?" }, by = { n = 4, type = "address?" } }
+
+[events.notice]
+doc = "A coded notice for people (spec 10.2)."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, level = { n = 2, type = "string" }, code = { n = 3, type = "string" }, message = { n = 4, type = "string" }, next = { n = 5, type = "string" } }
+
+[events.notice_cleared]
+doc = "A notice is resolved."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" } }
+
+[events.view_set]
+doc = "A plugin sets one of its replicated views (spec 9.3)."
+visibility = "replicated"
+log = true
+fields = { surface = { n = 1, type = "string" }, title = { n = 2, type = "string" }, body = { n = 3, type = "Value?" } }
+
+[events.view_removed]
+doc = "A plugin removes a view."
+visibility = "replicated"
+log = true
+fields = { surface = { n = 1, type = "string" } }
+
+[nodes.Thread]
+doc = "A thread."
+path = "thread/{id}"
+visibility = "replicated"
+children = ["Agent", "Prompt", "Notice", "View"]
+
+[nodes.Thread.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated" }
+tokens = { n = 3, type = "u64", visibility = "replicated", coalesce = true }
+phases_done = { n = 4, type = "u64", visibility = "replicated" }
+phases_total = { n = 5, type = "u64", visibility = "replicated" }
+backend = { n = 6, type = "string", visibility = "replicated" }
+updated_ms = { n = 7, type = "time", visibility = "replicated", coalesce = true }
+session_id = { n = 8, type = "string", visibility = "server-only" }
+
+[nodes.Agent]
+doc = "An agent under a thread or another agent."
+path = "agent/{id}"
+visibility = "replicated"
+
+[nodes.Agent.props]
+name = { n = 1, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated" }
+tokens = { n = 3, type = "u64", visibility = "replicated", coalesce = true }
+phases_done = { n = 4, type = "u64", visibility = "replicated" }
+phases_total = { n = 5, type = "u64", visibility = "replicated" }
+model = { n = 6, type = "string", visibility = "replicated" }
+
+[nodes.Workflow]
+doc = "A workflow run."
+path = "workflow/{id}"
+visibility = "replicated"
+
+[nodes.Workflow.props]
+name = { n = 1, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated" }
+phase = { n = 3, type = "string", visibility = "replicated" }
+phases_done = { n = 4, type = "u64", visibility = "replicated" }
+phases_total = { n = 5, type = "u64", visibility = "replicated" }
+
+[nodes.Notice]
+doc = "A coded notice."
+path = "notice/{id}"
+visibility = "replicated"
+
+[nodes.Notice.props]
+level = { n = 1, type = "string", visibility = "replicated" }
+code = { n = 2, type = "string", visibility = "replicated" }
+message = { n = 3, type = "string", visibility = "replicated" }
+next = { n = 4, type = "string", visibility = "replicated" }
+at_ms = { n = 5, type = "time", visibility = "replicated" }
+
+[nodes.Prompt]
+doc = "A question for a person: first answer wins, with a timeout."
+path = "prompt/{id}"
+visibility = "replicated"
+
+[nodes.Prompt.props]
+question = { n = 1, type = "string", visibility = "replicated" }
+choices = { n = 2, type = "list<string>", visibility = "replicated" }
+status = { n = 3, type = "string", visibility = "replicated" }
+deadline_ms = { n = 4, type = "time", visibility = "replicated" }
+answer = { n = 5, type = "string", visibility = "replicated" }
+answered_by = { n = 6, type = "address", visibility = "replicated" }
+
+[nodes.View]
+doc = "A plugin's replicated UI surface; every client draws it."
+path = "view/{surface}"
+visibility = "replicated"
+
+[nodes.View.props]
+title = { n = 1, type = "string", visibility = "replicated" }
+body = { n = 2, type = "Value", visibility = "replicated" }
+
+[nodes.Presence]
+doc = "A connected client: live session state, never logged."
+path = "client/{id}"
+visibility = "replicated"
+
+[nodes.Presence.props]
+name = { n = 1, type = "string", visibility = "replicated" }
+focus = { n = 2, type = "address", visibility = "replicated" }
+typing = { n = 3, type = "bool", visibility = "replicated", coalesce = true }
+seen_ms = { n = 4, type = "time", visibility = "replicated", coalesce = true }

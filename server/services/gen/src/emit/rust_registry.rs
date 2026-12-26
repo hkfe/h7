@@ -1,6 +1,6 @@
 //! The Rust `rt` module (what generated code needs at run time), the
-//! `registry` (the only permission list, every event, remote, node, error
-//! and secret field) and `errors` (one thiserror + miette enum per service).
+//! `registry` (the only permission list, every event, remote, node, action,
+//! capability, error and secret field) and `errors` (one thiserror + miette enum per service).
 
 use std::fmt::Write as _;
 
@@ -106,6 +106,18 @@ pub mod rt {
         pub message: &'static str,
         /// The replicated-only message clients receive.
         pub view: Option<&'static str>,
+    }
+
+    /// A client action that keys bind to. Keys stay local to each client;
+    /// the ids are shared.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActionInfo {
+        /// `<key>.<name>`.
+        pub id: &'static str,
+        pub service: &'static str,
+        /// What clients show for it, in the server's words.
+        pub label: &'static str,
+        pub doc: &'static str,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -249,6 +261,11 @@ const LOOKUPS: &str = r#"
         REMOTES.iter().copied().find(|r| r.service == service && r.remote == remote)
     }
 
+    /// The action with this id (`<key>.<name>`), if the schema has it.
+    pub fn action(id: &str) -> Option<&'static ActionInfo> {
+        ACTIONS.iter().find(|a| a.id == id)
+    }
+
     /// The error with this code, built in or declared.
     pub fn error(code: &str) -> Option<&'static ErrorInfo> {
         ERRORS.iter().find(|e| e.code == code)
@@ -329,7 +346,7 @@ fn list(o: &mut String, name: &str, ty: &str, items: &[String]) {
 
 fn registry(ir: &Ir) -> String {
     let mut o = String::from(
-        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, error and secret field.\n    use super::rt::*;\n\n",
+        "#[allow(dead_code, unused_imports, clippy::all)]\npub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n    //! and every event, node, action, capability, error and secret field.\n    use super::rt::*;\n\n",
     );
     let (mut methods, mut events, mut remotes, mut nodes) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
@@ -430,6 +447,24 @@ fn registry(ir: &Ir) -> String {
     list(&mut o, "EVENTS", "EventInfo", &events);
     list(&mut o, "REMOTES", "RemoteInfo", &remotes);
     list(&mut o, "NODES", "NodeInfo", &nodes);
+    o.push_str(
+        "\n    /// Every client action, by id.\n    pub static ACTIONS: &[ActionInfo] = &[\n",
+    );
+    for (s, a) in ir.actions() {
+        let _ = writeln!(
+            o,
+            "        ActionInfo {{ id: {:?}, service: {:?}, label: {:?}, doc: {:?} }},",
+            a.id,
+            s.key,
+            a.label.trim(),
+            a.doc.trim()
+        );
+    }
+    o.push_str("    ];\n\n    /// Every capability this schema can give, one `<key>.v<major>` per\n    /// service, sorted: an upper bound (schema README, Capabilities).\n    pub static CAPABILITIES: &[&str] = &[\n");
+    for c in ir.capabilities() {
+        let _ = writeln!(o, "        {c:?},");
+    }
+    o.push_str("    ];\n");
     let mut errs: Vec<(String, String, String, Option<String>)> = BUILTIN_ERRORS
         .iter()
         .map(|(c, m, n)| (c.to_string(), m.to_string(), n.to_string(), None))
