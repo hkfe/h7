@@ -25,7 +25,8 @@ fn names_are_workspace_ref_segments() {
     let dir = tempfile::tempdir().unwrap();
     let root = folder(dir.path(), "r");
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
-    for bad in ["bad name", "", ".", "..", "a/b", "a:b", &"x".repeat(129)] {
+    let too_long = "x".repeat(129);
+    for bad in ["bad name", "", ".", "..", "a/b", "a:b", too_long.as_str()] {
         assert!(
             matches!(book.add(bad, root.clone()), Err(AddError::BadName(_))),
             "{bad:?} is not a name"
@@ -177,10 +178,10 @@ fn a_broken_file_fails_open_and_odd_entries_are_skipped() {
     let mut ws = toml::Table::new();
     ws.insert("a".into(), a.to_str().unwrap().into());
     ws.insert("bad name".into(), a.to_str().unwrap().into());
-    ws.insert("num".into(), 3.into());
+    ws.insert("num".into(), toml::Value::Integer(3));
     ws.insert("gone".into(), missing.to_str().unwrap().into());
     let mut doc = toml::Table::new();
-    doc.insert("workspaces".into(), ws.into());
+    doc.insert("workspaces".into(), toml::Value::Table(ws));
     std::fs::write(&file, toml::to_string(&doc).unwrap()).unwrap();
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
     let names: Vec<String> = book
@@ -215,7 +216,7 @@ fn roots_are_canonical_on_load() {
     let mut ws = toml::Table::new();
     ws.insert("a".into(), written.to_str().unwrap().into());
     let mut doc = toml::Table::new();
-    doc.insert("workspaces".into(), ws.into());
+    doc.insert("workspaces".into(), toml::Value::Table(ws));
     std::fs::write(
         dir.path().join("workspaces.toml"),
         toml::to_string(&doc).unwrap(),

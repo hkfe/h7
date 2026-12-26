@@ -136,7 +136,9 @@ impl WorkspaceBook {
             .find(|(_, r)| **r == root)
             .map(|(n, _)| n.clone())
         {
-            let found = self.handle(&existing).ok_or(AddError::BadName(existing))?;
+            let found = self
+                .handle(&existing)
+                .ok_or_else(|| AddError::BadName(existing.clone()))?;
             self.swap(roots);
             return Ok((found, false));
         }

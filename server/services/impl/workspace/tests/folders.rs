@@ -328,7 +328,7 @@ fn derived_names_are_valid_segments() {
     assert_eq!(derive_name(Path::new("/x/..")), "workspace");
     let long = format!("/x/{}", "y".repeat(300));
     assert_eq!(derive_name(Path::new(&long)), "y".repeat(128));
-    for p in ["/x/My Project", "/", "/x/caf\u{e9}", &long] {
+    for p in ["/x/My Project", "/", "/x/caf\u{e9}", long.as_str()] {
         let name = derive_name(Path::new(p));
         assert!(
             h7_kernel::WorkspaceRef::new("o", "n", &name, None).is_ok(),
