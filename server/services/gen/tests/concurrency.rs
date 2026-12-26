@@ -173,7 +173,7 @@ fn generating_on_many_threads_at_once_is_deterministic() {
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
     for (i, files) in all.iter().enumerate() {
-        assert_eq!(files.len(), 17);
+        assert_eq!(files.len(), 19);
         assert_eq!(files, &all[i % 2], "thread {i} generated different output");
     }
     let rust = all[0]
