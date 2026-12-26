@@ -290,8 +290,23 @@ end
 ------------------------------------------------------------------------
 -- Values
 
+-- A value is userdata, as H7's own is (h7-api rt/reactive.rs): a plugin
+-- that takes one for a table fails here too.
 local ReadValue = {}
 ReadValue.__index = ReadValue
+-- The mock's side of each value: _get, _set and Changed.
+local VALUES = setmetatable({}, { __mode = "k" })
+
+local function newValue(fields)
+	local value = newproxy(true)
+	local mt = getmetatable(value)
+	setmetatable(fields, ReadValue)
+	mt.__index = fields
+	mt.__newindex = fields
+	mt.__type = "ReadValue"
+	VALUES[value] = true
+	return value
+end
 
 function ReadValue:Get()
 	return self._get()
@@ -305,7 +320,7 @@ function ReadValue:Set(value)
 end
 
 local function isValue(x): boolean
-	return type(x) == "table" and getmetatable(x) == ReadValue
+	return type(x) == "userdata" and VALUES[x] == true
 end
 
 local function use(x)
@@ -882,7 +897,7 @@ end
 local function state(sched, initial)
 	local v = initial
 	local value
-	value = setmetatable({
+	value = newValue({
 		_get = function()
 			return v
 		end,
@@ -894,12 +909,12 @@ local function state(sched, initial)
 			value.Changed:_fire(new)
 		end,
 		Changed = newSignal(sched),
-	}, ReadValue)
+	})
 	return value
 end
 
 local function derived(sched, fn)
-	return setmetatable({ _get = fn, Changed = newSignal(sched) }, ReadValue)
+	return newValue({ _get = fn, Changed = newSignal(sched) })
 end
 
 local newScope
@@ -935,7 +950,7 @@ function newScope(sched)
 	end
 	function scope.Observer(_self, value)
 		-- A derived value (no Set) is read again at each settle.
-		if type(value) == "table" and value._get and not value._set then
+		if isValue(value) and not value._set then
 			local ok, last = pcall(value._get)
 			local entry = {
 				value = value,

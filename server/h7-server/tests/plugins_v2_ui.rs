@@ -367,3 +367,253 @@ async fn a_tool_row_decoration_sees_the_call_go_live_then_its_result() {
     .await;
     assert_eq!(text, "tool Write live false result 1 line");
 }
+
+/// Writes the plugin `name` with `code`, which reads threads.
+fn rows_plugin(home: &Path, name: &str, more: &str, code: &str) {
+    let dir = home.join("scripts").join(name);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    let manifest = format!(
+        "schema = 3\nname = \"{name}\"\nversion = \"0.1.0\"\ndescription = \"x\"\n\
+         [h7]\nmin = \"0.5.0\"\n[services]\nui = \"^2.0\"\n\
+         sessions = {{ version = \"^2.0\", scopes = [\"read\"], why = \"x\" }}\n[load]\neager = true\n{more}"
+    );
+    fs::write(dir.join("plugin.toml"), manifest).unwrap();
+    fs::write(dir.join("src/init.luau"), code).unwrap();
+    let consent = format!(
+        "[plugins.{name}]\nversion = \"0.1.0\"\nitems = [\"sessions\", \"sessions:read\"]\n"
+    );
+    fs::write(home.join("consent.toml"), consent).unwrap();
+}
+
+/// Claude's file of a chat of `calls` writes of `size` bytes each: its id.
+fn long_chat(server: &Server, dir: &Path, calls: usize, size: usize) -> &'static str {
+    const CHAT: &str = "11111111-1111-1111-1111-111111111111";
+    let project = server.claude_dir().join("projects");
+    let project = project.join(support::project_key(dir));
+    fs::create_dir_all(&project).unwrap();
+    let mut lines = vec![json!({"type":"user","uuid":"u","parentUuid":null,"cwd":dir,
+        "sessionId":CHAT,"message":{"role":"user","content":"write them"}})];
+    let content = "line of code\n".repeat(size / 13);
+    let mut parent = "u".to_string();
+    for n in 1..=calls {
+        let input = json!({"file_path":format!("/x/{n}"),"content":content});
+        lines.push(
+            json!({"type":"assistant","uuid":format!("a{n}"),"parentUuid":parent,
+            "message":{"role":"assistant","content":[
+                {"type":"tool_use","id":format!("t{n}"),"name":"Write","input":input}]}}),
+        );
+        lines.push(
+            json!({"type":"user","uuid":format!("r{n}"),"parentUuid":format!("a{n}"),
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":format!("t{n}"),"content":"ok"}]}}),
+        );
+        parent = format!("r{n}");
+    }
+    let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(project.join(format!("{CHAT}.jsonl")), text).unwrap();
+    CHAT
+}
+
+// A plugin that decorates every tool row of a long chat and keeps the rows,
+// as a Render that closes over its row does, holds no call's input it never
+// read: the approvals plugin ran out of memory on such a chat.
+#[tokio::test]
+async fn rows_nobody_reads_do_not_fill_the_plugins_memory() {
+    let server = Server::start_prepared(&[], |home| {
+        rows_plugin(
+            home,
+            "keeper",
+            "memory = \"4MB\"\n",
+            r#"
+local UI = h7:GetService("UI")
+local kept = {}
+UI:Decorate({
+	Id = "all",
+	Rows = "tool",
+	Place = "label",
+	Render = function(_scope, row)
+		table.insert(kept, row)
+		return UI.Text({ Text = "row " .. #kept })
+	end,
+})
+"#,
+        );
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let dir = server.folder("chat", "text.jsonl");
+    // Each row's call takes some 12 KB in the plugin's heap once read.
+    let chat = long_chat(&server, &dir, 600, 4_000);
+    client
+        .request(json!({"type":"session.open","chat_id":chat,"cwd":dir}))
+        .await
+        .unwrap();
+    drawn(&mut client, "keeper/all#w", |t| t == "row 600").await;
+    let log = fs::read_to_string(server.home.join("server.log")).unwrap();
+    assert!(!log.contains("ran out of memory"), "{log}");
+}
+
+// What a plugin made for a window's rows goes once the window shows another
+// thread, and is made again when it comes back.
+#[tokio::test]
+async fn a_decoration_lets_go_of_the_rows_a_window_left() {
+    let server = Server::start_prepared(&[], |home| {
+        rows_plugin(
+            home,
+            "counter",
+            "",
+            r#"
+local UI = h7:GetService("UI")
+local held = h7.Root:Value(0)
+UI:Decorate({
+	Id = "all",
+	Rows = "tool",
+	Place = "label",
+	Render = function(scope, row)
+		held:Set(held:Get() + 1)
+		scope:Cleanup(function()
+			held:Set(held:Get() - 1)
+		end)
+		return UI.Text({ Text = "on " .. row.Id })
+	end,
+})
+UI:Segment({
+	Id = "held",
+	Bar = "status",
+	Render = function(scope)
+		return scope:Computed(function(use)
+			return UI.Text({ Text = "held " .. use(held) })
+		end)
+	end,
+})
+"#,
+        );
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let dir = server.folder("chat", "text.jsonl");
+    let chat = long_chat(&server, &dir, 3, 100);
+    let open = json!({"type":"session.open","chat_id":chat,"cwd":dir});
+    client.request(open.clone()).await.unwrap();
+    drawn(&mut client, "counter/held#w", |t| t == "held 3").await;
+    // Another thread, with a tool row of its own.
+    let other = server.folder("other", "approval_allow.jsonl");
+    let opened = client
+        .request(json!({"type":"session.open","cwd":other}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    client
+        .request(json!({"type":"session.send","session_id":id,"text":"create a file"}))
+        .await
+        .unwrap();
+    drawn(&mut client, "counter/held#w", |t| t == "held 1").await;
+    // Back: its rows are drawn again.
+    client.request(open).await.unwrap();
+    drawn(&mut client, "counter/all#w", |t| t == "on t3").await;
+    drawn(&mut client, "counter/held#w", |t| t == "held 3").await;
+}
+
+// A key in a plugin's view that fails says so in the window: in silence it
+// looks like a dead key.
+#[tokio::test]
+async fn a_key_that_fails_in_a_float_is_told() {
+    let server = Server::start_prepared(&[], |home| {
+        rows_plugin(
+            home,
+            "broken",
+            "[commands.broken]\ndescription = \"x\"\n",
+            r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local float = UI:Float({
+	Id = "it",
+	Keys = {
+		x = {
+			Desc = "fail",
+			Run = function(_win)
+				error("no")
+			end,
+		},
+	},
+	Render = function()
+		return UI.Text({ Text = "press x" })
+	end,
+})
+Input:Command({
+	Name = "broken",
+	Description = "x",
+	Run = function(inv)
+		float:Open(inv.Window)
+	end,
+})
+"#,
+        );
+        let manifest = home.join("scripts/broken/plugin.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("[services]\n", "[services]\ninput = \"^2.0\"\n");
+        fs::write(manifest, text).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let run = json!({"type":"command.run","cwd":here,"name":"broken","args":""});
+    client.request(run).await.unwrap();
+    let mounted = view_until(&mut client, "broken/it#w", |m| m["type"] == "view.mount").await;
+    let press = json!({"type":"view.event","view":mounted["view"],"node":[],"event":"key",
+                       "value":"x","rev":mounted["rev"]});
+    client.request(press).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await).expect("a notice in time");
+        if message["piece"]["kind"] == "notice" {
+            let text = message["piece"]["text"].as_str().unwrap();
+            assert_eq!(text, "broken hit an error (details in server.log)");
+            break;
+        }
+    }
+}
+
+// The keys of the manager's list act on the selected row. A key reads the
+// lists outside a Computed, where the values are the runtime's own and no
+// tables.
+// parity: P-MANAGER-02
+#[tokio::test]
+async fn the_manager_opens_and_turns_off_the_plugin_its_list_selects() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let run =
+        json!({"type":"command.run","cwd":here,"name":"plugins","args":"installed worktrees"});
+    client.request(run).await.unwrap();
+
+    let state = |state: &'static str| {
+        move |m: &Value| {
+            let tree = tree(m).to_string();
+            tree.contains("worktrees") && tree.contains(state)
+        }
+    };
+    let mut list = view_until(&mut client, "manager/plugins#w", state("official")).await;
+    let view = list["view"].clone();
+    // Again when the list was drawn anew under the key.
+    for (key, opens) in [("enter", "manager/plugin#w"), ("d", "manager/plugins#w")] {
+        loop {
+            let press = json!({"type":"view.event","view":view,"node":[],"event":"key",
+                               "value":key,"rev":list["rev"]});
+            if client.request(press).await.unwrap()["stale"] != true {
+                break;
+            }
+            list = view_until(&mut client, "manager/plugins#w", |_| true).await;
+        }
+        let want = if key == "enter" {
+            "worktrees"
+        } else {
+            "disabled"
+        };
+        view_until(&mut client, opens, state(want)).await;
+    }
+}

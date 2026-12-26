@@ -433,18 +433,6 @@ impl Surfaces {
         Ok(())
     }
 
-    /// Renders decoration `id` of `plugin` again on every row it matches,
-    /// in every window, after its state changed: a patch, no unmount.
-    pub fn refresh_decoration(&self, plugin: &str, id: &str) {
-        let mut inner = self.inner();
-        if inner
-            .decorations
-            .contains_key(&(plugin.to_string(), id.to_string()))
-        {
-            show_all_rows(&mut inner);
-        }
-    }
-
     /// Removes decoration `id` of `plugin`: unmounted everywhere, and a
     /// `replace` it won goes to the next in line.
     pub fn remove_decoration(&self, plugin: &str, id: &str) {
@@ -576,10 +564,11 @@ impl Surfaces {
         }
     }
 
-    /// Renders the decorations of `row` again in every window on its
-    /// thread that has it, after decoration `of` was activated there. Row
-    /// ids repeat across threads (`user:1`), so the thread must match too.
-    pub(super) fn refresh_row_decorations(&self, of: &(String, String), row: &ChatRow) {
+    /// Renders the decorations of row `row` of thread `session_id` again
+    /// in every window on the thread that has it, after decoration `of`
+    /// was activated there, or its plugin drew it anew. Row ids repeat
+    /// across threads (`user:1`), so the thread must match too.
+    pub fn refresh_row_decorations(&self, of: &(String, String), session_id: &str, row: &str) {
         let mut inner = self.inner();
         if !inner.decorations.contains_key(of) {
             return;
@@ -593,8 +582,8 @@ impl Surfaces {
         } = &mut *inner;
         for window in windows.values_mut() {
             let found = (window.thread.as_ref())
-                .filter(|t| t.session_id == row.session_id)
-                .and_then(|t| t.rows.iter().find(|r| r.id == row.id))
+                .filter(|t| t.session_id == session_id)
+                .and_then(|t| t.rows.iter().find(|r| r.id == row))
                 .cloned();
             if let Some(found) = found {
                 show_row(window, &found, decorations, order, conflicts);
@@ -638,7 +627,7 @@ pub(super) fn activation(
     let of = of.clone();
     Some(Box::new(move |surfaces, conn_id| {
         activate(conn_id, &row);
-        surfaces.refresh_row_decorations(&of, &row);
+        surfaces.refresh_row_decorations(&of, &row.session_id, &row.id);
     }))
 }
 
