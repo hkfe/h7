@@ -6,7 +6,6 @@
 //! text forms are canonical and the accepted set matches an independent
 //! reference.
 
-use bytes::Bytes;
 use h7_kernel::{
     AddrPattern, Address, ChainError, ChainHead, Envelope, Grant, Hash, Kind, LogEntry, MsgId,
     MsgIdGen, PatternError, WorkspaceRef, entry_hash, genesis_hash, verify_chain,
@@ -457,7 +456,6 @@ pub fn id_text(data: &[u8]) {
         Ok(hash) => assert_eq!(hash.as_bytes().as_slice(), data),
         Err(_) => assert_ne!(data.len(), 32),
     }
-    let _ = Bytes::copy_from_slice(data);
 }
 
 // ---- message id generator ----------------------------------------------

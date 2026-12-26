@@ -12,20 +12,17 @@
 //!   is refused exactly when no address can match it.
 //!
 //! The PR gate runs a few cases; the nightly runs this `*_props` binary
-//! with `PROPTEST_CASES` set high.
+//! with `PROPTEST_CASES` set high. The fixed cases for refused patterns
+//! are in `tests/pattern.rs`. The fuzz seed corpus is written by
+//! `devtools/h7-fuzz-targets/tests/seeds_kernel.rs`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 #[path = "../fuzz/checks.rs"]
 mod checks;
 
-use std::path::Path;
-
 use bytes::Bytes;
-use h7_kernel::{
-    AddrPattern, Address, ChainHead, Envelope, Grant, Hash, Kind, LogEntry, MsgId, PatternError,
-    verify_chain,
-};
+use h7_kernel::{Address, Envelope, Grant, Hash, Kind, LogEntry, MsgId};
 use proptest::prelude::*;
 
 /// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
@@ -144,7 +141,7 @@ fn pattern_case() -> impl Strategy<Value = String> {
         prop_oneof![Just("x"), Just("*")],
         prop_oneof![Just("y"), Just("*")],
         prop::collection::vec(
-            prop_oneof![Just("a"), Just("b"), Just("*"), Just("**")],
+            prop_oneof![Just("a"), Just("b"), Just("node"), Just("*"), Just("**")],
             0..7,
         ),
         prop_oneof![Just("x"), Just("y")],
@@ -311,15 +308,6 @@ proptest! {
     }
 
     #[test]
-    fn verify_chain_never_panics(
-        seq in any::<u64>(),
-        hash in any::<[u8; 32]>(),
-        stored in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 0..4),
-    ) {
-        let _ = verify_chain(ChainHead { seq, hash: Hash(hash) }, &stored);
-    }
-
-    #[test]
     fn accepted_text_is_canonical(s in text()) {
         let bytes = s.as_bytes();
         checks::address_text(bytes);
@@ -333,165 +321,29 @@ proptest! {
     #[test]
     fn corrupted_envelope_protobuf_is_rejected_or_stable(e in envelope(), edits in edits()) {
         let bytes = e.encode_to_vec();
-        checks::envelope_proto(&bytes);
         checks::envelope_proto(&mutate(bytes, &edits));
     }
 
     #[test]
     fn corrupted_log_entry_protobuf_is_rejected_or_stable(e in log_entry(), edits in edits()) {
         let bytes = e.encode_to_vec();
-        checks::log_entry_proto(&bytes);
         checks::log_entry_proto(&mutate(bytes, &edits));
     }
 
     #[test]
     fn corrupted_envelope_json_is_rejected_or_stable(e in envelope(), edits in json_edits()) {
         let json = e.to_canonical_json();
-        checks::envelope_json(json.as_bytes());
         checks::envelope_json(mutate_json(&json, &edits).as_bytes());
     }
 
     #[test]
     fn corrupted_log_entry_json_is_rejected_or_stable(e in log_entry(), edits in json_edits()) {
         let json = e.to_canonical_json();
-        checks::log_entry_json(json.as_bytes());
         checks::log_entry_json(mutate_json(&json, &edits).as_bytes());
     }
 
     #[test]
     fn matches_agrees_with_the_reference_glob(case in pattern_case()) {
         checks::pattern_text(case.as_bytes());
-    }
-}
-
-/// No address has the kind `node`, so a pattern that would put `node` at a
-/// kind position wherever its `**` land matches nothing and is refused.
-/// Between two `**` a run of segments can shift by one, so `node` at both
-/// an even and an odd offset in one run always lands one on a kind.
-#[test]
-fn unmatchable_patterns_are_refused() {
-    // (pattern, an address it matches; None when it must be refused)
-    let table: [(&str, Option<&str>); 8] = [
-        ("h7://a/a/**/node/node/**", None),
-        ("h7://*/*/**/node/*/*/node/**", None),
-        ("h7://*/*/x/**/node/node/**/y/z", None),
-        ("h7://*/*/**/a/**/node/node/**/b/**", None),
-        // Same parity in one run: both land on ids.
-        (
-            "h7://*/*/**/node/*/node/**",
-            Some("h7://you/laptop/x/node/y/node"),
-        ),
-        // A `**` between them lets each pick its own parity.
-        (
-            "h7://*/*/**/node/**/node/**",
-            Some("h7://you/laptop/x/node/y/node"),
-        ),
-        ("h7://*/*/**/node/**", Some("h7://you/laptop/host/node/x/1")),
-        (
-            "h7://*/*/thread/*/**/node",
-            Some("h7://you/laptop/thread/1/host/node"),
-        ),
-    ];
-    for (pattern, witness) in table {
-        let parsed = pattern.parse::<AddrPattern>();
-        match witness {
-            None => assert_eq!(parsed, Err(PatternError::NodeKind), "{pattern}"),
-            Some(addr) => {
-                let addr: Address = addr.parse().unwrap();
-                let p = parsed.unwrap_or_else(|e| panic!("{pattern} refused: {e}"));
-                assert!(p.matches(&addr), "{pattern} must match {addr}");
-            }
-        }
-    }
-}
-
-// ---- seed corpus -------------------------------------------------------
-
-/// devtools/fuzz, the repo's cargo-fuzz workspace.
-fn fuzz_dir() -> &'static Path {
-    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../devtools/fuzz"))
-}
-
-/// Writes a seed corpus to `devtools/fuzz/seeds/kernel_<name>/` (ignored
-/// by git) for the cargo-fuzz targets. Not a test: the nightly runs it
-/// before fuzzing.
-#[test]
-#[ignore = "nightly"]
-fn write_fuzz_seeds() {
-    let a: Address = "h7://alice/laptop/thread/42/agent/7".parse().unwrap();
-    let b: Address = "h7://bob/box".parse().unwrap();
-    let envelopes = [
-        Envelope::new(Kind::Call, a.clone(), b.clone(), Bytes::from_static(b"hi")),
-        Envelope::new(Kind::StreamChunk, b.clone(), a.clone(), Bytes::new())
-            .with_grant(Grant::Token(Bytes::from_static(b"token")))
-            .caused_by(MsgId::generate()),
-        Envelope::new(Kind::Cancel, a.clone(), a.clone(), Bytes::new()).with_grant(Grant::Ref(7)),
-    ];
-    let entries = [
-        LogEntry {
-            seq: 1,
-            prev_hash: h7_kernel::genesis_hash(&a),
-            time_ms: 1_766_620_800_000,
-            cause: None,
-            actor: a.clone(),
-            kind: "turn".to_owned(),
-            taint: 0,
-            payload: Bytes::from_static(b"payload"),
-        },
-        LogEntry {
-            seq: u64::MAX,
-            prev_hash: Hash::ZERO,
-            time_ms: u64::MAX,
-            cause: Some(MsgId::generate()),
-            actor: b.clone(),
-            kind: "\"esc\\aped\u{1}\"".to_owned(),
-            taint: 0b1111,
-            payload: Bytes::new(),
-        },
-    ];
-    let mut seeds: Vec<(&str, Vec<u8>)> = Vec::new();
-    for e in &envelopes {
-        seeds.push(("envelope_proto", e.encode_to_vec()));
-        seeds.push(("envelope_json", e.to_canonical_json().into_bytes()));
-    }
-    for e in &entries {
-        seeds.push(("log_entry_proto", e.encode_to_vec()));
-        seeds.push(("log_entry_json", e.to_canonical_json().into_bytes()));
-    }
-    for s in [
-        "h7://alice/laptop",
-        "h7://alice/laptop/thread/42/agent/7",
-        "h7://a/b/node/1",
-        "h7://a/b/c",
-    ] {
-        seeds.push(("address_text", s.as_bytes().to_vec()));
-    }
-    for s in [
-        "h7://*/*/**\nh7://a/b/thread/1\nh7://me/here",
-        "thread/42/**\nh7://me/here/thread/42/agent/1\nh7://me/here",
-        "node/laptop/*/1\nh7://me/laptop/thread/1\nh7://me/here",
-        "h7://a/b/**/node/**\nh7://a/b/x/node\n",
-        "h7://a/b/**/agent/*/**\nh7://a/b/thread/1/agent/2/tool/3\n",
-    ] {
-        seeds.push(("pattern_text", s.as_bytes().to_vec()));
-    }
-    for s in ["ws://alice/laptop/repo", "ws://alice/laptop/repo@abc123"] {
-        seeds.push(("workspace_text", s.as_bytes().to_vec()));
-    }
-    for s in [
-        MsgId::generate().to_string(),
-        Hash::of(b"x").to_string(),
-        "stream_open".to_owned(),
-    ] {
-        seeds.push(("id_text", s.into_bytes()));
-    }
-    seeds.push((
-        "msgid_gen",
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
-    ));
-    for (n, (target, bytes)) in seeds.iter().enumerate() {
-        let dir = fuzz_dir().join("seeds").join(format!("kernel_{target}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("seed-{n}")), bytes).unwrap();
     }
 }

@@ -76,11 +76,12 @@ validator: `kernel_envelope_proto`, `kernel_log_entry_proto`,
 [server/kernel/fuzz/checks.rs](../../server/kernel/fuzz/checks.rs). The
 kernel's `tests/hostile_input_props.rs` runs the same checks under
 proptest: a few cases in the PR gate, many in the nightly. Fuzzing itself
-is nightly only. The ignored `write_fuzz_seeds` test writes a seed
-corpus for each target to `seeds/kernel_<name>/`:
+is nightly only. The ignored tests in
+[h7-fuzz-targets/tests/seeds_kernel.rs](../h7-fuzz-targets/tests/seeds_kernel.rs)
+write a seed corpus for each target to `seeds/kernel_<name>/`:
 
 ```
-cargo test -p h7-kernel --test hostile_input_props -- --ignored write_fuzz_seeds
+cargo test -p h7-fuzz-targets --test seeds_kernel -- --ignored
 cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-dir devtools/fuzz
 ```
 
