@@ -1084,6 +1084,116 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "update H7, or use another service",
         doc: "The schema declares the service, but this H7 build does not serve it yet.",
     },
+    // The thread system's codes (h7_threads::codes; Plan 9). h7/thread_exists
+    // is declared by the thread service schema (thread.toml), so it is not here.
+    ErrorSpec {
+        code: Code::new("h7/thread_not_created"),
+        title: "The thread does not exist yet",
+        next: "create the thread first, then send to it",
+        doc: "A message reached a thread address whose log has no thread.created entry. Threads are created by the threads service before anything is sent to them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_bad_message"),
+        title: "A thread got a message it cannot read",
+        next: "the sender and this server disagree on the message; update the client",
+        doc: "A letter carried a body that is neither a thread message nor a prompt reply. It was answered with this code and dropped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_session_failed"),
+        title: "The backend session did not start",
+        next: "check the backend is installed (h7 doctor), then send again",
+        doc: "Heating a thread starts its backend session (a CLI process or an API engine). It failed; the message that needed it was not sent. The source error names the backend's own code.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_state"),
+        title: "A thread's state could not be read",
+        next: "the thread rebuilds from its log on the next message; h7 log shows the entry",
+        doc: "The thread's snapshot or log could not be read while it woke. Bad entries are skipped and counted; a store failure restarts the actor, which rebuilds from its log.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_cool_failed"),
+        title: "Cooling a thread failed",
+        next: "the thread was stopped anyway; its next message resumes it",
+        doc: "The limits keeper cooled a thread: its backend session stopped but its warm state could not be saved, so the next heat resumes from the session id in its log.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_grant_failed"),
+        title: "A thread's grant could not be made",
+        next: "restart the server; if it stays, h7 log shows why the grant failed",
+        doc: "Threads re-mint their grant at wake from the node key and the limits chain in their log. Minting, attenuating or verifying failed, so the thread runs without a grant and the Warden refuses what it sends.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/approval_denied"),
+        title: "A tool call was denied",
+        next: "change the plugin rule that denied it, or run the tool yourself",
+        doc: "The approval gate denied a tool call: a plugin hook said no, the Warden refused the tool (tools, folder jail, budget), or nobody answered in time.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/rule_invalid"),
+        title: "An approval rule is not valid",
+        next: "fix the rule in config.toml [approvals] allow; h7 log shows which",
+        doc: "A rule names more than H7 keeps (a compound command, a wrapper, a protected folder, another MCP server's tool), or a scope rules cannot be saved in. It allows nothing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/rule_save_failed"),
+        title: "An approval rule could not be saved",
+        next: "the approval still counts for this session; check the disk, then approve again",
+        doc: "A folder or global rule chosen with don't ask again could not be written to H7_HOME/threads/rules.json.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/spawn_refused"),
+        title: "A child thread was refused",
+        next: "raise the parent's budget or concurrency, or wait for a child to finish",
+        doc: "The Warden refused a parent's spawn: its token or wall-clock budget ran out, or the child would be looser than the parent's grant. Spawns over the concurrency cap wait instead.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/helper_timeout"),
+        title: "A helper call waited too long",
+        next: "the helper call was dropped; it runs again on the next request",
+        doc: "A helper call (titles, summaries) did not get a slot within [limits] helper_timeout_s.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/hot_over_budget"),
+        title: "Running threads use more memory than allowed",
+        next: "stop a busy thread, or raise [limits] hot_memory_mb",
+        doc: "The hot set is over [limits] hot_memory_mb and every hot thread is in a turn or already cooling, so the limits keeper cannot cool more. It tries again every tick.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/keeper_lagging"),
+        title: "The limits keeper fell behind",
+        next: "nothing to do: tier changes catch up on the next tick",
+        doc: "Thread actors reported tier changes faster than the limits keeper read them; the oldest were counted and dropped.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/keeper_restarted"),
+        title: "The limits keeper restarted",
+        next: "nothing to do: the limits keeper restarted; h7 log shows the cause",
+        doc: "The limits keeper task panicked and was restarted with backoff; its tier book is rebuilt from the threads' next reports.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_trouble"),
+        title: "The store reported errors",
+        next: "check the disk under H7_HOME; h7 log shows the store error",
+        doc: "The log syncer or the index failed since the last check. Logs stay in memory until a sync succeeds; the index is rebuilt from logs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/thread_no_reply"),
+        title: "No reply from the thread",
+        next: "the thread may be busy or parked; send again, h7 log shows where the letter stopped",
+        doc: "A call to a thread, or to the placement actor, got no reply in time (the thread system waits 10 s by default). The letter may still be handled.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_wider"),
+        title: "The limits asked for are too wide",
+        next: "ask for limits within the sender's grant; a child can only narrow its parent's",
+        doc: "A thread create carried a limits chain that does not hold: a root level looser than the sender's verified grant, a child level looser than its parent's, or a parent chain that is not the parent's logged chain. Nothing was created.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/approval_timed_out"),
+        title: "An approval prompt timed out",
+        next: "nobody answered in time, so the tool was denied; send again and answer the prompt",
+        doc: "A tool approval prompt stayed open longer than [approvals] prompt_timeout_s (10 minutes by default); the tool call was denied and the prompt closed.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

@@ -1,0 +1,38 @@
+[package]
+name = "h7-threads"
+description = "H7 0.6.0 thread system: thread actors in a tree, approval gate, budgets, tiers, limits keeper, process pool."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../backends/contract" }
+h7-backend-runtime = { path = "../backends/runtime" }
+h7-config = { path = "../config" }
+h7-errors = { path = "../errors" }
+h7-identity = { path = "../identity" }
+h7-kernel = { path = "../kernel" }
+h7-services-api = { path = "../services/api" }
+h7-statetree = { path = "../statetree" }
+h7-store = { path = "../store" }
+h7-warden = { path = "../warden" }
+bytes.workspace = true
+dashmap.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+h7-backend-runtime = { path = "../backends/runtime", features = ["test-util"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
