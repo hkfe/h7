@@ -8,8 +8,10 @@ publish = false
 
 [dependencies]
 h7-errors = { path = "../../errors" }
+h7-services-api = { path = "../../services/api", features = ["luau"] }
 memchr.workspace = true
 mlua.workspace = true
+prost.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,6 +19,7 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+h7-services-gen = { path = "../../services/gen" }
 proptest.workspace = true
 tempfile.workspace = true
 

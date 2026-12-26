@@ -15,7 +15,32 @@ declare extern type H7 with
 	function GetService(self, name: "Tasks"): Tasks
 	function GetService(self, name: "Plugins"): Plugins
 	-- GENERATED: the h7:GetService overloads of Plan 5's luau/Global.d.luau
-	-- (none yet beyond the ones above)
+	-- for the real schema (Plugin is never handed out; Plugins is above)
+	function GetService(self, name: "Activity"): Activity
+	function GetService(self, name: "Approvals"): Approvals
+	function GetService(self, name: "Backends"): Backends
+	function GetService(self, name: "Catalog"): Catalog
+	function GetService(self, name: "Commands"): Commands
+	function GetService(self, name: "Config"): Config
+	function GetService(self, name: "Exec"): Exec
+	function GetService(self, name: "Files"): Files
+	function GetService(self, name: "Gateway"): Gateway
+	function GetService(self, name: "Git"): Git
+	function GetService(self, name: "History"): History
+	function GetService(self, name: "Limits"): Limits
+	function GetService(self, name: "Net"): Net
+	function GetService(self, name: "Notices"): Notices
+	function GetService(self, name: "Notify"): Notify
+	function GetService(self, name: "Prompt"): Prompt
+	function GetService(self, name: "Search"): Search
+	function GetService(self, name: "Secrets"): Secrets
+	function GetService(self, name: "Storage"): Storage
+	function GetService(self, name: "Thread"): Thread
+	function GetService(self, name: "Threads"): Threads
+	function GetService(self, name: "Tools"): Tools
+	function GetService(self, name: "Tree"): Tree
+	function GetService(self, name: "Usage"): Usage
+	function GetService(self, name: "Workspace"): Workspace
 
 	--- A scope that lives as long as the plugin: plugin-wide reactive state.
 	--- @since 2.0

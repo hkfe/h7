@@ -1926,9 +1926,12 @@ name = "h7-plugins-runtime"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
+ "h7-services-gen",
  "memchr",
  "mlua",
  "proptest",
+ "prost",
  "semver",
  "serde",
  "serde_json",

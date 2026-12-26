@@ -1116,6 +1116,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "h7:GetService names a service the plugin's manifest does not list.",
     },
     ErrorSpec {
+        code: Code::new("h7/stream_overrun"),
+        title: "A plugin did not keep up with a stream",
+        next: "read the stream with Next in a loop while it is open",
+        doc: "The plugin left a stream's queue full, so H7 closed the stream and told the service to stop. Nothing is retried.",
+    },
+    ErrorSpec {
         code: Code::new("h7/unavailable"),
         title: "The service exists but this build has no host for it",
         next: "update H7, or use another service",
