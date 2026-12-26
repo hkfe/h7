@@ -42,12 +42,12 @@ const REFUSED_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_"];
 /// not starting with `-` or `.` (it could pass for an option or be
 /// hidden). The 0.5 rule (`h7_core::run::bare`).
 pub fn bare(name: &str) -> bool {
-    let _ = name;
-    todo_bare()
-}
-
-fn todo_bare() -> bool {
-    true
+    let b = name.as_bytes();
+    !b.is_empty()
+        && b.len() <= 64
+        && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
 }
 
 /// The executable `name` names on `path`: only absolute entries (a
@@ -55,8 +55,22 @@ fn todo_bare() -> bool {
 /// stubs (`WindowsApps`) skipped, on Windows only an `.exe` (a `.cmd` or
 /// `.bat` would run through `cmd.exe`), elsewhere a file with an exec bit.
 pub fn find_on(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
-    let _ = (name, path);
-    None
+    if !bare(name) {
+        return None;
+    }
+    let file = if cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe") {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    std::env::split_paths(path?)
+        .filter(|dir| dir.is_absolute())
+        .filter(|dir| {
+            !dir.components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+        })
+        .map(|dir| dir.join(&file))
+        .find(|candidate| executable(candidate))
 }
 
 /// The executable `name` names on the server's `PATH` ([`find_on`]).
@@ -78,8 +92,8 @@ fn executable(path: &Path) -> bool {
 
 /// Whether the caller may not set variable `name` (any case).
 pub fn refused_env(name: &str) -> bool {
-    let _ = (name, REFUSED_ENV, REFUSED_PREFIXES);
-    false
+    let upper = name.to_ascii_uppercase();
+    REFUSED_ENV.contains(&upper.as_str()) || REFUSED_PREFIXES.iter().any(|p| upper.starts_with(p))
 }
 
 /// Why the caller's variables cannot be given to a program, if they
@@ -89,7 +103,17 @@ pub fn check_env<'a, I>(env: I) -> Result<(), String>
 where
     I: IntoIterator<Item = (&'a String, &'a String)>,
 {
-    let _ = env.into_iter().count();
+    for (name, value) in env {
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return Err(format!("Env {name:?} is not a variable"));
+        }
+        if refused_env(name) {
+            return Err(format!(
+                "Env {name} cannot be set for a program: PATH, PATHEXT, the loader's, \
+                 the interpreters' startup and git's variables would make it run other code"
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -97,7 +121,11 @@ where
 /// [`DEFAULT_TIMEOUT_MS`], more than [`MAX_TIMEOUT_MS`] is cut to it, and
 /// zero is no limit a run can have (`None`, an `h7/bad_argument`).
 pub fn time_limit(ms: Option<u32>) -> Option<u32> {
-    ms
+    match ms {
+        None => Some(DEFAULT_TIMEOUT_MS),
+        Some(0) => None,
+        Some(ms) => Some(ms.min(MAX_TIMEOUT_MS)),
+    }
 }
 
 #[cfg(test)]
@@ -194,12 +222,18 @@ mod tests {
         mark_executable(&dir.join(exe));
         // The same folder, spelled from the current one.
         let cwd = std::env::current_dir().unwrap();
-        let ups = cwd.components().filter(|c| matches!(c, Component::Normal(_))).count();
+        let ups = cwd
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count();
         let mut relative = PathBuf::new();
         for _ in 0..ups {
             relative.push("..");
         }
-        relative.extend(dir.components().filter(|c| matches!(c, Component::Normal(_))));
+        relative.extend(
+            dir.components()
+                .filter(|c| matches!(c, Component::Normal(_))),
+        );
         assert!(relative.is_relative());
         let path = std::env::join_paths([&relative]).unwrap();
         if relative.join(exe).is_file() {
@@ -242,13 +276,24 @@ mod tests {
         ] {
             assert!(refused_env(name), "{name}");
         }
-        for name in ["HOME", "H7_X", "LANG", "PATHS", "ENVIRONMENT", "GITHUB_TOKEN", "OLD_PWD"] {
+        for name in [
+            "HOME",
+            "H7_X",
+            "LANG",
+            "PATHS",
+            "ENVIRONMENT",
+            "GITHUB_TOKEN",
+            "OLD_PWD",
+        ] {
             assert!(!refused_env(name), "{name}");
         }
     }
 
     fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
     }
 
     #[test]
