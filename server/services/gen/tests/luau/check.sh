@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Loads the golden .d.luau bundle and Global.d.luau in luau-lsp (pinned in
+# Usage: check.sh <generated dir>, the --out folder of an h7-services-gen run.
+# Loads its .d.luau bundle and Global.d.luau in luau-lsp (pinned in
 # tools/plugin-toolchain.toml, as CI's luau job does) with the real
 # apis/_shared/Core.d.luau plus stream.d.luau, and type-checks uses.luau
-# against them. Linux devbox or CI only.
+# against them. Linux only (the nightly job runs it).
 set -euo pipefail
+gen="$(cd "${1:?usage: check.sh <generated dir>}" && pwd)"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/../../../../.." && pwd)"
 work="$(mktemp -d)"
@@ -21,7 +23,7 @@ chmod +x "$work/luau-lsp"
   --platform=standard \
   --definitions="$root/apis/_shared/Core.d.luau" \
   --definitions="$here/stream.d.luau" \
-  --definitions="$here/../golden/luau/h7-services.d.luau" \
-  --definitions="$here/../golden/luau/Global.d.luau" \
+  --definitions="$gen/luau/h7-services.d.luau" \
+  --definitions="$gen/luau/Global.d.luau" \
   "$here/uses.luau"
 echo "luau-lsp: the generated definitions load and uses.luau type-checks"

@@ -193,17 +193,47 @@ pub fn render_error(e: &GenError) -> String {
     s
 }
 
-/// The value after `flag`; a missing value or another flag is an error.
-fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
-    match args.next() {
-        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
-        _ => Err(format!("`{flag}` needs a value\n{USAGE}")),
+/// Why the CLI arguments do not parse. Its text is the message to print;
+/// every variant ends with (or is) the usage line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgsError {
+    /// `--help`, or a required flag is missing.
+    Usage,
+    NeedsValue(&'static str),
+    UnknownArgument(String),
+    WriteLockAndCheck,
+}
+
+impl std::fmt::Display for ArgsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage => return f.write_str(USAGE),
+            Self::NeedsValue(flag) => write!(f, "`{flag}` needs a value")?,
+            Self::UnknownArgument(arg) => write!(f, "unknown argument `{arg}`")?,
+            Self::WriteLockAndCheck => {
+                f.write_str("`--write-lock` and `--check` cannot be combined")?;
+            }
+        }
+        write!(f, "\n{USAGE}")
     }
 }
 
-/// Parses the CLI arguments (without the program name). The error is the
-/// message to print.
-pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+impl std::error::Error for ArgsError {}
+
+/// The value after `flag`; a missing value or another flag is an error.
+fn value(
+    args: &mut impl Iterator<Item = String>,
+    flag: &'static str,
+) -> Result<PathBuf, ArgsError> {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
+        _ => Err(ArgsError::NeedsValue(flag)),
+    }
+}
+
+/// Parses the CLI arguments (without the program name). The error's text
+/// is the message to print.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
     let (mut schema, mut lock, mut out) = (None, None, None);
     let (mut write_lock, mut check, mut luau) = (false, false, true);
     let mut args = args.into_iter();
@@ -215,19 +245,17 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             "--write-lock" => write_lock = true,
             "--check" => check = true,
             "--no-luau" => luau = false,
-            "-h" | "--help" => return Err(USAGE.to_string()),
-            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+            "-h" | "--help" => return Err(ArgsError::Usage),
+            other => return Err(ArgsError::UnknownArgument(other.to_string())),
         }
     }
     if write_lock && check {
-        return Err(format!(
-            "`--write-lock` and `--check` cannot be combined\n{USAGE}"
-        ));
+        return Err(ArgsError::WriteLockAndCheck);
     }
     Ok(Options {
-        schema: schema.ok_or_else(|| USAGE.to_string())?,
-        lock: lock.ok_or_else(|| USAGE.to_string())?,
-        out: out.ok_or_else(|| USAGE.to_string())?,
+        schema: schema.ok_or(ArgsError::Usage)?,
+        lock: lock.ok_or(ArgsError::Usage)?,
+        out: out.ok_or(ArgsError::Usage)?,
         write_lock,
         check,
         rust: RustOptions { luau },

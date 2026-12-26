@@ -89,6 +89,19 @@ pub const KNOWN_DIVERGENCES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Fixtures neither parser has events for in this harness, each with the
+/// [`KNOWN_DIVERGENCES`] entry that says why. The per-fixture "events were
+/// compared" check skips them (and checks they stay silent).
+pub const SILENT_FIXTURES: &[(&str, &str)] = &[(
+    // One `control_response` to `initialize`. The harness never sends
+    // `initialize` (0.5 kept it crate-private), so both parsers read it as
+    // an answer to no request and say nothing. Plan 6A Task 10: "the models
+    // in the awaited `initialize` answer come out as `ModelsOffered`";
+    // `the_initialize_answer_offers_its_models` covers that path.
+    "server/h7-claude/tests/fixtures/initialize_models.jsonl",
+    "models_offered",
+)];
+
 /// The codes a parser may put on a warning or an error.
 const KNOWN_CODES: &[&str] = &[
     codes::BAD_LINE,

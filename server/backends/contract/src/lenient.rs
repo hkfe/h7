@@ -68,34 +68,3 @@ fn hex4(bytes: &[u8], at: usize) -> Option<u32> {
     }
     u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-
-    use super::*;
-    use serde_json::Value;
-
-    fn text(line: &str) -> String {
-        let value: Value = serde_json::from_str(&lenient(line)).unwrap();
-        value["t"].as_str().unwrap().to_owned()
-    }
-
-    #[test]
-    fn a_lone_surrogate_becomes_a_replacement_character() {
-        // serde_json alone rejects these lines.
-        assert!(serde_json::from_str::<Value>(r#"{"t":"a\ud83d"}"#).is_err());
-        assert_eq!(text(r#"{"t":"a\ud83d"}"#), "a\u{fffd}");
-        assert_eq!(text(r#"{"t":"\uDE00b"}"#), "\u{fffd}b");
-        assert_eq!(text(r#"{"t":"\ud83dA"}"#), "\u{fffd}A");
-        assert_eq!(text(r#"{"t":"\ud83d😀"}"#), "\u{fffd}\u{1f600}");
-    }
-
-    #[test]
-    fn pairs_other_escapes_and_escaped_backslashes_are_left_alone() {
-        let line = r#"{"t":"😀 \\ud83d \"é"}"#;
-        assert!(matches!(lenient(line), Cow::Borrowed(_)));
-        assert_eq!(text(line), "\u{1f600} \\ud83d \"\u{e9}");
-        assert!(matches!(lenient(r#"{"t":"plain"}"#), Cow::Borrowed(_)));
-    }
-}

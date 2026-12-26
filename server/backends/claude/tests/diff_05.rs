@@ -10,6 +10,9 @@
 //! and cut anywhere, against a reference framing that feeds 0.5. Neither
 //! parser may panic.
 //!
+//! Every test here is heavy and runs nightly only (`#[ignore = "nightly"]`);
+//! the proptest cases follow `PROPTEST_CASES` (default 32, nightly 20000).
+//!
 //! `h7-claude` and `h7-backend` are dev-dependencies only: this file goes
 //! when the 0.5 crates do.
 
@@ -35,7 +38,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use serde_json::{Value, json};
 
-use canon::KNOWN_DIVERGENCES;
+use canon::{KNOWN_DIVERGENCES, SILENT_FIXTURES};
 use fixtures::Fixture;
 use mutate::{KINDS, Kind, Rng, Step};
 use pair::{CLOCKS, CTORS, Ctor, MAX, Pair, Setup};
@@ -96,6 +99,7 @@ fn random_cuts(len: usize, rng: &mut Rng) -> Vec<usize> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_fixtures_are_all_there() {
     let recorded = fixtures::recorded();
     let scenarios = fixtures::scenarios();
@@ -114,6 +118,7 @@ fn the_fixtures_are_all_there() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_fixture_matches_line_by_line() {
     let mut folded: BTreeMap<&str, usize> = BTreeMap::new();
     let mut compared = 0;
@@ -127,7 +132,17 @@ fn every_fixture_matches_line_by_line() {
                 *folded.entry(name).or_default() += n;
             }
         }
-        assert!(in_fixture > 0, "{}: no 0.5 events compared", fixture.name);
+        match SILENT_FIXTURES
+            .iter()
+            .find(|(name, _)| *name == fixture.name)
+        {
+            // Silent here by design (see `SILENT_FIXTURES`): still silent.
+            Some((_, why)) => {
+                assert_eq!(in_fixture, 0, "{}: listed as silent ({why})", fixture.name);
+                *folded.entry(*why).or_default() += 1;
+            }
+            None => assert!(in_fixture > 0, "{}: no 0.5 events compared", fixture.name),
+        }
         compared += in_fixture;
     }
     eprintln!(
@@ -148,6 +163,7 @@ fn every_fixture_matches_line_by_line() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_fixture_matches_as_a_stream_however_cut() {
     for fixture in corpus() {
         let bytes = &fixture.bytes;
@@ -179,6 +195,7 @@ fn every_fixture_matches_as_a_stream_however_cut() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn each_synthetic_line_matches_alone() {
     for setup in pair::setups() {
         for line in synthetic::LINES {
@@ -191,6 +208,7 @@ fn each_synthetic_line_matches_alone() {
 /// Every line cut at every byte (a cut inside a character becomes U+FFFD,
 /// as the line buffer reads it), each followed by the whole line.
 #[test]
+#[ignore = "nightly"]
 fn every_line_truncated_at_every_byte() {
     for fixture in corpus() {
         let mut pair = Pair::new(setup(), t15());
@@ -209,6 +227,7 @@ fn every_line_truncated_at_every_byte() {
 /// A truncated last line, without its newline, through the stream parser
 /// (sampled offsets: every byte of every fixture is the test above).
 #[test]
+#[ignore = "nightly"]
 fn a_stream_that_ends_mid_line_matches() {
     for fixture in corpus() {
         let bytes = &fixture.bytes;
@@ -242,6 +261,7 @@ fn each_line_variant(variants: impl Fn(&Value) -> Vec<Vec<u8>>) {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_field_dropped() {
     each_line_variant(|value| {
         (mutate::paths(value).iter())
@@ -255,6 +275,7 @@ fn every_field_dropped() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_value_of_another_type() {
     each_line_variant(|value| {
         let mut out = Vec::new();
@@ -280,6 +301,7 @@ fn every_value_of_another_type() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn unknown_types_subtypes_blocks_and_parents() {
     each_line_variant(|value| {
         let mut out = Vec::new();
@@ -337,6 +359,7 @@ fn unknown_types_subtypes_blocks_and_parents() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn keys_and_arrays_in_any_order() {
     each_line_variant(|value| {
         let mut out: Vec<Vec<u8>> = (0..6)
@@ -358,6 +381,7 @@ fn keys_and_arrays_in_any_order() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn lone_surrogates_and_escapes() {
     each_line_variant(|value| {
         (0..24)
@@ -371,6 +395,7 @@ fn lone_surrogates_and_escapes() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn duplicated_lines_crlf_bom_and_blank_lines() {
     for fixture in corpus() {
         let lines = fixture.lines();
@@ -419,6 +444,7 @@ fn duplicated_lines_crlf_bom_and_blank_lines() {
 /// Lines of every length around small limits, cut at random: each over
 /// the limit is one coded warning, each under it parses as 0.5 parses it.
 #[test]
+#[ignore = "nightly"]
 fn line_limits_hold_however_the_stream_is_cut() {
     for fixture in corpus() {
         let bytes = &fixture.bytes;
@@ -450,6 +476,7 @@ fn text_line(len: usize) -> Vec<u8> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_line_over_the_default_limit_is_one_warning() {
     let max = LineBuffer::DEFAULT_MAX;
     let mut bytes = Vec::new();
@@ -490,6 +517,7 @@ fn a_line_over_the_default_limit_is_one_warning() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_constants_are_0_5s() {
     assert_eq!(QUESTION_TOOL, h7_backend::QUESTION_TOOL);
     assert_eq!(QUESTION_TOOL, h7_claude::QUESTION_TOOL);
@@ -501,6 +529,7 @@ fn the_constants_are_0_5s() {
 /// (0.5 kept it crate-private). The awaited answer offers the models it
 /// lists; the rest of the stream then matches 0.5.
 #[test]
+#[ignore = "nightly"]
 fn the_initialize_answer_offers_its_models() {
     let fixture = fixtures::recorded()
         .into_iter()
@@ -614,11 +643,12 @@ fn mutated_lines(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     /// Mutated fixtures: both parsers agree line by line and as a stream
     /// cut anywhere, and neither panics.
     #[test]
+    #[ignore = "nightly"]
     fn mutated_streams_match(
         fixture in 0usize..64,
         picks in prop::collection::vec((any::<Index>(), 0usize..KINDS.len(), any::<u64>()), 1..4),
@@ -645,6 +675,7 @@ proptest! {
 
     /// Random bytes and random JSON lines: no panic, the same events.
     #[test]
+    #[ignore = "nightly"]
     fn random_lines_match(
         raw in prop::collection::vec(any::<u8>(), 0..300),
         value in any_json(),
@@ -663,6 +694,7 @@ proptest! {
 
     /// Typed lines with random JSON where each part goes.
     #[test]
+    #[ignore = "nightly"]
     fn random_values_in_known_shapes_match(
         kind in prop::sample::select(mutate::TYPE_NAMES.to_vec()),
         subtype in prop::sample::select(mutate::SUBTYPE_NAMES.to_vec()),
@@ -683,6 +715,8 @@ proptest! {
     }
 
     #[test]
+
+    #[ignore = "nightly"]
     fn content_text_is_0_5s(value in any_json()) {
         prop_assert_eq!(h7_backend_claude::content_text(&value), h7_claude::content_text(&value));
     }
