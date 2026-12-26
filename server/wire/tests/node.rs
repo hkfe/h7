@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_identity::{KeyKind, Keypair};
-use h7_kernel::{Address, Envelope};
+use h7_kernel::{Address, Envelope, Grant};
 use h7_wire::handshake::{LocalHello, dial_handshake};
 use h7_wire::inbox::Deliver;
 use h7_wire::link::{LinkCtx, LinkState, run_link};
@@ -260,4 +260,129 @@ async fn a_client_links_with_its_own_key_and_gets_replies_by_address() {
     assert_eq!(err.code(), "h7/wire_no_route");
     link.abort();
     server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_known_address_with_another_key_is_refused() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let nb = node("b", &mem, Collect::new(), |_| {});
+    // Same address as nb, a different key.
+    let impostor = node("b", &mem, Collect::new(), |_| {});
+    na.connect(&nb.listen("mem:b").await.unwrap())
+        .await
+        .unwrap();
+    let err = na
+        .connect(&impostor.listen("mem:b2").await.unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "h7/wire_peer_key");
+    let peers = na.peers();
+    assert_eq!(peers.len(), 1);
+    na.shutdown().await;
+    nb.shutdown().await;
+    impostor.shutdown().await;
+}
+
+#[tokio::test]
+async fn sending_a_grant_reference_is_a_protocol_error() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let env =
+        numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/thread/2"), 0).with_grant(Grant::Ref(7));
+    assert_eq!(na.send(env).unwrap_err().code(), "h7/wire_protocol");
+}
+
+#[tokio::test]
+async fn a_full_queue_to_a_down_link_is_peer_down() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |c| c.wire.submit_buffer = 2);
+    let nb = node("b", &mem, Collect::new(), |_| {});
+    na.connect(&nb.listen("mem:b").await.unwrap())
+        .await
+        .unwrap();
+    nb.shutdown().await;
+    let (from, to) = (a("h7://o/a/thread/1"), a("h7://o/b/thread/2"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let mut seq = 0;
+    loop {
+        match na.send(numbered(&from, &to, seq)) {
+            Err(e) if e.code() == "h7/wire_peer_down" => break,
+            Ok(()) | Err(WireError::Busy { .. }) => {}
+            Err(e) => panic!("{e}"),
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "never answered peer_down"
+        );
+        seq += 1;
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    na.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_dialing_side_refuses_a_peer_it_does_not_admit() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |c| {
+        c.admit = Arc::new(|_: &Peer| false)
+    });
+    let nb = node("b", &mem, Collect::new(), |_| {});
+    let err = na
+        .connect(&nb.listen("mem:b").await.unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "h7/wire_not_admitted");
+    assert!(na.peers().is_empty());
+    na.shutdown().await;
+    nb.shutdown().await;
+}
+
+#[tokio::test]
+async fn listen_and_connect_after_shutdown_are_closed() {
+    let mem = Arc::new(MemTransport::new(64));
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let nb = node("b", &mem, Collect::new(), |_| {});
+    let ep = nb.listen("mem:b").await.unwrap();
+    na.shutdown().await;
+    assert_eq!(na.connect(&ep).await.unwrap_err().code(), "h7/wire_closed");
+    assert_eq!(
+        na.listen("mem:a").await.unwrap_err().code(),
+        "h7/wire_closed"
+    );
+    assert!(nb.peers().is_empty());
+    nb.shutdown().await;
+}
+
+#[tokio::test]
+async fn connections_past_the_handshake_limit_are_dropped() {
+    let mem = Arc::new(MemTransport::new(64));
+    let nb = node("b", &mem, Collect::new(), |c| {
+        c.wire.max_handshakes = 1;
+        c.wire.handshake_timeout = Duration::from_secs(600);
+    });
+    nb.listen("mem:b").await.unwrap();
+    // Holds the only handshake slot: it never says hello.
+    let silent = mem.dial("b").await.unwrap();
+    // Let the listener take the silent connection first.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut extra = mem.dial("b").await.unwrap();
+    let end = tokio::time::timeout(Duration::from_secs(10), extra.rx.recv())
+        .await
+        .expect("the extra connection is dropped at once");
+    assert!(matches!(end, Ok(None)));
+    // Once the silent connection goes away, its slot is free again.
+    drop(silent);
+    let na = node("a", &mem, Collect::new(), |_| {});
+    let mut linked = false;
+    for _ in 0..200 {
+        if na.connect("mem:b").await.is_ok() {
+            linked = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(linked, "the handshake slot was never released");
+    na.shutdown().await;
+    nb.shutdown().await;
 }
