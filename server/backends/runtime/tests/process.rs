@@ -1,0 +1,485 @@
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::time::{Duration, Instant};
+
+use h7_backend_contract::rpc::RpcResponse;
+use h7_backend_contract::{BackendEvent, EventBody, TurnStatus, Usage};
+use h7_backend_runtime::process::{CliEngine, ProcessOptions};
+use h7_backend_runtime::{
+    CliDriver, DriverError, Engine, EngineError, Input, LaunchSpec, Reaction, RpcOutbox, Sent,
+    SessionEvent, SessionStart, codes,
+};
+use h7_warden::Vault;
+use tokio::sync::mpsc::Receiver;
+
+/// A driver over `sh -c <script>`: stdout lines `text:<t>` are text,
+/// `turn` opens a turn, `end` ends it; a user message is written as is.
+struct ShDriver {
+    script: String,
+    buf: Vec<u8>,
+    ask_on_hello: bool,
+}
+
+fn sh(script: &str) -> Box<ShDriver> {
+    Box::new(ShDriver {
+        script: script.into(),
+        buf: Vec::new(),
+        ask_on_hello: false,
+    })
+}
+
+fn ended(status: TurnStatus) -> EventBody {
+    EventBody::TurnEnded {
+        status,
+        usage: Usage::default(),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: None,
+        duration_ms: 0,
+    }
+}
+
+impl CliDriver for ShDriver {
+    fn launch(&self) -> Result<LaunchSpec, DriverError> {
+        let mut spec = LaunchSpec::new("sh", "/");
+        spec.args = vec!["-c".into(), self.script.clone()];
+        Ok(spec)
+    }
+
+    fn hello(&mut self, rpc: &mut RpcOutbox) -> Vec<String> {
+        if self.ask_on_hello {
+            vec![rpc.request("ping", serde_json::json!({})).1]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent> {
+        self.buf.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(at) = self.buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=at).collect();
+            let line = String::from_utf8_lossy(&line).trim().to_owned();
+            let body = match line.as_str() {
+                "turn" => EventBody::TurnStarted,
+                "end" => ended(TurnStatus::Completed),
+                l => match l.strip_prefix("text:") {
+                    Some(t) => EventBody::Text { text: t.into() },
+                    None => continue,
+                },
+            };
+            out.push(BackendEvent::main(body));
+        }
+        out
+    }
+
+    fn finish(&mut self) -> Vec<BackendEvent> {
+        Vec::new()
+    }
+
+    fn take_lines(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn take_responses(&mut self) -> Vec<RpcResponse> {
+        Vec::new()
+    }
+
+    fn on_response(
+        &mut self,
+        _sent: Sent,
+        _response: RpcResponse,
+        _rpc: &mut RpcOutbox,
+    ) -> Reaction {
+        Reaction::default()
+    }
+
+    fn input(&mut self, input: Input, _rpc: &mut RpcOutbox) -> Result<Reaction, DriverError> {
+        match input {
+            Input::User { text, .. } => Ok(Reaction::lines(vec![text])),
+            _ => Err(DriverError::Unsupported("anything but text")),
+        }
+    }
+}
+
+fn options() -> ProcessOptions {
+    ProcessOptions {
+        stall: Duration::from_millis(150),
+        tick: Duration::from_millis(20),
+        ..ProcessOptions::default()
+    }
+}
+
+fn start(driver: Box<ShDriver>) -> (CliEngine, Receiver<SessionEvent>) {
+    CliEngine::spawn(
+        driver,
+        &SessionStart::new("sh", "/"),
+        &Vault::new(),
+        options(),
+    )
+    .unwrap()
+}
+
+async fn next_body(events: &mut Receiver<SessionEvent>) -> EventBody {
+    match tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap()
+    {
+        SessionEvent::Backend(e) => e.body,
+        SessionEvent::Exited { .. } => panic!("exited early"),
+    }
+}
+
+async fn rest(events: &mut Receiver<SessionEvent>) -> Vec<SessionEvent> {
+    let mut out = Vec::new();
+    while let Ok(Some(e)) = tokio::time::timeout(Duration::from_secs(5), events.recv()).await {
+        out.push(e);
+    }
+    out
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_goes_to_stdin_and_output_comes_back_as_events() {
+    let (engine, mut events) = start(sh("while read l; do echo \"text:$l\"; done"));
+    assert!(engine.pid().is_some());
+    engine
+        .send(Input::User {
+            text: "hi".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        next_body(&mut events).await,
+        EventBody::Text { text: "hi".into() }
+    );
+    let refused = engine.send(Input::Interrupt).await.unwrap_err();
+    assert!(matches!(
+        refused,
+        EngineError::Driver(DriverError::Unsupported(_))
+    ));
+    let end = Box::new(engine).stop(Duration::from_secs(2)).await;
+    assert_eq!(end.session_id, None);
+    let tail = rest(&mut events).await;
+    // sh sees stdin close and exits by itself within the grace: code 0, no kill.
+    assert!(
+        matches!(
+            tail.last(),
+            Some(SessionEvent::Exited {
+                code: Some(0),
+                expected: true,
+                ..
+            })
+        ),
+        "{tail:?}"
+    );
+    assert!(
+        !tail.iter().any(
+            |e| matches!(e, SessionEvent::Backend(b) if matches!(b.body, EventBody::Notice { .. }))
+        ),
+        "a stop is not an error: {tail:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_is_a_coded_error_with_the_last_stderr_line() {
+    let (_engine, mut events) = start(sh("echo text:boom; echo 'it broke' >&2; exit 3"));
+    let all = rest(&mut events).await;
+    let bodies: Vec<&EventBody> = all
+        .iter()
+        .filter_map(|e| match e {
+            SessionEvent::Backend(b) => Some(&b.body),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        bodies[0],
+        &EventBody::Text {
+            text: "boom".into()
+        }
+    );
+    assert!(bodies.iter().any(|b| matches!(b, EventBody::Notice { code: Some(code), text, .. } if code == codes::EXITED && text.contains("it broke") && text.contains('3'))), "{bodies:?}");
+    match all.last() {
+        Some(SessionEvent::Exited {
+            code,
+            expected,
+            stderr_tail,
+        }) => {
+            assert_eq!((*code, *expected), (Some(3), false));
+            assert!(stderr_tail.contains("it broke"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_open_turn_is_ended_when_the_process_dies() {
+    let (_engine, mut events) = start(sh("echo turn; echo text:half; exit 1"));
+    let all = rest(&mut events).await;
+    assert!(
+        all.iter()
+            .any(|e| matches!(e, SessionEvent::Backend(b) if b.body == ended(TurnStatus::Failed))),
+        "{all:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_polled_late_still_gives_the_cli_its_grace() {
+    // The stop is asked when `stop` is called, not when its future is first
+    // polled: dropping the engine in between must not read as a drop (kill).
+    let (engine, mut events) = start(sh(
+        "while read l; do :; done; sleep 0.2; echo text:bye; exit 0",
+    ));
+    let stopping = Box::new(engine).stop(Duration::from_secs(2));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    stopping.await;
+    let tail = rest(&mut events).await;
+    assert!(
+        tail.iter().any(
+            |e| matches!(e, SessionEvent::Backend(b) if b.body == EventBody::Text { text: "bye".into() })
+        ),
+        "{tail:?}"
+    );
+    assert!(
+        matches!(
+            tail.last(),
+            Some(SessionEvent::Exited {
+                code: Some(0),
+                expected: true,
+                ..
+            })
+        ),
+        "{tail:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_handed_to_another_task_still_gives_the_cli_its_grace() {
+    let (engine, mut events) = start(sh(
+        "while read l; do :; done; sleep 0.2; echo text:bye; exit 0",
+    ));
+    let stopping = tokio::spawn(Box::new(engine).stop(Duration::from_secs(2)));
+    stopping.await.unwrap();
+    let tail = rest(&mut events).await;
+    assert!(
+        matches!(
+            tail.last(),
+            Some(SessionEvent::Exited {
+                code: Some(0),
+                expected: true,
+                ..
+            })
+        ),
+        "{tail:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_kills_a_process_that_ignores_its_closed_stdin() {
+    let (engine, mut events) = start(sh("trap '' TERM HUP; while true; do sleep 1; done"));
+    let started = Instant::now();
+    Box::new(engine).stop(Duration::from_millis(200)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    let tail = rest(&mut events).await;
+    assert!(matches!(
+        tail.last(),
+        Some(SessionEvent::Exited { expected: true, .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_request_is_reported_stalled_once() {
+    let mut driver = sh("cat > /dev/null");
+    driver.ask_on_hello = true;
+    let (engine, mut events) = start(driver);
+    let body = next_body(&mut events).await;
+    assert!(
+        matches!(&body, EventBody::Notice { code: Some(code), text, .. } if code == codes::STALLED && text.contains("ping")),
+        "{body:?}"
+    );
+    let more = tokio::time::timeout(Duration::from_millis(400), events.recv()).await;
+    assert!(more.is_err(), "told once: {more:?}");
+    Box::new(engine).stop(Duration::from_millis(500)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sending_to_an_ended_process_is_gone() {
+    let (engine, mut events) = start(sh("exit 0"));
+    rest(&mut events).await;
+    let err = engine
+        .send(Input::User {
+            text: "late".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Gone));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_input_never_stops_the_reading_of_output() {
+    // The CLI writes more than a pipe holds before it reads stdin, while H7
+    // writes a line larger than a pipe holds: neither side may wait on the other.
+    let script = "i=0; while [ $i -lt 20000 ]; do echo text:$i; i=$((i+1)); done; read l; echo text:got-${#l}";
+    let (engine, mut events) = start(sh(script));
+    // Events are read while the input is sent: the run loop waits on a full
+    // event channel (backpressure), so a consumer that awaits `send` before
+    // reading events can wait on itself.
+    let sending = engine.send(Input::User {
+        text: "x".repeat(200_000),
+        images: vec![],
+    });
+    let reading = async {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "stdin and stdout waited on each other"
+            );
+            if next_body(&mut events).await
+                == (EventBody::Text {
+                    text: "got-200000".into(),
+                })
+            {
+                break;
+            }
+        }
+    };
+    let (sent, ()) = tokio::time::timeout(Duration::from_secs(40), async {
+        tokio::join!(sending, reading)
+    })
+    .await
+    .expect("stdin and stdout waited on each other");
+    sent.unwrap();
+    Box::new(engine).stop(Duration::from_millis(500)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_returns_when_nobody_reads_the_events() {
+    let small = ProcessOptions {
+        channel: 2,
+        ..options()
+    };
+    let (engine, _unread) = CliEngine::spawn(
+        sh("while true; do echo text:flood; done"),
+        &SessionStart::new("sh", "/"),
+        &Vault::new(),
+        small,
+    )
+    .unwrap();
+    // The channel fills and the run loop waits on it.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let stopped = tokio::time::timeout(
+        Duration::from_secs(6),
+        Box::new(engine).stop(Duration::from_millis(200)),
+    )
+    .await;
+    assert!(stopped.is_ok(), "stop waited for a reader that never came");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn input_after_the_cli_closed_its_stdin_is_gone() {
+    let (engine, mut events) = start(sh("exec 0<&-; echo text:closed; sleep 5"));
+    assert_eq!(
+        next_body(&mut events).await,
+        EventBody::Text {
+            text: "closed".into()
+        }
+    );
+    // The first may be queued before the writer finds the pipe broken: then
+    // its loss is told, not silent.
+    let first = engine
+        .send(Input::User {
+            text: "first".into(),
+            images: vec![],
+        })
+        .await;
+    match first {
+        Ok(()) => {
+            let body = next_body(&mut events).await;
+            assert!(
+                matches!(&body, EventBody::Notice { code: Some(code), text, .. } if code == codes::INPUT_REFUSED && text.contains("1 message")),
+                "{body:?}"
+            );
+        }
+        Err(err) => assert!(matches!(err, EngineError::Gone), "{err:?}"),
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let err = engine
+        .send(Input::User {
+            text: "second".into(),
+            images: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Gone), "{err:?}");
+    Box::new(engine).stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_program_that_cannot_start_is_a_spawn_error() {
+    let driver = Box::new(MissingDriver(sh("")));
+    let err = CliEngine::spawn(
+        driver,
+        &SessionStart::new("x", "/"),
+        &Vault::new(),
+        options(),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.code(), codes::SPAWN_FAILED);
+}
+
+/// A ShDriver whose program does not exist.
+struct MissingDriver(Box<ShDriver>);
+
+impl CliDriver for MissingDriver {
+    fn launch(&self) -> Result<LaunchSpec, DriverError> {
+        Ok(LaunchSpec::new("/definitely/not/here", "/"))
+    }
+    fn hello(&mut self, rpc: &mut RpcOutbox) -> Vec<String> {
+        self.0.hello(rpc)
+    }
+    fn feed(&mut self, bytes: &[u8]) -> Vec<BackendEvent> {
+        self.0.feed(bytes)
+    }
+    fn finish(&mut self) -> Vec<BackendEvent> {
+        self.0.finish()
+    }
+    fn take_lines(&mut self) -> Vec<String> {
+        self.0.take_lines()
+    }
+    fn take_responses(&mut self) -> Vec<RpcResponse> {
+        self.0.take_responses()
+    }
+    fn on_response(&mut self, sent: Sent, response: RpcResponse, rpc: &mut RpcOutbox) -> Reaction {
+        self.0.on_response(sent, response, rpc)
+    }
+    fn input(&mut self, input: Input, rpc: &mut RpcOutbox) -> Result<Reaction, DriverError> {
+        self.0.input(input, rpc)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_process_killed_by_a_signal_names_the_signal() {
+    let (_engine, mut events) = start(sh("kill -9 $$"));
+    let all = rest(&mut events).await;
+    assert!(all.iter().any(|e| matches!(e, SessionEvent::Backend(b) if matches!(&b.body, EventBody::Notice { code: Some(code), text, .. } if code == codes::EXITED && text.contains("signal 9")))), "{all:?}");
+    assert!(
+        matches!(
+            all.last(),
+            Some(SessionEvent::Exited {
+                code: None,
+                expected: false,
+                ..
+            })
+        ),
+        "{all:?}"
+    );
+}

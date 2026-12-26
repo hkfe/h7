@@ -113,6 +113,7 @@ PLUGIN_DIRS = ("plugins",)
 # The python job's `unittest discover -s START -p PATTERN` runs (the
 # default pattern is test*.py).
 PY_SUITES = (("tools", "test*.py"), ("devtools/drift", "test_*.py"),
+             ("devtools/test-rules", "test_*.py"),
              ("devtools/docs", "test*.py"), ("devtools/h7-snap", "test_*.py"),
              ("devtools/apigen/tests", "test*.py"))
 # The h7-qa scenario folders CI runs (ci.yml, the qa job), searched in full.

@@ -6,10 +6,20 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The fake backend and the backend contract suite (src/testing), for tests.
+testing = []
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+# Its own tests use the fake and the suite.
+h7-backend-contract = { path = ".", features = ["testing"] }
 
 [lints]
 workspace = true

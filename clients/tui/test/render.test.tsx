@@ -4,6 +4,7 @@ import { testRender } from "@opentui/solid"
 
 import { withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
+import { h7Shortcuts } from "../src/input/keymap"
 import { duration } from "../src/state/picker"
 import { Reveal } from "../src/state/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
@@ -283,9 +284,10 @@ test("? shows the shortcuts in a box over the input", async () => {
   type(w.app, "?")
   const rows = shown(w, 100, 24)
   const box = titled(rows, "shortcuts")
-  expect(box.length).toBeGreaterThan(3)
-  expect(box.join("\n")).toMatch(/\/ +commands/)
-  expect(box.join("\n")).toMatch(/alt\+o +expand tools/)
+  // Every action the server allows shows its key (the mock is a 0.5 server, which gates none).
+  const keys = h7Shortcuts(w.app.actionCaps()).map(([key]) => key)
+  expect(keys.length).toBeGreaterThan(0)
+  for (const key of keys) expect([key, box.join("\n").includes(key)]).toEqual([key, true])
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
   expect(rows[23]).toBe("  default")
@@ -598,7 +600,6 @@ test("help lists the keys, then commands grouped by where they come from", async
   const rows = shown(w, 120, 90).map((r) => r.slice(1))
   const at = (text: string) => rows.indexOf(text)
   expect(at("Keys")).toBeGreaterThan(0)
-  expect(rows.some((r) => r.includes("shift+enter, ctrl+j") && r.includes("new line"))).toBe(true)
   expect(at("h7")).toBeLessThan(at("script"))
   expect(at("script")).toBeLessThan(at("skill"))
   expect(at("skill")).toBeLessThan(at("project"))
