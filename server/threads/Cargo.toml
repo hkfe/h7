@@ -33,6 +33,7 @@ tracing.workspace = true
 h7-backend-runtime = { path = "../backends/runtime", features = ["test-util"] }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
