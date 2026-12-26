@@ -123,6 +123,9 @@ fn frames_of(envs: &[&Envelope]) -> Vec<u8> {
     frames
 }
 
+/// (case, input, frames written, the error code if it stops early)
+type UndumpCase = (&'static str, Vec<u8>, Vec<u8>, Option<&'static str>);
+
 /// `undump` takes LF or CRLF, skips blank and whitespace-only lines, drops
 /// a byte order mark on the first line only, and stops at the first bad
 /// line with the frames before it already written.
@@ -134,8 +137,7 @@ fn undump_reads_crlf_blank_space_and_bom_lines_and_stops_at_a_bad_line() {
     let mut bad_utf8 = format!("{ja}\n").into_bytes();
     bad_utf8.extend(b"{\"ver\":\xff}\n");
     bad_utf8.extend(format!("{jb}\n").as_bytes());
-    // (case, input, frames written, the error code if it stops early)
-    let rows: [(&str, Vec<u8>, Vec<u8>, Option<&str>); 5] = [
+    let rows: [UndumpCase; 5] = [
         (
             "crlf and blank lines",
             format!("{ja}\r\n\r\n{jb}\r\n").into_bytes(),
