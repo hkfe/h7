@@ -75,28 +75,28 @@ impl Node {
     /// Reads the wire form back: an object with a string `t`, and `k` (a
     /// string or `null`), `p` (an object) and `c` (a list of nodes) when
     /// present. A tree deeper than [`MAX_DEPTH`] is an error.
-    pub fn from_json(v: &Value) -> Result<Node, String> {
+    pub fn from_json(v: &Value) -> Result<Node, NodeError> {
         Node::from_json_at(v, 1)
     }
 
-    fn from_json_at(v: &Value, depth: usize) -> Result<Node, String> {
+    fn from_json_at(v: &Value, depth: usize) -> Result<Node, NodeError> {
         if depth > MAX_DEPTH {
-            return Err(format!("a view node is nested deeper than {MAX_DEPTH}"));
+            return Err(NodeError::TooDeep);
         }
-        let o = v.as_object().ok_or("a view node is an object")?;
+        let o = v.as_object().ok_or(NodeError::NotObject)?;
         let t = o
             .get("t")
             .and_then(Value::as_str)
-            .ok_or("a view node needs a string t")?;
+            .ok_or(NodeError::BadComponent)?;
         let k = match o.get("k") {
             None | Some(Value::Null) => None,
             Some(Value::String(k)) => Some(k.clone()),
-            Some(_) => return Err("a view node's k is a string".into()),
+            Some(_) => return Err(NodeError::BadKey),
         };
         let p = match o.get("p") {
             Some(Value::Object(p)) => p.clone().into_iter().collect(),
             None => BTreeMap::new(),
-            Some(_) => return Err("a view node's p is an object".into()),
+            Some(_) => return Err(NodeError::BadProps),
         };
         let c = match o.get("c") {
             Some(Value::Array(c)) => c
@@ -104,7 +104,7 @@ impl Node {
                 .map(|child| Node::from_json_at(child, depth + 1))
                 .collect::<Result<_, _>>()?,
             None => Vec::new(),
-            Some(_) => return Err("a view node's c is a list".into()),
+            Some(_) => return Err(NodeError::BadChildren),
         };
         Ok(Node {
             t: t.to_string(),
@@ -113,6 +113,30 @@ impl Node {
             c,
         })
     }
+}
+
+/// Why [`Node::from_json`] refused a value. The text of each names the
+/// rule the value broke.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum NodeError {
+    /// The value (or one of its children) is not an object.
+    #[error("a view node is an object")]
+    NotObject,
+    /// `t` is missing or not a string.
+    #[error("a view node needs a string t")]
+    BadComponent,
+    /// `k` is there, not `null` and not a string.
+    #[error("a view node's k is a string")]
+    BadKey,
+    /// `p` is there and not an object.
+    #[error("a view node's p is an object")]
+    BadProps,
+    /// `c` is there and not a list.
+    #[error("a view node's c is a list")]
+    BadChildren,
+    /// The tree is deeper than [`MAX_DEPTH`].
+    #[error("a view node is nested deeper than {MAX_DEPTH}")]
+    TooDeep,
 }
 
 /// One change to a view's tree. A `path` names a node by child indices

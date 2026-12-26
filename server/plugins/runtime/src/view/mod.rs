@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-pub use wire::{MAX_DEPTH, Node, Op, OpError, apply, apply_op};
+pub use wire::{MAX_DEPTH, Node, NodeError, Op, OpError, apply, apply_op};
 
 /// How many recomputes one plugin VM gets per second before changes
 /// coalesce (0.5 design 6.4).

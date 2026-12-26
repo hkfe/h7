@@ -7,8 +7,8 @@
 use std::time::{Duration, Instant};
 
 use h7_plugins_runtime::view::{
-    Change, FRAME, MAX_DEPTH, Node, Op, OpError, RECOMPUTES_PER_SECOND, Recompute, RecomputeLimit,
-    Views, apply, apply_op, diff,
+    Change, FRAME, MAX_DEPTH, Node, NodeError, Op, OpError, RECOMPUTES_PER_SECOND, Recompute,
+    RecomputeLimit, Views, apply, apply_op, diff,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -246,7 +246,7 @@ fn a_node_round_trips_through_json() {
     let v = json!({"t": "list", "k": "x", "p": {"items": [1, 2]}, "c": [{"t": "text", "p": {"text": "a"}, "c": []}]});
     let n = Node::from_json(&v).unwrap();
     assert_eq!(n.to_json(), v);
-    let err = |v: Value| Node::from_json(&v).unwrap_err();
+    let err = |v: Value| Node::from_json(&v).unwrap_err().to_string();
     assert_eq!(err(json!({"p": {}})), "a view node needs a string t");
     assert_eq!(err(json!({"t": 1})), "a view node needs a string t");
     assert_eq!(err(json!("text")), "a view node is an object");
@@ -263,7 +263,7 @@ fn a_node_round_trips_through_json() {
 
 #[test]
 fn a_key_that_is_not_a_string_is_an_error() {
-    let err = |v: Value| Node::from_json(&v).unwrap_err();
+    let err = |v: Value| Node::from_json(&v).unwrap_err().to_string();
     assert_eq!(
         err(json!({"t": "x", "k": 5})),
         "a view node's k is a string"
@@ -301,8 +301,9 @@ fn chain(depth: usize) -> Value {
 fn a_tree_deeper_than_the_limit_is_refused() {
     assert!(Node::from_json(&chain(MAX_DEPTH)).is_ok());
     let deep = chain(MAX_DEPTH + 1);
+    assert_eq!(Node::from_json(&deep).unwrap_err(), NodeError::TooDeep);
     assert_eq!(
-        Node::from_json(&deep).unwrap_err(),
+        NodeError::TooDeep.to_string(),
         format!("a view node is nested deeper than {MAX_DEPTH}")
     );
     // Far past the limit, the refusal comes before any stack trouble:
