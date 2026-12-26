@@ -116,12 +116,13 @@ PATHS = [
     ("clients/tui/scripts/build.ts", {"tui", "e2e", "snap", "build"}),
     # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devbox/terraform/vm.tf", set()),
-    # The TS SDK; its generated half also runs sdk_ts_fresh (rust).
-    ("sdk/ts/src/address.ts", {"sdk"}),
-    ("sdk/ts/package.json", {"sdk"}),
-    ("sdk/ts/scripts/gen.sh", {"sdk"}),
-    ("sdk/ts/test/conn.test.ts", {"sdk"}),
-    ("sdk/ts/src/gen/index.ts", {"sdk", "rust"}),
+    # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
+    # imports @h7/sdk, so every SDK path runs the TUI's job too.
+    ("sdk/ts/src/address.ts", {"sdk", "tui"}),
+    ("sdk/ts/package.json", {"sdk", "tui"}),
+    ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
+    ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
+    ("sdk/ts/src/gen/index.ts", {"sdk", "tui", "rust"}),
     # What the SDK generates from (and the generator), and the golden vectors
     # golden_contract.test.ts reads (a Rust re-bless runs it too).
     ("server/kernel/proto/envelope.proto", APP | {"luau", "sdk"}),
@@ -223,6 +224,11 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"], legacy=False))
         self.assertNotIn("sdk", runs(["clients/tui/src/view/app.tsx"]))
         self.assertFalse(changes.matches("sdk/ts/src/address.ts", changes.NO_JOB))
+
+    def test_an_sdk_change_runs_the_tuis_job(self):
+        # The TUI imports @h7/sdk (file:../../sdk/ts): an SDK change that
+        # breaks the TUI must fail its typecheck and tests in the same PR.
+        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"], legacy=False), {"sdk", "tui"})
 
     def test_the_bench_workspace_plans_no_job(self):
         for path in ["devtools/bench/Cargo.toml", "devtools/bench/compare.py"]:

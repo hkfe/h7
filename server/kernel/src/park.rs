@@ -31,11 +31,12 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dashmap::mapref::entry::Entry;
 use ractor::ActorId;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::Address;
 use crate::directory::Pred;

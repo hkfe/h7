@@ -54,6 +54,15 @@ impl JailError {
             JailError::BadPath(_) => "h7/bad_path",
         }
     }
+
+    /// What the user can do next: the registry's `next` text, word for word.
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            JailError::Root(_) => "check that the workspace folder exists and is a folder",
+            JailError::Outside(_) => "use a path inside the workspace",
+            JailError::BadPath(_) => "use a plain path inside the workspace",
+        }
+    }
 }
 
 /// A folder that paths must stay inside. Holds the canonical root.

@@ -16,7 +16,9 @@
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::Address;
 use crate::notice::{Notice, NoticeSink, codes};
@@ -409,16 +411,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn retry_after_is_at_least_the_running_letters_age() {
+    #[tokio::test(start_paused = true)]
+    async fn retry_after_is_at_least_the_running_letters_age() {
         let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
         let i = inc(&log, &total);
         let adm = Arc::new(Admission::new(4));
         let t = adm.admit(&i).unwrap();
         t.begin();
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(
-            adm.retry_after() >= Duration::from_millis(20),
+        tokio::time::advance(Duration::from_millis(20)).await;
+        assert_eq!(
+            adm.retry_after(),
+            Duration::from_millis(20),
             "no samples yet, but a long first letter"
         );
         t.done(Duration::from_millis(20));
@@ -453,14 +456,15 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_late_finish_keeps_the_next_letters_stamp() {
+    #[tokio::test(start_paused = true)]
+    async fn a_late_finish_keeps_the_next_letters_stamp() {
         let (log, total) = (Arc::new(Log::default()), Arc::new(AtomicU64::new(0)));
         let adm = Arc::new(Admission::new(4));
         let old = adm.admit(&inc(&log, &total)).unwrap();
         let new = adm.admit(&inc(&log, &total)).unwrap();
         old.begin();
-        std::thread::sleep(Duration::from_millis(2));
+        // The two stamps must differ, or the late finish would match both.
+        tokio::time::advance(Duration::from_millis(2)).await;
         new.begin();
         let stamp = adm.running.load(Ordering::Acquire);
         old.done(Duration::from_millis(1));
@@ -495,11 +499,12 @@ mod tests {
         let i = inc(&log, &total);
         let adm = Arc::new(Admission::new(CAP));
         let admitted = Arc::new(AtomicUsize::new(0));
-        let threads: Vec<_> = (0..8)
+        // Small on purpose (layer 1): twice as many threads as slots.
+        let threads: Vec<_> = (0..2 * CAP)
             .map(|_| {
                 let (adm, i, admitted) = (adm.clone(), i.clone(), admitted.clone());
                 std::thread::spawn(move || {
-                    for _ in 0..10_000 {
+                    for _ in 0..1_000 {
                         if let Some(t) = adm.admit(&i) {
                             let held = admitted.fetch_add(1, Ordering::AcqRel) + 1;
                             assert!(held <= CAP, "{held} tickets held, cap {CAP}");

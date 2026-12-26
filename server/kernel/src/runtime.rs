@@ -3,10 +3,11 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ractor::{ActorRef, ActorRuntime, MessagingErr};
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 use crate::actor::Factory;
 use crate::budget::RestartPolicy;

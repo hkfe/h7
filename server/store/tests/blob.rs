@@ -3,7 +3,6 @@
 
 use h7_store::StoreError;
 use h7_store::blob::*;
-use h7_store::kernel::Hash;
 
 fn ws(handle: &str) -> BlobSpace {
     BlobSpace::Workspace(handle.parse().unwrap())
@@ -13,25 +12,24 @@ fn is_empty(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir).unwrap().next().is_none()
 }
 
+// Put/get, missing blobs, put_file and space separation are the blob
+// contract (tests/contract_blob.rs, real and fake). This file keeps what only
+// the files show.
+
 #[test]
-fn put_then_get_round_trips_and_is_idempotent() {
+fn a_blob_lives_at_its_hash_path_and_leaves_no_temp() {
     let dir = tempfile::tempdir().unwrap();
     let b = BlobStore::open(dir.path(), &ws("ws://you/laptop/h7@main")).unwrap();
     let h = b.put(b"hello").unwrap();
-    assert_eq!(h, Hash::of(b"hello"));
-    assert_eq!(b.put(b"hello").unwrap(), h);
-    assert!(b.has(&h));
-    assert_eq!(b.get(&h).unwrap().unwrap(), b"hello");
     let name = h.to_string();
     assert_eq!(b.path_of(&h), b.root().join(&name[..2]).join(&name[2..]));
     assert!(is_empty(&b.root().join("tmp")));
 }
 
 #[test]
-fn missing_blob_is_none_and_a_changed_one_is_corrupt() {
+fn a_changed_blob_is_corrupt() {
     let dir = tempfile::tempdir().unwrap();
     let b = BlobStore::open(dir.path(), &ws("ws://o/n/w")).unwrap();
-    assert!(b.get(&Hash([1; 32])).unwrap().is_none());
     let h = b.put(b"data").unwrap();
     std::fs::write(b.path_of(&h), b"tampered").unwrap();
     assert!(matches!(b.get(&h), Err(StoreError::BlobCorrupt { .. })));
@@ -54,30 +52,15 @@ fn put_rewrites_a_blob_whose_length_changed() {
 }
 
 #[test]
-fn put_file_streams_and_matches_put() {
-    let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("big.bin");
-    let data: Vec<u8> = (0..(1 << 20) + 17).map(|i| (i % 251) as u8).collect();
-    std::fs::write(&src, &data).unwrap();
-    let b = BlobStore::open(&dir.path().join("blobs"), &ws("ws://o/n/w")).unwrap();
-    let h = b.put_file(&src).unwrap();
-    assert_eq!(h, Hash::of(&data));
-    assert_eq!(b.get(&h).unwrap().unwrap(), data);
-}
-
-#[test]
-fn put_file_of_a_missing_source_is_an_error_and_leaves_no_temp() {
+fn put_file_of_a_missing_source_leaves_no_temp() {
     let dir = tempfile::tempdir().unwrap();
     let b = BlobStore::open(dir.path(), &ws("ws://o/n/w")).unwrap();
-    assert!(matches!(
-        b.put_file(&dir.path().join("nope")),
-        Err(StoreError::Io(_))
-    ));
+    let _ = b.put_file(&dir.path().join("nope"));
     assert!(is_empty(&b.root().join("tmp")));
 }
 
 #[test]
-fn workspaces_are_separate_and_revisions_share_one_space() {
+fn a_space_lives_in_a_folder_named_by_its_key() {
     let dir = tempfile::tempdir().unwrap();
     let a = BlobStore::open(dir.path(), &ws("ws://you/laptop/a@main")).unwrap();
     let a42 = BlobStore::open(dir.path(), &ws("ws://you/laptop/a@42")).unwrap();
@@ -96,9 +79,6 @@ fn workspaces_are_separate_and_revisions_share_one_space() {
         "ws://you/laptop/a"
     );
     assert_eq!(BlobSpace::Imported("/p".into()).key_text(), "import:/p");
-    let h = a.put(b"only in a").unwrap();
-    assert!(a42.has(&h));
-    assert!(!c.has(&h));
 }
 
 #[test]

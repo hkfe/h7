@@ -102,8 +102,7 @@ fn kernel() -> (Kernel, Arc<FakeLink>, Arc<Count>) {
 fn kernel_at(local: &str) -> (Kernel, Arc<FakeLink>, Arc<Count>) {
     let (link, gate) = (Arc::new(FakeLink::default()), Arc::new(Count::default()));
     let _ = link.gate.set(gate.clone());
-    let cfg = KernelConfig::new(Arc::new(MemStore::new()), gate.clone())
-        .with_remote(a(local), link.clone());
+    let cfg = KernelConfig::new(fake_store(), gate.clone()).with_remote(a(local), link.clone());
     let k = Kernel::start(cfg).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     (k, link, gate)
