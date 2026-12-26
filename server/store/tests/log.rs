@@ -9,7 +9,7 @@ use h7_store::StoreError;
 use h7_store::frame::{
     CHECKPOINT_LEN, ChainStart, IDX_HEADER_LEN, StoredEntry, read_header, scan_file, verify_chain,
 };
-use h7_store::kernel::{Address, LogEntry, MsgId, genesis_hash};
+use h7_store::kernel::{Address, LogEntry, genesis_hash};
 use h7_store::log::*;
 
 fn addr(i: usize) -> Address {
@@ -57,64 +57,35 @@ fn file_entries(path: &Path) -> Vec<LogEntry> {
     stored(path).into_iter().map(|s| s.entry).collect()
 }
 
+// Seq numbers, hash chaining, flushed fields surviving a reopen, the sync
+// hook, `Busy` on a full tail and refused long addresses are the contract
+// suite's (tests/contract_log.rs, run on this store and the fake). The
+// tests here check what only the real files show.
+
 #[tokio::test]
-async fn append_returns_seq_and_hash_without_any_sync() {
+async fn appends_write_no_file_before_a_sync() {
     let dir = tempfile::tempdir().unwrap();
-    let s = LogStore::open(dir.path(), opts(1000)).unwrap();
+    let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
     let a = addr(1);
-    let mut last = None;
-    for i in 1..=100u64 {
-        let got = s.append(&a, ne(&format!("m{i}"))).await.unwrap();
-        assert_eq!(got.seq, i);
-        last = Some(got);
+    for i in 1..=3u64 {
+        s.append(&a, ne(&format!("m{i}"))).await.unwrap();
     }
-    assert_eq!(s.syncs(), 0);
-    assert_eq!(s.head(&a).await.unwrap(), (100, last.unwrap().hash));
     assert_eq!(s.durable_head(&a).await.unwrap(), (0, genesis_hash(&a)));
     assert!(!s.path_for(&a).exists());
 }
 
 #[tokio::test]
-async fn flush_makes_durable_across_reopen_and_keeps_actor_and_taint() {
+async fn a_flushed_log_file_is_headed_by_its_thread_address() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(1);
-    let head = {
-        let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
-        s.append(&a, ne("one")).await.unwrap();
-        let agent: Address = "h7://you/laptop/thread/1/agent/2".parse().unwrap();
-        let e = NewEntry::new(agent, "tool_call", &b"two"[..])
-            .caused_by(MsgId::from_bytes([9; 16]))
-            .with_taint(1);
-        let two = s.append(&a, e).await.unwrap();
-        s.flush(&a).await.unwrap();
-        assert!(s.syncs() >= 1);
-        assert_eq!(s.durable_head(&a).await.unwrap(), (2, two.hash));
-        two
-    };
     let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
-    assert_eq!(s.head(&a).await.unwrap(), (2, head.hash));
+    s.append(&a, ne("one")).await.unwrap();
+    s.flush(&a).await.unwrap();
     assert_eq!(
         read_header(&s.path_for(&a)).unwrap().unwrap().address,
         a.to_string()
     );
-    let entries = file_entries(&s.path_for(&a));
-    assert_eq!(
-        entries[1].actor.to_string(),
-        "h7://you/laptop/thread/1/agent/2"
-    );
-    assert_eq!(entries[1].cause, Some(MsgId::from_bytes([9; 16])));
-    assert_eq!(
-        (
-            entries[1].taint,
-            entries[1].kind.as_str(),
-            entries[1].payload.as_ref()
-        ),
-        (1, "tool_call", &b"two"[..])
-    );
-    assert_eq!(entries[0].cause, None);
-    assert!(entries[1].time_ms > 0);
-    assert_eq!(entries[0].prev_hash, genesis_hash(&a));
-    verify_chain(ChainStart::genesis(&a), &entries).unwrap();
+    verify_chain(ChainStart::genesis(&a), &file_entries(&s.path_for(&a))).unwrap();
 }
 
 #[tokio::test(start_paused = true)]
@@ -163,29 +134,6 @@ async fn a_store_dropped_mid_pass_frees_its_lock_for_a_reopen() {
 }
 
 #[tokio::test]
-async fn sync_hook_gets_the_durable_heads() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
-    let seen: Arc<Mutex<Vec<SyncedHead>>> = Arc::default();
-    let sink = seen.clone();
-    s.set_sync_hook(Arc::new(move |heads: &[SyncedHead]| {
-        sink.lock().unwrap().extend_from_slice(heads)
-    }));
-    let a = addr(4);
-    s.append(&a, ne("x")).await.unwrap();
-    let last = s.append(&a, ne("y")).await.unwrap();
-    s.flush(&a).await.unwrap();
-    assert_eq!(
-        *seen.lock().unwrap(),
-        [SyncedHead {
-            address: a,
-            seq: 2,
-            hash: last.hash
-        }]
-    );
-}
-
-#[tokio::test]
 async fn torn_tail_is_ignored_then_cut_on_the_next_write() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(5);
@@ -220,27 +168,6 @@ async fn torn_tail_is_ignored_then_cut_on_the_next_write() {
         ))
         .exists()
     );
-}
-
-#[tokio::test]
-async fn append_is_busy_not_blocking_when_the_tail_is_full() {
-    let dir = tempfile::tempdir().unwrap();
-    let o = LogOptions {
-        sync_window: Duration::from_secs(3600),
-        max_tail_bytes: 1024,
-        checkpoint_every: 256,
-    };
-    let s = LogStore::open(dir.path(), o).unwrap();
-    let a = addr(6);
-    s.append(&a, NewEntry::new(actor(), "user", vec![7u8; 2000]))
-        .await
-        .unwrap();
-    let err = s.append(&a, ne("more")).await.unwrap_err();
-    assert!(
-        matches!(err, StoreError::Busy { retry_after } if retry_after == Duration::from_secs(3600))
-    );
-    s.flush(&a).await.unwrap();
-    assert_eq!(s.append(&a, ne("more")).await.unwrap().seq, 2);
 }
 
 /// `writers` tasks append `appends` entries each to their own thread at
@@ -395,13 +322,12 @@ async fn verify_catches_tampering_that_a_checkpoint_load_skips() {
 }
 
 #[tokio::test]
-async fn unknown_thread_has_zero_head_and_no_file() {
+async fn an_unknown_thread_loads_nothing_and_writes_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let s = LogStore::open(dir.path(), opts(10)).unwrap();
-    let g = genesis_hash(&addr(99));
-    assert_eq!(s.head(&addr(99)).await.unwrap(), (0, g));
-    assert_eq!(s.durable_head(&addr(99)).await.unwrap(), (0, g));
-    assert_eq!(s.verify(&addr(99)).await.unwrap(), (0, g));
+    s.head(&addr(99)).await.unwrap();
+    s.durable_head(&addr(99)).await.unwrap();
+    s.verify(&addr(99)).await.unwrap();
     s.flush(&addr(99)).await.unwrap();
     assert_eq!(s.loaded_threads(), 0);
     assert!(!s.path_for(&addr(99)).exists());
@@ -422,7 +348,7 @@ async fn evict_drops_idle_threads_only() {
 }
 
 #[tokio::test]
-async fn durable_heads_are_read_back_from_the_log_files() {
+async fn disk_heads_are_read_back_from_the_log_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut want = Vec::new();
     {
@@ -445,9 +371,7 @@ async fn durable_heads_are_read_back_from_the_log_files() {
         seq: 1,
         hash: unsynced.hash,
     });
-    let mut got = s.durable_heads().await.unwrap();
-    got.sort_by_key(|h| h.address.to_string());
-    assert_eq!(got, want, "unsynced tails are flushed first");
+    s.flush_all().await.unwrap();
     let mut on_disk = s.disk_heads().unwrap();
     on_disk.sort_by_key(|h| h.address.to_string());
     assert_eq!(on_disk, want);
@@ -664,20 +588,15 @@ fn huge_address() -> Address {
     s.parse().unwrap()
 }
 
-/// No sync could ever write such a thread, so append refuses it up front
-/// instead of taking entries that would stay unsynced forever.
+/// The refusal itself is the contract suite's; here: it leaves no loaded
+/// thread and no file.
 #[tokio::test]
-async fn a_thread_whose_address_cannot_head_a_log_refuses_appends() {
+async fn a_refused_long_address_loads_no_thread_and_writes_no_file() {
     let dir = tempfile::tempdir().unwrap();
     let s = LogStore::open(dir.path(), opts(3_600_000)).unwrap();
     let a = huge_address();
-    let e = s.append(&a, ne("x")).await.unwrap_err();
-    assert!(
-        matches!(e, StoreError::TooLarge { max, .. } if max == usize::from(u16::MAX)),
-        "{e:?}"
-    );
+    s.append(&a, ne("x")).await.unwrap_err();
     s.flush_all().await.unwrap();
-    assert_eq!(s.head(&a).await.unwrap().0, 0);
     assert!(!s.path_for(&a).exists());
     assert!(!s.is_loaded(&a));
     assert_eq!(s.loaded_threads(), 0);
