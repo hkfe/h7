@@ -73,6 +73,10 @@ pub struct WardenConfig {
     pub grants_per_sender: usize,
     /// How many admitted `Spawn` ids are remembered for retries.
     pub spawn_memory: usize,
+    /// How many admitted `call` and `stream_open` envelopes are remembered
+    /// so their follow-ups (`reply`, `stream_chunk`, `event`...) can name
+    /// them as `cause`. Least recently used first out.
+    pub open_calls: usize,
 }
 
 impl Default for WardenConfig {
@@ -81,6 +85,7 @@ impl Default for WardenConfig {
             senders: 4096,
             grants_per_sender: 16,
             spawn_memory: 4096,
+            open_calls: 65_536,
         }
     }
 }
@@ -100,6 +105,21 @@ enum SpawnFrom {
 /// A remembered spawn: who sent it, from which address, to which address,
 /// and its id. A replay that changes any part is checked afresh.
 type SpawnKey = (SpawnFrom, Address, Address, MsgId);
+
+/// An open `call` or `stream_open`: its sender, its target and its id.
+/// Keyed by the pair, so an admitted envelope that reuses another pair's
+/// id cannot take over that pair's follow-ups.
+pub(crate) type OpenKey = (Address, Address, MsgId);
+
+/// A `call` or `stream_open` the Warden admitted.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Open {
+    pub(crate) stream: bool,
+    /// The closing envelope (`reply`, `cancel`, `stream_close`), once one
+    /// was admitted: its id and kind. Only a resend of that same envelope
+    /// (a retry after `busy`) is admitted again.
+    pub(crate) closed_by: Option<(MsgId, Kind)>,
+}
 
 /// What a passed check hands the router and the receiving actor.
 #[derive(Clone, Debug)]
@@ -130,6 +150,7 @@ pub struct Warden {
     trust: RwLock<Trust>,
     cache: SenderCache<SenderKey, VerifiedGrant>,
     spawns: Mutex<LruCache<SpawnKey, Admitted>>,
+    open: Mutex<LruCache<OpenKey, Open>>,
     workspaces: Arc<dyn Workspaces>,
     budgets: Arc<dyn Budgets>,
     audit: Arc<dyn AuditSink>,
@@ -145,6 +166,7 @@ impl Warden {
         config: WardenConfig,
     ) -> Warden {
         let spawn_memory = NonZeroUsize::new(config.spawn_memory).unwrap_or(NonZeroUsize::MIN);
+        let open_calls = NonZeroUsize::new(config.open_calls).unwrap_or(NonZeroUsize::MIN);
         Warden {
             trust: RwLock::new(Trust {
                 issuers,
@@ -153,6 +175,7 @@ impl Warden {
             }),
             cache: SenderCache::new(config.senders, config.grants_per_sender),
             spawns: Mutex::new(LruCache::new(spawn_memory)),
+            open: Mutex::new(LruCache::new(open_calls)),
             workspaces,
             budgets,
             audit,
@@ -249,7 +272,7 @@ impl Warden {
         issuer: &mut Option<String>,
     ) -> Result<Admitted, Refusal> {
         let generation = self.trust_read().generation;
-        self.bind_sender(req)?;
+        self.bind_sender(req.origin, req.from)?;
         let sender: SenderKey = (req.origin, req.from.clone());
         let now_secs = now_ms / 1000;
         let spawn = matches!(req.action, Action::Spawn).then(|| spawn_key(req));
@@ -338,26 +361,42 @@ impl Warden {
         self.spawns.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The open `call` and `stream_open` table. Never held while trust,
+    /// budgets or audit are used.
+    pub(crate) fn open(&self) -> MutexGuard<'_, LruCache<OpenKey, Open>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn audit(&self) -> &dyn AuditSink {
+        self.audit.as_ref()
+    }
+
+    /// Whether `key` is in the keyring as a node key.
+    pub(crate) fn known_node(&self, key: &PublicKey) -> bool {
+        self.trust_read()
+            .keyring
+            .get(&key.fingerprint())
+            .is_some_and(|k| k.key == *key && k.kind == KeyKind::Node)
+    }
+
     fn trust_read(&self) -> RwLockReadGuard<'_, Trust> {
         self.trust.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A remote `from` node must be the node its link authenticated.
-    fn bind_sender(&self, req: &Request<'_>) -> Result<(), Refusal> {
-        let Origin::Remote { peer, .. } = req.origin else {
+    pub(crate) fn bind_sender(&self, origin: Origin, from: &Address) -> Result<(), Refusal> {
+        let Origin::Remote { peer, .. } = origin else {
             return Ok(());
         };
         let bound = self
             .trust_read()
             .keyring
             .get(&peer.fingerprint())
-            .is_some_and(|k| {
-                k.key == peer && k.kind == KeyKind::Node && k.petname == req.from.node()
-            });
+            .is_some_and(|k| k.key == peer && k.kind == KeyKind::Node && k.petname == from.node());
         if bound {
             Ok(())
         } else {
-            Err(Refusal::GrantSenderMismatch(req.from.node().to_owned()))
+            Err(Refusal::GrantSenderMismatch(from.node().to_owned()))
         }
     }
 

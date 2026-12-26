@@ -7,6 +7,7 @@
 mod action;
 mod budgets;
 mod cache;
+mod envelope;
 mod jail;
 mod refusal;
 mod taint;
@@ -16,6 +17,7 @@ mod warden;
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
 pub use cache::SenderCache;
+pub use envelope::{Checked, Classify, WardenGate};
 pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
