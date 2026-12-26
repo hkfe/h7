@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "The one window: H7's own commands, and nothing of Tauri's (no shell, files or HTTP).",
   "windows": ["main"],
-  "permissions": ["allow-app-info", "allow-link-open", "allow-link-send", "allow-link-close", "allow-link-caught-up", "allow-smoke-done"]
+  "permissions": ["allow-app-info", "allow-link-open", "allow-link-send", "allow-link-close", "allow-link-caught-up", "allow-pick-folder", "allow-open-link", "allow-smoke-done"]
 }
