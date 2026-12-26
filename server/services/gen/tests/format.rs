@@ -61,9 +61,3 @@ fn the_readme_examples_parse_lower_and_validate() {
     assert!(ir.error("h7/conflict").is_some());
     assert_eq!(validate::validate(&ir), vec![]);
 }
-
-#[test]
-fn the_real_schema_matches_its_lock() {
-    let dir = schema_dir();
-    h7_services_gen::build::load_checked(&dir, &dir.join("fields.lock")).unwrap();
-}

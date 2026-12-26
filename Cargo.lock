@@ -1274,6 +1274,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "h7-errors",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1365,6 +1366,7 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "h7-statetree",
  "prost",
  "tempfile",
  "thiserror",
@@ -1414,6 +1416,15 @@ dependencies = [
  "thiserror",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "h7-lints"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "regex",
+ "walkdir",
 ]
 
 [[package]]
@@ -1622,6 +1633,9 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "file-rotate",
+ "h7-config",
+ "h7-errors",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -2590,6 +2604,7 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2619,6 +2634,7 @@ dependencies = [
  "prost",
  "reqwest",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
