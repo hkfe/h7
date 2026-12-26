@@ -233,12 +233,14 @@ pub mod rt {
         };
         super::pb::common::Reply {
             result: Some(result),
+            taint: 0,
         }
     }
     /// The `KIND_STREAM_CLOSE` payload: `None` when the stream ended cleanly.
     pub fn stream_close(error: Option<ServiceError>) -> super::pb::common::StreamClose {
         super::pb::common::StreamClose {
             error: error.map(Into::into),
+            taint: 0,
         }
     }
     /// Encodes each reply of a typed stream.

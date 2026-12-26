@@ -74,7 +74,12 @@ fn the_payload_framing_is_numbered_as_frozen() {
     assert!(
         text.contains("    bytes ok = 1;\n    // The call failed.\n    ServiceError error = 2;\n")
     );
-    assert!(text.contains("message StreamClose {\n  // Unset when the stream ended cleanly.\n  ServiceError error = 1;\n}\n"));
+    assert!(text.contains(
+        "message StreamClose {\n  // Unset when the stream ended cleanly.\n  ServiceError error = 1;\n  // What the whole stream carried, as h7_warden::Taint bits.\n  uint32 taint = 2;\n}\n"
+    ));
+    assert!(text.contains(
+        "    ServiceError error = 2;\n  }\n  // What the answer carries, as h7_warden::Taint bits (spec 8; 0 is clean).\n  uint32 taint = 3;\n}\n"
+    ));
     assert!(text.contains("message Event {\n  oneof name {\n"));
     assert!(text.contains("    string event = 1;\n"));
     assert!(text.contains("  bytes body = 2;\n"));

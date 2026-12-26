@@ -49,11 +49,15 @@ message Reply {
     // The call failed.
     ServiceError error = 2;
   }
+  // What the answer carries, as h7_warden::Taint bits (spec 8; 0 is clean).
+  uint32 taint = 3;
 }
 
 message StreamClose {
   // Unset when the stream ended cleanly.
   ServiceError error = 1;
+  // What the whole stream carried, as h7_warden::Taint bits.
+  uint32 taint = 2;
 }
 
 message Event {
