@@ -499,4 +499,9 @@ fn every_logged_kind_is_named() {
         commands: vec![],
     }));
     assert!(matches!(out[0], Routed::Live { .. }));
+    let out = m.route(BackendEvent::main(EventBody::SelectionReported {
+        model: Some("m".into()),
+        options: Default::default(),
+    }));
+    assert!(matches!(out[0], Routed::Live { .. }));
 }

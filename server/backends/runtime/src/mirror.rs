@@ -156,7 +156,8 @@ pub fn entry_kind(body: &EventBody) -> Option<&'static str> {
         | EventBody::ThinkingDelta { .. }
         | EventBody::ToolOutput { .. }
         | EventBody::ModelsOffered { .. }
-        | EventBody::CommandsOffered { .. } => return None,
+        | EventBody::CommandsOffered { .. }
+        | EventBody::SelectionReported { .. } => return None,
         EventBody::Text { .. } => kinds::TEXT,
         EventBody::Thinking { .. } => kinds::THINKING,
         EventBody::ToolCall { .. } => kinds::TOOL_CALL,
