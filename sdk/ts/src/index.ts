@@ -1,5 +1,6 @@
 // @h7/sdk: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
+export { type Clock, realClock, type Timer } from "./clock.js"
 export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
