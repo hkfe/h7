@@ -92,9 +92,11 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         dormant,
         // `SessionSnapshot.interrupted` (@since 1.1).
         interrupted,
-        // Unsent prompts are not in the v1 API, nor is the agent.
+        // Unsent prompts are not in the v1 API, nor is the agent, nor
+        // what the mode may turn out to be.
         queued: _,
         backend: _,
+        may_bypass: _,
     } = info;
     h7_protocol::SessionInfo {
         session_id,
@@ -119,6 +121,7 @@ fn plugin_record(info: h7_protocol::SessionInfo) -> h7_protocol::SessionInfo {
         interrupted,
         queued: Vec::new(),
         backend: None,
+        may_bypass: None,
     }
 }
 

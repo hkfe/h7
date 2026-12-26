@@ -761,6 +761,7 @@ impl Hub {
         kept: Option<String>,
         since_ms: Option<u64>,
     ) -> String {
+        session.read_start_mode();
         let events = session.listen();
         let log = stored_log(&session);
         let reopened = !log.is_empty();
@@ -2518,6 +2519,8 @@ impl Hub {
             log::write(format!("session {session_id}: cannot read its chat: {e}"));
         }
         self.reload(&session_id);
+        // Again for a thread held already: they may have changed.
+        session.read_start_mode();
         let now = session.snapshot();
         self.keep_queue(&session_id, &now, 1);
         let mut state = self.state();
@@ -5199,6 +5202,7 @@ fn update(session_id: &str, live: &mut Live, except: Option<u64>) -> SessionInfo
         backend: backend_tag(&live.snapshot.backend, &live.snapshot.backend_name),
         model: status.model,
         mode: status.mode,
+        may_bypass: Some(live.snapshot.may_bypass),
         effort: status.effort,
         busy: status.busy,
         waiting,
