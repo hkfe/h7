@@ -10,7 +10,9 @@ pub enum Command {
     Help,
     Version,
     /// Boots (home, config, registry) and reports, without serving.
-    Check { home: Option<PathBuf> },
+    Check {
+        home: Option<PathBuf>,
+    },
 }
 
 pub const USAGE: &str = "\
