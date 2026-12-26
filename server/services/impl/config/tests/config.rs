@@ -2,6 +2,7 @@
 
 use std::ffi::OsString;
 use std::sync::Arc;
+use std::time::Duration;
 
 use h7_config::Host;
 use h7_identity::Level;
@@ -9,8 +10,8 @@ use h7_kernel::Hash;
 use h7_services_api::pb::config as c;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
-use h7_services_host::{CallCtx, Hosted};
-use h7_svc_config::{Configuration, KEYS, rev_of};
+use h7_services_host::{CallCtx, Hosted, rt};
+use h7_svc_config::{Configuration, KEYS, MAX_SETTINGS, rev_of};
 use prost::Message;
 
 async fn call<R: Message + Default>(
@@ -23,6 +24,18 @@ async fn call<R: Message + Default>(
         .await
         .map(|b| R::decode(b.as_slice()).unwrap())
         .map_err(|e| e.code)
+}
+
+/// The whole error of a call that must fail.
+async fn fail(
+    svc: &Configuration,
+    ctx: &CallCtx,
+    method: &str,
+    req: impl Message,
+) -> rt::ServiceError {
+    unary(svc.dispatch(ctx, method, &req.encode_to_vec()))
+        .await
+        .unwrap_err()
 }
 
 /// The config of `env`'s home, with no environment variables and a fixed
@@ -333,17 +346,17 @@ async fn bad_names_are_refused_everywhere() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_settings_file_that_is_not_utf8_is_bad_settings() {
+async fn a_settings_file_that_is_not_utf8_can_be_saved_over_with_its_rev() {
     let env = TestEnv::new();
     let svc = service(&env);
     let ctx = env.i0(&["config:read", "config:write"]);
     let dir = env.home().join("plugins/notes");
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("settings.toml"), [0xff, 0xfe, 0x00]).unwrap();
-    let err = call::<c::PluginSettingsReply>(&svc, &ctx, "plugin_settings", read("notes"))
-        .await
-        .unwrap_err();
-    assert_eq!(err, "h7/config_bad_settings");
+    let raw = [0xff, 0xfe, 0x00];
+    std::fs::write(dir.join("settings.toml"), raw).unwrap();
+    let err = fail(&svc, &ctx, "plugin_settings", read("notes")).await;
+    assert_eq!(err.code, "h7/config_bad_settings");
+    assert!(err.message.contains(&rev_of(&raw)), "{}", err.message);
     let err = call::<c::SavePluginSettingsReply>(
         &svc,
         &ctx,
@@ -352,7 +365,231 @@ async fn a_settings_file_that_is_not_utf8_is_bad_settings() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err, "h7/config_bad_settings");
+    assert_eq!(err, "h7/config_stale");
+    let saved: c::SavePluginSettingsReply = call(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "a = 1\n", &rev_of(&raw)),
+    )
+    .await
+    .unwrap();
+    let got: c::PluginSettingsReply = call(&svc, &ctx, "plugin_settings", read("notes"))
+        .await
+        .unwrap();
+    assert_eq!((got.values_toml.as_str(), got.rev), ("a = 1\n", saved.rev));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stale_is_checked_before_the_toml_is_parsed() {
+    let env = TestEnv::new();
+    let svc = service(&env);
+    let ctx = env.i0(&["config:write"]);
+    call::<c::SavePluginSettingsReply>(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "a = 1\n", ""),
+    )
+    .await
+    .unwrap();
+    let err = call::<c::SavePluginSettingsReply>(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "not toml =", ""),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, "h7/config_stale");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_toml_error_names_the_place_but_not_the_text() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Configuration::new(load(&env), env.home(), store.clone());
+    let ctx = env.i0(&["config:write"]);
+    let err = fail(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "a = 1\ntoken = \"hunter2-secret\n", ""),
+    )
+    .await;
+    assert_eq!(err.code, "h7/config_bad_settings");
+    let all = format!("{} {} {}", err.message, err.next, err.cause);
+    assert!(!all.contains("hunter2"), "{all}");
+    assert!(err.message.contains("line 2"), "{}", err.message);
+    assert!(!env.home().join("plugins/notes/settings.toml").exists());
+    assert!(
+        read_all(&store, ctx.service(), 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_over_the_size_limit_are_refused() {
+    let env = TestEnv::new();
+    let svc = service(&env);
+    let ctx = env.i0(&["config:read", "config:write"]);
+    // A valid TOML table one byte over the limit.
+    let head = "a = \"";
+    let big = format!("{head}{}\"", "x".repeat(MAX_SETTINGS - head.len()));
+    assert_eq!(big.len(), MAX_SETTINGS + 1);
+    let err = fail(&svc, &ctx, "save_plugin_settings", save("notes", &big, "")).await;
+    assert_eq!(err.code, "h7/config_bad_settings");
+    assert!(err.message.contains("limit"), "{}", err.message);
+    assert!(!env.home().join("plugins").exists());
+    let dir = env.home().join("plugins/notes");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.toml"), &big).unwrap();
+    let err = fail(&svc, &ctx, "plugin_settings", read("notes")).await;
+    assert_eq!(err.code, "h7/config_bad_settings");
+    assert!(!err.message.contains("xxxx"), "the reply echoes the file");
+    let err = fail(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "a = 1\n", &rev_of(big.as_bytes())),
+    )
+    .await;
+    assert_eq!(err.code, "h7/config_bad_settings");
+    // Exactly at the limit is fine.
+    let fits = &big[..MAX_SETTINGS - 1];
+    let fits = format!("{fits}\"");
+    assert_eq!(fits.len(), MAX_SETTINGS);
+    std::fs::remove_file(dir.join("settings.toml")).unwrap();
+    call::<c::SavePluginSettingsReply>(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", &fits, ""),
+    )
+    .await
+    .unwrap();
+    let got: c::PluginSettingsReply = call(&svc, &ctx, "plugin_settings", read("notes"))
+        .await
+        .unwrap();
+    assert_eq!(got.values_toml.len(), MAX_SETTINGS);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_dropped_mid_call_still_writes_and_logs() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Configuration::new(load(&env), env.home(), store.clone());
+    let ctx = env.i0(&["config:write"]);
+    let args = save("notes", "a = 1\n", "").encode_to_vec();
+    // Poll the call once, then drop it, as the host's abort on cancel does.
+    let _ = tokio::time::timeout(
+        Duration::ZERO,
+        unary(svc.dispatch(&ctx, "save_plugin_settings", &args)),
+    )
+    .await;
+    let mut log = Vec::new();
+    for _ in 0..500 {
+        log = read_all(&store, ctx.service(), 10).await.unwrap();
+        if !log.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(log.len(), 1, "the dropped save left no event");
+    let ev = c::PluginSettingsSavedEvent::decode(&log[0].entry.payload[..]).unwrap();
+    let file = std::fs::read(env.home().join("plugins/notes/settings.toml")).unwrap();
+    assert_eq!(file, b"a = 1\n");
+    assert_eq!(
+        ev.rev,
+        rev_of(&file),
+        "the file disagrees with the logged rev"
+    );
+    // The lock was let go and the next save sees the dropped one's rev.
+    let stale = call::<c::SavePluginSettingsReply>(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "b = 2\n", ""),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(stale, "h7/config_stale");
+    call::<c::SavePluginSettingsReply>(
+        &svc,
+        &ctx,
+        "save_plugin_settings",
+        save("notes", "b = 2\n", &ev.rev),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read_all(&store, ctx.service(), 10).await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saves_dropped_at_random_points_keep_file_and_log_in_step() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Arc::new(Configuration::new(load(&env), env.home(), store.clone()));
+    let ctx = env.i0(&["config:read", "config:write"]);
+    let tasks: Vec<_> = (0..16u64)
+        .map(|n| {
+            let (svc, ctx) = (Arc::clone(&svc), ctx.clone());
+            tokio::spawn(async move {
+                let got: c::PluginSettingsReply =
+                    call(&svc, &ctx, "plugin_settings", read("notes"))
+                        .await
+                        .unwrap();
+                let args = save("notes", &format!("n = {n}\n"), &got.rev).encode_to_vec();
+                let _ = tokio::time::timeout(
+                    Duration::from_micros(n * 150),
+                    unary(svc.dispatch(&ctx, "save_plugin_settings", &args)),
+                )
+                .await;
+            })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap();
+    }
+    // Wait for any save still running on its own task: it holds the lock,
+    // so one more read-and-save goes after all of them.
+    let got: c::PluginSettingsReply = loop {
+        let got: c::PluginSettingsReply = call(&svc, &ctx, "plugin_settings", read("notes"))
+            .await
+            .unwrap();
+        match call::<c::SavePluginSettingsReply>(
+            &svc,
+            &ctx,
+            "save_plugin_settings",
+            save("notes", "last = true\n", &got.rev),
+        )
+        .await
+        {
+            Ok(_) => break got,
+            Err(code) => assert_eq!(code, "h7/config_stale"),
+        }
+    };
+    let log = read_all(&store, ctx.service(), 64).await.unwrap();
+    let revs: Vec<String> = log
+        .iter()
+        .map(|e| {
+            c::PluginSettingsSavedEvent::decode(&e.entry.payload[..])
+                .unwrap()
+                .rev
+        })
+        .collect();
+    // Every write has one event, in write order: the rev the last save
+    // checked against is the one logged just before it.
+    let before = if revs.len() >= 2 {
+        revs[revs.len() - 2].as_str()
+    } else {
+        ""
+    };
+    assert_eq!(got.rev, before, "{revs:?}");
+    let file = std::fs::read(env.home().join("plugins/notes/settings.toml")).unwrap();
+    assert_eq!(revs.last().unwrap(), &rev_of(&file));
 }
 
 #[tokio::test(flavor = "multi_thread")]
