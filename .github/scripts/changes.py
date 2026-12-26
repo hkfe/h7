@@ -219,6 +219,8 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
+        # The nextest config's lint (tools/test_nextest_config.py).
+        ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
         # tools/devbox/, above.
         "infra/devbox/bench/*",
@@ -321,6 +323,8 @@ NO_JOB = [
     # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
     # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
     "sdk/ts/*",
+    # Bench baselines: the nightly benches compare against them (layer 2).
+    "bench/*",
     *SPIKE,
 ]
 
