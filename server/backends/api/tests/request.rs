@@ -243,3 +243,28 @@ fn effort_names_parse() {
     assert_eq!(Effort::parse("medium"), Some(Effort::Medium));
     assert_eq!(Effort::parse("turbo"), None);
 }
+
+#[test]
+fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
+    let server_call = json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "rust"}});
+    let request = build(&turn(vec![
+        ApiMessage::User(vec![UserBlock::Text("look it up".into())]),
+        ApiMessage::Assistant(vec![
+            AssistantBlock::RedactedThinking {
+                data: "EncRypted".into(),
+            },
+            AssistantBlock::Raw(server_call.clone()),
+            AssistantBlock::Text("Found it.".into()),
+        ]),
+        ApiMessage::User(vec![UserBlock::Text("thanks".into())]),
+    ]))
+    .unwrap();
+    let body = serde_json::to_value(&request).unwrap();
+    let blocks = &body["messages"][1]["content"];
+    assert_eq!(
+        blocks[0],
+        json!({"type": "redacted_thinking", "data": "EncRypted"})
+    );
+    assert_eq!(blocks[1], server_call);
+    assert_eq!(blocks[2]["text"], "Found it.");
+}

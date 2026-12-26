@@ -17,6 +17,7 @@ members = [
     "server/kernel",
     "server/plugins/runtime",
     "server/plugins/host",
+    "server/lints",
     "server/wire",
     "server/services/api",
     "server/services/gen",
@@ -57,6 +58,10 @@ futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 governor = "0.10"
+# The L0 foundation crates (plan 11a Decision 9), for crates whose layering
+# test refuses `path =` lines.
+h7-config = { path = "server/config" }
+h7-errors = { path = "server/errors" }
 h7-test-support = { path = "server/test-support" }
 heck = "0.5"
 hex = "0.4"
@@ -79,6 +84,7 @@ protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redb = "5"
+regex = "1"
 regex-lite = "0.1"
 ring = "0.17"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging", "tls12"] }
@@ -106,6 +112,7 @@ unicode-segmentation = "1.12"
 ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
+walkdir = "2"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
