@@ -1587,10 +1587,14 @@ dependencies = [
 name = "h7-commands"
 version = "0.5.0"
 dependencies = [
+ "bytes",
+ "h7-kernel",
  "h7-services-api",
+ "h7-store",
  "prost",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
