@@ -61,8 +61,9 @@ impl AgentTree {
     /// its messages first, or the call repeated in a split message) only
     /// corrects what it is: no second `SubagentSpawned`. A correction that
     /// would put the agent under itself or under its own descendant keeps
-    /// its old parent: parents always form a tree.
-    pub fn spawn(&mut self, request: SpawnRequest) -> Vec<BackendEvent> {
+    /// its old parent, and a first start that would do so starts it under
+    /// the main agent: parents always form a tree.
+    pub fn spawn(&mut self, mut request: SpawnRequest) -> Vec<BackendEvent> {
         if !self.seen.insert(request.id.clone()) {
             let loops = request.parent.as_ref().is_some_and(|parent| {
                 parent == &request.id || self.depth_under(parent, &request.id).is_some()
@@ -75,6 +76,13 @@ impl AgentTree {
                 sub.ends_with_turn = request.ends_with_turn;
             }
             return Vec::new();
+        }
+        // Open agents can already name it as their parent (their lines came
+        // first), so even a new agent's parent can be its own descendant.
+        if request.parent.as_ref().is_some_and(|parent| {
+            parent == &request.id || self.depth_under(parent, &request.id).is_some()
+        }) {
+            request.parent = None;
         }
         self.open.insert(
             request.id.clone(),
@@ -203,9 +211,10 @@ impl AgentTree {
     }
 
     /// The main turn ended: every open agent not running in the background
-    /// (itself or through an ancestor) ends, in id order.
+    /// (itself or through an ancestor) ends, deepest first, then in id
+    /// order: like a task's end, no child ends after its parent.
     pub fn turn_ended(&mut self, is_error: bool) -> Vec<BackendEvent> {
-        let mut ending: Vec<(AgentId, SubagentStatus)> = self
+        let mut ending: Vec<(usize, AgentId, SubagentStatus)> = self
             .open
             .iter()
             .filter(|(id, _)| !self.in_background(id))
@@ -215,13 +224,13 @@ impl AgentTree {
                     (false, true) => SubagentStatus::Failed,
                     (false, false) => SubagentStatus::Interrupted,
                 };
-                (id.clone(), status)
+                (self.depth(id), id.clone(), status)
             })
             .collect();
-        ending.sort_by(|a, b| a.0.cmp(&b.0));
+        ending.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         ending
             .into_iter()
-            .filter_map(|(id, status)| {
+            .filter_map(|(_, id, status)| {
                 let sub = self.open.remove(&id)?;
                 Some(finished(id, sub.parent, status, String::new()))
             })
@@ -272,6 +281,24 @@ impl AgentTree {
             at = self.open.get(parent)?.parent.as_ref();
         }
         None
+    }
+
+    /// How many open ancestors `id` has.
+    fn depth(&self, id: &AgentId) -> usize {
+        let mut depth = 0;
+        let mut at = self.open.get(id).and_then(|sub| sub.parent.as_ref());
+        // Bounded: parents form a tree, but never loop on bad input.
+        while let Some(parent) = at {
+            let Some(sub) = self.open.get(parent) else {
+                break;
+            };
+            depth += 1;
+            if depth > self.open.len() {
+                break;
+            }
+            at = sub.parent.as_ref();
+        }
+        depth
     }
 
     fn in_background(&self, id: &AgentId) -> bool {

@@ -179,6 +179,25 @@ fn a_lost_turn_interrupts_or_fails_open_foreground_tasks_in_id_order() {
 }
 
 #[test]
+fn a_turn_end_ends_children_before_their_parents() {
+    // Found by contract_props: in plain id order "a" ended before its
+    // child "b", whose end then named a finished parent.
+    let mut tree = AgentTree::new();
+    tree.spawn(task("a", None, false));
+    tree.spawn(task("b", Some("a"), false));
+    tree.spawn(task("c", Some("b"), false));
+    tree.spawn(task("d", None, false));
+    let ended = finished(&tree.turn_ended(false));
+    assert_eq!(
+        ended
+            .iter()
+            .map(|e| (e.0.as_deref(), e.1.as_str()))
+            .collect::<Vec<_>>(),
+        [(Some("b"), "c"), (Some("a"), "b"), (None, "a"), (None, "d")]
+    );
+}
+
+#[test]
 fn a_second_start_of_a_known_agent_only_corrects_it() {
     let mut tree = AgentTree::new();
     tree.touch(&id("toolu_x"), true);
@@ -189,28 +208,38 @@ fn a_second_start_of_a_known_agent_only_corrects_it() {
 }
 
 #[test]
-fn a_long_result_is_cut_on_a_char_boundary() {
-    let mut tree = AgentTree::new();
-    tree.spawn(task("t", None, false));
+fn long_results_and_summaries_are_cut_on_a_char_boundary() {
     // Byte 200 falls inside an `é`, so the cut backs off to byte 199.
-    let long = format!("a{}", "é".repeat(150));
-    let result = finished(&tree.call_result(&id("t"), &long, false))[0]
-        .3
-        .clone();
-    assert_eq!(result.len(), 199);
-    assert!(long.starts_with(&result));
-}
-
-#[test]
-fn a_long_progress_summary_is_cut_too() {
-    let mut tree = AgentTree::new();
-    tree.spawn(task("bg", None, true));
-    let long = "x".repeat(500);
-    let progress = tree.progress(&id("bg"), &long);
-    assert!(matches!(
-        &progress[0].body,
-        EventBody::SubagentProgress { summary, .. } if summary.len() == agents::MAX_RESULT
-    ));
+    let accented = format!("a{}", "é".repeat(150));
+    let plain = "x".repeat(500);
+    let max = agents::MAX_RESULT;
+    // (via, runs in the background, text, expected length). A foreground
+    // agent ends with its call result; progress and task ends come from
+    // background agents.
+    let cases = [
+        ("result", false, &accented, 199),
+        ("result", false, &plain, max),
+        ("progress", true, &accented, 199),
+        ("progress", true, &plain, max),
+        ("task end", true, &accented, 199),
+        ("task end", true, &plain, max),
+    ];
+    for (via, background, long, len) in cases {
+        let mut tree = AgentTree::new();
+        tree.spawn(task("t", None, background));
+        let events = match via {
+            "result" => tree.call_result(&id("t"), long, false),
+            "progress" => tree.progress(&id("t"), long),
+            _ => tree.task_ended(&id("t"), SubagentStatus::Completed, long),
+        };
+        let cut = match (via, &events.last().unwrap().body) {
+            ("progress", EventBody::SubagentProgress { summary, .. }) => summary.clone(),
+            ("result" | "task end", EventBody::SubagentFinished { result, .. }) => result.clone(),
+            (_, other) => panic!("{via}: {other:?}"),
+        };
+        assert_eq!(cut.len(), len, "{via}");
+        assert!(long.starts_with(&cut), "{via}");
+    }
 }
 
 #[test]
@@ -271,6 +300,45 @@ fn a_task_end_interrupts_its_whole_branch_deepest_first() {
 }
 
 #[test]
+fn a_first_start_never_puts_an_agent_under_itself() {
+    // Found by contract_props: the agent was its own parent.
+    let mut tree = AgentTree::new();
+    let spawned = tree.spawn(task("a", Some("a"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("a"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [(None, "a".into(), SubagentStatus::Completed, "done".into())]
+    );
+
+    // child names parent before parent starts; parent's start names
+    // child as its parent: parent goes under the main agent instead of
+    // making a loop, and child ends before it.
+    let mut tree = AgentTree::new();
+    tree.spawn(task("child", Some("parent"), false));
+    let spawned = tree.spawn(task("parent", Some("child"), false));
+    assert_eq!(spawned[0].agent, None);
+    let ended = tree.call_result(&id("parent"), "done", false);
+    assert_eq!(
+        finished(&ended),
+        [
+            (
+                Some("parent".into()),
+                "child".into(),
+                SubagentStatus::Interrupted,
+                String::new()
+            ),
+            (
+                None,
+                "parent".into(),
+                SubagentStatus::Completed,
+                "done".into()
+            ),
+        ]
+    );
+}
+
+#[test]
 fn a_correction_never_puts_an_agent_under_itself() {
     let mut tree = AgentTree::new();
     tree.spawn(task("bg", None, true));
@@ -292,4 +360,17 @@ fn a_correction_never_puts_an_agent_under_itself() {
             (None, "bg".into(), SubagentStatus::Completed, "done".into()),
         ]
     );
+}
+
+#[test]
+fn is_open_tracks_an_agent_from_start_to_end() {
+    let mut tree = AgentTree::new();
+    let a = id("a");
+    assert!(!tree.is_open(&a));
+    tree.spawn(task("a", None, false));
+    assert!(tree.is_open(&a));
+    assert!(!tree.is_open(&id("b")));
+    tree.call_result(&a, "done", false);
+    assert!(!tree.is_open(&a));
+    assert_eq!(tree.open_count(), 0);
 }

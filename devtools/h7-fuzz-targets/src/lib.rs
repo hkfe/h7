@@ -1,5 +1,8 @@
 //! The same byte inputs run under libFuzzer and in workspace tests.
 
+pub mod backends;
+pub mod contract;
+
 use h7_core::rules::{Rule, floor_permits};
 use serde::Deserialize;
 use serde_json::Value;
@@ -58,6 +61,3 @@ pub fn scrub(data: &[u8]) {
         }
     });
 }
-
-/// Placeholder until a plugin host harness can run the Lua API in isolation.
-pub fn lua_api(_data: &[u8]) {}
