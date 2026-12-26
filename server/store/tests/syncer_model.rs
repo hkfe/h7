@@ -444,12 +444,9 @@ fn durability(protocol: Protocol) {
         );
     }
     // flush_all, then everything acked is on disk.
-    for id in 0..LOGS {
+    for (id, file) in disk.files.iter().enumerate() {
         assert_eq!(flush(&inner, id), APPENDS);
-        assert_eq!(
-            *disk.files[id].lock().unwrap(),
-            (1..=APPENDS).collect::<Vec<_>>()
-        );
+        assert_eq!(*file.lock().unwrap(), (1..=APPENDS).collect::<Vec<_>>());
     }
 }
 
