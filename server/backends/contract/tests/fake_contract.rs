@@ -162,7 +162,7 @@ fn replies_and_responses_are_handed_over_in_order() {
         .response_ok(RpcId::Num(1), json!({"a": 1}))
         .response_err(RpcId::Str("two".into()), -32000, "no")
         .reply("second");
-    assert_eq!(parser.feed(&script.bytes()), vec![]);
+    assert_eq!(parser.feed(&script.bytes()), Vec::<BackendEvent>::new());
     assert_eq!(parser.take_replies(), ["first", "second"]);
     assert_eq!(
         parser.take_responses(),

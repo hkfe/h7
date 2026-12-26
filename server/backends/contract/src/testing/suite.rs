@@ -65,14 +65,19 @@ const CHUNKS: [usize; 5] = [1, 2, 3, 7, 64];
 /// At most this many cut points of a fixture are tried for end-of-output rules.
 const MAX_CUTS: usize = 64;
 
+/// Makes a parser for one session.
+pub type MakeParser = fn(&ParserOptions) -> Box<dyn StreamParser>;
+/// Makes a parser for one session with the line limit given.
+pub type MakeLimitedParser = fn(&ParserOptions, usize) -> Box<dyn StreamParser>;
+
 /// One backend's suite. [`backend_contract_suite!`](crate::backend_contract_suite)
 /// builds it and runs each rule as its own test.
 pub struct Suite {
     /// A new parser for one session.
-    pub make: fn(&ParserOptions) -> Box<dyn StreamParser>,
+    pub make: MakeParser,
     /// A new parser with the line limit given, if the backend can make one;
     /// else oversized lines are checked at [`LineBuffer::DEFAULT_MAX`].
-    pub oversize: Option<fn(&ParserOptions, usize) -> Box<dyn StreamParser>>,
+    pub oversize: Option<MakeLimitedParser>,
     /// Recorded or scripted outputs of the backend: name, bytes.
     pub fixtures: Vec<(String, Vec<u8>)>,
     pub eof: Eof,
@@ -573,8 +578,7 @@ macro_rules! backend_contract_suite {
             use $crate::{ParserOptions, StreamParser};
 
             fn suite() -> $crate::testing::Suite {
-                let make: fn(&$crate::ParserOptions) -> ::std::boxed::Box<dyn $crate::StreamParser> =
-                    $make;
+                let make: $crate::testing::MakeParser = $make;
                 $crate::testing::Suite {
                     make,
                     oversize: $crate::__backend_contract_oversize!($($oversize)?),
@@ -652,10 +656,7 @@ macro_rules! __backend_contract_oversize {
         ::std::option::Option::None
     };
     ($oversize:expr) => {{
-        let oversize: fn(
-            &$crate::ParserOptions,
-            usize,
-        ) -> ::std::boxed::Box<dyn $crate::StreamParser> = $oversize;
+        let oversize: $crate::testing::MakeLimitedParser = $oversize;
         ::std::option::Option::Some(oversize)
     }};
 }
