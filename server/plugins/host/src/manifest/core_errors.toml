@@ -1,0 +1,222 @@
+# The problems H7 itself reports about plugins, as `h7/<code>`. Each has a
+# level (info, warn or error), a message and the help shown with it. The
+# docs' error catalog is generated from this file.
+
+[manifest_invalid]
+level = "error"
+message = "The plugin's plugin.toml is not valid, so the plugin is not loaded."
+help = "Fix the key the problem names; `h7 plugin check <folder>` lists every problem."
+
+[needs_migrate]
+level = "error"
+message = "The plugin is plugin API v1 code, which H7 0.5 does not load."
+help = "Run `h7 plugin migrate <folder>`, finish its TODOs, then check it with `h7 plugin check` and `h7 plugin test`."
+
+[name_legacy]
+level = "warn"
+message = "The plugin's name is only allowed in old (schema 1) manifests."
+help = "Rename it to lowercase letters, digits and dashes before moving to schema = 2."
+
+[api_mismatch]
+level = "error"
+message = "The plugin needs a plugin API this H7 does not have."
+help = "Update H7, or install a version of the plugin made for this API."
+
+[h7_too_old]
+level = "error"
+message = "The plugin needs a newer H7."
+help = "Run `h7 update`."
+
+[dep_missing]
+level = "error"
+message = "A plugin this one needs is not installed."
+help = "Install it with `/plugin install <name>`."
+
+[dep_version]
+level = "error"
+message = "A plugin this one needs is installed, but in a version outside the range it asks for."
+help = "Update the plugin it needs, or this one."
+
+[export_missing]
+level = "error"
+message = "No loaded plugin provides the requested interface in this runtime."
+help = "Check the interface name and that its provider has loaded before calling h7.use."
+
+[export_version]
+level = "error"
+message = "No loaded provider offers a version of the interface in the requested range."
+help = "Check the range passed to h7.use or install a compatible provider."
+
+[dep_cycle]
+level = "error"
+message = "Plugins need each other in a cycle, so none of them can load first."
+help = "Remove one of the dependencies, or one of the plugins."
+
+[dep_blocked]
+level = "error"
+message = "A plugin this one needs could not load, so this one is not loaded either."
+help = "Fix the problem of the plugin it needs first."
+
+[conflict]
+level = "error"
+message = "Two installed plugins conflict; this one is not loaded."
+help = "Remove one of them."
+
+[setting_invalid]
+level = "warn"
+message = "A setting in config.toml has a value the plugin does not accept; its default is used."
+help = "Fix the value under [plugins.<name>] in config.toml, or reset it in /plugins."
+
+[setting_unknown]
+level = "warn"
+message = "config.toml sets a key the plugin does not declare."
+help = "Check the spelling, or remove the key."
+
+[legacy_setting]
+level = "info"
+message = "A setting is read from the old [<name>] table of config.toml."
+help = "Run `h7 config migrate` to move it under [plugins.<name>]."
+
+[config_private]
+level = "info"
+message = "The plugin read a config.toml key that is not its own; it reads nil."
+help = "A plugin reads its own [plugins.<name>] keys, model, effort and theme."
+
+[config_invalid]
+level = "error"
+message = "config.toml does not parse, so H7 will not write to it."
+help = "Fix the file by hand; the problem names the line."
+
+[header_mismatch]
+level = "warn"
+message = "The plugin's --! header lines and its plugin.toml disagree; plugin.toml wins."
+help = "Remove the --! lines, or make them match [permissions]."
+
+[load_failed]
+level = "error"
+message = "The plugin failed while loading."
+help = "See the plugin's log in /plugins."
+
+[lazy_undeclared]
+level = "warn"
+message = "The plugin declares a command, key or tool its code does not register."
+help = "Register it when the plugin loads, or remove it from plugin.toml."
+
+[lazy_lasting]
+level = "error"
+message = "A lazy plugin may not set the theme, motion, working words, the status line or an idle key when it loads."
+help = "Load it eagerly ([load] lazy = false)."
+
+[undeclared_code]
+level = "warn"
+message = "The plugin reported an error code its manifest does not declare."
+help = "Add it under [errors.<code>] in plugin.toml."
+
+[stale_form]
+level = "info"
+message = "config.toml changed while the settings were open; they were reloaded."
+help = "Make your change again and save."
+
+[txn_recovered]
+level = "warn"
+message = "An install or update was interrupted; H7 put the plugins back as they were before it."
+help = "Run it again."
+
+[trust_lost]
+level = "warn"
+message = "A default plugin was edited or shadowed by another file, so it asks for its permissions like any other plugin."
+help = "Run `h7 plugin reset-defaults` to restore it, or allow it when asked."
+
+[overrun]
+level = "warn"
+message = "The plugin ran past its time budget."
+help = "See Profile in /plugins; the plugin may need fixing."
+
+[faulted]
+level = "error"
+message = "The plugin was turned off after repeated errors or overruns."
+help = "Fix it, then turn it on again in /plugins."
+
+[layout]
+level = "error"
+message = "The plugin folder does not follow the fixed layout (plugin.toml, src/, tests/, README.md, CHANGELOG.md, assets/)."
+help = "Move or remove the file the problem names; `h7 plugin new` shows the layout."
+
+[raw_colour]
+level = "error"
+message = "The plugin's code uses a raw colour, or a colour prop that is not a theme token."
+help = "Use a token such as \"accent\" or \"t2\"; raw \"#rrggbb\" colours belong only in Theme:Register."
+
+[service_undeclared]
+level = "error"
+message = "The plugin asks for a service its plugin.toml does not declare."
+help = "Add the service to [services], with the scopes it needs."
+
+[service_unused]
+level = "warn"
+message = "The plugin declares a service its code never asks for."
+help = "Remove it from [services]: each service is a permission the user is asked for. Reading a handle's Session (inv.Session, win.Session) counts as using sessions: it is nil without sessions read."
+
+[scope_denied]
+level = "error"
+message = "The plugin calls something that needs a scope its plugin.toml does not declare."
+help = "Add the scope to the service in [services], or stop calling it."
+
+[setting_getter]
+level = "error"
+message = "The plugin reads a setting it does not declare, or with a getter of the wrong type."
+help = "Declare it under [settings.<key>], or use the getter the problem names."
+
+[store_undeclared]
+level = "error"
+message = "The plugin opens a store its plugin.toml does not declare, or opens it as the wrong kind."
+help = "Declare it under [storage.stores.<name>]; a record = true store opens with Storage:GetRecord."
+
+[store_migration]
+level = "error"
+message = "A store's version has no migration from an older version."
+help = "Call Storage:Migrate(store, from, fn) for each older version, with literal arguments."
+
+[binding_undeclared]
+level = "error"
+message = "The plugin registers a command, key or tool its plugin.toml does not declare."
+help = "Add it under [commands.<name>], [keys.<action>] or [tools.<name>]."
+
+[key_reserved]
+level = "warn"
+message = "A [keys.<action>] default key is one H7 keeps for itself in that mode, so no plugin gets it."
+help = "Pick another key. H7 keeps ctrl+c, ctrl+d, ctrl+r, ctrl+n, ctrl+j, ctrl+o, alt+o, ctrl+v, alt+v, ctrl+w and ctrl+up/down/home/end in every mode, and enter, esc, tab, the arrows, home, end, pageup, pagedown, backspace, delete and plain characters outside the plugin's own surface."
+
+[mode_reserved]
+level = "warn"
+message = "A [keys.<action>] mode is composer or transcript, which plugin API 2.0 resolves as global."
+help = "Use mode = \"global\" (or \"surface\") for now: composer and transcript keys come in a later minor version."
+
+[binding_differs]
+level = "warn"
+message = "Input:Map gives Keys or Mode that differ from the action's [keys.<action>] in plugin.toml, which is what H7 binds."
+help = "Bind keys and the mode in plugin.toml only, or make Keys and Mode match it."
+
+[docs]
+level = "error"
+message = "The plugin's README does not mention a command, action or setting, or its CHANGELOG has no entry for its version."
+help = "Name each command, action and setting in README.md, and add a `## <version>` heading to CHANGELOG.md."
+
+[types]
+level = "error"
+message = "The plugin's Luau is not strict (--!strict on every file), or does not type-check against H7's type bundle (luau-lsp analyze)."
+help = "Start every file with --!strict and fix the type errors the problem names; editors with luau-lsp show them as you type."
+
+[style]
+level = "error"
+message = "The plugin's Luau is not formatted with H7's StyLua config (tabs, 120 columns, double quotes)."
+help = "Run `h7 plugin check --fix` to format it."
+
+[lint]
+level = "error"
+message = "selene, with H7's standard library, found a problem in the plugin's Luau."
+help = "Fix what the problem names: no globals but h7, no unused variables."
+[exports_types]
+level = "warn"
+message = "A dependency's exports have no type here: it is not installed, its plugin.toml or src/exports.luau cannot be read, that file holds more than types or leaves a bracket, string or comment open, or its type names clash with another dependency's."
+help = "Ask the dependency's author to add `export type Exports` in src/exports.luau, with types only."

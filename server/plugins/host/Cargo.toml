@@ -27,5 +27,33 @@ ureq.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[[test]]
+name = "manifest_behaviour"
+path = "tests/manifest/behaviour.rs"
+
+[[test]]
+name = "manifest_check"
+path = "tests/manifest/check.rs"
+
+[[test]]
+name = "manifest_fixtures"
+path = "tests/manifest/fixtures.rs"
+
+[[test]]
+name = "manifest_gen_services"
+path = "tests/manifest/gen_services.rs"
+
+[[test]]
+name = "manifest_schema3"
+path = "tests/manifest/schema3.rs"
+
+[[test]]
+name = "manifest_services"
+path = "tests/manifest/services.rs"
+
+[[test]]
+name = "manifest_types_gen"
+path = "tests/manifest/types_gen.rs"
+
 [lints]
 workspace = true

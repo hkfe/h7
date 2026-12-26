@@ -1,0 +1,810 @@
+//! The H7 lints (spec §13.2): what a plugin's code does, checked against
+//! its manifest, without running it.
+//!
+//! - no raw colour (`"#rrggbb"`) outside `Theme:Register`, and in a plugin
+//!   with `ui`, every colour prop field written as a literal is a theme
+//!   token (`h7/raw_colour`);
+//! - `h7:GetService` only for declared services (`h7/service_undeclared`),
+//!   and every declared service is used (`h7/service_unused`, a warning).
+//!   Reading a handle's `.Session` (an Invocation's, a Window's...) uses
+//!   Sessions: H7 gives it only with sessions read;
+//! - every member called that needs a scope has it (`h7/scope_denied`);
+//! - each settings getter reads a declared setting of its type
+//!   (`h7/setting_getter`);
+//! - stores opened are declared, as the right kind (`h7/store_undeclared`),
+//!   and a store's version has a migration from each older one
+//!   (`h7/store_migration`);
+//! - commands, keys and tools registered are declared
+//!   (`h7/binding_undeclared`), and the reverse (`h7/lazy_undeclared`, a
+//!   warning).
+//!
+//! The lints read names and literals: a handle is a local assigned from
+//! `h7:GetService("<Name>")`. What they cannot see statically (a name built
+//! at run time) they leave to the runtime, which checks again.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::api::{BYPASS_MODE, COLOUR_PROPS, GETTERS, MEMBERS, OBJECT_METHODS, TOKENS, raw_colour};
+use super::lex::{Tok, Token, lex};
+use crate::manifest::parse::services;
+use crate::manifest::problem::{Level, Problem};
+use crate::manifest::settings::{Kind, Setting};
+use crate::manifest::{Manifest, Service};
+
+/// How many missing store migrations one problem names.
+const MIGRATIONS_SHOWN: usize = 5;
+
+/// What a local name holds.
+#[derive(Debug, Clone, PartialEq)]
+enum Bound {
+    /// A service handle, by the service's name in code.
+    Service(&'static str),
+    /// `Settings:For(folder)`.
+    SettingsView,
+}
+
+/// The kinds of binding a plugin registers in code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Binding {
+    Command,
+    Key,
+    Tool,
+}
+
+impl Binding {
+    fn table(self) -> &'static str {
+        match self {
+            Binding::Command => "commands",
+            Binding::Key => "keys",
+            Binding::Tool => "tools",
+        }
+    }
+
+    fn call(self) -> &'static str {
+        match self {
+            Binding::Command => "Input:Command",
+            Binding::Key => "Input:Map",
+            Binding::Tool => "Tools:Register",
+        }
+    }
+}
+
+/// The lints over every file of a plugin.
+pub(crate) struct Lints<'a> {
+    m: &'a Manifest,
+    out: Vec<Problem>,
+    /// Declared services `GetService` asked for, by key.
+    used: BTreeSet<&'static str>,
+    /// Names registered in code, by kind.
+    registered: BTreeMap<Binding, BTreeSet<String>>,
+    /// Kinds registered with a name not known statically.
+    dynamic: BTreeSet<Binding>,
+    /// `Storage:Migrate(store, from)` calls.
+    migrations: BTreeSet<(String, u32)>,
+}
+
+/// One file's tokens and the names bound in it.
+struct File<'a> {
+    path: &'a str,
+    t: Vec<Token>,
+    /// For each opening bracket, the index of the bracket closing it (the
+    /// end of the file when it is not closed); built once by [`pairs`].
+    pairs: Vec<usize>,
+    names: BTreeMap<String, Bound>,
+    /// The `)` closing a call that gives a handle, such as
+    /// `h7:GetService("UI")`, so a chained `:Method` resolves.
+    closes: BTreeMap<usize, Bound>,
+    /// Token ranges inside `Theme:Register(...)`.
+    palettes: Vec<(usize, usize)>,
+}
+
+impl File<'_> {
+    fn op(&self, i: usize, op: &str) -> bool {
+        matches!(self.t.get(i), Some(Token { tok: Tok::Op(o), .. }) if o == op)
+    }
+
+    fn name(&self, i: usize) -> Option<&str> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Name(n), ..
+            }) => Some(n.as_str()),
+            _ => None,
+        }
+    }
+
+    fn string(&self, i: usize) -> Option<&str> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Str(s), ..
+            }) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    fn integer(&self, i: usize) -> Option<u32> {
+        match self.t.get(i) {
+            Some(Token {
+                tok: Tok::Num(n), ..
+            }) => n.parse().ok(),
+            _ => None,
+        }
+    }
+
+    /// +1 for an opening bracket at `i`, -1 for a closing one.
+    fn bracket(&self, i: usize) -> isize {
+        match self.t.get(i).map(|t| &t.tok) {
+            Some(Tok::Op(o)) if matches!(o.as_str(), "(" | "{" | "[") => 1,
+            Some(Tok::Op(o)) if matches!(o.as_str(), ")" | "}" | "]") => -1,
+            _ => 0,
+        }
+    }
+
+    /// The index of the bracket closing the one at `open` (the end of the
+    /// file when it is not closed).
+    fn close(&self, open: usize) -> usize {
+        self.pairs.get(open).copied().unwrap_or(self.t.len())
+    }
+
+    /// What the expression ending at `i` holds: a bound local (not a
+    /// field, `a.Settings`) or a call that gives a handle.
+    fn receiver(&self, i: usize) -> Option<Bound> {
+        if let Some(b) = self.closes.get(&i) {
+            return Some(b.clone());
+        }
+        let name = self.name(i)?;
+        if i > 0 && (self.op(i - 1, ".") || self.op(i - 1, ":")) {
+            return None;
+        }
+        self.names.get(name).cloned()
+    }
+
+    /// The local a value at `i` is assigned to: `local x = <i>` or
+    /// `local x: T = <i>`. Only a single local: in `local a, b = <i>, ...`
+    /// the value's target is not followed.
+    fn assigned(&self, i: usize) -> Option<String> {
+        if i < 3 || !self.op(i - 1, "=") {
+            return None;
+        }
+        if i >= 5 && self.op(i - 3, ":") && self.name(i - 2).is_some() {
+            return (self.name(i - 5) == Some("local"))
+                .then(|| self.name(i - 4).map(String::from))
+                .flatten();
+        }
+        (self.name(i - 3) == Some("local"))
+            .then(|| self.name(i - 2).map(String::from))
+            .flatten()
+    }
+
+    /// The string literal at `i` when it is the whole value, so the token
+    /// after it is one of `ends` (`"a" .. b` is not a literal).
+    fn literal(&self, i: usize, ends: &[&str]) -> Option<&str> {
+        let s = self.string(i)?;
+        ends.iter().any(|e| self.op(i + 1, e)).then_some(s)
+    }
+
+    /// The token ending the call whose arguments start at `open`: the `)`
+    /// of `f(...)`, the `}` of `f{...}`, or the string of `f"..."`. `None`
+    /// when `open` starts no call.
+    fn call_end(&self, open: usize) -> Option<usize> {
+        if self.op(open, "(") || self.op(open, "{") {
+            Some(self.close(open))
+        } else {
+            self.string(open).map(|_| open)
+        }
+    }
+
+    /// The string literal that is the first argument of the call whose
+    /// arguments start at `open`: `f("x")` (followed by one of `ends`) or
+    /// `f"x"`.
+    fn first_literal(&self, open: usize, ends: &[&str]) -> Option<&str> {
+        if self.op(open, "(") {
+            self.literal(open + 1, ends)
+        } else {
+            self.string(open)
+        }
+    }
+
+    /// The table constructor that is the first argument of the call whose
+    /// arguments start at `open`: `f({...})` or `f{...}`.
+    fn first_table(&self, open: usize) -> Option<usize> {
+        if self.op(open, "{") {
+            Some(open)
+        } else {
+            (self.op(open, "(") && self.op(open + 1, "{")).then_some(open + 1)
+        }
+    }
+
+    /// Whether the token at `k` follows a table separator or the opening `{`.
+    fn starts_field(&self, k: usize) -> bool {
+        k > 0 && (self.op(k - 1, "{") || self.op(k - 1, ",") || self.op(k - 1, ";"))
+    }
+
+    /// In the table constructor opening at `open`, the string given to
+    /// `field`: `Some(Some(name))`, `Some(None)` when it is not a literal,
+    /// `None` when the field is not there.
+    fn field(&self, open: usize, field: &str) -> Option<Option<String>> {
+        let end = self.close(open);
+        let mut k = open + 1;
+        while k < end {
+            // `["<field>"] = value`
+            let bracketed = self.op(k, "[")
+                && self.string(k + 1) == Some(field)
+                && self.op(k + 2, "]")
+                && self.op(k + 3, "=")
+                && self.starts_field(k);
+            if bracketed {
+                return Some(self.literal(k + 4, &[",", ";", "}"]).map(String::from));
+            }
+            // Skip a nested bracket whole: only top-level keys count.
+            if self.bracket(k) > 0 {
+                k = self.close(k) + 1;
+                continue;
+            }
+            let key = self.name(k) == Some(field) && self.op(k + 1, "=") && self.starts_field(k);
+            if key {
+                return Some(self.literal(k + 2, &[",", ";", "}"]).map(String::from));
+            }
+            k += 1;
+        }
+        None
+    }
+
+    /// Whether the `:` at `i` names a method in a definition:
+    /// `function a.b:Send(...)`.
+    fn defines(&self, i: usize) -> bool {
+        let mut k = i;
+        while k >= 2 && self.name(k - 1).is_some() {
+            if self.name(k - 2) == Some("function") {
+                return true;
+            }
+            if !self.op(k - 2, ".") {
+                return false;
+            }
+            k -= 2;
+        }
+        false
+    }
+
+    /// For each token, whether it is inside a `Theme:Register(...)`.
+    fn in_palette(&self) -> Vec<bool> {
+        let mut delta = vec![0isize; self.t.len() + 2];
+        for &(a, b) in &self.palettes {
+            delta[a] += 1;
+            delta[b.min(self.t.len()) + 1] -= 1;
+        }
+        let mut depth = 0;
+        (0..self.t.len())
+            .map(|k| {
+                depth += delta[k];
+                depth > 0
+            })
+            .collect()
+    }
+}
+
+/// For each token, the index of the bracket closing it when it opens one
+/// (`tokens.len()` when not closed), else its own index. Any closing
+/// bracket closes the innermost open one, as a depth count would.
+fn pairs(tokens: &[Token]) -> Vec<usize> {
+    let mut out: Vec<usize> = (0..tokens.len()).collect();
+    let mut open = Vec::new();
+    for (k, t) in tokens.iter().enumerate() {
+        match &t.tok {
+            Tok::Op(o) if matches!(o.as_str(), "(" | "{" | "[") => {
+                out[k] = tokens.len();
+                open.push(k);
+            }
+            Tok::Op(o) if matches!(o.as_str(), ")" | "}" | "]") => {
+                if let Some(start) = open.pop() {
+                    out[start] = k;
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Why `getter` may not read `s`, as services/settings.rs refuses it at
+/// run time; `None` when it may. The base getter must match the kind; a
+/// `Maybe` getter reads any setting of its kind, the plain one only a
+/// setting that cannot be unset (not optional, or with a default).
+fn getter_problem(s: &Setting, getter: &str) -> Option<String> {
+    let key = &s.key;
+    if s.secret {
+        return Some(format!(
+            "the setting {key:?} is a secret; read it with Secrets:Get"
+        ));
+    }
+    let maybe = getter.starts_with("Maybe");
+    let base = getter.strip_prefix("Maybe").unwrap_or(getter);
+    if base != s.kind.getter() {
+        let want = if maybe {
+            format!("Maybe{}", s.kind.getter())
+        } else {
+            s.getter()
+        };
+        return Some(format!(
+            "the setting {key:?} is {}{}; read it with Settings:{want}",
+            if s.optional { "an optional " } else { "" },
+            kind_name(s),
+        ));
+    }
+    (!maybe && s.needs_maybe()).then(|| {
+        format!(
+            "the setting {key:?} is an optional {} with no default; read it with Settings:{}",
+            kind_name(s),
+            s.getter()
+        )
+    })
+}
+
+fn kind_name(s: &Setting) -> &'static str {
+    match &s.kind {
+        Kind::Bool => "bool",
+        Kind::Int { .. } => "int",
+        Kind::Float { .. } => "float",
+        Kind::String { .. } => "string",
+        Kind::Enum { .. } => "enum",
+        Kind::List { .. } => "list",
+        Kind::Path { .. } => "path",
+        Kind::Model => "model",
+    }
+}
+
+/// Whether a declared service grants `scope`: a named scope it holds, or a
+/// parameter it lists something in.
+fn grants(service: &Service, scope: &str) -> bool {
+    service.scopes.iter().any(|s| s == scope)
+        || service.params.get(scope).is_some_and(|v| !v.is_empty())
+}
+
+impl<'a> Lints<'a> {
+    pub(crate) fn new(m: &'a Manifest) -> Lints<'a> {
+        Lints {
+            m,
+            out: Vec::new(),
+            used: BTreeSet::new(),
+            registered: BTreeMap::new(),
+            dynamic: BTreeSet::new(),
+            migrations: BTreeSet::new(),
+        }
+    }
+
+    fn at(&mut self, f: &File<'_>, i: usize, code: &str, message: String) -> &mut Problem {
+        let mut p = Problem::core(&self.m.name, code, message);
+        if let Some(t) = f.t.get(i) {
+            p.at = Some((f.path.to_string(), t.line, t.col));
+        }
+        self.out.push(p);
+        let last = self.out.len() - 1;
+        &mut self.out[last]
+    }
+
+    fn key(&mut self, key: Vec<String>, code: &str, message: String) {
+        self.out
+            .push(Problem::core(&self.m.name, code, message).with_key(key));
+    }
+
+    /// Lints one source file; `path` names it in problems.
+    pub(crate) fn file(&mut self, path: &str, src: &str) {
+        let t = lex(src);
+        let mut f = File {
+            path,
+            pairs: pairs(&t),
+            t,
+            names: BTreeMap::new(),
+            closes: BTreeMap::new(),
+            palettes: Vec::new(),
+        };
+        for i in 0..f.t.len() {
+            // `h7:GetService("Name")` or `h7:GetService"Name"`.
+            if f.name(i) == Some("h7")
+                && f.op(i + 1, ":")
+                && f.name(i + 2) == Some("GetService")
+                && let Some(name) = f.first_literal(i + 3, &[")"]).map(String::from)
+                && let Some(end) = f.call_end(i + 3)
+            {
+                self.get_service(&mut f, i, end, &name);
+            }
+            // `inv.Session`, `win.Session`: nil without sessions read, so
+            // reading one uses the service.
+            if f.op(i, ".")
+                && f.name(i + 1) == Some("Session")
+                && let Some(def) = services::by_key("sessions")
+                && self.m.services.contains_key(def.key)
+            {
+                self.used.insert(def.key);
+            }
+            let dot = f.op(i, ":") || f.op(i, ".");
+            if let (true, Some(member)) = (dot, f.name(i + 1).map(String::from)) {
+                match (i > 0).then(|| f.receiver(i - 1)).flatten() {
+                    Some(Bound::Service(svc)) => self.member(&mut f, i, svc, &member),
+                    Some(Bound::SettingsView) => self.getter(&f, i, &member),
+                    None if f.op(i, ":") => self.object_method(&f, i, &member),
+                    None => {}
+                }
+            }
+        }
+        self.colours(&f);
+    }
+
+    /// `h7:GetService(name)` at `i`, its call ending at `end`.
+    fn get_service(&mut self, f: &mut File<'_>, i: usize, end: usize, name: &str) {
+        let declared = services::by_name(name).filter(|d| self.m.services.contains_key(d.key));
+        let Some(def) = declared else {
+            let message = match services::by_name(name) {
+                Some(d) => format!(
+                    "h7:GetService({name:?}) asks for a service plugin.toml does not declare; \
+                     add {} to [services]",
+                    d.key
+                ),
+                None => format!("h7:GetService({name:?}): there is no service {name:?}"),
+            };
+            self.at(f, i, "service_undeclared", message);
+            return;
+        };
+        self.used.insert(def.key);
+        f.closes.insert(end, Bound::Service(def.name));
+        if let Some(local) = f.assigned(i) {
+            f.names.insert(local, Bound::Service(def.name));
+        }
+    }
+
+    /// `<handle>:<member>` or `<handle>.<member>` at `i`.
+    fn member(&mut self, f: &mut File<'_>, i: usize, svc: &'static str, member: &str) {
+        if let Some((_, _, scope)) = MEMBERS.iter().find(|(s, m, _)| *s == svc && *m == member) {
+            self.scope(
+                f,
+                i + 1,
+                svc,
+                &format!("{svc}:{member}"),
+                scope,
+                Level::Error,
+            );
+        }
+        // `f(...)`, `f{...}` or `f"..."`.
+        let end = f.call_end(i + 2);
+        let call = end.is_some();
+        let end = end.unwrap_or(i + 2);
+        match (svc, member) {
+            ("Settings", "For") if call => {
+                f.closes.insert(end, Bound::SettingsView);
+                if let Some(local) = f.assigned(i - 1) {
+                    f.names.insert(local, Bound::SettingsView);
+                }
+            }
+            ("Settings", _) => self.getter(f, i, member),
+            ("Storage", "GetStore" | "GetRecord") if call => self.open_store(f, i, member),
+            ("Storage", "Migrate") if f.op(i + 2, "(") => self.migrate(f, i),
+            ("Input", "Command") if call => self.binding(f, i, Binding::Command, "Name"),
+            ("Input", "Map") if call => self.binding(f, i, Binding::Key, "Action"),
+            ("Tools", "Register") if call => self.binding(f, i, Binding::Tool, "Name"),
+            // Starting an agent with approvals off also needs Sessions bypass.
+            ("Agents", "Start")
+                if f.first_table(i + 2).and_then(|t| f.field(t, "Mode"))
+                    == Some(Some(BYPASS_MODE.into())) =>
+            {
+                self.scope(f, i + 1, "sessions", "Agents:Start", "bypass", Level::Error);
+            }
+            ("Theme", "Register") if call => {
+                f.palettes.push((i + 2, end));
+            }
+            _ => {}
+        }
+    }
+
+    /// Checks that `svc` (by name in code) is declared with `scope`. A
+    /// declared service needed for a scope counts as used.
+    fn scope(&mut self, f: &File<'_>, i: usize, svc: &str, what: &str, scope: &str, level: Level) {
+        let Some(def) = services::by_name(svc).or_else(|| services::by_key(svc)) else {
+            return;
+        };
+        if self.m.services.contains_key(def.key) {
+            self.used.insert(def.key);
+        }
+        match self.m.services.get(def.key) {
+            Some(service) if grants(service, scope) => {}
+            Some(_) => {
+                let message = format!(
+                    "{what} needs {} scope {scope:?}; add it to [services] {}",
+                    def.name, def.key
+                );
+                self.at(f, i, "scope_denied", message).level = level;
+            }
+            None => {
+                let message = format!(
+                    "{what} needs the {} service with scope {scope:?}; add {} to [services]",
+                    def.name, def.key
+                );
+                self.at(f, i, "scope_denied", message).level = level;
+            }
+        }
+    }
+
+    /// `x:<method>(...)` on an object that is not a handle: a Session or a
+    /// Window method needs its service's scope. A warning, as the object's
+    /// type is not known here.
+    fn object_method(&mut self, f: &File<'_>, i: usize, method: &str) {
+        let Some((_, key, scope)) = OBJECT_METHODS.iter().find(|(m, _, _)| *m == method) else {
+            return;
+        };
+        if f.call_end(i + 2).is_none() || f.defines(i) {
+            return;
+        }
+        // `Notify:Send` on a handle the lints cannot follow.
+        if method == "Send" && self.m.services.contains_key("notify") {
+            return;
+        }
+        let bypass = f.first_literal(i + 2, &[")", ","]) == Some(BYPASS_MODE);
+        let scope = if method == "SetMode" && bypass {
+            "bypass"
+        } else {
+            *scope
+        };
+        self.scope(f, i + 1, key, &format!(":{method}"), scope, Level::Warn);
+    }
+
+    /// `Settings:<getter>("key")` at `i`.
+    fn getter(&mut self, f: &File<'_>, i: usize, getter: &str) {
+        if !GETTERS.contains(&getter) {
+            return;
+        }
+        let Some(key) = f.first_literal(i + 2, &[")"]) else {
+            return;
+        };
+        let message = match self.m.settings.iter().find(|s| s.key == key) {
+            None => {
+                format!("Settings:{getter}({key:?}) reads a setting plugin.toml does not declare")
+            }
+            Some(s) => match getter_problem(s, getter) {
+                Some(message) => message,
+                None => return,
+            },
+        };
+        self.at(f, i + 1, "setting_getter", message);
+    }
+
+    /// `Storage:GetStore(name)` or `Storage:GetRecord(name)` at `i`.
+    fn open_store(&mut self, f: &File<'_>, i: usize, method: &str) {
+        let Some(name) = f.first_literal(i + 2, &[")"]) else {
+            return;
+        };
+        let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
+        let message = match store {
+            None => format!(
+                "Storage:{method}({name:?}) opens a store plugin.toml does not declare \
+                 ([storage.stores.{name}])"
+            ),
+            Some(s) if s.record && method == "GetStore" => {
+                format!(
+                    "the store {name:?} is declared record = true; open it with Storage:GetRecord"
+                )
+            }
+            Some(s) if !s.record && method == "GetRecord" => format!(
+                "the store {name:?} is not declared record = true; open it with Storage:GetStore"
+            ),
+            Some(_) => return,
+        };
+        self.at(f, i + 1, "store_undeclared", message);
+    }
+
+    /// `Storage:Migrate(name, from, fn)` at `i`.
+    fn migrate(&mut self, f: &File<'_>, i: usize) {
+        let name = f.literal(i + 3, &[","]);
+        let from = f
+            .integer(i + 5)
+            .filter(|_| f.op(i + 6, ",") || f.op(i + 6, ")"));
+        let (Some(name), Some(from)) = (name, from) else {
+            let message =
+                "Storage:Migrate takes the store's name and the version it migrates from \
+                           as literals, so `h7 plugin check` can see them"
+                    .to_string();
+            self.at(f, i + 1, "store_migration", message);
+            return;
+        };
+        let store = self.m.storage.as_ref().and_then(|s| s.stores.get(name));
+        match store {
+            None => {
+                let message = format!(
+                    "Storage:Migrate({name:?}, ...) migrates a store plugin.toml does not declare"
+                );
+                self.at(f, i + 1, "store_undeclared", message);
+            }
+            // From 0 takes in what a 0.4 home kept (spec 20.1), as the
+            // host allows (services/storage.rs `migrate`).
+            Some(s) if from >= s.version => {
+                let message = format!(
+                    "Storage:Migrate({name:?}, {from}, ...): the store is at version {}; \
+                     a migration is from an older version (0 to {})",
+                    s.version,
+                    s.version.saturating_sub(1)
+                );
+                self.at(f, i + 1, "store_migration", message);
+            }
+            Some(_) => {
+                self.migrations.insert((name.to_string(), from));
+            }
+        }
+    }
+
+    /// `Input:Command({...})`, `Input:Map({...})` or `Tools:Register({...})`.
+    fn binding(&mut self, f: &File<'_>, i: usize, kind: Binding, field: &str) {
+        let table = f.first_table(i + 2);
+        let found = table.and_then(|t| f.field(t, field)).flatten();
+        let Some(name) = found else {
+            self.dynamic.insert(kind);
+            return;
+        };
+        let declared = match kind {
+            Binding::Command => self.m.commands.contains_key(&name),
+            Binding::Key => self.m.keys.contains_key(&name),
+            Binding::Tool => self.m.tools.contains_key(&name),
+        };
+        if !declared {
+            let message = format!(
+                "{} registers {name:?}, which plugin.toml does not declare; add [{}.{name}]",
+                kind.call(),
+                kind.table()
+            );
+            self.at(f, i + 1, "binding_undeclared", message);
+        }
+        if let (Binding::Key, Some(t), Some(decl)) = (kind, table, self.m.keys.get(&name)) {
+            self.map_differs(f, i, t, &name, decl);
+        }
+        self.registered.entry(kind).or_default().insert(name);
+    }
+
+    /// `Input:Map{...}` whose literal Keys or Mode differ from the
+    /// action's `[keys.<action>]`: H7 binds the manifest's (so a lazy
+    /// plugin binds before it loads), and the call's are only hints.
+    fn map_differs(
+        &mut self,
+        f: &File<'_>,
+        i: usize,
+        t: usize,
+        name: &str,
+        decl: &crate::manifest::KeyDecl,
+    ) {
+        if let Some(Some(keys)) = f.field(t, "Keys")
+            && !decl.keys.iter().any(|k| k.trim() == keys.trim())
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Keys = {keys:?}, but H7 binds [keys.{name}] keys = {:?} from plugin.toml",
+                decl.keys
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
+        let declared = decl.mode.as_deref().unwrap_or("global");
+        if let Some(Some(mode)) = f.field(t, "Mode")
+            && mode != declared
+        {
+            let message = format!(
+                "Input:Map gives {name:?} Mode = {mode:?}, but H7 binds it in [keys.{name}] mode {declared:?} from plugin.toml"
+            );
+            self.at(f, i + 1, "binding_differs", message);
+        }
+    }
+
+    fn colours(&mut self, f: &File<'_>) {
+        let ui = self.m.services.contains_key("ui");
+        let palette = f.in_palette();
+        for k in 0..f.t.len() {
+            let Some(text) = f.string(k) else {
+                continue;
+            };
+            if palette.get(k) == Some(&true) {
+                continue;
+            }
+            if raw_colour(text) {
+                let message = format!(
+                    "{text:?} is a raw colour; use a theme token (raw colours belong in Theme:Register)"
+                );
+                self.at(f, k, "raw_colour", message);
+                continue;
+            }
+            // A colour prop is a table field: `{ Color = "accent" }` or
+            // `{ ["Color"] = "accent" }`.
+            let named = (k >= 2 && f.op(k - 1, "=") && f.starts_field(k - 2))
+                .then(|| f.name(k - 2))
+                .flatten();
+            let bracketed = (k >= 4
+                && f.op(k - 1, "=")
+                && f.op(k - 2, "]")
+                && f.op(k - 4, "[")
+                && f.starts_field(k - 4))
+            .then(|| f.string(k - 3))
+            .flatten();
+            let prop = (named.or(bracketed))
+                .filter(|_| ui)
+                .filter(|p| COLOUR_PROPS.contains(p));
+            if let Some(prop) = prop
+                && !TOKENS.contains(&text)
+            {
+                let message = format!("{prop} = {text:?} is not a theme token");
+                self.at(f, k, "raw_colour", message);
+            }
+        }
+    }
+
+    /// The checks that need every file: unused services, unregistered
+    /// bindings and missing migrations. Returns every problem.
+    pub(crate) fn finish(mut self) -> Vec<Problem> {
+        let m = self.m;
+        for key in m.services.keys() {
+            if !self.used.contains(key.as_str()) {
+                let name = services::by_key(key).map_or(key.as_str(), |d| d.name);
+                let message = format!(
+                    "the service {key} is declared but never asked for (h7:GetService({name:?})); \
+                     remove it from [services]"
+                );
+                self.key(
+                    vec!["services".into(), key.clone()],
+                    "service_unused",
+                    message,
+                );
+            }
+        }
+        for kind in [Binding::Command, Binding::Key, Binding::Tool] {
+            if self.dynamic.contains(&kind) {
+                continue;
+            }
+            let declared: Vec<String> = match kind {
+                Binding::Command => m.commands.keys().cloned().collect(),
+                Binding::Key => m.keys.keys().cloned().collect(),
+                Binding::Tool => m.tools.keys().cloned().collect(),
+            };
+            let registered = self.registered.get(&kind).cloned().unwrap_or_default();
+            for name in declared.into_iter().filter(|n| !registered.contains(n)) {
+                let message = format!(
+                    "[{}.{name}] is declared but the code never registers it with {}",
+                    kind.table(),
+                    kind.call()
+                );
+                self.key(vec![kind.table().into(), name], "lazy_undeclared", message);
+            }
+        }
+        if let Some(storage) = &m.storage {
+            for (name, store) in &storage.stores {
+                // One problem per store, and never a walk over every version:
+                // the version comes from an untrusted manifest and may be huge.
+                if store.version <= 1 {
+                    continue;
+                }
+                let have = self
+                    .migrations
+                    .range((name.clone(), 1)..(name.clone(), store.version))
+                    .count();
+                let missing = u64::from(store.version - 1) - have as u64;
+                if missing == 0 {
+                    continue;
+                }
+                let shown: Vec<String> = (1..store.version)
+                    .filter(|from| !self.migrations.contains(&(name.clone(), *from)))
+                    .take(MIGRATIONS_SHOWN)
+                    .map(|from| from.to_string())
+                    .collect();
+                let more = missing - shown.len() as u64;
+                let more = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
+                let message = format!(
+                    "the store {name:?} is at version {}; it needs \
+                     Storage:Migrate({name:?}, from, fn) for from = {}{more}",
+                    store.version,
+                    shown.join(", ")
+                );
+                let key = vec![
+                    "storage".into(),
+                    "stores".into(),
+                    name.clone(),
+                    "version".into(),
+                ];
+                self.key(key, "store_migration", message);
+            }
+        }
+        self.out
+    }
+}
