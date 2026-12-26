@@ -25,7 +25,7 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
     let mut global = format!(
         "{head}-- The h7:GetService overloads for the generated services. Plan 10 merges\n-- these lines into the plugin API's hand-written Global.d.luau.\n\ndeclare extern type H7 with\n"
     );
-    let mut overloads = 0;
+    let mut any_overload = false;
     for s in &ir.services {
         let body = body(ir, s);
         bundle.push_str(&body);
@@ -34,10 +34,10 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
             contents: format!("{head}\n{body}"),
         });
         if !s.calls.is_empty() || !plugin_events(ir, s).is_empty() {
-            if overloads == 0 {
+            if !any_overload {
                 global.push_str("\t--- The service named.\n");
             }
-            overloads += 1;
+            any_overload = true;
             let _ = writeln!(
                 global,
                 "\tfunction GetService(self, name: \"{0}\"): {0}",
