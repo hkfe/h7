@@ -238,10 +238,17 @@ fn empty_messages_and_empty_text_are_refused() {
 }
 
 #[test]
-fn effort_names_parse() {
-    assert_eq!(Effort::parse("xhigh"), Some(Effort::XHigh));
-    assert_eq!(Effort::parse("medium"), Some(Effort::Medium));
-    assert_eq!(Effort::parse("turbo"), None);
+fn effort_names_are_the_sdk_levels() {
+    use anthropic::types::messages::EffortLevel;
+    // Every level the SDK knows parses to itself; nothing else parses.
+    let known = EffortLevel::values()
+        .iter()
+        .map(|name| (*name, Some(*name)));
+    let unknown = ["turbo", "", "Medium", " low"].map(|name| (name, None));
+    for (name, parsed) in known.chain(unknown) {
+        let got = Effort::parse(name).map(|effort| effort.level());
+        assert_eq!(got.as_ref().map(EffortLevel::as_str), parsed, "{name:?}");
+    }
 }
 
 #[test]

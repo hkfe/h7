@@ -1202,6 +1202,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1229,6 +1230,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "h7-backend-runtime"
+version = "0.5.0"
+dependencies = [
+ "h7-backend-contract",
+ "h7-errors",
+ "h7-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1362,6 +1377,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1415,6 +1431,7 @@ version = "0.5.0"
 dependencies = [
  "h7-errors",
  "regex",
+ "serde_json",
  "walkdir",
 ]
 
@@ -1519,6 +1536,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-server-06"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-errors",
+ "h7-services-api",
+ "h7-trace",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-services-api"
 version = "0.5.0"
 dependencies = [
@@ -1588,9 +1619,12 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-store",
  "prost",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1662,6 +1696,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "h7-identity",
  "h7-kernel",
  "h7-wire",
