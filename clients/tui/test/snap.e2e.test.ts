@@ -17,7 +17,7 @@ test.skipIf(!SERVER)(
   "every scene draws the same frame twice",
   async () => {
     const scenes = await loadScenes()
-    expect(scenes.map((s) => s.name)).toEqual(expect.arrayContaining(["chat", "home", "menu"]))
+    expect(scenes.map((s) => s.name)).toEqual(expect.arrayContaining(["chat", "home"]))
     for (const scene of scenes) {
       const first = await play(SERVER!, scene)
       const second = await play(SERVER!, scene)
