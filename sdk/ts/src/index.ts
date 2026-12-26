@@ -58,3 +58,20 @@ export {
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
 export { type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+// Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
+export {
+  type ChangeResult,
+  type ChoiceResult,
+  ChoiceList,
+  type Choosable,
+  editable,
+  knownKind,
+  type ListChoice,
+  type ModelLike,
+  type OptionChange,
+  OptionForm,
+  type OptionFormOptions,
+  type Refusal,
+  saveSettings,
+  selectOptions,
+} from "./client/form.js"
