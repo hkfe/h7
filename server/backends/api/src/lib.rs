@@ -4,9 +4,11 @@
 //! requests through the SDK (which adds the key at send time) and maps
 //! the stream.
 
+mod backend;
 mod catalog;
 mod request;
 
+pub use backend::{ApiBackend, MANIFEST};
 pub use catalog::{models_from_page, models_offered};
 pub use request::{
     ApiMessage, ApiTool, ApiTurn, AssistantBlock, BuildError, Effort, UserBlock, build,
