@@ -762,3 +762,40 @@ fn current_is_the_last_reported_limits() {
     assert_eq!(limits.update(info, 0), None);
     assert_eq!(limits.current(), Some(&reported));
 }
+
+// A reset at this very millisecond has passed: the next one ahead counts,
+// else the first named.
+#[test]
+fn a_reset_at_now_is_not_ahead() {
+    assert_eq!(super::first_ahead([Some(5), Some(9)], 5_000), Some(9_000));
+    assert_eq!(super::first_ahead([Some(9), Some(7)], 5_000), Some(9_000));
+    assert_eq!(super::first_ahead([Some(1), Some(5)], 5_000), Some(1_000));
+    assert_eq!(super::first_ahead([None, None], 5_000), None);
+    let mut limits = RateLimits::new();
+    limits.resets.insert("five_hour".into(), 5_000);
+    assert_eq!(limits.reset_ahead("five_hour", 5_000), None);
+    assert_eq!(limits.reset_ahead("five_hour", 4_999), Some(5_000));
+}
+
+// A reset that has just passed does not replace one still ahead.
+#[test]
+fn a_reset_at_now_does_not_replace_one_ahead() {
+    let mut limits = RateLimits::new();
+    limits.resets.insert("five_hour".into(), 9_000);
+    let info = json!({"unifiedWindows": {"five_hour": {"resetsAt": 5}}});
+    limits.remember_resets(&info, "", None, 5_000);
+    assert_eq!(limits.resets.get("five_hour"), Some(&9_000));
+}
+
+// Extra usage counts as rejected by `overageStatus` only when it is the
+// named window and says so, and only once.
+#[test]
+fn extra_usage_is_shown_rejected_once_and_only_when_it_is() {
+    let allowed = json!({"rateLimitType": "overage", "overageStatus": "allowed"});
+    assert!(super::shown_rejected(&allowed).is_empty());
+    let both = json!({"rateLimitType": "overage", "overageStatus": "rejected",
+                      "unifiedWindows": {"overage": {"status": "rejected"}}});
+    assert_eq!(super::shown_rejected(&both), ["overage"]);
+    let top = json!({"rateLimitType": "overage", "overageStatus": "rejected"});
+    assert_eq!(super::shown_rejected(&top), ["overage"]);
+}
