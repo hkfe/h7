@@ -324,6 +324,9 @@ class PlanTest(unittest.TestCase):
             "server/kernel/proto/envelope.proto",
             "server/wire/proto/h7/wire/v1/link.proto",
             "server/services/schema/thread.toml",
+            # The shared golden vectors: golden_contract.test.ts reads them.
+            "server/kernel/tests/golden/protowire/envelope.json",
+            "server/wire/tests/golden/link/hello.json",
         ]:
             self.assertLessEqual({"sdk", "rust"}, runs([path]), path)
         self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"]))
