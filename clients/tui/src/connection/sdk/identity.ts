@@ -15,7 +15,7 @@ import { CLIENT_VERSION } from "../client"
 import { refusalText } from "../refused"
 import { connectOrStart, nothingListens, serverPath06, type Started, startDetached } from "../start"
 import { logDecoders } from "./decode"
-import { servicePorts } from "./ports"
+import { servicePorts, tuiAddressOf } from "./ports"
 import { SdkServer } from "./server"
 import type { Decoders, Ports } from "./types"
 
@@ -192,6 +192,8 @@ export async function connectSdk(
     // The SDK dials ws: by default; the local server listens on a pipe.
     dial: opts.dial ?? dialEndpoint,
     maxRedials: opts.maxRedials ?? REDIALS,
+    // Thread calls go to the thread's own address, not svc/thread.
+    addressOf: tuiAddressOf(id.node),
   })
   return new SdkServer(client, (opts.ports ?? servicePorts)(client), opts.decoders ?? logDecoders())
 }
