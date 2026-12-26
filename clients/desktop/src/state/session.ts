@@ -32,7 +32,7 @@ export interface Turn {
   started?: number
   /** Output tokens so far, or of the last turn. */
   tokens: number
-  /** How long the last turn took, once one ended here. */
+  /** How long the last turn took, once one ended here; none for one over within a second. */
   worked?: number
 }
 
@@ -41,6 +41,9 @@ export interface Notice {
   text: string
   level: Level
 }
+
+/** Whether it works no more. */
+const over = (agent: Agent) => agent.state === "done" || agent.state === "failed"
 
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
@@ -74,6 +77,8 @@ export class Session {
   cards: readonly Card[] = []
   /** The thread's subagents, by their number. */
   agents: readonly Agent[] = []
+  /** The subagents that had ended when the user last sent a message, by id. */
+  past: ReadonlySet<string> = new Set()
   /** Claude's todo list of the main chat, the latest. */
   todos: readonly Todo[] = []
   /** The subagent whose page is shown in place of the chat. */
@@ -364,6 +369,7 @@ export class Session {
     this.problem = old.problem
     this.cards = old.cards
     this.agents = old.agents
+    this.past = old.past
     this.todos = old.todos
     this.viewing = old.viewing
     this.turn = old.turn
@@ -512,6 +518,7 @@ export class Session {
   private empty() {
     this.cards = []
     this.agents = []
+    this.past = new Set()
     this.todos = []
     this.context = { used: 0, window: 0 }
     this.cost = 0
@@ -588,8 +595,14 @@ export class Session {
       case "usage":
         this.turn = { ...this.turn, tokens: event.output_tokens }
         return true
+      case "user":
+        // A replay has each agent where it last changed: those before this one had ended.
+        this.past = new Set(this.agents.filter(over).map((agent) => agent.id))
+        return true
       case "agent":
         this.keepAgent(event.agent)
+        // It works again.
+        if (!over(event.agent) && this.past.has(event.agent.id)) this.past = new Set([...this.past].filter((id) => id !== event.agent.id))
         return true
       case "todos":
         this.todos = event.todos
@@ -645,7 +658,9 @@ export class Session {
   private setBusy(busy: boolean) {
     const { started, tokens } = this.turn
     if (busy && started === undefined) this.turn = { started: this.now(), tokens: 0 }
-    if (!busy && started !== undefined) this.turn = { tokens, worked: this.now() - started }
+    if (busy || started === undefined) return
+    const worked = this.now() - started
+    this.turn = { tokens, ...(worked >= 1000 ? { worked } : {}) }
   }
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */

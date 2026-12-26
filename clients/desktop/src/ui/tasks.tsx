@@ -6,7 +6,7 @@ import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, Show
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { type TaskRow, taskList } from "../state/tasks"
+import { type TaskRow, taskList, wasStopped } from "../state/tasks"
 import { oneLine } from "../view/unseen"
 import { ago } from "../view/words"
 import { closesTasks } from "./keys"
@@ -40,6 +40,7 @@ const STATES: Record<Agent["state"], string> = { running: "working", waiting: "n
 
 /** What stands at the end of a subagent's row: `asks`, `4m ago`, `failed`. */
 function endOf(agent: Agent, now: number): string {
+  if (wasStopped(agent)) return "stopped"
   if (agent.state === "done" || agent.state === "failed") return agent.state
   const since = ago(agent.started_at, now).replace(/^\d.*/, "$& ago")
   return agent.state === "waiting" ? `asks, ${since}` : since

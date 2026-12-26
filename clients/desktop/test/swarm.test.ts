@@ -4,6 +4,7 @@ import { expect, test } from "bun:test"
 
 import type { Agent } from "../src/protocol"
 import { type Swarm, swarmOf } from "../src/state/swarm"
+import { endsSay } from "../src/state/tasks"
 
 let n = 0
 const agent = (id: string, parent?: string, state: Agent["state"] = "running"): Agent => ({
@@ -11,7 +12,7 @@ const agent = (id: string, parent?: string, state: Agent["state"] = "running"): 
 })
 /** `a`, `  b` one level in, `+c` closed, `3 done`. */
 const lines = ({ rows }: Swarm) =>
-  rows.map((row) => `${"  ".repeat(row.depth)}${row.kind === "done" ? `${row.open ? "" : "+"}${row.count} done` : `${row.under && !row.open ? "+" : ""}${row.agent.id}`}`)
+  rows.map((row) => `${"  ".repeat(row.depth)}${row.kind === "done" ? `${row.open ? "" : "+"}${endsSay(row)}` : `${row.under && !row.open ? "+" : ""}${row.agent.id}`}`)
 
 test("each agent is under the one that started it, however deep, in the order they started", () => {
   const agents = [agent("a"), agent("b"), agent("a1", "a"), agent("b1", "b"), agent("a1x", "a1"), agent("a2", "a")]
@@ -46,7 +47,22 @@ test("one that is done but has a failed one under it, however deep, never folds 
   const swarm = [agent("q", undefined, "done"), agent("r", "q", "done"), agent("bad", "r", "failed")]
   const { rows } = swarmOf([...many, ...swarm])
   expect(lines({ ...swarmOf([]), rows })).toEqual(["+q", "+6 done"])
-  expect(rows[0]).toMatchObject({ under: { all: 2, failed: 1 } })
+  expect(rows[0]).toMatchObject({ under: { all: 2, failed: 1, stopped: 0 } })
+})
+
+test("those that failed or were stopped before the last message fold with the finished ones", () => {
+  const stopped = (id: string, parent?: string): Agent => ({ ...agent(id, parent, "failed"), result: "stopped" })
+  const old = [...Array.from({ length: 4 }, (_, i) => agent(`d${i}`, undefined, "done")), agent("bad", undefined, "failed"), stopped("cut"), agent("over", undefined, "done"), agent("under", "over", "failed")]
+  const agents = [...old, agent("new", undefined, "failed"), stopped("newcut")]
+  const past = new Set(old.map(({ id }) => id))
+  expect(lines(swarmOf(agents, undefined, undefined, past))).toEqual(["new", "newcut", "+5 done, 1 failed, 1 stopped"])
+  // Before the message each keeps its row.
+  expect(lines(swarmOf(agents))).toEqual(["d0", "d1", "d2", "d3", "bad", "cut", "+over", "new", "newcut"])
+  // One that has one at work under it stays in sight.
+  expect(lines(swarmOf([...agents, agent("w", "bad")], undefined, undefined, past))).toEqual(["bad", "  w", "new", "newcut", "+5 done, 1 stopped"])
+  const { failed, stopped: cut, done, rows } = swarmOf(agents, undefined, undefined, past)
+  expect([failed, cut, done]).toEqual([3, 2, 5])
+  expect(rows[1]).toMatchObject({ mark: "stopped" })
 })
 
 test("the one whose page shows is never hidden", () => {
@@ -62,7 +78,7 @@ test("a closed row says that one under it waits for the user, and counts them al
     const first = swarmOf(agents, chosen).rows[0]!
     return first.kind === "agent" ? [first.mark, first.under] : []
   }
-  const under = { all: 4, left: 2, waits: 1, failed: 1 }
+  const under = { all: 4, left: 2, waits: 1, failed: 1, stopped: 0 }
   expect(row()).toEqual(["working", under])
   expect(row(new Map([["p", false]]))).toEqual(["needs", under])
 })
