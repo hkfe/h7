@@ -169,6 +169,8 @@ struct Stats {
     ended: u64,
     failed: u64,
     last_failure: Option<String>,
+    /// Harness only: supervisors that finished their whole cleanup.
+    supervised: u64,
 }
 
 /// The replicator's Presence node and the client grant for one client,
@@ -316,6 +318,7 @@ impl Gateway {
         if let Ended::Panicked(why) = ended {
             self.note_failure(format!("{SESSION_FAILED}: client {client}: {why}"));
         }
+        self.stats.lock().unwrap().supervised += 1;
         self.bump();
     }
 
@@ -472,10 +475,11 @@ fn reconnect(fix: GwFixes, how: OldEnd) {
     client.join().unwrap();
     let newest = gw.wait_attached(2);
     assert_ne!(newest, first);
-    // The old session's supervisor has finished once `ended` counts it.
+    // Wait for the old session's supervisor to finish its whole cleanup
+    // (it counts `ended` before it raises the notice).
     loop {
         let seen = gw.epoch();
-        if gw.stats.lock().unwrap().ended >= 1 {
+        if gw.stats.lock().unwrap().supervised >= 1 {
             break;
         }
         gw.wait_change(seen);

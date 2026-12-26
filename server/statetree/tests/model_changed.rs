@@ -161,7 +161,7 @@ impl Tree {
                 let (value, _) = self.nodes[addr][prop];
                 changes.push(Change {
                     addr: addr.clone(),
-                    prop: *prop,
+                    prop,
                     value,
                 });
             }
