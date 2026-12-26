@@ -13,15 +13,15 @@
   },
   {
     "name": "autotitle",
-    "version": "0.5.1",
+    "version": "0.5.3",
     "tier": "official",
-    "sha256": "2ed3fcb418ea0a55e09457118afb775132543bb745a0435b8153e44795092214"
+    "sha256": "480a2c3775d1cbcc5074a64905268895328b0da94a2eda8c872673516ab5854e"
   },
   {
     "name": "backend",
-    "version": "0.5.1",
+    "version": "0.7.0",
     "tier": "official",
-    "sha256": "e2d96bc1b7106c748c6813cc494998b33a002be000a7b4e45eb3dc4aa57e727e"
+    "sha256": "c8201d3dc7e0bf08c3dce6f2248ad7fe147410fd8d087ae04b6b1a42d13d2aef"
   },
   {
     "name": "chats",
@@ -37,9 +37,9 @@
   },
   {
     "name": "dispatch",
-    "version": "0.5.2",
+    "version": "0.5.3",
     "tier": "official",
-    "sha256": "5c32bb0f0ddc2ec662408cfb139b8d256a67e75a587e1ddd1c0f5daccf0f9f5b"
+    "sha256": "26683dacdf87bc6fd0dd6ebc64074e4a088dabb3f049f1371efda5f6bfc29eb6"
   },
   {
     "name": "fork",
@@ -61,15 +61,15 @@
   },
   {
     "name": "manager",
-    "version": "0.5.1",
+    "version": "0.6.1",
     "tier": "official",
-    "sha256": "4f3b144eac4240b0c3cdb27b8e572974452703f618aa3af3fe044cb3d09591db"
+    "sha256": "ca4ac0b7dbbcc8e1866e82f5752747ac4c8dae357a86dff54c6460d79e443a65"
   },
   {
     "name": "models",
-    "version": "0.5.0",
+    "version": "0.5.1",
     "tier": "official",
-    "sha256": "5bb84b0a6a9eb8cf8c9cbea536ac0ef738a9f4f85d097acfac1befd8df5fdb10"
+    "sha256": "c37838e7a9a17244883a9199bb1fd0150ab2bc22b042a029524e7708284ed10f"
   },
   {
     "name": "motion",

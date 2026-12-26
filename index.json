@@ -10,12 +10,16 @@
       "waits_for": "counter-signing"
     },
     "autotitle": {
-      "version": "0.5.1",
+      "version": "0.5.3",
       "waits_for": "counter-signing"
     },
     "backend": {
-      "version": "0.5.1",
-      "waits_for": "counter-signing"
+      "services": {
+        "backends": "^2.1",
+        "sessions": "^2.1"
+      },
+      "version": "0.7.0",
+      "waits_for": "the next H7"
     },
     "chats": {
       "version": "0.5.0",
@@ -26,7 +30,7 @@
       "waits_for": "counter-signing"
     },
     "dispatch": {
-      "version": "0.5.2",
+      "version": "0.5.3",
       "waits_for": "counter-signing"
     },
     "fork": {
@@ -42,11 +46,11 @@
       "waits_for": "counter-signing"
     },
     "manager": {
-      "version": "0.5.1",
+      "version": "0.6.1",
       "waits_for": "counter-signing"
     },
     "models": {
-      "version": "0.5.0",
+      "version": "0.5.1",
       "waits_for": "counter-signing"
     },
     "motion": {
