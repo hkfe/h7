@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use h7_plugins_runtime::bridge;
-use h7_plugins_runtime::outbox::{Outbox, Outgoing};
+use h7_plugins_runtime::outbox::{Outbox, Outgoing, ViewUpdate};
 use h7_plugins_runtime::rt::{Budgets, Entry, Fault, Vm, VmConfig};
 use h7_plugins_runtime::{future, ui};
 
@@ -24,11 +24,11 @@ fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
     (vm, rx)
 }
 
-fn views(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Vec<Outgoing> {
+fn views(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Vec<ViewUpdate> {
     let mut out = Vec::new();
     while let Ok(o) = rx.try_recv() {
-        if matches!(o, Outgoing::View { .. }) {
-            out.push(o);
+        if let Outgoing::View(v) = o {
+            out.push(*v);
         }
     }
     out
@@ -51,7 +51,7 @@ fn a_surface_posts_its_tree_once_and_again_only_when_it_changes() {
     .unwrap();
     assert_eq!(vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap(), 1);
     let got = views(&mut rx);
-    let Outgoing::View {
+    let ViewUpdate {
         surface,
         title,
         place,
@@ -76,7 +76,7 @@ fn a_surface_posts_its_tree_once_and_again_only_when_it_changes() {
         .unwrap();
     assert_eq!(vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap(), 1);
     let got = views(&mut rx);
-    let Outgoing::View { tree, .. } = &got[0] else {
+    let ViewUpdate { tree, .. } = &got[0] else {
         panic!()
     };
     assert_eq!(tree.as_ref().unwrap()["p"]["text"], "dev");
@@ -95,7 +95,7 @@ fn removing_a_surface_posts_none() {
         .unwrap();
     vm.run(Entry::Render, |lua| ui::flush(lua)).unwrap();
     let got = views(&mut rx);
-    assert!(matches!(&got[0], Outgoing::View { surface, tree: None, .. } if surface == "x"));
+    assert!(matches!(&got[0], ViewUpdate { surface, tree: None, .. } if surface == "x"));
 }
 
 #[test]
@@ -275,7 +275,7 @@ fn replacing_a_surface_with_a_new_place_sends_it_even_when_the_tree_is_the_same(
     assert_eq!(flush(&mut vm).unwrap(), 1);
     let got = views(&mut rx);
     assert_eq!(got.len(), 1);
-    let Outgoing::View {
+    let ViewUpdate {
         surface,
         title,
         place,
@@ -408,7 +408,7 @@ fn a_tree_that_did_not_go_out_is_sent_whole_once_the_outbox_has_room() {
     assert_eq!(flush(&mut vm).unwrap(), 1);
     let got = views(&mut rx);
     assert!(
-        matches!(&got[..], [Outgoing::View { surface, tree: Some(t), .. }]
+        matches!(&got[..], [ViewUpdate { surface, tree: Some(t), .. }]
             if surface == "f" && t["p"]["text"] == "late"),
         "{got:?}"
     );
@@ -457,7 +457,7 @@ fn a_removal_that_did_not_go_out_is_sent_at_the_next_flush() {
     assert_eq!(flush(&mut vm).unwrap(), 1);
     let got = views(&mut rx);
     assert!(
-        matches!(&got[..], [Outgoing::View { surface, tree: None, .. }] if surface == "r"),
+        matches!(&got[..], [ViewUpdate { surface, tree: None, .. }] if surface == "r"),
         "{got:?}"
     );
     assert_eq!(vm.run(Entry::Event, |lua| Ok(ui::pending(lua))).unwrap(), 0);
@@ -616,7 +616,7 @@ fn a_failing_render_keeps_its_last_tree_while_the_others_draw() {
     assert!(err.contains("boom"), "{err}");
     let got = views(&mut rx);
     assert!(
-        matches!(&got[..], [Outgoing::View { surface, tree: Some(t), .. }]
+        matches!(&got[..], [ViewUpdate { surface, tree: Some(t), .. }]
             if surface == "b-good" && t["p"]["text"] == "b"),
         "{got:?}"
     );

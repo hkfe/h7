@@ -25,7 +25,7 @@ use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, RegistryKey, Tab
 
 use crate::error::{INTERNAL, bad_argument, thrown};
 use crate::glue::{JSON_ENTRIES, field, receiver};
-use crate::outbox::{Outbox, Outgoing};
+use crate::outbox::{Outbox, Outgoing, ViewUpdate};
 use crate::rt::Vm;
 use crate::rt::reactive::{self, ReadValue};
 use crate::view::{Node, Recompute, RecomputeLimit, Views};
@@ -410,13 +410,13 @@ fn step(lua: &Lua, ui: &Ui, id: &str, now: Instant, moved: bool) -> mlua::Result
                 // so the next flush tries again.
                 Outbox::post(
                     lua,
-                    Outgoing::View {
+                    Outgoing::View(Box::new(ViewUpdate {
                         surface: id.to_string(),
                         title: header.title,
                         place: header.place,
                         order: header.order,
                         tree: None,
-                    },
+                    })),
                 )?;
             }
             ui.views.borrow_mut().render(id, None);
@@ -474,13 +474,13 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
     let posted = if change.is_some() || stale {
         let sent = Outbox::post(
             lua,
-            Outgoing::View {
+            Outgoing::View(Box::new(ViewUpdate {
                 surface: id.to_string(),
                 title: header.title,
                 place: header.place,
                 order: header.order,
                 tree,
-            },
+            })),
         );
         match sent {
             Ok(()) => {
