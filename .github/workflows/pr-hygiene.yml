@@ -1,8 +1,9 @@
 name: PR hygiene
 
 # Labels every pull request from its title and changed paths
-# (scripts/pr-label.sh), and warns on agent pull requests that miss the
-# h7-agent co-author line (.github/scripts/coauthor_check.py). Labels skip
+# (scripts/pr-label.sh), warns on agent pull requests that miss the
+# h7-agent co-author line (.github/scripts/coauthor_check.py), and warns
+# on titles that do not follow docs/contributing/pr-titles.md. Labels skip
 # PRs from forks (their token cannot write labels); the co-author check
 # only reads, so it runs on every PR.
 
@@ -50,3 +51,24 @@ jobs:
       - name: Co-author
         continue-on-error: true
         run: python3 .github/scripts/coauthor_check.py "$PR"
+
+  # Warns (never fails) on a title that is not `area/sub: Summary`.
+  # Reads only the event payload: no checkout, no token.
+  title:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      TITLE: ${{ github.event.pull_request.title }}
+    steps:
+      - name: Title
+        run: |
+          doc="docs/contributing/pr-titles.md"
+          re_scoped='^[a-z0-9][a-z0-9.-]*(/[a-z0-9.<>_-]+)?: [A-Z0-9]'
+          re_release='^(Release v[0-9]|Back-merge v[0-9])'
+          if [[ ! "$TITLE" =~ $re_scoped && ! "$TITLE" =~ $re_release ]]; then
+            echo "::warning title=PR title::Use 'area/sub: Summary', for example 'server/store: Add log compaction'. See $doc."
+          fi
+          if [ "${#TITLE}" -gt 72 ]; then
+            echo "::warning title=PR title::The title has ${#TITLE} characters; keep it to 72 or fewer. See $doc."
+          fi
