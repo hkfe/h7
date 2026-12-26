@@ -8,15 +8,12 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-#[path = "../tests/common/mod.rs"]
-mod common;
-
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{AllowAll, MemStore, a, client};
 use criterion::{Criterion, criterion_group, criterion_main};
 use h7_kernel::store::BoxFuture;
+use h7_kernel::testing::{a, client, fake_gate, fake_store};
 use h7_kernel::{
     ActorFault, Address, Behaviour, Body, Ctx, Envelope, Kernel, KernelConfig, Kind, Letter,
 };
@@ -148,11 +145,7 @@ fn actor_to_actor(c: &mut Criterion) {
 }
 
 async fn setup() -> (Kernel, Address, Address) {
-    let k = Kernel::start(KernelConfig::new(
-        Arc::new(MemStore::new()),
-        Arc::new(AllowAll),
-    ))
-    .unwrap();
+    let k = Kernel::start(KernelConfig::new(fake_store(), fake_gate())).unwrap();
     k.register(
         "h7://t/n/pinger/*".parse().unwrap(),
         Arc::new(|_: &Address| Box::new(Pinger::default()) as Box<dyn Behaviour>),
