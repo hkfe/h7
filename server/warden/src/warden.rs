@@ -75,8 +75,14 @@ pub struct WardenConfig {
     pub spawn_memory: usize,
     /// How many admitted `call` and `stream_open` envelopes are remembered
     /// so their follow-ups (`reply`, `stream_chunk`, `event`...) can name
-    /// them as `cause`. Least recently used first out.
+    /// them as `cause`. Least recently used first out. Closed calls leave
+    /// this table, so it bounds the calls open at once.
     pub open_calls: usize,
+    /// How many closing envelopes (`reply`, `cancel`, `stream_close`) are
+    /// remembered after their call closed, so a resend after `busy` is
+    /// admitted again. Kept apart from `open_calls` so finished calls
+    /// never push out live ones.
+    pub closed_memory: usize,
 }
 
 impl Default for WardenConfig {
@@ -86,6 +92,7 @@ impl Default for WardenConfig {
             grants_per_sender: 16,
             spawn_memory: 4096,
             open_calls: 65_536,
+            closed_memory: 16_384,
         }
     }
 }
@@ -115,10 +122,15 @@ pub(crate) type OpenKey = (Address, Address, MsgId);
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Open {
     pub(crate) stream: bool,
-    /// The closing envelope (`reply`, `cancel`, `stream_close`), once one
-    /// was admitted: its id and kind. Only a resend of that same envelope
-    /// (a retry after `busy`) is admitted again.
-    pub(crate) closed_by: Option<(MsgId, Kind)>,
+}
+
+/// The open table: calls still open (`live`), and for calls that closed,
+/// the closing envelope's id and kind (`closed`). Only a resend of that
+/// same envelope (a retry after `busy`) is admitted again. Two LRUs, so
+/// finished calls never evict live ones.
+pub(crate) struct OpenTable {
+    pub(crate) live: LruCache<OpenKey, Open>,
+    pub(crate) closed: LruCache<OpenKey, (MsgId, Kind)>,
 }
 
 /// What a passed check hands the router and the receiving actor.
@@ -150,7 +162,7 @@ pub struct Warden {
     trust: RwLock<Trust>,
     cache: SenderCache<SenderKey, VerifiedGrant>,
     spawns: Mutex<LruCache<SpawnKey, Admitted>>,
-    open: Mutex<LruCache<OpenKey, Open>>,
+    open: Mutex<OpenTable>,
     workspaces: Arc<dyn Workspaces>,
     budgets: Arc<dyn Budgets>,
     audit: Arc<dyn AuditSink>,
@@ -167,6 +179,7 @@ impl Warden {
     ) -> Warden {
         let spawn_memory = NonZeroUsize::new(config.spawn_memory).unwrap_or(NonZeroUsize::MIN);
         let open_calls = NonZeroUsize::new(config.open_calls).unwrap_or(NonZeroUsize::MIN);
+        let closed_memory = NonZeroUsize::new(config.closed_memory).unwrap_or(NonZeroUsize::MIN);
         Warden {
             trust: RwLock::new(Trust {
                 issuers,
@@ -175,7 +188,10 @@ impl Warden {
             }),
             cache: SenderCache::new(config.senders, config.grants_per_sender),
             spawns: Mutex::new(LruCache::new(spawn_memory)),
-            open: Mutex::new(LruCache::new(open_calls)),
+            open: Mutex::new(OpenTable {
+                live: LruCache::new(open_calls),
+                closed: LruCache::new(closed_memory),
+            }),
             workspaces,
             budgets,
             audit,
@@ -363,7 +379,7 @@ impl Warden {
 
     /// The open `call` and `stream_open` table. Never held while trust,
     /// budgets or audit are used.
-    pub(crate) fn open(&self) -> MutexGuard<'_, LruCache<OpenKey, Open>> {
+    pub(crate) fn open(&self) -> MutexGuard<'_, OpenTable> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 

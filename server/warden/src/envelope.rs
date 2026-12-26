@@ -17,12 +17,15 @@
 //! and every decision is audited.
 //!
 //! Senders resend until acked (spec 5), so a closing envelope that met a
-//! full mailbox comes back with the same id: the open entry is marked
-//! closed by that id and kind, not dropped, and the same envelope is
-//! admitted again. Any other follow-up of a closed entry is refused, so a
-//! callee's reply in flight when the caller cancels is refused too.
-//! Chunks and events refresh their entry, so a busy subscription is not
-//! pushed out by newer calls; abandoned calls age out.
+//! full mailbox comes back with the same id: a closing envelope moves its
+//! entry out of the live table into a separate bounded table of closers
+//! (`WardenConfig::closed_memory`), and the same envelope is admitted
+//! again. Any other follow-up of a closed entry is refused, so a callee's
+//! reply in flight when the caller cancels is refused too. A resent call
+//! keeps its entry as it is: it never reopens an answered call. Finished
+//! calls leave the live table, so they never push out long calls or quiet
+//! subscriptions; chunks and events refresh their entry; abandoned calls
+//! age out.
 //!
 //! Each node keeps its own table: a call to a remote actor is opened by
 //! the sending node's gate (as local) and by the receiving node's gate
@@ -92,13 +95,19 @@ impl Warden {
                     action: &action,
                 };
                 let admitted = self.check(&req, now_ms)?;
-                self.open().put(
-                    (env.from.clone(), env.to.clone(), env.id),
-                    Open {
-                        stream: env.kind == Kind::StreamOpen,
-                        closed_by: None,
-                    },
-                );
+                let key: OpenKey = (env.from.clone(), env.to.clone(), env.id);
+                let mut open = self.open();
+                // A resend (spec 5) keeps the entry as it is: an open call
+                // stays open, an answered one is not reopened.
+                if !open.live.contains(&key) && !open.closed.contains(&key) {
+                    open.live.put(
+                        key,
+                        Open {
+                            stream: env.kind == Kind::StreamOpen,
+                        },
+                    );
+                }
+                drop(open);
                 Ok(Checked {
                     env,
                     admitted: Some(admitted),
@@ -132,40 +141,45 @@ impl Warden {
         self.bind_sender(origin, &env.from)?;
         let cause = env.cause.ok_or(Refusal::UnknownCause)?;
         // Opened by the other side (`back`) or by this sender (`forth`).
-        let back: OpenKey = (env.to.clone(), env.from.clone(), cause);
-        let forth: OpenKey = (env.from.clone(), env.to.clone(), cause);
+        // Only the keys a kind needs are built.
+        let back = || -> OpenKey { (env.to.clone(), env.from.clone(), cause) };
+        let forth = || -> OpenKey { (env.from.clone(), env.to.clone(), cause) };
         // Which entries to look up, whether the entry must be a stream
         // (`None`: either), and whether this kind closes it.
-        let (keys, stream, closes): (&[&OpenKey], Option<bool>, bool) = match env.kind {
-            Kind::Reply => (&[&back], Some(false), true),
-            Kind::Event => (&[&back], Some(true), false),
-            Kind::Cancel => (&[&forth], None, true),
-            Kind::StreamChunk => (&[&back, &forth], Some(true), false),
-            Kind::StreamClose => (&[&back, &forth], Some(true), true),
+        let (keys, stream, closes): ([Option<OpenKey>; 2], Option<bool>, bool) = match env.kind {
+            Kind::Reply => ([Some(back()), None], Some(false), true),
+            Kind::Event => ([Some(back()), None], Some(true), false),
+            Kind::Cancel => ([Some(forth()), None], None, true),
+            Kind::StreamChunk => ([Some(back()), Some(forth())], Some(true), false),
+            Kind::StreamClose => ([Some(back()), Some(forth())], Some(true), true),
             // Handled above (`ack`, `busy`) or by `check` (`call`, `stream_open`).
             Kind::Ack | Kind::Busy | Kind::Call | Kind::StreamOpen => {
                 return Err(Refusal::UnknownCause);
             }
         };
         let mut open = self.open();
-        for key in keys {
+        for key in keys.iter().flatten() {
             // `get` refreshes the entry: a busy stream stays in the table.
-            let Some(entry) = open.get_mut(*key) else {
+            let Some(&Open { stream: is_stream }) = open.live.get(key) else {
                 continue;
             };
-            if stream.is_some_and(|s| s != entry.stream) {
+            if stream.is_some_and(|s| s != is_stream) {
                 continue;
             }
-            return match entry.closed_by {
-                None => {
-                    if closes {
-                        entry.closed_by = Some((env.id, env.kind));
-                    }
-                    Ok(())
-                }
-                Some(closer) if closer == (env.id, env.kind) => Ok(()),
-                Some(_) => Err(Refusal::UnknownCause),
-            };
+            if closes {
+                open.live.pop(key);
+                open.closed.put(key.clone(), (env.id, env.kind));
+            }
+            return Ok(());
+        }
+        // Closed: only a resend of the closing envelope itself.
+        let closer = (env.id, env.kind);
+        if keys
+            .iter()
+            .flatten()
+            .any(|key| open.closed.peek(key) == Some(&closer))
+        {
+            return Ok(());
         }
         Err(Refusal::UnknownCause)
     }
