@@ -58,6 +58,8 @@ pub struct Mapper {
     /// finishes it keeps it.
     outputs: HashMap<String, String>,
     plans: u64,
+    /// The agent's models, options and commands (`crate::catalog`).
+    pub(crate) catalog: crate::catalog::Catalog,
 }
 
 /// What a tool's output adds, as `ToolOutput` is: ACP sends the whole
@@ -147,10 +149,16 @@ impl Mapper {
                 events
             }
             "current_mode_update" => match update["currentModeId"].as_str() {
-                Some(mode) => vec![Event::ModeChanged { mode: mode.into() }],
+                Some(mode) => {
+                    let mut events = vec![Event::ModeChanged { mode: mode.into() }];
+                    events.extend(self.catalog.mode_changed(mode));
+                    events
+                }
                 None => Vec::new(),
             },
-            // The user's own message (on load), commands and the rest.
+            "config_option_update" => self.catalog.options_changed(update),
+            "available_commands_update" => vec![crate::catalog::commands(update)],
+            // The user's own message (on load) and the rest.
             _ => Vec::new(),
         }
     }
@@ -584,12 +592,6 @@ mod tests {
             [Event::ModeChanged {
                 mode: "yolo".into()
             }]
-        );
-        assert!(
-            map.update(
-                &json!({"sessionUpdate": "available_commands_update", "availableCommands": []})
-            )
-            .is_empty()
         );
     }
 

@@ -1,10 +1,12 @@
 //! One ACP session's stdout lines as events, without I/O: answers the
 //! parser must send itself come out of `take_replies`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use h7_backend_contract::rpc::{self, RpcError, RpcId, RpcMessage, RpcResponse};
-use h7_backend_contract::{BackendEvent, EventBody, LineHandler, TurnStatus, Usage, codes};
+use h7_backend_contract::{
+    BackendEvent, EventBody, LineHandler, TurnStatus, Usage, codes, opens_turn,
+};
 use serde_json::{Value, json};
 
 use crate::map::{self, Mapper, PermissionOption};
@@ -15,6 +17,9 @@ pub struct AcpParser {
     session_id: Option<String>,
     /// The `session/prompt` request whose reply ends the turn.
     prompt: Option<RpcId>,
+    /// `session/new` and `session/load` requests whose answers list the
+    /// agent's models and options.
+    sessions: HashSet<RpcId>,
     /// Open permission requests: their JSON-RPC id and options.
     permissions: HashMap<String, (RpcId, Vec<PermissionOption>)>,
     replies: Vec<String>,
@@ -36,6 +41,12 @@ impl AcpParser {
     /// The `session/prompt` request `id` was sent: its reply ends the turn.
     pub fn prompt_sent(&mut self, id: RpcId) {
         self.prompt = Some(id);
+    }
+
+    /// The `session/new` or `session/load` request `id` was sent: its
+    /// answer reports the agent's whole model list (`ModelsOffered`).
+    pub fn session_requested(&mut self, id: RpcId) {
+        self.sessions.insert(id);
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -62,7 +73,8 @@ impl AcpParser {
             RpcMessage::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
                     let events = self.mapper.update(&params["update"]);
-                    self.streaming |= !events.is_empty();
+                    // Catalog and mode reports are not part of a turn.
+                    self.streaming |= events.iter().any(opens_turn);
                     events
                 } else {
                     Vec::new()
@@ -91,6 +103,15 @@ impl AcpParser {
                     && let Some(session) = value["sessionId"].as_str()
                 {
                     self.session_id = Some(session.to_owned());
+                }
+                if self.sessions.remove(&id) {
+                    // Plan 6B still gets the answer (the session id).
+                    let events = match &result {
+                        Ok(value) => self.mapper.catalog.session(value),
+                        Err(_) => Vec::new(),
+                    };
+                    self.responses.push(RpcResponse { id, result });
+                    return events;
                 }
                 let ends = self.prompt.as_ref() == Some(&id)
                     || matches!(&result, Ok(value) if value["stopReason"].is_string());
