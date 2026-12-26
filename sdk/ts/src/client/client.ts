@@ -81,6 +81,9 @@ export interface ConnectOptions {
 }
 
 /** An error as a gateway Failure, for the failures signal. */
+/** The gateway errors that mean a prompt is closed for every client (gateway.toml gives them one `next`). */
+const PROMPT_CLOSED = new Set(["h7/prompt_answered", "h7/prompt_expired", "h7/prompt_unknown"])
+
 function failureOf(e: H7Error, prefix?: string): Failure {
   return create(FailureSchema, { code: e.code, message: prefix ? `${prefix}: ${e.message}` : e.message, next: e.next, retryAfterMs: BigInt(e.retryAfterMs ?? 0) })
 }
@@ -218,13 +221,23 @@ export class H7Client {
     return entry.sub
   }
 
+  /** True when this answer won; false when the prompt is closed for every client (see answerPromptOutcome). */
   async answerPrompt(prompt: string, answer: string): Promise<boolean> {
+    return (await this.answerPromptOutcome(prompt, answer)).won
+  }
+
+  /**
+   * Sends an answer to the gateway, which decides. `won` is false with the
+   * server's error when the prompt is closed for every client: answered
+   * first, timed out, or unknown to the server. Any other error is thrown.
+   */
+  async answerPromptOutcome(prompt: string, answer: string): Promise<{ won: true } | { won: false; error?: H7Error }> {
     const body = toBinary(AnswerPromptRemoteSchema, create(AnswerPromptRemoteSchema, { prompt, answer }))
     try {
       const reply = await this.transport.invoke("gateway", "answer_prompt", body)
-      return fromBinary(AnswerPromptRemoteReplySchema, reply).won
+      return fromBinary(AnswerPromptRemoteReplySchema, reply).won ? { won: true } : { won: false }
     } catch (e) {
-      if (e instanceof H7Error && (e.code === "h7/prompt_answered" || e.code === "h7/prompt_expired")) return false
+      if (e instanceof H7Error && PROMPT_CLOSED.has(e.code)) return { won: false, error: e }
       throw e
     }
   }

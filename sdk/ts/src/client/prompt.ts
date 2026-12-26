@@ -1,24 +1,29 @@
 // Prompts over the replica, and answering them (client parity design
-// section 3). A Prompt node is shown as one catalog Option, so clients draw
-// it with the same picker and form as every other choice. All wording is the
-// server's: the question, the choices and the status. The SDK writes no text.
+// section 3). The gateway owns every rule and all wording: the question, the
+// choices, the status, and whether an answer is taken. The SDK writes no text
+// and adds no rule of its own; it only skips sending to a prompt the replica
+// already shows as closed, which the server itself wrote.
 
-import { create } from "@bufbuild/protobuf"
-
-import { type Option, OptionKind, OptionSchema } from "../gen/pb/h7/svc/catalog_pb.js"
+import type { H7Error } from "../errors.js"
 import type { Replica } from "../replica/replica.js"
 import type { H7Client } from "./client.js"
+import type { Choosable, ListChoice } from "./form.js"
 import { list, type Prop, str } from "./tolerant.js"
 
-/** The status of a prompt that can still be answered. */
+/**
+ * The status of a prompt that can still be answered. The server sets the
+ * statuses in server/gateway/src/kinds.rs ("open", then answered, timed_out or
+ * cancelled); the schema does not list them yet.
+ */
 export const PROMPT_OPEN = "open"
 
-/** A Prompt node as the server wrote it, plus the Option clients draw. */
+/** A Prompt node as the server wrote it. */
 export interface PromptState {
   readonly address: string
   readonly question: string
+  /** The server's choices, in its order; empty when the prompt takes free text. */
   readonly choices: readonly string[]
-  /** "open", then the outcome the server sets (answered, timed_out, cancelled, ...). */
+  /** A machine status, not wording: "open", then the outcome the server sets. */
   readonly status: string
   /** When the prompt times out, in unix ms; 0 when it has no deadline. */
   readonly deadlineMs: number
@@ -27,21 +32,26 @@ export interface PromptState {
   /** True when status is "open". */
   readonly open: boolean
   /**
-   * The prompt as one Option: kind choice (one Choice per server choice) when
-   * the prompt has choices, else kind text. Enabled only while open; when not,
-   * the reason is the server's status.
+   * The choices in the shape ChoiceList takes, for clients that draw a picker.
+   * `id` is the prompt address; pass the chosen value to answerPrompt. Never
+   * send it through OptionForm, saveSettings or the catalog: a prompt is not a
+   * catalog Option. Each label is the server's choice text. `enabled` is made
+   * by the SDK from `open`; there is no `reason`, as the server sends no
+   * wording for a closed prompt.
    */
-  readonly option: Option
+  readonly choosable: Choosable
 }
 
 export type AnswerResult =
   | { readonly kind: "answered" }
-  /** Someone answered first, or the prompt expired. `status` is the replica's, when it has the node. */
-  | { readonly kind: "lost"; readonly status?: string }
-  /** Not sent: the replica has no such prompt, or its status is not open. */
-  | { readonly kind: "not_open"; readonly status?: string }
-  /** Not sent: the prompt has choices and the answer is not one of them. */
-  | { readonly kind: "not_a_choice" }
+  /**
+   * The server did not take the answer: the prompt is closed for every client.
+   * `error` is the server's (h7/prompt_answered, h7/prompt_expired or
+   * h7/prompt_unknown, with its message and next step) when it sent one.
+   */
+  | { readonly kind: "lost"; readonly error?: H7Error }
+  /** Not sent: the replica shows the prompt with this status, which is not open. */
+  | { readonly kind: "not_open"; readonly status: string }
 
 /** A u64 prop: a number, or a bigint past 2^53 clamped to the largest safe number. */
 function u64(p: Prop | undefined): number {
@@ -54,19 +64,9 @@ function strings(p: Prop | undefined): string[] {
   return list(p).filter((s): s is string => typeof s === "string")
 }
 
-function optionOf(address: string, question: string, choices: readonly string[], status: string, answer: string): Option {
-  const open = status === PROMPT_OPEN
-  return create(OptionSchema, {
-    id: address,
-    label: question,
-    help: "",
-    kind: choices.length > 0 ? OptionKind.CHOICE : OptionKind.TEXT,
-    choices: choices.map((s) => ({ value: s, label: s, help: "" })),
-    ...(answer !== "" ? { value: answer } : {}),
-    enabled: open,
-    ...(open ? {} : { reason: status }),
-    source: "",
-  })
+function choosableOf(address: string, choices: readonly string[], open: boolean, answer: string): Choosable {
+  const rows: ListChoice[] = choices.map((s) => ({ value: s, label: s, help: "" }))
+  return { id: address, enabled: open, choices: rows, ...(answer !== "" ? { value: answer } : {}) }
 }
 
 /** The Prompt node at `address`, or undefined when the replica has none. */
@@ -74,20 +74,20 @@ export function promptView(replica: Replica, address: string): PromptState | und
   const node = replica.node(address)
   if (!node || node.type !== "Prompt") return undefined
   const p = node.props
-  const question = str(p.get("question"))
   const choices = strings(p.get("choices"))
   const status = str(p.get("status"))
   const answer = str(p.get("answer"))
+  const open = status === PROMPT_OPEN
   return {
     address,
-    question,
+    question: str(p.get("question")),
     choices,
     status,
     deadlineMs: u64(p.get("deadline_ms")),
     answer,
     answeredBy: str(p.get("answered_by")),
-    open: status === PROMPT_OPEN,
-    option: optionOf(address, question, choices, status, answer),
+    open,
+    choosable: choosableOf(address, choices, open, answer),
   }
 }
 
@@ -108,17 +108,16 @@ export function openPrompts(replica: Replica, under?: string): PromptState[] {
 }
 
 /**
- * Answers the prompt at `prompt`. Checks the replica first and sends nothing
- * when the prompt is not open or the answer is not one of its choices. Any
- * other failure is the server's H7Error, rethrown.
+ * Answers the prompt at `prompt`; the server decides. Nothing is sent only
+ * when the replica holds the prompt with a status that is not open. A prompt
+ * the replica does not hold (not covered, or not ready yet) is sent, and the
+ * server answers. Any error other than "closed for every client" is the
+ * server's H7Error, thrown.
  */
 export async function answerPrompt(client: H7Client, replica: Replica, prompt: string, answer: string): Promise<AnswerResult> {
   const view = promptView(replica, prompt)
-  if (!view) return { kind: "not_open" }
-  if (!view.open) return { kind: "not_open", status: view.status }
-  if (view.choices.length > 0 && !view.choices.includes(answer)) return { kind: "not_a_choice" }
-  // H7Client maps "answered first" and "expired" to false; other errors pass through.
-  if (await client.answerPrompt(prompt, answer)) return { kind: "answered" }
-  const after = promptView(replica, prompt)
-  return after ? { kind: "lost", status: after.status } : { kind: "lost" }
+  if (view && !view.open) return { kind: "not_open", status: view.status }
+  const out = await client.answerPromptOutcome(prompt, answer)
+  if (out.won) return { kind: "answered" }
+  return out.error ? { kind: "lost", error: out.error } : { kind: "lost" }
 }

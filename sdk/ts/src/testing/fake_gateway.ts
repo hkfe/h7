@@ -7,6 +7,7 @@ import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/p
 import { Address } from "../address.js"
 import { type Clock, realClock } from "../clock.js"
 import type { Envelope } from "../envelope.js"
+import { ERRORS } from "../gen/errors.js"
 import { idHex } from "../msgid.js"
 import { CallSchema, EventSchema, ReplySchema, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
 import {
@@ -76,7 +77,9 @@ export class FakeGateway {
   private readonly logs = new Map<string, Logged[]>()
   private readonly handlers = new Map<string, CallHandler>()
   private readonly streams = new Map<string, Stream>()
-  private readonly closedPrompts = new Set<string>()
+  private readonly closedPrompts = new Map<string, "answered" | "timed_out">()
+  /** The next answer_prompt call fails with this error, once. */
+  answerFailure: { code: string; message: string; next?: string } | undefined
 
   private constructor(
     readonly peer: TestPeer,
@@ -112,6 +115,11 @@ export class FakeGateway {
   remove(node: string, type: string, srcThread?: string): void {
     this.nodes.delete(node)
     this.publish(node, srcThread, { removed: { node, nodeType: type } })
+  }
+
+  /** Times the prompt out on the gateway: later answers get h7/prompt_expired. The node is left as it is. */
+  expirePrompt(prompt: string): void {
+    this.closedPrompts.set(prompt, "timed_out")
   }
 
   append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`): void {
@@ -290,8 +298,16 @@ export class FakeGateway {
   private onFunctionRemote(env: Envelope, name: string, args: Uint8Array): void {
     if (name !== "gateway.answer_prompt") return this.fail(env, "h7/gateway_unknown_remote", name)
     const req = fromBinary(AnswerPromptRemoteSchema, args)
-    if (!this.nodes.has(req.prompt) || this.closedPrompts.has(req.prompt)) return this.fail(env, "h7/prompt_answered", "someone answered this prompt first")
-    this.closedPrompts.add(req.prompt)
+    const failure = this.answerFailure
+    if (failure) {
+      this.answerFailure = undefined
+      return this.fail(env, failure.code, failure.message, failure.next ?? "")
+    }
+    // The gateway's contract (server/gateway/src/prompt.rs): answered first, timed out, else unknown.
+    const closed = this.closedPrompts.get(req.prompt)
+    if (closed) return this.failCoded(env, closed === "answered" ? "h7/prompt_answered" : "h7/prompt_expired")
+    if (!this.nodes.has(req.prompt)) return this.failCoded(env, "h7/prompt_unknown")
+    this.closedPrompts.set(req.prompt, "answered")
     this.answers.push({ prompt: req.prompt, answer: req.answer, from: env.from.toString() })
     this.ok(env, toBinary(AnswerPromptRemoteReplySchema, create(AnswerPromptRemoteReplySchema, { won: true })))
   }
@@ -313,7 +329,12 @@ export class FakeGateway {
     this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "ok", value: body } })))
   }
 
-  private fail(env: Envelope, code: string, message: string): void {
-    this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "error", value: { code, message, next: "", cause: "", details: new Uint8Array() } } })))
+  private fail(env: Envelope, code: string, message: string, next = ""): void {
+    this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "error", value: { code, message, next, cause: "", details: new Uint8Array() } } })))
+  }
+
+  /** Fails with a declared code's own message and next step. */
+  private failCoded(env: Envelope, code: keyof typeof ERRORS): void {
+    this.fail(env, code, ERRORS[code].message, ERRORS[code].next)
   }
 }
