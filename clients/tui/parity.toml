@@ -1,0 +1,5 @@
+# Client parity marks for tui (see clients/PARITY.md).
+# Each ledger id is `supported`, `no: <reason>` or `gap: <reason>`.
+# Check: python tools/client_parity.py check. Sync: python tools/client_parity.py fix --client tui
+
+[items]
