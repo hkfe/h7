@@ -176,7 +176,15 @@ jobs:
           printf '%s' "$NIX_CACHE_SIGNING_KEY" > "$RUNNER_TEMP/key"
           xargs nix store sign --key-file "$RUNNER_TEMP/key" < mine
           rm -f "$RUNNER_TEMP/key"
-          xargs nix copy --no-recursive --to "file://$PWD/cache?compression=zstd" < mine
+          # A binary cache refuses a path whose references it lacks, so copy
+          # the whole closure, then drop what cache.nixos.org already serves.
+          xargs nix copy --to "file://$PWD/cache?compression=zstd" < mine
+          comm -23 <(sort all) mine | while read -r p; do
+            f="cache/$(basename "$p" | cut -d- -f1).narinfo"
+            [ -f "$f" ] || continue
+            rm -f "cache/$(sed -n 's/^URL: //p' "$f")" "$f"
+          done
+          echo "kept $(find cache -name '*.narinfo' | wc -l) narinfos"
       - name: Upload to the cache
         if: steps.exists.outputs.ok == 'true'
         run: |
