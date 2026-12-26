@@ -15,6 +15,7 @@ use std::time::Duration;
 use h7_kernel::Address;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 use crate::TreeError;
 use crate::derive::{Derivers, Op, add_value};
@@ -47,6 +48,14 @@ impl Default for ReplicatorConfig {
         }
     }
 }
+
+/// The shortest retry wait used, whatever the config says: a zero
+/// `retry_min` would make a failing thread spin.
+const MIN_RETRY: Duration = Duration::from_millis(1);
+
+/// `log_signal` sweeps senders with no receivers once the map reaches
+/// this size, then not again until it doubles.
+const LOG_SIGNAL_SWEEP: usize = 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReplicatorStats {
@@ -81,6 +90,23 @@ struct Dirty {
     again: HashSet<Address>,
     /// Consecutive source failures per thread, for the backoff.
     failures: HashMap<Address, u32>,
+    /// A failed thread is not queued again before this time; the retry
+    /// task queues it when its backoff ends.
+    not_before: HashMap<Address, Instant>,
+}
+
+struct LogSignals {
+    map: HashMap<Address, watch::Sender<u64>>,
+    sweep_at: usize,
+}
+
+impl Default for LogSignals {
+    fn default() -> Self {
+        LogSignals {
+            map: HashMap::new(),
+            sweep_at: LOG_SIGNAL_SWEEP,
+        }
+    }
 }
 
 struct Inner {
@@ -91,7 +117,7 @@ struct Inner {
     dirty: Mutex<Dirty>,
     wake: Notify,
     changed: watch::Sender<u64>,
-    log_signals: Mutex<HashMap<Address, watch::Sender<u64>>>,
+    log_signals: Mutex<LogSignals>,
     notices: RwLock<Arc<dyn NoticeSink>>,
     stats: Mutex<ReplicatorStats>,
 }
@@ -133,9 +159,12 @@ pub fn apply_ops(tree: &mut StateTree, ops: Vec<Op>, src: &Src) -> (Vec<Change>,
     (changes, errors)
 }
 
-/// One catch-up run's hold on a thread. `finish` releases it normally; if
-/// the run panics or is cancelled first, `Drop` frees the thread and
-/// queues it again after `retry_min`, so it never stays claimed forever.
+/// One catch-up run's hold on a thread. `finish` releases it normally.
+/// If the run panics first, `Drop` frees the thread and counts a failure,
+/// so it is queued again after the same growing backoff as a failed read.
+/// If the run is cancelled (its future dropped), `Drop` frees the thread
+/// and queues it again at once, without counting a failure or a retry.
+/// Either way the thread never stays claimed.
 struct Claim<'a> {
     rep: &'a Replicator,
     thread: &'a Address,
@@ -154,13 +183,17 @@ impl Drop for Claim<'_> {
         if self.done {
             return;
         }
-        {
+        let panicked = std::thread::panicking();
+        let wait = {
             let mut d = lock(&self.rep.inner.dirty);
             d.running.remove(self.thread);
             d.again.remove(self.thread);
+            panicked.then(|| self.rep.failed(&mut d, self.thread))
+        };
+        match wait {
+            Some(wait) => self.rep.retry_later(self.thread.clone(), wait),
+            None => self.rep.queue(std::iter::once(self.thread.clone()), false),
         }
-        self.rep
-            .retry_later(self.thread.clone(), self.rep.inner.config.retry_min);
     }
 }
 
@@ -241,12 +274,23 @@ impl Replicator {
 
     /// A signal per thread, so a log subscription wakes only for its own
     /// thread (review I12). Senders with no receivers left are dropped on
-    /// that thread's next `appended`.
+    /// that thread's next `appended`, and swept here when the map grows.
     pub fn log_signal(&self, thread: &Address) -> watch::Receiver<u64> {
-        lock(&self.inner.log_signals)
+        let mut signals = lock(&self.inner.log_signals);
+        if signals.map.len() >= signals.sweep_at {
+            signals.map.retain(|_, tx| tx.receiver_count() > 0);
+            signals.sweep_at = signals.map.len().saturating_mul(2).max(LOG_SIGNAL_SWEEP);
+        }
+        signals
+            .map
             .entry(thread.clone())
             .or_insert_with(|| watch::Sender::new(0))
             .subscribe()
+    }
+
+    #[cfg(test)]
+    fn log_signal_count(&self) -> usize {
+        lock(&self.inner.log_signals).map.len()
     }
 
     /// Marks the thread dirty, wakes the pump and bumps the thread's log
@@ -254,18 +298,29 @@ impl Replicator {
     pub fn appended(&self, thread: &Address) {
         self.queue_all(std::iter::once(thread.clone()));
         let mut signals = lock(&self.inner.log_signals);
-        if let Some(tx) = signals.get(thread) {
+        if let Some(tx) = signals.map.get(thread) {
             if tx.receiver_count() == 0 {
-                signals.remove(thread);
+                signals.map.remove(thread);
             } else {
                 tx.send_modify(|n| *n = n.wrapping_add(1));
             }
         }
     }
 
+    /// Marks threads dirty. A thread waiting out a failure backoff is left
+    /// to its retry, so steady appends do not hit a failing source.
     pub fn queue_all(&self, threads: impl IntoIterator<Item = Address>) {
+        self.queue(threads, false);
+    }
+
+    /// `force` queues threads even inside their backoff (the retry task).
+    fn queue(&self, threads: impl IntoIterator<Item = Address>, force: bool) {
+        let now = Instant::now();
         let mut d = lock(&self.inner.dirty);
         for t in threads {
+            if !force && d.not_before.get(&t).is_some_and(|at| *at > now) {
+                continue;
+            }
             if d.running.contains(&t) {
                 d.again.insert(t);
             } else if d.set.insert(t.clone()) {
@@ -310,22 +365,32 @@ impl Replicator {
         let again = d.again.remove(thread);
         let backoff = if ok {
             d.failures.remove(thread);
+            d.not_before.remove(thread);
             None
         } else {
-            let n = d.failures.entry(thread.clone()).or_insert(0);
-            *n = n.saturating_add(1);
-            let shift = n.saturating_sub(1).min(16);
-            let cfg = &self.inner.config;
-            Some(
-                cfg.retry_min
-                    .saturating_mul(1u32 << shift)
-                    .min(cfg.retry_max),
-            )
+            Some(self.failed(&mut d, thread))
         };
         drop(d);
         if again && backoff.is_none() {
             self.queue_all(std::iter::once(thread.clone()));
         }
+        backoff
+    }
+
+    /// Counts one more failure of `thread` and returns its backoff:
+    /// `retry_min` doubling per consecutive failure, at most `retry_max`.
+    /// The thread is not queued again before the backoff ends.
+    fn failed(&self, d: &mut Dirty, thread: &Address) -> Duration {
+        let n = d.failures.entry(thread.clone()).or_insert(0);
+        *n = n.saturating_add(1);
+        let shift = n.saturating_sub(1).min(16);
+        let cfg = &self.inner.config;
+        let min = cfg.retry_min.max(MIN_RETRY);
+        let backoff = min
+            .saturating_mul(1u32 << shift)
+            .min(cfg.retry_max.max(min));
+        d.not_before
+            .insert(thread.clone(), Instant::now() + backoff);
         backoff
     }
 
@@ -338,11 +403,11 @@ impl Replicator {
                 let me = self.clone();
                 rt.spawn(async move {
                     tokio::time::sleep(wait).await;
-                    me.queue_all(std::iter::once(thread));
+                    me.queue(std::iter::once(thread), true);
                 });
             }
             // Outside a runtime (a run dropped off it): queue it now.
-            Err(_) => self.queue_all(std::iter::once(thread)),
+            Err(_) => self.queue(std::iter::once(thread), true),
         }
     }
 
@@ -361,12 +426,16 @@ impl Replicator {
     }
 
     fn note_error(&self, e: &TreeError) {
+        self.note(e.code(), e.to_string());
+    }
+
+    fn note(&self, code: &'static str, message: String) {
         {
             let mut s = lock(&self.inner.stats);
             s.errors += 1;
-            s.last_error = Some(e.to_string());
+            s.last_error = Some(message.clone());
         }
-        self.notices().notice(e.code(), e.to_string());
+        self.notices().notice(code, message);
     }
 
     fn fork(&self, thread: &Address) {
@@ -530,9 +599,9 @@ impl Replicator {
                 match done {
                     Ok(Ok(_)) => {}
                     Ok(Err(e)) => self.note_error(&e),
-                    Err(e) => {
-                        self.note_error(&TreeError::Deriver(format!("a catch-up task failed: {e}")))
-                    }
+                    // A panic outside a deriver, or a cancel: no deriver
+                    // was involved, so not `h7/tree_deriver`.
+                    Err(e) => self.note("h7/tree_stopped", format!("a catch-up task failed: {e}")),
                 }
             }
         }
@@ -596,7 +665,9 @@ impl Drop for AbortOnDrop {
 
 /// Runs `make()` as a task and restarts it (after 100 ms, doubling to 30 s)
 /// when it panics, raising `code` through `notices` each time (spec 7.4,
-/// review I7). A clean return ends supervision. Aborting the returned handle
+/// review I7). A run that lasted longer than the current wait resets the
+/// wait to 100 ms, so a rare panic does not inherit an old long backoff.
+/// A clean return ends supervision. Aborting the returned handle
 /// aborts the running task too. The pump (`Replicator::spawn`), the
 /// checkpointer (Task 13) and the prompt desk (Task 17) all run under it.
 pub fn supervise<F, Fut>(
@@ -610,13 +681,18 @@ where
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
     tokio::spawn(async move {
-        let mut wait = Duration::from_millis(100);
+        const FIRST_WAIT: Duration = Duration::from_millis(100);
+        let mut wait = FIRST_WAIT;
         loop {
+            let started = Instant::now();
             let mut task = AbortOnDrop(tokio::spawn(make()));
             match (&mut task.0).await {
                 Ok(()) => return,
                 Err(e) if e.is_cancelled() => return,
                 Err(e) => {
+                    if started.elapsed() > wait {
+                        wait = FIRST_WAIT;
+                    }
                     notices.notice(code, format!("{name} failed and restarts in {wait:?}: {e}"));
                     tokio::time::sleep(wait).await;
                     wait = (wait * 2).min(Duration::from_secs(30));
@@ -624,4 +700,41 @@ where
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::source::MemSource;
+
+    #[test]
+    fn log_signals_without_receivers_are_swept_as_the_map_grows() {
+        let rep = Replicator::new(
+            NodeTypes::default(),
+            Derivers::new(),
+            MemSource::new(),
+            ReplicatorConfig::default(),
+        );
+        let kept = "h7://you/laptop/thread/kept".parse::<Address>().unwrap();
+        let _rx = rep.log_signal(&kept);
+        for i in 0..(LOG_SIGNAL_SWEEP * 4) {
+            let t = format!("h7://you/laptop/thread/{i}")
+                .parse::<Address>()
+                .unwrap();
+            drop(rep.log_signal(&t));
+        }
+        assert!(
+            rep.log_signal_count() <= LOG_SIGNAL_SWEEP + 1,
+            "{} senders kept for threads nobody listens to",
+            rep.log_signal_count()
+        );
+        let mut rx = rep.log_signal(&kept);
+        rep.appended(&kept);
+        assert!(
+            rx.has_changed().unwrap(),
+            "a live signal survives the sweep"
+        );
+    }
 }

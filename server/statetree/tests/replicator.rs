@@ -398,3 +398,271 @@ async fn mem_source_catch_up_matches_the_store_contract() {
         Mark::genesis(&a("h7://you/laptop/thread/9"))
     );
 }
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Panic,
+    Fail,
+    Hang,
+}
+
+/// Misbehaves (by `mode`) on the first `bad` reads, then answers like the
+/// inner source. Counts every read.
+struct Bad {
+    inner: Arc<MemSource>,
+    mode: Mode,
+    bad: u32,
+    calls: std::sync::atomic::AtomicU32,
+}
+impl Bad {
+    fn calls(&self) -> u32 {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+impl EntrySource for Bad {
+    fn catch_up<'a>(
+        &'a self,
+        thread: &'a Address,
+        have: Mark,
+        max: usize,
+    ) -> h7_statetree::traits::BoxFuture<'a, Result<Page, TreeError>> {
+        let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if n < self.bad {
+            match self.mode {
+                Mode::Panic => panic!("a source bug"),
+                Mode::Fail => {
+                    return Box::pin(async { Err(TreeError::Source("disk busy".into())) });
+                }
+                Mode::Hang => return Box::pin(std::future::pending::<Result<Page, TreeError>>()),
+            }
+        }
+        self.inner.catch_up(thread, have, max)
+    }
+    fn head<'a>(
+        &'a self,
+        thread: &'a Address,
+    ) -> h7_statetree::traits::BoxFuture<'a, Result<Mark, TreeError>> {
+        self.inner.head(thread)
+    }
+}
+
+fn with_bad(mode: Mode, bad: u32, cfg: ReplicatorConfig) -> (Arc<MemSource>, Arc<Bad>, Replicator) {
+    let src = MemSource::new();
+    let bad = Arc::new(Bad {
+        inner: src.clone(),
+        mode,
+        bad,
+        calls: std::sync::atomic::AtomicU32::new(0),
+    });
+    let mut d = Derivers::new();
+    d.add(Arc::new(Test));
+    let rep = Replicator::new(types(), d, bad.clone(), cfg);
+    (src, bad, rep)
+}
+
+fn retries(min_ms: u64, max_ms: u64) -> ReplicatorConfig {
+    ReplicatorConfig {
+        retry_min: Duration::from_millis(min_ms),
+        retry_max: Duration::from_millis(max_ms),
+        ..ReplicatorConfig::default()
+    }
+}
+
+async fn settle() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_run_that_keeps_panicking_backs_off_like_a_failed_read() {
+    let (src, bad, rep) = with_bad(Mode::Panic, u32::MAX, retries(10, 10_000));
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let pump = rep.spawn();
+    rep.appended(&t);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    // Backoff 10, 20, 40 ... ms: reads at 0, 10, 30, 70, 150, 310, 630 ms.
+    // A fixed 10 ms wait would read about 100 times.
+    let calls = bad.calls();
+    assert!((5..=8).contains(&calls), "{calls} reads in 1 s");
+    pump.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panicking_run_leaves_the_thread_to_a_later_drain() {
+    let (src, _bad, rep) = with_bad(Mode::Panic, 1, retries(10, 1_000));
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let r = rep.clone();
+    let t2 = t.clone();
+    let run = tokio::spawn(async move { r.catch_up_thread(&t2).await }).await;
+    assert!(run.unwrap_err().is_panic());
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    settle().await;
+    rep.drain().await.unwrap();
+    assert_eq!(rep.read().get(&t, "status"), Some(&Value::from("running")));
+    assert_eq!(rep.stats().retries, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_catch_up_task_is_not_reported_as_a_deriver_error() {
+    let (src, _bad, rep) = with_bad(Mode::Panic, 1, retries(10, 1_000));
+    let seen = Arc::new(Seen::default());
+    rep.set_notices(seen.clone());
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let pump = rep.spawn();
+    rep.appended(&t);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(rep.read().get(&t, "status"), Some(&Value::from("running")));
+    assert_eq!(*seen.0.lock().unwrap(), vec!["h7/tree_stopped"]);
+    pump.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn appends_inside_a_backoff_do_not_read_the_failing_source() {
+    let (src, bad, rep) = with_bad(Mode::Fail, u32::MAX, retries(1_000, 10_000));
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let pump = rep.spawn();
+    rep.appended(&t);
+    settle().await;
+    assert_eq!(bad.calls(), 1);
+    for _ in 0..50 {
+        rep.appended(&t);
+        settle().await;
+    }
+    assert_eq!(bad.calls(), 1, "appends wait for the backoff");
+    tokio::time::sleep(Duration::from_millis(1_001)).await;
+    settle().await;
+    assert_eq!(bad.calls(), 2, "the retry reads once the backoff ends");
+    pump.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_catch_up_frees_the_thread_without_a_retry() {
+    let (src, _bad, rep) = with_bad(Mode::Hang, 1, ReplicatorConfig::default());
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let cancelled = tokio::time::timeout(Duration::from_millis(1), rep.catch_up_thread(&t)).await;
+    assert!(cancelled.is_err());
+    assert_eq!(rep.stats().retries, 0);
+    assert_eq!(
+        rep.catch_up_thread(&t).await.unwrap(),
+        1,
+        "the thread is free"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_zero_retry_config_does_not_spin() {
+    let (src, bad, rep) = with_bad(Mode::Fail, 100_000, retries(0, 0));
+    let t = a(T1);
+    src.append(&t, "status", "running", 1);
+    let pump = rep.spawn();
+    rep.appended(&t);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let calls = bad.calls();
+    assert!(calls <= 200, "{calls} reads in 100 ms");
+    pump.abort();
+}
+
+#[tokio::test]
+async fn a_page_size_of_zero_still_converges() {
+    let (src, rep) = setup(0);
+    let t = a(T1);
+    for _ in 0..3 {
+        src.append(&t, "usage", 1i64.to_le_bytes().to_vec(), 1);
+    }
+    rep.appended(&t);
+    rep.drain().await.unwrap();
+    assert_eq!(rep.read().get(&t, "tokens"), Some(&Value::U64(3)));
+}
+
+/// Reads the tree from inside `notice`, as a server sink may.
+#[derive(Default)]
+struct Reading {
+    rep: std::sync::OnceLock<Replicator>,
+    seen: std::sync::atomic::AtomicU32,
+}
+impl h7_statetree::replicator::NoticeSink for Reading {
+    fn notice(&self, _code: &'static str, _message: String) {
+        if let Some(rep) = self.rep.get() {
+            let _ = rep.read().version();
+        }
+        self.seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[tokio::test]
+async fn a_notice_sink_may_read_the_tree() {
+    let (src, rep) = setup(256);
+    let sink = Arc::new(Reading::default());
+    assert!(sink.rep.set(rep.clone()).is_ok());
+    rep.set_notices(sink.clone());
+    let t = a(T1);
+    src.append(&t, "bad", "x", 1);
+    rep.appended(&t);
+    rep.drain().await.unwrap();
+    assert_eq!(sink.seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn aborting_a_supervisor_stops_its_task() {
+    let alive = Arc::new(());
+    let held = alive.clone();
+    let h = h7_statetree::replicator::supervise(
+        "test task",
+        "h7/tree_stopped",
+        Arc::new(Seen::default()),
+        move || {
+            let held = held.clone();
+            async move {
+                let _held = held;
+                std::future::pending::<()>().await;
+            }
+        },
+    );
+    settle().await;
+    assert_eq!(Arc::strong_count(&alive), 3, "test, closure and task");
+    h.abort();
+    assert!(h.await.unwrap_err().is_cancelled());
+    settle().await;
+    assert_eq!(Arc::strong_count(&alive), 1, "the supervised task is gone");
+}
+
+#[tokio::test(start_paused = true)]
+async fn supervise_resets_its_wait_after_a_healthy_run() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let runs = Arc::new(AtomicU32::new(0));
+    let (s, r) = (starts.clone(), runs.clone());
+    let h = h7_statetree::replicator::supervise(
+        "test task",
+        "h7/tree_stopped",
+        Arc::new(Seen::default()),
+        move || {
+            let (s, r) = (s.clone(), r.clone());
+            async move {
+                s.lock().unwrap().push(tokio::time::Instant::now());
+                match r.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => panic!("fails at once"),
+                    2 => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        panic!("fails after a healthy run");
+                    }
+                    _ => {}
+                }
+            }
+        },
+    );
+    h.await.unwrap();
+    let starts = starts.lock().unwrap();
+    assert_eq!(starts.len(), 4);
+    let gap = starts[3] - starts[2] - Duration::from_secs(10);
+    assert!(
+        gap >= Duration::from_millis(100) && gap < Duration::from_millis(200),
+        "restart wait after a healthy run: {gap:?}"
+    );
+}
