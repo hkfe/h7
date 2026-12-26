@@ -2,6 +2,7 @@
 // and logs through @h7/client, other requests through the service ports.
 
 import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/client"
+import { answerPrompt } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
@@ -226,8 +227,21 @@ export class SdkServer implements LinkedServer {
         const choices = node?.props.get("choices")
         const answer = Array.isArray(choices) ? choices[r.value] : undefined
         if (typeof answer !== "string") throw new ServerError("not_found", "that prompt is closed")
-        // First answer wins (spec 9.3): answerPrompt is false when another window won, which is nothing to report.
-        await this.client.answerPrompt(r.ui_id, answer)
+        // First answer wins (spec 9.3). The server decides; a lost answer shows its words, once.
+        const replica = (this.trees.find((t) => t.replica.node(r.ui_id)) ?? this.threadTree).replica
+        const out = await answerPrompt(this.client, replica, r.ui_id, answer)
+        if (out.kind === "answered") return {}
+        const thread = threadOf(r.ui_id)
+        const at = thread ? { session_id: thread } : {}
+        if (out.kind === "lost") {
+          // The server's words as sent; the next step only when the message does not already end with it (as refusalText).
+          const step = out.next.trim()
+          const text = !step || out.message.trimEnd().endsWith(step) ? out.message : `${out.message}\n${out.next}`
+          this.ui({ type: "ui", ui_id: r.ui_id, piece: { kind: "notice", text, level: "warn" }, ...at })
+        }
+        // Lost or no longer open: the prompt is closed for every client.
+        this.prompts.delete(r.ui_id)
+        this.ui({ type: "ui", ui_id: r.ui_id, piece: { kind: "answered", ui_id: r.ui_id }, ...at })
         return {}
       }
       case "server.stop":

@@ -199,5 +199,5 @@
 "option-kind:number" = "gap: not triaged yet"
 "option-kind:text" = "gap: not triaged yet"
 "option-kind:toggle" = "gap: not triaged yet"
-"remote:gateway.answer_prompt" = "gap: not triaged yet"
+"remote:gateway.answer_prompt" = "supported"
 "remote:gateway.presence" = "gap: not triaged yet"

@@ -5,6 +5,8 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { GATEWAY_REFUSALS } from "@h7/client/testing"
+
 import { GUARD_MS } from "../src/state/app"
 import { hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
@@ -39,17 +41,37 @@ test("approve: an approval card answered with y is thread.approve allow", async 
   expect(w.app.cards).toEqual([])
 })
 
-test("prompt: a Prompt node is a pick, and choosing answers it through the gateway", async () => {
-  w = await sdkWorld()
+/** An open prompt with two choices, shown as the App's pick. */
+async function openPrompt(world: NonNullable<typeof w>): Promise<string> {
   const p = `${T1}/prompt/1`
-  w.gw.set(p, "Prompt", "question", "Deploy?", T1)
-  w.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
-  w.gw.set(p, "Prompt", "status", "open", T1)
-  await waitFor(() => w!.app.picker?.kind === "pick", "the pick")
+  world.gw.set(p, "Prompt", "question", "Deploy?", T1)
+  world.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
+  world.gw.set(p, "Prompt", "status", "open", T1)
+  await waitFor(() => world.app.picker?.kind === "pick", "the pick")
+  return p
+}
+
+test("prompt: a Prompt node is a pick, and choosing sends one answer_prompt", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w)
   w.advance(GUARD_MS)
   press(w.app, "enter")
-  await waitFor(() => w!.gw.answers.length === 1, "the answer")
-  expect(w.gw.answers[0]).toMatchObject({ prompt: p, answer: "yes" })
+  await waitFor(() => w!.gw.answers.length > 0, "the answer")
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
+})
+
+test("prompt: a prompt another window already answered shows the server's message unchanged, once, and closes", async () => {
+  w = await sdkWorld()
+  await openPrompt(w)
+  const lost = GATEWAY_REFUSALS.answered
+  w.gw.answerFailure = { code: lost.code, message: lost.message(), next: lost.next }
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  const shown = () => w!.app.transcript.items.filter((i) => i.kind === "notice" && i.text.includes(lost.message()))
+  await waitFor(() => shown().length > 0, "the server's message")
+  expect(shown().map((i) => (i.kind === "notice" ? i.text : ""))).toEqual([`${lost.message()}\n${lost.next}`])
+  expect(w.app.picker).toBeUndefined()
+  expect(w.gw.answers).toEqual([])
 })
 
 test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {
