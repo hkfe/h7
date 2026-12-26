@@ -133,6 +133,15 @@ pub const KNOWN_DIVERGENCES: &[Divergence] = &[
         cite: "Plan 6A Task 9 rules (\"`Pump` without its I/O\")",
         what: "lines are handled strictly in order; 0.5's thread race is not modelled",
     },
+    // Client parity design, section 2: the parser reports the agent's
+    // catalog (`available_commands_update`, `config_option_update`, the
+    // answers to `session/new` and `session/set_config_option`). 0.5 read
+    // none of it. The normalizer drops these events from the 0.6 side.
+    Divergence {
+        id: "CATALOG",
+        cite: "Plan 6A, Event mapping from 0.5: \"New in 0.6: `ModelsOffered`\"; `server/backends/acp/src/catalog.rs`",
+        what: "ModelsOffered, CommandsOffered and SelectionReported are new in 0.6",
+    },
 ];
 
 pub fn known(id: &str) -> bool {
@@ -227,6 +236,9 @@ pub fn out05(out: &Out) -> Value {
 pub fn body06(body: &EventBody) -> Option<Value> {
     Some(match body {
         EventBody::TurnStarted => return None,
+        EventBody::ModelsOffered { .. }
+        | EventBody::CommandsOffered { .. }
+        | EventBody::SelectionReported { .. } => return None,
         EventBody::Notice {
             level, code, text, ..
         } => {

@@ -11,12 +11,23 @@ use serde_json::{Value, json};
 
 use crate::map::{self, Mapper, PermissionOption};
 
+/// Which of H7's requests an answer belongs to.
+#[derive(Debug, Clone, Copy)]
+enum Ask {
+    /// `session/new` or `session/load`.
+    Session,
+    /// `session/set_config_option`.
+    ConfigOption,
+}
+
 #[derive(Debug, Default)]
 pub struct AcpParser {
     mapper: Mapper,
     session_id: Option<String>,
     /// The `session/prompt` request whose reply ends the turn.
     prompt: Option<RpcId>,
+    /// H7's requests whose answers list the agent's models and options.
+    catalog_asks: HashMap<RpcId, Ask>,
     /// Open permission requests: their JSON-RPC id and options.
     permissions: HashMap<String, (RpcId, Vec<PermissionOption>)>,
     replies: Vec<String>,
@@ -38,6 +49,20 @@ impl AcpParser {
     /// The `session/prompt` request `id` was sent: its reply ends the turn.
     pub fn prompt_sent(&mut self, id: RpcId) {
         self.prompt = Some(id);
+    }
+
+    /// The `session/new` or `session/load` request `id` was sent: its
+    /// answer reports the agent's whole model list (`ModelsOffered`) and
+    /// the session's choices (`SelectionReported`).
+    pub fn session_requested(&mut self, id: RpcId) {
+        self.catalog_asks.insert(id, Ask::Session);
+    }
+
+    /// The `session/set_config_option` request `id` was sent: its answer
+    /// carries every option again (with the changes that depend on the
+    /// one set), so it reports the whole list again.
+    pub fn config_option_requested(&mut self, id: RpcId) {
+        self.catalog_asks.insert(id, Ask::ConfigOption);
     }
 
     pub fn session_id(&self) -> Option<&str> {
@@ -64,9 +89,7 @@ impl AcpParser {
             RpcMessage::Notification { method, params } => {
                 if method == "session/update" && !self.foreign(&params) {
                     let events = self.mapper.update(&params["update"]);
-                    // Only what belongs to a turn: a mode change (the
-                    // agent confirming `session/set_mode` before any
-                    // prompt) leaves no turn to fail at EOF.
+                    // Catalog and mode reports are not part of a turn.
                     self.streaming |= events.iter().any(opens_turn);
                     events
                 } else {
@@ -96,6 +119,18 @@ impl AcpParser {
                     && let Some(session) = value["sessionId"].as_str()
                 {
                     self.session_id = Some(session.to_owned());
+                }
+                if let Some(ask) = self.catalog_asks.remove(&id) {
+                    // Plan 6B still gets the answer (the session id).
+                    let events = match (&result, ask) {
+                        (Ok(value), Ask::Session) => self.mapper.catalog.session(value),
+                        (Ok(value), Ask::ConfigOption) => {
+                            self.mapper.catalog.options_changed(value)
+                        }
+                        (Err(_), _) => Vec::new(),
+                    };
+                    self.responses.push(RpcResponse { id, result });
+                    return events;
                 }
                 let ends = self.prompt.as_ref() == Some(&id)
                     || matches!(&result, Ok(value) if value["stopReason"].is_string());
