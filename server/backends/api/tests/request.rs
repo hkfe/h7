@@ -293,8 +293,40 @@ fn empty_messages_and_empty_text_are_refused() {
 }
 
 #[test]
-fn effort_names_parse() {
-    assert_eq!(Effort::parse("xhigh"), Some(Effort::XHigh));
-    assert_eq!(Effort::parse("medium"), Some(Effort::Medium));
-    assert_eq!(Effort::parse("turbo"), None);
+fn effort_names_are_the_sdk_levels() {
+    use anthropic::types::messages::EffortLevel;
+    // Every level the SDK knows parses to itself; nothing else parses.
+    let known = EffortLevel::values()
+        .iter()
+        .map(|name| (*name, Some(*name)));
+    let unknown = ["turbo", "", "Medium", " low"].map(|name| (name, None));
+    for (name, parsed) in known.chain(unknown) {
+        let got = Effort::parse(name).map(|effort| effort.level());
+        assert_eq!(got.as_ref().map(EffortLevel::as_str), parsed, "{name:?}");
+    }
+}
+
+#[test]
+fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
+    let server_call = json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "rust"}});
+    let request = build(&turn(vec![
+        ApiMessage::User(vec![UserBlock::Text("look it up".into())]),
+        ApiMessage::Assistant(vec![
+            AssistantBlock::RedactedThinking {
+                data: "EncRypted".into(),
+            },
+            AssistantBlock::Raw(server_call.clone()),
+            AssistantBlock::Text("Found it.".into()),
+        ]),
+        ApiMessage::User(vec![UserBlock::Text("thanks".into())]),
+    ]))
+    .unwrap();
+    let body = serde_json::to_value(&request).unwrap();
+    let blocks = &body["messages"][1]["content"];
+    assert_eq!(
+        blocks[0],
+        json!({"type": "redacted_thinking", "data": "EncRypted"})
+    );
+    assert_eq!(blocks[1], server_call);
+    assert_eq!(blocks[2]["text"], "Found it.");
 }
