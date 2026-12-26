@@ -2,8 +2,11 @@
 //! process (spec 7.3, 11). This crate builds requests; Plan 6B sends them
 //! through the SDK (which adds the key at send time) and maps the stream.
 
+mod backend;
 mod request;
+pub mod stream;
 
+pub use backend::{ApiBackend, MANIFEST};
 pub use request::{
     ApiMessage, ApiTool, ApiTurn, AssistantBlock, BuildError, Effort, UserBlock, build,
 };

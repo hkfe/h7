@@ -955,6 +955,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,6 +1050,7 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -1174,6 +1190,7 @@ name = "h7-backend-api"
 version = "0.5.0"
 dependencies = [
  "anthropic",
+ "h7-backend-contract",
  "serde_json",
  "thiserror",
  "tokio",
@@ -1211,6 +1228,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1247,6 +1265,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "h7-errors",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1286,6 +1305,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-e2e"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "h7-backend-acp",
+ "h7-backend-codex",
+ "h7-backend-contract",
+ "h7-config",
+ "h7-errors",
+ "h7-identity",
+ "h7-kernel",
+ "h7-statetree",
+ "h7-store",
+ "h7-warden",
+ "h7-wire",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "h7-errors"
 version = "0.5.0"
 dependencies = [
@@ -1316,6 +1357,7 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "h7-statetree",
  "prost",
  "tempfile",
  "thiserror",
@@ -1365,6 +1407,16 @@ dependencies = [
  "thiserror",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "h7-lints"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "regex",
+ "serde_json",
+ "walkdir",
 ]
 
 [[package]]
@@ -1548,6 +1600,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "bytes",
+ "criterion",
  "h7-kernel",
  "proptest",
  "redb",
@@ -1572,6 +1625,9 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "file-rotate",
+ "h7-config",
+ "h7-errors",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -2541,6 +2597,7 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2570,6 +2627,7 @@ dependencies = [
  "prost",
  "reqwest",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]

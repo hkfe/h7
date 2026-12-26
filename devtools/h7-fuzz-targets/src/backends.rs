@@ -251,11 +251,16 @@ pub fn check_agents(events: &[BackendEvent]) {
     }
 }
 
-/// Every reply a parser writes itself is a JSON-RPC reply.
+/// Every line a parser writes itself is a JSON-RPC reply, or a request
+/// it makes on its own: Codex's parser asks for the model list.
 pub fn check_replies(replies: &[String]) {
     for reply in replies {
         assert!(
-            matches!(rpc::parse(reply), Ok(RpcMessage::Response { .. })),
+            matches!(rpc::parse(reply), Ok(RpcMessage::Response { .. }))
+                || matches!(
+                    rpc::parse(reply),
+                    Ok(RpcMessage::Request { method, .. }) if method == "model/list"
+                ),
             "not a reply: {reply}"
         );
     }
