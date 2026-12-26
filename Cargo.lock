@@ -1816,6 +1816,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-plugins-host"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "flate2",
+ "h7-errors",
+ "h7-kernel",
+ "h7-plugins-runtime",
+ "regex-lite",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "h7-plugins-runtime"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "memchr",
+ "mlua",
+ "proptest",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "h7-protocol"
 version = "0.5.0"
 dependencies = [
