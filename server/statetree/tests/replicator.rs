@@ -165,7 +165,7 @@ async fn only_ephemeral_nodes_take_ephemeral_writes() {
     assert!(changed.has_changed().unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_pump_follows_appends_in_the_background() {
     let (src, rep) = setup(256);
     let pump = rep.spawn();
@@ -280,7 +280,7 @@ impl EntrySource for Flaky {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failing_source_is_retried_without_a_new_append() {
     let src = MemSource::new();
     let t = a(T1);
@@ -320,7 +320,7 @@ impl h7_statetree::replicator::NoticeSink for Seen {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn supervise_restarts_a_panicking_task_with_a_notice() {
     use std::sync::atomic::{AtomicU32, Ordering};
     let seen = Arc::new(Seen::default());

@@ -244,6 +244,10 @@ JOBS = [
         Step("Dependency rules", "python3 scripts/check-deps.py"),
         Step("Workflow lint", "python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml"),
     ]),
+    # The layer-1 testing rules: every pull request runs them.
+    Job("test-rules", None, "test-rules", [
+        Step("test-rules", "python3 devtools/test-rules/check.py"),
+    ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
         Step("clippy", CLIPPY, env={"OS": "ubuntu-latest"}),
@@ -299,11 +303,12 @@ JOBS = [
         Step("Goldens", 'node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"',
              cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
-    # CI runs the first four on the oldest Python (3.10 on Linux, 3.9 on
+    # CI runs the first five on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
     Job("python", "python", "python", [
         Step("h7up", "python -m unittest discover -s tools/h7up -t tools -v"),
         Step("drift", 'python -m unittest discover -s devtools/drift -p "test_*.py" -v'),
+        Step("test-rules", 'python -m unittest discover -s devtools/test-rules -p "test_*.py" -v'),
         Step("The docs generator on the oldest Python", "python -m unittest discover -s devtools/docs -t devtools/docs -v"),
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
@@ -390,7 +395,7 @@ SKIPPED = {
 NOT_RUN = [
     ("rust, qa, snap (windows, macos)", "the box is Linux"),
     ("tui, e2e, python (windows)", "the box is Linux"),
-    ("python on its oldest versions", "CI's first four python steps use 3.10 (3.9 on Windows); the box has 3.12"),
+    ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
     ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
