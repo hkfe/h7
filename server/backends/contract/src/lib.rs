@@ -3,6 +3,7 @@
 //! I/O. Only `server/backends/` names an agent (spec 11, 15).
 
 pub mod agents;
+pub mod catalog;
 pub mod codes;
 mod event;
 pub mod lenient;
@@ -11,6 +12,9 @@ mod parser;
 pub mod rpc;
 
 pub use agents::{AgentTree, SpawnRequest};
+pub use catalog::{
+    CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel,
+};
 pub use event::*;
 pub use lines::{Line, LineBuffer};
 pub use parser::{
