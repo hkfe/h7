@@ -523,6 +523,12 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
     let said = say!(change(four, json!({"kind":"send_now"})));
     assert_eq!(said["type"], "ok", "{said}");
 
+    // Steered: this agent takes nothing into a turn, so it goes first.
+    let mut steered = send("steered in", "w-5");
+    steered["steer"] = json!(true);
+    let said = say!(steered);
+    assert_eq!(said["result"]["state"], "queued", "{said}");
+
     // Commands: those that may, by the plugin that has them.
     let run = |name: &str, args: &str| json!({"type":"command.run","session_id":thread,"cwd":cwd,"name":name,"args":args});
     let said = say!(run("rename", "A better name"));
@@ -531,7 +537,7 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
         run("mode", "bypassPermissions"),
         run("plugin", "list"),
         run("rename", "a\n/mode auto"),
-        json!({"type":"session.send","session_id":thread,"text":"steered in","steer":true}),
+        json!({"type":"session.send","session_id":"no-such","text":"lost","steer":true}),
         json!({"type":"session.send","session_id":"no-such","text":"lost"}),
         json!({"type":"command.run","session_id":thread,"cwd":"/evil","name":"pin","args":""}),
     ] {
@@ -546,8 +552,9 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
     go(&folder);
     let log = told(&folder, |log| log.contains("two, but better")).await;
     let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text}: {log}"));
-    assert!(at("aGVsbG8=") < at("four") && at("four") < at("two, but better"));
-    for never in ["three", "mine", "steered in", "lost", "/mode"] {
+    assert!(at("aGVsbG8=") < at("steered in") && at("steered in") < at("four"));
+    assert!(at("four") < at("two, but better"));
+    for never in ["three", "mine", "lost", "/mode"] {
         assert!(!log.contains(never), "{never}: {log}");
     }
     assert_eq!(log.matches("two").count(), 1, "{log}");

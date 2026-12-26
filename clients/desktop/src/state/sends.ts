@@ -124,9 +124,10 @@ export class Sends {
    * Sends `draft` to the thread shown, or runs the command it is; while a
    * turn runs the server queues it. False, having said why, when it cannot
    * go: the caller keeps the draft. After true, one that fails comes back
-   * by `composer.giveBack`, never before this returned.
+   * by `composer.giveBack`, never before this returned. `steer`: into the
+   * running turn if the server can, else first in the queue: it says which.
    */
-  send(draft: Draft): boolean {
+  send(draft: Draft, steer = false): boolean {
     const { session, composer } = this.app
     const message = messageOf(draft)
     const why = this.blocked() ?? tooBig(message)
@@ -141,12 +142,12 @@ export class Sends {
     this.followed.push(f)
     this.keepPictures(one)
     this.publish()
-    this.before = this.go(f, this.before)
+    this.before = this.go(f, this.before, steer)
     return true
   }
 
   /** Resolves once `f` is out, not once it is answered. It never rejects. */
-  private async go(f: Followed, before: Promise<void>): Promise<void> {
+  private async go(f: Followed, before: Promise<void>, steer: boolean): Promise<void> {
     await before
     const { link } = this.app
     const { id, session, message } = f.one
@@ -186,7 +187,7 @@ export class Sends {
     f.before = new Set(this.queued(session_id).map((item) => item.id))
     this.become(f, "asked")
     const attachments = attachmentsOf(pictures)
-    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id }).then(
+    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
       (result) => this.answered(f, result),
       (error: Failure) => this.failed(f, error, true),
     )

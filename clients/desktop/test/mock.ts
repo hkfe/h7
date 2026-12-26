@@ -868,14 +868,20 @@ export class MockServer {
   }
 
   /** Takes a message: a turn starts, or while one runs it waits, ahead of those that wait for a "send now". */
-  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string) {
+  private deliver(thread: Thread, text: string, attachments: Attachment[], send_id?: string, steer = false) {
     if (!thread.info.busy) return this.startTurn(thread, text, send_id)
     const waiting = thread.queue.findIndex((q) => q.waits)
     const item: Waiting = { id: `q${thread.nextQueued++}`, rev: 1, text, attachments, waits: false, ...(send_id !== undefined ? { send_id } : {}) }
-    thread.queue.splice(waiting < 0 ? thread.queue.length : waiting, 0, item)
+    thread.queue.splice(steer ? 0 : waiting < 0 ? thread.queue.length : waiting, 0, item)
     this.queueChanged(thread)
+    if (steer) return void this.notes(thread, `Queued first: ${this.notInto(text)}, so it is sent when this turn ends.`)
     this.notes(thread, waiting < 0 ? "Queued: this message is sent when the current turn ends." : "Queued, ahead of the messages that wait: it is sent when the current turn ends.")
   }
+
+  /** Whether the turn that runs takes `text` now; and why not. */
+  private intoTurn = (thread: Thread, text: string) => this.steers && thread.info.waiting === true && !text.startsWith("/")
+  private notInto = (text: string) =>
+    text.startsWith("/") ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
 
   private startTurn(thread: Thread, text: string, send_id?: string) {
     const { session_id } = thread.info
@@ -962,12 +968,11 @@ export class MockServer {
         queue.splice(at, 1)
         for (const q of queue) q.waits = false
         item.waits = false
-        const command = item.text.startsWith("/")
         if (!thread.info.busy) {
           this.queueChanged(thread)
           return void this.startTurn(thread, item.text, item.send_id)
         }
-        if (this.steers && thread.info.waiting && !command) {
+        if (this.intoTurn(thread, item.text)) {
           // Into the turn that runs, which stays the one it is.
           this.queueChanged(thread)
           if (item.send_id !== undefined) thread.sends.set(item.send_id, "accepted")
@@ -976,8 +981,7 @@ export class MockServer {
         queue.unshift(item)
         thread.nextNow = item.id
         this.queueChanged(thread)
-        const why = command ? "a command never goes into a running turn" : this.steers ? "a message goes into a turn only while it waits on an approval" : "this CLI cannot take a message in the middle of a turn"
-        return void this.notes(thread, `It goes next: ${why}, so it is sent when this turn ends.`)
+        return void this.notes(thread, `It goes next: ${this.notInto(item.text)}, so it is sent when this turn ends.`)
       }
     }
   }
@@ -993,6 +997,13 @@ export class MockServer {
     const say = (state: SendState, duplicate = false) => this.write(c, { type: "ok", id: m.id, result: send_id === undefined ? {} : { send_id, state, ...(duplicate ? { duplicate } : {}) } })
     const had = send_id === undefined ? undefined : thread.sends.get(send_id)
     if (had !== undefined) return say(had, true)
+    if (m.steer && thread.info.busy && this.intoTurn(thread, text)) {
+      if (send_id !== undefined) thread.sends.set(send_id, "accepted")
+      if (!this.replyLast) say("accepted")
+      this.play(m.session_id, { kind: "user", text, ...(send_id !== undefined ? { send_id } : {}) })
+      if (this.replyLast) say("accepted")
+      return
+    }
     if (thread.info.busy && thread.queue.length >= MAX_QUEUED) return error("busy", `${MAX_QUEUED} messages wait already: send or withdraw one first`)
     if (send_id !== undefined && this.holdSends > 0) {
       this.holdSends--
@@ -1013,10 +1024,10 @@ export class MockServer {
       setTimeout(() => {
         if (!c.deaf) c.handlers.closed()
       })
-      return this.deliver(thread, text, attachments, send_id)
+      return this.deliver(thread, text, attachments, send_id, m.steer)
     }
     if (!this.replyLast) say(state)
-    this.deliver(thread, text, attachments, send_id)
+    this.deliver(thread, text, attachments, send_id, m.steer)
     if (this.replyLast) say(state)
   }
 
@@ -1151,7 +1162,6 @@ export class MockServer {
       if (why !== undefined) return no(why)
     }
     if (m.type === "session.send") {
-      if (m.steer) return no("the app does not steer a turn yet")
       if (m.send_id !== undefined) {
         const bytes = new TextEncoder().encode(m.send_id).length
         if (bytes === 0 || bytes > 128) return bad("a send_id is 1 to 128 bytes")
