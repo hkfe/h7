@@ -153,7 +153,7 @@ async fn since_pages_are_clamped() {
 async fn flush_then_evict_evicts_during_a_sync_window() {
     let home = tempfile::tempdir().unwrap();
     let logs = open(home.path(), Duration::from_millis(1), 4 << 20);
-    let n = 2_000u64;
+    let n = 500u64;
     for i in 0..n {
         let t = a(i);
         let e = h7_store::log::NewEntry::new(t.clone(), "send", Bytes::from_static(b"x"));

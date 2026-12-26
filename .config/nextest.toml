@@ -83,6 +83,7 @@ filter = """
   | (binary(idle) & test(/^(an_attach_racing_the_idle_sweep|a_send_with_an_id_during_sleep)/))
   | (binary(seed) & test(=a_plugin_command_at_start_does_not_hold_the_server_up))
   | binary(chaos_persist)
+  | (package(h7-store) & binary(actor_store) & test(/^(ten_thousand_cold_threads|flush_then_evict_evicts_during_a_sync_window|park_after_a_write_evicts_with_the_default_sync_window)$/))
   | test(/^events::tests::an_ask_(too_large_for_any_cut_keeps_its_card|of_many_medium_texts_is_cut_harder)$/)
   | test(/^kept::tests::(every_cut_of_a_file_starts_past_its_epoch|a_damaged_list_of_retained_transcripts_removes_none)$/)
   | test(/^hub::tests::records_of_(thousands|many)_of_full_queues/)

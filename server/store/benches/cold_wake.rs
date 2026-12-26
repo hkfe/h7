@@ -144,7 +144,7 @@ fn wake_cold(c: &mut Criterion) {
                     // over the folder.
                     let t = a(next.wrapping_mul(7_919) % n);
                     next += 1;
-                    let (tx, rx) = oneshot::channel();
+                    let (tx, rx) = oneshot::channel::<u64>();
                     let t0 = Instant::now();
                     k.router()
                         .send(Envelope::new(
