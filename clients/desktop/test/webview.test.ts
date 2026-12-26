@@ -112,6 +112,17 @@ if (process.platform === "darwin") {
       expect(await get(`!$(".panel")`)).toBe(true)
     })
 
+    test("a login shell that did not answer is said, not that Claude Code is missing", async () => {
+      const { get, until } = await open("thread=agents")
+      await get(`(start.lacking(["shell"]), 0)`)
+      await until(`$(".lacks")`)
+      const said = await get<string>(`$(".lacks").textContent`)
+      expect(said).toContain("Your login shell did not answer in time")
+      expect(said).not.toContain("Claude Code was not found")
+      await get(`press($(".lacks .button"))`)
+      await until(`!$(".lacks")`)
+    })
+
     test("Enter opens a subagent from the tasks, and Esc there goes back to it in the tasks, but not from the next one", async () => {
       const { get, until, key } = await open("thread=agents")
       const viewing = () => get("start.app.session.viewing ?? null")
