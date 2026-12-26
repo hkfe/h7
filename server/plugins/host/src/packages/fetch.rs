@@ -31,14 +31,21 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 pub trait Source: Send + Sync {
     /// The file at `rel` (`index.json`, `index.json.sig`,
     /// `builds/<sha256>.tar.gz`) under the index's root.
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     fn get(&self, rel: &str) -> Result<Vec<u8>, String>;
     /// Where it is, for the lockfile.
     fn describe(&self) -> String;
 }
 
-/// A path under the index's root that stays there.
+/// A path under the index's root that stays there: `/`-separated
+/// segments, none empty, `.` or `..`, and no `\\`, `:` (a Windows drive
+/// or a URL scheme), `?`, `#` or `%` (which a URL reads as a query, a
+/// fragment or an escape).
 fn inside(rel: &str) -> bool {
-    !rel.split('/').any(|p| p == ".." || p.is_empty())
+    !rel.contains(['\\', ':', '?', '#', '%'])
+        && !rel
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
 }
 
 /// An index on the web, over HTTPS only.
@@ -58,11 +65,14 @@ impl Web {
 }
 
 impl Source for Web {
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     fn get(&self, rel: &str) -> Result<Vec<u8>, String> {
         if !inside(rel) {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             return Err(format!("cannot fetch {rel}"));
         }
         let url = format!("{}{rel}", self.base);
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         get_https(&url).map_err(|e| format!("cannot fetch {url}: {e}"))
     }
 
@@ -86,11 +96,14 @@ impl Folder {
 }
 
 impl Source for Folder {
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     fn get(&self, rel: &str) -> Result<Vec<u8>, String> {
         if !inside(rel) {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             return Err(format!("cannot fetch {rel}"));
         }
         let path = self.dir.join(rel);
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
     }
 
@@ -115,6 +128,7 @@ pub fn verify(
     version: &Version,
     build: &Build,
     bytes: &[u8],
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
 ) -> Result<(), String> {
     let refused = |why: String| format!("{SIGNATURE}: {name} {version} is refused: {why}");
     let sha256 = keys::to_hex(&Sha256::digest(bytes));
@@ -145,8 +159,10 @@ pub fn verify(
 /// HTTPS only, at most 64 MiB, 60 s; rustls on ring, and the proxy from
 /// the environment (ALL_PROXY, HTTPS_PROXY; SOCKS too), as 0.5's
 /// `toolchain::download` (server/h7-server/src/toolchain.rs) does.
+// h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
 fn get_https(url: &str) -> Result<Vec<u8>, String> {
     if !url.starts_with("https://") {
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
         return Err(format!("{url}: only https is allowed"));
     }
     let tls = ureq::tls::TlsConfig::builder()
@@ -159,12 +175,14 @@ fn get_https(url: &str) -> Result<Vec<u8>, String> {
         .tls_config(tls)
         .build();
     let agent = ureq::Agent::new_with_config(config);
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     let mut response = agent.get(url).call().map_err(|e| e.to_string())?;
     (response
         .body_mut()
         .with_config()
         .limit(MAX_BYTES)
         .read_to_vec())
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     .map_err(|e| e.to_string())
 }
 
@@ -184,13 +202,31 @@ mod tests {
 
     use super::*;
 
+    /// Paths that would leave the index's root, on any system or as a URL.
+    const OUTSIDE: [&str; 14] = [
+        "../index.json",
+        "builds//x",
+        "",
+        "/etc/passwd",
+        "./index.json",
+        "builds/./x",
+        "C:/Windows/win.ini",
+        "C:",
+        r"..\..\x",
+        r"builds\x",
+        "index.json?x=1",
+        "index.json#x",
+        "%2e%2e/index.json",
+        "https://elsewhere.invalid/index.json",
+    ];
+
     #[test]
     fn the_web_refuses_plain_http_and_paths_outside_the_index_without_a_request() {
         let err = Web::new("http://example.invalid").get("index.json");
         assert!(err.unwrap_err().contains("only https is allowed"));
         let web = Web::new("https://example.invalid/plugins");
         assert_eq!(web.describe(), "https://example.invalid/plugins/");
-        for rel in ["../index.json", "builds//x", ""] {
+        for rel in OUTSIDE {
             assert_eq!(web.get(rel).unwrap_err(), format!("cannot fetch {rel}"));
         }
     }
@@ -202,7 +238,12 @@ mod tests {
         fs::write(dir.path().join("builds").join("a.tar.gz"), b"x").unwrap();
         let folder = Folder::new(dir.path());
         assert_eq!(folder.get("builds/a.tar.gz").unwrap(), b"x");
-        assert!(folder.get("../a.tar.gz").is_err());
+        for rel in OUTSIDE {
+            assert_eq!(folder.get(rel).unwrap_err(), format!("cannot fetch {rel}"));
+        }
+        // What the index names is still fetched.
+        assert!(inside("index.json.sig"));
+        assert!(inside(&format!("builds/{}.tar.gz", "a".repeat(64))));
         assert!(
             folder
                 .get("builds/missing")

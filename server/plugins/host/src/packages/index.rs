@@ -109,6 +109,7 @@ struct Detached {
 impl Index {
     /// Checks `bytes` against its detached signature `sig` (the
     /// `index.json.sig` file), then reads it.
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     pub fn verified(bytes: &[u8], sig: &[u8], keys: &Keys) -> Result<Index, String> {
         let refused = |why: &str| format!("{SIGNATURE}: the plugin index is refused: {why}");
         let detached: Detached =
@@ -132,16 +133,20 @@ impl Index {
     }
 
     /// Reads an index without checking its signature.
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     pub fn parse(bytes: &[u8]) -> Result<Index, String> {
         let index: Index = serde_json::from_slice(bytes)
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             .map_err(|e| format!("the plugin index is malformed: {e}"))?;
         if index.format != FORMAT {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             return Err(format!(
                 "the plugin index has format {}; this H7 reads format {FORMAT}",
                 index.format
             ));
         }
         if let Some(bad) = (index.plugins.keys()).find(|n| !crate::manifest::valid_name(n)) {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             return Err(format!("the plugin index names a bad plugin: {bad:?}"));
         }
         // The hash names the build's file: anything but hex could leave
@@ -150,6 +155,7 @@ impl Index {
             for (version, build) in &plugin.versions {
                 if build.sha256.len() != 64 || !build.sha256.bytes().all(|b| b.is_ascii_hexdigit())
                 {
+                    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                     return Err(format!(
                         "the plugin index gives {name} {version} a bad sha256: {:?}",
                         build.sha256
@@ -169,6 +175,7 @@ impl Index {
         req: &VersionReq,
         also: &[&VersionReq],
         h7: &Version,
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     ) -> Result<(&Version, &Build), String> {
         let plugin =
             (self.plugins.get(name)).ok_or_else(|| format!("{name} is not in the plugin index"))?;
@@ -183,7 +190,9 @@ impl Index {
             return Ok(*found);
         }
         match candidates.first() {
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             Some((v, b)) => Err(format!("{name} {v} needs H7 {}; this is H7 {h7}", b.h7)),
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             None => Err(format!("no version of {name} matches {req}")),
         }
     }

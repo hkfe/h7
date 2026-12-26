@@ -57,6 +57,7 @@ pub fn plan(
     installed: &BTreeMap<String, Installed>,
     wants: &[Want],
     h7: &Version,
+    // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
 ) -> Result<Vec<Pick>, String> {
     let replaced = |name: &str| wants.iter().any(|w| w.name == name);
     let mut needs: BTreeMap<String, Vec<(String, VersionReq)>> = BTreeMap::new();
@@ -89,6 +90,7 @@ impl Resolver<'_> {
         who: &str,
         upgrade: bool,
         explicit: bool,
+        // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
     ) -> Result<(), String> {
         let earlier = self.needs.get(name).cloned().unwrap_or_default();
         (self.needs.entry(name.into()).or_default()).push((who.into(), req.clone()));
@@ -96,6 +98,7 @@ impl Resolver<'_> {
             if req.matches(version) {
                 return Ok(());
             }
+            // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
             return Err(format!(
                 "{who} needs {name} {req}, but {name} {version} was chosen"
             ));
@@ -129,6 +132,7 @@ impl Resolver<'_> {
                 return Ok(());
             }
             if found.is_ok() {
+                // h7-lint: allow(plain-error) ported 0.5 registry code: the text is the reason; the installer (Task 15) codes it
                 return Err(format!(
                     "{who} needs {name} {req}, but {name} {} is installed; \
                      H7 does not move a plugin to an older version",
