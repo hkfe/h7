@@ -142,6 +142,8 @@ pub struct Seen {
     pub starts: Mutex<Vec<SessionStart>>,
     pub inputs: Mutex<Vec<String>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread log's head seq when each approval reached the CLI.
+    pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
     pub stops: AtomicUsize,
 }
@@ -151,7 +153,9 @@ pub struct Seen {
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
 /// asks for approval of `<tool>` instead (request id `r1`); `question`
 /// asks a question (request id `q1`); `exit` makes the process exit;
-/// `gone` makes the write itself fail (`EngineError::Gone`).
+/// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
+/// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
+/// then exits.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -270,6 +274,31 @@ impl HotSession for FakeSession {
                         .await;
                         return Ok(());
                     }
+                    if text == "askcancel" || text == "askexit" {
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        if text == "askcancel" {
+                            self.emit(EventBody::ApprovalCancelled {
+                                request_id: "r1".into(),
+                            })
+                            .await;
+                        } else {
+                            let _ = self
+                                .tap
+                                .send(SessionEvent::Exited {
+                                    code: Some(1),
+                                    expected: false,
+                                    stderr_tail: "boom".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -286,6 +315,8 @@ impl HotSession for FakeSession {
                     approval,
                     ..
                 } => {
+                    let head = self.store.head(&self.thread).await.unwrap().seq;
+                    self.seen.approval_heads.lock().unwrap().push(head);
                     self.seen
                         .approvals
                         .lock()
@@ -417,6 +448,11 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
         Arc::new(move |_a: &Address| -> Box<dyn Behaviour> { Box::new(Inbox(tx.clone())) });
     kernel.register(
         "h7://you/laptop/client/*".parse::<AddrPattern>().unwrap(),
+        inbox.clone(),
+    );
+    // The gateway's prompt desk sends `prompt.reply` from here (Plan 8).
+    kernel.register(
+        "h7://you/laptop/gateway/*".parse::<AddrPattern>().unwrap(),
         inbox,
     );
     Rig {
@@ -454,7 +490,18 @@ impl Rig {
         body: Body,
         grant: h7_kernel::Grant,
     ) -> Body {
-        let mut env = Envelope::new(Kind::Call, Rig::client(), to.clone(), body);
+        self.call_body_from(&Rig::client(), to, body, grant).await
+    }
+
+    /// `call_body_as` from a chosen sender (a client or the gateway).
+    pub async fn call_body_from(
+        &mut self,
+        from: &Address,
+        to: &Address,
+        body: Body,
+        grant: h7_kernel::Grant,
+    ) -> Body {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), body);
         env.grant = grant;
         self.kernel.router().send(env).unwrap();
         let letter = tokio::time::timeout(Duration::from_secs(5), self.replies.recv())

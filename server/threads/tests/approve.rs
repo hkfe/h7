@@ -62,23 +62,75 @@ async fn prompts(
     (open, closed)
 }
 
-async fn reply(r: &mut Rig, t: &Address, id: &str, answer: Option<&str>, timed_out: bool) {
+const PHONE: &str = "h7://you/laptop/client/phone";
+
+fn reply_call(prompt: &str, answer: Option<&str>, timed_out: bool) -> pb::common::Call {
     let args = pb::prompt::ReplyRequest {
-        prompt: t.child("prompt", id).unwrap().to_string(),
+        prompt: prompt.into(),
         answer: answer.map(str::to_owned),
-        by: Some("h7://you/laptop/client/phone".into()),
+        by: Some(PHONE.into()),
         timed_out,
     };
-    let call = pb::common::Call {
+    pb::common::Call {
         target: Some(pb::common::call::Target::Method("reply".into())),
         args: args.encode_to_vec(),
-    };
-    let got = r.call_body(t, Body::wire(call.encode_to_vec())).await;
-    let reply = pb::common::Reply::decode(got.as_wire().unwrap().as_ref()).unwrap();
+    }
+}
+
+/// Sends `call` to thread `t` from `from` and decodes the `common.Reply`.
+async fn send_call(
+    r: &mut Rig,
+    from: &Address,
+    t: &Address,
+    call: pb::common::Call,
+) -> pb::common::Reply {
+    let grant = r.grant.clone();
+    let got = r
+        .call_body_from(from, t, Body::wire(call.encode_to_vec()), grant)
+        .await;
+    pb::common::Reply::decode(got.as_wire().unwrap().as_ref()).unwrap()
+}
+
+async fn reply(r: &mut Rig, t: &Address, id: &str, answer: Option<&str>, timed_out: bool) {
+    let call = reply_call(
+        &t.child("prompt", id).unwrap().to_string(),
+        answer,
+        timed_out,
+    );
+    let reply = send_call(r, &Rig::client(), t, call).await;
     assert!(matches!(
         reply.result,
         Some(pb::common::reply::Result::Ok(_))
     ));
+}
+
+fn refused_code(reply: &pb::common::Reply) -> String {
+    match &reply.result {
+        Some(pb::common::reply::Result::Error(e)) => e.code.clone(),
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+async fn wait_closed(r: &Rig, t: &Address, n: usize) -> Vec<pb::tree::PromptClosedEvent> {
+    for _ in 0..500 {
+        let (_, closed) = prompts(r, t).await;
+        if closed.len() >= n {
+            return closed;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no prompt closed");
+}
+
+/// `tree.prompt_closed` is in the log at or before the head the fake CLI
+/// saw when the answer reached it (spec 6: synced before a tool runs).
+async fn closed_before_answer(r: &Rig, t: &Address) {
+    let head = usize::try_from(r.host.seen.approval_heads.lock().unwrap()[0]).unwrap();
+    let kinds = r.kinds(t).await;
+    assert!(
+        kinds[..head.min(kinds.len())].contains(&tree::PROMPT_CLOSED.to_string()),
+        "the CLI was answered before the prompt was closed in the log: {kinds:?}, head {head}"
+    );
 }
 
 async fn ask_and_wait(r: &mut Rig, t: &Address, tool: &str) -> String {
@@ -118,6 +170,7 @@ async fn an_ask_opens_a_prompt_and_the_first_reply_answers() {
     assert_eq!(closed[0].id, id);
     assert_eq!(closed[0].outcome, "answered");
     assert_eq!(closed[0].answer.as_deref(), Some("allow"));
+    closed_before_answer(&r, &t).await;
 }
 
 #[tokio::test]
@@ -186,6 +239,7 @@ async fn an_unanswered_prompt_denies_at_its_own_deadline() {
     assert!(why.contains(h7_threads::codes::APPROVAL_TIMED_OUT), "{why}");
     let (_, closed) = prompts(&r, &t).await;
     assert_eq!(closed[0].outcome, "timed_out");
+    closed_before_answer(&r, &t).await;
 }
 
 struct DenyTools;
@@ -374,6 +428,41 @@ fn tool_paths_follow_the_tool() {
         }
     );
     assert_eq!(
+        tool_action("Glob", &json!({"pattern": "src/**/*.rs"}), cwd),
+        Action::Tool {
+            name: "Glob".into(),
+            paths: Paths::Listed(vec![PathAccess::read("/w")]),
+            web: false
+        },
+        "a relative pattern reads under the folder"
+    );
+    assert_eq!(
+        tool_action("Glob", &json!({"pattern": "*.rs", "path": "src"}), cwd),
+        Action::Tool {
+            name: "Glob".into(),
+            paths: Paths::Listed(vec![PathAccess::read("/w/src")]),
+            web: false
+        }
+    );
+    for pattern in [
+        "/home/you/.ssh/*",
+        "../../**/.env",
+        "src/../../x/*",
+        "~/.aws/*",
+        "C:/Users/*",
+        "\\\\host\\share\\*",
+    ] {
+        assert_eq!(
+            tool_action("Glob", &json!({"pattern": pattern, "path": "src"}), cwd),
+            Action::Tool {
+                name: "Glob".into(),
+                paths: Paths::Unknown,
+                web: false
+            },
+            "a pattern that leaves the folder cannot be listed: {pattern}"
+        );
+    }
+    assert_eq!(
         tool_action("Write", &json!({}), cwd),
         Action::Tool {
             name: "Write".into(),
@@ -382,4 +471,226 @@ fn tool_paths_follow_the_tool() {
         },
         "a write with no path cannot be listed"
     );
+}
+
+#[tokio::test]
+async fn a_persons_deny_has_a_code() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/10");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    reply(&mut r, &t, &id, Some("deny"), false).await;
+    r.until("the deny", || {
+        !r.host.seen.approvals.lock().unwrap().is_empty()
+    })
+    .await;
+    let Approval::Deny(why) = r.host.seen.approvals.lock().unwrap()[0].1.clone() else {
+        panic!("deny")
+    };
+    assert!(why.starts_with(h7_threads::codes::APPROVAL_DENIED), "{why}");
+}
+
+#[tokio::test]
+async fn a_body_that_is_not_a_reply_for_this_thread_is_refused() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/11");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    let me = t.child("prompt", &id).unwrap().to_string();
+    let bad = h7_threads::codes::THREAD_BAD_MESSAGE;
+
+    let mut wrong_method = reply_call(&me, Some("allow"), false);
+    wrong_method.target = Some(pb::common::call::Target::Method("open".into()));
+    let got = send_call(&mut r, &Rig::client(), &t, wrong_method).await;
+    assert_eq!(refused_code(&got), bad, "a method that is not reply");
+
+    let mut no_args = reply_call(&me, Some("allow"), false);
+    no_args.args = vec![0x0a, 0x05];
+    let got = send_call(&mut r, &Rig::client(), &t, no_args).await;
+    assert_eq!(refused_code(&got), bad, "args that do not decode");
+
+    let other = a("h7://you/laptop/thread/99")
+        .child("prompt", &id)
+        .unwrap()
+        .to_string();
+    let got = send_call(
+        &mut r,
+        &Rig::client(),
+        &t,
+        reply_call(&other, Some("allow"), false),
+    )
+    .await;
+    assert_eq!(refused_code(&got), bad, "a prompt of another thread");
+
+    let got = send_call(&mut r, &Rig::client(), &t, pb::common::Call::default()).await;
+    assert_eq!(refused_code(&got), bad, "an empty body");
+
+    // An unknown prompt of this thread is fine and changes nothing.
+    reply(&mut r, &t, "p999", Some("allow"), false).await;
+
+    assert!(r.host.seen.approvals.lock().unwrap().is_empty());
+    let (_, closed) = prompts(&r, &t).await;
+    assert!(closed.is_empty(), "nothing closed: {closed:?}");
+}
+
+#[tokio::test]
+async fn only_the_gateway_desk_may_say_who_answered() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/12");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    let long = "x".repeat(2_000);
+    reply(&mut r, &t, &id, Some(&long), false).await;
+    let closed = wait_closed(&r, &t, 1).await;
+    assert_eq!(
+        closed[0].by.as_deref(),
+        Some(Rig::client().to_string().as_str()),
+        "a client is recorded as itself, not as the name in its body"
+    );
+    assert_eq!(closed[0].answer.as_deref().map(str::len), Some(512));
+
+    let t2 = a("h7://you/laptop/thread/13");
+    r.call(&t2, create("x")).await;
+    let id2 = ask_and_wait(&mut r, &t2, "Bash").await;
+    let gateway = a("h7://you/laptop/gateway/main");
+    let call = reply_call(
+        &t2.child("prompt", &id2).unwrap().to_string(),
+        Some("allow"),
+        false,
+    );
+    let got = send_call(&mut r, &gateway, &t2, call).await;
+    assert!(matches!(got.result, Some(pb::common::reply::Result::Ok(_))));
+    let closed = wait_closed(&r, &t2, 1).await;
+    assert_eq!(
+        closed[0].by.as_deref(),
+        Some(PHONE),
+        "the desk names the person"
+    );
+}
+
+#[tokio::test]
+async fn a_cancelled_ask_closes_its_prompt() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/14");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("askcancel")).await;
+    let closed = wait_closed(&r, &t, 1).await;
+    assert_eq!(closed[0].outcome, "cancelled");
+    let (open, _) = prompts(&r, &t).await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(closed[0].id, open[0].id);
+    assert!(r.host.seen.approvals.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_exit_cancels_open_prompts() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/15");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("askexit")).await;
+    let closed = wait_closed(&r, &t, 1).await;
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed[0].outcome, "cancelled");
+}
+
+#[tokio::test]
+async fn a_restart_closes_prompts_an_earlier_run_left_open() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/16");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    r.kernel.park(&t).await.unwrap();
+    r.call(&t, ThreadMsg::Status).await;
+    let closed = wait_closed(&r, &t, 1).await;
+    assert_eq!(closed[0].id, id);
+    assert_eq!(closed[0].outcome, "cancelled");
+}
+
+#[tokio::test]
+async fn always_folder_and_global_write_the_rules_file() {
+    let mut r = rig().await;
+    let cwd = std::env::temp_dir();
+    let t = a("h7://you/laptop/thread/17");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    let (open, _) = prompts(&r, &t).await;
+    assert!(open[0].choices.contains(&"always:folder".to_string()));
+    assert!(open[0].choices.contains(&"always:global".to_string()));
+    reply(&mut r, &t, &id, Some("always:folder"), false).await;
+    r.until("the folder allow", || {
+        r.host.seen.approvals.lock().unwrap().len() == 1
+    })
+    .await;
+    assert!(!r.deps.rules.scoped(&cwd).0.is_empty(), "a folder rule");
+    assert!(r.dir.path().join("threads/rules.json").exists());
+
+    // A fresh home: the folder rule above would answer Bash without a prompt.
+    let mut r = rig().await;
+    let t2 = a("h7://you/laptop/thread/18");
+    r.call(&t2, create("x")).await;
+    let id2 = ask_and_wait(&mut r, &t2, "Bash").await;
+    reply(&mut r, &t2, &id2, Some("always:global"), false).await;
+    r.until("the global allow", || {
+        r.host.seen.approvals.lock().unwrap().len() == 1
+    })
+    .await;
+    let (folder, global) = r.deps.rules.scoped(&cwd);
+    assert!(
+        folder.is_empty() && !global.is_empty(),
+        "a global rule only"
+    );
+    assert!(
+        !r.kinds(&t2)
+            .await
+            .contains(&"thread.rule_added".to_string())
+    );
+}
+
+#[tokio::test]
+async fn always_for_a_scope_not_offered_keeps_nothing() {
+    let mut r = rig_with(|mut d| {
+        d.keep_rules = false;
+        d
+    })
+    .await;
+    let cwd = std::env::temp_dir();
+    let t = a("h7://you/laptop/thread/19");
+    r.call(&t, create("x")).await;
+    let id = ask_and_wait(&mut r, &t, "Bash").await;
+    let (open, _) = prompts(&r, &t).await;
+    assert!(!open[0].choices.contains(&"always:folder".to_string()));
+    reply(&mut r, &t, &id, Some("always:folder"), false).await;
+    r.until("the allow", || {
+        !r.host.seen.approvals.lock().unwrap().is_empty()
+    })
+    .await;
+    let (folder, global) = r.deps.rules.scoped(&cwd);
+    assert!(folder.is_empty() && global.is_empty());
+    assert!(!r.dir.path().join("threads/rules.json").exists());
+    assert!(!r.kinds(&t).await.contains(&"thread.rule_added".to_string()));
+}
+
+#[tokio::test]
+async fn an_ask_read_while_cooling_is_denied_without_a_prompt() {
+    // The ask reaches the tap with the say; the cool usually reads it
+    // before the 50 ms drain tick does. When the tick wins the prompt opens
+    // the normal way, so try a few fresh rigs.
+    for attempt in 0..10 {
+        let mut r = rig().await;
+        let t = a(&format!("h7://you/laptop/thread/{}", 30 + attempt));
+        r.call(&t, create("x")).await;
+        r.call(&t, say("ask:Bash")).await;
+        r.call(&t, ThreadMsg::Cool).await;
+        if !prompts(&r, &t).await.0.is_empty() {
+            continue;
+        }
+        let approvals = r.host.seen.approvals.lock().unwrap().clone();
+        assert_eq!(approvals.len(), 1, "{approvals:?}");
+        let Approval::Deny(why) = approvals[0].1.clone() else {
+            panic!("deny")
+        };
+        assert!(why.starts_with(h7_threads::codes::APPROVAL_DENIED), "{why}");
+        return;
+    }
+    panic!("every ask read by the cool opened a prompt");
 }

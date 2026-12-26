@@ -247,6 +247,11 @@ pub struct ThreadActor {
     pub(crate) ticker: Option<Timer>,
     /// Open approvals and questions: prompt id to backend request (Task 14).
     pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
+    /// Each open prompt's own deadline, cancelled when it is answered.
+    pub(crate) prompt_timers: BTreeMap<String, Timer>,
+    /// Set while `cool` reads what is left on the tap: asks then deny at
+    /// once instead of opening a prompt that the stop would cancel.
+    pub(crate) cooling: bool,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -286,6 +291,8 @@ impl ThreadActor {
             tap: None,
             ticker: None,
             asks: BTreeMap::new(),
+            prompt_timers: BTreeMap::new(),
+            cooling: false,
         }
     }
 
@@ -535,7 +542,8 @@ impl ThreadActor {
         // What the session already said (a last `TurnEnded`) still counts,
         // and so does what it says while this reads (an ask answered here
         // ends its turn on the same tap). Bounded: a chatty session cannot
-        // hold a cool open.
+        // hold a cool open. Asks read here are denied at once (`gate`).
+        self.cooling = true;
         for _ in 0..TAP_CAPACITY {
             let Some(ev) = self.tap.as_mut().and_then(|rx| rx.try_recv().ok()) else {
                 break;
@@ -556,6 +564,7 @@ impl ThreadActor {
                 }
             }
         }
+        self.cooling = false;
         self.tap = None;
         let Some(hot) = self.hot.take() else {
             return Ok(());

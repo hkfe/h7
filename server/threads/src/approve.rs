@@ -65,6 +65,27 @@ fn under(cwd: &Path, p: &str) -> PathBuf {
     }
 }
 
+/// A glob pattern that can reach outside the folder it is listed under:
+/// absolute (`/x`, `\x`, `C:/x`), from a home (`~`), or climbing (`..`).
+fn pattern_escapes(pattern: &str) -> bool {
+    let p = Path::new(pattern);
+    p.is_absolute()
+        || p.has_root()
+        || pattern.starts_with(['/', '\\', '~'])
+        || pattern.as_bytes().get(1) == Some(&b':')
+        || pattern.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// Most characters of a person's answer or name kept in the log.
+const MAX_LOGGED_CHARS: usize = 512;
+
+fn bounded(s: String) -> String {
+    if s.chars().nth(MAX_LOGGED_CHARS).is_none() {
+        return s;
+    }
+    s.chars().take(MAX_LOGGED_CHARS).collect()
+}
+
 /// Milliseconds since the epoch (0 before it, saturating far after).
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -89,6 +110,16 @@ pub fn tool_action(tool: &str, input: &Value, cwd: &Path) -> Action {
         return Action::Tool {
             name,
             paths: Paths::None,
+            web: false,
+        };
+    }
+    if tool == "Glob" && field("pattern").is_some_and(pattern_escapes) {
+        // The pattern itself names where it reads (`/home/you/**`,
+        // `../../**/.env`): the listed path would be the wrong one, so the
+        // Warden gets no list (refused at I1, spec 8).
+        return Action::Tool {
+            name,
+            paths: Paths::Unknown,
             web: false,
         };
     }
@@ -273,9 +304,10 @@ impl ThreadActor {
         self.append(ctx, tree::PROMPT_OPEN, ev.encode_to_vec())
             .await?;
         self.asks.insert(id.clone(), ask);
-        // Dropping a Timer leaves it running (Plan 1B); the incarnation's
-        // end cancels it, and `start` closes prompts left open.
-        let _ = ctx.timer_after(timeout, Body::local(SelfMsg::PromptTimeout(id)));
+        // Kept so an answer cancels it (a dropped Timer keeps running until
+        // its deadline, Plan 1B); the incarnation's end cancels the rest.
+        let timer = ctx.timer_after(timeout, Body::local(SelfMsg::PromptTimeout(id.clone())));
+        self.prompt_timers.insert(id, timer);
         Ok(())
     }
 
@@ -301,8 +333,10 @@ impl ThreadActor {
                 mode: None,
             }
         };
+        // The log says the prompt is closed before the CLI hears about it.
+        self.close_prompt(ctx, &id, TIMED_OUT, None, None).await?;
         self.answer(input).await;
-        self.close_prompt(ctx, &id, TIMED_OUT, None, None).await
+        Ok(())
     }
 
     async fn close_prompt(
@@ -314,6 +348,9 @@ impl ThreadActor {
         by: Option<String>,
     ) -> Result<(), ActorFault> {
         self.asks.remove(id);
+        if let Some(timer) = self.prompt_timers.remove(id) {
+            timer.cancel();
+        }
         let ev = pb::tree::PromptClosedEvent {
             id: id.to_owned(),
             outcome: outcome.to_owned(),
@@ -331,6 +368,30 @@ impl ThreadActor {
         agent: Option<String>,
         body: EventBody,
     ) -> Result<(), ActorFault> {
+        if self.cooling {
+            // The session is stopping: a prompt would only be cancelled a
+            // moment later (and flash on every client), so answer now.
+            match body {
+                EventBody::ApprovalNeeded { request_id, .. } => {
+                    let why = format!("{}: the session is stopping", codes::APPROVAL_DENIED);
+                    self.answer(Input::Approval {
+                        request_id,
+                        approval: Approval::Deny(why),
+                        mode: None,
+                    })
+                    .await;
+                }
+                EventBody::Question { request_id, .. } => {
+                    self.answer(Input::Answer {
+                        request_id,
+                        answers: BTreeMap::new(),
+                    })
+                    .await;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         match body {
             EventBody::ApprovalNeeded {
                 request_id,
@@ -471,6 +532,9 @@ impl ThreadActor {
             self.close_prompt(ctx, &id, CANCELLED, None, None).await?;
         }
         self.asks.clear();
+        for (_, timer) in std::mem::take(&mut self.prompt_timers) {
+            timer.cancel();
+        }
         Ok(())
     }
 
@@ -492,8 +556,14 @@ impl ThreadActor {
                 }
             }
             RuleScope::Folder | RuleScope::Global => {
-                if let Err(e) = self.deps.rules.add(scope, &self.cwd(), rule) {
-                    self.notice(e.code(), e.to_string());
+                // `rules.json` is written atomically with an fsync: on the
+                // blocking pool, so the runtime's worker is not held up.
+                let rules = self.deps.rules.clone();
+                let cwd = self.cwd();
+                match tokio::task::spawn_blocking(move || rules.add(scope, &cwd, rule)).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => self.notice(e.code(), e.to_string()),
+                    Err(e) => self.notice(codes::RULE_SAVE_FAILED, e.to_string()),
                 }
             }
             RuleScope::Config => {}
@@ -501,12 +571,19 @@ impl ThreadActor {
     }
 
     /// `prompt.reply` (Plan 8 `prompt.toml`): the first reply for an open
-    /// prompt answers the CLI; any other reply changes nothing. A body that
-    /// is not a `Call` keeps the bad-message answer.
+    /// prompt answers the CLI; a reply for a closed or unknown prompt of
+    /// this thread changes nothing and is still `ok`. A body that is not a
+    /// `reply` call for a prompt of this thread is refused
+    /// (`h7/thread_bad_message`).
+    ///
+    /// Order (spec 6, "synced before a tool runs"): the kept rule and
+    /// `tree.prompt_closed` are appended and flushed, and only then does the
+    /// CLI hear the answer, so a crash can never leave a tool that ran
+    /// behind a prompt the log calls cancelled.
     pub(crate) async fn prompt_reply(
         &mut self,
         ctx: &Ctx,
-        _letter: &Letter,
+        letter: &Letter,
         body: Body,
     ) -> Result<Option<Body>, ActorFault> {
         let decoded = body.as_wire().map(|b| pb::common::Call::decode(b.as_ref()));
@@ -531,23 +608,46 @@ impl ThreadActor {
                 .encode_to_vec(),
             ))
         };
-        let is_reply =
-            matches!(&call.target, Some(pb::common::call::Target::Method(m)) if m == "reply");
+        let refused = |what: &str| {
+            Some(Body::wire(
+                pb::common::Reply {
+                    result: Some(pb::common::reply::Result::Error(pb::common::ServiceError {
+                        code: codes::THREAD_BAD_MESSAGE.to_owned(),
+                        message: what.to_owned(),
+                        ..pb::common::ServiceError::default()
+                    })),
+                }
+                .encode_to_vec(),
+            ))
+        };
+        if !matches!(&call.target, Some(pb::common::call::Target::Method(m)) if m == "reply") {
+            return Ok(refused("not a prompt reply"));
+        }
         let Ok(req) = pb::prompt::ReplyRequest::decode(call.args.as_slice()) else {
-            return Ok(ok());
+            return Ok(refused("the reply does not decode"));
         };
         let prompt = req.prompt.parse::<Address>().ok();
-        let id = prompt
+        let Some(id) = prompt
             .as_ref()
             .filter(|p| p.parent().as_ref() == Some(&self.me) && p.kind() == Some("prompt"))
-            .and_then(|p| p.id().map(str::to_owned));
-        let (true, Some(id)) = (is_reply, id) else {
-            return Ok(ok());
+            .and_then(|p| p.id().map(str::to_owned))
+        else {
+            return Ok(refused("not a prompt of this thread"));
         };
         let Some(ask) = self.asks.get(&id).cloned() else {
             return Ok(ok());
         };
-        if ask.question {
+        // Only the gateway's prompt desk may say who answered; anyone else
+        // is recorded as itself.
+        let from_desk = letter.from.kind() == Some("gateway")
+            && letter.from.parent() == Some(self.me.node_address());
+        let by = if from_desk {
+            req.by.clone().map(bounded)
+        } else {
+            Some(bounded(letter.from.to_string()))
+        };
+        let answer = req.answer.clone().map(bounded);
+        let (input, allows) = if ask.question {
             let mut answers = BTreeMap::new();
             if let (Some(answer), Some(q)) = (
                 req.answer.clone().filter(|_| !req.timed_out),
@@ -555,36 +655,41 @@ impl ThreadActor {
             ) {
                 answers.insert(q.clone(), answer);
             }
-            self.answer(Input::Answer {
+            let input = Input::Answer {
                 request_id: ask.request_id.clone(),
                 answers,
-            })
-            .await;
+            };
+            (input, false)
         } else {
-            let answer = req.answer.clone().unwrap_or_default();
+            let said = req.answer.clone().unwrap_or_default();
             let approval = if req.timed_out {
                 Approval::Deny(timed_out_why())
-            } else if answer == ALLOW {
+            } else if said == ALLOW {
                 Approval::Allow
-            } else if let Some(scope) = answer.strip_prefix(ALWAYS).and_then(RuleScope::parse) {
+            } else if let Some(scope) = said.strip_prefix(ALWAYS).and_then(RuleScope::parse) {
                 self.keep(ctx, &ask, scope).await;
                 Approval::Allow
             } else {
                 Approval::Deny(format!(
-                    "denied by {}",
-                    req.by.clone().unwrap_or_else(|| "a person".into())
+                    "{}: denied by {}",
+                    codes::APPROVAL_DENIED,
+                    by.as_deref().unwrap_or("a person")
                 ))
             };
-            self.answer(Input::Approval {
+            let allows = matches!(approval, Approval::Allow);
+            let input = Input::Approval {
                 request_id: ask.request_id.clone(),
                 approval,
                 mode: None,
-            })
-            .await;
-        }
+            };
+            (input, allows)
+        };
         let outcome = if req.timed_out { TIMED_OUT } else { ANSWERED };
-        self.close_prompt(ctx, &id, outcome, req.answer, req.by)
-            .await?;
+        self.close_prompt(ctx, &id, outcome, answer, by).await?;
+        if allows {
+            self.store_flush_before_tool().await;
+        }
+        self.answer(input).await;
         Ok(ok())
     }
 }
