@@ -452,8 +452,17 @@ fn a_large_tree_checkpoint_has_a_known_size() {
         "a 10,000-thread checkpoint is {} bytes",
         bytes.len()
     );
-    eprintln!(
-        "checkpoint of {N} threads: {} bytes, encode {encoded:?}, put {put:?}",
+    panic!(
+        "TEMP-SIZE checkpoint of {N} threads: {} bytes, encode {encoded:?}, put {put:?}",
         bytes.len()
     );
+}
+
+#[test]
+fn the_whole_store_is_a_state_store_too() {
+    // Task 17 hands the server's `Arc<Store>` to `spawn_checkpointer`.
+    fn as_state_store(s: Arc<h7_store::store::Store>) -> Arc<dyn StateStore> {
+        s
+    }
+    let _ = as_state_store;
 }
