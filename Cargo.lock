@@ -1235,6 +1235,7 @@ dependencies = [
 name = "h7-backend-runtime"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "h7-backend-contract",
  "h7-errors",
  "h7-kernel",

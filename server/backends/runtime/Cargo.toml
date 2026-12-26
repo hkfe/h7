@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+blake3.workspace = true
 h7-backend-contract = { path = "../contract" }
 h7-kernel = { path = "../../kernel" }
 serde.workspace = true
