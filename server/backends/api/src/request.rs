@@ -60,6 +60,10 @@ pub enum AssistantBlock {
         name: String,
         input: Value,
     },
+    /// A server-tool block (`server_tool_use`, `*_tool_result`) or any
+    /// block this build does not know, as the API sent it; sent back
+    /// unchanged.
+    Raw(Value),
 }
 
 /// A tool the model may call: a plugin tool or a built-in one.
@@ -113,6 +117,12 @@ pub enum BuildError {
         #[source]
         source: ParseJsonError,
     },
+    /// A kept `Raw` assistant block the SDK cannot take.
+    #[error("a kept assistant block is not valid for the API")]
+    Block {
+        #[source]
+        source: serde_json::Error,
+    },
 }
 
 impl BuildError {
@@ -152,7 +162,7 @@ pub fn build(turn: &ApiTurn) -> Result<MessageCreateParams, BuildError> {
     for message in messages {
         params = params.add_message(match message {
             ApiMessage::User(blocks) => user(blocks)?,
-            ApiMessage::Assistant(blocks) => assistant(blocks),
+            ApiMessage::Assistant(blocks) => assistant(blocks)?,
         });
     }
     for tool in &turn.tools {
@@ -213,31 +223,37 @@ fn user(blocks: &[UserBlock]) -> Result<MessageParam, BuildError> {
     Ok(MessageParam::user(content))
 }
 
-fn assistant(blocks: &[AssistantBlock]) -> MessageParam {
-    let content: Vec<ContentBlockParam> = blocks
+fn assistant(blocks: &[AssistantBlock]) -> Result<MessageParam, BuildError> {
+    let content = blocks
         .iter()
-        .map(|block| match block {
-            AssistantBlock::Text(text) => ContentBlockParam::text(text.as_str()),
-            AssistantBlock::Thinking {
-                thinking,
-                signature,
-            } => ThinkingBlockParam::builder()
-                .signature(signature.as_str())
-                .thinking(thinking.as_str())
-                .build()
-                .into(),
-            AssistantBlock::RedactedThinking { data } => {
-                RedactedThinkingBlockParam::new(data.as_str()).into()
-            }
-            AssistantBlock::ToolUse { id, name, input } => ToolUseBlockParam::builder()
-                .id(id.as_str())
-                .name(name.as_str())
-                .input(input.clone())
-                .build()
-                .into(),
+        .map(|block| {
+            Ok(match block {
+                AssistantBlock::Text(text) => ContentBlockParam::text(text.as_str()),
+                AssistantBlock::Thinking {
+                    thinking,
+                    signature,
+                } => ThinkingBlockParam::builder()
+                    .signature(signature.as_str())
+                    .thinking(thinking.as_str())
+                    .build()
+                    .into(),
+                AssistantBlock::RedactedThinking { data } => {
+                    RedactedThinkingBlockParam::new(data.as_str()).into()
+                }
+                AssistantBlock::ToolUse { id, name, input } => ToolUseBlockParam::builder()
+                    .id(id.as_str())
+                    .name(name.as_str())
+                    .input(input.clone())
+                    .build()
+                    .into(),
+                AssistantBlock::Raw(block) => {
+                    serde_json::from_value::<ContentBlockParam>(block.clone())
+                        .map_err(|source| BuildError::Block { source })?
+                }
+            })
         })
-        .collect();
-    MessageParam::assistant(content)
+        .collect::<Result<Vec<ContentBlockParam>, BuildError>>()?;
+    Ok(MessageParam::assistant(content))
 }
 
 fn media(media_type: &str) -> Result<Base64ImageSourceMediaType, BuildError> {
