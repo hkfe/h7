@@ -8,6 +8,7 @@ mod action;
 mod audit;
 mod budgets;
 mod cache;
+mod envelope;
 mod jail;
 mod refusal;
 mod taint;
@@ -21,6 +22,7 @@ pub use audit::{
 };
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
 pub use cache::SenderCache;
+pub use envelope::{Checked, Classify, WardenGate};
 pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
