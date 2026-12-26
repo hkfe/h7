@@ -1327,6 +1327,10 @@ async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
     if kill_sender {
         let to_send = envs.clone();
         let sender = tokio::spawn(async move {
+            // Own all of `s`: naming only `s.tx` would move just that field
+            // in, and the rest of the Conn (its stream and connection) would
+            // outlive the abort.
+            let mut s = s;
             let sent = send_until_error(&mut s.tx, &to_send).await;
             std::future::pending::<()>().await;
             sent
@@ -1365,16 +1369,19 @@ async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
             "{what}: the reader never saw the end; it saw {seen:?}"
         );
     } else {
+        let (died_tx, died) = tokio::sync::oneshot::channel();
         let reader = tokio::spawn(async move {
+            let mut r = r;
             read_all(&mut r.rx, &envs[..1]).await;
             drop(r);
+            let _ = died_tx.send(Instant::now());
         });
-        watchdog(&what, reader).await.unwrap();
-        started = Instant::now();
-        let more = batch(&[1000, BIG, 50, BIG]);
+        let more = batch(&[1000, BIG, 50, BIG, 50, BIG]);
         let sent = tokio::time::timeout(QUIC_DEAD_PEER, send_until_error(&mut s.tx, &more)).await;
         let sent = sent.unwrap_or_else(|_| panic!("{what}: the sender never stopped"));
-        eprintln!("{what}: {sent} of 4 sends went through after the reader died");
+        watchdog(&what, reader).await.unwrap();
+        started = died.await.unwrap();
+        eprintln!("{what}: {sent} of {} sends went through", more.len());
     }
     started.elapsed()
 }

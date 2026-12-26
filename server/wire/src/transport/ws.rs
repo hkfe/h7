@@ -21,11 +21,12 @@
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::{Sink, StreamExt, future};
+use futures_util::{Sink, Stream, StreamExt, future};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::error::{CapacityError, ProtocolError};
@@ -61,9 +62,11 @@ impl WsTransport {
 
 /// A ProtoWire `Conn` over an already open WebSocket.
 ///
-/// Reading ends with `Ok(None)` on a closing handshake and also when the
-/// peer went away without one (reset, end of stream), as the `EnvelopeRx`
-/// contract asks. Sending once the socket is closed gives `WireError::Closed`.
+/// Reading ends with `Ok(None)` at the peer's Close (once it is answered),
+/// whichever end closed first and while both ends keep their `Conn`, and
+/// also when the peer went away without one (reset, end of stream), as the
+/// `EnvelopeRx` contract asks. Sending once either end closed gives
+/// `WireError::Closed`.
 /// An envelope over the socket's `max_message_size` is refused on send with
 /// `WireError::FrameTooLarge`, and the link stays usable.
 pub fn ws_conn<S>(ws: WebSocketStream<S>, remote: String) -> Conn
@@ -71,8 +74,15 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let max = ws.get_config().max_message_size;
-    let (sink, stream) = ws.split();
-    let sink = BinarySink { inner: sink, max };
+    let ws = Arc::new(Mutex::new(ws));
+    let sink = BinarySink {
+        ws: ws.clone(),
+        max,
+    };
+    let stream = UntilClose {
+        ws,
+        state: CloseState::Open,
+    };
     let stream = stream.filter_map(|m| {
         future::ready(match m {
             Ok(Message::Binary(b)) => Some(Ok(b)),
@@ -102,42 +112,96 @@ where
     )
 }
 
+/// The socket both halves of a `ws_conn` use, one poll at a time (what
+/// `StreamExt::split` does too), so the reading half can flush.
+type Shared<S> = Arc<Mutex<WebSocketStream<S>>>;
+
+fn lock<S>(ws: &Shared<S>) -> MutexGuard<'_, WebSocketStream<S>> {
+    ws.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Ends a WebSocket's message stream at the peer's Close, once
+/// tungstenite's answer to it is flushed. A server's stream ends there by
+/// itself, but a client's goes on until the server drops the TCP
+/// connection (RFC 6455: the server closes first), which ours does only
+/// when its `Conn` is dropped: a dialer's `recv` after the acceptor's
+/// `close` (or after its own, answered) used to wait for good.
+struct UntilClose<S> {
+    ws: Shared<S>,
+    state: CloseState,
+}
+
+enum CloseState {
+    Open,
+    /// A Close arrived: flushing sends tungstenite's queued answer.
+    Answer,
+    Done,
+}
+
+impl<S> Stream for UntilClose<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    type Item = Result<Message, WsError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        loop {
+            match self.state {
+                CloseState::Done => return Poll::Ready(None),
+                CloseState::Answer => {
+                    // The stream ends whether the answer goes out or fails.
+                    let flushed = Sink::<Message>::poll_flush(Pin::new(&mut *lock(&self.ws)), cx);
+                    ready!(flushed).ok();
+                    self.state = CloseState::Done;
+                }
+                CloseState::Open => {
+                    let next = Pin::new(&mut *lock(&self.ws)).poll_next(cx);
+                    match ready!(next) {
+                        Some(Ok(Message::Close(_))) => self.state = CloseState::Answer,
+                        other => return Poll::Ready(other),
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Sends each frame as one binary message, refusing frames over `max`
 /// before they reach the socket. (`SinkExt::with` cannot do this: an error
 /// from its closure leaves it unusable.)
-struct BinarySink<Si> {
-    inner: Si,
+struct BinarySink<S> {
+    ws: Shared<S>,
     max: Option<usize>,
 }
 
-impl<Si> Sink<Bytes> for BinarySink<Si>
+impl<S> Sink<Bytes> for BinarySink<S>
 where
-    Si: Sink<Message, Error = WsError> + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin,
 {
     type Error = WireError;
 
-    fn poll_ready(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
-        Pin::new(&mut self.inner).poll_ready(cx).map_err(send_error)
+    fn poll_ready(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Sink::<Message>::poll_ready(Pin::new(&mut *lock(&self.ws)), cx).map_err(send_error)
     }
 
-    fn start_send(mut self: Pin<&mut Self>, item: Bytes) -> Result<(), WireError> {
+    fn start_send(self: Pin<&mut Self>, item: Bytes) -> Result<(), WireError> {
         if let Some(max) = self.max.filter(|max| item.len() > *max) {
             return Err(WireError::FrameTooLarge {
                 len: item.len() as u64,
                 max,
             });
         }
-        Pin::new(&mut self.inner)
+        Pin::new(&mut *lock(&self.ws))
             .start_send(Message::Binary(item))
             .map_err(send_error)
     }
 
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
-        Pin::new(&mut self.inner).poll_flush(cx).map_err(send_error)
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Sink::<Message>::poll_flush(Pin::new(&mut *lock(&self.ws)), cx).map_err(send_error)
     }
 
-    fn poll_close(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
-        Pin::new(&mut self.inner).poll_close(cx).map_err(send_error)
+    fn poll_close(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), WireError>> {
+        Sink::<Message>::poll_close(Pin::new(&mut *lock(&self.ws)), cx).map_err(send_error)
     }
 }
 
@@ -160,7 +224,10 @@ fn peer_gone(e: &WsError) -> bool {
 
 fn send_error(e: WsError) -> WireError {
     match e {
-        WsError::ConnectionClosed | WsError::AlreadyClosed => WireError::Closed,
+        // `SendAfterClosing`: the peer's Close came first.
+        WsError::ConnectionClosed
+        | WsError::AlreadyClosed
+        | WsError::Protocol(ProtocolError::SendAfterClosing) => WireError::Closed,
         e => WireError::from(e),
     }
 }
