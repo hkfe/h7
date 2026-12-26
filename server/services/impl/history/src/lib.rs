@@ -110,7 +110,9 @@ fn merge_usage(rows: Vec<h::UsageRow>) -> Vec<h::UsageRow> {
             Some(m) => {
                 m.input_tokens = m.input_tokens.saturating_add(row.input_tokens);
                 m.output_tokens = m.output_tokens.saturating_add(row.output_tokens);
-                m.cache_creation_tokens = m.cache_creation_tokens.saturating_add(row.cache_creation_tokens);
+                m.cache_creation_tokens = m
+                    .cache_creation_tokens
+                    .saturating_add(row.cache_creation_tokens);
                 m.cache_read_tokens = m.cache_read_tokens.saturating_add(row.cache_read_tokens);
                 m.messages = m.messages.saturating_add(row.messages);
             }
@@ -123,7 +125,11 @@ fn merge_usage(rows: Vec<h::UsageRow>) -> Vec<h::UsageRow> {
 }
 
 impl HistoryService<CallCtx> for History {
-    fn list<'a>(&'a self, ctx: &'a CallCtx, req: h::ListRequest) -> rt::BoxFuture<'a, Result<h::ListReply, HistoryError>> {
+    fn list<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: h::ListRequest,
+    ) -> rt::BoxFuture<'a, Result<h::ListReply, HistoryError>> {
         Box::pin(async move {
             // Through the Warden first: an I1 caller asks only about its folder.
             let cwd: Option<PathBuf> = req
@@ -142,10 +148,18 @@ impl HistoryService<CallCtx> for History {
         })
     }
 
-    fn read<'a>(&'a self, _ctx: &'a CallCtx, req: h::ReadRequest) -> rt::BoxFuture<'a, Result<h::ReadReply, HistoryError>> {
+    fn read<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        req: h::ReadRequest,
+    ) -> rt::BoxFuture<'a, Result<h::ReadReply, HistoryError>> {
         Box::pin(async move {
             let limit = match req.limit {
-                Some(0) => return Err(HistoryError::Other(bad_argument("limit is a number, 1 or more"))),
+                Some(0) => {
+                    return Err(HistoryError::Other(bad_argument(
+                        "limit is a number, 1 or more",
+                    )));
+                }
                 Some(n) => n.min(MAX_LIMIT),
                 None => DEFAULT_LIMIT,
             };
@@ -163,11 +177,19 @@ impl HistoryService<CallCtx> for History {
         })
     }
 
-    fn scan<'a>(&'a self, _ctx: &'a CallCtx, req: h::ScanRequest) -> rt::BoxFuture<'a, Result<h::ScanReply, HistoryError>> {
+    fn scan<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        req: h::ScanRequest,
+    ) -> rt::BoxFuture<'a, Result<h::ScanReply, HistoryError>> {
         Box::pin(async move {
             let max = match req.max_bytes {
                 // A page of 0 bytes never moves the cursor forward.
-                Some(0) => return Err(HistoryError::Other(bad_argument("max_bytes is a number, 1 or more"))),
+                Some(0) => {
+                    return Err(HistoryError::Other(bad_argument(
+                        "max_bytes is a number, 1 or more",
+                    )));
+                }
                 Some(n) => n.min(MAX_SCAN),
                 None => MAX_SCAN,
             };
@@ -177,14 +199,20 @@ impl HistoryService<CallCtx> for History {
         })
     }
 
-    fn usage<'a>(&'a self, _ctx: &'a CallCtx, req: h::UsageRequest) -> rt::BoxFuture<'a, Result<h::UsageReply, HistoryError>> {
+    fn usage<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        req: h::UsageRequest,
+    ) -> rt::BoxFuture<'a, Result<h::UsageReply, HistoryError>> {
         Box::pin(async move {
             let since_ms = req.since_ms;
             let mut rows = Vec::new();
             for source in self.chosen(req.backend.as_deref())? {
                 rows.extend(blocking(source, move |s| s.usage(since_ms)).await?);
             }
-            Ok(h::UsageReply { rows: merge_usage(rows) })
+            Ok(h::UsageReply {
+                rows: merge_usage(rows),
+            })
         })
     }
 }
@@ -194,13 +222,20 @@ impl Hosted for History {
         "history"
     }
 
-    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         history::dispatch(self, ctx, method, args)
     }
 
     fn paths(&self, method: &str, args: &[u8]) -> Paths {
         match (method, h::ListRequest::decode(args)) {
-            ("list", Ok(h::ListRequest { cwd: Some(cwd), .. })) => Paths::Listed(vec![PathAccess::read(cwd)]),
+            ("list", Ok(h::ListRequest { cwd: Some(cwd), .. })) => {
+                Paths::Listed(vec![PathAccess::read(cwd)])
+            }
             ("list", Err(_)) => Paths::Unknown,
             _ => Paths::None,
         }
