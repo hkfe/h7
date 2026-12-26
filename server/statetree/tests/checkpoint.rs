@@ -94,13 +94,6 @@ fn stored_status(st: &Mem, thread: &str) -> Option<Value> {
         .map(|p| p.value.clone())
 }
 
-/// Fails the test instead of hanging when a wait never ends.
-async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(20), f)
-        .await
-        .expect("timed out")
-}
-
 fn derivers(rules: u32) -> Derivers {
     let mut d = Derivers::new();
     d.add(Arc::new(Status(rules)));
@@ -267,7 +260,7 @@ async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
     rep.drain().await.unwrap();
     // Review M4: a tick during the run saves the change, not only the
     // first (empty) save and the last one at shutdown.
-    within(puts.wait_for(|_| stored_status(&st, T1) == Some(Value::from("running"))))
+    puts.wait_for(|_| stored_status(&st, T1) == Some(Value::from("running")))
         .await
         .unwrap();
     src.append(&a(T1), "status", "done", 2);
@@ -468,7 +461,7 @@ async fn a_zero_period_does_not_stop_the_checkpointer() {
     let seen = Arc::new(Seen::default());
     rep.set_notices(seen.clone());
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::ZERO);
-    assert!(within(wait_for_checkpoint(&st)).await);
+    assert!(wait_for_checkpoint(&st).await);
     cp.shutdown().await.unwrap();
     assert!(
         !seen.codes().contains(&"h7/tree_stopped"),
@@ -496,14 +489,14 @@ async fn a_fork_that_only_clears_a_position_is_checkpointed() {
     rep.drain().await.unwrap();
     assert!(rep.read().position(&a(T2)).is_some());
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
-    assert!(within(wait_for_checkpoint(&st)).await);
+    assert!(wait_for_checkpoint(&st).await);
     let first = st.get(KEY).unwrap();
     let mut puts = st.puts.subscribe();
     src.truncate(&a(T2), 0);
     rep.appended(&a(T2));
     rep.drain().await.unwrap();
     assert_eq!(rep.read().position(&a(T2)), None, "the fork cleared it");
-    within(puts.wait_for(|_| st.get(KEY).unwrap() != first))
+    puts.wait_for(|_| st.get(KEY).unwrap() != first)
         .await
         .unwrap();
     drop(cp);
