@@ -52,14 +52,12 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"debug.state"}),
         json!({"id":2,"type":"session.close","session_id":"s"}),
         json!({"id":2,"type":"session.chip_remove","session_id":"s","chip":1}),
-        json!({"id":2,"type":"session.seen","session_id":"s","request_id":"r"}),
         json!({"id":2,"type":"ui.form.reply","ui_id":"u","rev":"1","op":{"kind":"save"}}),
         json!({"id":2,"type":"ui.load","cwd":"/a"}),
         json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
         json!({"id":2,"type":"backends.list"}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
         json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
-        json!({"id":2,"type":"window.state","window":1}),
     ];
     for request in &never {
         // Refused for what it is, not for how it is written.
@@ -75,6 +73,39 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
             (Some(2), ErrorCode::Forbidden)
         );
     }
+}
+
+#[test]
+fn the_page_speaks_of_its_own_window_only() {
+    let state = |window: u64| json!({"id":2,"type":"window.state","window":window,"focused":true});
+    let says = |gate: &Gate, window: u64| {
+        gate.check(&state(window).to_string(), Reach::Page, Instant::now())
+    };
+    let mut gate = gate();
+    // An older server gives the window no number.
+    assert!(forbidden(&says(&gate, 0)));
+    gate.is_window(Some(7));
+    assert_eq!(passed(&gate, &state(7)).value, state(7));
+    assert!(forbidden(&says(&gate, 8)));
+}
+
+#[test]
+fn only_the_ask_on_the_screen_is_said_to_be_seen() {
+    let (mut gate, now) = everything_open();
+    let seen = |gate: &Gate, session: &str, request: &str| {
+        let line = json!({"id":2,"type":"session.seen","session_id":session,"request_id":request});
+        gate.check(&line.to_string(), Reach::Page, now)
+    };
+    assert!(matches!(seen(&gate, "s", "r"), Verdict::Pass(_)));
+    for (session, request) in [("s", "q"), ("s", "none"), ("other", "r")] {
+        assert!(forbidden(&seen(&gate, session, request)), "{request}");
+    }
+    let answered = json!({"type":"event","session_id":"s","seq":9,
+                          "event":{"kind":"approval_resolved","request_id":"r"}});
+    gate.heard(&answered, now);
+    assert!(forbidden(&seen(&gate, "s", "r")));
+    // The question behind it comes up.
+    assert!(matches!(seen(&gate, "s", "q"), Verdict::Pass(_)));
 }
 
 #[test]

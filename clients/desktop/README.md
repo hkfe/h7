@@ -56,6 +56,15 @@ it has. Either way the folders where `claude` is usually found come last.
 If `claude` is still not found, and `config.toml` names none, a line over the
 thread says so. A second app started is a second window on the same server.
 
+**Notifications** are the server's (`plugins/notifications`), with or without
+a terminal. The window tells it whether it has the focus and is in sight, when
+the last key or click was, and which card is on the screen
+(`src/state/presence.ts`), so none comes for what the user looks at. On macOS
+they have the name and icon of H7 when the packaged app started the server, and
+a click opens the app, on the thread it was on. From a server that the TUI or a
+build outside an app started they are Terminal's, and a click opens that. On
+Windows and Linux a click does nothing.
+
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
@@ -204,6 +213,8 @@ On now:
 | `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.seen` | this connection is on the thread, and the ask is the oldest open one there: the card on the screen |
+| `window.state` | it is about this window, by the number the server gave the connection |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
 | `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |

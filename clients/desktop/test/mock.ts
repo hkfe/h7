@@ -43,13 +43,15 @@ const FORWARDED = new Set<string>([
   "command.run",
   "session.approve",
   "session.answer",
+  "session.seen",
   "session.set_mode",
   "ui.reply",
   "view.event",
+  "window.state",
 ])
 
 /** Those that are about a thread this connection opened, and nothing else. */
-const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.set_mode"])
+const OWN = new Set<string>(["session.detach", "session.agent", "session.send", "session.queue", "session.interrupt", "session.approve", "session.answer", "session.seen", "session.set_mode"])
 
 /** The core's longest `session.send` or `session.queue`, and its longest other line, in bytes. */
 const MAX_SEND = 12 * 1024 * 1024 + 64 * 1024
@@ -157,7 +159,7 @@ interface Waiting {
 type Decoration = Extract<ViewSurface, { kind: "decoration" }>
 
 /** What the server grants to a client that asks. */
-const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen"]
+const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen", "window.state"]
 
 interface Thread {
   info: SessionInfo
@@ -1109,6 +1111,8 @@ export class MockServer {
     if (m.type === "session.approve") return c.asks.approve(m)
     if (m.type === "session.answer") return c.asks.answer(m)
     if (m.type === "ui.reply") return c.asks.pick(m)
+    if (m.type === "session.seen") return c.asks.seen(m)
+    if (m.type === "window.state" && m.window !== c.id) return { code: "forbidden", message: "that is not this window" }
     if (m.type === "session.send" || (m.type === "session.queue" && (m.op.kind === "edit" || m.op.kind === "send_now"))) {
       const id = m.session_id
       const info = this.threads.get(id)?.info
@@ -1221,6 +1225,9 @@ export class MockServer {
         if (!thread) return error("not_found", `no chat ${m.chat_id}`)
         return this.attach(c, m.id, thread, m.full ?? false)
       }
+      case "session.seen":
+      case "window.state":
+        return ok()
       case "session.detach":
         if (!this.threads.has(m.session_id)) return error("not_found", `no session ${m.session_id}`)
         // Another thread opened in its place leaves the list open, for the thread it was asked in.
