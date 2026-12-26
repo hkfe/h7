@@ -68,7 +68,6 @@ export const FALLBACK: Palette = {
   badge_fg: "#1a0e06",
   src_h7: "#ff8f40",
   src_claude: "#e2bf8a",
-  src_provider: "#e2bf8a",
   src_user: "#ffc48a",
   src_project: "#a3cf8a",
   src_skill: "#d6a7d0",
@@ -94,6 +93,9 @@ const ALIASES: Record<string, string> = {
   magenta: "mcp",
   added: "add_bg",
   removed: "del_bg",
+  // A provider's rows in the `/` menu. Until the Theme API has a
+  // src_provider token, a theme colours them with its src_claude one.
+  src_provider: "src_claude",
 }
 
 /** `#rrggbb` for a colour name or value, or `undefined` for the terminal's own. */
