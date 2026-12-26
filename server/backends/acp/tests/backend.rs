@@ -25,6 +25,17 @@ fn the_manifest_loads_and_needs_a_command() {
 }
 
 #[test]
+fn the_catalog_comes_from_the_agent_not_the_manifest() {
+    // Client parity: models, modes and efforts come from the agent's own
+    // session answer, so the manifest lists none of them.
+    let backend = AcpBackend::new().unwrap();
+    let m = backend.manifest();
+    assert!(m.models.is_empty() && m.modes.is_empty());
+    assert!(m.capabilities.efforts.is_empty());
+    assert!(!m.settings.contains_key("effort"));
+}
+
+#[test]
 fn its_parser_reads_a_turn_without_being_told_the_prompt_id() {
     let backend = AcpBackend::new().unwrap();
     let mut parser = backend.parser(&ParserOptions::default()).unwrap();
