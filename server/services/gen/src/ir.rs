@@ -586,7 +586,7 @@ fn lower_service(
             ));
         }
         let rate = parse_rate(&r.rate).unwrap_or_else(|e| {
-            diags.push(Diag::new(file, format!("{path}.rate"), e));
+            diags.push(Diag::new(file, format!("{path}.rate"), e.to_string()));
             Rate {
                 count: 1,
                 per: Per::Second,

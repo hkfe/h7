@@ -151,23 +151,30 @@ fn services(ir: &Ir, d: &mut Vec<Diag>) {
     }
 }
 
+/// Why an error message's braces are wrong.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceholderError {
+    #[error("a `}}` without `{{`; braces only wrap a field name")]
+    CloseWithoutOpen,
+    #[error("a `{{` without `}}`")]
+    OpenWithoutClose,
+    #[error("`{{{0}}}`: braces only wrap a snake_case field name")]
+    NotSnake(String),
+}
+
 /// The `{name}` placeholders of an error message; any other brace is an error.
-pub fn placeholders(message: &str) -> Result<Vec<String>, String> {
+pub fn placeholders(message: &str) -> Result<Vec<String>, PlaceholderError> {
     let mut out = Vec::new();
     let mut rest = message;
     while let Some(i) = rest.find(['{', '}']) {
         if rest[i..].starts_with('}') {
-            return Err("a `}` without `{`; braces only wrap a field name".to_string());
+            return Err(PlaceholderError::CloseWithoutOpen);
         }
         let after = &rest[i + 1..];
-        let end = after
-            .find('}')
-            .ok_or_else(|| "a `{` without `}`".to_string())?;
+        let end = after.find('}').ok_or(PlaceholderError::OpenWithoutClose)?;
         let name = &after[..end];
         if !is_snake(name) {
-            return Err(format!(
-                "`{{{name}}}`: braces only wrap a snake_case field name"
-            ));
+            return Err(PlaceholderError::NotSnake(name.to_string()));
         }
         out.push(name.to_string());
         rest = &after[end + 1..];
@@ -241,7 +248,7 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
             }
         }
         match placeholders(&e.message) {
-            Err(why) => d.push(Diag::new(f, at("message"), why)),
+            Err(why) => d.push(Diag::new(f, at("message"), why.to_string())),
             Ok(names) => {
                 for p in names {
                     match fields.iter().find(|fl| fl.name == p) {

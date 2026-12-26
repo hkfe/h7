@@ -3,3 +3,4 @@ export * from "./transport.js";
 export * from "./errors.js";
 export * from "./actions.js";
 export * from "./capabilities.js";
+export * as catalog from "./catalog.js";

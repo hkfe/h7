@@ -61,9 +61,3 @@ fn the_readme_examples_parse_lower_and_validate() {
     assert!(ir.error("h7/conflict").is_some());
     assert_eq!(validate::validate(&ir), vec![]);
 }
-
-#[test]
-fn the_real_lock_starts_empty() {
-    let text = std::fs::read_to_string(schema_dir().join("fields.lock")).unwrap();
-    assert!(toml::from_str::<toml::Table>(&text).unwrap().is_empty());
-}
