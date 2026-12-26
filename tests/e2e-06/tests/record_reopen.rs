@@ -419,6 +419,7 @@ fn finished(events: &[BackendEvent]) -> usize {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "nightly"]
 async fn a_message_is_recorded_and_the_reopened_log_has_the_same_head() {
     let mut run = Run::new("hello").await;
     let (cause, events, ending) = run.turn("hello e2e").await;
@@ -466,6 +467,7 @@ async fn a_message_is_recorded_and_the_reopened_log_has_the_same_head() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "nightly"]
 async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
     let mut run = Run::new("park").await;
     let (_, _, ending) = run.turn("hello e2e").await;
@@ -509,6 +511,7 @@ async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "nightly"]
 async fn a_failed_turn_is_recorded_as_failed_and_the_log_verifies() {
     let mut run = Run::new("fail").await;
     let (cause, events, ending) = run.turn("fail").await;
@@ -551,6 +554,7 @@ async fn a_failed_turn_is_recorded_as_failed_and_the_log_verifies() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "nightly"]
 async fn a_backend_that_dies_mid_turn_leaves_a_whole_log() {
     let mut run = Run::new("die").await;
     let (_, first, _) = run.turn("hello e2e").await;
