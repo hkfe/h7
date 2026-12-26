@@ -1589,9 +1589,12 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-store",
  "prost",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
