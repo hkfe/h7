@@ -77,8 +77,11 @@ name = "string"
 source = "string"
 
 [messages."h7.svc.catalog.ModelNode".live]
+context_window = 8
 default = 4
 help = 2
+hidden = 6
+images = 7
 label = 1
 options = 3
 order = 5
@@ -86,15 +89,21 @@ order = 5
 [messages."h7.svc.catalog.ModelNode".retired]
 
 [messages."h7.svc.catalog.ModelNode".types]
+context_window = "u32?"
 default = "bool"
 help = "string"
+hidden = "bool?"
+images = "bool?"
 label = "string"
 options = "list<Option>"
 order = "u32"
 
 [messages."h7.svc.catalog.ModelView".live]
+context_window = 8
 default = 4
 help = 2
+hidden = 6
+images = 7
 label = 1
 options = 3
 order = 5
@@ -102,8 +111,11 @@ order = 5
 [messages."h7.svc.catalog.ModelView".retired]
 
 [messages."h7.svc.catalog.ModelView".types]
+context_window = "u32?"
 default = "bool"
 help = "string"
+hidden = "bool?"
+images = "bool?"
 label = "string"
 options = "list<Option>"
 order = "u32"

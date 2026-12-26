@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/catalog.proto.
  */
 export const file_h7_svc_catalog: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciNAoGQ2hvaWNlEg0KBXZhbHVlGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkiTwoHQ29tbWFuZBIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhEKCWFyZ3NfaGludBgDIAEoCRIOCgZzb3VyY2UYBCABKAkihQIKBk9wdGlvbhIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEigKBGtpbmQYBCABKA4yGi5oNy5zdmMuY2F0YWxvZy5PcHRpb25LaW5kEicKB2Nob2ljZXMYBSADKAsyFi5oNy5zdmMuY2F0YWxvZy5DaG9pY2USEgoFdmFsdWUYBiABKAlIAIgBARIUCgdkZWZhdWx0GAcgASgJSAGIAQESDwoHZW5hYmxlZBgIIAEoCBITCgZyZWFzb24YCSABKAlIAogBARIOCgZzb3VyY2UYCiABKAlCCAoGX3ZhbHVlQgoKCF9kZWZhdWx0QgkKB19yZWFzb24izgEKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCwoJX3Byb3ZpZGVyQggKBl9tb2RlbCINCgtTZWxlY3RSZXBseSInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5ImIKC0NhdGFsb2dOb2RlEikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIoCghzZXR0aW5ncxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiJiCgtDYXRhbG9nVmlldxIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24icQoJTW9kZWxOb2RlEg0KBWxhYmVsGAEgASgJEgwKBGhlbHAYAiABKAkSJwoHb3B0aW9ucxgDIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbhIPCgdkZWZhdWx0GAQgASgIEg0KBW9yZGVyGAUgASgNInEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDSJdCgxQcm92aWRlck5vZGUSDQoFbGFiZWwYASABKAkSDwoHZW5hYmxlZBgCIAEoCBITCgZyZWFzb24YAyABKAlIAIgBARINCgVvcmRlchgEIAEoDUIJCgdfcmVhc29uIl0KDFByb3ZpZGVyVmlldxINCgVsYWJlbBgBIAEoCRIPCgdlbmFibGVkGAIgASgIEhMKBnJlYXNvbhgDIAEoCUgAiAEBEg0KBW9yZGVyGAQgASgNQgkKB19yZWFzb24inQEKDVNlbGVjdGlvbk5vZGUSEAoIcHJvdmlkZXIYASABKAkSDQoFbW9kZWwYAiABKAkSOwoHb3B0aW9ucxgDIAMoCzIqLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdGlvbk5vZGUuT3B0aW9uc0VudHJ5Gi4KDE9wdGlvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBIp0BCg1TZWxlY3Rpb25WaWV3EhAKCHByb3ZpZGVyGAEgASgJEg0KBW1vZGVsGAIgASgJEjsKB29wdGlvbnMYAyADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3Rpb25WaWV3Lk9wdGlvbnNFbnRyeRouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASIzChZDYXRhbG9nQmFkVmFsdWVEZXRhaWxzEgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIjQKFkNhdGFsb2dEaXNhYmxlZERldGFpbHMSCgoCaWQYASABKAkSDgoGcmVhc29uGAIgASgJIikKG0NhdGFsb2dVbmtub3duT3B0aW9uRGV0YWlscxIKCgJpZBgBIAEoCSqHAQoKT3B0aW9uS2luZBIbChdPUFRJT05fS0lORF9VTlNQRUNJRklFRBAAEhYKEk9QVElPTl9LSU5EX0NIT0lDRRABEhYKEk9QVElPTl9LSU5EX1RPR0dMRRACEhQKEE9QVElPTl9LSU5EX1RFWFQQAxIWChJPUFRJT05fS0lORF9OVU1CRVIQBDKMAQoHQ2F0YWxvZxJECgZTZWxlY3QSHS5oNy5zdmMuY2F0YWxvZy5TZWxlY3RSZXF1ZXN0GhsuaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVwbHkSOwoDU2V0EhouaDcuc3ZjLmNhdGFsb2cuU2V0UmVxdWVzdBoYLmg3LnN2Yy5jYXRhbG9nLlNldFJlcGx5YgZwcm90bzM");
+  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciNAoGQ2hvaWNlEg0KBXZhbHVlGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkiTwoHQ29tbWFuZBIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhEKCWFyZ3NfaGludBgDIAEoCRIOCgZzb3VyY2UYBCABKAkihQIKBk9wdGlvbhIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEigKBGtpbmQYBCABKA4yGi5oNy5zdmMuY2F0YWxvZy5PcHRpb25LaW5kEicKB2Nob2ljZXMYBSADKAsyFi5oNy5zdmMuY2F0YWxvZy5DaG9pY2USEgoFdmFsdWUYBiABKAlIAIgBARIUCgdkZWZhdWx0GAcgASgJSAGIAQESDwoHZW5hYmxlZBgIIAEoCBITCgZyZWFzb24YCSABKAlIAogBARIOCgZzb3VyY2UYCiABKAlCCAoGX3ZhbHVlQgoKCF9kZWZhdWx0QgkKB19yZWFzb24izgEKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCwoJX3Byb3ZpZGVyQggKBl9tb2RlbCINCgtTZWxlY3RSZXBseSInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5ImIKC0NhdGFsb2dOb2RlEikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIoCghzZXR0aW5ncxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiJiCgtDYXRhbG9nVmlldxIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24i4QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ci4QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ciXQoMUHJvdmlkZXJOb2RlEg0KBWxhYmVsGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEwoGcmVhc29uGAMgASgJSACIAQESDQoFb3JkZXIYBCABKA1CCQoHX3JlYXNvbiJdCgxQcm92aWRlclZpZXcSDQoFbGFiZWwYASABKAkSDwoHZW5hYmxlZBgCIAEoCBITCgZyZWFzb24YAyABKAlIAIgBARINCgVvcmRlchgEIAEoDUIJCgdfcmVhc29uIp0BCg1TZWxlY3Rpb25Ob2RlEhAKCHByb3ZpZGVyGAEgASgJEg0KBW1vZGVsGAIgASgJEjsKB29wdGlvbnMYAyADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3Rpb25Ob2RlLk9wdGlvbnNFbnRyeRouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASKdAQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiMwoWQ2F0YWxvZ0JhZFZhbHVlRGV0YWlscxIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI0ChZDYXRhbG9nRGlzYWJsZWREZXRhaWxzEgoKAmlkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSIpChtDYXRhbG9nVW5rbm93bk9wdGlvbkRldGFpbHMSCgoCaWQYASABKAkqhwEKCk9wdGlvbktpbmQSGwoXT1BUSU9OX0tJTkRfVU5TUEVDSUZJRUQQABIWChJPUFRJT05fS0lORF9DSE9JQ0UQARIWChJPUFRJT05fS0lORF9UT0dHTEUQAhIUChBPUFRJT05fS0lORF9URVhUEAMSFgoST1BUSU9OX0tJTkRfTlVNQkVSEAQyjAEKB0NhdGFsb2cSRAoGU2VsZWN0Eh0uaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdBobLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcGx5EjsKA1NldBIaLmg3LnN2Yy5jYXRhbG9nLlNldFJlcXVlc3QaGC5oNy5zdmMuY2F0YWxvZy5TZXRSZXBseWIGcHJvdG8z");
 
 /**
  * One value a choice Option can take.
@@ -78,7 +78,7 @@ export type Command = Message<"h7.svc.catalog.Command"> & {
   argsHint: string;
 
   /**
-   * Who offers it: builtin, plugin:<name> or skill:<name>.
+   * Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports).
    *
    * @generated from field: string source = 4;
    */
@@ -97,6 +97,8 @@ export const CommandSchema: GenMessage<Command> = /*@__PURE__*/
  * setting. Values are strings: for choice, a Choice.value; for toggle, "true" or
  * "false"; for text, the text; for number, a decimal. `source` is "builtin",
  * "plugin:<name>" or "provider:<id>". All wording comes from the server.
+ * Permission mode is a provider Option on Model.options, like effort and mode,
+ * and a thread's pick of it is kept in Selection.options.
  *
  * @generated from message h7.svc.catalog.Option
  */
@@ -327,7 +329,8 @@ export const CatalogViewSchema: GenMessage<CatalogView> = /*@__PURE__*/
 /**
  * One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
  * filled from the real provider. The server always writes a whole list (no
- * partial merges).
+ * partial merges). A model the provider hides is still written, with hidden set:
+ * clients leave it out of pickers but still show it when a thread has it.
  *
  * @generated from message h7.svc.catalog.ModelNode
  */
@@ -347,7 +350,7 @@ export type ModelNode = Message<"h7.svc.catalog.ModelNode"> & {
   help: string;
 
   /**
-   * Its options, such as effort and mode.
+   * Its options, such as effort, mode and permission mode. Option.value is unset here: a thread's current value lives only in Selection.options, and default is what applies when the thread sets none.
    *
    * @generated from field: repeated h7.svc.catalog.Option options = 3;
    */
@@ -366,6 +369,27 @@ export type ModelNode = Message<"h7.svc.catalog.ModelNode"> & {
    * @generated from field: uint32 order = 5;
    */
   order: number;
+
+  /**
+   * Set to true when the provider hides it from pickers; unset means shown.
+   *
+   * @generated from field: optional bool hidden = 6;
+   */
+  hidden?: boolean | undefined;
+
+  /**
+   * Whether it accepts images, when the provider says.
+   *
+   * @generated from field: optional bool images = 7;
+   */
+  images?: boolean | undefined;
+
+  /**
+   * Its context window in tokens, when the provider says.
+   *
+   * @generated from field: optional uint32 context_window = 8;
+   */
+  contextWindow?: number | undefined;
 };
 
 /**
@@ -396,7 +420,7 @@ export type ModelView = Message<"h7.svc.catalog.ModelView"> & {
   help: string;
 
   /**
-   * Its options, such as effort and mode.
+   * Its options, such as effort, mode and permission mode. Option.value is unset here: a thread's current value lives only in Selection.options, and default is what applies when the thread sets none.
    *
    * @generated from field: repeated h7.svc.catalog.Option options = 3;
    */
@@ -415,6 +439,27 @@ export type ModelView = Message<"h7.svc.catalog.ModelView"> & {
    * @generated from field: uint32 order = 5;
    */
   order: number;
+
+  /**
+   * Set to true when the provider hides it from pickers; unset means shown.
+   *
+   * @generated from field: optional bool hidden = 6;
+   */
+  hidden?: boolean | undefined;
+
+  /**
+   * Whether it accepts images, when the provider says.
+   *
+   * @generated from field: optional bool images = 7;
+   */
+  images?: boolean | undefined;
+
+  /**
+   * Its context window in tokens, when the provider says.
+   *
+   * @generated from field: optional uint32 context_window = 8;
+   */
+  contextWindow?: number | undefined;
 };
 
 /**
@@ -511,7 +556,9 @@ export const ProviderViewSchema: GenMessage<ProviderView> = /*@__PURE__*/
 
 /**
  * A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
- * The server always writes a whole list (no partial merges).
+ * The server always writes a whole list (no partial merges). Its parent Thread
+ * node belongs to the thread service: thread.toml must list catalog.Selection in
+ * its children once cross-service children are supported.
  *
  * @generated from message h7.svc.catalog.SelectionNode
  */
@@ -695,7 +742,7 @@ export const OptionKindSchema: GenEnum<OptionKind> = /*@__PURE__*/
  */
 export const Catalog: GenService<{
   /**
-   * Picks a thread's provider, model and model options. Omitted parts keep their current value.
+   * Picks a thread's provider, model and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again.
    *
    * @generated from rpc h7.svc.catalog.Catalog.Select
    */
