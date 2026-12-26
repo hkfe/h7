@@ -44,11 +44,8 @@ fn a_code_equals_its_text() {
 
 #[test]
 fn codes_are_capped_at_64_bytes() {
-    // Literals, not `Box::leak`: a leaked box is a real leak under LSan
-    // (devtools/sanitizers/run.sh asan), and `Code::parse` needs `'static`.
-    const AT_CAP: &str = "h7/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const OVER_CAP: &str = "h7/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    let (at_cap, over_cap) = (AT_CAP, OVER_CAP);
+    let at_cap: &'static str = Box::leak(format!("h7/{}", "a".repeat(61)).into_boxed_str());
+    let over_cap: &'static str = Box::leak(format!("h7/{}", "a".repeat(62)).into_boxed_str());
     assert_eq!(at_cap.len(), 64);
     assert_eq!(over_cap.len(), 65);
     assert!(Code::parse(at_cap).is_ok());

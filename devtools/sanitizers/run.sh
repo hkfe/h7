@@ -14,6 +14,8 @@
 #   SAN_TEST_ARGS    passed after `--` to every test binary
 #   SAN_SYMBOLIZER   llvm-symbolizer path (default: found in the nightly
 #                    sysroot's llvm-tools, PATH or /usr)
+#   SAN_TOOLCHAIN    the nightly toolchain (default nightly; the workflow
+#                    pins a dated one, e.g. nightly-2026-12-01)
 set -euo pipefail
 
 usage() {
@@ -40,16 +42,17 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$root"
 here="$root/devtools/sanitizers"
 triple=x86_64-unknown-linux-gnu
+tc="${SAN_TOOLCHAIN:-nightly}"
 
-if ! rustup +nightly component list --installed 2>/dev/null | grep -q '^rust-src'; then
-  echo "run.sh: nightly has no rust-src; run: rustup component add rust-src --toolchain nightly" >&2
+if ! rustup +"$tc" component list --installed 2>/dev/null | grep -q '^rust-src'; then
+  echo "run.sh: $tc has no rust-src; run: rustup component add rust-src --toolchain $tc" >&2
   exit 2
 fi
 
 # Reports need a symbolizer for readable stacks, and suppressions match
 # function names, so they only work on symbolized stacks.
 if [ -z "${SAN_SYMBOLIZER:-}" ]; then
-  sysroot="$(rustc +nightly --print sysroot)"
+  sysroot="$(rustc +"$tc" --print sysroot)"
   for c in "$sysroot/lib/rustlib/$triple/bin/llvm-symbolizer" "$(command -v llvm-symbolizer || true)" \
     /usr/bin/llvm-symbolizer-* /usr/lib/llvm-*/bin/llvm-symbolizer; do
     if [ -n "$c" ] && [ -x "$c" ]; then
@@ -62,7 +65,7 @@ if [ -n "${SAN_SYMBOLIZER:-}" ]; then
   echo "run.sh: symbolizer $SAN_SYMBOLIZER"
   sym=" external_symbolizer_path=$SAN_SYMBOLIZER"
 else
-  echo "run.sh: warning: no llvm-symbolizer found (rustup component add llvm-tools --toolchain nightly);" \
+  echo "run.sh: warning: no llvm-symbolizer found (rustup component add llvm-tools --toolchain $tc);" \
     "stacks stay raw addresses and suppressions cannot match" >&2
   sym=""
 fi
@@ -97,7 +100,7 @@ for crate in "$@"; do
     log="$log_dir/$crate.$i.log"
     set +e
     # shellcheck disable=SC2086
-    cargo +nightly test -Zbuild-std --target "$triple" --locked -p "$crate" --lib --tests \
+    cargo +"$tc" test -Zbuild-std --target "$triple" --locked -p "$crate" --lib --tests \
       -- ${SAN_TEST_ARGS:-} >"$log" 2>&1
     rc=$?
     set -e

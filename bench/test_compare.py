@@ -91,41 +91,43 @@ TOL_150 = '"wire.codec/encode/64" = { tolerance = 1.50 }\n'
 BOTH = '"a/b" = { ceiling_ns = 500, tolerance = 2.0 }  # both\n'
 
 # (case, result, baseline (None: no file), alarms, exit code, ids to re-run,
-#  status that must lead a line of the output or None)
+#  (status, id) that must lead a line of the output, or None)
 VERDICTS = [
     ("identical passes", BASE, BASE, "", 0, [], None),
     ("faster passes", {ENC: 500.0, DEC: 1000.0}, BASE, "", 0, [], None),
-    ("21 percent slower fails", dict(BASE, **{ENC: 1210.0}), BASE, "", 1, [ENC], "REGRESSED"),
+    ("21 percent slower fails", dict(BASE, **{ENC: 1210.0}), BASE, "", 1, [ENC], ("REGRESSED", ENC)),
     ("19 percent slower passes", dict(BASE, **{ENC: 1190.0}), BASE, "", 0, [], None),
     ("exactly 1.20x passes", dict(BASE, **{ENC: 1200.0}), BASE, "", 0, [], None),
     ("over a ceiling fails without a regression", {RTT: 21000.0}, {RTT: 21000.0}, '"%s" = 20_000\n' % RTT,
-     1, [RTT], "CEILING"),
+     1, [RTT], ("CEILING", RTT)),
     ("under a ceiling passes", {RTT: 19000.0}, {RTT: 19000.0}, '"%s" = 20_000\n' % RTT, 0, [], None),
-    ("ceiling checked with no baseline", {"s/w": 60e6}, None, '"s/w" = 50_000_000\n', 1, ["s/w"], "CEILING"),
+    ("ceiling checked with no baseline", {"s/w": 60e6}, None, '"s/w" = 50_000_000\n', 1, ["s/w"],
+     ("CEILING", "s/w")),
     ("no baseline and no ceiling passes", BASE, None, "", 0, [], None),
-    ("missing id fails and is not re-run", {ENC: 1000.0}, BASE, "", 1, [], "MISSING"),
-    ("new id only warns", dict(BASE, **{"wire.codec/encode/4096": 9e9}), BASE, "", 0, [], "NEW"),
+    ("missing id fails and is not re-run", {ENC: 1000.0}, BASE, "", 1, [], ("MISSING", DEC)),
+    ("new id only warns", dict(BASE, **{"wire.codec/encode/4096": 9e9}), BASE, "", 0, [],
+     ("NEW", "wire.codec/encode/4096")),
     ("tolerance override lets 1.40x pass", dict(BASE, **{ENC: 1400.0}), BASE, TOL_150, 0, [], None),
-    ("tolerance override still fails 1.51x", dict(BASE, **{ENC: 1510.0}), BASE, TOL_150, 1, [ENC], "REGRESSED"),
-    ("tolerance override is per id", dict(BASE, **{DEC: 2500.0}), BASE, TOL_150, 1, [DEC], "REGRESSED"),
-    ("inline table ceiling fails", {"a/b": 600.0}, {"a/b": 400.0}, BOTH, 1, ["a/b"], "CEILING"),
+    ("tolerance override still fails 1.51x", dict(BASE, **{ENC: 1510.0}), BASE, TOL_150, 1, [ENC], ("REGRESSED", ENC)),
+    ("tolerance override is per id", dict(BASE, **{DEC: 2500.0}), BASE, TOL_150, 1, [DEC], ("REGRESSED", DEC)),
+    ("inline table ceiling fails", {"a/b": 600.0}, {"a/b": 400.0}, BOTH, 1, ["a/b"], ("CEILING", "a/b")),
     ("inline table tolerance passes", {"a/b": 450.0}, {"a/b": 300.0}, BOTH, 0, [], None),
     ("regression and ceiling both reported", {"a/b": 900.0}, {"a/b": 400.0}, '"a/b" = 500\n', 1, ["a/b"],
-     "REGRESSED+CEILING"),
-    ("zero baseline does not crash", {"a/b": 1.0}, {"a/b": 0.0}, "", 1, ["a/b"], "REGRESSED"),
+     ("REGRESSED+CEILING", "a/b")),
+    ("zero baseline does not crash", {"a/b": 1.0}, {"a/b": 0.0}, "", 1, ["a/b"], ("REGRESSED", "a/b")),
 ]
 
 SLOW = dict(BASE, **{ENC: 1500.0})
 
 # The nightly passes --previous: a ratio regression fails only on its second
 # night in a row; a ceiling fails at once.
-# (case, previous night ("missing": no file), result, alarms, exit code, status)
+# (case, previous night ("missing": no file), result, alarms, exit code, (status, id))
 REPEATS = [
-    ("first night over the limit only warns", BASE, SLOW, "", 0, "REGRESSED-ONCE"),
-    ("no previous night only warns", "missing", SLOW, "", 0, "REGRESSED-ONCE"),
-    ("second night in a row fails", SLOW, SLOW, "", 1, "REGRESSED"),
-    ("previous night slow on another id only warns", dict(BASE, **{DEC: 9000.0}), SLOW, "", 0, "REGRESSED-ONCE"),
-    ("ceiling fails on the first night", "missing", {RTT: 21000.0}, '"%s" = 20_000\n' % RTT, 1, "CEILING"),
+    ("first night over the limit only warns", BASE, SLOW, "", 0, ("REGRESSED-ONCE", ENC)),
+    ("no previous night only warns", "missing", SLOW, "", 0, ("REGRESSED-ONCE", ENC)),
+    ("second night in a row fails", SLOW, SLOW, "", 1, ("REGRESSED", ENC)),
+    ("previous night slow on another id only warns", dict(BASE, **{DEC: 9000.0}), SLOW, "", 0, ("REGRESSED-ONCE", ENC)),
+    ("ceiling fails on the first night", "missing", {RTT: 21000.0}, '"%s" = 20_000\n' % RTT, 1, ("CEILING", RTT)),
 ]
 
 
@@ -138,7 +140,9 @@ class CompareTests(Tmp):
                 self.assertEqual(failing, ids, out)
                 self.assertIn("FAIL" if code else "PASS", out)
                 if status:
-                    self.assertRegex(out, r"(?m)^%s\s" % re.escape(status))
+                    self.assertRegex(out, r"(?m)^%s\s+%s\s" % tuple(map(re.escape, status)))
+                if base is None:
+                    self.assertIn("checking ceilings only", out)
 
     def test_a_ratio_regression_alarms_only_on_two_nights_in_a_row(self):
         base = {ENC: 1000.0, DEC: 2000.0, RTT: 21000.0}
@@ -147,7 +151,7 @@ class CompareTests(Tmp):
                 previous = prev if prev == "missing" else doc(prev)
                 got, out, _ = self.run_compare(doc(res), doc(base if RTT in res else BASE), alarms, previous)
                 self.assertEqual(got, code, out)
-                self.assertRegex(out, r"(?m)^%s\s" % re.escape(status))
+                self.assertRegex(out, r"(?m)^%s\s+%s\s" % tuple(map(re.escape, status)))
 
     def test_bad_alarm_value_is_an_error(self):
         with self.assertRaises(ValueError):

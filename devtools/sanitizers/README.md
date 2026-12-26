@@ -85,7 +85,7 @@ job's timeout, and a suite that runs out of time is red:
 | `asan` | `run.sh asan <crate>`, one 0.6 crate a night | 60 min |
 | `tsan` | `run.sh tsan <crate>`, the same crate | 60 min |
 | `models` | `RUSTFLAGS="--cfg loom"` (or `shuttle`) `cargo test --release -p <crate>` for every crate with `cfg(loom)` or `cfg(shuttle)` dependencies | 60 min |
-| `mutants` | `cargo mutants -p <crate> --no-shuffle` on one 0.6 crate a night (settings in `.cargo/mutants.toml`); missed mutants go to the job summary and the suite's issue | 150 min |
+| `mutants` | `cargo mutants -p <crate> --no-shuffle --shard k/n` on one 0.6 crate a night (settings in `.cargo/mutants.toml`): a crate with more than 200 mutants is cut into shards, one shard per visit of the rotation. Missed mutants do not make it red: they go to the job summary and the issue `Mutants missed: <crate>` (label `mutants`, which does not block a release) | 150 min |
 | `bench` | `bench/run.sh` for every crate with `benches/` (bench/README.md) | 60 min |
 
 A manual run (Actions, nightly-deep, "Run workflow") can pick `suites`
@@ -96,12 +96,14 @@ in smoke mode on `h7-errors`, without touching issues.
 The sanitizers have one job each, `asan` and `tsan`, each with a 60 minute slice. Each night
 `.github/scripts/nightly_plan.py` picks the next 0.6 crate in its rotation
 for each job, so every 0.6 crate is covered every N nights for N crates.
-The job installs nightly with `rust-src` and `llvm-tools` (for
+The job installs a dated nightly (`SAN_TOOLCHAIN` in the workflow, passed
+to `run.sh`; move it forward by hand) with `rust-src` and `llvm-tools` (for
 `llvm-symbolizer`) and runs `run.sh <kind> <crate>`; the logs and
 `summary.txt` are a 7-day artifact of the run.
 
-A red job opens or updates the suite's issue (`Nightly red: asan` or
-`Nightly red: tsan`, label `nightly`), and an open `nightly` issue blocks
-the next release. Fix the report in the crate (a report whose top frame is
+A red job opens or updates the issue for that suite and crate
+(`Nightly red: asan-h7-wire`, labels `nightly` and `nightly:asan-h7-wire`),
+and an open `nightly` issue blocks the next release. Only a green run of
+the same suite on the same crate closes it. Fix the report in the crate (a report whose top frame is
 H7 code is a bug), then rerun the job for that crate by hand: Actions,
 nightly-deep, "Run workflow", suite `asan` or `tsan`, crate `<name>`.
