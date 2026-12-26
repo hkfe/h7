@@ -75,6 +75,39 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "it was logged; h7 bug --with-log reports it",
         doc: "A state H7 should never reach. It is a bug in H7, not in your setup.",
     },
+    // The service runtime's codes (h7_services_gen::ir::BUILTIN_ERRORS):
+    // every service call can end in one, so no schema declares them.
+    ErrorSpec {
+        code: Code::new("h7/bad_argument"),
+        title: "a Luau argument has the wrong type",
+        next: "check the argument against the service's .d.luau types",
+        doc: "A plugin passed a Luau value that does not match the call's typed arguments.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_request"),
+        title: "the call's arguments do not decode",
+        next: "check the call's arguments against the service docs",
+        doc: "The bytes of a call are not the request message its method declares.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/busy"),
+        title: "the actor is busy",
+        next: "it retries by itself after the wait it was given",
+        doc: "The service's queue is full; the reply says how long to wait before retrying.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/denied"),
+        title: "the grant does not allow this call",
+        next: "ask for a grant with the facts the docs list for it",
+        doc: "The caller's grant lacks a fact the method requires (spec 8).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unknown_method"),
+        title: "the service has no such method",
+        next: "update the client, or check the method name",
+        doc: "The call names a method or remote the service does not declare, often a client \
+              newer or older than the server.",
+    },
     ErrorSpec {
         code: Code::new("h7/config_invalid"),
         title: "config.toml has a setting H7 cannot use",
