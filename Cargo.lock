@@ -1431,6 +1431,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "proptest",
  "quick_cache",
  "tempfile",
  "thiserror",
@@ -1461,6 +1462,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "h7-identity",
  "h7-kernel",
  "h7-wire",
  "interprocess",
