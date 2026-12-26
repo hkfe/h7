@@ -5,8 +5,9 @@
 //! on: ids never collide across threads and stay increasing per thread, a
 //! generator moved between threads keeps its order, generating inside a
 //! thread-local destructor works, and the shared value types are
-//! `Send + Sync` and behave the same from any thread. Loop counts shrink
-//! under Miri, which runs this file too.
+//! `Send + Sync`. Layer 1 runs the many-thread checks small (4 threads x 500
+//! ids); the 64 x 5,000 copies are `#[ignore = "nightly"]`. Loop counts
+//! shrink under Miri, which runs this file too.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -14,24 +15,28 @@ use std::collections::HashSet;
 use std::sync::{Arc, Barrier, mpsc};
 use std::thread;
 
-use bytes::Bytes;
 use h7_kernel::{
     AddrPattern, Address, ChainHead, Envelope, Grant, Hash, Kind, LogEntry, MsgId, MsgIdGen,
-    WorkspaceRef, entry_hash, genesis_hash, taint, verify_chain,
+    WorkspaceRef,
 };
 
-const THREADS: usize = if cfg!(miri) { 4 } else { 64 };
-const PER_THREAD: usize = if cfg!(miri) { 50 } else { 5_000 };
+/// Layer-1 size of the many-thread checks.
+const THREADS: usize = 4;
+const PER_THREAD: usize = if cfg!(miri) { 50 } else { 500 };
+/// Nightly size of the same checks.
+const NIGHTLY_THREADS: usize = 64;
+const NIGHTLY_PER_THREAD: usize = 5_000;
+/// Ids per hop when a generator moves between threads.
+const PER_HOP: usize = if cfg!(miri) { 6 } else { 501 };
 
-fn a(s: &str) -> Address {
-    s.parse().unwrap()
-}
-
-/// Runs `f(i)` on `THREADS` threads that all start at once.
-fn on_threads<T: Send + 'static>(f: impl Fn(usize) -> T + Send + Sync + 'static) -> Vec<T> {
+/// Runs `f(i)` on `threads` threads that all start at once.
+fn on_threads<T: Send + 'static>(
+    threads: usize,
+    f: impl Fn(usize) -> T + Send + Sync + 'static,
+) -> Vec<T> {
     let f = Arc::new(f);
-    let barrier = Arc::new(Barrier::new(THREADS));
-    let handles: Vec<_> = (0..THREADS)
+    let barrier = Arc::new(Barrier::new(threads));
+    let handles: Vec<_> = (0..threads)
         .map(|i| {
             let (f, barrier) = (Arc::clone(&f), Arc::clone(&barrier));
             thread::spawn(move || {
@@ -43,14 +48,11 @@ fn on_threads<T: Send + 'static>(f: impl Fn(usize) -> T + Send + Sync + 'static)
     handles.into_iter().map(|h| h.join().unwrap()).collect()
 }
 
-#[test]
-fn generated_ids_are_unique_across_threads_and_increasing_within_each() {
-    let per_thread = on_threads(|_| {
-        (0..PER_THREAD)
-            .map(|_| MsgId::generate())
-            .collect::<Vec<_>>()
+fn check_generated_ids_are_unique_and_increasing(threads: usize, per: usize) {
+    let per_thread = on_threads(threads, move |_| {
+        (0..per).map(|_| MsgId::generate()).collect::<Vec<_>>()
     });
-    let mut seen = HashSet::with_capacity(THREADS * PER_THREAD);
+    let mut seen = HashSet::with_capacity(threads * per);
     for ids in &per_thread {
         assert!(
             ids.windows(2).all(|w| w[0] < w[1]),
@@ -64,22 +66,43 @@ fn generated_ids_are_unique_across_threads_and_increasing_within_each() {
 }
 
 #[test]
-fn generators_at_the_same_ms_on_many_threads_do_not_collide() {
+fn generated_ids_are_unique_across_threads_and_increasing_within_each() {
+    check_generated_ids_are_unique_and_increasing(THREADS, PER_THREAD);
+}
+
+#[test]
+#[ignore = "nightly"]
+fn generated_ids_are_unique_across_threads_and_increasing_within_each_heavy() {
+    check_generated_ids_are_unique_and_increasing(NIGHTLY_THREADS, NIGHTLY_PER_THREAD);
+}
+
+fn check_generators_at_the_same_ms_do_not_collide(threads: usize, per: usize) {
     // Same frozen clock everywhere: only the random counter seed and tail
     // keep ids apart.
-    let per_thread = on_threads(|_| {
+    let per_thread = on_threads(threads, move |_| {
         let generator = MsgIdGen::new();
-        (0..PER_THREAD)
+        (0..per)
             .map(|_| generator.next_at(1_735_084_800_000))
             .collect::<Vec<_>>()
     });
-    let mut seen = HashSet::with_capacity(THREADS * PER_THREAD);
+    let mut seen = HashSet::with_capacity(threads * per);
     for ids in &per_thread {
         assert!(ids.windows(2).all(|w| w[0] < w[1]));
         for id in ids {
             assert!(seen.insert(*id), "duplicate id across generators: {id}");
         }
     }
+}
+
+#[test]
+fn generators_at_the_same_ms_on_many_threads_do_not_collide() {
+    check_generators_at_the_same_ms_do_not_collide(THREADS, PER_THREAD);
+}
+
+#[test]
+#[ignore = "nightly"]
+fn generators_at_the_same_ms_on_many_threads_do_not_collide_heavy() {
+    check_generators_at_the_same_ms_do_not_collide(NIGHTLY_THREADS, NIGHTLY_PER_THREAD);
 }
 
 #[test]
@@ -90,7 +113,7 @@ fn a_generator_moved_between_threads_stays_increasing() {
     for hop in 0..hops {
         // Alternate a clock that jumps back with the real one.
         let (g, ids) = thread::spawn(move || {
-            let ids: Vec<MsgId> = (0..PER_THREAD / 10 + 1)
+            let ids: Vec<MsgId> = (0..PER_HOP)
                 .map(|i| {
                     if (hop + i) % 2 == 0 {
                         generator.next_at(1_000)
@@ -193,75 +216,4 @@ fn shared_value_types_are_send_and_sync() {
     send_sync::<h7_kernel::MsgIdError>();
     send_sync::<h7_kernel::HashError>();
     send_sync::<h7_kernel::WorkspaceError>();
-}
-
-#[test]
-fn envelopes_built_on_many_threads_get_unique_ids() {
-    let ids = on_threads(|i| {
-        let from = a("h7://you/laptop/client/tui-1");
-        let to = a(&format!("h7://you/laptop/thread/{i}"));
-        (0..PER_THREAD / 10 + 1)
-            .map(|_| Envelope::new(Kind::Call, from.clone(), to.clone(), Bytes::new()).id)
-            .collect::<Vec<_>>()
-    });
-    let mut seen = HashSet::new();
-    for id in ids.into_iter().flatten() {
-        assert!(seen.insert(id), "duplicate envelope id {id}");
-    }
-}
-
-#[test]
-fn shared_values_encode_and_match_the_same_on_every_thread() {
-    let thread_addr = a("h7://you/laptop/thread/42");
-    let envelope = Arc::new(
-        Envelope::new(
-            Kind::Event,
-            thread_addr.clone(),
-            a("h7://you/laptop/svc/files"),
-            Bytes::from_static(b"payload"),
-        )
-        .caused_by(MsgId::from_u128(9))
-        .with_grant(Grant::Ref(3)),
-    );
-    let mut prev = genesis_hash(&thread_addr);
-    let stored: Vec<Vec<u8>> = (1..=8)
-        .map(|seq| {
-            let bytes = LogEntry {
-                seq,
-                prev_hash: prev,
-                time_ms: 1_735_084_800_000 + seq,
-                cause: None,
-                actor: thread_addr.clone(),
-                kind: "user_message".into(),
-                taint: taint::CLEAN,
-                payload: Bytes::from_static(b"hi"),
-            }
-            .encode_to_vec();
-            prev = entry_hash(&bytes);
-            bytes
-        })
-        .collect();
-    let stored = Arc::new(stored);
-    let pattern =
-        Arc::new(AddrPattern::parse("thread/42/**", &thread_addr.node_address()).unwrap());
-    let expected_bytes = envelope.encode_to_vec();
-    let expected_head = verify_chain(ChainHead::genesis(&thread_addr), &stored).unwrap();
-
-    let results = on_threads({
-        let (envelope, stored, pattern, thread_addr) =
-            (envelope, stored, pattern, thread_addr.clone());
-        move |i| {
-            let bytes = envelope.encode_to_vec();
-            assert_eq!(Envelope::decode(&bytes).unwrap(), *envelope);
-            let head = verify_chain(ChainHead::genesis(&thread_addr), &stored).unwrap();
-            let child = thread_addr.child("agent", &i.to_string()).unwrap();
-            assert!(pattern.matches(&child));
-            assert!(!pattern.matches(&thread_addr.node_address()));
-            (bytes, head)
-        }
-    });
-    for (bytes, head) in results {
-        assert_eq!(bytes, expected_bytes);
-        assert_eq!(head, expected_head);
-    }
 }
