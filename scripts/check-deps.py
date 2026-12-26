@@ -54,7 +54,11 @@ true` (through the root [workspace.dependencies]).
         on none, h7-config on h7-errors, h7-trace on h7-errors and
         h7-config, h7-kernel on none. Every table counts, dev and build
         dependencies included, and so does a path dependency outside the
-        workspace members: everything else in 0.6 builds on these crates
+        workspace members: everything else in 0.6 builds on these crates.
+        Two edges are not refused: a crate's dependency on itself (the
+        `path = "."` dev-dependency that turns on its own `testing`
+        feature) and a dev-dependency on h7-test-support (the shared
+        test helpers, such as the proptest case count)
 
 TypeScript rule.
 
@@ -136,6 +140,9 @@ L0: dict[str, tuple[tuple[str, ...], str]] = {
     "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
     "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
 }
+#: R12: what any L0 crate may also use in [dev-dependencies]: test helpers
+#: that hold no product code.
+L0_DEV: tuple[str, ...] = ("h7-test-support",)
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
@@ -306,7 +313,9 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                 allowed, why = L0[crate.name]
                 to = target.name if target is not None else dep.path
                 to_dir = target.dir if target is not None else dep.path
-                if to not in allowed and (crate.dir, to_dir) not in ALLOW:
+                own = to_dir == crate.dir
+                helper = dep.kind == "dev-dependencies" and to in L0_DEV
+                if not own and not helper and to not in allowed and (crate.dir, to_dir) not in ALLOW:
                     may = ", ".join(allowed) if allowed else "no internal crate"
                     problems.append(
                         f"check-deps: {crate.dir} -> {to_dir} ({dep.kind}): R12: {crate.name} is an L0 crate "

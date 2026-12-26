@@ -15,15 +15,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use h7_config::rate::RateLimit;
 use h7_config::{CONFIG_INVALID, Config, ConfigError, Host, HotMemory, Layer, Level, Source};
+use h7_test_support::cases;
 use proptest::prelude::*;
-
-/// The case count: `PROPTEST_CASES` when set, else `n` (the PR gate's).
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
 
 // ---------------------------------------------------------------------------
 // The model (plan 11a Decision 4, spec 10.1 defaults)
