@@ -95,7 +95,11 @@ impl Codex {
             seen: Vec::new(),
         };
         let id = codex.id();
-        codex.proc.write_line(&encode::initialize(id)).await.unwrap();
+        codex
+            .proc
+            .write_line(&encode::initialize(id))
+            .await
+            .unwrap();
         let init = codex.until_response(id).await;
         assert!(init.is_ok(), "initialize failed: {init:?}");
         let id = codex.id();
@@ -140,12 +144,9 @@ impl Codex {
     /// Reads lines until the reply to request `id`, which it gives.
     async fn until_response(&mut self, id: i64) -> Result<Value, String> {
         loop {
-            let line = self
-                .proc
-                .next_line()
-                .await
-                .unwrap()
-                .unwrap_or_else(|| panic!("stdout ended before reply {id}: {}", self.proc.stderr()));
+            let line = self.proc.next_line().await.unwrap().unwrap_or_else(|| {
+                panic!("stdout ended before reply {id}: {}", self.proc.stderr())
+            });
             self.feed(&line).await;
             for response in self.parser.take_responses() {
                 if response.id == RpcId::Num(id) {
@@ -264,8 +265,8 @@ async fn record(
     for event in events.iter().filter(|e| !is_live(&e.body)) {
         let log = log_of(thread, event);
         let (kind, payload) = (kind_of(&event.body), canonical(&event.body));
-        let entry = NewEntry::new(log.clone(), kind.clone(), payload.clone().into_bytes())
-            .caused_by(cause);
+        let entry =
+            NewEntry::new(log.clone(), kind.clone(), payload.clone().into_bytes()).caused_by(cause);
         let before = store.head(&log).await.unwrap().0;
         let at = store.append(&log, entry).await.unwrap();
         assert_eq!(at.seq, before + 1, "{kind} lands right after the head");
@@ -334,7 +335,11 @@ fn assert_holds(
             assert_eq!(entry.cause, Some(cause), "cause of #{}", entry.seq);
         }
         let parsed: Value = serde_json::from_slice(&entry.payload).unwrap();
-        assert_eq!(sorted(&parsed).to_string(), *payload, "payload is canonical");
+        assert_eq!(
+            sorted(&parsed).to_string(),
+            *payload,
+            "payload is canonical"
+        );
     }
     entries
 }
@@ -347,7 +352,11 @@ async fn reopen(home: &Home, store: LogStore, log: &Address) -> LogStore {
     assert_eq!(store.durable_head(log).await.unwrap(), head);
     drop(store);
     let store = open(home).await;
-    assert_eq!(store.verify(log).await.unwrap(), head, "verify after reopen");
+    assert_eq!(
+        store.verify(log).await.unwrap(),
+        head,
+        "verify after reopen"
+    );
     assert_eq!(store.head(log).await.unwrap(), head, "head after reopen");
     assert_eq!(store.torn_tails(), 0);
     assert_eq!(store.bad_logs(), 0);
@@ -381,7 +390,14 @@ impl Run {
     async fn turn(&mut self, text: &str) -> (MsgId, Vec<BackendEvent>, Ending) {
         let cause = MsgId::generate();
         let (events, ending) = self.codex.turn(text).await;
-        record(&self.store, &self.thread, cause, &events, &mut self.recorded).await;
+        record(
+            &self.store,
+            &self.thread,
+            cause,
+            &events,
+            &mut self.recorded,
+        )
+        .await;
         (cause, events, ending)
     }
 }
@@ -490,7 +506,10 @@ async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
     run.recorded
         .entries
         .push((run.thread.clone(), "backend.notice".into(), "{}".into()));
-    assert_eq!(run.store.verify(&run.thread).await.unwrap(), (at.seq, at.hash));
+    assert_eq!(
+        run.store.verify(&run.thread).await.unwrap(),
+        (at.seq, at.hash)
+    );
 
     let store = reopen(&run.home, run.store, &run.thread).await;
     let entries = assert_holds(&run.home, &store, &run.thread, &run.recorded, None);
@@ -600,7 +619,18 @@ async fn a_backend_that_dies_mid_turn_leaves_a_whole_log() {
     );
     let status = run.codex.proc.wait().await.unwrap();
     assert!(!status.success());
-    assert!(run.codex.proc.stderr().contains("told to die"), "{}", run.codex.proc.stderr());
+    // stderr is read in the background and `wait` does not join that
+    // reader, so the last bytes can land just after the exit.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !run.codex.proc.stderr().contains("told to die") && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        run.codex.proc.stderr().contains("told to die"),
+        "{}",
+        run.codex.proc.stderr()
+    );
 
     let n = (finished(&first) + finished(&events)) as u64;
     assert_eq!(run.store.head(&run.thread).await.unwrap().0, n);
