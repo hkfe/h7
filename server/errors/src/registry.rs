@@ -936,6 +936,21 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "the client reconnects and resumes; send server.log if it repeats",
         doc: "A client session broke.",
     },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_http"),
+        title: "The API request failed",
+        next: "check the API key in the vault and the network; overloaded and rate-limited \
+               answers are retried on their own",
+        doc: "The Messages API answered with an error status, could not be reached, or stopped \
+              sending, after the retries.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_tool_input"),
+        title: "A tool was called with input its schema refuses",
+        next: "nothing to do: H7 told the model, which usually calls it again correctly",
+        doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
+              with an error result.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
