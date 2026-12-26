@@ -117,6 +117,7 @@ impl Outbox {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
+    #[allow(clippy::result_large_err, reason = "trial only: Task 1 owns the fix")]
     pub fn send(&self, out: Outgoing) -> Result<(), Outgoing> {
         self.tx.try_send(out).map_err(|e| match e {
             mpsc::error::TrySendError::Full(out) | mpsc::error::TrySendError::Closed(out) => out,
