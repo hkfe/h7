@@ -13,13 +13,17 @@ cargo). Item ids, sorted:
   skipped. The ledger also keeps the node's path and doc for people.
 - ``call:<key>.<name>``: every ``[calls.<name>]``.
 - ``remote:<key>.<name>``: every ``[remotes.<name>]``, in any direction.
+- ``event:<key>.<name>``: an ``[events.<name>]`` with ``visibility =
+  "replicated"``. Server-only events reach only plugins, so they are
+  skipped.
 - ``action:<key>.<name>``: every ``[actions.<name>]`` (the action-id
   registry clients bind keys to; ``label`` and ``doc`` per action).
 - ``option-kind:<value>``: every value of an enum named ``OptionKind``,
   once the schema declares one. How to draw an unknown kind is up to each
   client, so each client says which kinds it draws.
 
-Files without ``[service]`` hold only shared errors and add nothing.
+Files without ``[service]`` hold only shared errors and add nothing. Two
+files with the same service key are an error.
 
 Each client marks the ledger in ``clients/<name>/parity.toml``::
 
@@ -32,12 +36,18 @@ Each client marks the ledger in ``clients/<name>/parity.toml``::
 Commands (each takes ``--root``, default the repo root):
 
 - ``ledger [--format toml|json]`` prints the ledger.
-- ``check`` checks every ``clients/*/parity.toml``: unmarked ids, stale ids,
-  bad marks and files that fail to parse are errors (exit 1). A tally per
-  client is always printed.
-- ``fix [--client NAME]`` rewrites the files (or creates one client's):
-  existing marks and the header comment stay, unmarked ids are added as
-  ``gap: not triaged yet``, stale ids are dropped and keys are sorted.
+Every directory under ``clients/`` is a client (names starting with ``.``
+and ``node_modules`` are skipped), so a client without ``parity.toml`` fails
+the check.
+
+- ``check`` checks every client: a missing ``parity.toml``, unmarked ids,
+  stale ids, bad marks and files that fail to parse are errors (exit 1). A
+  tally per client is printed when the schema parses.
+- ``fix [--client NAME]`` rewrites every client's file (or only NAME's),
+  creating missing ones: existing marks and the header comment stay,
+  unmarked ids are added as ``gap: not triaged yet``, stale ids are dropped
+  and keys are sorted. Comments inside ``[items]`` are not kept, so put the
+  reason in the mark itself. A mark that is not a string is refused.
 
 Needs Python 3.11 or later (tomllib).
 """
@@ -99,6 +109,7 @@ def _read_toml(path: Path) -> dict:
 def build_ledger(root: Path) -> list[Item]:
     """Every ledger item from the schema under ``root``, sorted by id."""
     items: dict[str, Item] = {}
+    keys: dict[str, Path] = {}
     schema = root / SCHEMA_DIR
     files = sorted(schema.glob("*.toml")) if schema.is_dir() else []
     for path in files:
@@ -109,6 +120,12 @@ def build_ledger(root: Path) -> list[Item]:
         key = service.get("key")
         if not isinstance(key, str) or not key:
             raise ParityError(f"{path.as_posix()}: [service] has no key")
+        if key in keys:
+            raise ParityError(
+                f"{path.as_posix()}: service key {key!r} is also used by "
+                f"{keys[key].as_posix()}"
+            )
+        keys[key] = path
         found: list[Item] = []
         for name, node in _section(data, "nodes").items():
             if isinstance(node, dict) and node.get("visibility") == "replicated":
@@ -125,6 +142,9 @@ def build_ledger(root: Path) -> list[Item]:
             found.append(Item(f"call:{key}.{name}", "call", _doc(call)))
         for name, remote in _section(data, "remotes").items():
             found.append(Item(f"remote:{key}.{name}", "remote", _doc(remote)))
+        for name, event in _section(data, "events").items():
+            if isinstance(event, dict) and event.get("visibility") == "replicated":
+                found.append(Item(f"event:{key}.{name}", "event", _doc(event)))
         for name, action in _section(data, "actions").items():
             found.append(Item(f"action:{key}.{name}", "action", _doc(action)))
         option_kind = _section(data, "enums").get("OptionKind")
@@ -172,14 +192,19 @@ def render_ledger(items: list[Item], fmt: str) -> str:
 
 
 def client_files(root: Path) -> list[tuple[str, Path]]:
-    """(client name, parity.toml path) for every client that has one."""
+    """(client name, parity.toml path) for every directory under clients/.
+
+    The path may not exist yet: a client without one fails the check.
+    """
     clients = root / CLIENTS_DIR
     if not clients.is_dir():
         return []
     return [
-        (path.parent.name, path)
-        for path in sorted(clients.glob(f"*/{PARITY_FILE}"))
-        if path.is_file()
+        (path.name, path / PARITY_FILE)
+        for path in sorted(clients.iterdir())
+        if path.is_dir()
+        and not path.name.startswith(".")
+        and path.name != "node_modules"
     ]
 
 
@@ -202,6 +227,13 @@ def check(root: Path, out) -> int:
     files = client_files(root)
     for client, path in files:
         rel = path.relative_to(root).as_posix()
+        if not path.is_file():
+            errors.append(
+                f"{client}: {rel} is missing; create it with: "
+                f"{FIX_COMMAND} --client {client}"
+            )
+            tallies.append(f"{client}: no {PARITY_FILE}")
+            continue
         try:
             items = _read_items(path)
         except ParityError as error:
@@ -285,7 +317,10 @@ def fix_file(root: Path, client: str, ledger: list[str]) -> Path:
     for item_id in ledger:
         value = old.get(item_id, UNTRIAGED)
         if not isinstance(value, str):
-            value = UNTRIAGED
+            raise ParityError(
+                f"{path.relative_to(root).as_posix()}: {item_id} = {value!r} "
+                "is not a string"
+            )
         lines.append(f"{_toml_string(item_id)} = {_toml_string(value)}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes((newline.join(lines) + newline).encode("utf-8"))
@@ -306,10 +341,14 @@ def fix(root: Path, client: str | None, out) -> int:
             path = fix_file(root, name, ledger)
             print(f"wrote {path.relative_to(root).as_posix()}", file=out)
     except ParityError as error:
-        print(f"error: {error}; fix the TOML by hand, then run fix again", file=out)
+        print(
+            f"error: {error}; fix the TOML by hand, then run fix again"
+            " (files listed as wrote above are already rewritten)",
+            file=out,
+        )
         return 1
     if not targets:
-        print("no clients/*/parity.toml to fix (use --client NAME to create one)", file=out)
+        print("no client directories under clients/ (use --client NAME to create one)", file=out)
     return 0
 
 
