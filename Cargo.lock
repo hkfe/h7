@@ -1612,6 +1612,7 @@ dependencies = [
  "h7-backend-runtime",
  "h7-errors",
  "h7-kernel",
+ "h7-store",
  "h7-warden",
  "libc",
  "serde",
