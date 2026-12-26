@@ -17,7 +17,11 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+h7-identity = { path = "../identity" }
+h7-warden = { path = "../warden" }
+h7-wire = { path = "../wire" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }
 
 [lints]
 workspace = true
