@@ -5,6 +5,6 @@
 {"client":"a","piece":{"every_ms":4000,"kind":"words","style":{"anim":{"preset":"fade_in"}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]},"type":"ui","ui_id":"<ui 4>"}
 {"client":"a","step":2,"type":"step"}
 {"client":"a","events":[],"last":true,"session_id":"s1-1","type":"transcript"}
-{"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false}],"type":"threads"}
+{"client":"a","sessions":[{"attached_clients":1,"busy":false,"cwd":"$WORK","may_bypass":false,"mode":"default","pinned":false,"session_id":"s1-1","since_ms":0,"title":"","waiting":false}],"type":"threads"}
 {"client":"a","step":3,"type":"step"}
 {"client":"a","piece":{"arg":"saver: open in a full client","kind":"action","name":"toast"},"session_id":"s1-1","type":"ui","ui_id":"<ui 5>"}

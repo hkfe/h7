@@ -6,13 +6,13 @@ a  ui <ui 4>  words  {"every_ms":4000,"style":{"anim":{"preset":"fade_in"}},"wor
 a  step 2
 a  s1-1 transcript  user  "earlier question"
 a  s1-1 transcript  text  "earlier answer"
-a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
+a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","may_bypass":false,"mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
 a  step 3
 a  ui <ui 5>  action  {"arg":"s1-2","name":"open_session"}
-a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
-a  threads  s1-2  {"attached_clients":0,"busy":false,"cwd":"$WORK","mode":"default","name":"try2","pinned":false,"since_ms":0,"title":"try2","waiting":false}
+a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","may_bypass":false,"mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
+a  threads  s1-2  {"attached_clients":0,"busy":false,"cwd":"$WORK","may_bypass":false,"mode":"default","name":"try2","pinned":false,"since_ms":0,"title":"try2","waiting":false}
 a  step 5
 a  s1-2 transcript  user  "earlier question"
 a  s1-2 transcript  text  "earlier answer"
-a  threads  s1-1  {"attached_clients":0,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
-a  threads  s1-2  {"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","name":"try2","pinned":false,"since_ms":0,"title":"try2","waiting":false}
+a  threads  s1-1  {"attached_clients":0,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","may_bypass":false,"mode":"default","pinned":false,"since_ms":0,"title":"earlier question","waiting":false}
+a  threads  s1-2  {"attached_clients":1,"busy":false,"cwd":"$WORK","may_bypass":false,"mode":"default","name":"try2","pinned":false,"since_ms":0,"title":"try2","waiting":false}
