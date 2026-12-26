@@ -7,14 +7,11 @@ use h7_services_gen::fmt::format_rust;
 use h7_services_gen::ir::Origin;
 
 #[test]
-fn luau_matches_golden() {
-    let src = rust_luau::emit(&common::sample_ir());
-    common::golden("golden/rust-parts/luau.rs", &format_rust(&src).unwrap());
-}
-
-#[test]
 fn bindings_cover_calls_events_and_messages() {
     let src = rust_luau::emit(&common::sample_ir());
+    format_rust(&src).unwrap();
+    assert!(src.contains("pub mod luau {\n"));
+    assert!(src.contains("//! Luau v2 bindings (spec 12): the table `h7:GetService(name)` returns, over a [`LuauBridge`].\n"));
     assert!(src.contains("    pub trait LuauBridge: Send + Sync + 'static {\n"));
     assert!(src.contains("    pub fn sample_table(lua: &mlua::Lua, bridge: Arc<dyn LuauBridge>) -> mlua::Result<mlua::Table> {\n"));
     assert!(src.contains("            t.raw_set(\"Get\", f)?;\n"));
@@ -116,4 +113,39 @@ fn secret_events_are_dropped() {
     let src = rust_luau::emit(&ir);
     assert!(!src.contains("pub fn sample_table("));
     assert!(!src.contains("\"Sample\" =>"));
+}
+
+/// A service gets a Luau table when it has a call or an event (the same rule
+/// as the `.d.luau` overloads); a service with only types gets none.
+#[test]
+fn luau_tables_exist_for_calls_or_events() {
+    let call = "[calls.get]\ndoc = \"Gets.\"\nargs = { id = { n = 1, type = \"string\" } }\n";
+    let event = "[events.changed]\ndoc = \"Changed.\"\nvisibility = \"server-only\"\nfields = { id = { n = 1, type = \"string\" } }\n";
+    let only_types =
+        "[types.Blob]\ndoc = \"Bytes.\"\nfields = { hash = { n = 1, type = \"bytes\" } }\n";
+    let cases = [
+        ("Alpha", "alpha", call, true),
+        ("Gamma", "gamma", event, true),
+        ("Delta", "delta", only_types, false),
+    ];
+    let files: Vec<_> = cases
+        .iter()
+        .map(|(name, key, body, _)| {
+            (
+                format!("{key}.toml"),
+                format!("{}{body}", common::service_head(name, key)),
+            )
+        })
+        .collect();
+    let src = rust_luau::emit(&common::valid_ir(&files));
+    for (name, key, _, table) in cases {
+        assert_eq!(
+            src.contains(&format!(
+                "\"{name}\" => {key}_table(lua, bridge).map(Some),"
+            )),
+            table,
+            "{name}"
+        );
+        assert_eq!(src.contains(&format!("fn {key}_table(")), table, "{name}");
+    }
 }

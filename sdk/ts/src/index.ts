@@ -48,3 +48,21 @@ export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/w
 export { type Changes, type Mark, markFromPb, markToPb, Replica, type ReplicaNode } from "./replica/replica.js"
 export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js"
 export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
+// Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
+export {
+  type ChangeResult,
+  type ChoiceResult,
+  ChoiceList,
+  type Choosable,
+  type FormOption,
+  knownOptionKind,
+  type ListChoice,
+  type ModelLike,
+  type OptionChange,
+  OptionForm,
+  type OptionFormOptions,
+  optionEditable,
+  type Refusal,
+  saveSettings,
+  selectOptions,
+} from "./client/form.js"

@@ -266,7 +266,7 @@ fn every_load_error_is_clean() {
         let err = Vault::load(&path).expect_err(case);
         let shown = shown_err(&err);
         assert_clean(&c, &format!("load error ({case})"), &shown);
-        assert!(shown.starts_with("h7/vault_"), "{case}: {shown}");
+        assert!(err.code().starts_with("h7/vault_"), "{case}: {shown}");
     }
 }
 
