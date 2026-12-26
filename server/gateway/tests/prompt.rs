@@ -169,24 +169,67 @@ fn a_zero_cap_still_remembers_the_last_decision() {
     );
 }
 
+/// How a prompt gets decided in the table tests below.
+#[derive(Clone, Copy, Debug)]
+enum Decide {
+    Answered,
+    TimedOut,
+}
+
+/// Opens `addr` with a deadline at `now + 10` and decides it.
+fn open_and_decide(b: &mut PromptBook<String>, addr: &str, how: Decide, now: u64) {
+    assert!(b.open(prompt(addr, now + 10)), "{addr} opens");
+    match how {
+        Decide::Answered => assert_eq!(
+            b.answer(&a(addr), &a(TUI), "x".into(), now),
+            Answer::Won { owner: a(OWNER) }
+        ),
+        Decide::TimedOut => assert_eq!(b.expire(now + 10), 1),
+    }
+}
+
+/// A prompt decided, closed, reopened and decided again holds one slot in
+/// the decided memory, not two: a stale slot from its first decision must
+/// not evict it early.
 #[test]
-fn a_reopened_prompt_is_not_forgotten_early() {
+fn a_reopened_prompt_keeps_one_decided_slot() {
+    for (how, again) in [
+        (Decide::Answered, Answer::AlreadyAnswered),
+        (Decide::TimedOut, Answer::Expired),
+    ] {
+        let mut b: PromptBook<String> = PromptBook::new(2);
+        open_and_decide(&mut b, P1, how, 0);
+        b.close(&a(P1));
+        open_and_decide(&mut b, P1, how, 100);
+        open_and_decide(&mut b, &numbered(2), how, 200);
+        // Two live decisions, cap two: P1 is still decided.
+        assert_eq!(
+            b.answer(&a(P1), &a(DESK), "y".into(), 300),
+            again,
+            "{how:?}"
+        );
+        assert!(!b.open(prompt(P1, 400)), "{how:?}: decided, not closed");
+        let mut n = 0;
+        while b.pop().is_some() {
+            n += 1;
+        }
+        assert_eq!(n, 3, "{how:?}: one decision per decide, none extra");
+    }
+}
+
+/// A closed decision gives up its slot in the decided memory, so it cannot
+/// push out a live one: with cap 2, deciding P1 and P2, closing P2 and
+/// deciding P3 leaves P1 and P3 remembered.
+#[test]
+fn a_closed_decision_frees_its_slot() {
     let mut b: PromptBook<String> = PromptBook::new(2);
-    b.open(prompt(P1, 100));
-    b.answer(&a(P1), &a(TUI), "x".into(), 1);
-    b.close(&a(P1));
-    assert!(b.open(prompt(P1, 200)));
+    open_and_decide(&mut b, P1, Decide::Answered, 0);
+    open_and_decide(&mut b, &numbered(2), Decide::Answered, 0);
+    b.close(&a(&numbered(2)));
+    open_and_decide(&mut b, &numbered(3), Decide::Answered, 0);
     assert_eq!(
-        b.answer(&a(P1), &a(TUI), "x".into(), 2),
-        Answer::Won { owner: a(OWNER) }
+        b.answer(&a(P1), &a(DESK), "y".into(), 5),
+        Answer::AlreadyAnswered
     );
-    let p2 = numbered(2);
-    b.open(prompt(&p2, 200));
-    b.answer(&a(&p2), &a(TUI), "x".into(), 3);
-    assert_eq!(
-        b.answer(&a(P1), &a(DESK), "y".into(), 4),
-        Answer::AlreadyAnswered,
-        "the stale first decision must not evict the second"
-    );
-    assert!(!b.open(prompt(P1, 300)), "still waiting for the owner");
+    assert!(!b.open(prompt(P1, 100)), "decided and not closed");
 }
