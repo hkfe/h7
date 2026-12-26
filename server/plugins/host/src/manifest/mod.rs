@@ -75,7 +75,7 @@ pub const RESERVED: &[&str] = &[
     "builtin",
     "channel",
     "manager-core",
-    "claude",
+    "claude", // h7-lint: allow(agent-name) a reserved plugin name, not an agent
 ];
 
 /// A parsed manifest.
