@@ -6,7 +6,7 @@
 // text of a button cannot be selected. `data-copy` says how a row is
 // copied (./copy.ts).
 
-import { createMemo, For, type JSX, Match, Show, Switch } from "solid-js"
+import { createMemo, ErrorBoundary, For, type JSX, Match, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
 import { agentOutcome, batchAtWork, type CallState, callState, launched, targetOf } from "../state/calls"
@@ -46,10 +46,26 @@ export function BlockView(props: BlockProps) {
       </Show>
       <Show when={!props.block.folded || open()}>
         <div class="items" data-in={props.block.folded ? "batch" : undefined}>
-          <For each={props.block.items}>{(item) => <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />}</For>
+          <For each={props.block.items}>
+            {(item) => (
+              <ErrorBoundary fallback={undrawn}>
+                <ItemView app={props.app} page={props.page} item={item} asked={props.asked} />
+              </ErrorBoundary>
+            )}
+          </For>
         </div>
       </Show>
     </div>
+  )
+}
+
+/** In the place of a row that could not be drawn: without it nothing after it would be drawn either. */
+function undrawn(error: unknown) {
+  console.error("a message could not be drawn", error)
+  return (
+    <p class="notice" data-level="error" role="alert">
+      This message could not be shown: {oneLine(String(error))}
+    </p>
   )
 }
 
