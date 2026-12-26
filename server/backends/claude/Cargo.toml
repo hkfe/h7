@@ -14,8 +14,12 @@ serde_json.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+# tests/session.rs: a session against fake-claude, recorded in memory.
+h7-backend-runtime = { path = "../runtime", features = ["test-util"] }
+h7-warden = { path = "../../warden" }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
 
 # Model tests only: RUSTFLAGS="--cfg loom" (see src/history/cache.rs).
 [target.'cfg(loom)'.dependencies]
