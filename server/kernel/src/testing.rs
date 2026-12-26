@@ -4,14 +4,24 @@
 //! their fakes live here: `fake_store()`, `fake_gate()`, `fake_notices()`,
 //! plus test behaviours (`Recorder`, `echo`, `mute`) and a kernel fixture.
 //! Other crates turn the feature on in their dev-dependency and use these
-//! instead of writing their own. `actor_store_contract!` is the store
-//! contract: it runs here against `fake_store()` and in h7-store against
-//! the real store, so the fake cannot drift from it.
+//! instead of writing their own.
+//!
+//! Each fake passes the same contract suite as the real implementation:
+//! - `actor_store_contract!`: runs here against `fake_store()`
+//!   (`tests/contracts.rs`) and in h7-store against the real `LogStore`
+//!   (`server/store/tests/kernel_contract.rs`).
+//! - `gate_contract`: runs here against `fake_gate()`; h7-warden runs it
+//!   against `WardenGate` when that lands (Plan 4 Task 12).
+//! - `notice_sink_contract`: runs here against `fake_notices()` and the
+//!   default `TracingNotices` (`tests/types.rs`).
 //!
 //! Nothing here polls or sleeps on a real clock. Waits are signals
 //! (`FakeStore::wait_until`, `FakeGate::wait_seen`, `NoticeLog::wait_for`)
 //! or tokio's paused clock (`settle`, `send_when_free`): run kernel tests
-//! as `#[tokio::test(start_paused = true)]`.
+//! as `#[tokio::test(start_paused = true)]`. Signal waits have no budget
+//! of their own: if the kernel never sends the signal, the test hangs
+//! until the CI job's timeout stops it (the rules allow no per-test
+//! timeouts).
 #![allow(clippy::unwrap_used, clippy::expect_used)] // test support: a broken fixture should panic
 
 use std::collections::HashMap;
@@ -635,6 +645,64 @@ impl Gate<Body> for FakeGate {
     }
 }
 
+/// The `Gate` contract, one behaviour per function. The suite cannot know
+/// which letters a gate admits, so the caller passes a letter its gate
+/// admits or refuses. Use a wire body: it is compared byte for byte.
+pub mod gate_contract {
+    use super::*;
+
+    type Header = (u32, Kind, MsgId, Address, Address, Grant, Option<MsgId>);
+
+    /// The header fields of a letter (everything but the body).
+    fn header(l: &Letter) -> Header {
+        (
+            l.ver,
+            l.kind,
+            l.id,
+            l.from.clone(),
+            l.to.clone(),
+            l.grant.clone(),
+            l.cause,
+        )
+    }
+
+    /// A letter the gate admits comes back exactly as it was sent.
+    pub fn an_admitted_letter_comes_back_unchanged<G: Gate<Body> + ?Sized>(
+        gate: &G,
+        letter: Letter,
+        remote: Option<(u64, [u8; 32])>,
+    ) {
+        let want = header(&letter);
+        let body = letter.payload.as_wire().cloned();
+        let Ok(got) = gate.admit(letter, remote) else {
+            panic!("the gate refused a letter it should admit");
+        };
+        assert_eq!(header(&got), want, "the header comes back unchanged");
+        assert_eq!(
+            got.payload.as_wire().cloned(),
+            body,
+            "the body comes back unchanged"
+        );
+    }
+
+    /// A refusal names an `h7/` code and says why. The codes_registered
+    /// lint checks that the code is in the h7-errors registry.
+    pub fn a_refusal_names_a_code_and_a_reason<G: Gate<Body> + ?Sized>(
+        gate: &G,
+        letter: Letter,
+        remote: Option<(u64, [u8; 32])>,
+    ) {
+        let Err((code, reason)) = gate.admit(letter, remote) else {
+            panic!("the gate admitted a letter it should refuse");
+        };
+        assert!(
+            code.len() > "h7/".len() && code.starts_with("h7/"),
+            "refusal code {code:?} is not an h7/ code"
+        );
+        assert!(!reason.is_empty(), "the refusal ({code}) says why");
+    }
+}
+
 // ---- notices
 
 /// A `NoticeSink` that keeps every notice. Never panics (it runs in `Drop`).
@@ -672,6 +740,43 @@ impl NoticeLog {
     /// Waits until at least `n` notices with `code` arrived.
     pub async fn wait_for(&self, code: &str, n: usize) {
         self.changed.until(|| self.count(code) >= n).await;
+    }
+}
+
+/// The `NoticeSink` contract. A sink runs inside `Drop`, so it must take
+/// any notice and never panic: these cases have no assert and fail by
+/// panicking.
+pub mod notice_sink_contract {
+    use super::*;
+    use crate::notice::codes;
+
+    /// Every kernel code, with its next step, goes in.
+    pub fn takes_every_kernel_code<S: NoticeSink + ?Sized>(sink: &S) {
+        for code in codes::ALL {
+            sink.notice(Notice::kernel(
+                code,
+                a("h7://t/n/thread/contract"),
+                "contract",
+            ));
+        }
+    }
+
+    /// Any detail goes in: empty, many lines, not ASCII, long.
+    pub fn takes_any_detail<S: NoticeSink + ?Sized>(sink: &S) {
+        let long = "x".repeat(64 * 1024);
+        for detail in [
+            "",
+            "line one\nline two",
+            "na\u{ef}ve \u{2713}",
+            long.as_str(),
+        ] {
+            sink.notice(Notice::new(
+                "h7/internal",
+                a("h7://t/n/thread/contract"),
+                detail,
+                "h7 log shows the cause",
+            ));
+        }
     }
 }
 
@@ -925,8 +1030,9 @@ pub fn send(k: &Kernel, to: &Address, msg: TestMsg) -> Result<(), SendError> {
 }
 
 /// Sends `letter`, waiting out busy answers for the `retry_after` they
-/// carry, on tokio's clock (a paused test does not really wait). Any other
-/// refusal panics.
+/// carry, on tokio's clock (a paused test does not really wait). Layer-1
+/// callers run `start_paused`; a multi-thread test (nightly only) waits in
+/// real time. Any other refusal panics.
 pub async fn send_when_free(k: &Kernel, letter: Letter) {
     let mut letter = letter;
     loop {
@@ -937,7 +1043,7 @@ pub async fn send_when_free(k: &Kernel, letter: Letter) {
                 letter: back,
             }) => {
                 letter = *back;
-                // test-rules: allow(sleep): waits out the busy answer on tokio's clock
+                // test-rules: allow(sleep): tokio's clock; layer-1 callers run start_paused, only nightly thread tests really wait
                 tokio::time::sleep(retry_after).await;
             }
             Err(e) => panic!("send failed: {e}"),

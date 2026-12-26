@@ -119,7 +119,7 @@ async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
     assert_eq!(k.stats().restarts, 0, "the refused panic letter never ran");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn actors_send_to_each_other_by_address() {
     let (fx, store) = start(64);
     send(
@@ -176,13 +176,26 @@ async fn the_default_mailbox_is_the_spec_default() {
     assert_eq!(KernelConfig::DEFAULT_MAILBOX, 1024);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn concurrent_senders_keep_their_own_order() {
+    senders_keep_their_own_order().await;
+}
+
+/// The same on real threads, where the senders really race (nightly).
+/// Busy answers here wait out `retry_after` in real time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
+async fn concurrent_senders_on_threads_keep_their_own_order() {
+    senders_keep_their_own_order().await;
+}
+
+async fn senders_keep_their_own_order() {
     let (fx, store) = start(64);
     let k = Arc::new(fx.kernel);
     let mut tasks = Vec::new();
     // Three senders per address, each sending 20 letters without waiting
-    // for replies, so the senders' letters interleave in the mailbox.
+    // for replies and yielding after each, so the senders' letters
+    // interleave in the mailbox on one thread too.
     for t in 0..20u64 {
         for _ in 0..3 {
             let k = k.clone();
@@ -202,6 +215,7 @@ async fn concurrent_senders_keep_their_own_order() {
                     )
                     .await;
                     replies.push(rx);
+                    tokio::task::yield_now().await;
                 }
                 let mut seqs = Vec::new();
                 for rx in replies {

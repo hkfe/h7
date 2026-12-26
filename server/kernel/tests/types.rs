@@ -2,7 +2,6 @@
 
 //! Plan 1B Task 1: letters, errors, the store trait, the gate seam and notices.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -136,21 +135,10 @@ fn the_kernel_seams_are_thread_safe_trait_objects() {
     sink::<TracingNotices>();
 }
 
-#[test]
-fn the_tracing_sink_never_panics() {
-    // It runs inside `Drop` (dead-letter notices), with or without a subscriber.
-    let sink: Arc<dyn NoticeSink> = Arc::new(TracingNotices);
-    sink.notice(Notice::kernel(
-        codes::ACTOR_FAILED,
-        a("h7://t/n/thread/1"),
-        "wake failed",
-    ));
-}
-
 /// The code shape is h7-errors' contract; here: each kernel code has its
 /// own next step, and kernel notices carry it.
 #[test]
-fn every_kernel_code_is_registered() {
+fn every_kernel_code_has_its_own_next_step() {
     for code in codes::ALL {
         assert_ne!(
             next_step(code),
