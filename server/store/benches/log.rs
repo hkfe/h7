@@ -22,9 +22,11 @@
 
 use std::hint::black_box;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use h7_store::StoreError;
 use h7_store::frame::{ChainStart, encode_frame, verify_chain};
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, MsgId, hash_entry};
 use h7_store::log::{LogOptions, LogStore, NewEntry};
@@ -37,6 +39,9 @@ const NEVER_MS: u64 = 3_600_000;
 const COLD: u64 = 2_000;
 const COLD_LARGE: u64 = 100_000;
 const WRITERS: usize = 50;
+
+/// `Busy` answers seen (the syncer fell behind the appenders); printed per bench.
+static BUSY: AtomicU64 = AtomicU64::new(0);
 
 fn runtime() -> Runtime {
     tokio::runtime::Builder::new_multi_thread()
@@ -57,13 +62,14 @@ fn ne() -> NewEntry {
     NewEntry::new(actor(), "user", vec![b'x'; PAYLOAD])
 }
 
-/// `max_tail_bytes` is raised above the default so a fast append loop never
-/// hits `Busy` back-pressure inside one 50 ms window: these benches time the
-/// append itself, not the wait a full tail imposes.
+/// `max_tail_bytes` is raised above the default (4 MiB) so a tight append
+/// loop rarely hits `Busy` back-pressure: a loop on one core makes entries
+/// faster than a busy disk fsyncs them. The append benches time the append
+/// itself and leave out the waits `Busy` asks for (see [`append_one`]).
 fn opts(window_ms: u64) -> LogOptions {
     LogOptions {
         sync_window: Duration::from_millis(window_ms),
-        max_tail_bytes: 256 << 20,
+        max_tail_bytes: 64 << 20,
         checkpoint_every: 256,
     }
 }
@@ -88,13 +94,40 @@ async fn fill(s: &LogStore, a: &Address, n: u64) -> Vec<Hash> {
     hashes
 }
 
-/// The timed loop of `append/1`.
+/// Appends one entry. On `Busy` it waits `retry_after` and tries again, as a
+/// caller must; returns the time spent waiting, which the benches leave out.
+async fn append_one(s: &LogStore, a: &Address) -> Duration {
+    let mut waited = Duration::ZERO;
+    loop {
+        match s.append(a, ne()).await {
+            Ok(got) => {
+                black_box(got);
+                return waited;
+            }
+            Err(StoreError::Busy { retry_after }) => {
+                BUSY.fetch_add(1, Ordering::Relaxed);
+                let t = Instant::now();
+                tokio::time::sleep(retry_after).await;
+                waited += t.elapsed();
+            }
+            Err(e) => panic!("append failed: {e}"),
+        }
+    }
+}
+
+/// The timed loop of `append/1`, `Busy` waits left out.
 async fn append_loop(s: &LogStore, a: &Address, iters: u64) -> Duration {
     let start = Instant::now();
+    let mut waited = Duration::ZERO;
     for _ in 0..iters {
-        black_box(s.append(a, ne()).await.unwrap());
+        waited += append_one(s, a).await;
     }
-    start.elapsed()
+    start.elapsed().saturating_sub(waited)
+}
+
+fn report_busy(id: &str) {
+    let n = BUSY.swap(0, Ordering::Relaxed);
+    eprintln!("{id}: {n} Busy waits (left out of the time)");
 }
 
 /// Evicts `a`, waiting out a syncer pass that holds it for a moment.
@@ -128,6 +161,7 @@ fn append(c: &mut Criterion) {
     g.bench_function(BenchmarkId::new("append", 1), |b| {
         b.iter_custom(|iters| rt.block_on(append_loop(&s, &a, iters)));
     });
+    report_busy("store.log/append/1");
     drop(s);
 
     let (_dir50, s) = open(&rt, 50);
@@ -144,8 +178,8 @@ fn append(c: &mut Criterion) {
                         let mut lat = Vec::with_capacity(per as usize);
                         for _ in 0..per {
                             let t = Instant::now();
-                            black_box(s.append(&a, ne()).await.unwrap());
-                            lat.push(t.elapsed());
+                            let waited = append_one(&s, &a).await;
+                            lat.push(t.elapsed().saturating_sub(waited));
                         }
                         lat
                     });
@@ -160,6 +194,7 @@ fn append(c: &mut Criterion) {
             lat[lat.len() / 2] * u32::try_from(iters).unwrap_or(u32::MAX)
         });
     });
+    report_busy("store.log/append/50");
     drop(s);
 
     let (_dirf, s) = open(&rt, NEVER_MS);
