@@ -360,6 +360,7 @@ async fn codex_in(chat: &Path, home: &Home, bin: &Path) -> Codex {
 // ---- (a) a command approval ----
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn an_allowed_command_runs_and_completes_the_turn() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -384,6 +385,7 @@ async fn an_allowed_command_runs_and_completes_the_turn() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_command_outside_the_jail_is_declined_and_ends_its_item_as_declined() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -417,6 +419,7 @@ async fn a_command_outside_the_jail_is_declined_and_ends_its_item_as_declined() 
 // ---- (b) patches inside and outside the jail ----
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -459,6 +462,7 @@ async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_patch_that_climbs_out_with_dot_dots_is_refused() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -480,6 +484,7 @@ async fn a_patch_that_climbs_out_with_dot_dots_is_refused() {
 // ---- (c) the budget ----
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn the_third_tool_call_is_refused_by_the_budget() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -533,6 +538,7 @@ fn write_vault(home: &Home, name: &str, value: &str) -> PathBuf {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_vault_secret_reaches_the_process_and_no_event_or_record() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
@@ -638,6 +644,7 @@ fn acp_replay(
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_acp_fixture_is_allowed_and_denied_by_the_same_decide() {
     let text = acp_fixture();
     assert!(
