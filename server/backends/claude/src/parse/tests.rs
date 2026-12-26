@@ -194,7 +194,15 @@ fn only_the_pending_initialize_response_is_consumed() {
             parser.bodies(other).as_slice(),
             [Event::Notice { .. }]
         ));
-        assert!(parser.bodies(reply).is_empty());
+        let answered = parser.bodies(reply);
+        if reply == success {
+            assert!(answered.is_empty(), "{answered:?}");
+        } else {
+            assert!(
+                matches!(answered.as_slice(), [Event::Notice { code: Some(c), .. }] if c == codes::REFUSED),
+                "{answered:?}"
+            );
+        }
         assert!(matches!(
             parser.bodies(refused).as_slice(),
             [Event::Notice { .. }]
@@ -340,6 +348,26 @@ fn an_answer_without_usable_models_offers_none() {
 }
 
 #[test]
+fn a_refused_initialize_says_so_without_its_payload() {
+    let refused = json!({"type": "control_response", "response": {
+        "subtype": "error", "request_id": "h7-initialize", "error": "PRIVATE_SENTINEL",
+        "response": {"account": {"email": "PRIVATE_SENTINEL"}}}});
+    let mut parser = Parser::new();
+    parser.initialize(&[]);
+    let events = parser.bodies(&refused.to_string());
+    assert_eq!(
+        events,
+        [Event::warn(
+            codes::REFUSED,
+            "claude refused initialize; hooks and the model list are unavailable".into()
+        )]
+    );
+    assert!(!format!("{events:?}").contains("PRIVATE_SENTINEL"));
+    // The answer is consumed: the parser stops waiting for it.
+    assert!(!parser.may_hold_account("not JSON"));
+}
+
+#[test]
 fn only_the_awaited_answer_offers_models() {
     // Never asked.
     let mut parser = Parser::new();
@@ -386,7 +414,11 @@ fn control_responses_report_model_mode_and_refusals() {
             mode: "plan".into()
         }
     );
-    assert!(matches!(&events[1], Event::Notice { text, .. } if text.contains("bypassPermissions")));
+    assert!(matches!(
+        &events[1],
+        Event::Notice { code: Some(c), text, .. }
+            if c == codes::REFUSED && text.contains("bypassPermissions")
+    ));
     assert_eq!(
         events[4],
         Event::ModelChanged {
@@ -683,12 +715,16 @@ fn a_failed_turn_says_why_before_it_ends() {
     let notice = |line: &str| -> String {
         match &Parser::new().bodies(line)[..] {
             [
-                Event::Notice { text, .. },
+                Event::Notice {
+                    code: Some(code),
+                    text,
+                    ..
+                },
                 Event::TurnEnded {
                     status: TurnStatus::Failed,
                     ..
                 },
-            ] => text.clone(),
+            ] if code == codes::TURN_FAILED => text.clone(),
             other => panic!("{other:?}"),
         }
     };
@@ -725,7 +761,11 @@ fn a_control_request_h7_does_not_handle_gets_an_error_answer() {
         r#"{"type":"control_request","request_id":"req-9","request":{"subtype":"elicitation","mcp_server_name":"x"}}"#,
     );
     assert!(
-        matches!(&events[..], [Event::Notice { text, .. }] if text.contains("elicitation")),
+        matches!(
+            &events[..],
+            [Event::Notice { code: Some(c), text, .. }]
+                if c == codes::UNSUPPORTED && text.contains("elicitation")
+        ),
         "{events:?}"
     );
     let replies = parser.take_replies();

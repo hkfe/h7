@@ -37,7 +37,9 @@ pub struct Parser {
     /// Lines to write back to the CLI's stdin: the answers to control
     /// requests H7 does not handle (see [`Parser::take_replies`]).
     replies: Vec<String>,
-    /// Waiting for the answer to this process's `initialize`.
+    /// Waiting for the answer to this process's `initialize`. Only that
+    /// answer clears it: if `Lines` drops the answer as too long, it stays
+    /// set, so unreadable lines keep losing their excerpts (fails closed).
     initializing: bool,
     /// The hooks that `initialize` registered: H7 answers only their calls.
     hooks: Vec<crate::wire::HookEvent>,
@@ -67,7 +69,8 @@ impl Parser {
         }
     }
 
-    /// A parser set up from the thread's options.
+    /// A parser set up from the thread's options. `session_id` is not used:
+    /// the CLI's `init` says it, and the first one must give `Started`.
     pub fn with_options(options: &ParserOptions) -> Self {
         Parser {
             context_tokens: options.context_tokens,
@@ -229,8 +232,12 @@ impl Parser {
         if self.initializing && response["request_id"] == crate::wire::INITIALIZE_ID {
             self.initializing = false;
             // The payload can include account details: read only its models.
+            // Say so when refused, without the payload's text.
             if response["subtype"] != "success" {
-                return Vec::new();
+                return vec![Event::warn(
+                    codes::REFUSED,
+                    "claude refused initialize; hooks and the model list are unavailable".into(),
+                )];
             }
             let offered = models(&response["response"]["models"]);
             if offered.is_empty() {
