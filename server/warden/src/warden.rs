@@ -98,7 +98,7 @@ impl Default for WardenConfig {
 }
 
 /// A sender: an address on one link (or local).
-type SenderKey = (Origin, Address);
+pub(crate) type SenderKey = (Origin, Address);
 
 /// Who a spawn retry is remembered for: the node key a remote link
 /// proved, not the link itself, so a resend on a new connection is still
@@ -303,7 +303,7 @@ impl Warden {
                 return Ok(first);
             }
         }
-        let grant = self.grant(req, &sender, now_secs)?;
+        let grant = self.grant_of(&sender, req.grant, now_secs)?;
         *issuer = Some(grant.issuer.to_string());
         if now_secs > grant.effective.expires_at {
             return Err(Refusal::GrantExpired);
@@ -416,13 +416,15 @@ impl Warden {
         }
     }
 
-    fn grant(
+    /// The verified grant `sender` holds: a cached reference, or a token
+    /// verified now and cached. Shared by `check` and `caller`.
+    pub(crate) fn grant_of(
         &self,
-        req: &Request<'_>,
         sender: &SenderKey,
+        grant: &Grant,
         now_secs: u64,
     ) -> Result<Arc<VerifiedGrant>, Refusal> {
-        match req.grant {
+        match grant {
             Grant::None => Err(Refusal::GrantMissing),
             Grant::Ref(r) => self.cache.get(sender, *r).ok_or(Refusal::GrantUnknownRef),
             Grant::Token(bytes) => {
@@ -443,7 +445,7 @@ impl Warden {
         }
     }
 
-    fn paths(
+    pub(crate) fn paths(
         &self,
         grant: &VerifiedGrant,
         runs_as: Level,
