@@ -23,3 +23,8 @@ pub use taint::Taint;
 pub use vault::{
     MAX_VAULT_BYTES, RedactedCommand, SecretName, SecretSink, SecretValue, Vault, VaultError,
 };
+
+// PROBE ONLY (not for merge): #1372's Classify trait, same signature.
+pub trait Classify<P>: Send + Sync {
+    fn action(&self, env: &h7_kernel::Envelope<P>) -> Action;
+}

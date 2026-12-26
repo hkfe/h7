@@ -2075,6 +2075,7 @@ version = "0.5.0"
 dependencies = [
  "criterion",
  "h7-errors",
+ "h7-kernel",
  "junction",
  "lru",
  "proptest",
