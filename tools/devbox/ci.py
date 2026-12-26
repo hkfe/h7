@@ -126,8 +126,11 @@ touch "$RUNNER_TEMP/files"
 if [ "$EVENT" = pull_request ]; then
   cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
   packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
+  mkdir -p "$RUNNER_TEMP/base"
+  git show HEAD^1:Cargo.toml > "$RUNNER_TEMP/base/Cargo.toml"
+  git show HEAD^1:Cargo.lock > "$RUNNER_TEMP/base/Cargo.lock"
   legacy="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files" \\
-    --touches h7-server,fake-claude,h7-qa,h7-snap)"
+    --touches h7-server,fake-claude,h7-qa,h7-snap --base "$RUNNER_TEMP/base")"
 else
   packages=all
   legacy=true
@@ -151,9 +154,15 @@ else
 fi"""
 
 PACKAGES = """read -ra pkgs <<< "$PACKAGES"
-# The release layer's end-to-end package (tests/e2e-06) never
-# runs here (affected.py leaves it out of a package list).
-if [ "$PACKAGES" = all ]; then args="--workspace --exclude h7-e2e"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+# The release layer's packages (tests/e2e-06) never run here:
+# affected.py leaves them out of a package list, and `all` excludes them.
+if [ "$PACKAGES" = all ]; then
+  if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+  args="--workspace"
+  for pkg in $("$py" .github/scripts/affected.py --release-only); do args="$args --exclude $pkg"; done
+else
+  args="$(printf -- '-p %s ' "${pkgs[@]}")"
+fi
 if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
   args="$args --features h7-server/testkit"
 fi
