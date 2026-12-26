@@ -88,7 +88,7 @@ pub fn has_chat(claude_dir: &Path, id: &str) -> bool {
 
 /// A chat id is a plain file name: it cannot climb out of a project
 /// folder or replace it with an absolute path.
-fn is_chat_id(id: &str) -> bool {
+pub(crate) fn is_chat_id(id: &str) -> bool {
     !id.is_empty() && !id.contains(['/', '\\', ':']) && !id.contains("..")
 }
 

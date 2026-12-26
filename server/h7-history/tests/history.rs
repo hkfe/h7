@@ -933,3 +933,81 @@ fn a_background_tasks_end_is_read_from_each_line_that_tells_it() {
         ]
     );
 }
+
+// A workflow that was stopped leaves no note: reopened days later, the chat
+// said it had run until now.
+#[test]
+fn a_background_task_without_a_note_ended_where_it_last_wrote() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let start = rfc3339_ms("2026-12-03T10:00:00Z").unwrap();
+    let minute = |n: u64| format!("2026-12-03T10:{n:02}:00Z");
+    let launch = |n: u64, call: &str, result: serde_json::Value| {
+        json!({"type":"user","timestamp":minute(n),"toolUseResult":result,
+               "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":call,"content":"launched"}]}})
+    };
+    let run = |id: &str| json!({"status":"async_launched","runId":id});
+    let agent = |id: &str| json!({"status":"async_launched","agentId":id});
+    let said = |n: u64, text: &str| json!({"type":"user","timestamp":minute(n),"message":{"role":"user","content":text}});
+    let lines = [
+        launch(1, "first", run("wf_1")),
+        launch(2, "single", agent("a1")),
+        launch(3, "told", agent("a2")),
+        launch(4, "gone", agent("a3")),
+        launch(5, "outside", agent("../../a1")),
+        launch(6, "works", agent("a4")),
+        said(
+            20,
+            "<task-notification>\n<task-id>a2</task-id>\n<tool-use-id>told</tool-use-id>\n<status>completed</status>\n</task-notification>",
+        ),
+        // It goes on where the first left off, in the same folder.
+        launch(30, "again", run("wf_1")),
+        said(50, "hello"),
+    ];
+    fs::write(&path, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let wrote = |place: &str, n: u64| {
+        let file = temp.path().join("chat/subagents").join(place);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{}").unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_millis(start + n * 60_000);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    };
+    wrote("workflows/wf_1/agent-x.jsonl", 40);
+    wrote("workflows/wf_1/agent-y.jsonl", 35);
+    wrote("agent-a1.jsonl", 10);
+    wrote("agent-a2.jsonl", 12);
+    // After the chat's last line: it may still work.
+    wrote("agent-a4.jsonl", 55);
+    let entries = load_timed_transcript(&path).unwrap();
+    let ends: Vec<(u64, &str, &str)> = (entries.iter())
+        .filter_map(|(at, entry)| match entry {
+            Entry::TaskEnded {
+                tool_use_id,
+                status,
+                ..
+            } => Some((
+                (at.unwrap() - start) / 60_000,
+                tool_use_id.as_deref().unwrap(),
+                status.as_str(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (10, "single", "stopped"),
+            (20, "told", "completed"),
+            (30, "first", "stopped"),
+            (40, "again", "stopped")
+        ]
+    );
+    // Each stands among the lines of its time.
+    let times: Vec<u64> = entries.iter().filter_map(|(at, _)| *at).collect();
+    assert!(times.is_sorted(), "{times:?}");
+}

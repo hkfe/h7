@@ -1,11 +1,14 @@
 //! A chat's jsonl file turned into entries to display.
 
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 use serde_json::Value;
+
+use crate::chats::is_chat_id;
 
 /// One displayable thing in a stored chat.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,18 +72,96 @@ pub fn load_marked_transcript(path: &Path) -> io::Result<Vec<MarkedEntry>> {
         lines.extend(parse_line(text));
     })?;
     let live = live_lines(&lines);
-    Ok(lines
-        .iter()
-        .zip(live)
-        .filter(|(_, live)| *live)
-        .flat_map(|(value, _)| {
-            let at = value["timestamp"].as_str().and_then(rfc3339_ms);
-            let id = uuid(value).map(str::to_string);
-            line_entries(value)
-                .into_iter()
-                .map(move |entry| (at, id.clone(), entry))
+    let mut entries = Vec::new();
+    let mut launched = Vec::new();
+    for (value, _) in lines.iter().zip(live).filter(|(_, live)| *live) {
+        let at = value["timestamp"].as_str().and_then(rfc3339_ms);
+        let id = uuid(value).map(str::to_string);
+        launched.extend(at.and_then(|at| Launched::read(value, at)));
+        entries.extend(line_entries(value).into_iter().map(|e| (at, id.clone(), e)));
+    }
+    end_silent(&mut entries, &launched, &path.with_extension(""));
+    Ok(entries)
+}
+
+/// A subagent or workflow started in the background.
+struct Launched {
+    /// The tool call that started it.
+    call: String,
+    at: u64,
+    /// Where it writes, in the chat's `subagents` folder. A workflow that
+    /// is resumed writes where it did before.
+    place: String,
+}
+
+impl Launched {
+    /// The one that the `user` line `value`, of the time `at`, tells of.
+    fn read(value: &Value, at: u64) -> Option<Launched> {
+        let result = &value["toolUseResult"];
+        if value["type"] != "user" || result["status"] != "async_launched" {
+            return None;
+        }
+        let items = value["message"]["content"].as_array()?;
+        let call = items.iter().find_map(|i| i["tool_use_id"].as_str())?;
+        let place = match (result["runId"].as_str(), result["agentId"].as_str()) {
+            (Some(run), _) if is_chat_id(run) => format!("workflows/{run}"),
+            (None, Some(agent)) if is_chat_id(agent) => format!("agent-{agent}.jsonl"),
+            _ => return None,
+        };
+        Some(Launched {
+            call: call.to_string(),
+            at,
+            place,
         })
-        .collect())
+    }
+
+    /// When it last wrote (Unix milliseconds).
+    fn last_write(&self, chat: &Path) -> Option<u64> {
+        let place = chat.join("subagents").join(&self.place);
+        let written = |path: &Path| {
+            let time = fs::metadata(path).ok()?.modified().ok()?;
+            u64::try_from(time.duration_since(UNIX_EPOCH).ok()?.as_millis()).ok()
+        };
+        match fs::read_dir(&place) {
+            Ok(files) => (files.flatten())
+                .filter_map(|file| written(&file.path()))
+                .max(),
+            Err(_) => written(&place),
+        }
+    }
+}
+
+/// Ends each background task whose end the chat does not tell (it was
+/// stopped, or its `claude` was) where it last wrote: it would seem to
+/// have run for as long as the chat goes on. `chat` is the chat's folder.
+fn end_silent(entries: &mut Vec<MarkedEntry>, launched: &[Launched], chat: &Path) {
+    for (i, task) in launched.iter().enumerate() {
+        let told = entries.iter().any(|(_, _, entry)| {
+            matches!(entry, Entry::TaskEnded { tool_use_id: Some(id), .. } if *id == task.call)
+        });
+        if told {
+            continue;
+        }
+        let Some(wrote) = task.last_write(chat) else {
+            continue;
+        };
+        let resumed = launched[i + 1..].iter().find(|l| l.place == task.place);
+        let end = resumed
+            .map_or(wrote, |next| wrote.min(next.at))
+            .max(task.at);
+        // One that wrote after the chat's last line may still work.
+        let Some(place) = (entries.iter()).position(|(at, ..)| at.is_some_and(|at| at > end))
+        else {
+            continue;
+        };
+        let ended = Entry::TaskEnded {
+            task_id: String::new(),
+            tool_use_id: Some(task.call.clone()),
+            status: "stopped".into(),
+            summary: String::new(),
+        };
+        entries.insert(place, (Some(end), None, ended));
+    }
 }
 
 /// An RFC 3339 time (`2026-12-17T10:04:05.123Z`, or with an offset such as
