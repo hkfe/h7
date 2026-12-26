@@ -69,12 +69,51 @@ export function speaksFor(peer: Pick<Peer, "kind" | "addr">, addr: Address): boo
   return peer.kind === "node" ? addr.nodeAddress().equals(peer.addr) : addr.isWithin(peer.addr)
 }
 
-/** What a Refusal for an error carries on the wire, when it is not the error's message (Rust's `refuse`). */
-const WIRE_DETAIL = new WeakMap<H7Error, { detail: string; refuserLacks: boolean }>()
+/**
+ * What a Refusal for an error carries on the wire, when it is not the error's
+ * message (Rust's `refuse`). `message` is the sentence for the refused side's
+ * user (Refusal.message); empty means the refused side builds its own text.
+ */
+const WIRE_DETAIL = new WeakMap<H7Error, { detail: string; refuserLacks: boolean; message?: string }>()
 
 /** A version Refusal's detail, as the Rust side sends it: the refuser's range, then the refused side's. */
 export function versionDetail(ours: [number, number], theirs: [number, number]): string {
   return `ours=${ours[0]}-${ours[1]};theirs=${theirs[0]}-${theirs[1]}`
+}
+
+/** A version range as people read it: `2` for one version, `1-3` for more (Rust's `range`). */
+function rangeText([lo, hi]: [number, number]): string {
+  return lo === hi ? `${lo}` : `${lo}-${hi}`
+}
+
+/** Which side of a client link to upgrade: the one whose newest version is older (Rust's `upgrade`). */
+export function upgradeStep(client: [number, number], server: [number, number]): string {
+  return client[1] < server[1] ? "upgrade this client to the server's H7 version" : "upgrade the H7 server to this client's version"
+}
+
+/** The version mismatch on a client link, in the same words on both ends (Rust's `version_message`). */
+function clientVersionMessage(client: [number, number], server: [number, number]): string {
+  return `this H7 client speaks protocol ${rangeText(client)} but the server speaks ${rangeText(server)}: ${upgradeStep(client, server)}`
+}
+
+/** A version error on a client link: the server refuses (or the client gives up) with the same sentence. */
+function clientVersionError(ours: [number, number], theirs: [number, number], client: [number, number], server: [number, number]): H7Error {
+  const message = clientVersionMessage(client, server)
+  const err = new H7Error("h7/wire_version", message, { next: upgradeStep(client, server) })
+  WIRE_DETAIL.set(err, { detail: versionDetail(ours, theirs), refuserLacks: false, message })
+  return err
+}
+
+/**
+ * The version a client link runs, decided by the node (`ours`): a client must
+ * speak exactly the node's newest version. Any other client is refused, never
+ * downgraded. A range with min above max names no version: a bad hello.
+ * Rust's `client_version`.
+ */
+export function clientVersion(ours: [number, number], theirs: [number, number]): number {
+  if (theirs[0] > theirs[1]) throw broke("h7/wire_handshake", "expected a version range with min at most max")
+  if (theirs[1] === ours[1] && ours[0] <= ours[1]) return ours[1]
+  throw clientVersionError(ours, theirs, theirs, ours)
 }
 
 export function pickVersion(ours: [number, number], theirs: [number, number]): number {
@@ -178,7 +217,8 @@ function asH7(e: unknown): H7Error {
 /** Sends a Refusal for `sent` and closes; throws `thrown` (by default the same error). */
 async function refuse(conn: Conn, from: Address, sent: H7Error, gen: MsgIdGen, thrown: H7Error = sent): Promise<never> {
   const wire = WIRE_DETAIL.get(sent) ?? { detail: sent.message, refuserLacks: false }
-  await sendMsg(conn, from, "event", { case: "refusal", value: { code: sent.code, ...wire } }, gen).catch(() => {})
+  const value = { code: sent.code, detail: wire.detail, refuserLacks: wire.refuserLacks, message: wire.message ?? "" }
+  await sendMsg(conn, from, "event", { case: "refusal", value }, gen).catch(() => {})
   await conn.close()
   throw thrown
 }
@@ -190,19 +230,33 @@ function nextFor(code: string): string {
 }
 
 const VERSION_DETAIL = /^ours=(\d+)-(\d+);theirs=(\d+)-(\d+)$/
+export const REFUSAL_CODE_MAX = 64
+export const REFUSAL_TEXT_MAX = 512
+
+/** Peer text made safe to show: control characters become spaces, and long text is cut (Rust's `peer_text`). */
+export function peerText(s: string, max: number): string {
+  const chars = [...s]
+  const out = chars.slice(0, max).join("").replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+  return chars.length > max ? `${out}...` : out
+}
 
 /**
  * A version refusal whose detail gives both ranges names the side to upgrade:
  * the one with the older newest version (client parity, design section 4).
- * The detail stays data; it is never shown as the message.
+ * The detail stays data; it is never shown as the message. `said` is the
+ * refuser's own sentence (Refusal.message), shown as it came when set.
  */
-function versionRefused(r: Refusal, by: string, me: string): H7Error | undefined {
+function versionRefused(r: Refusal, by: string, me: string, client: boolean, said: string): H7Error | undefined {
   const m = VERSION_DETAIL.exec(r.detail)
   if (!m) return undefined
   const [lo, hi, theirLo, theirHi] = [m[1], m[2], m[3], m[4]].map(Number) as [number, number, number, number]
+  if (client) {
+    const step = upgradeStep([theirLo, theirHi], [lo, hi])
+    return new H7Error(r.code, said || clientVersionMessage([theirLo, theirHi], [lo, hi]), { next: step, cause: r.detail })
+  }
   if (hi === theirHi) return undefined
   const older = theirHi < hi ? me : by
-  const message = `${by} speaks ProtoWire ${lo}..${hi} and ${me} speaks ${theirLo}..${theirHi}`
+  const message = said || `${by} speaks ProtoWire ${lo}..${hi} and ${me} speaks ${theirLo}..${theirHi}`
   return new H7Error(r.code, message, { next: `upgrade ${older}`, cause: r.detail })
 }
 
@@ -210,12 +264,16 @@ function versionRefused(r: Refusal, by: string, me: string): H7Error | undefined
  * The error a peer's Refusal stands for. Only an h7/wire_* code is kept: any
  * other (an h7/sdk_* code that retry logic treats as transient, say) becomes
  * h7/sdk_refused with the peer's code as the cause, like Rust's from_refusal.
- * `by` names the refuser and `me` this side, for a version refusal's next step.
+ * `by` names the refuser and `me` this side; `client` is true when this side
+ * is a client, for a version refusal's next step. A Refusal.message, when
+ * set, is the user's text as the refuser wrote it and replaces the built one.
  */
-function refused(r: Refusal, by: string, me: string): H7Error {
-  const version = r.code === "h7/wire_version" ? versionRefused(r, by, me) : undefined
+function refused(raw: Refusal, by: string, me: string, client: boolean): H7Error {
+  const r = { ...raw, code: peerText(raw.code, REFUSAL_CODE_MAX), detail: peerText(raw.detail, REFUSAL_TEXT_MAX) }
+  const said = peerText(raw.message, REFUSAL_TEXT_MAX)
+  const version = r.code === "h7/wire_version" ? versionRefused(r, by, me, client, said) : undefined
   if (version) return version
-  const message = `${by} refused the link: ${r.detail || r.code || "no reason given"}`
+  const message = said || `${by} refused the link: ${r.detail || r.code || "no reason given"}`
   if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail })
   return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail })
 }
@@ -250,9 +308,15 @@ export function dialHandshake(conn: Conn, local: LocalHello, timeoutMs: number, 
 
 function checkWelcome(local: LocalHello, w: Extract<HandshakeMsg["msg"], { case: "welcome" }>["value"]): Peer {
   checkKey(w.nodeKey)
+  // A client runs only on its newest version: a server that picked a lower
+  // one (an older server, or one that still negotiates) is refused. Nodes
+  // take any version they speak.
+  const ours: [number, number] = [MIN_VER, MAX_VER]
+  const theirs: [number, number] = [w.ver, w.ver]
+  if (local.kind === "client" && w.ver !== MAX_VER) throw clientVersionError(ours, theirs, ours, theirs)
   if (w.ver < MIN_VER || w.ver > MAX_VER) {
-    const err = new H7Error("h7/wire_version", `the server chose ProtoWire ${w.ver}, this client speaks ${MIN_VER}..${MAX_VER}`, { next: SAME_VERSION })
-    WIRE_DETAIL.set(err, { detail: versionDetail([MIN_VER, MAX_VER], [w.ver, w.ver]), refuserLacks: false })
+    const err = new H7Error("h7/wire_version", `the server chose ProtoWire ${w.ver}, this ${local.kind} speaks ${MIN_VER}..${MAX_VER}`, { next: SAME_VERSION })
+    WIRE_DETAIL.set(err, { detail: versionDetail(ours, theirs), refuserLacks: false })
     throw err
   }
   checkNonce(w.nonce)
@@ -284,7 +348,7 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
     gen,
   )
   const [first, welcomeEnv] = await recvMsg(conn)
-  if (first.case === "refusal") throw refused(first.value, "the server", `this ${local.kind}`)
+  if (first.case === "refusal") throw refused(first.value, "the server", `this ${local.kind}`, local.kind === "client")
   if (first.case !== "welcome") throw broke("h7/wire_handshake", `expected a welcome, got a ${first.case}`)
   let peer: Peer
   try {
@@ -294,7 +358,7 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   }
   const welcome = welcomeEnv.payload
   const [proofMsg] = await recvMsg(conn)
-  if (proofMsg.case === "refusal") throw refused(proofMsg.value, "the server", `this ${local.kind}`)
+  if (proofMsg.case === "refusal") throw refused(proofMsg.value, "the server", `this ${local.kind}`, local.kind === "client")
   if (proofMsg.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${proofMsg.case}`)
   if (!(await verify(peer.key, transcript("/acceptor", hello, welcome), proofMsg.value.proof))) {
     const sent = broke("h7/wire_bad_proof", "the acceptor's proof does not verify")
@@ -313,7 +377,9 @@ export function acceptHandshake(conn: Conn, local: LocalHello, timeoutMs: number
 function checkHello(local: LocalHello, h: Extract<HandshakeMsg["msg"], { case: "hello" }>["value"], admit: (peer: Peer) => boolean): Peer {
   checkKey(h.nodeKey)
   checkNonce(h.nonce)
-  const ver = pickVersion([MIN_VER, MAX_VER], [h.minVer, h.maxVer])
+  // A client is held to the node's newest version, never downgraded; nodes
+  // and agents negotiate (Rust's accept side).
+  const ver = h.kind === PbPeerKind.CLIENT ? clientVersion([MIN_VER, MAX_VER], [h.minVer, h.maxVer]) : pickVersion([MIN_VER, MAX_VER], [h.minVer, h.maxVer])
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: h.features, required: h.required })
   const [kind, node, addr] = claimed(h.kind, h.node, h.addr)
   if (kind !== "node" && !node.equals(local.node)) throw broke("h7/wire_handshake", `${addr} is not a client or agent of ${local.node}`)
@@ -359,7 +425,7 @@ async function accept(conn: Conn, local: LocalHello, admit: (peer: Peer) => bool
   const proof = await proofSigner.sign(transcript("/acceptor", hello, welcome))
   await sendMsg(conn, local.addr, "event", { case: "proof", value: { proof } }, gen)
   const [last] = await recvMsg(conn)
-  if (last.case === "refusal") throw refused(last.value, "the dialer", `this ${local.kind}`)
+  if (last.case === "refusal") throw refused(last.value, "the dialer", `this ${local.kind}`, false)
   if (last.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${last.case}`)
   if (!(await verify(peer.key, transcript("/dialer", hello, welcome), last.value.proof))) {
     return refuse(conn, local.addr, broke("h7/wire_bad_proof", "the dialer's proof does not verify"), gen)
