@@ -114,16 +114,33 @@ PATHS = [
     ("server/h7-server/build.rs", APP | {"luau", "build"}),
     ("scripts/build.cmd", {"build"}),
     ("clients/tui/scripts/build.ts", {"tui", "e2e", "snap", "build"}),
-    # Gated elsewhere: the devbox infra (devbox.yml), the TS SDK (its
-    # devbox check) except its generated half (sdk_ts_fresh, rust).
+    # Gated elsewhere: the devbox infra (devbox.yml).
     ("infra/devbox/terraform/vm.tf", set()),
-    ("sdk/ts/src/address.ts", set()),
-    ("sdk/ts/src/gen/index.ts", {"rust"}),
+    # The TS SDK; its generated half also runs sdk_ts_fresh (rust). The TUI
+    # imports @h7/sdk, so every SDK path runs the TUI's job too.
+    ("sdk/ts/src/address.ts", {"sdk", "tui"}),
+    ("sdk/ts/package.json", {"sdk", "tui"}),
+    ("sdk/ts/scripts/gen.sh", {"sdk", "tui"}),
+    ("sdk/ts/test/conn.test.ts", {"sdk", "tui"}),
+    ("sdk/ts/src/gen/index.ts", {"sdk", "tui", "rust"}),
+    # What the SDK generates from (and the generator), and the golden vectors
+    # golden_contract.test.ts reads (a Rust re-bless runs it too).
+    ("server/kernel/proto/envelope.proto", APP | {"luau", "sdk"}),
+    ("server/wire/proto/h7/wire/v1/link.proto", APP | {"luau", "sdk"}),
+    ("server/services/schema/thread.toml", APP | {"luau", "sdk"}),
+    ("server/services/gen/src/lib.rs", APP | {"luau", "sdk"}),
+    ("server/kernel/tests/golden/protowire/envelope.json", APP | {"luau", "sdk"}),
+    ("server/wire/tests/golden/link/hello.json", APP | {"luau", "sdk"}),
+    # Cross-crate test crates other than the release layer.
+    ("tests/support/src/lib.rs", APP),
     # The workspace manifest and lock (a change that reaches the 0.5 app).
     ("Cargo.toml", APP | {"luau"}),
     ("Cargo.lock", APP | {"luau", "build"}),
-    # Nightly bench baselines.
+    # Nightly bench baselines, and the criterion benches (a standalone
+    # workspace the nightly job runs).
     ("bench/baselines/h7-warden.json", set()),
+    ("devtools/bench/Cargo.toml", set()),
+    ("devtools/bench/benches/kernel.rs", set()),
     # Docs.
     ("README.md", set()),
     ("docs/x/y.md", set()),
@@ -197,8 +214,25 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
+
+    def test_the_sdk_plans_without_the_05_app(self):
+        # A 0.6 proto change runs the SDK's job and rust, nothing of 0.5.
+        for path in ["server/kernel/proto/envelope.proto", "server/services/schema/thread.toml"]:
+            self.assertEqual(runs([path], legacy=False), {"rust", "sdk"}, path)
+        self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"], legacy=False))
+        self.assertNotIn("sdk", runs(["clients/tui/src/view/app.tsx"]))
+        self.assertFalse(changes.matches("sdk/ts/src/address.ts", changes.NO_JOB))
+
+    def test_an_sdk_change_runs_the_tuis_job(self):
+        # The TUI imports @h7/sdk (file:../../sdk/ts): an SDK change that
+        # breaks the TUI must fail its typecheck and tests in the same PR.
+        self.assertEqual(runs(["sdk/ts/src/wire/dialer.ts"], legacy=False), {"sdk", "tui"})
+
+    def test_the_bench_workspace_plans_no_job(self):
+        for path in ["devtools/bench/Cargo.toml", "devtools/bench/compare.py"]:
+            self.assertTrue(changes.matches(path, changes.NO_JOB), path)
 
     def test_full_events_run_everything(self):
         # `plugins` gates the changed plugins: a full run lists none.

@@ -88,8 +88,10 @@ impl GatewayError {
             GatewayError::BadRequest(_) => {
                 "update the client: it sent something this server does not understand"
             }
-            GatewayError::UnknownRemote(_) | GatewayError::WrongDirection(_) => {
-                "check the remote's name and direction in server/services/schema"
+            // The same text as the schema's `next` for each code.
+            GatewayError::UnknownRemote(_) => "check the remote's name in server/services/schema",
+            GatewayError::WrongDirection(_) => {
+                "check the remote's kind and direction in server/services/schema"
             }
             GatewayError::NoHandler(_) => {
                 "the service that answers it is not running; check /plugin or server.log"

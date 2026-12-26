@@ -1,7 +1,7 @@
 // H7 0.6.0's coded errors (spec 10.2) as the TUI's ServerError codes. The
 // H7 code and next step stay in `details` and in the message.
 
-import { H7Error } from "@h7/sdk"
+import { H7Error } from "@h7/client"
 
 import type { ErrorCode } from "../../protocol"
 import { ServerError } from "../port"

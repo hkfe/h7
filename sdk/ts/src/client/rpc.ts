@@ -7,14 +7,14 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import type { Address } from "../address.js"
+import { type Clock, realClock, type Timer } from "../clock.js"
 import { type Envelope, envelope, type Kind } from "../envelope.js"
 import { H7Error } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
 import { AsyncQueue } from "../queue.js"
 import { Signal } from "../signal.js"
 import { CallSchema, EventSchema, ReplySchema, type ServiceError, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
-// gateway.Busy { retry_after_ms = 1 } has the same bytes; switch to gateway_pb once Task 6 regenerates it.
-import { BusySchema } from "../gen/pb/h7/wire/v1/link_pb.js"
+import { BusySchema } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { Transport } from "../gen/transport.js"
 
 export const CLIENT_MAILBOX = 1024
@@ -33,6 +33,10 @@ export interface RpcOptions {
   busyWaitMs?: number
   /** Where an error thrown by a listen or subscribe handler goes (default Signal.onError). */
   onError?: (e: unknown) => void
+  /** Drops unacked envelopes by id or cause (hex) from the link's outbox (Dialer.withdraw). */
+  withdraw?: (ids: ReadonlySet<string>) => void
+  /** The busy waits' and the limit windows' time (default realClock). */
+  clock?: Clock
 }
 
 export interface StreamHandle {
@@ -86,6 +90,7 @@ export class Rpc implements Transport {
   private readonly reliable: { name: string; body: Uint8Array }[] = []
   private readonly latest = new Map<string, Uint8Array>()
   private readonly mailbox: number
+  private readonly clock: Clock
   private attach: Uint8Array | undefined
   private closedWith: H7Error | undefined
   private waitingNow = 0
@@ -96,6 +101,7 @@ export class Rpc implements Transport {
 
   constructor(private readonly o: RpcOptions) {
     this.mailbox = o.mailbox ?? CLIENT_MAILBOX
+    this.clock = o.clock ?? realClock
   }
 
   addressOf(service: string): Address {
@@ -293,9 +299,18 @@ export class Rpc implements Transport {
     }
   }
 
+  /**
+   * The connection dropped. Streams live on one connection, so they end, and
+   * their unacked opens, cancels and chunks (the attach's events too) are
+   * withdrawn: resent on the next connection, an old attach open would attach
+   * there before the new one. Calls stay: they are resent and answered.
+   */
   reconnected(): void {
+    const ids = new Set<string>(this.streams.keys())
+    if (this.attach) ids.add(idHex(this.attach))
     this.attach = undefined
     for (const s of [...this.streams.values()]) s.end(H7Error.sdk("h7/sdk_reconnected"))
+    this.o.withdraw?.(ids)
   }
 
   close(error: H7Error = H7Error.sdk("h7/sdk_closed")): void {
@@ -319,7 +334,7 @@ export class Rpc implements Transport {
 
   private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
     const remote = target.case === "remote" ? target.value : undefined
-    const deadline = Date.now() + (this.o.busyWaitMs ?? BUSY_WAIT_MS)
+    const deadline = this.clock.now() + (this.o.busyWaitMs ?? BUSY_WAIT_MS)
     for (;;) {
       // Send at once when there is room and no invoke waits: only a paced invoke yields first.
       // Every send of a limited remote takes a slot, busy resends too.
@@ -341,7 +356,7 @@ export class Rpc implements Transport {
         if (!(e instanceof H7Error) || e.code !== "h7/busy") throw e
         // A hint of 0 is no hint: the default applies.
         const wait = Math.min(Math.max(e.retryAfterMs || BUSY_DEFAULT_MS, 1), BUSY_MAX_MS)
-        if (Date.now() + wait > deadline) throw e
+        if (this.clock.now() + wait > deadline) throw e
         this.setWaiting(1)
         try {
           await this.sleep(wait)
@@ -371,7 +386,7 @@ export class Rpc implements Transport {
   private take(remote: string): boolean {
     const b = this.buckets.get(remote)
     if (!b) return true
-    const now = Date.now()
+    const now = this.clock.now()
     prune(b, now)
     if (b.queue.length > 0 || b.sent.length >= b.count) return false
     b.sent.push(now)
@@ -401,7 +416,7 @@ export class Rpc implements Transport {
         // The limit was dropped: send now.
         if (this.buckets.get(remote) !== b) return leave
         if (b.queue[0] === me) {
-          const now = Date.now()
+          const now = this.clock.now()
           prune(b, now)
           if (b.sent.length < b.count) {
             b.sent.push(now)
@@ -423,14 +438,14 @@ export class Rpc implements Transport {
   /** A timer (none when `ms` is undefined) that close() and `w.wake` also end; the caller checks alive() after it. */
   private sleep(ms: number | undefined, w?: Waiter): Promise<void> {
     return new Promise((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined
+      let timer: Timer | undefined
       const wake = () => {
-        if (timer !== undefined) clearTimeout(timer)
+        timer?.cancel()
         this.sleepers.delete(wake)
         if (w && w.wake === wake) w.wake = undefined
         resolve()
       }
-      if (ms !== undefined) timer = setTimeout(wake, ms)
+      if (ms !== undefined) timer = this.clock.setTimer(wake, ms)
       this.sleepers.add(wake)
       if (w) w.wake = wake
     })

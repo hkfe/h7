@@ -164,3 +164,34 @@ fn redacted_debug(o: &mut String, m: &Message) {
     }
     o.push_str("\n            .finish()\n    }\n}\n");
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn ir_of(body: &str) -> Ir {
+        let text = format!(
+            "[service]\nname = \"Tee\"\nkey = \"tee\"\nversion = \"1.0.0\"\ndoc = \"t\"\n{body}"
+        );
+        let file = crate::load::parse_str("tee.toml", &text).unwrap();
+        crate::ir::lower(&[file]).unwrap()
+    }
+
+    /// prost-build skips only a package with nothing in it. If it skips one
+    /// that has messages or enums, that is an error, never an empty module.
+    #[test]
+    fn a_package_prost_skipped_with_content_is_an_error() {
+        let empty = ir_of("");
+        for body in [
+            "[types.X]\nfields = { a = { n = 1, type = \"string\" } }\n",
+            "[enums.E]\nvalues = { a = 1 }\n",
+        ] {
+            let (_dir, fds) = compile(&empty).unwrap();
+            match prost_from(&ir_of(body), fds) {
+                Err(GenError::Proto(m)) => assert!(m.contains("h7.svc.tee"), "{m}"),
+                other => panic!("{body}: {other:?}"),
+            }
+        }
+    }
+}

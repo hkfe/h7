@@ -3,8 +3,8 @@
 // a test can put any event in a thread's log), and an App over SdkServer
 // over FakeGateway.
 
-import { Address, H7Client, newSeed, signerFromSeed } from "@h7/sdk"
-import { FakeGateway } from "@h7/sdk/testing"
+import { Address, H7Client, newSeed, signerFromSeed } from "@h7/client"
+import { FakeGateway } from "@h7/client/testing"
 
 import { SdkServer } from "../src/connection/sdk/server"
 import type { Decoders, Delta, Ports } from "../src/connection/sdk/types"

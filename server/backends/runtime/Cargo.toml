@@ -9,10 +9,18 @@ publish = false
 [dependencies]
 h7-backend-contract = { path = "../contract" }
 h7-kernel = { path = "../../kernel" }
+governor.workspace = true
+h7-warden = { path = "../../warden", features = ["tokio"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
 
 [features]
 # JsonCodec and an in-memory kernel store for tests (Task 13); never on in a production build.

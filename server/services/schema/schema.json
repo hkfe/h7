@@ -1,5 +1,21 @@
 {
   "$defs": {
+    "ActionDef": {
+      "additionalProperties": false,
+      "description": "`[actions.<name>]`: a client action that keys bind to, with the id\n`<key>.<name>`. Keys stay local to each client; the ids are shared.",
+      "properties": {
+        "doc": {
+          "default": "",
+          "type": "string"
+        },
+        "label": {
+          "default": "",
+          "description": "Required: what clients show for it, in the server's words.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
     "CallDef": {
       "additionalProperties": false,
       "properties": {
@@ -437,6 +453,12 @@
   "additionalProperties": false,
   "description": "One `*.toml` file. A file without `[service]` holds only shared `[errors]`.",
   "properties": {
+    "actions": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ActionDef"
+      },
+      "type": "object"
+    },
     "calls": {
       "additionalProperties": {
         "$ref": "#/$defs/CallDef"

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
-import { H7Error } from "@h7/sdk"
-import { FakeGateway } from "@h7/sdk/testing"
+import { H7Error } from "@h7/client"
+import { FakeGateway } from "@h7/client/testing"
 
 import type { EventMessage, SessionsChangedMessage, UiMessage, ViewMessage } from "../src/connection/port"
 import { ServerError } from "../src/connection/port"

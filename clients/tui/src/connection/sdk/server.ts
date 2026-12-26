@@ -1,7 +1,7 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
-// and logs through @h7/sdk, other requests through the service ports.
+// and logs through @h7/client, other requests through the service ports.
 
-import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/sdk"
+import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
