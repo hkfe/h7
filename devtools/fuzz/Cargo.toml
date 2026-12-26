@@ -10,7 +10,11 @@ cargo-fuzz = true
 
 [dependencies]
 h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+# The wire_handshake_* targets include server/wire/fuzz/handshake.rs,
+# which h7-wire's tests/fuzz_handshake_props.rs shares.
+h7-wire = { path = "../../server/wire" }
 libfuzzer-sys = "0.4"
+prost = "0.14"
 # The trace_* targets include server/trace/tests/props/mod.rs, which
 # h7-trace's own tests (tests/fuzz_props.rs) share: these are its deps.
 blake3 = "1"
@@ -118,6 +122,13 @@ bench = false
 [[bin]]
 name = "trace_rotating_log_faults"
 path = "fuzz_targets/trace_rotating_log_faults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wire_handshake_msg"
+path = "fuzz_targets/wire_handshake_msg.rs"
 test = false
 doc = false
 bench = false
