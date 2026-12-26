@@ -638,7 +638,9 @@ fn the_check_sees_the_core_definitions() {
     // BUILTIN's `code: INTERNAL` resolves through the file's const.
     assert_eq!(entries.get("h7/internal").map(Vec::len), Some(1));
     assert_eq!(
-        entries.get("h7/config_invalid").map(|d| d[0].krate.as_str()),
+        entries
+            .get("h7/config_invalid")
+            .map(|d| d[0].krate.as_str()),
         Some("errors")
     );
     let builtin: BTreeSet<&str> = BUILTIN.iter().map(|s| s.code.as_str()).collect();
@@ -694,7 +696,11 @@ fn no_two_codes_differ_only_by_case_or_dash() {
         .chain(found.entries.iter().map(|d| d.code.as_str()))
         .collect();
     let near = near_duplicates(codes);
-    assert!(near.is_empty(), "near-duplicate codes:\n{}", near.join("\n"));
+    assert!(
+        near.is_empty(),
+        "near-duplicate codes:\n{}",
+        near.join("\n")
+    );
 }
 
 #[test]
@@ -824,12 +830,48 @@ fn incomplete_specs_are_caught() {
     for (bad, want) in [
         (ErrorSpec { title: " ", ..good }, "empty title"),
         (ErrorSpec { doc: "", ..good }, "empty doc"),
-        (ErrorSpec { doc: " d\n", ..good }, "whitespace"),
-        (ErrorSpec { next: "run {}", ..good }, "hole name"),
-        (ErrorSpec { next: "run {Cmd}", ..good }, "hole name"),
-        (ErrorSpec { next: "run {cmd", ..good }, "without `}`"),
-        (ErrorSpec { next: "run cmd}", ..good }, "without `{`"),
-        (ErrorSpec { next: "run {a{b}", ..good }, "hole name"),
+        (
+            ErrorSpec {
+                doc: " d\n",
+                ..good
+            },
+            "whitespace",
+        ),
+        (
+            ErrorSpec {
+                next: "run {}",
+                ..good
+            },
+            "hole name",
+        ),
+        (
+            ErrorSpec {
+                next: "run {Cmd}",
+                ..good
+            },
+            "hole name",
+        ),
+        (
+            ErrorSpec {
+                next: "run {cmd",
+                ..good
+            },
+            "without `}`",
+        ),
+        (
+            ErrorSpec {
+                next: "run cmd}",
+                ..good
+            },
+            "without `{`",
+        ),
+        (
+            ErrorSpec {
+                next: "run {a{b}",
+                ..good
+            },
+            "hole name",
+        ),
     ] {
         let problems = spec_problems(&bad).join("; ");
         assert!(problems.contains(want), "{bad:?}: {problems}");
