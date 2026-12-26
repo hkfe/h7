@@ -15,14 +15,16 @@
 //!
 //! Knobs: `H7_CRASH_ITERS` (default 20), `H7_CRASH_SEED` (default: the
 //! clock; printed on failure), `H7_CRASH_GEN` (iterations per folder before
-//! it is wiped, default 25, so long runs keep the files small).
+//! it is wiped, default 25, so long runs keep the files small),
+//! `H7_CRASH_PROGRESS` (print a progress line every n iterations, default
+//! 0 = off).
 
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -222,7 +224,12 @@ async fn child_main(dir: PathBuf, seed: u64, iter: u64, mode: u64) {
     // Bounds the bytes one run adds, so a long run's files stay small.
     let mut budget = rng.range(256 << 10, 2 << 20) as i64;
     say(&format!("READY {opts:?} threads={k}"));
+    let born = Instant::now();
     loop {
+        // The parent kills it long before this; never outlive a dead parent.
+        if born.elapsed() > Duration::from_secs(60) {
+            std::process::exit(0);
+        }
         if budget > 0 {
             let i = rng.below(k as u64) as usize;
             let big = rng.chance(big_pct);
@@ -365,7 +372,18 @@ struct Stats {
     entries: u64,
 }
 
+/// What the parent is doing, for the watchdog.
+struct Phase {
+    at: Instant,
+    iteration: u64,
+    what: &'static str,
+}
+
+/// How long one step of an iteration may take before the run is called hung.
+const STUCK: Duration = Duration::from_secs(120);
+
 struct Harness {
+    phase: Arc<Mutex<Phase>>,
     rng: Rng,
     root: PathBuf,
     data: PathBuf,
@@ -381,12 +399,21 @@ impl Harness {
         self.known = vec![None; THREADS];
     }
 
+    fn step(&self, it: u64, what: &'static str) {
+        *self.phase.lock().unwrap() = Phase {
+            at: Instant::now(),
+            iteration: it,
+            what,
+        };
+    }
+
     fn stderr_path(&self) -> PathBuf {
         self.root.join("child-stderr.txt")
     }
 
     /// Runs and kills one child; returns its stdout lines.
     fn run_child(&mut self, it: u64) -> Result<Vec<String>, String> {
+        self.step(it, "spawning the child");
         let child_seed = self.rng.next();
         let mode = match self.rng.below(4) {
             0 | 1 => KILL_SLEEP,
@@ -466,9 +493,11 @@ impl Harness {
                 lines.join("\n")
             ));
         }
+        self.step(it, "killing the child");
         child.kill().map_err(|e| format!("kill child: {e}"))?;
         child.wait().map_err(|e| format!("wait child: {e}"))?;
         reap.0 = None;
+        self.step(it, "reading the rest of the child's stdout");
         drop(reader.join());
         lines.extend(rx.try_iter());
         Ok(lines)
@@ -496,6 +525,7 @@ impl Harness {
 
         // What is on disk before the store touches it.
         let logs = self.data.join("logs");
+        self.step(it, "scanning the files");
         let torn_before = torn_files(&logs);
         let mut disks: Vec<Option<Disk>> = Vec::with_capacity(THREADS);
         for (i, t) in threads.iter().enumerate() {
@@ -561,6 +591,7 @@ impl Harness {
             max_tail_bytes: 64 << 20,
             checkpoint_every: self.rng.range(1, 8),
         };
+        self.step(it, "reopening the store");
         let store = match rt.block_on(async { LogStore::open(&logs, parent_opts) }) {
             Ok(s) => s,
             Err(StoreError::Locked { .. }) => {
@@ -568,6 +599,7 @@ impl Harness {
             }
             Err(e) => return Err(format!("reopen: {e}")),
         };
+        self.step(it, "checking the store");
         let res = rt.block_on(self.check_store(&store, &threads, &disks, &logs, &torn_before, it));
         rt.block_on(async { store.flush_all().await })
             .map_err(|e| format!("parent flush_all: {e}"))?;
@@ -761,7 +793,34 @@ fn sigkill_at_random_points_never_loses_an_acked_entry() {
         .build()
         .unwrap();
     let root = tempfile::tempdir().unwrap();
+    let every = env_u64("H7_CRASH_PROGRESS").unwrap_or(0);
+    let phase = Arc::new(Mutex::new(Phase {
+        at: Instant::now(),
+        iteration: 0,
+        what: "starting",
+    }));
+    let watched = Arc::downgrade(&phase);
+    std::thread::spawn(move || {
+        while let Some(p) = watched.upgrade() {
+            let stuck = {
+                let p = p.lock().unwrap_or_else(|e| e.into_inner());
+                (p.at.elapsed() > STUCK).then(|| (p.iteration, p.what, p.at.elapsed()))
+            };
+            drop(p);
+            if let Some((it, what, for_)) = stuck {
+                // A hang would otherwise only show as a CI timeout. The child
+                // exits by itself within a minute.
+                eprintln!(
+                    "crash_kill HUNG: seed={seed} iteration={it}: {what} for {:.0}s",
+                    for_.as_secs_f64()
+                );
+                std::process::exit(101);
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    });
     let mut h = Harness {
+        phase: phase.clone(),
         rng: Rng::new(seed),
         root: root.path().to_path_buf(),
         data: root.path().join("data"),
@@ -772,6 +831,16 @@ fn sigkill_at_random_points_never_loses_an_acked_entry() {
     for it in 0..iters {
         if it % per_dir == 0 {
             h.wipe();
+        }
+        if every > 0 && it > 0 && it % every == 0 {
+            let s = &h.stats;
+            println!(
+                "crash_kill progress: iteration={it} entries={} acks={} torn={} {:.1}s",
+                s.entries,
+                s.acks,
+                s.torn_tails,
+                started.elapsed().as_secs_f64()
+            );
         }
         if let Err(msg) = h.iteration(&rt, it) {
             panic!(
