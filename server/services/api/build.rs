@@ -1,7 +1,6 @@
 //! Generates services.rs and error_specs.rs from server/services/schema:
 //! the only crate that does.
 
-// h7-lint: allow(plain-error)
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let schema = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schema");
     let lock = schema.join("fields.lock");
