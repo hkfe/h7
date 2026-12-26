@@ -152,7 +152,7 @@ jobs:
     timeout-minutes: 120
     env:
       PROPTEST_CASES: "20000"
-      SMOKE: "false" # TEMPORARY: one full deep run on the pull request, reverted before merge
+      SMOKE: ${{ fromJSON(needs.plan.outputs.plan).smoke }}
       PARTITION: hash:${{ matrix.shard }}/${{ fromJSON(needs.plan.outputs.plan).deep_shards }}
     strategy:
       fail-fast: false
