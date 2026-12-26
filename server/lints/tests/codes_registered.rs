@@ -28,6 +28,8 @@ const CORE_DIRS: &[&str] = &[
     "config",
     "errors",
     "trace",
+    "threads",
+    "server-06",
 ];
 
 fn core_files() -> Vec<PathBuf> {

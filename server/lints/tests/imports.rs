@@ -49,6 +49,8 @@ const AREAS: &[(&str, Area)] = &[
     ("server/errors", Area::Foundation),
     ("server/config", Area::Foundation),
     ("server/trace", Area::Foundation),
+    // Dev-only test helpers (proptest counts, paused clock, temp folders).
+    ("server/test-support", Area::Foundation),
     ("server/lints", Area::Lints),
     ("server/kernel", Area::Kernel),
     ("server/store", Area::Store),
@@ -91,6 +93,14 @@ const ALLOW: &[((&str, &str), &str)] = &[
     (
         ("server/server-06", "server/h7-discord"),
         "spec 15: the binary starts the re-pointed h7-discord (its options)",
+    ),
+    (
+        ("server/backends/codex", "server/h7-codex"),
+        "dev only: tests/diff_05 checks the parser against the 0.5 one (until 0.5 crates go)",
+    ),
+    (
+        ("server/backends/codex", "server/h7-backend"),
+        "dev only: tests/diff_05 checks the parser against the 0.5 one (until 0.5 crates go)",
     ),
 ];
 
