@@ -21,3 +21,12 @@ export { AsyncQueue } from "./queue.js"
 export { Signal } from "./signal.js"
 export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
+export {
+  ACTIONS,
+  type ActionId,
+  type ActionInfo,
+  actionInfo,
+  bindKeys,
+  isActionId,
+  type KeyBindings,
+} from "./client/actions.js"
