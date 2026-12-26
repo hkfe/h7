@@ -146,6 +146,8 @@ impl Keyring {
             path: self.path.clone(),
             reason: e.to_string(),
         })?;
-        write_atomic(&self.path, text.as_bytes(), false)
+        // Owner-only: the Warden admits peer links by this file, so it is a
+        // trust anchor like the key files.
+        write_atomic(&self.path, text.as_bytes(), true)
     }
 }
