@@ -472,6 +472,546 @@ plugin = "string"
 rev = "string"
 values_toml = "string"
 
+[messages."h7.svc.exec.ExecNotAllowedDetails".live]
+program = 1
+
+[messages."h7.svc.exec.ExecNotAllowedDetails".retired]
+
+[messages."h7.svc.exec.ExecNotAllowedDetails".types]
+program = "string"
+
+[messages."h7.svc.exec.ExecNotFoundDetails".live]
+program = 1
+
+[messages."h7.svc.exec.ExecNotFoundDetails".retired]
+
+[messages."h7.svc.exec.ExecNotFoundDetails".types]
+program = "string"
+
+[messages."h7.svc.exec.ExecTimedOutDetails".live]
+ms = 2
+program = 1
+
+[messages."h7.svc.exec.ExecTimedOutDetails".retired]
+
+[messages."h7.svc.exec.ExecTimedOutDetails".types]
+ms = "u32"
+program = "string"
+
+[messages."h7.svc.exec.HasReply".live]
+found = 1
+
+[messages."h7.svc.exec.HasReply".retired]
+
+[messages."h7.svc.exec.HasReply".types]
+found = "bool"
+
+[messages."h7.svc.exec.HasRequest".live]
+program = 1
+
+[messages."h7.svc.exec.HasRequest".retired]
+
+[messages."h7.svc.exec.HasRequest".types]
+program = "string"
+
+[messages."h7.svc.exec.RunReply".live]
+code = 1
+stderr = 3
+stdout = 2
+truncated = 4
+
+[messages."h7.svc.exec.RunReply".retired]
+
+[messages."h7.svc.exec.RunReply".types]
+code = "i32?"
+stderr = "bytes"
+stdout = "bytes"
+truncated = "bool"
+
+[messages."h7.svc.exec.RunRequest".live]
+args = 2
+cwd = 3
+env = 6
+program = 1
+stdin = 4
+timeout_ms = 5
+
+[messages."h7.svc.exec.RunRequest".retired]
+
+[messages."h7.svc.exec.RunRequest".types]
+args = "list<string>"
+cwd = "string?"
+env = "map<string, string>"
+program = "string"
+stdin = "bytes?"
+timeout_ms = "u32?"
+
+[messages."h7.svc.files.DirEntry".live]
+dir = 2
+modified_ms = 4
+name = 1
+size = 3
+
+[messages."h7.svc.files.DirEntry".retired]
+
+[messages."h7.svc.files.DirEntry".types]
+dir = "bool"
+modified_ms = "time"
+name = "string"
+size = "u64"
+
+[messages."h7.svc.files.ExistsReply".live]
+dir = 2
+exists = 1
+
+[messages."h7.svc.files.ExistsReply".retired]
+
+[messages."h7.svc.files.ExistsReply".types]
+dir = "bool"
+exists = "bool"
+
+[messages."h7.svc.files.ExistsRequest".live]
+path = 1
+
+[messages."h7.svc.files.ExistsRequest".retired]
+
+[messages."h7.svc.files.ExistsRequest".types]
+path = "string"
+
+[messages."h7.svc.files.FilesIoDetails".live]
+path = 1
+why = 2
+
+[messages."h7.svc.files.FilesIoDetails".retired]
+
+[messages."h7.svc.files.FilesIoDetails".types]
+path = "string"
+why = "string"
+
+[messages."h7.svc.files.FilesIsDirDetails".live]
+path = 1
+
+[messages."h7.svc.files.FilesIsDirDetails".retired]
+
+[messages."h7.svc.files.FilesIsDirDetails".types]
+path = "string"
+
+[messages."h7.svc.files.FilesNotFoundDetails".live]
+path = 1
+
+[messages."h7.svc.files.FilesNotFoundDetails".retired]
+
+[messages."h7.svc.files.FilesNotFoundDetails".types]
+path = "string"
+
+[messages."h7.svc.files.FilesNotTextDetails".live]
+path = 1
+
+[messages."h7.svc.files.FilesNotTextDetails".retired]
+
+[messages."h7.svc.files.FilesNotTextDetails".types]
+path = "string"
+
+[messages."h7.svc.files.FilesTooLargeDetails".live]
+max = 2
+path = 1
+
+[messages."h7.svc.files.FilesTooLargeDetails".retired]
+
+[messages."h7.svc.files.FilesTooLargeDetails".types]
+max = "u64"
+path = "string"
+
+[messages."h7.svc.files.ListReply".live]
+entries = 1
+
+[messages."h7.svc.files.ListReply".retired]
+
+[messages."h7.svc.files.ListReply".types]
+entries = "list<DirEntry>"
+
+[messages."h7.svc.files.ListRequest".live]
+dir = 1
+
+[messages."h7.svc.files.ListRequest".retired]
+
+[messages."h7.svc.files.ListRequest".types]
+dir = "string"
+
+[messages."h7.svc.files.ReadReply".live]
+content = 1
+size = 3
+truncated = 2
+
+[messages."h7.svc.files.ReadReply".retired]
+
+[messages."h7.svc.files.ReadReply".types]
+content = "bytes"
+size = "u64"
+truncated = "bool"
+
+[messages."h7.svc.files.ReadRequest".live]
+max_bytes = 2
+path = 1
+
+[messages."h7.svc.files.ReadRequest".retired]
+
+[messages."h7.svc.files.ReadRequest".types]
+max_bytes = "u64?"
+path = "string"
+
+[messages."h7.svc.files.ReadTextReply".live]
+text = 1
+
+[messages."h7.svc.files.ReadTextReply".retired]
+
+[messages."h7.svc.files.ReadTextReply".types]
+text = "string"
+
+[messages."h7.svc.files.ReadTextRequest".live]
+path = 1
+
+[messages."h7.svc.files.ReadTextRequest".retired]
+
+[messages."h7.svc.files.ReadTextRequest".types]
+path = "string"
+
+[messages."h7.svc.files.RemoveReply".live]
+removed = 1
+
+[messages."h7.svc.files.RemoveReply".retired]
+
+[messages."h7.svc.files.RemoveReply".types]
+removed = "bool"
+
+[messages."h7.svc.files.RemoveRequest".live]
+path = 1
+
+[messages."h7.svc.files.RemoveRequest".retired]
+
+[messages."h7.svc.files.RemoveRequest".types]
+path = "string"
+
+[messages."h7.svc.files.StatReply".live]
+entry = 1
+
+[messages."h7.svc.files.StatReply".retired]
+
+[messages."h7.svc.files.StatReply".types]
+entry = "DirEntry?"
+
+[messages."h7.svc.files.StatRequest".live]
+path = 1
+
+[messages."h7.svc.files.StatRequest".retired]
+
+[messages."h7.svc.files.StatRequest".types]
+path = "string"
+
+[messages."h7.svc.files.WriteReply".live]
+size = 1
+
+[messages."h7.svc.files.WriteReply".retired]
+
+[messages."h7.svc.files.WriteReply".types]
+size = "u64"
+
+[messages."h7.svc.files.WriteRequest".live]
+content = 2
+create_dirs = 3
+path = 1
+
+[messages."h7.svc.files.WriteRequest".retired]
+
+[messages."h7.svc.files.WriteRequest".types]
+content = "bytes"
+create_dirs = "bool"
+path = "string"
+
+[messages."h7.svc.git.AddWorktreeReply".live]
+worktree = 1
+
+[messages."h7.svc.git.AddWorktreeReply".retired]
+
+[messages."h7.svc.git.AddWorktreeReply".types]
+worktree = "Worktree"
+
+[messages."h7.svc.git.AddWorktreeRequest".live]
+branch = 2
+folder = 1
+from = 4
+path = 3
+
+[messages."h7.svc.git.AddWorktreeRequest".retired]
+
+[messages."h7.svc.git.AddWorktreeRequest".types]
+branch = "string"
+folder = "string"
+from = "string?"
+path = "string"
+
+[messages."h7.svc.git.DeleteBranchReply".live]
+deleted = 1
+
+[messages."h7.svc.git.DeleteBranchReply".retired]
+
+[messages."h7.svc.git.DeleteBranchReply".types]
+deleted = "bool"
+
+[messages."h7.svc.git.DeleteBranchRequest".live]
+branch = 2
+folder = 1
+force = 3
+
+[messages."h7.svc.git.DeleteBranchRequest".retired]
+
+[messages."h7.svc.git.DeleteBranchRequest".types]
+branch = "string"
+folder = "string"
+force = "bool"
+
+[messages."h7.svc.git.FetchReply".live]
+fetched = 1
+
+[messages."h7.svc.git.FetchReply".retired]
+
+[messages."h7.svc.git.FetchReply".types]
+fetched = "bool"
+
+[messages."h7.svc.git.FetchRequest".live]
+folder = 1
+remote = 2
+
+[messages."h7.svc.git.FetchRequest".retired]
+
+[messages."h7.svc.git.FetchRequest".types]
+folder = "string"
+remote = "string?"
+
+[messages."h7.svc.git.GitFailedDetails".live]
+command = 1
+stderr = 2
+
+[messages."h7.svc.git.GitFailedDetails".retired]
+
+[messages."h7.svc.git.GitFailedDetails".types]
+command = "string"
+stderr = "string"
+
+[messages."h7.svc.git.GitMissingDetails".live]
+hint = 1
+
+[messages."h7.svc.git.GitMissingDetails".retired]
+
+[messages."h7.svc.git.GitMissingDetails".types]
+hint = "string"
+
+[messages."h7.svc.git.GitNotRepoDetails".live]
+folder = 1
+
+[messages."h7.svc.git.GitNotRepoDetails".retired]
+
+[messages."h7.svc.git.GitNotRepoDetails".types]
+folder = "string"
+
+[messages."h7.svc.git.GitStatus".live]
+ahead = 2
+behind = 3
+branch = 1
+conflicted = 7
+detached = 8
+staged = 4
+unstaged = 5
+untracked = 6
+
+[messages."h7.svc.git.GitStatus".retired]
+
+[messages."h7.svc.git.GitStatus".types]
+ahead = "u32"
+behind = "u32"
+branch = "string?"
+conflicted = "u32"
+detached = "bool"
+staged = "u32"
+unstaged = "u32"
+untracked = "u32"
+
+[messages."h7.svc.git.PruneWorktreesReply".live]
+pruned = 1
+
+[messages."h7.svc.git.PruneWorktreesReply".retired]
+
+[messages."h7.svc.git.PruneWorktreesReply".types]
+pruned = "bool"
+
+[messages."h7.svc.git.PruneWorktreesRequest".live]
+folder = 1
+
+[messages."h7.svc.git.PruneWorktreesRequest".retired]
+
+[messages."h7.svc.git.PruneWorktreesRequest".types]
+folder = "string"
+
+[messages."h7.svc.git.RemoveWorktreeReply".live]
+removed = 1
+
+[messages."h7.svc.git.RemoveWorktreeReply".retired]
+
+[messages."h7.svc.git.RemoveWorktreeReply".types]
+removed = "bool"
+
+[messages."h7.svc.git.RemoveWorktreeRequest".live]
+folder = 1
+path = 2
+
+[messages."h7.svc.git.RemoveWorktreeRequest".retired]
+
+[messages."h7.svc.git.RemoveWorktreeRequest".types]
+folder = "string"
+path = "string"
+
+[messages."h7.svc.git.StatusReply".live]
+status = 1
+
+[messages."h7.svc.git.StatusReply".retired]
+
+[messages."h7.svc.git.StatusReply".types]
+status = "GitStatus?"
+
+[messages."h7.svc.git.StatusRequest".live]
+folder = 1
+
+[messages."h7.svc.git.StatusRequest".retired]
+
+[messages."h7.svc.git.StatusRequest".types]
+folder = "string"
+
+[messages."h7.svc.git.WatchReply".live]
+status = 1
+
+[messages."h7.svc.git.WatchReply".retired]
+
+[messages."h7.svc.git.WatchReply".types]
+status = "GitStatus?"
+
+[messages."h7.svc.git.WatchRequest".live]
+folder = 1
+interval_ms = 2
+
+[messages."h7.svc.git.WatchRequest".retired]
+
+[messages."h7.svc.git.WatchRequest".types]
+folder = "string"
+interval_ms = "u32?"
+
+[messages."h7.svc.git.Worktree".live]
+bare = 4
+branch = 2
+head = 3
+locked = 5
+path = 1
+
+[messages."h7.svc.git.Worktree".retired]
+
+[messages."h7.svc.git.Worktree".types]
+bare = "bool"
+branch = "string?"
+head = "string?"
+locked = "bool"
+path = "string"
+
+[messages."h7.svc.git.WorktreesReply".live]
+worktrees = 1
+
+[messages."h7.svc.git.WorktreesReply".retired]
+
+[messages."h7.svc.git.WorktreesReply".types]
+worktrees = "list<Worktree>"
+
+[messages."h7.svc.git.WorktreesRequest".live]
+folder = 1
+
+[messages."h7.svc.git.WorktreesRequest".retired]
+
+[messages."h7.svc.git.WorktreesRequest".types]
+folder = "string"
+
+[messages."h7.svc.net.Header".live]
+name = 1
+value = 2
+
+[messages."h7.svc.net.Header".retired]
+
+[messages."h7.svc.net.Header".types]
+name = "string"
+value = "string"
+
+[messages."h7.svc.net.NetBadUrlDetails".live]
+url = 1
+
+[messages."h7.svc.net.NetBadUrlDetails".retired]
+
+[messages."h7.svc.net.NetBadUrlDetails".types]
+url = "string"
+
+[messages."h7.svc.net.NetFailedDetails".live]
+url = 1
+why = 2
+
+[messages."h7.svc.net.NetFailedDetails".retired]
+
+[messages."h7.svc.net.NetFailedDetails".types]
+url = "string"
+why = "string"
+
+[messages."h7.svc.net.NetHostNotAllowedDetails".live]
+host = 1
+
+[messages."h7.svc.net.NetHostNotAllowedDetails".retired]
+
+[messages."h7.svc.net.NetHostNotAllowedDetails".types]
+host = "string"
+
+[messages."h7.svc.net.NetPrivateAddressDetails".live]
+host = 1
+
+[messages."h7.svc.net.NetPrivateAddressDetails".retired]
+
+[messages."h7.svc.net.NetPrivateAddressDetails".types]
+host = "string"
+
+[messages."h7.svc.net.RequestReply".live]
+body = 3
+headers = 2
+status = 1
+truncated = 4
+
+[messages."h7.svc.net.RequestReply".retired]
+
+[messages."h7.svc.net.RequestReply".types]
+body = "bytes"
+headers = "list<Header>"
+status = "u32"
+truncated = "bool"
+
+[messages."h7.svc.net.RequestRequest".live]
+body = 4
+headers = 3
+max_bytes = 6
+method = 1
+timeout_ms = 5
+url = 2
+
+[messages."h7.svc.net.RequestRequest".retired]
+
+[messages."h7.svc.net.RequestRequest".types]
+body = "bytes?"
+headers = "list<Header>"
+max_bytes = "u64?"
+method = "string"
+timeout_ms = "u32?"
+url = "string"
+
 [messages."h7.svc.notify.NotifyBadUrgencyDetails".live]
 urgency = 1
 
@@ -2069,6 +2609,132 @@ name = 1
 
 [messages."h7.svc.tools.UnregisterRequest".types]
 name = "string"
+
+[messages."h7.svc.workspace.DescribeReply".live]
+folder = 1
+
+[messages."h7.svc.workspace.DescribeReply".retired]
+
+[messages."h7.svc.workspace.DescribeReply".types]
+folder = "Folder?"
+
+[messages."h7.svc.workspace.DescribeRequest".live]
+path = 1
+
+[messages."h7.svc.workspace.DescribeRequest".retired]
+
+[messages."h7.svc.workspace.DescribeRequest".types]
+path = "string"
+
+[messages."h7.svc.workspace.FindUpReply".live]
+path = 1
+
+[messages."h7.svc.workspace.FindUpReply".retired]
+
+[messages."h7.svc.workspace.FindUpReply".types]
+path = "string?"
+
+[messages."h7.svc.workspace.FindUpRequest".live]
+dir = 1
+name = 2
+
+[messages."h7.svc.workspace.FindUpRequest".retired]
+
+[messages."h7.svc.workspace.FindUpRequest".types]
+dir = "string"
+name = "string"
+
+[messages."h7.svc.workspace.Folder".live]
+branch = 4
+name = 2
+path = 1
+repo_root = 3
+workspace = 5
+
+[messages."h7.svc.workspace.Folder".retired]
+
+[messages."h7.svc.workspace.Folder".types]
+branch = "string?"
+name = "string"
+path = "string"
+repo_root = "string?"
+workspace = "string?"
+
+[messages."h7.svc.workspace.InsideReply".live]
+inside = 1
+
+[messages."h7.svc.workspace.InsideReply".retired]
+
+[messages."h7.svc.workspace.InsideReply".types]
+inside = "bool"
+
+[messages."h7.svc.workspace.InsideRequest".live]
+a = 1
+b = 2
+
+[messages."h7.svc.workspace.InsideRequest".retired]
+
+[messages."h7.svc.workspace.InsideRequest".types]
+a = "string"
+b = "string"
+
+[messages."h7.svc.workspace.ListReply".live]
+workspaces = 1
+
+[messages."h7.svc.workspace.ListReply".retired]
+
+[messages."h7.svc.workspace.ListReply".types]
+workspaces = "list<WorkspaceInfo>"
+
+[messages."h7.svc.workspace.ListRequest".live]
+
+[messages."h7.svc.workspace.ListRequest".retired]
+
+[messages."h7.svc.workspace.OpenReply".live]
+workspace = 1
+
+[messages."h7.svc.workspace.OpenReply".retired]
+
+[messages."h7.svc.workspace.OpenReply".types]
+workspace = "WorkspaceInfo"
+
+[messages."h7.svc.workspace.OpenRequest".live]
+name = 2
+path = 1
+
+[messages."h7.svc.workspace.OpenRequest".retired]
+
+[messages."h7.svc.workspace.OpenRequest".types]
+name = "string?"
+path = "string"
+
+[messages."h7.svc.workspace.WorkspaceInfo".live]
+handle = 1
+name = 2
+root = 3
+
+[messages."h7.svc.workspace.WorkspaceInfo".retired]
+
+[messages."h7.svc.workspace.WorkspaceInfo".types]
+handle = "string"
+name = "string"
+root = "string"
+
+[messages."h7.svc.workspace.WorkspaceNameTakenDetails".live]
+name = 1
+
+[messages."h7.svc.workspace.WorkspaceNameTakenDetails".retired]
+
+[messages."h7.svc.workspace.WorkspaceNameTakenDetails".types]
+name = "string"
+
+[messages."h7.svc.workspace.WorkspaceNotAFolderDetails".live]
+path = 1
+
+[messages."h7.svc.workspace.WorkspaceNotAFolderDetails".retired]
+
+[messages."h7.svc.workspace.WorkspaceNotAFolderDetails".types]
+path = "string"
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1

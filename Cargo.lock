@@ -1202,6 +1202,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
@@ -1229,6 +1230,20 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "h7-backend-runtime"
+version = "0.5.0"
+dependencies = [
+ "h7-backend-contract",
+ "h7-errors",
+ "h7-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1362,6 +1377,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1559,6 +1575,20 @@ dependencies = [
  "ureq",
  "url",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-server-06"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-errors",
+ "h7-services-api",
+ "h7-trace",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

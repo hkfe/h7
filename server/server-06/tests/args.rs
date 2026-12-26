@@ -1,0 +1,42 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+use std::path::PathBuf;
+
+use h7_server_06::args::{Command, USAGE, parse};
+
+fn p(args: &[&str]) -> Result<Command, String> {
+    parse(args.iter().map(|s| s.to_string())).map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_basic_commands_parse() {
+    assert_eq!(p(&["--help"]), Ok(Command::Help));
+    assert_eq!(p(&["help"]), Ok(Command::Help));
+    assert_eq!(p(&["--version"]), Ok(Command::Version));
+    assert_eq!(p(&["check"]), Ok(Command::Check { home: None }));
+    assert_eq!(
+        p(&["check", "--home", "/tmp/h"]),
+        Ok(Command::Check {
+            home: Some(PathBuf::from("/tmp/h"))
+        })
+    );
+}
+
+#[test]
+fn bad_arguments_are_coded_with_the_usage() {
+    let err = parse(["frob".to_string()]).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
+    assert!(err.to_string().contains("frob"));
+    assert!(p(&["check", "--home"]).is_err());
+    assert!(USAGE.contains("h7-server-06 check"));
+}
+
+#[test]
+fn short_aliases_and_extra_arguments() {
+    assert_eq!(p(&["-h"]), Ok(Command::Help));
+    assert_eq!(p(&["-V"]), Ok(Command::Version));
+    assert!(p(&[]).is_err());
+    let err = parse(["check", "--home", "d", "extra"].map(String::from)).unwrap_err();
+    assert_eq!(h7_errors::Coded::code(&err), "h7/server_usage");
+    assert!(err.to_string().contains("extra"));
+}
