@@ -4,11 +4,21 @@ use h7_kernel::{Address, MsgId};
 use h7_wire::dedupe::DedupeWindow;
 use proptest::prelude::*;
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
+
 fn sender(i: u8) -> Address {
     format!("h7://o/n/thread/{i}").parse().unwrap()
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
     /// A fresh id is never reported as seen, whatever came before.
     #[test]
     fn fresh_ids_are_never_seen(ops in proptest::collection::vec((0u8..4, any::<u64>()), 1..400)) {
