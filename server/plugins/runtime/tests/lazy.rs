@@ -85,7 +85,7 @@ fn a_key_trigger_naming_another_plugins_action_is_refused() {
         "key:p.",
         "key:p",
     ] {
-        let err = plan("p", &[bad], false, None).unwrap_err();
+        let err = plan("p", &[bad], false, None).unwrap_err().to_string();
         assert!(
             err.contains(bad) && err.contains("key:p.<name>"),
             "{bad}: {err}"
@@ -377,9 +377,9 @@ fn bad_triggers_are_refused_at_the_word_that_is_wrong() {
         ("folder:/", "needs a name"),
         (r"folder:\\", "needs a name"),
     ] {
-        let err = Trigger::parse(bad).unwrap_err();
+        let err = Trigger::parse(bad).unwrap_err().to_string();
         assert!(err.contains(says), "{bad}: {err}");
-        let err = plan("p", &[bad], false, None).unwrap_err();
+        let err = plan("p", &[bad], false, None).unwrap_err().to_string();
         assert!(err.contains(bad), "{bad}: {err}");
     }
 }

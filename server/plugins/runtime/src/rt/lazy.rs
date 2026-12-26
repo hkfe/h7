@@ -22,6 +22,8 @@ use std::fmt;
 use std::fs;
 use std::path::Path;
 
+use thiserror::Error;
+
 use crate::error::{LAZY_LASTING, thrown};
 
 /// The most entries of a folder's root a `file:` glob looks at.
@@ -84,22 +86,87 @@ pub enum Trigger {
     Tool(String),
 }
 
+/// Why a `[load] on` entry is not a trigger.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TriggerError {
+    /// No `kind:` part.
+    #[error("a trigger is kind:value, as command:wt")]
+    NoKind,
+    /// Nothing after the `kind:`.
+    #[error("the {kind} trigger is empty")]
+    Empty {
+        /// The kind as written.
+        kind: String,
+    },
+    /// `command:/wt`.
+    #[error("command:{value}: name the command without its /, as command:wt")]
+    CommandSlash {
+        /// The command as written.
+        value: String,
+    },
+    /// A `file:` glob below the folder's root.
+    #[error("file:{value}: a file trigger is a name at the folder's root (one level)")]
+    FileNotAtRoot {
+        /// The glob as written.
+        value: String,
+    },
+    /// A `folder:` glob that climbs out with `..`.
+    #[error("folder:{value}: a folder glob may not hold ..")]
+    FolderParent {
+        /// The glob as written.
+        value: String,
+    },
+    /// A `folder:` glob of only separators.
+    #[error("folder:{value}: a folder glob needs a name or path")]
+    FolderEmpty {
+        /// The glob as written.
+        value: String,
+    },
+    /// A kind H7 does not know.
+    #[error("{kind} is not a trigger kind: command, key, event, file, folder, row or tool")]
+    UnknownKind {
+        /// The kind as written.
+        kind: String,
+    },
+}
+
+/// Why a manifest's `[load]` cannot be planned. It names the entry.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PlanError {
+    /// An entry that is not a trigger.
+    #[error("[load] on {text:?}: {source}")]
+    Trigger {
+        /// The entry as written.
+        text: String,
+        /// What is wrong in it.
+        source: TriggerError,
+    },
+    /// A `key:` trigger for an action that is not the plugin's own.
+    #[error(
+        "[load] on {text:?}: a key trigger names one of this plugin's actions, as key:{owner}.<name>"
+    )]
+    ForeignKey {
+        /// The entry as written.
+        text: String,
+        /// The plugin that declares it.
+        owner: String,
+    },
+}
+
 impl Trigger {
     /// Reads `kind:value`; the error says which part is wrong.
-    pub fn parse(text: &str) -> Result<Trigger, String> {
+    pub fn parse(text: &str) -> Result<Trigger, TriggerError> {
         let Some((kind, value)) = text.split_once(':') else {
-            return Err("a trigger is kind:value, as command:wt".into());
+            return Err(TriggerError::NoKind);
         };
         if value.is_empty() {
-            return Err(format!("the {kind} trigger is empty"));
+            return Err(TriggerError::Empty { kind: kind.into() });
         }
         let value = value.to_string();
         Ok(match kind {
             "command" => {
                 if value.starts_with('/') {
-                    return Err(format!(
-                        "command:{value}: name the command without its /, as command:wt"
-                    ));
+                    return Err(TriggerError::CommandSlash { value });
                 }
                 Trigger::Command(value)
             }
@@ -107,30 +174,24 @@ impl Trigger {
             "event" => Trigger::Event(value),
             "file" => {
                 if value.contains(['/', '\\', ':']) || value == ".." || value == "." {
-                    return Err(format!(
-                        "file:{value}: a file trigger is a name at the folder's root (one level)"
-                    ));
+                    return Err(TriggerError::FileNotAtRoot { value });
                 }
                 Trigger::File(value)
             }
             "folder" => {
                 if value.split(['/', '\\']).any(|p| p == "..") {
-                    return Err(format!("folder:{value}: a folder glob may not hold .."));
+                    return Err(TriggerError::FolderParent { value });
                 }
                 let trimmed = value.trim_end_matches(['/', '\\']);
                 if trimmed.is_empty() {
-                    return Err(format!(
-                        "folder:{value}: a folder glob needs a name or path"
-                    ));
+                    return Err(TriggerError::FolderEmpty { value });
                 }
                 Trigger::Folder(trimmed.to_string())
             }
             "row" => Trigger::Row(value),
             "tool" => Trigger::Tool(value),
             _ => {
-                return Err(format!(
-                    "{kind} is not a trigger kind: command, key, event, file, folder, row or tool"
-                ));
+                return Err(TriggerError::UnknownKind { kind: kind.into() });
             }
         })
     }
@@ -219,19 +280,23 @@ pub fn plan(
     on: &[&str],
     eager: bool,
     forced: Option<(&'static str, &'static str)>,
-) -> Result<Load, String> {
+) -> Result<Load, PlanError> {
     let mut triggers = Vec::with_capacity(on.len());
     for text in on {
-        let trigger = Trigger::parse(text).map_err(|err| format!("[load] on {text:?}: {err}"))?;
+        let trigger = Trigger::parse(text).map_err(|source| PlanError::Trigger {
+            text: (*text).to_string(),
+            source,
+        })?;
         if let Trigger::Key(action) = &trigger
             && !action
                 .strip_prefix(owner)
                 .and_then(|rest| rest.strip_prefix('.'))
                 .is_some_and(|name| !name.is_empty())
         {
-            return Err(format!(
-                "[load] on {text:?}: a key trigger names one of this plugin's actions, as key:{owner}.<name>"
-            ));
+            return Err(PlanError::ForeignKey {
+                text: (*text).to_string(),
+                owner: owner.to_string(),
+            });
         }
         triggers.push(trigger);
     }

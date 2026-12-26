@@ -9,9 +9,11 @@ mod vm;
 mod worker;
 
 pub use crate::fault::Fault;
-pub use budget::{Budgets, DEFAULT_HEAP, Entry, MAX_HEAP, check_heap, parse_memory};
+pub use budget::{
+    Budgets, DEFAULT_HEAP, Entry, HeapError, MAX_HEAP, MemoryError, check_heap, parse_memory,
+};
 pub use profile::{EntryReport, Report};
 pub use reactive::CoreValue;
 pub use signal::{MAX_DELIVERIES, Signal};
-pub use vm::{About, DELIVER_BUDGETS, GetService, Language, Vm, VmConfig};
-pub use worker::{Answer, DEFAULT_WORKERS, MAX_WORKERS, Pool, VmHandle};
+pub use vm::{About, DELIVER_BUDGETS, GetService, Language, Vm, VmConfig, VmError};
+pub use worker::{Answer, DEFAULT_WORKERS, MAX_WORKERS, Pool, SpawnError, VmHandle};

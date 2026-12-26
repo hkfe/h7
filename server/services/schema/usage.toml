@@ -1,0 +1,38 @@
+#:schema ./schema.json
+# H7's own token use, from thread logs (thread.turn_ended), and the
+# caller's grant budget (spec 8: token budget, wall clock, concurrency).
+[service]
+name = "Usage"
+key = "usage"
+version = "1.0.0"
+doc = "Tokens used by day and model, and what the caller's budget allows."
+
+[types.DayUsage]
+doc = "One model's use on one day (UTC)."
+fields = { day = { n = 1, type = "string" }, model = { n = 2, type = "string" }, input_tokens = { n = 3, type = "u64" }, output_tokens = { n = 4, type = "u64" }, cache_read_tokens = { n = 5, type = "u64" }, cache_write_tokens = { n = 6, type = "u64" }, cost_usd = { n = 7, type = "f64" }, turns = { n = 8, type = "u32" } }
+
+[types.UsageBook]
+doc = "The stored form of the usage index (a derived redb value)."
+fields = { rows = { n = 1, type = "list<DayUsage>" } }
+
+[types.Budget]
+doc = "The caller's grant: caps, and tokens used where the limits keeper knows."
+fields = { token_budget = { n = 1, type = "u64?" }, tokens_used = { n = 2, type = "u64?" }, wall_budget_ms = { n = 3, type = "u64?" }, concurrency = { n = 4, type = "u32?" }, expires_at = { n = 5, type = "time" }, isolation = { n = 6, type = "string" } }
+
+[calls.days]
+doc = "Use by day and model from since_day (YYYY-MM-DD) on, oldest first."
+args = { since_day = { n = 1, type = "string?" } }
+returns = { rows = { n = 1, type = "list<DayUsage>" } }
+requires = { tool = "usage:read" }
+errors = ["h7/usage_failed"]
+
+[calls.budget]
+doc = "The calling actor's own budget."
+returns = { budget = { n = 1, type = "Budget" } }
+requires = { tool = "usage:read" }
+
+[errors.usage_failed]
+doc = "The usage index could not be read."
+message = "usage failed: {why}"
+next = "try again; the index rebuilds from the logs"
+fields = { why = { n = 1, type = "string" } }

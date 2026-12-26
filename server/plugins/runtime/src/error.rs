@@ -26,11 +26,11 @@ pub const PLUGIN_ERROR: Code = Code::new("h7/plugin_error");
 /// The plugin has more requests waiting than any real load makes; it is
 /// asking in a loop. Not `h7/busy`, which means "wait and retry" elsewhere.
 pub const PLUGIN_FLOOD: Code = Code::new("h7/plugin_flood");
-/// A plugin did not read a stream, which was closed rather than drop an
-/// item. Not `h7/busy`, which means "wait and retry": nothing is retried.
-pub const STREAM_OVERRUN: Code = Code::new("h7/stream_overrun");
 /// `GetService` names a service the manifest did not declare.
 pub const SERVICE_UNDECLARED: Code = Code::new("h7/service_undeclared");
+/// A plugin did not read a stream fast enough; the stream is closed. Not
+/// `h7/busy`, which means "wait and retry" elsewhere.
+pub const STREAM_OVERRUN: Code = Code::new("h7/stream_overrun");
 /// The service exists but this build has no host for it.
 pub const UNAVAILABLE: Code = Code::new("h7/unavailable");
 

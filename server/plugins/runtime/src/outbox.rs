@@ -70,20 +70,25 @@ pub enum Outgoing {
     Exports { id: CallId, plugin: String },
     /// Wake this plugin after `after` with timer `id`.
     Timer { id: CallId, after: Duration },
-    /// A surface changed; `tree` None = it was removed.
-    View {
-        surface: String,
-        title: String,
-        place: String,
-        order: f64,
-        tree: Option<serde_json::Value>,
-    },
+    /// A surface changed. Boxed: it is far larger than the other items,
+    /// and `send` hands items back by value.
+    View(Box<ViewUpdate>),
     /// The answer to the incoming `plugin.invoke` the host numbered `id`:
     /// the JSON result, or the error.
     Answer {
         id: CallId,
         result: Result<String, AnswerError>,
     },
+}
+
+/// A surface's new state (`Outgoing::View`); `tree` None = it was removed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewUpdate {
+    pub surface: String,
+    pub title: String,
+    pub place: String,
+    pub order: f64,
+    pub tree: Option<serde_json::Value>,
 }
 
 enum Offer {
@@ -118,7 +123,6 @@ impl Outbox {
         self.next.fetch_add(1, Ordering::Relaxed)
     }
 
-    #[allow(clippy::result_large_err, reason = "trial only: Task 1 owns the fix")]
     pub fn send(&self, out: Outgoing) -> Result<(), Outgoing> {
         self.tx.try_send(out).map_err(|e| match e {
             mpsc::error::TrySendError::Full(out) | mpsc::error::TrySendError::Closed(out) => out,

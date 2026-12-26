@@ -7,6 +7,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use thiserror::Error;
+
 /// The kinds of entry H7 calls into a plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -92,7 +94,7 @@ impl Budgets {
     }
 
     /// The default budgets with `[load] memory` applied: `"128MB"`.
-    pub fn with_memory(memory: &str) -> Result<Budgets, String> {
+    pub fn with_memory(memory: &str) -> Result<Budgets, MemoryError> {
         Ok(Budgets {
             heap: parse_memory(memory)?,
             ..Budgets::default()
@@ -100,9 +102,42 @@ impl Budgets {
     }
 }
 
+/// A heap limit out of range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum HeapError {
+    /// Under 1 MiB.
+    #[error("at least 1MB")]
+    TooSmall,
+    /// Over [`MAX_HEAP`].
+    #[error("at most 256MB")]
+    TooBig,
+}
+
+/// A `[load] memory` value H7 cannot use.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum MemoryError {
+    /// Not a whole number with a unit.
+    #[error("memory {text:?}: write it as \"64MB\"")]
+    Malformed {
+        /// The value as written.
+        text: String,
+    },
+    /// A size out of range.
+    #[error("memory {text:?}: {source}")]
+    OutOfRange {
+        /// The value as written.
+        text: String,
+        /// Which bound it passes.
+        source: HeapError,
+    },
+}
+
 /// `[load] memory`: a whole number with `KB`, `MB` or `GB` (binary units;
 /// `KiB`, `MiB` and `GiB` too), at least 1 MB and at most [`MAX_HEAP`].
-pub fn parse_memory(text: &str) -> Result<usize, String> {
+pub fn parse_memory(text: &str) -> Result<usize, MemoryError> {
+    let malformed = || MemoryError::Malformed {
+        text: text.to_string(),
+    };
     let trimmed = text.trim();
     let split = trimmed
         .find(|c: char| !c.is_ascii_digit())
@@ -112,22 +147,25 @@ pub fn parse_memory(text: &str) -> Result<usize, String> {
         "KB" | "KIB" => 10,
         "MB" | "MIB" => 20,
         "GB" | "GIB" => 30,
-        _ => return Err(format!("memory {text:?}: write it as \"64MB\"")),
+        _ => return Err(malformed()),
     };
     let size = digits
         .parse::<usize>()
         .ok()
         .and_then(|n| n.checked_mul(1 << shift))
-        .ok_or_else(|| format!("memory {text:?}: write it as \"64MB\""))?;
-    check_heap(size).map_err(|err| format!("memory {text:?}: {err}"))
+        .ok_or_else(malformed)?;
+    check_heap(size).map_err(|source| MemoryError::OutOfRange {
+        text: text.to_string(),
+        source,
+    })
 }
 
 /// A heap limit within 1 MiB and [`MAX_HEAP`].
-pub fn check_heap(size: usize) -> Result<usize, String> {
+pub fn check_heap(size: usize) -> Result<usize, HeapError> {
     if size < 1 << 20 {
-        Err("at least 1MB".into())
+        Err(HeapError::TooSmall)
     } else if size > MAX_HEAP {
-        Err("at most 256MB".into())
+        Err(HeapError::TooBig)
     } else {
         Ok(size)
     }
