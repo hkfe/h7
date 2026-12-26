@@ -313,7 +313,9 @@ fn value_from_cells(cells: &[PbCell]) -> Result<Value, TreeError> {
                 if n == 0 {
                     Value::List(Vec::new())
                 } else {
-                    open.push(Open::List(Vec::with_capacity(n), n));
+                    // Capped: nested lists each owing many items must not
+                    // reserve quadratic memory from a corrupt file.
+                    open.push(Open::List(Vec::with_capacity(n.min(1024)), n));
                     continue;
                 }
             }
