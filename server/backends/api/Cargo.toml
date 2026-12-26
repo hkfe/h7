@@ -1,0 +1,26 @@
+[package]
+name = "h7-backend-api"
+description = "H7's api backend: light agents on the Claude API with no process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# rustls brings the SDK's reqwest transport and tokio runtime.
+anthropic = { workspace = true, features = ["rustls"] }
+futures-util.workspace = true
+h7-backend-contract = { path = "../contract" }
+h7-warden = { path = "../../warden" }
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+anthropic = { workspace = true, features = ["test-util"] }
+futures-util.workspace = true
+h7-errors = { path = "../../errors" }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

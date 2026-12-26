@@ -49,6 +49,10 @@ message Refusal {
   string code = 1;              // e.g. h7/wire_feature_missing
   string detail = 2;            // e.g. the missing feature name
   bool refuser_lacks = 3;       // feature_missing: true if the refusing side lacks it
+  // A sentence for the refused side's user, written by the refuser (the
+  // server on a client link). Set on wire_version; shown as it came. Empty
+  // means: build the text from code and detail.
+  string message = 4;
 }
 
 message HandshakeMsg {

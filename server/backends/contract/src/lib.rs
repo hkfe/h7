@@ -2,15 +2,27 @@
 //! backend in, normalized [`BackendEvent`]s out. Pure: no processes and no
 //! I/O. Only `server/backends/` names an agent (spec 11, 15).
 
+pub mod agents;
+pub mod catalog;
 pub mod codes;
 mod event;
 pub mod lenient;
 mod lines;
+mod manifest;
 mod parser;
 pub mod rpc;
 
+pub use agents::{AgentTree, SpawnRequest};
+pub use catalog::{
+    CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel,
+    effort_option,
+};
 pub use event::*;
 pub use lines::{Line, LineBuffer};
+pub use manifest::{
+    BackendInfo, BackendKind, BackendManifest, Capabilities, EffortWhen, Install, ManifestError,
+    ModeSpec, ModelSpec, SettingField, SettingKind, SubagentSupport, VersionCheck, version_parts,
+};
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
 };

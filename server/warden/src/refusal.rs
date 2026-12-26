@@ -9,8 +9,10 @@ pub enum Refusal {
     #[error("no grant on this envelope")]
     GrantMissing,
     /// Carries only the verifier's error kind: never token bytes or block
-    /// contents, since refusals reach logs and peers.
-    #[error("the grant is not valid: {0}")]
+    /// contents, since refusals reach logs and peers. The kind can still
+    /// quote a hostile block, so it is escaped like peer text, but left
+    /// unquoted so a plain reason reads as plain text.
+    #[error("the grant is not valid: {}", .0.escape_debug())]
     GrantInvalid(String),
     #[error("the grant was issued by a key this node does not trust")]
     GrantUntrusted,

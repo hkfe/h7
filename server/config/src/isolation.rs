@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use h7_errors::Code;
 use serde::{Deserialize, Serialize};
 
 /// Isolation levels, loosest first: I0 trusted, I1 scoped (tools + folder
@@ -135,4 +136,99 @@ pub mod defaults {
     pub const DEFAULT: Level = Level::I0;
     pub const SWARM_WORKERS: Level = Level::I2;
     pub const MAX: Level = Level::I3;
+}
+
+pub const ISOLATION_LOOSER: Code = Code::new("h7/isolation_looser");
+pub const ISOLATION_ABOVE_MAX: Code = Code::new("h7/isolation_above_max");
+pub const ISOLATION_UNAVAILABLE: Code = Code::new("h7/isolation_unavailable");
+
+/// Why a thread cannot start at the level it asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum IsolationError {
+    #[error("isolation {asked} is looser than its parent's {parent}")]
+    Looser { parent: Level, asked: Level },
+    #[error("isolation {asked} is stricter than isolation.max = {max}")]
+    AboveMax { asked: Level, max: Level },
+    #[error("isolation {asked} cannot be enforced yet")]
+    Unavailable { asked: Level },
+}
+
+impl IsolationError {
+    pub fn code(&self) -> Code {
+        match self {
+            IsolationError::Looser { .. } => ISOLATION_LOOSER,
+            IsolationError::AboveMax { .. } => ISOLATION_ABOVE_MAX,
+            IsolationError::Unavailable { .. } => ISOLATION_UNAVAILABLE,
+        }
+    }
+
+    pub fn next_step(&self) -> String {
+        match self {
+            IsolationError::Looser { parent, .. } => {
+                format!("start the child at {parent} or stricter")
+            }
+            IsolationError::AboveMax { max, .. } => {
+                format!("ask for {max} or looser, or raise isolation.max in config.toml")
+            }
+            IsolationError::Unavailable { .. } => {
+                "use I0, I1 or I2 (I2 runs as I1 until worktrees ship)".to_string()
+            }
+        }
+    }
+}
+
+impl Level {
+    /// The spec 8 rule "a child is never looser than its parent's grant":
+    /// `self` (the child's level) must be `parent` or stricter. The one
+    /// copy of the rule: [`Isolation::child`] and Plan 4's grant
+    /// attenuation both call it.
+    pub fn within(self, parent: Level) -> Result<(), IsolationError> {
+        if self < parent {
+            return Err(IsolationError::Looser {
+                parent,
+                asked: self,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Isolation {
+    /// A thread the user starts: `isolation.default`.
+    pub fn own_thread(&self, can: Enforce) -> Result<Effective, IsolationError> {
+        self.allowed(self.default, can)
+    }
+
+    /// A worker a swarm under `parent` starts: `isolation.swarm_workers`,
+    /// or the parent's level when that is stricter.
+    pub fn swarm_worker(&self, parent: Level, can: Enforce) -> Result<Effective, IsolationError> {
+        self.child(parent, Some(self.swarm_workers.max(parent)), can)
+    }
+
+    /// A child thread (subagent, workflow step) of a thread granted
+    /// `parent`, asking for `asked` (the parent's level when `None`). Never
+    /// looser than the parent (spec 8), never stricter than `max`, never
+    /// run weaker than asked except I2 as I1.
+    pub fn child(
+        &self,
+        parent: Level,
+        asked: Option<Level>,
+        can: Enforce,
+    ) -> Result<Effective, IsolationError> {
+        let asked = asked.unwrap_or(parent);
+        asked.within(parent)?;
+        self.allowed(asked, can)
+    }
+
+    fn allowed(&self, asked: Level, can: Enforce) -> Result<Effective, IsolationError> {
+        if asked > self.max {
+            return Err(IsolationError::AboveMax {
+                asked,
+                max: self.max,
+            });
+        }
+        asked
+            .enforce(can)
+            .ok_or(IsolationError::Unavailable { asked })
+    }
 }
