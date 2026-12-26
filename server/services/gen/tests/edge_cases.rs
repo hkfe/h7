@@ -330,7 +330,10 @@ fn types_inside_lists_and_maps_import_their_service() {
         ]);
         let files = proto::emit(&ir);
         let alpha = file(&files, "proto/h7/svc/alpha.proto").unwrap();
-        assert!(alpha.contains("import \"h7/svc/beta.proto\";"), "{ty}: {alpha}");
+        assert!(
+            alpha.contains("import \"h7/svc/beta.proto\";"),
+            "{ty}: {alpha}"
+        );
         rust::emit(&ir, &RustOptions { luau: false }).unwrap();
     }
 }
