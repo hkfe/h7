@@ -33,10 +33,11 @@ use h7_services_gen::model::{
 use h7_services_gen::types::Scalar;
 use h7_services_gen::{load, validate};
 use heck::ToUpperCamelCase;
-use prost_reflect::{
-    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor, Value,
-};
 use proptest::prelude::*;
+use prost_reflect::{
+    DescriptorPool, DynamicMessage, FieldDescriptor, Kind, MapKey, MessageDescriptor,
+    ReflectMessage, Value,
+};
 
 /// One generated schema: its files as TOML, and the IR they lower to
 /// (validated; no lock applied, so `reserved` is empty everywhere).
@@ -72,14 +73,14 @@ impl Default for ArbConfig {
 }
 
 /// A valid schema with the default [`ArbConfig`].
-pub fn schema() -> impl Strategy<Value = Arb> {
+pub fn schema() -> impl Strategy<Value = Arb> + use<> {
     schema_with(ArbConfig::default())
 }
 
 /// A valid schema. Whatever the config, service 0 has at least one type
 /// with a field, one enum with two values and one call, so every [`Edit`]
 /// applies to it.
-pub fn schema_with(cfg: ArbConfig) -> impl Strategy<Value = Arb> {
+pub fn schema_with(cfg: ArbConfig) -> impl Strategy<Value = Arb> + use<> {
     proptest::collection::vec(any::<u32>(), 0..1536).prop_map(move |v| {
         let mut d = Draw { v, i: 0 };
         arb_of(build(&mut d, &cfg))
@@ -125,7 +126,12 @@ fn arb_of(models: Vec<(String, SchemaFile)>) -> Arb {
     for ((name, want), (_, got)) in models.iter().zip(&parsed) {
         assert_eq!(want, got, "{name} does not render to TOML and back");
     }
-    let ir = ir::lower(&parsed).unwrap_or_else(|d| panic!("arb made a schema that does not lower: {d:#?}\n{}", show(&files)));
+    let ir = ir::lower(&parsed).unwrap_or_else(|d| {
+        panic!(
+            "arb made a schema that does not lower: {d:#?}\n{}",
+            show(&files)
+        )
+    });
     let problems = validate::validate(&ir);
     assert!(
         problems.is_empty(),
@@ -303,7 +309,12 @@ const DOCS: &[&str] = &[
 const MAX_FIELD: u32 = 536_870_911;
 const MAX_ENUM: u32 = 2_147_483_647;
 
-fn names(d: &mut Draw, plain: &[&'static str], awkward: &[&'static str], on: bool) -> Vec<&'static str> {
+fn names(
+    d: &mut Draw,
+    plain: &[&'static str],
+    awkward: &[&'static str],
+    on: bool,
+) -> Vec<&'static str> {
     let mut v = plain.to_vec();
     if on && d.chance(60) {
         v.extend_from_slice(awkward);
@@ -515,7 +526,13 @@ fn service_file(
         };
         let min = usize::from(i == 0 && ti == 0);
         let fields = fields(d, &field_pool, &scope, min..=max.max(min));
-        types.insert(t.clone(), TypeDef { doc: doc(d), fields });
+        types.insert(
+            t.clone(),
+            TypeDef {
+                doc: doc(d),
+                fields,
+            },
+        );
     }
 
     let mut enums = BTreeMap::new();
@@ -531,7 +548,13 @@ fn service_file(
             used.insert(n);
             values.insert(v.to_string(), n);
         }
-        enums.insert(e.clone(), EnumDef { doc: doc(d), values });
+        enums.insert(
+            e.clone(),
+            EnumDef {
+                doc: doc(d),
+                values,
+            },
+        );
     }
 
     // Every message but a type's may hold any own type.
@@ -634,7 +657,11 @@ fn service_file(
         let remote_pool = names(d, REMOTES, AWKWARD_REMOTES, awk);
         let count = d.range(0..=2);
         for r in d.some(&remote_pool, count) {
-            let kind = *d.pick(&[RemoteKind::Event, RemoteKind::Function, RemoteKind::Unreliable]);
+            let kind = *d.pick(&[
+                RemoteKind::Event,
+                RemoteKind::Function,
+                RemoteKind::Unreliable,
+            ]);
             let direction = (kind != RemoteKind::Function).then(|| {
                 *d.pick(&[
                     Direction::ClientToServer,
@@ -648,8 +675,8 @@ fn service_file(
             } else {
                 Fields::new()
             };
-            let coalesce =
-                (kind == RemoteKind::Unreliable).then(|| *d.pick(&[Coalesce::Latest, Coalesce::Drop]));
+            let coalesce = (kind == RemoteKind::Unreliable)
+                .then(|| *d.pick(&[Coalesce::Latest, Coalesce::Drop]));
             let rate = format!("{}/{}", 1 + d.below(1000), d.pick(&["s", "m"]));
             let tool = d.chance(30).then(|| format!("{}:remote.{r}", p.key));
             remotes.insert(
@@ -843,7 +870,9 @@ fn field_type(d: &mut Draw, scope: &Scope) -> (String, bool) {
     match d.below(8) {
         0 => (scalar(d), false),
         1 => (format!("{}?", scalar(d)), false),
-        k @ (2 | 3) if !scope.direct.is_empty() => (opt(d.pick(&scope.direct).text.clone(), k == 3), false),
+        k @ (2 | 3) if !scope.direct.is_empty() => {
+            (opt(d.pick(&scope.direct).text.clone(), k == 3), false)
+        }
         k @ (4 | 5) if !scope.foreign.is_empty() => {
             (opt(d.pick(&scope.foreign).text.clone(), k == 5), false)
         }
@@ -1109,7 +1138,7 @@ pub fn pool(ir: &Ir) -> DescriptorPool {
 }
 
 /// Random payloads of message `full_name` (`h7.svc.<key>.<Name>`).
-pub fn message_value(ir: &Ir, full_name: &str) -> impl Strategy<Value = DynamicMessage> {
+pub fn message_value(ir: &Ir, full_name: &str) -> impl Strategy<Value = DynamicMessage> + use<> {
     message_value_with(ir, full_name, ValueConfig::default())
 }
 
@@ -1117,7 +1146,7 @@ pub fn message_value_with(
     ir: &Ir,
     full_name: &str,
     cfg: ValueConfig,
-) -> impl Strategy<Value = DynamicMessage> {
+) -> impl Strategy<Value = DynamicMessage> + use<> {
     let desc = pool(ir)
         .get_message_by_name(full_name)
         .unwrap_or_else(|| panic!("no message {full_name}"));
@@ -1129,7 +1158,11 @@ pub fn value_of(desc: MessageDescriptor, cfg: ValueConfig) -> BoxedStrategy<Dyna
     message_strategy(desc, 0, cfg)
 }
 
-fn message_strategy(desc: MessageDescriptor, depth: u32, cfg: ValueConfig) -> BoxedStrategy<DynamicMessage> {
+fn message_strategy(
+    desc: MessageDescriptor,
+    depth: u32,
+    cfg: ValueConfig,
+) -> BoxedStrategy<DynamicMessage> {
     let fields: Vec<FieldDescriptor> = desc.fields().collect();
     let parts: Vec<BoxedStrategy<Option<Value>>> = fields
         .iter()
@@ -1148,7 +1181,11 @@ fn message_strategy(desc: MessageDescriptor, depth: u32, cfg: ValueConfig) -> Bo
         .boxed()
 }
 
-fn field_strategy(f: &FieldDescriptor, depth: u32, cfg: ValueConfig) -> BoxedStrategy<Option<Value>> {
+fn field_strategy(
+    f: &FieldDescriptor,
+    depth: u32,
+    cfg: ValueConfig,
+) -> BoxedStrategy<Option<Value>> {
     let deep = depth + 1 >= cfg.max_depth;
     let kind = f.kind();
     if f.is_map() {
@@ -1163,7 +1200,9 @@ fn field_strategy(f: &FieldDescriptor, depth: u32, cfg: ValueConfig) -> BoxedStr
         return proptest::collection::vec((string(), v), 0..4)
             .prop_map(|kv| {
                 Some(Value::Map(
-                    kv.into_iter().map(|(k, v)| (MapKey::String(k), v)).collect(),
+                    kv.into_iter()
+                        .map(|(k, v)| (MapKey::String(k), v))
+                        .collect(),
                 ))
             })
             .boxed();
@@ -1237,7 +1276,7 @@ pub fn f64s() -> impl Strategy<Value = f64> {
         f64::INFINITY,
         f64::NEG_INFINITY,
         f64::MIN_POSITIVE,
-        f64::from_bits(1), // the smallest subnormal
+        f64::from_bits(1),                     // the smallest subnormal
         f64::from_bits(0x000f_ffff_ffff_ffff), // the largest subnormal
         -f64::from_bits(1),
         f64::MAX,
@@ -1385,21 +1424,25 @@ impl Edit {
 /// apply (no field to remove, say) the next allowed one is tried; it panics
 /// when none applies. New numbers are only fresh against this schema: a
 /// caller chaining edits must track retired numbers itself.
-pub fn edit(arb: &Arb, allowed: &[Edit]) -> impl Strategy<Value = (Edit, Arb)> {
+pub fn edit(arb: &Arb, allowed: &[Edit]) -> impl Strategy<Value = (Edit, Arb)> + use<> {
     assert!(!allowed.is_empty(), "edit needs an allowed edit");
     let arb = arb.clone();
     let allowed = allowed.to_vec();
-    (0..allowed.len(), proptest::collection::vec(any::<u32>(), 16)).prop_map(move |(start, v)| {
-        let mut d = Draw { v, i: 0 };
-        for k in 0..allowed.len() {
-            let e = allowed[(start + k) % allowed.len()];
-            let mut models = models_of(&arb);
-            if apply(&mut d, e, &mut models) {
-                return (e, arb_of(models));
+    (
+        0..allowed.len(),
+        proptest::collection::vec(any::<u32>(), 16),
+    )
+        .prop_map(move |(start, v)| {
+            let mut d = Draw { v, i: 0 };
+            for k in 0..allowed.len() {
+                let e = allowed[(start + k) % allowed.len()];
+                let mut models = models_of(&arb);
+                if apply(&mut d, e, &mut models) {
+                    return (e, arb_of(models));
+                }
             }
-        }
-        panic!("no edit of {allowed:?} applies to\n{}", show(&arb.files));
-    })
+            panic!("no edit of {allowed:?} applies to\n{}", show(&arb.files));
+        })
 }
 
 fn models_of(arb: &Arb) -> Vec<(String, SchemaFile)> {
@@ -1465,8 +1508,15 @@ fn above(d: &mut Draw, used: &BTreeSet<u32>, max: u32, fields: bool) -> u32 {
 }
 
 fn optional_type(d: &mut Draw) -> String {
-    d.pick(&["string?", "i64?", "bytes?", "f64?", "list<u32>", "map<string, string>"])
-        .to_string()
+    d.pick(&[
+        "string?",
+        "i64?",
+        "bytes?",
+        "f64?",
+        "list<u32>",
+        "map<string, string>",
+    ])
+    .to_string()
 }
 
 /// Applies `e`, or returns false when it does not apply.
@@ -1488,7 +1538,15 @@ fn apply(d: &mut Draw, e: Edit, models: &mut [(String, SchemaFile)]) -> bool {
             let n = above(d, &used, MAX_FIELD, true);
             let name = fresh(fl, "added");
             let ty = optional_type(d);
-            fl.insert(name, Field { n, ty, doc: String::new(), secret: false });
+            fl.insert(
+                name,
+                Field {
+                    n,
+                    ty,
+                    doc: String::new(),
+                    secret: false,
+                },
+            );
             true
         }
         Edit::RemoveField => {
@@ -1547,9 +1605,23 @@ fn apply(d: &mut Draw, e: Edit, models: &mut [(String, SchemaFile)]) -> bool {
             for (k, fname) in ["id", "count"].iter().enumerate().take(1 + d.below(2)) {
                 let ty = d.pick(&Scalar::ALL).as_str().to_string();
                 let n = u32::try_from(k).unwrap_or(0) + 1;
-                fields.insert(fname.to_string(), Field { n, ty, doc: String::new(), secret: false });
+                fields.insert(
+                    fname.to_string(),
+                    Field {
+                        n,
+                        ty,
+                        doc: String::new(),
+                        secret: false,
+                    },
+                );
             }
-            f.types.insert(name, TypeDef { doc: String::new(), fields });
+            f.types.insert(
+                name,
+                TypeDef {
+                    doc: String::new(),
+                    fields,
+                },
+            );
             true
         }
         Edit::RemoveMessage => {
@@ -1558,7 +1630,11 @@ fn apply(d: &mut Draw, e: Edit, models: &mut [(String, SchemaFile)]) -> bool {
                 .iter()
                 .enumerate()
                 .flat_map(|(i, (_, f))| {
-                    let key = f.service.as_ref().map(|h| h.key.clone()).unwrap_or_default();
+                    let key = f
+                        .service
+                        .as_ref()
+                        .map(|h| h.key.clone())
+                        .unwrap_or_default();
                     let named = &named;
                     f.types
                         .keys()
@@ -1607,7 +1683,15 @@ fn apply(d: &mut Draw, e: Edit, models: &mut [(String, SchemaFile)]) -> bool {
                         name = fresh(fl, "reused_x");
                     }
                     let ty = optional_type(d);
-                    fl.insert(name, Field { n: old.n, ty, doc: String::new(), secret: false });
+                    fl.insert(
+                        name,
+                        Field {
+                            n: old.n,
+                            ty,
+                            doc: String::new(),
+                            secret: false,
+                        },
+                    );
                 }
             }
             true
@@ -1620,8 +1704,8 @@ fn named_types(models: &[(String, SchemaFile)]) -> BTreeSet<(String, String)> {
     let mut out = BTreeSet::new();
     for (_, f) in models {
         let Some(h) = &f.service else { continue };
-        let mut tys: Vec<&str> = Vec::new();
-        let mut add = |fields: &Fields| tys.extend(fields.values().map(|f| f.ty.as_str()));
+        let mut tys: Vec<String> = Vec::new();
+        let mut add = |fields: &Fields| tys.extend(fields.values().map(|f| f.ty.clone()));
         f.types.values().for_each(|t| add(&t.fields));
         f.calls.values().for_each(|c| {
             add(&c.args);
@@ -1633,10 +1717,10 @@ fn named_types(models: &[(String, SchemaFile)]) -> BTreeSet<(String, String)> {
             add(&r.args);
             add(&r.returns);
         });
-        let props: Vec<&str> = f
+        let props: Vec<String> = f
             .nodes
             .values()
-            .flat_map(|n| n.props.values().map(|p| p.ty.as_str()))
+            .flat_map(|n| n.props.values().map(|p| p.ty.clone()))
             .collect();
         tys.extend(props);
         for t in tys {

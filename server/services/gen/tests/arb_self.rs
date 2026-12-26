@@ -16,11 +16,11 @@ use arb::{Arb, ArbConfig, Edit};
 use h7_services_gen::emit::rust::RustOptions;
 use h7_services_gen::lock::{self, Lock};
 use h7_services_gen::{build, generate, ir, load, validate};
-use prost::Message as _;
-use prost_reflect::{DynamicMessage, Value};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
+use prost::Message as _;
+use prost_reflect::{DynamicMessage, ReflectMessage, Value};
 
 /// The whole pipeline on one drawn schema.
 fn check(a: &Arb) {
@@ -32,7 +32,11 @@ fn check(a: &Arb) {
     let lowered = ir::lower(&files).unwrap();
     assert_eq!(lowered, a.ir, "the files lower to another IR");
     let problems = validate::validate(&a.ir);
-    assert!(problems.is_empty(), "{problems:#?}\n{}", arb::show(&a.files));
+    assert!(
+        problems.is_empty(),
+        "{problems:#?}\n{}",
+        arb::show(&a.files)
+    );
 
     // A fresh lock, then a second check changes nothing.
     let dir = tempfile::tempdir().unwrap();
@@ -53,7 +57,10 @@ fn check(a: &Arb) {
     // protox compiles the protos (pool panics otherwise) and they hold every message.
     let pool = arb::pool(&ir);
     for full in arb::messages(&ir) {
-        assert!(pool.get_message_by_name(&full).is_some(), "{full} is missing");
+        assert!(
+            pool.get_message_by_name(&full).is_some(),
+            "{full} is missing"
+        );
     }
 }
 
@@ -197,7 +204,10 @@ fn shapes(a: &Arb, seen: &mut BTreeSet<String>) {
         for m in &s.messages {
             for f in &m.fields {
                 let named = |t: &TypeRef| match t {
-                    TypeRef::Named { service: Some(k), name } => {
+                    TypeRef::Named {
+                        service: Some(k),
+                        name,
+                    } => {
                         let what = if is_enum(k, name) { "enum" } else { "message" };
                         let whose = if *k == s.key { "own" } else { "foreign" };
                         if *k == s.key && *name == m.name {
@@ -211,7 +221,9 @@ fn shapes(a: &Arb, seen: &mut BTreeSet<String>) {
                 let opt = if f.ty.optional { "?" } else { "" };
                 match &f.ty.ty {
                     TypeRef::Scalar(sc) => note(seen, &format!("{}{opt}", sc.as_str())),
-                    TypeRef::Named { .. } => note(seen, &format!("{}{opt}", named(&f.ty.ty).unwrap())),
+                    TypeRef::Named { .. } => {
+                        note(seen, &format!("{}{opt}", named(&f.ty.ty).unwrap()))
+                    }
                     TypeRef::List(i) => match named(i) {
                         Some(n) => note(seen, &format!("list<{n}>")),
                         None => note(seen, "list<scalar>"),
@@ -273,7 +285,10 @@ fn draws_cover_every_shape() {
         want.push(w.to_string());
     }
     let missing: Vec<&String> = want.iter().filter(|w| !seen.contains(*w)).collect();
-    assert!(missing.is_empty(), "never drawn: {missing:?}\nseen: {seen:?}");
+    assert!(
+        missing.is_empty(),
+        "never drawn: {missing:?}\nseen: {seen:?}"
+    );
 }
 
 /// Walks a payload and names the value edges it holds.
