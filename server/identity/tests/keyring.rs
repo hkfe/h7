@@ -93,7 +93,7 @@ fn a_broken_file_is_a_coded_error() {
     .unwrap();
     let err = Keyring::open(home.path()).unwrap_err();
     assert!(matches!(err, IdentityError::BadKeyring { .. }));
-    assert!(err.to_string().starts_with("h7/identity_bad_keyring"));
+    assert_eq!(err.code(), "h7/identity_bad_keyring");
 }
 
 fn write_known(home: &std::path::Path, text: &str) {
@@ -146,15 +146,16 @@ fn a_bad_public_key_with_a_valid_kind_is_a_bad_keyring() {
 }
 
 #[test]
-fn a_file_error_carries_one_code() {
+fn a_file_error_carries_its_code_outside_the_message() {
     let home = tempfile::tempdir().unwrap();
     write_known(
         home.path(),
         &(entry("a", "node", &key(1).to_hex()) + &entry("a", "node", &key(2).to_hex())),
     );
-    let text = Keyring::open(home.path()).unwrap_err().to_string();
-    assert!(text.starts_with("h7/identity_bad_keyring"), "{text}");
-    assert_eq!(text.matches("h7/").count(), 1, "{text}");
+    let err = Keyring::open(home.path()).unwrap_err();
+    assert_eq!(err.code(), "h7/identity_bad_keyring");
+    let text = err.to_string();
+    assert_eq!(text.matches("h7/").count(), 0, "{text}");
 }
 
 #[test]
