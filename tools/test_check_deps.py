@@ -285,6 +285,18 @@ class RustTest(Base):
         tree.write("devtools/other/Cargo.toml", crate("other"))
         self.assertRule(tree.rust(), "R8")
 
+    def test_r8_bench_is_a_standalone_excluded_workspace(self):
+        # devtools/bench is the criterion benches' own workspace, like cargo-fuzz's.
+        tree = self.tree()
+        tree.write("devtools/bench/Cargo.toml", crate("h7-bench", extra="\n[workspace]\n"))
+        self.assertRule(tree.rust(), "R8")
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["devtools/bench"]\n')
+        self.assertEqual(tree.rust(), [])
+        # Its dependencies are still checked.
+        tree.write("devtools/bench/Cargo.toml", crate("h7-bench", 'h7-core = "0.2"\n', "\n[workspace]\n"))
+        self.assertRule(tree.rust(), "R7")
+
     def test_r8_excluded_spike_workspace_is_allowed(self):
         tree = self.tree()
         tree.write("spike/Cargo.toml", '[workspace]\nmembers = ["*"]\nexclude = ["target"]\n')

@@ -11,6 +11,14 @@ publish = false
 name = "h7_e2e"
 path = "src/lib.rs"
 
+# Every test file starts with `#![cfg(feature = "release")]`, so the PR gate
+# compiles only the library and no scenario, and nightly's
+# `cargo test --workspace -- --ignored` finds nothing here either. The
+# release job (layer 3) runs
+# `cargo build -p fake-claude && cargo test -p h7-e2e --features release`.
+[features]
+release = []
+
 # Merged 0.6 crates only: never a 0.5 crate (h7-core, h7-claude, ...).
 # Every crate the release scenarios need is declared here, so a new
 # scenario file does not touch this file.

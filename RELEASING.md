@@ -169,16 +169,17 @@ out, `installers` and `upgrade` included.
 | Job | What it checks | OS | Slice |
 | --- | --- | --- | --- |
 | `nightly-clear` | No open issue in `hkfe/h7` has the label `nightly`; lists them otherwise. | Linux | 5 min |
-| `e2e` | Builds `fake-claude` and runs `cargo test --locked -p h7-e2e -- --ignored`: the whole-app scenarios in `tests/e2e-06`, which link the 0.6 crates in-process and spawn only the fake agent CLIs (the real `h7` and `h7-server` binaries run in `upgrade`). A ref without `tests/e2e-06`, or a run in which no scenario ran, fails with a message saying so; it is never skipped. | Linux, Windows, macOS | 45 min |
+| `e2e` | Builds `fake-claude` and runs `cargo test --locked -p h7-e2e --features release`: the whole-app scenarios in `tests/e2e-06`, which link the 0.6 crates in-process and spawn only the fake agent CLIs (the real `h7` and `h7-server` binaries run in `upgrade`). A ref without `tests/e2e-06`, or a run in which no scenario ran, fails with a message saying so; it is never skipped. | Linux, Windows, macOS | 45 min |
 | `soak` | Every `server/**/soak.sh`, side by side, with `SOAK_MINUTES=20`. None on the ref is a notice, so a green leg can mean no soak ran (the job summary then says `soak: none`). A failing leg uploads the seeds and logs as the artifact `soak-<os>`. | Linux, Windows, macOS | 40 min |
 | `installers` | `install.yml`: the install scripts against a fake release. | Linux, Windows, macOS | its own |
 | `upgrade` | `upgrade.yml`: a source install of the last old-layout release runs `h7 update` to this ref. Runs after `installers` (both name their concurrency group after the caller, so side by side one would cancel the other). | Linux, Windows, macOS | its own |
 | `release-checks` | Green only when every job above passed. *Tag release* reads this check (below). | Linux | 5 min |
 
-**Release-only tests.** The `h7-e2e` tests carry `#[ignore = "nightly"]`
-like every heavy test, but the nightly excludes the crate
-(`--exclude h7-e2e`), so they run here and nowhere else. Keep that
-exclusion: it is how each layer runs each test once.
+**Release-only tests.** Every `h7-e2e` test file starts with
+`#![cfg(feature = "release")]`, and only this job turns the feature on, so
+the scenarios compile and run here and nowhere else. The nightly also
+runs with `--exclude h7-e2e`, which leaves the crate's library out of its
+test build.
 
 **The macOS tests run only here.** `ci` tests on Linux and Windows and
 only builds the macOS targets; nothing before a release tests on macOS,
