@@ -126,9 +126,9 @@ async fn background_syncer_makes_durable_without_flush() {
         for i in 0..5 {
             s.append(&a, ne(&i.to_string())).await.unwrap();
         }
-        run_windows(0).await;
+        run_for(HALF_MS).await;
         assert_eq!(s.durable_head(&a).await.unwrap().0, 0, "before the window");
-        run_windows(1).await;
+        run_for(WINDOW_MS).await;
         assert_eq!(s.durable_head(&a).await.unwrap().0, 5);
     }
     let s = LogStore::open(dir.path(), opts(WINDOW_MS)).unwrap();
