@@ -4,7 +4,8 @@
 // system dialog. Same words in a refusal, as src/state/asks.ts reads them.
 // ../src-tauri/tests/server.rs and server.e2e.test.ts test the real ones.
 
-import type { ClientMessage, ErrorCode, Event, ServerMessage } from "../src/protocol"
+import type { ClientMessage, ErrorCode, Event, ServerMessage, UiLoadResult } from "../src/protocol"
+import { trustedFolder } from "../src/state/trust"
 
 export interface Refused {
   code: ErrorCode
@@ -51,13 +52,6 @@ const LOAD = [
 /** The server's question whether to trust `folder`. */
 export const trustPick = (folder: string): Pick => ({ kind: "pick", title: `Trust ${folder}? ${CLAUDE}`, options: LOAD })
 
-/** The folder `pick` trusts, if it is the server's question. */
-function trusts(pick: Pick): string | undefined {
-  const known = pick.options.length === LOAD.length && LOAD.every((o, i) => pick.options[i]!.label === o.label && pick.options[i]!.description === o.description)
-  if (!known || !pick.title.startsWith("Trust ") || !pick.title.endsWith(`? ${CLAUDE}`)) return undefined
-  return pick.title.slice("Trust ".length, -`? ${CLAUDE}`.length) || undefined
-}
-
 interface Open {
   what: AskEvent
   shown: number
@@ -71,6 +65,7 @@ export class AskGate {
   /** The opens and detaches without a whole answer yet. */
   private readonly opens = new Set<number>()
   private readonly detaches = new Map<number, string>()
+  private readonly loads = new Set<number>()
 
   constructor(private readonly now: () => number) {}
 
@@ -78,6 +73,7 @@ export class AskGate {
   sent(m: ClientMessage) {
     if (m.type === "session.open") this.opens.add(m.id)
     else if (m.type === "session.detach") this.detaches.set(m.id, m.session_id)
+    else if (m.type === "ui.load") this.loads.add(m.id)
   }
 
   /** Learns from a message of the server, before the page gets it. */
@@ -86,6 +82,7 @@ export class AskGate {
       this.opens.delete(message.id)
       this.detaches.delete(message.id)
     } else if (message.type === "ok") {
+      if (this.loads.delete(message.id)) for (const { ui_id, piece } of (message.result as UiLoadResult).pieces) this.heard({ type: "ui", ui_id, piece })
       this.left(this.detaches.get(message.id))
       this.detaches.delete(message.id)
       if (this.opens.has(message.id)) this.opened(message.id, message.result as { session: { session_id: string; cwd: string }; transcript: Event[]; more?: boolean })
@@ -104,7 +101,8 @@ export class AskGate {
       const { ui_id, piece } = message
       if (piece.kind === "answered") this.picks.delete(piece.ui_id)
       if (piece.kind !== "pick") return
-      const folder = trusts(piece)
+      // The page has the core's words (words.test.ts), an agent's question too.
+      const folder = trustedFolder(piece)
       if (folder === undefined) this.picks.delete(ui_id)
       else this.picks.set(ui_id, { what: piece, shown: this.now(), folder })
     }
@@ -247,7 +245,7 @@ export class AskGate {
     if (m.value !== 0) return no("the question has no such option")
     const long = tooLong("folder", pick.folder)
     if (long) return long
-    return { title: "Trust this folder?", text: `${pick.folder}\n\n${CLAUDE}\n\nIt stays trusted from now on.`, yes: "Trust folder", about: JSON.stringify(pick.what) }
+    return { title: "Trust this folder?", text: `${pick.folder}\n\n${pick.what.title.slice(`Trust ${pick.folder}? `.length)}\n\nIt stays trusted from now on.`, yes: "Trust folder", about: JSON.stringify(pick.what) }
   }
 }
 

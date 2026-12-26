@@ -1422,3 +1422,60 @@ staged("the server's question whether to trust a folder comes to the window, and
   expect(kept).toMatch(/[\\/]trusted"/)
   expect(kept).not.toContain("not-trusted")
 })
+
+/** A window on the home screen that has never shown a thread, for `folder`. */
+async function onFirst(stage: Stage, folder: string): Promise<App> {
+  const app = await stage.window()
+  app.folders.choose(folder)
+  return app
+}
+
+/** Answers the question whether to trust `folder`, the only one there, once the server has asked it. */
+async function trusts(app: App, folder: string, yes: boolean) {
+  await until(() => app.asks.picks.length === 1, "the question")
+  expect(app.asks.picks[0]!.folder).toBe(folder)
+  app.asks.trust(app.asks.picks[0]!, yes ? 0 : 1)
+  await until(() => app.asks.picks.length === 0, "the answer")
+}
+
+for (const yes of [true, false]) {
+  staged(`the first folder of a window is asked about before Claude starts there, which has its settings after a ${yes ? "yes" : "no"} ${yes ? "" : "not"}`, async (stage) => {
+    const folder = stage.folder("first")
+    mkdirSync(join(folder, ".h7"))
+    writeFileSync(join(folder, ".h7", "env.toml"), '[vars]\nH7_TEST_FOLDER = "set"\n')
+    writeFileSync(join(folder, "fake-claude.log-env"), "H7_TEST_FOLDER\n")
+    stage.plays("text.jsonl", undefined, folder)
+    const app = await onFirst(stage, folder)
+    app.composer.type("hello")
+    await app.composer.enter()
+    // Nothing runs there yet, and the words wait in the box.
+    expect(app.session.info).toBeUndefined()
+    expect(app.composer.draft.text).toBe("hello")
+    await trusts(app, folder, yes)
+    await app.composer.enter()
+    await over(app, "pong")
+    const env = readFileSync(join(folder, "fake-claude.log"), "utf8").split("\n").filter((line) => line.includes("H7_TEST_FOLDER")).at(-1)
+    expect(env?.includes("set") ?? false).toBe(yes)
+    expect(existsSync(join(stage.home, "trusted.json"))).toBe(yes)
+    // Answered: another window is not asked about it.
+    const next = await onFirst(stage, folder)
+    await next.meet(folder)
+    expect(next.asks.picks).toEqual([])
+  })
+}
+
+staged("Codex asks for the first folder of a window with the message it refuses, and takes it once the folder is trusted", async (stage) => {
+  const fake = join(dirname(SERVER!), `fake-claude${exe}`)
+  const config = join(stage.home, "config.toml")
+  writeFileSync(config, `default_backend = "codex"\n${readFileSync(config, "utf8")}\n[backends.codex]\nenabled = true\nprogram = ${JSON.stringify(fake)}\n`)
+  const folder = stage.folder("first")
+  const app = await onFirst(stage, folder)
+  for (const yes of [false, true]) {
+    app.composer.type("hello codex")
+    await app.composer.enter()
+    await trusts(app, folder, yes)
+    await until(() => app.composer.draft.text === "hello codex", "the words back in the box")
+  }
+  await app.composer.enter()
+  await over(app, "Codex echo: hello codex")
+})

@@ -53,8 +53,10 @@ page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
 from the system's settings, and the app has the variables set there already;
 those of a PowerShell profile are not read. From a terminal the app keeps what
 it has. Either way the folders where `claude` is usually found come last.
+The usual folders are there even before anything is installed in them.
 If `claude` is still not found, and `config.toml` names none, a line over the
-thread says so. A second app started is a second window on the same server.
+thread says so, and what to install. A turn that fails as nobody is signed in
+to Claude Code says to do that in a terminal. A second app started is a second window on the same server.
 
 **Notifications** are the server's (`plugins/notifications`), with or without
 a terminal. The window tells it whether it has the focus and is in sight, when
@@ -120,10 +122,17 @@ was not for it. It stays until the server says that it was answered, and
 says why when an answer did not count; one answered in another window goes.
 A no may say what to do instead; one that says nothing stops the turn, unless
 a subagent asked. The app never offers bypass mode: a thread that is in it
-shows so, and can be taken out of it. The server asks whether to trust a
-folder when a window comes to it from another; about the first folder of a
-window it asks only in the terminal window, and until then the folder stays
-untrusted.
+shows so, and can be taken out of it.
+
+Whether to trust a folder that has Claude settings of its own, or an
+`.h7/env.toml`, is asked before Claude starts there: on the home screen, for
+the folder named under the box, the first one too (`App.meet`, which sends
+`ui.load` as the TUI does at its start). A message is not sent before the
+answer. A yes lasts, and the system's dialog asks for it again. After a no the
+chat works without the folder's settings, and H7 does not ask again until it
+restarts. Codex and other agents run only in a trusted folder, so for them it
+is asked of any folder, with the first message; that comes back into the box,
+to be sent again after a yes.
 
 ## Writing
 
@@ -222,6 +231,7 @@ On now:
 | `session.seen` | this connection is on the thread, and the ask is the oldest open one there: the card on the screen |
 | `window.state` | it is about this window, by the number the server gave the connection |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.load` | the folder is known or picked: the server says what it asks about it |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
 | `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |
 

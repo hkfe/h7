@@ -156,7 +156,11 @@ impl Threads {
                 self.listed(&result["chats"], Threads::chat);
             }
             Some(
-                Asked::Agent | Asked::Choose { .. } | Asked::Close { .. } | Asked::Backend { .. },
+                Asked::Agent
+                | Asked::Load
+                | Asked::Choose { .. }
+                | Asked::Close { .. }
+                | Asked::Backend { .. },
             )
             | None => {}
         }

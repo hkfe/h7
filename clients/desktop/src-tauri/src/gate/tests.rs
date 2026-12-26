@@ -53,7 +53,6 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"session.close","session_id":"s"}),
         json!({"id":2,"type":"session.chip_remove","session_id":"s","chip":1}),
         json!({"id":2,"type":"ui.form.reply","ui_id":"u","rev":"1","op":{"kind":"save"}}),
-        json!({"id":2,"type":"ui.load","cwd":"/a"}),
         json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
         json!({"id":2,"type":"backends.list"}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
@@ -1041,4 +1040,52 @@ fn requests_without_an_answer_are_bounded() {
     }
     gate.heard(&json!({"type":"ok","id":0,"result":{}}), Instant::now());
     passed(&gate, &list(MAX_WAITING));
+}
+
+/// The server asks by itself only on the way to another folder: about the
+/// first one the page has it say so, and the answer passes as after a `ui`.
+#[test]
+fn a_known_folder_is_loaded_and_the_question_that_comes_with_it_answered() {
+    let picked = Arc::new(Picked::default());
+    let folder = if cfg!(windows) { r"C:\first" } else { "/first" };
+    picked.add(folder.into());
+    let mut gate = Gate::new(picked);
+    let at = Instant::now();
+    let load = |cwd: &str| json!({"id":2,"type":"ui.load","cwd":cwd}).to_string();
+    let other = if cfg!(windows) { r"C:\other" } else { "/other" };
+    assert!(forbidden(&gate.check(&load(other), Reach::Page, at)));
+    let title = format!(
+        "Trust {folder}? Its .h7/env.toml would set the PATH and variables Claude runs \
+         with; until then it is not read."
+    );
+    let option = |label: &str, about: &str| json!({"label":label,"description":about});
+    let pieces = json!([
+        {"ui_id":"n","piece":{"kind":"notice","text":"hello","level":"info"}},
+        {"ui_id":"u","piece":{"kind":"pick","title":title,"options":[
+            option("Trust this folder", "load them now and from now on (saved in trusted.json)"),
+            option("Don't load them", "until H7 restarts")]}},
+    ]);
+    let answer = json!({"type":"ok","id":2,"result":{"pieces":pieces}});
+    let reply = json!({"id":3,"type":"ui.reply","ui_id":"u","value":0}).to_string();
+    let later = at + crate::dialogs::GUARD;
+
+    // What answers something else asks nothing.
+    gate.waiting.insert(2, Asked::Other);
+    gate.heard(&answer, at);
+    let verdict = gate.check(&reply, Reach::Page, later);
+    assert!(matches!(verdict, Verdict::Refuse { .. }), "{verdict:?}");
+
+    let Verdict::Pass(request) = gate.check(&load(folder), Reach::Page, at) else {
+        panic!("a known folder is not loaded");
+    };
+    gate.sent(&request);
+    gate.heard(&answer, at);
+    let early = gate.check(&reply, Reach::Page, at);
+    assert!(matches!(early, Verdict::Refuse { .. }), "{early:?}");
+    match gate.check(&reply, Reach::Page, later) {
+        Verdict::Confirm { question, .. } => {
+            assert!(question.text.contains(folder), "{}", question.text);
+        }
+        other => panic!("no dialog: {other:?}"),
+    }
 }

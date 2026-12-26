@@ -45,6 +45,7 @@ const FORWARDED = new Set<string>([
   "session.answer",
   "session.seen",
   "session.set_mode",
+  "ui.load",
   "ui.reply",
   "view.event",
   "window.state",
@@ -200,7 +201,7 @@ interface Connection {
   views: Map<string, Mount>
   /** What it may answer. */
   asks: AskGate
-  /** The folder of the last thread it opened: the server asks about trust only on the way to another. */
+  /** The folder it loaded, or of the last thread it opened: by itself the server asks about trust only on the way to another. */
   folder?: string
   /** The surfaces the page says it draws: a plugin opens no other. */
   surfaces: readonly string[]
@@ -1161,6 +1162,7 @@ export class MockServer {
       if (m.session_id !== undefined && !c.opened.has(m.session_id)) return no("this window has not opened that thread")
       if (!(m.session_id !== undefined && c.sessions.get(m.session_id) === m.cwd) && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     }
+    if (m.type === "ui.load" && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     if (m.type === "command.run") {
       const why = notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined)
       if (why !== undefined) return no(why)
@@ -1281,6 +1283,9 @@ export class MockServer {
         setTimeout(() => this.threads.has(session_id) && this.update(session_id, { mode }))
         return
       }
+      case "ui.load":
+        c.folder = m.cwd
+        return ok({ pieces: this.untrusted.has(m.cwd) ? [{ ui_id: this.trusting(m.cwd), piece: trustPick(m.cwd) }] : [] })
       case "ui.reply": {
         const folder = this.picks.get(m.ui_id)
         if (folder === undefined) return error("not_found", `no pick-list ${m.ui_id}`)

@@ -82,6 +82,12 @@ impl Asks {
         match (message["type"].as_str(), answers) {
             (Some("ok"), Some(Asked::Open)) => self.opened(&message["result"], now),
             (Some("ok"), Some(Asked::Detach(session))) => self.left(session),
+            // Its pieces are what a `ui` message has.
+            (Some("ok"), Some(Asked::Load)) => {
+                for item in list(&message["result"]["pieces"]) {
+                    self.piece(item, now);
+                }
+            }
             (Some("transcript"), Some(Asked::Open)) => self.part(message, now),
             (Some("event"), _) => {
                 let session = message["session_id"].as_str();
