@@ -2,12 +2,16 @@
 //! normalized backend events, its history import and its backend.toml.
 //! Pure: Plan 6B starts the CLI.
 
+mod backend;
 mod catalog;
 pub mod history;
+pub mod keyed;
 pub mod limits;
 mod parse;
 pub mod wire;
 
+pub use backend::{ClaudeBackend, MANIFEST};
+pub use keyed::AgentKeys;
 pub use limits::RateLimits;
 pub use parse::{Parser, content_text};
 pub use wire::HookEvent;
