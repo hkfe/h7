@@ -211,6 +211,21 @@ impl Replica {
     pub fn marks(&self) -> Vec<(Address, Mark)> {
         self.marks.iter().map(|(t, m)| (t.clone(), *m)).collect()
     }
+
+    /// The marks to resume with: every stored mark, plus the genesis mark
+    /// (seq 0) of each thread this replica holds props from but got no
+    /// mark for yet (they came in batches that were not live). Without it
+    /// the server cannot know the replica holds that thread's props, and
+    /// a removal it no longer remembers would leave them stale.
+    pub fn resume_marks(&self) -> Vec<(Address, Mark)> {
+        let mut out = self.marks.clone();
+        for (_, src) in self.props.values() {
+            if let Some(s) = src {
+                out.entry(s.thread.clone()).or_insert_with(|| Mark::genesis(&s.thread));
+            }
+        }
+        out.into_iter().collect()
+    }
 }
 
 /// What a converged replica of `pattern` holds: the tree's client view,
@@ -218,10 +233,10 @@ impl Replica {
 pub fn expected(tree: &StateTree, pattern: &AddrPattern) -> BTreeMap<Key, (Value, Option<Src>)> {
     let mut out = BTreeMap::new();
     for c in tree.subtree(pattern, View::Client) {
-        if let Change::Set { addr, prop, value, src, .. } = c {
-            if !value.is_null() {
-                out.insert((addr.to_string(), prop), (value, src));
-            }
+        if let Change::Set { addr, prop, value, src, .. } = c
+            && !value.is_null()
+        {
+            out.insert((addr.to_string(), prop), (value, src));
         }
     }
     out

@@ -77,7 +77,7 @@ fn value_for(prop: &str, v: u8) -> Value {
     }
     match prop {
         "tokens" => Value::U64(u64::from(v % 5)),
-        "typing" => Value::Bool(v % 2 == 0),
+        "typing" => Value::Bool(v.is_multiple_of(2)),
         _ => Value::from(["a", "b", "c", "d"][usize::from(v) % 4]),
     }
 }
@@ -319,7 +319,7 @@ impl World {
         if s.sub.is_some() {
             return;
         }
-        let marks = s.replica.marks();
+        let marks = s.replica.resume_marks();
         let client_rules = s.client_rules;
         let pattern = s.pattern.clone();
         let mut invalid: Vec<Address> = Vec::new();
@@ -667,7 +667,7 @@ fn fresh_sub(tree: &StateTree, p: &str) -> TreeSub {
 }
 
 fn resume_sub(tree: &StateTree, p: &str, replica: &Replica, chains: &[&Chain<Vec<Op>>]) -> TreeSub {
-    let open = TreeOpen { pattern: pat(p), rules: 1, marks: replica.marks(), resume: true };
+    let open = TreeOpen { pattern: pat(p), rules: 1, marks: replica.resume_marks(), resume: true };
     TreeSub::open(tree, 1, open, &|t, m| chains.iter().any(|c| &c.thread == t && c.valid(m)))
 }
 
@@ -790,5 +790,68 @@ fn an_invalid_mark_still_gets_its_threads_removals() {
     if !first.live {
         catch_up(&mut sub, &tree, &mut replica, 64);
     }
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
+}
+
+/// Bug E: the resume header removes a node by an old tombstone of a
+/// thread that resets (or has no mark); the node was created again since
+/// by a thread whose mark is kept, so its new props were never resent.
+#[test]
+fn a_header_removal_does_not_wipe_a_node_created_again() {
+    let mut tree = StateTree::new(types());
+    let mut t1 = Chain::new(thread(1));
+    let mut t2 = Chain::new(thread(2));
+    let mut t3 = Chain::new(thread(3));
+    let x = format!("{T1}/agent/1");
+    set_at(&mut tree, &mut t1, vec![st(&x, "old")]);
+    let p = "h7://you/laptop/**";
+    let mut sub = fresh_sub(&tree, p);
+    let mut replica = Replica::default();
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    set_at(&mut tree, &mut t3, vec![rm(&x)]);
+    set_at(&mut tree, &mut t2, vec![st(&x, "new")]);
+    catch_up(&mut sub, &tree, &mut replica, 64);
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
+    drop(sub);
+    // thread/3's log forks at #1, so its mark is invalid and it resets.
+    t3.fork(1);
+    t3.push(vec![]);
+    tree.drop_thread(&thread(3));
+    tree.set_position(&thread(3), t3.mark());
+    let mut sub = resume_sub(&tree, p, &replica, &[&t1, &t2, &t3]);
+    let first = sub.next_batch(&tree, 64).unwrap();
+    assert!(!first.full && first.resets.contains(&thread(3)), "{first:?}");
+    replica.apply(&first);
+    if !first.live {
+        catch_up(&mut sub, &tree, &mut replica, 64);
+    }
+    assert_eq!(replica.props, expected(&tree, &pat(p)));
+}
+
+/// Protocol rule the model needs (Plan 12 replica layer): props that came
+/// in batches that were not live have no mark yet; the replica resumes
+/// such a thread from its genesis mark (seq 0), so a removal the server no
+/// longer remembers (here: a restart) turns the resume fresh instead of
+/// leaving the props stale.
+#[test]
+fn a_thread_without_a_mark_resumes_from_its_genesis_mark() {
+    let mut tree = StateTree::new(types());
+    let mut t1 = Chain::new(thread(1));
+    for k in 1..=3 {
+        set_at(&mut tree, &mut t1, vec![st(&format!("{T1}/agent/{k}"), "x")]);
+    }
+    let p = "h7://you/laptop/**";
+    let mut sub = fresh_sub(&tree, p);
+    let mut replica = Replica::default();
+    let b = sub.next_batch(&tree, 1).unwrap();
+    assert!(b.full && !b.live && b.marks.is_empty());
+    replica.apply(&b);
+    drop(sub);
+    set_at(&mut tree, &mut t1, vec![rm(&format!("{T1}/agent/1"))]);
+    let (tree, _) = StateTree::from_image(types(), &tree.image(1), 4096);
+    assert!(replica.marks().is_empty());
+    assert_eq!(replica.resume_marks(), vec![(thread(1), Mark::genesis(&thread(1)))]);
+    let mut sub = resume_sub(&tree, p, &replica, &[&t1]);
+    catch_up(&mut sub, &tree, &mut replica, 64);
     assert_eq!(replica.props, expected(&tree, &pat(p)));
 }
