@@ -14,9 +14,11 @@
 # (.github/scripts/junit_report.py).
 #
 # No test is stopped for time: run time is reported, never limited. A CI
-# test still running after 60 s is reported as slow (in the run output, the
-# timing summary and JUnit) and keeps running. The job's timeout-minutes is
-# only a backstop for a stuck runner, not a test budget.
+# test still running after 60 s is reported as SLOW in the run output, its
+# time is in the timing summary, and it keeps running. A hung test runs
+# until the job's timeout-minutes cancels the job: look for the test's SLOW
+# lines in the log. No profile or override sets terminate-after
+# (tools/test_nextest_config.py checks it).
 
 [profile.default]
 
