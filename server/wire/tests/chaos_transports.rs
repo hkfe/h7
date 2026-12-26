@@ -1201,7 +1201,7 @@ async fn seeded_byte_chaos_between_real_transports() {
     let mut rng = Rng::new(seed);
     for via in vias() {
         let mut rig = Rig::new(via).await;
-        for i in 0..40 {
+        for i in 0..40usize {
             let conn_seed = rng.next_u64();
             let sizes: Vec<usize> = (0..between(&mut rng, 1, 30))
                 .map(|_| random_size(&mut rng).min(300 << 10))
@@ -1724,7 +1724,7 @@ async fn random_faults_soak() {
         workers.spawn(async move {
             let mut rng = Rng::new(seed ^ w.wrapping_mul(0xA076_1D64_78BD_642F));
             let mut rig = Rig::new(via).await;
-            let mut i = 0;
+            let mut i = 0usize;
             while Instant::now() < deadline {
                 let what = format!("seed {seed} worker {w} iteration {i}");
                 // The watchdog covers the fault and the clean exchange.
@@ -1740,7 +1740,7 @@ async fn random_faults_soak() {
     workers.spawn(async move {
         let mut rng = Rng::new(seed ^ 0x5157_4943);
         let mut q = Quic::new().await;
-        let mut i = 0;
+        let mut i = 0usize;
         while Instant::now() < deadline {
             let dir = if below(&mut rng, 2) == 0 {
                 Dir::Up
