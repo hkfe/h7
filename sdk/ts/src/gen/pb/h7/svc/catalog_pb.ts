@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/catalog.proto.
  */
 export const file_h7_svc_catalog: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciNAoGQ2hvaWNlEg0KBXZhbHVlGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkiTwoHQ29tbWFuZBIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhEKCWFyZ3NfaGludBgDIAEoCRIOCgZzb3VyY2UYBCABKAkihQIKBk9wdGlvbhIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEigKBGtpbmQYBCABKA4yGi5oNy5zdmMuY2F0YWxvZy5PcHRpb25LaW5kEicKB2Nob2ljZXMYBSADKAsyFi5oNy5zdmMuY2F0YWxvZy5DaG9pY2USEgoFdmFsdWUYBiABKAlIAIgBARIUCgdkZWZhdWx0GAcgASgJSAGIAQESDwoHZW5hYmxlZBgIIAEoCBITCgZyZWFzb24YCSABKAlIAogBARIOCgZzb3VyY2UYCiABKAlCCAoGX3ZhbHVlQgoKCF9kZWZhdWx0QgkKB19yZWFzb24izgEKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCwoJX3Byb3ZpZGVyQggKBl9tb2RlbCINCgtTZWxlY3RSZXBseSInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5ImIKC0NhdGFsb2dOb2RlEikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIoCghzZXR0aW5ncxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiJiCgtDYXRhbG9nVmlldxIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24i4QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ci4QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ciXQoMUHJvdmlkZXJOb2RlEg0KBWxhYmVsGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEwoGcmVhc29uGAMgASgJSACIAQESDQoFb3JkZXIYBCABKA1CCQoHX3JlYXNvbiJdCgxQcm92aWRlclZpZXcSDQoFbGFiZWwYASABKAkSDwoHZW5hYmxlZBgCIAEoCBITCgZyZWFzb24YAyABKAlIAIgBARINCgVvcmRlchgEIAEoDUIJCgdfcmVhc29uIp0BCg1TZWxlY3Rpb25Ob2RlEhAKCHByb3ZpZGVyGAEgASgJEg0KBW1vZGVsGAIgASgJEjsKB29wdGlvbnMYAyADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3Rpb25Ob2RlLk9wdGlvbnNFbnRyeRouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASKdAQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiMwoWQ2F0YWxvZ0JhZFZhbHVlRGV0YWlscxIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI0ChZDYXRhbG9nRGlzYWJsZWREZXRhaWxzEgoKAmlkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSIpChtDYXRhbG9nVW5rbm93bk9wdGlvbkRldGFpbHMSCgoCaWQYASABKAkqhwEKCk9wdGlvbktpbmQSGwoXT1BUSU9OX0tJTkRfVU5TUEVDSUZJRUQQABIWChJPUFRJT05fS0lORF9DSE9JQ0UQARIWChJPUFRJT05fS0lORF9UT0dHTEUQAhIUChBPUFRJT05fS0lORF9URVhUEAMSFgoST1BUSU9OX0tJTkRfTlVNQkVSEAQyjAEKB0NhdGFsb2cSRAoGU2VsZWN0Eh0uaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdBobLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcGx5EjsKA1NldBIaLmg3LnN2Yy5jYXRhbG9nLlNldFJlcXVlc3QaGC5oNy5zdmMuY2F0YWxvZy5TZXRSZXBseWIGcHJvdG8z");
+  fileDesc("ChRoNy9zdmMvY2F0YWxvZy5wcm90bxIOaDcuc3ZjLmNhdGFsb2ciNAoGQ2hvaWNlEg0KBXZhbHVlGAEgASgJEg0KBWxhYmVsGAIgASgJEgwKBGhlbHAYAyABKAkiTwoHQ29tbWFuZBIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhEKCWFyZ3NfaGludBgDIAEoCRIOCgZzb3VyY2UYBCABKAkihQIKBk9wdGlvbhIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRoZWxwGAMgASgJEigKBGtpbmQYBCABKA4yGi5oNy5zdmMuY2F0YWxvZy5PcHRpb25LaW5kEicKB2Nob2ljZXMYBSADKAsyFi5oNy5zdmMuY2F0YWxvZy5DaG9pY2USEgoFdmFsdWUYBiABKAlIAIgBARIUCgdkZWZhdWx0GAcgASgJSAGIAQESDwoHZW5hYmxlZBgIIAEoCBITCgZyZWFzb24YCSABKAlIAogBARIOCgZzb3VyY2UYCiABKAlCCAoGX3ZhbHVlQgoKCF9kZWZhdWx0QgkKB19yZWFzb24izgEKDVNlbGVjdFJlcXVlc3QSDgoGdGhyZWFkGAEgASgJEhUKCHByb3ZpZGVyGAIgASgJSACIAQESEgoFbW9kZWwYAyABKAlIAYgBARI7CgdvcHRpb25zGAQgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdC5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAFCCwoJX3Byb3ZpZGVyQggKBl9tb2RlbCINCgtTZWxlY3RSZXBseSInCgpTZXRSZXF1ZXN0EgoKAmlkGAEgASgJEg0KBXZhbHVlGAIgASgJIgoKCFNldFJlcGx5IkUKGFNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQiGAoWU2V0UGx1Z2luQ29tbWFuZHNSZXBseSJCChdTZXRQbHVnaW5PcHRpb25zUmVxdWVzdBInCgdvcHRpb25zGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uIhcKFVNldFBsdWdpbk9wdGlvbnNSZXBseSI9ChBDb21tYW5kc1NldEV2ZW50EikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZCI8ChBTZXR0aW5nc1NldEV2ZW50EigKCHNldHRpbmdzGAEgAygLMhYuaDcuc3ZjLmNhdGFsb2cuT3B0aW9uImIKC0NhdGFsb2dOb2RlEikKCGNvbW1hbmRzGAEgAygLMhcuaDcuc3ZjLmNhdGFsb2cuQ29tbWFuZBIoCghzZXR0aW5ncxgCIAMoCzIWLmg3LnN2Yy5jYXRhbG9nLk9wdGlvbiJiCgtDYXRhbG9nVmlldxIpCghjb21tYW5kcxgBIAMoCzIXLmg3LnN2Yy5jYXRhbG9nLkNvbW1hbmQSKAoIc2V0dGluZ3MYAiADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24i4QEKCU1vZGVsTm9kZRINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ci4QEKCU1vZGVsVmlldxINCgVsYWJlbBgBIAEoCRIMCgRoZWxwGAIgASgJEicKB29wdGlvbnMYAyADKAsyFi5oNy5zdmMuY2F0YWxvZy5PcHRpb24SDwoHZGVmYXVsdBgEIAEoCBINCgVvcmRlchgFIAEoDRITCgZoaWRkZW4YBiABKAhIAIgBARITCgZpbWFnZXMYByABKAhIAYgBARIbCg5jb250ZXh0X3dpbmRvdxgIIAEoDUgCiAEBQgkKB19oaWRkZW5CCQoHX2ltYWdlc0IRCg9fY29udGV4dF93aW5kb3ciXQoMUHJvdmlkZXJOb2RlEg0KBWxhYmVsGAEgASgJEg8KB2VuYWJsZWQYAiABKAgSEwoGcmVhc29uGAMgASgJSACIAQESDQoFb3JkZXIYBCABKA1CCQoHX3JlYXNvbiJdCgxQcm92aWRlclZpZXcSDQoFbGFiZWwYASABKAkSDwoHZW5hYmxlZBgCIAEoCBITCgZyZWFzb24YAyABKAlIAIgBARINCgVvcmRlchgEIAEoDUIJCgdfcmVhc29uIp0BCg1TZWxlY3Rpb25Ob2RlEhAKCHByb3ZpZGVyGAEgASgJEg0KBW1vZGVsGAIgASgJEjsKB29wdGlvbnMYAyADKAsyKi5oNy5zdmMuY2F0YWxvZy5TZWxlY3Rpb25Ob2RlLk9wdGlvbnNFbnRyeRouCgxPcHRpb25zRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASKdAQoNU2VsZWN0aW9uVmlldxIQCghwcm92aWRlchgBIAEoCRINCgVtb2RlbBgCIAEoCRI7CgdvcHRpb25zGAMgAygLMiouaDcuc3ZjLmNhdGFsb2cuU2VsZWN0aW9uVmlldy5PcHRpb25zRW50cnkaLgoMT3B0aW9uc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiMwoWQ2F0YWxvZ0JhZFZhbHVlRGV0YWlscxIKCgJpZBgBIAEoCRINCgV2YWx1ZRgCIAEoCSI0ChZDYXRhbG9nRGlzYWJsZWREZXRhaWxzEgoKAmlkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSIpChtDYXRhbG9nVW5rbm93bk9wdGlvbkRldGFpbHMSCgoCaWQYASABKAkqhwEKCk9wdGlvbktpbmQSGwoXT1BUSU9OX0tJTkRfVU5TUEVDSUZJRUQQABIWChJPUFRJT05fS0lORF9DSE9JQ0UQARIWChJPUFRJT05fS0lORF9UT0dHTEUQAhIUChBPUFRJT05fS0lORF9URVhUEAMSFgoST1BUSU9OX0tJTkRfTlVNQkVSEAQy1wIKB0NhdGFsb2cSRAoGU2VsZWN0Eh0uaDcuc3ZjLmNhdGFsb2cuU2VsZWN0UmVxdWVzdBobLmg3LnN2Yy5jYXRhbG9nLlNlbGVjdFJlcGx5EjsKA1NldBIaLmg3LnN2Yy5jYXRhbG9nLlNldFJlcXVlc3QaGC5oNy5zdmMuY2F0YWxvZy5TZXRSZXBseRJlChFTZXRQbHVnaW5Db21tYW5kcxIoLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVxdWVzdBomLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbkNvbW1hbmRzUmVwbHkSYgoQU2V0UGx1Z2luT3B0aW9ucxInLmg3LnN2Yy5jYXRhbG9nLlNldFBsdWdpbk9wdGlvbnNSZXF1ZXN0GiUuaDcuc3ZjLmNhdGFsb2cuU2V0UGx1Z2luT3B0aW9uc1JlcGx5YgZwcm90bzM");
 
 /**
  * One value a choice Option can take.
@@ -270,6 +270,116 @@ export const SetReplySchema: GenMessage<SetReply> = /*@__PURE__*/
   messageDesc(file_h7_svc_catalog, 6);
 
 /**
+ * Arguments of `set_plugin_commands`.
+ *
+ * @generated from message h7.svc.catalog.SetPluginCommandsRequest
+ */
+export type SetPluginCommandsRequest = Message<"h7.svc.catalog.SetPluginCommandsRequest"> & {
+  /**
+   * @generated from field: repeated h7.svc.catalog.Command commands = 1;
+   */
+  commands: Command[];
+};
+
+/**
+ * Describes the message h7.svc.catalog.SetPluginCommandsRequest.
+ * Use `create(SetPluginCommandsRequestSchema)` to create a new message.
+ */
+export const SetPluginCommandsRequestSchema: GenMessage<SetPluginCommandsRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 7);
+
+/**
+ * Reply of `set_plugin_commands`.
+ *
+ * @generated from message h7.svc.catalog.SetPluginCommandsReply
+ */
+export type SetPluginCommandsReply = Message<"h7.svc.catalog.SetPluginCommandsReply"> & {
+};
+
+/**
+ * Describes the message h7.svc.catalog.SetPluginCommandsReply.
+ * Use `create(SetPluginCommandsReplySchema)` to create a new message.
+ */
+export const SetPluginCommandsReplySchema: GenMessage<SetPluginCommandsReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 8);
+
+/**
+ * Arguments of `set_plugin_options`.
+ *
+ * @generated from message h7.svc.catalog.SetPluginOptionsRequest
+ */
+export type SetPluginOptionsRequest = Message<"h7.svc.catalog.SetPluginOptionsRequest"> & {
+  /**
+   * @generated from field: repeated h7.svc.catalog.Option options = 1;
+   */
+  options: Option[];
+};
+
+/**
+ * Describes the message h7.svc.catalog.SetPluginOptionsRequest.
+ * Use `create(SetPluginOptionsRequestSchema)` to create a new message.
+ */
+export const SetPluginOptionsRequestSchema: GenMessage<SetPluginOptionsRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 9);
+
+/**
+ * Reply of `set_plugin_options`.
+ *
+ * @generated from message h7.svc.catalog.SetPluginOptionsReply
+ */
+export type SetPluginOptionsReply = Message<"h7.svc.catalog.SetPluginOptionsReply"> & {
+};
+
+/**
+ * Describes the message h7.svc.catalog.SetPluginOptionsReply.
+ * Use `create(SetPluginOptionsReplySchema)` to create a new message.
+ */
+export const SetPluginOptionsReplySchema: GenMessage<SetPluginOptionsReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 10);
+
+/**
+ * The commands list changed. It holds the whole merged list, never a partial
+ * change. The catalog service writes it to its own service log (the Plan 7 host
+ * own_log), from which the replicator rebuilds catalog/main.commands on restart.
+ *
+ * @generated from message h7.svc.catalog.CommandsSetEvent
+ */
+export type CommandsSetEvent = Message<"h7.svc.catalog.CommandsSetEvent"> & {
+  /**
+   * @generated from field: repeated h7.svc.catalog.Command commands = 1;
+   */
+  commands: Command[];
+};
+
+/**
+ * Describes the message h7.svc.catalog.CommandsSetEvent.
+ * Use `create(CommandsSetEventSchema)` to create a new message.
+ */
+export const CommandsSetEventSchema: GenMessage<CommandsSetEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 11);
+
+/**
+ * The settings list changed. It holds the whole merged list, never a partial
+ * change. The catalog service writes it to its own service log (the Plan 7 host
+ * own_log), from which the replicator rebuilds catalog/main.settings on restart.
+ *
+ * @generated from message h7.svc.catalog.SettingsSetEvent
+ */
+export type SettingsSetEvent = Message<"h7.svc.catalog.SettingsSetEvent"> & {
+  /**
+   * @generated from field: repeated h7.svc.catalog.Option settings = 1;
+   */
+  settings: Option[];
+};
+
+/**
+ * Describes the message h7.svc.catalog.SettingsSetEvent.
+ * Use `create(SettingsSetEventSchema)` to create a new message.
+ */
+export const SettingsSetEventSchema: GenMessage<SettingsSetEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_catalog, 12);
+
+/**
  * The machine's catalog, at h7://<owner>/<node>/catalog/main. The server
  * always writes a whole list (no partial merges).
  *
@@ -296,7 +406,7 @@ export type CatalogNode = Message<"h7.svc.catalog.CatalogNode"> & {
  * Use `create(CatalogNodeSchema)` to create a new message.
  */
 export const CatalogNodeSchema: GenMessage<CatalogNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 7);
+  messageDesc(file_h7_svc_catalog, 13);
 
 /**
  * What clients see of `Catalog`: its replicated properties.
@@ -324,7 +434,7 @@ export type CatalogView = Message<"h7.svc.catalog.CatalogView"> & {
  * Use `create(CatalogViewSchema)` to create a new message.
  */
 export const CatalogViewSchema: GenMessage<CatalogView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 8);
+  messageDesc(file_h7_svc_catalog, 14);
 
 /**
  * One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
@@ -397,7 +507,7 @@ export type ModelNode = Message<"h7.svc.catalog.ModelNode"> & {
  * Use `create(ModelNodeSchema)` to create a new message.
  */
 export const ModelNodeSchema: GenMessage<ModelNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 9);
+  messageDesc(file_h7_svc_catalog, 15);
 
 /**
  * What clients see of `Model`: its replicated properties.
@@ -467,7 +577,7 @@ export type ModelView = Message<"h7.svc.catalog.ModelView"> & {
  * Use `create(ModelViewSchema)` to create a new message.
  */
 export const ModelViewSchema: GenMessage<ModelView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 10);
+  messageDesc(file_h7_svc_catalog, 16);
 
 /**
  * One provider, at h7://<owner>/<node>/catalog/main/provider/<id>. The server
@@ -510,7 +620,7 @@ export type ProviderNode = Message<"h7.svc.catalog.ProviderNode"> & {
  * Use `create(ProviderNodeSchema)` to create a new message.
  */
 export const ProviderNodeSchema: GenMessage<ProviderNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 11);
+  messageDesc(file_h7_svc_catalog, 17);
 
 /**
  * What clients see of `Provider`: its replicated properties.
@@ -552,7 +662,7 @@ export type ProviderView = Message<"h7.svc.catalog.ProviderView"> & {
  * Use `create(ProviderViewSchema)` to create a new message.
  */
 export const ProviderViewSchema: GenMessage<ProviderView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 12);
+  messageDesc(file_h7_svc_catalog, 18);
 
 /**
  * A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
@@ -590,7 +700,7 @@ export type SelectionNode = Message<"h7.svc.catalog.SelectionNode"> & {
  * Use `create(SelectionNodeSchema)` to create a new message.
  */
 export const SelectionNodeSchema: GenMessage<SelectionNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 13);
+  messageDesc(file_h7_svc_catalog, 19);
 
 /**
  * What clients see of `Selection`: its replicated properties.
@@ -625,7 +735,7 @@ export type SelectionView = Message<"h7.svc.catalog.SelectionView"> & {
  * Use `create(SelectionViewSchema)` to create a new message.
  */
 export const SelectionViewSchema: GenMessage<SelectionView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 14);
+  messageDesc(file_h7_svc_catalog, 20);
 
 /**
  * Details of `h7/catalog_bad_value`.
@@ -649,7 +759,7 @@ export type CatalogBadValueDetails = Message<"h7.svc.catalog.CatalogBadValueDeta
  * Use `create(CatalogBadValueDetailsSchema)` to create a new message.
  */
 export const CatalogBadValueDetailsSchema: GenMessage<CatalogBadValueDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 15);
+  messageDesc(file_h7_svc_catalog, 21);
 
 /**
  * Details of `h7/catalog_disabled`.
@@ -673,7 +783,7 @@ export type CatalogDisabledDetails = Message<"h7.svc.catalog.CatalogDisabledDeta
  * Use `create(CatalogDisabledDetailsSchema)` to create a new message.
  */
 export const CatalogDisabledDetailsSchema: GenMessage<CatalogDisabledDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 16);
+  messageDesc(file_h7_svc_catalog, 22);
 
 /**
  * Details of `h7/catalog_unknown_option`.
@@ -692,7 +802,7 @@ export type CatalogUnknownOptionDetails = Message<"h7.svc.catalog.CatalogUnknown
  * Use `create(CatalogUnknownOptionDetailsSchema)` to create a new message.
  */
 export const CatalogUnknownOptionDetailsSchema: GenMessage<CatalogUnknownOptionDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_catalog, 17);
+  messageDesc(file_h7_svc_catalog, 23);
 
 /**
  * How a client draws an Option and what its value holds.
@@ -760,6 +870,43 @@ export const Catalog: GenService<{
     methodKind: "unary";
     input: typeof SetRequestSchema;
     output: typeof SetReplySchema;
+  },
+  /**
+   * Replaces the calling plugin's whole contribution to the commands list. The
+   * server sets each command's source to plugin:<name> from the caller's verified
+   * grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+   * It refuses a list with a duplicate name with h7/catalog_bad_value. The
+   * server then writes the whole merged commands list again as one commands_set
+   * event, never a partial change. Both plugin calls share the tool
+   * catalog:plugin, so one grant lets a plugin feed its commands and settings.
+   *
+   * @generated from rpc h7.svc.catalog.Catalog.SetPluginCommands
+   */
+  setPluginCommands: {
+    methodKind: "unary";
+    input: typeof SetPluginCommandsRequestSchema;
+    output: typeof SetPluginCommandsReplySchema;
+  },
+  /**
+   * Replaces the calling plugin's whole contribution to the settings list. The
+   * server sets each option's source to plugin:<name> from the caller's verified
+   * grant, whatever the list says; a caller that is not a plugin gets h7/denied.
+   * The server ignores each option's value: it fills value from the plugin's
+   * stored settings (<home>/plugins/<name>/settings.toml), so the settings form
+   * has one source of truth. It refuses a list with a duplicate id, a disabled
+   * option with no reason, a choice option with no choices, or a default that is
+   * not one of its choices, with h7/catalog_bad_value. The server then writes
+   * the whole merged settings list again as one settings_set event, never a
+   * partial change. Both plugin calls
+   * share the tool catalog:plugin, so one grant lets a plugin feed its commands
+   * and settings.
+   *
+   * @generated from rpc h7.svc.catalog.Catalog.SetPluginOptions
+   */
+  setPluginOptions: {
+    methodKind: "unary";
+    input: typeof SetPluginOptionsRequestSchema;
+    output: typeof SetPluginOptionsReplySchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_h7_svc_catalog, 0);

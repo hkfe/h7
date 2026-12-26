@@ -42,4 +42,26 @@ export class CatalogClient {
     const reply = await this.transport.call(SERVICE, "set", toBinary(pb.SetRequestSchema, create(pb.SetRequestSchema, request)));
     return fromBinary(pb.SetReplySchema, reply);
   }
+
+  /** Replaces the calling plugin's whole contribution to the commands list. The server sets each command's source to plugin:<name> from the caller's verified grant, whatever the list says; a caller that is not a plugin gets h7/denied. It refuses a list with a duplicate name with h7/catalog_bad_value. The server then writes the whole merged commands list again as one commands_set event, never a partial change. Both plugin calls share the tool catalog:plugin, so one grant lets a plugin feed its commands and settings. Needs `catalog:plugin`. Errors: h7/catalog_bad_value. */
+  async setPluginCommands(request: MessageInitShape<typeof pb.SetPluginCommandsRequestSchema>): Promise<pb.SetPluginCommandsReply> {
+    const reply = await this.transport.call(SERVICE, "set_plugin_commands", toBinary(pb.SetPluginCommandsRequestSchema, create(pb.SetPluginCommandsRequestSchema, request)));
+    return fromBinary(pb.SetPluginCommandsReplySchema, reply);
+  }
+
+  /** Replaces the calling plugin's whole contribution to the settings list. The server sets each option's source to plugin:<name> from the caller's verified grant, whatever the list says; a caller that is not a plugin gets h7/denied. The server ignores each option's value: it fills value from the plugin's stored settings (<home>/plugins/<name>/settings.toml), so the settings form has one source of truth. It refuses a list with a duplicate id, a disabled option with no reason, a choice option with no choices, or a default that is not one of its choices, with h7/catalog_bad_value. The server then writes the whole merged settings list again as one settings_set event, never a partial change. Both plugin calls share the tool catalog:plugin, so one grant lets a plugin feed its commands and settings. Needs `catalog:plugin`. Errors: h7/catalog_bad_value. */
+  async setPluginOptions(request: MessageInitShape<typeof pb.SetPluginOptionsRequestSchema>): Promise<pb.SetPluginOptionsReply> {
+    const reply = await this.transport.call(SERVICE, "set_plugin_options", toBinary(pb.SetPluginOptionsRequestSchema, create(pb.SetPluginOptionsRequestSchema, request)));
+    return fromBinary(pb.SetPluginOptionsReplySchema, reply);
+  }
+
+  /** The commands list changed. It holds the whole merged list, never a partial change. The catalog service writes it to its own service log (the Plan 7 host own_log), from which the replicator rebuilds catalog/main.commands on restart. */
+  onCommandsSet(fn: (event: pb.CommandsSetEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "commands_set", (payload) => fn(fromBinary(pb.CommandsSetEventSchema, payload)));
+  }
+
+  /** The settings list changed. It holds the whole merged list, never a partial change. The catalog service writes it to its own service log (the Plan 7 host own_log), from which the replicator rebuilds catalog/main.settings on restart. */
+  onSettingsSet(fn: (event: pb.SettingsSetEvent) => void): () => void {
+    return this.transport.subscribe(SERVICE, "settings_set", (payload) => fn(fromBinary(pb.SettingsSetEventSchema, payload)));
+  }
 }
