@@ -225,8 +225,12 @@ fn a_root_create_is_checked_against_the_senders_grant() {
     let g = grants();
     let t = a("h7://you/laptop/thread/1");
     let caller = root();
-    let (from, v) = sender(&g, "h7://you/laptop/system/threads", &[caller.clone()]);
-    assert!(check_create(&t, &[caller.clone()], false, &from, Some(&v)).is_ok());
+    let (from, v) = sender(
+        &g,
+        "h7://you/laptop/system/threads",
+        std::slice::from_ref(&caller),
+    );
+    assert!(check_create(&t, std::slice::from_ref(&caller), false, &from, Some(&v)).is_ok());
     let wider = Limits {
         token_budget: Some(10_000_000),
         ..caller.clone()
