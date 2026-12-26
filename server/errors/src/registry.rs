@@ -826,72 +826,14 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "chmod 600 the vault file",
         doc: "H7 refuses a vault other users can read.",
     },
-    // Gateway (Plan 7, gateway/src/error.rs CODES; h7/busy is above).
+    // Gateway codes that never leave the server (gateway/src/error.rs CODES;
+    // h7/busy is above). The client-visible gateway and prompt codes are
+    // declared in server/services/schema/gateway.toml.
     ErrorSpec {
         code: Code::new("h7/gateway_bad_request"),
         title: "The client sent something the server does not understand",
         next: "update the client: it sent something this server does not understand",
         doc: "A request could not be decoded or is not valid here.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_unknown_remote"),
-        title: "No such remote",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The client named a remote the schema does not declare.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_wrong_direction"),
-        title: "A remote used the wrong way",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The remote exists but goes the other way.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_no_handler"),
-        title: "Nothing answers this remote",
-        next: "the service that answers it is not running; check /plugin or server.log",
-        doc: "No running service handles the remote.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_granted"),
-        title: "The grant does not allow this",
-        next: "ask for a grant that names this tool",
-        doc: "The client's grant does not cover the call.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_too_many_subs"),
-        title: "Too many subscriptions",
-        next: "close subscriptions you no longer draw",
-        doc: "A connection holds a bounded number of subscriptions.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_already_attached"),
-        title: "Already attached",
-        next: "attach once per connection",
-        doc: "A connection attaches once.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_attached"),
-        title: "Not attached",
-        next: "open the attach stream before firing remote events",
-        doc: "Remote events need an attached connection.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_answered"),
-        title: "The prompt was already answered",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "Another client answered the prompt first.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_expired"),
-        title: "The prompt timed out",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt closed before an answer came.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_unknown"),
-        title: "No such open prompt",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt is not open (it never was, or it closed).",
     },
     ErrorSpec {
         code: Code::new("h7/gateway_client_gone"),

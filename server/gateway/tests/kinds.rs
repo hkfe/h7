@@ -1,0 +1,231 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! Plan 8 Task 15: the node types generated from server/services/schema,
+//! the tree's own log kinds, and the client-protocol Value.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bytes::Bytes;
+use h7_gateway::kinds::{
+    DEFAULT_PROMPT_TIMEOUT_MS, KINDS, TreeKinds, node_types, value_from_pb, value_to_pb,
+};
+use h7_kernel::Address;
+use h7_services_api::{pb, registry};
+use h7_statetree::derive::{Deriver, Derivers};
+use h7_statetree::replicator::{Replicator, ReplicatorConfig};
+use h7_statetree::schema::{Lifetime, Visibility};
+use h7_statetree::source::MemSource;
+use h7_statetree::traits::TreeRead;
+use h7_statetree::{Value, ValueKind};
+use prost::Message;
+
+fn a(s: &str) -> Address {
+    s.parse().unwrap()
+}
+
+#[test]
+fn the_schema_node_types_are_generated() {
+    let t = node_types().unwrap();
+    assert_eq!(
+        t.iter().count(),
+        registry::NODES.len(),
+        "every service's nodes, not only tree's"
+    );
+    for n in registry::NODES {
+        assert!(t.for_name(n.node).is_some(), "{} is missing", n.node);
+    }
+    let thread = t.for_kind("thread").unwrap();
+    assert_eq!(thread.name, "Thread");
+    let sid = thread.prop("session_id").unwrap();
+    assert_eq!(sid.visibility, Visibility::ServerOnly);
+    assert!(thread.prop("tokens").unwrap().coalesce);
+    assert_eq!(thread.prop("updated_ms").unwrap().kind, ValueKind::Time);
+    assert_eq!(t.for_kind("client").unwrap().lifetime, Lifetime::Ephemeral);
+    assert_eq!(
+        t.for_kind("prompt").unwrap().prop("choices").unwrap().kind,
+        ValueKind::List
+    );
+    assert_eq!(
+        t.for_kind("view").unwrap().prop("body").unwrap().kind,
+        ValueKind::Any
+    );
+    assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
+    assert_eq!(
+        t.for_addr(&a("h7://you/laptop/thread/1/agent/2/agent/3"))
+            .unwrap()
+            .name,
+        "Agent",
+        "a path is an address suffix"
+    );
+    assert_eq!(
+        t.for_addr(&a("h7://you/laptop/plugin/board/view/main"))
+            .unwrap()
+            .name,
+        "View"
+    );
+}
+
+#[test]
+fn the_tree_kinds_are_plan_5_log_kinds() {
+    assert_eq!(TreeKinds.kinds(), &KINDS[..]);
+    assert_eq!(TreeKinds.name(), "h7_gateway::kinds::TreeKinds");
+    for k in KINDS {
+        let e =
+            registry::event_by_log_kind(k).unwrap_or_else(|| panic!("{k} is not a logged event"));
+        assert_eq!(e.service, "tree");
+    }
+}
+
+#[test]
+fn values_round_trip_through_the_client_protocol() {
+    let mut m = BTreeMap::new();
+    m.insert(
+        "k".to_owned(),
+        Value::List(vec![Value::U64(1), Value::Str("x".into())]),
+    );
+    for v in [
+        Value::Null,
+        Value::Bool(false),
+        Value::I64(-3),
+        Value::U64(0),
+        Value::U64(3),
+        Value::F64(0.5),
+        Value::Str(String::new()),
+        Value::Str("s".into()),
+        Value::Bytes(Bytes::from_static(b"b")),
+        Value::Addr(a("h7://you/laptop/thread/1")),
+        Value::Time(9),
+        Value::List(Vec::new()),
+        Value::Map(BTreeMap::new()),
+        Value::Map(m),
+    ] {
+        let pbv = value_to_pb(&v);
+        let back = pb::tree::Value::decode(pbv.encode_to_vec().as_slice()).unwrap();
+        assert_eq!(value_from_pb(&back), v);
+    }
+    let bad = pb::tree::Value {
+        addr: Some("not an address".into()),
+        ..Default::default()
+    };
+    assert_eq!(value_from_pb(&bad), Value::Null);
+}
+
+async fn derived(entries: &[(&str, Vec<u8>, u64)]) -> Replicator {
+    let src = MemSource::new();
+    let t = a("h7://you/laptop/thread/1");
+    for (kind, payload, time) in entries {
+        src.append(&t, kind, payload.clone(), *time);
+    }
+    let mut d = Derivers::new();
+    d.add(Arc::new(TreeKinds));
+    let rep = Replicator::new(node_types().unwrap(), d, src, ReplicatorConfig::default());
+    rep.appended(&t);
+    rep.drain().await.unwrap();
+    assert_eq!(rep.stats().errors, 0, "{:?}", rep.stats().last_error);
+    rep
+}
+
+#[tokio::test]
+async fn prompts_open_and_close_from_the_log() {
+    let open = pb::tree::PromptOpenEvent {
+        id: "p1".into(),
+        question: "Allow?".into(),
+        choices: vec!["yes".into(), "no".into()],
+        timeout_ms: None,
+    };
+    let closed = pb::tree::PromptClosedEvent {
+        id: "p1".into(),
+        outcome: "answered".into(),
+        answer: Some("yes".into()),
+        by: Some("h7://you/laptop/client/tui-1".into()),
+    };
+    let rep = derived(&[("tree.prompt_open", open.encode_to_vec(), 1000)]).await;
+    let p = a("h7://you/laptop/thread/1/prompt/p1");
+    {
+        let tree = rep.read();
+        assert_eq!(tree.get(&p, "status"), Some(&Value::from("open")));
+        assert_eq!(
+            tree.get(&p, "deadline_ms"),
+            Some(&Value::Time(1000 + DEFAULT_PROMPT_TIMEOUT_MS))
+        );
+        assert_eq!(
+            tree.get(&p, "choices"),
+            Some(&Value::List(vec!["yes".into(), "no".into()]))
+        );
+    }
+    let rep = derived(&[
+        ("tree.prompt_open", open.encode_to_vec(), 1000),
+        ("tree.prompt_closed", closed.encode_to_vec(), 2000),
+    ])
+    .await;
+    let tree = rep.read();
+    assert_eq!(tree.get(&p, "status"), Some(&Value::from("answered")));
+    assert_eq!(tree.get(&p, "answer"), Some(&Value::from("yes")));
+    assert_eq!(
+        tree.get(&p, "answered_by"),
+        Some(&Value::Addr(a("h7://you/laptop/client/tui-1")))
+    );
+}
+
+#[tokio::test]
+async fn a_prompt_timeout_sets_the_deadline() {
+    let open = pb::tree::PromptOpenEvent {
+        id: "p2".into(),
+        question: "Go?".into(),
+        choices: Vec::new(),
+        timeout_ms: Some(30),
+    };
+    let rep = derived(&[("tree.prompt_open", open.encode_to_vec(), 100)]).await;
+    let tree = rep.read();
+    assert_eq!(
+        tree.get(&a("h7://you/laptop/thread/1/prompt/p2"), "deadline_ms"),
+        Some(&Value::Time(130))
+    );
+}
+
+#[tokio::test]
+async fn notices_and_views_come_and_go() {
+    let notice = pb::tree::NoticeEvent {
+        id: "n1".into(),
+        level: "warn".into(),
+        code: "h7/x".into(),
+        message: "m".into(),
+        next: "do".into(),
+    };
+    let cleared = pb::tree::NoticeClearedEvent { id: "n1".into() };
+    let view = pb::tree::ViewSetEvent {
+        surface: "main".into(),
+        title: "Board".into(),
+        body: Some(value_to_pb(&Value::U64(4))),
+    };
+    let rep = derived(&[
+        ("tree.notice", notice.encode_to_vec(), 5),
+        ("tree.view_set", view.encode_to_vec(), 6),
+    ])
+    .await;
+    {
+        let tree = rep.read();
+        assert_eq!(
+            tree.get(&a("h7://you/laptop/thread/1/notice/n1"), "at_ms"),
+            Some(&Value::Time(5))
+        );
+        assert_eq!(
+            tree.get(&a("h7://you/laptop/thread/1/view/main"), "body"),
+            Some(&Value::U64(4))
+        );
+    }
+    let gone = pb::tree::ViewRemovedEvent {
+        surface: "main".into(),
+    };
+    let rep = derived(&[
+        ("tree.notice", notice.encode_to_vec(), 5),
+        ("tree.notice_cleared", cleared.encode_to_vec(), 6),
+        ("tree.view_set", view.encode_to_vec(), 7),
+        ("tree.view_removed", gone.encode_to_vec(), 8),
+    ])
+    .await;
+    let tree = rep.read();
+    assert!(!tree.exists(&a("h7://you/laptop/thread/1/notice/n1")));
+    assert!(!tree.exists(&a("h7://you/laptop/thread/1/view/main")));
+}

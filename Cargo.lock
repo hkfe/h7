@@ -1357,6 +1357,8 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "h7-services-api",
+ "h7-services-gen",
  "h7-statetree",
  "prost",
  "tempfile",
@@ -1414,6 +1416,7 @@ name = "h7-lints"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
  "regex",
  "serde_json",
  "walkdir",
