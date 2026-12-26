@@ -2,5 +2,8 @@
 export * from "./transport.js";
 export * from "./errors.js";
 export * as catalog from "./catalog.js";
+export * as gateway from "./gateway.js";
+export * as prompt from "./prompt.js";
 export * as thread from "./thread.js";
 export * as threads from "./threads.js";
+export * as tree from "./tree.js";
