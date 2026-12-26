@@ -95,15 +95,6 @@ async fn no_faults_is_transparent_for_10k_envelopes_both_ways() {
     );
 }
 
-#[tokio::test]
-#[ignore = "nightly"]
-async fn the_wrapper_keeps_the_conn_info() {
-    let ctl = ChaosCtl::new(1);
-    let (a, _b) = pair(Faults::none(), 1, &ctl);
-    assert_eq!(a.info.transport, "mem");
-    assert_eq!(a.info.remote, "pair:b");
-}
-
 /// The (dir, id, fault) sequence a run logs.
 async fn trace(seed: u64) -> Vec<(Dir, MsgId, Option<Fault>)> {
     let ctl = ChaosCtl::new(seed);
@@ -165,7 +156,7 @@ async fn kill_fails_both_halves_and_the_peer_sees_end_of_stream() {
     assert_eq!(ctl.stats().kill, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "nightly"]
 async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
     let ctl = ChaosCtl::new(1);
@@ -173,6 +164,7 @@ async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
     let parked = tokio::spawn(async move { a.rx.recv().await.map(|o| o.is_some()) });
     tokio::task::yield_now().await;
     ctl.kill_all();
+    // Paused clock: a missed wake fails at once, in no real time.
     let got = tokio::time::timeout(Duration::from_secs(5), parked)
         .await
         .unwrap()
@@ -181,7 +173,7 @@ async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
     assert!(b.rx.recv().await.unwrap().is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "nightly"]
 async fn kill_wakes_a_sender_blocked_on_a_full_queue() {
     let ctl = ChaosCtl::new(1);
@@ -191,6 +183,7 @@ async fn kill_wakes_a_sender_blocked_on_a_full_queue() {
     let blocked = tokio::spawn(async move { a.tx.send(env(1)).await });
     tokio::task::yield_now().await;
     ctl.kill_all();
+    // Paused clock: a missed wake fails at once, in no real time.
     let got = tokio::time::timeout(Duration::from_secs(5), blocked)
         .await
         .unwrap()
@@ -219,27 +212,6 @@ async fn a_kill_fault_on_receive_kills_the_conn() {
     assert!(matches!(a.rx.recv().await, Err(WireError::Closed)));
     assert!(matches!(a.tx.send(env(1)).await, Err(WireError::Closed)));
     assert!(b.rx.recv().await.unwrap().is_none());
-}
-
-#[tokio::test]
-#[ignore = "nightly"]
-async fn a_peer_close_still_ends_the_stream_cleanly() {
-    let ctl = ChaosCtl::new(1);
-    let (mut a, mut b) = pair(Faults::none(), 1, &ctl);
-    b.tx.send(env(0)).await.unwrap();
-    b.tx.close().await.unwrap();
-    assert_eq!(num(&a.rx.recv().await.unwrap().unwrap()), 0);
-    assert!(a.rx.recv().await.unwrap().is_none());
-    assert!(a.rx.recv().await.unwrap().is_none());
-}
-
-#[tokio::test]
-#[ignore = "nightly"]
-async fn send_after_close_is_closed() {
-    let ctl = ChaosCtl::new(1);
-    let (mut a, _b) = pair(Faults::none(), 1, &ctl);
-    a.tx.close().await.unwrap();
-    assert!(matches!(a.tx.send(env(0)).await, Err(WireError::Closed)));
 }
 
 #[tokio::test]
@@ -513,7 +485,7 @@ async fn a_recv_cancelled_during_a_delay_loses_nothing() {
     assert_eq!(got, (0..20).collect::<Vec<_>>());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "nightly"]
 async fn partition_swallows_both_ways_and_heal_ends_it() {
     let ctl = ChaosCtl::new(1);
@@ -521,6 +493,7 @@ async fn partition_swallows_both_ways_and_heal_ends_it() {
     ctl.partition(true);
     a.tx.send(env(0)).await.unwrap();
     b.tx.send(env(1)).await.unwrap();
+    // Paused clock: the wait for nothing costs no real time.
     assert!(
         tokio::time::timeout(Duration::from_millis(50), a.rx.recv())
             .await

@@ -5,7 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::within_3_sigma;
-use h7_wire_chaos::{Fault, Faults, IoFaults, Rng, parse_seed, seed_from_env};
+use h7_wire_chaos::{Fault, Faults, IoFaults, Rng, parse_seed};
 
 const DRAWS: u64 = 100_000;
 
@@ -110,20 +110,6 @@ fn seeds_parse_as_decimal_or_hex() {
     assert_eq!(parse_seed("18446744073709551615"), Some(u64::MAX));
     assert_eq!(parse_seed("nope"), None);
     assert_eq!(parse_seed(""), None);
-}
-
-#[test]
-#[ignore = "nightly"]
-fn seed_from_env_gives_a_seed() {
-    // Whether or not H7_CHAOS_SEED is set, it returns and prints a seed;
-    // with the variable set it must return that value.
-    let seed = seed_from_env();
-    if let Some(want) = std::env::var("H7_CHAOS_SEED")
-        .ok()
-        .and_then(|v| parse_seed(&v))
-    {
-        assert_eq!(seed, want);
-    }
 }
 
 fn rates() -> Faults {

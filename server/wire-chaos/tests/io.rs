@@ -120,7 +120,7 @@ async fn kill_fails_both_directions_here_and_ends_the_peer() {
     assert!(b.write_all(b"late").await.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "nightly"]
 async fn kill_wakes_a_parked_reader() {
     let ctl = ChaosCtl::new(1);
@@ -132,6 +132,7 @@ async fn kill_wakes_a_parked_reader() {
     });
     tokio::task::yield_now().await;
     ctl.kill_all();
+    // Paused clock: a missed wake fails at once, in no real time.
     let got = tokio::time::timeout(Duration::from_secs(5), reader)
         .await
         .unwrap()
@@ -139,7 +140,7 @@ async fn kill_wakes_a_parked_reader() {
     assert!(got.is_err());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 #[ignore = "nightly"]
 async fn kill_wakes_a_writer_blocked_on_a_full_pipe() {
     let ctl = ChaosCtl::new(1);
@@ -148,6 +149,7 @@ async fn kill_wakes_a_writer_blocked_on_a_full_pipe() {
     let writer = tokio::spawn(async move { a.write_all(&data(1000)).await });
     tokio::task::yield_now().await;
     ctl.kill_all();
+    // Paused clock: a missed wake fails at once, in no real time.
     let got = tokio::time::timeout(Duration::from_secs(5), writer)
         .await
         .unwrap()

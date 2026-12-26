@@ -7,8 +7,9 @@
 //! - `ChaosIo` faults a byte stream (short reads and writes, stalls, a
 //!   frame cut mid-way, a dead stream) under the framed transports.
 //! - `ChaosCtl` is the test's handle: kill everything, partition, change
-//!   or stop the faults, read the event log; `watchdog` turns a hang into
-//!   a failure that prints the seed and the last events.
+//!   or stop the faults, read the event log; `watchdog` (paused clock
+//!   only, never a real-time budget) turns a hang into a failure that
+//!   prints the seed and the last events.
 //!
 //! Every run is seeded (`seed_from_env`, `H7_CHAOS_SEED` replays one) and
 //! draws from a SplitMix64 `Rng`, so a failing seed replays the same fault
@@ -16,7 +17,8 @@
 //!
 //! Only nightly suites use this crate. Its own tests and the transport
 //! fault suite (`tests/transports.rs`) are `#[ignore = "nightly"]`, except
-//! a few millisecond seed and RNG checks. Run them all with
+//! a few millisecond seed and RNG checks and `tests/contract.rs` (the
+//! wrappers with no faults pass h7-wire's transport contract). Run them all with
 //! `cargo test -p h7-wire-chaos -- --ignored`; `H7_CHAOS_SEED=<seed>`
 //! replays a failing run and `H7_CHAOS_SECS` sets the soak's length.
 //!

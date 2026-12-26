@@ -17,56 +17,6 @@ fn chaos(ctl: &ChaosCtl, seed: u64) -> (MemTransport, ChaosTransport) {
 
 #[tokio::test]
 #[ignore = "nightly"]
-async fn it_keeps_the_inner_scheme_and_endpoints() {
-    let ctl = ChaosCtl::new(1);
-    let (_mem, t) = chaos(&ctl, 1);
-    assert_eq!(t.scheme(), "mem");
-    let l = t.listen("node-b").await.unwrap();
-    assert_eq!(l.local_endpoint(), "mem:node-b");
-    assert_eq!(
-        t.dial("nobody").await.err().unwrap().code(),
-        "h7/wire_no_route"
-    );
-}
-
-#[tokio::test]
-#[ignore = "nightly"]
-async fn no_faults_is_transparent_both_ways_for_10k_envelopes() {
-    let ctl = ChaosCtl::new(1);
-    let (mem, t) = chaos(&ctl, 1);
-    // Chaos on the dialing side, plain listener.
-    let mut l = mem.listen("b").await.unwrap();
-    let mut d = t.dial("b").await.unwrap();
-    let mut acc = l.accept().await.unwrap();
-    assert_eq!(d.info.transport, "mem");
-    let sender = tokio::spawn(async move {
-        for i in 0..10_000 {
-            d.tx.send(env(i)).await.unwrap();
-        }
-        d
-    });
-    for i in 0..10_000 {
-        assert_eq!(num(&acc.rx.recv().await.unwrap().unwrap()), i);
-    }
-    let mut d = sender.await.unwrap();
-    // And back.
-    let sender = tokio::spawn(async move {
-        for i in 0..10_000 {
-            acc.tx.send(env(i)).await.unwrap();
-        }
-        acc.tx.close().await.unwrap();
-        acc
-    });
-    for i in 0..10_000 {
-        assert_eq!(num(&d.rx.recv().await.unwrap().unwrap()), i);
-    }
-    assert!(d.rx.recv().await.unwrap().is_none());
-    let _acc = sender.await.unwrap();
-    assert_eq!(ctl.stats().envelopes, 20_000);
-}
-
-#[tokio::test]
-#[ignore = "nightly"]
 async fn accepted_conns_are_wrapped_too() {
     let ctl = ChaosCtl::new(1);
     ctl.set_faults(Faults {

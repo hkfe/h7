@@ -18,6 +18,8 @@ h7-wire = { path = "../wire" }
 tokio.workspace = true
 
 [dev-dependencies]
+# tests/contract.rs runs h7-wire's transport contract on the wrappers.
+h7-wire = { path = "../wire", features = ["testing"] }
 h7-identity = { path = "../identity" }
 miette.workspace = true
 tempfile.workspace = true

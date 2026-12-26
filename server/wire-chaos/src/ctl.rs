@@ -280,8 +280,9 @@ impl Drop for PanicDump {
 
 /// Runs `fut`, failing the test instead of hanging: if it is not done
 /// within `within`, panics with the seed and the last `REPORT_EVENTS`
-/// events. Under `tokio::test(start_paused = true)` `within` is virtual
-/// time.
+/// events. Use it only under `tokio::test(start_paused = true)`, where
+/// `within` is virtual time: a hang then fails at once and costs no real
+/// time. Never use it as a real-time budget.
 pub async fn watchdog<F: Future>(within: Duration, ctl: &ChaosCtl, fut: F) -> F::Output {
     match tokio::time::timeout(within, fut).await {
         Ok(out) => out,
