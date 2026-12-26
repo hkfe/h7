@@ -3,6 +3,7 @@
 //! wire formats appear here; the backend crates implement its traits.
 
 pub mod codec;
+mod coded;
 pub mod codes;
 pub mod hot;
 pub mod launch;

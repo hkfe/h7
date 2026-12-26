@@ -6,6 +6,7 @@
 
 mod backend;
 mod catalog;
+mod coded;
 pub mod codes;
 pub mod engine;
 mod request;
