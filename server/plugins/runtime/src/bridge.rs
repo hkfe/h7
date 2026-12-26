@@ -206,14 +206,16 @@ pub fn reply(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
     let answer = match Reply::decode(bytes) {
         Ok(Reply {
             result: Some(reply::Result::Ok(ok)),
+            ..
         }) => match decode(lua, &ok) {
             Ok(values) => Ok(first(values)),
             Err(e) => Err(internal(format!("the reply does not decode: {e}"))),
         },
         Ok(Reply {
             result: Some(reply::Result::Error(e)),
+            ..
         }) => Err(failure_of(&e)),
-        Ok(Reply { result: None }) | Err(_) => Err(internal("the reply does not decode")),
+        Ok(Reply { result: None, .. }) | Err(_) => Err(internal("the reply does not decode")),
     };
     future::settle(lua, id, answer)
 }
@@ -228,6 +230,7 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
     match Reply::decode(bytes) {
         Ok(Reply {
             result: Some(reply::Result::Ok(ok)),
+            ..
         }) => match decode(lua, &ok) {
             Ok(values) => stream::push(lua, id, first(values)),
             Err(e) => stream::end(
@@ -238,8 +241,9 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
         },
         Ok(Reply {
             result: Some(reply::Result::Error(e)),
+            ..
         }) => stream::end(lua, id, Some(failure_of(&e))),
-        Ok(Reply { result: None }) | Err(_) => {
+        Ok(Reply { result: None, .. }) | Err(_) => {
             stream::end(lua, id, Some(internal("a stream item does not decode")))
         }
     }
@@ -248,7 +252,7 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
 /// Ends stream `id` with its encoded `pb::common::StreamClose`.
 pub fn close(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
     let error = match StreamClose::decode(bytes) {
-        Ok(StreamClose { error }) => error.as_ref().map(failure_of),
+        Ok(StreamClose { error, .. }) => error.as_ref().map(failure_of),
         Err(_) => Some(internal("the stream close does not decode")),
     };
     stream::end(lua, id, error)
