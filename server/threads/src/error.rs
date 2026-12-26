@@ -75,7 +75,7 @@ impl ThreadError {
             ThreadError::BadMessage { .. } => codes::THREAD_BAD_MESSAGE,
             ThreadError::Session { code, .. }
             | ThreadError::Narrow { code, .. }
-            | ThreadError::Spawn { code, .. } => *code,
+            | ThreadError::Spawn { code, .. } => code,
             ThreadError::State { .. } => codes::THREAD_STATE,
             ThreadError::Cool { .. } => codes::THREAD_COOL_FAILED,
             ThreadError::Grant { .. } => codes::THREAD_GRANT_FAILED,
