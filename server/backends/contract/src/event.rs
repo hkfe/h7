@@ -2,6 +2,8 @@
 //! Internal to the backend boundary: Plan 6B maps these to the events the
 //! schema declares (Plan 5); they are never logged or sent as is.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -193,6 +195,17 @@ pub enum EventBody {
     /// receivers replace what they had with it, never merge.
     CommandsOffered {
         commands: Vec<ProviderCommand>,
+    },
+    /// What this session has chosen now, as the provider reports it: the
+    /// current model, when the provider says, and the current value of
+    /// every option it reports, by option id. Per session, never a
+    /// provider default: receivers write it to the thread's selection,
+    /// not to the catalog. Always the WHOLE current selection.
+    SelectionReported {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default)]
+        options: BTreeMap<String, String>,
     },
     /// The chat's goal changed: `state` is `set`, `unmet`, `met` or `cleared`.
     Goal {
