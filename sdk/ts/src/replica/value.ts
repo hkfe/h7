@@ -3,7 +3,9 @@
 // Lossy by design: `addr` and `text` both read as a string, and the 64-bit
 // integers (`int`, `uint`, `time`) read as a number when they fit 2^53, so a
 // round trip keeps values, not flavours. toPbValue exists for tests and the
-// fake gateway: clients never write tree state (spec 9.3).
+// fake gateway: clients never write tree state (spec 9.3). The package root
+// exports it (and markToPb) so FakeGateway users and other packages' tests
+// can build tree batches without a deep import.
 
 import { create } from "@bufbuild/protobuf"
 
