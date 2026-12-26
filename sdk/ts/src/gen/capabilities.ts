@@ -15,6 +15,8 @@ export const CAPABILITIES = [
   "net.v1",
   "notices.v1",
   "notify.v1",
+  "plugin.v1",
+  "plugins.v1",
   "prompt.v1",
   "search.v1",
   "secrets.v1",

@@ -2,8 +2,16 @@
 //! as values (spec 5: "in-process (value, no encoding)").
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
+
+// Model tests swap in shuttle's lock and counter so every lock and
+// fetch_add is a scheduling point: RUSTFLAGS="--cfg shuttle"
+// (see tests/shuttle_models.rs). Normal builds use std.
+#[cfg(shuttle)]
+use shuttle::sync::{Mutex, atomic::AtomicU64};
+#[cfg(not(shuttle))]
+use std::sync::{Mutex, atomic::AtomicU64};
 
 use tokio::sync::mpsc;
 
@@ -40,9 +48,9 @@ impl MemTransport {
     /// `buffer` is the per-direction envelope queue of each conn (at least 1).
     pub fn new(buffer: usize) -> MemTransport {
         MemTransport {
-            registry: Arc::default(),
+            registry: Arc::new(Mutex::new(HashMap::new())),
             buffer: buffer.max(1),
-            next_dialer: Arc::default(),
+            next_dialer: Arc::new(AtomicU64::new(0)),
         }
     }
 }
