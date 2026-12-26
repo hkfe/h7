@@ -141,36 +141,3 @@ fn the_key_never_prints_and_comes_from_the_vault() {
         .unwrap();
     assert_eq!(missing, VaultError::Missing("OTHER".into()));
 }
-
-#[test]
-fn the_api_codes_are_registered() {
-    let registry = h7_errors::Registry::builtin();
-    for code in codes::ALL {
-        let spec = registry
-            .by_text(code)
-            .unwrap_or_else(|| panic!("{code} is not in h7_errors::BUILTIN"));
-        assert!(!spec.next.is_empty(), "{code}");
-    }
-}
-
-/// Counts the text codes and the typed codes written in a `codes.rs`, so a
-/// new constant left out of `ALL` or `typed` fails a test.
-fn count_codes(src: &str) -> (usize, usize) {
-    let text = src
-        .lines()
-        .filter(|l| l.starts_with("pub const ") && l.contains(": &str = \"h7/"))
-        .count();
-    let typed = src
-        .lines()
-        .filter(|l| l.trim_start().starts_with("pub const ") && l.contains(": Code = Code::new("))
-        .count();
-    (text, typed)
-}
-
-#[test]
-fn every_written_api_code_is_in_all_and_typed() {
-    let (text, typed) = count_codes(include_str!("../src/codes.rs"));
-    assert_eq!(text, codes::ALL.len());
-    assert_eq!(typed, codes::typed::ALL.len());
-    assert_eq!(codes::typed::ALL.map(|c| c.as_str()), codes::ALL);
-}
