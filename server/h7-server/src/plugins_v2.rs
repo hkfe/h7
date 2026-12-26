@@ -1202,6 +1202,7 @@ impl Inner {
                 .filter_map(|(name, p)| Some((name.clone(), p.vm.clone()?)))
                 .collect()
         };
+        self.forget_closed_windows();
         for (plugin, vm) in vms {
             let ids = now.clone();
             let ran = vm.run_as(Entry::Event, "windows", move |lua| {

@@ -589,8 +589,9 @@ function helpers.windows(ids)
 	end
 end
 
--- UI:Decorate: one scope per (window, row), made the first time a
--- window shows the row; publish(key, tree) keeps what it draws there.
+-- UI:Decorate: one scope per (window, thread, row), made the first time a
+-- window shows the row, until the window leaves the thread (decoForget);
+-- publish(key, tree) keeps what it draws there.
 helpers.decorations = {}
 
 function helpers.decorate(spec, publish)
@@ -625,6 +626,26 @@ function helpers.decoRender(id, key, row, win)
 	scope:Observer(live):OnChange(function()
 		d.publish(key, live:Get())
 	end)
+end
+
+-- Window `window` left the rows it showed (another thread, or it closed):
+-- their scopes, and what the plugin keeps in them, go.
+function helpers.decoForget(id, window)
+	local d = helpers.decorations[id]
+	if d == nil then
+		return
+	end
+	local prefix, gone = window .. "|", {}
+	for key in pairs(d.inst) do
+		if string.sub(key, 1, #prefix) == prefix then
+			table.insert(gone, key)
+		end
+	end
+	for _, key in ipairs(gone) do
+		local scope = d.inst[key]
+		d.inst[key] = nil
+		scope:Destroy()
+	end
 end
 
 function helpers.decoActivate(id, row, win)
