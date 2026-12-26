@@ -234,3 +234,110 @@ test("the test peer answers a call over a real link", async () => {
   await dialer.close()
   await peer.drop()
 })
+
+const argOf = (e: Envelope) => fromBinary(CallSchema, e.payload).args[0]
+
+test("paced invokes keep their order: a later invoke waits behind one already waiting", async () => {
+  const { rpc, sent } = setup()
+  rpc.setLimits([{ remote: "gateway.answer_prompt", count: 1, perSecs: 60 }])
+  const calls: Promise<unknown>[] = []
+  const go = (b: number) => calls.push(rpc.invoke("gateway", "answer_prompt", Uint8Array.of(b)).catch(() => undefined))
+  go(1)
+  go(2)
+  await Bun.sleep(5)
+  expect(sent.map(argOf)).toEqual([1])
+  // The window ends while 2 still sleeps: a new invoke must not take the free slot first.
+  const realNow = Date.now
+  const shift = realNow() + 61_000
+  Date.now = () => shift
+  try {
+    go(3)
+    expect(sent.map(argOf)).toEqual([1])
+    // Same limits again: the head re-reads its window at once.
+    rpc.setLimits([{ remote: "gateway.answer_prompt", count: 1, perSecs: 60 }])
+    await until(() => sent.length === 2)
+    await Bun.sleep(5)
+    expect(sent.map(argOf)).toEqual([1, 2])
+  } finally {
+    Date.now = realNow
+  }
+  rpc.close()
+  await Promise.all(calls)
+})
+
+test("a busy resend of a limited invoke waits for room in the window", async () => {
+  const { rpc, sent, answer, ok } = setup()
+  rpc.setLimits([{ remote: "gateway.answer_prompt", count: 1, perSecs: 0.3 }])
+  const started = Date.now()
+  const p = rpc.invoke("gateway", "answer_prompt", Uint8Array.of(1))
+  answer(sent[0]!, "reply", busyReply(1n))
+  await Bun.sleep(100)
+  expect(sent.length).toBe(1)
+  await until(() => sent.length === 2, 2000)
+  expect(Date.now() - started).toBeGreaterThanOrEqual(280)
+  answer(sent[1]!, "reply", ok(Uint8Array.of(2)))
+  expect(await p).toEqual(Uint8Array.of(2))
+})
+
+test("a busy answer with retry_after_ms 0 waits the default, not 1 ms", async () => {
+  const { rpc, sent, answer, ok } = setup()
+  const p = rpc.call("files", "read", new Uint8Array())
+  // An explicit field 1 = 0 (protobuf drops a default 0, so busyReply(0n) would carry no details).
+  answer(sent[0]!, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "error", value: { code: "h7/busy", message: "", next: "", cause: "", details: Uint8Array.of(0x08, 0x00) } } })))
+  await Bun.sleep(20)
+  expect(sent.length).toBe(1)
+  await until(() => sent.length === 2)
+  answer(sent[1]!, "reply", ok(Uint8Array.of(3)))
+  expect(await p).toEqual(Uint8Array.of(3))
+})
+
+test("a send that throws leaves no pending call or stream behind", async () => {
+  let fail = false
+  const sent: Envelope[] = []
+  const rpc = new Rpc({ send: (e) => { if (fail) throw H7Error.sdk("h7/sdk_closed"); sent.push(e) }, local: ME, node: NODE, gen })
+  const s = rpc.open("gateway", "log", new Uint8Array())
+  fail = true
+  expect(() => s.cancel()).not.toThrow()
+  const e = await rpc.call("files", "read", new Uint8Array()).catch((x: H7Error) => x)
+  expect((e as H7Error).code).toBe("h7/sdk_closed")
+  expect(() => rpc.open("gateway", "log", new Uint8Array())).toThrow(H7Error)
+  const inner = rpc as unknown as { calls: Map<string, unknown>; streams: Map<string, unknown> }
+  expect(inner.calls.size).toBe(0)
+  expect(inner.streams.size).toBe(0)
+})
+
+test("a listener that throws goes to onError and the others still run", () => {
+  const errors: unknown[] = []
+  const { rpc } = setup({ onError: (e) => errors.push(e) })
+  const heard: number[] = []
+  rpc.listen("thread", "delta", () => {
+    throw new Error("bad handler")
+  })
+  rpc.listen("thread", "delta", (b) => heard.push(b[0]!))
+  rpc.deliver(envelope("event", GW, ME, toBinary(EventSchema, create(EventSchema, { name: { case: "remote", value: "thread.delta" }, body: Uint8Array.of(4) })), gen))
+  expect(heard).toEqual([4])
+  expect((errors[0] as Error).message).toBe("bad handler")
+})
+
+test("close drops remote events that wait for the attach stream", () => {
+  const { rpc } = setup()
+  rpc.fire("gateway", "presence", Uint8Array.of(1), true)
+  rpc.fire("files", "touched", Uint8Array.of(2), false)
+  rpc.close()
+  const inner = rpc as unknown as { reliable: unknown[]; latest: Map<string, unknown> }
+  expect(inner.reliable.length).toBe(0)
+  expect(inner.latest.size).toBe(0)
+})
+
+test("dropping a limit lets its waiters send in order", async () => {
+  const { rpc, sent } = setup()
+  rpc.setLimits([{ remote: "gateway.answer_prompt", count: 1, perSecs: 60 }])
+  const calls = [1, 2, 3].map((b) => rpc.invoke("gateway", "answer_prompt", Uint8Array.of(b)).catch(() => undefined))
+  await Bun.sleep(20)
+  expect(sent.length).toBe(1)
+  rpc.setLimits([])
+  await until(() => sent.length === 3)
+  expect(sent.map(argOf)).toEqual([1, 2, 3])
+  rpc.close()
+  await Promise.all(calls)
+})

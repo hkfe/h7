@@ -31,6 +31,8 @@ export interface RpcOptions {
   addressOf?: (service: string) => Address
   mailbox?: number
   busyWaitMs?: number
+  /** Where an error thrown by a listen or subscribe handler goes (default Signal.onError). */
+  onError?: (e: unknown) => void
 }
 
 export interface StreamHandle {
@@ -57,6 +59,19 @@ export function fromServiceError(e: ServiceError | undefined): H7Error {
   return new H7Error(e.code, e.message, { next: e.next, cause: e.cause, details: e.details, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) })
 }
 
+/** An invoke that waits in a limit's queue; `wake` is set while it sleeps. */
+interface Waiter {
+  wake?: () => void
+}
+
+/** A limit window (AttachInfo.limits): send times in the window, and the paced invokes in arrival order. */
+interface Bucket {
+  count: number
+  perMs: number
+  sent: number[]
+  queue: Waiter[]
+}
+
 interface OpenStream {
   queue: AsyncQueue<Uint8Array>
   end: (e: H7Error | undefined) => void
@@ -74,7 +89,7 @@ export class Rpc implements Transport {
   private attach: Uint8Array | undefined
   private closedWith: H7Error | undefined
   private waitingNow = 0
-  private readonly buckets = new Map<string, { count: number; perMs: number; sent: number[] }>()
+  private buckets = new Map<string, Bucket>()
   // Wakers of every sleep in progress, so close() ends them at once.
   private readonly sleepers = new Set<() => void>()
   readonly waiting = new Signal<number>()
@@ -133,6 +148,13 @@ export class Rpc implements Transport {
       }
     })
     this.streams.set(key, { queue, end, to })
+    try {
+      this.o.send(env)
+    } catch (e) {
+      this.streams.delete(key)
+      queue.close()
+      throw e
+    }
     const items: AsyncIterable<Uint8Array> = {
       [Symbol.asyncIterator]: () => ({
         async next() {
@@ -142,7 +164,6 @@ export class Rpc implements Transport {
         },
       }),
     }
-    this.o.send(env)
     return {
       id: env.id,
       items,
@@ -150,7 +171,12 @@ export class Rpc implements Transport {
       cancel: () => {
         if (!this.streams.has(key)) return
         end(undefined)
-        if (!this.closedWith) this.o.send(this.out("cancel", to, new Uint8Array(), env.id))
+        if (this.closedWith) return
+        try {
+          this.o.send(this.out("cancel", to, new Uint8Array(), env.id))
+        } catch {
+          // The link is closing: the node drops the stream with it.
+        }
       },
     }
   }
@@ -183,9 +209,23 @@ export class Rpc implements Transport {
     this.latest.clear()
   }
 
+  /** Replaces the limits. A kept remote keeps its window and queue; waiters of a dropped one send at once. */
   setLimits(limits: readonly { remote: string; count: number; perSecs: number }[]): void {
-    this.buckets.clear()
-    for (const l of limits) if (l.count > 0 && l.perSecs > 0) this.buckets.set(l.remote, { count: l.count, perMs: l.perSecs * 1000, sent: [] })
+    const next = new Map<string, Bucket>()
+    for (const l of limits) {
+      if (!(l.count > 0 && l.perSecs > 0)) continue
+      const b = this.buckets.get(l.remote) ?? { count: 0, perMs: 0, sent: [], queue: [] }
+      b.count = l.count
+      b.perMs = l.perSecs * 1000
+      next.set(l.remote, b)
+    }
+    const old = this.buckets
+    this.buckets = next
+    for (const [remote, b] of old) {
+      // The head re-reads its window; every waiter of a dropped limit leaves in order.
+      if (next.has(remote)) b.queue[0]?.wake?.()
+      else for (const w of [...b.queue]) w.wake?.()
+    }
   }
 
   deliver(env: Envelope): boolean {
@@ -243,9 +283,7 @@ export class Rpc implements Transport {
           try {
             fn(ev.body)
           } catch (e) {
-            queueMicrotask(() => {
-              throw e
-            })
+            ;(this.o.onError ?? Signal.onError)(e)
           }
         }
         return true
@@ -267,6 +305,8 @@ export class Rpc implements Transport {
       c.reject(error)
     }
     for (const s of [...this.streams.values()]) s.end(error)
+    this.reliable.length = 0
+    this.latest.clear()
     for (const wake of [...this.sleepers]) wake()
   }
 
@@ -278,15 +318,29 @@ export class Rpc implements Transport {
   }
 
   private async request(service: string, target: { case: "method" | "remote"; value: string }, args: Uint8Array): Promise<Uint8Array> {
-    // Send at once when there is room: only a paced invoke yields first.
-    if (target.case === "remote" && !this.take(target.value)) await this.pace(target.value)
+    const remote = target.case === "remote" ? target.value : undefined
     const deadline = Date.now() + (this.o.busyWaitMs ?? BUSY_WAIT_MS)
     for (;;) {
+      // Send at once when there is room and no invoke waits: only a paced invoke yields first.
+      // Every send of a limited remote takes a slot, busy resends too.
+      let reply: Promise<Uint8Array>
+      if (remote === undefined || this.take(remote)) {
+        reply = this.once(service, target, args)
+      } else {
+        // The head of the queue leaves only after its send, so a later invoke cannot overtake it.
+        const leave = await this.pace(remote)
+        try {
+          reply = this.once(service, target, args)
+        } finally {
+          leave()
+        }
+      }
       try {
-        return await this.once(service, target, args)
+        return await reply
       } catch (e) {
         if (!(e instanceof H7Error) || e.code !== "h7/busy") throw e
-        const wait = Math.min(Math.max(e.retryAfterMs ?? BUSY_DEFAULT_MS, 1), BUSY_MAX_MS)
+        // A hint of 0 is no hint: the default applies.
+        const wait = Math.min(Math.max(e.retryAfterMs || BUSY_DEFAULT_MS, 1), BUSY_MAX_MS)
         if (Date.now() + wait > deadline) throw e
         this.setWaiting(1)
         try {
@@ -302,49 +356,83 @@ export class Rpc implements Transport {
     this.alive()
     const env = this.out("call", this.addressOf(service), toBinary(CallSchema, create(CallSchema, { target, args })))
     return new Promise((resolve, reject) => {
-      this.calls.set(idHex(env.id), { resolve, reject })
-      this.o.send(env)
+      const key = idHex(env.id)
+      this.calls.set(key, { resolve, reject })
+      try {
+        this.o.send(env)
+      } catch (e) {
+        this.calls.delete(key)
+        reject(e instanceof H7Error ? e : H7Error.sdk("h7/sdk_closed", (e as Error).message))
+      }
     })
   }
 
-  /** Records a send of a limited remote when its window has room (or it has no limit). */
+  /** Records a send of a limited remote when its window has room and no invoke waits (or it has no limit). */
   private take(remote: string): boolean {
     const b = this.buckets.get(remote)
     if (!b) return true
     const now = Date.now()
-    while (b.sent.length > 0 && now - (b.sent[0] ?? 0) >= b.perMs) b.sent.shift()
-    if (b.sent.length >= b.count) return false
+    prune(b, now)
+    if (b.queue.length > 0 || b.sent.length >= b.count) return false
     b.sent.push(now)
     return true
   }
 
-  /** Waits until a limited remote has room in its window (AttachInfo.limits); counts as waiting once. */
-  private async pace(remote: string): Promise<void> {
+  /**
+   * Waits its turn in the remote's queue (first in, first out) until the window has room, and
+   * records the slot. Returns `leave`, which the caller runs right after its send so the next
+   * waiter goes on. Counts as waiting once.
+   */
+  private async pace(remote: string): Promise<() => void> {
+    const b = this.buckets.get(remote)
+    if (!b) return () => {}
+    const me: Waiter = {}
+    b.queue.push(me)
+    const leave = () => {
+      const i = b.queue.indexOf(me)
+      if (i < 0) return
+      b.queue.splice(i, 1)
+      if (i === 0) b.queue[0]?.wake?.()
+    }
     this.setWaiting(1)
     try {
       for (;;) {
         this.alive()
-        if (this.take(remote)) return
-        const b = this.buckets.get(remote)
-        if (!b) return
-        const now = Date.now()
-        await this.sleep(Math.max(1, b.perMs - (now - (b.sent[0] ?? now))))
+        // The limit was dropped: send now.
+        if (this.buckets.get(remote) !== b) return leave
+        if (b.queue[0] === me) {
+          const now = Date.now()
+          prune(b, now)
+          if (b.sent.length < b.count) {
+            b.sent.push(now)
+            return leave
+          }
+          await this.sleep(Math.max(1, b.perMs - (now - (b.sent[0] ?? now))), me)
+        } else {
+          await this.sleep(undefined, me)
+        }
       }
+    } catch (e) {
+      leave()
+      throw e
     } finally {
       this.setWaiting(-1)
     }
   }
 
-  /** A timer that close() also ends; the caller checks alive() after it. */
-  private sleep(ms: number): Promise<void> {
+  /** A timer (none when `ms` is undefined) that close() and `w.wake` also end; the caller checks alive() after it. */
+  private sleep(ms: number | undefined, w?: Waiter): Promise<void> {
     return new Promise((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
       const wake = () => {
-        clearTimeout(timer)
+        if (timer !== undefined) clearTimeout(timer)
         this.sleepers.delete(wake)
+        if (w && w.wake === wake) w.wake = undefined
         resolve()
       }
-      const timer = setTimeout(wake, ms)
+      if (ms !== undefined) timer = setTimeout(wake, ms)
       this.sleepers.add(wake)
+      if (w) w.wake = wake
     })
   }
 
@@ -375,4 +463,9 @@ export class Rpc implements Transport {
   private alive(): void {
     if (this.closedWith) throw this.closedWith
   }
+}
+
+/** Drops the send times that left the window. */
+function prune(b: Bucket, now: number): void {
+  while (b.sent.length > 0 && now - (b.sent[0] ?? 0) >= b.perMs) b.sent.shift()
 }
