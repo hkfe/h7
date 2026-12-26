@@ -113,6 +113,17 @@ pub mod rt {
         /// The replicated-only message clients receive.
         pub view: Option<&'static str>,
     }
+    /// A client action that keys bind to. Keys stay local to each client;
+    /// the ids are shared.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct ActionInfo {
+        /// `<key>.<name>`.
+        pub id: &'static str,
+        pub service: &'static str,
+        /// What clients show for it, in the server's words.
+        pub label: &'static str,
+        pub doc: &'static str,
+    }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct ErrorInfo {
         pub code: &'static str,
@@ -273,7 +284,7 @@ pub mod rt {
 #[allow(dead_code, unused_imports, clippy::all)]
 pub mod registry {
     //! The only permission list (spec 9.1): what each call and remote needs,
-    //! and every event, node, error and secret field.
+    //! and every event, node, action, capability, error and secret field.
     use super::rt::*;
     pub static SAMPLE_GET: MethodInfo = MethodInfo {
         service: "sample",
@@ -488,6 +499,11 @@ pub mod registry {
         &SAMPLE_NODE_CARD,
         &SAMPLE_NODE_VAULT,
     ];
+    /// Every client action, by id.
+    pub static ACTIONS: &[ActionInfo] = &[];
+    /// The feature capabilities this schema gives, one `<key>.v<major>` per
+    /// service, sorted. The client acceptor appends them to `Welcome.features`.
+    pub static CAPABILITIES: &[&str] = &["other.v1", "sample.v1"];
     /// Every error: built in and declared, by code.
     pub static ERRORS: &[ErrorInfo] = &[
         ErrorInfo {
@@ -554,6 +570,10 @@ pub mod registry {
     /// The remote `service.remote`, if the schema has it.
     pub fn remote(service: &str, remote: &str) -> Option<&'static RemoteInfo> {
         REMOTES.iter().copied().find(|r| r.service == service && r.remote == remote)
+    }
+    /// The action with this id (`<key>.<name>`), if the schema has it.
+    pub fn action(id: &str) -> Option<&'static ActionInfo> {
+        ACTIONS.iter().find(|a| a.id == id)
     }
     /// The error with this code, built in or declared.
     pub fn error(code: &str) -> Option<&'static ErrorInfo> {
