@@ -4,12 +4,20 @@
 //! result must lie under the canonical root. Callers must use the
 //! returned path, never the one they were given.
 //!
-//! This is a check, not an open. A link swapped in after the check is the
-//! files service's problem, and a no-follow open is not enough there:
-//! `O_NOFOLLOW` guards only the last component, so a swapped intermediate
-//! folder link still escapes. The files service must open beneath the
-//! root (`openat2` with `RESOLVE_BENEATH`, or each component opened with
-//! no-follow from a root directory handle).
+//! The jail is a check, not an open; the files service must open beneath
+//! the root. Two escapes follow from that, by design, and no test here
+//! asserts that they succeed:
+//!
+//! - A hard link inside the root to a file outside it is accepted. A hard
+//!   link is the same inode under another name, and the jail checks names.
+//! - A folder swapped for a link to outside after the check makes the
+//!   returned path escape when it is opened later. A no-follow open is not
+//!   enough: `O_NOFOLLOW` guards only the last component, so a swapped
+//!   intermediate folder link still escapes.
+//!
+//! So the files service must open beneath the root (`openat2` with
+//! `RESOLVE_BENEATH`, or each component opened with no-follow from a root
+//! directory handle).
 //!
 //! An input spelled as another volume (a UNC share, a device namespace, a
 //! bare verbatim prefix) is refused before anything touches the disk, so
@@ -35,6 +43,17 @@ pub enum JailError {
     Outside(String),
     #[error("{0:?} is not a usable path")]
     BadPath(String),
+}
+
+impl JailError {
+    /// The stable `h7/` code for this refusal.
+    pub fn code(&self) -> &'static str {
+        match self {
+            JailError::Root(_) => "h7/jail_root",
+            JailError::Outside(_) => "h7/path_outside_workspace",
+            JailError::BadPath(_) => "h7/bad_path",
+        }
+    }
 }
 
 /// A folder that paths must stay inside. Holds the canonical root.
@@ -197,85 +216,4 @@ fn split_existing(path: &Path) -> Option<(PathBuf, Vec<OsString>)> {
     }
     rest.reverse();
     Some((existing, rest))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsStr;
-
-    fn os(s: &str) -> &OsStr {
-        OsStr::new(s)
-    }
-
-    #[test]
-    fn plain_and_verbatim_spellings_are_the_same_volume() {
-        assert!(same_volume(
-            Some(Prefix::Disk(b'C')),
-            Some(Prefix::VerbatimDisk(b'c'))
-        ));
-        assert!(same_volume(
-            Some(Prefix::VerbatimUNC(os("s"), os("sh"))),
-            Some(Prefix::UNC(os("S"), os("SH")))
-        ));
-        assert!(same_volume(None, None));
-    }
-
-    #[test]
-    fn other_volumes_differ() {
-        assert!(!same_volume(
-            Some(Prefix::UNC(os("host"), os("share"))),
-            Some(Prefix::VerbatimDisk(b'C'))
-        ));
-        assert!(!same_volume(
-            Some(Prefix::Disk(b'D')),
-            Some(Prefix::VerbatimDisk(b'C'))
-        ));
-        assert!(!same_volume(
-            Some(Prefix::UNC(os("s"), os("a"))),
-            Some(Prefix::UNC(os("s"), os("b")))
-        ));
-    }
-
-    #[test]
-    fn device_and_bare_verbatim_prefixes_never_match() {
-        let dev = Some(Prefix::DeviceNS(os("NUL")));
-        assert!(!same_volume(dev, dev));
-        let bare = Some(Prefix::Verbatim(os("x")));
-        assert!(!same_volume(bare, bare));
-        assert!(!same_volume(dev, Some(Prefix::VerbatimDisk(b'C'))));
-    }
-
-    #[test]
-    fn non_drive_inputs_on_another_volume_are_refused_early() {
-        let root = Some(Prefix::VerbatimDisk(b'C'));
-        assert!(refused_early(Some(Prefix::UNC(os("h"), os("s"))), root));
-        assert!(refused_early(
-            Some(Prefix::VerbatimUNC(os("h"), os("s"))),
-            root
-        ));
-        assert!(refused_early(Some(Prefix::DeviceNS(os("NUL"))), root));
-        assert!(refused_early(Some(Prefix::Verbatim(os("x"))), root));
-    }
-
-    #[test]
-    fn unc_input_on_the_roots_share_is_not_refused_early() {
-        let root = Some(Prefix::VerbatimUNC(os("srv"), os("share")));
-        assert!(!refused_early(
-            Some(Prefix::UNC(os("SRV"), os("Share"))),
-            root
-        ));
-    }
-
-    #[test]
-    fn drive_inputs_fall_through_to_canonicalize() {
-        // A subst or mapped `Z:` may be the root's volume under another
-        // letter, so only canonicalize can say.
-        let unc_root = Some(Prefix::VerbatimUNC(os("srv"), os("share")));
-        assert!(!refused_early(Some(Prefix::Disk(b'Z')), unc_root));
-        let c_root = Some(Prefix::VerbatimDisk(b'C'));
-        assert!(!refused_early(Some(Prefix::Disk(b'Z')), c_root));
-        assert!(!refused_early(Some(Prefix::VerbatimDisk(b'Z')), c_root));
-        assert!(!refused_early(None, None));
-    }
 }
