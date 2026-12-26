@@ -460,7 +460,7 @@ fn a_call_in_a_vm_without_the_bridge_state_posts_nothing() {
         future::install(lua)
     })
     .unwrap();
-    let info = h7_services_api::rt::method("plugins", "list").unwrap();
+    let info = h7_services_api::registry::method("plugins", "list").unwrap();
     let err = vm
         .run(Entry::Event, |lua| {
             bridge::Bridge.call(lua, info, Vec::new(), bytes_item)
