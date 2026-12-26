@@ -300,6 +300,39 @@ pub(super) fn bypass(thread: &str, session: &str) -> Question {
     }
 }
 
+/// Asked before the first message to a thread that Claude's own settings
+/// may start in bypass mode. The yes is as for [`bypass`], so it still
+/// counts once Claude says that it is.
+pub(super) fn may_bypass(thread: &str, session: &str) -> Question {
+    Question {
+        title: "Write to a thread that may not ask you?".into(),
+        text: format!(
+            "{thread}\n\nIt may run without asking, because Claude's own settings \
+             decide, and they name bypass mode: the agent then changes files and \
+             runs commands without asking you, there and elsewhere on this \
+             machine. You are asked this once, until the mode is changed or H7 \
+             is closed."
+        ),
+        ..bypass(thread, session)
+    }
+}
+
+/// Asked once, before the first message to a thread of a server too old to
+/// say whether Claude's own settings start it in bypass mode.
+pub(super) fn untold(thread: &str) -> Question {
+    Question {
+        title: "Write to a thread that may not ask you?".into(),
+        text: format!(
+            "{thread}\n\nH7's server is too old to say whether approvals are on. \
+             If Claude's own settings turn them off, the agent changes files and \
+             runs commands without asking you. You are asked this once for all \
+             threads, until H7 is closed; a newer H7 asks only when it is so."
+        ),
+        yes: "Send".into(),
+        about: "untold".into(),
+    }
+}
+
 fn no(why: impl Into<String>) -> Ruling {
     Err(Refusal::forbidden(why))
 }

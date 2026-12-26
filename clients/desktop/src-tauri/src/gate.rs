@@ -13,6 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -149,8 +150,12 @@ type Ruling = Result<Option<Question>, Refusal>;
 pub struct Picked {
     /// The folders picked, as the page was given them.
     folders: Mutex<HashSet<String>>,
-    /// The threads in bypass mode that the page may write to, by id.
+    /// The threads that are, or may be, in bypass mode and that the page
+    /// may write to, by id.
     bypass: Mutex<HashSet<String>>,
+    /// The page may write to threads of a server too old to say whether
+    /// they may be in bypass mode.
+    untold: AtomicBool,
     /// The plugins of the user's own that the page may use, by name.
     plugins: Mutex<HashSet<String>>,
 }
@@ -355,9 +360,11 @@ impl Gate {
             Ok(None) => Ok(()),
             Ok(Some(asked)) if asked.about == question.about => {
                 if let ClientMessage::SessionSend { session_id, .. }
-                | ClientMessage::SessionQueue { session_id, .. } = &message
+                | ClientMessage::SessionQueue { session_id, .. }
+                | ClientMessage::SessionAnswer { session_id, .. }
+                | ClientMessage::SessionApprove { session_id, .. } = &message
                 {
-                    self.threads.may_write(session_id);
+                    self.threads.may_write(session_id, question);
                 }
                 if let Some(plugin) = self.own_plugin(&message) {
                     self.picked.plugins().insert(plugin.to_owned());
@@ -528,7 +535,12 @@ impl Gate {
                     reason: reason.as_deref(),
                     scope: *scope,
                 };
-                self.asks.approve(session_id, request_id, &answer, now)
+                let asked = self.asks.approve(session_id, request_id, &answer, now)?;
+                // A no with a reason goes on with the turn, on the page's
+                // words.
+                let words = reason.as_ref().is_some_and(|r| !r.trim().is_empty());
+                let unasked = || threads.unasked(session_id).filter(|_| words);
+                Ok(asked.or_else(unasked))
             }
             // Keeps a notification from coming: only for what is on the
             // screen.
@@ -562,7 +574,8 @@ impl Gate {
             } => {
                 on(Page)?;
                 threads.mine(session_id)?;
-                self.asks.answer(session_id, request_id, answers, now)
+                let own = self.asks.answer(session_id, request_id, answers, now)?;
+                Ok(threads.unasked(session_id).filter(|_| own))
             }
             M::UiReply {
                 id: _,

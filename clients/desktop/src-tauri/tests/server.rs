@@ -1360,6 +1360,46 @@ async fn a_mode_is_set_and_one_that_asks_less_only_with_a_yes() {
     assert!(window.boxes.try_recv().is_err());
 }
 
+// Until Claude runs the thread's mode is `default`, whatever Claude's own
+// settings start it in: the first message asks all the same.
+#[tokio::test]
+async fn claude_s_own_settings_without_approvals_ask_before_the_first_message() {
+    let Some(stage) = Stage::new() else { return };
+    let settings = |mode: &str| {
+        let text = json!({"permissions":{"defaultMode":mode}}).to_string();
+        std::fs::write(stage.temp.path().join("claude/settings.json"), text).unwrap();
+    };
+    settings("acceptEdits");
+    let mut window = Window::on(&stage, &[]).await;
+    let first = window.thread.clone();
+
+    settings("bypassPermissions");
+    let open = json!({"type":"session.open","cwd":window.folder});
+    let made = window.ask(open).await;
+    assert_eq!(made["result"]["session"]["mode"], "default", "{made}");
+    window.thread = made["result"]["session"]["session_id"].clone();
+    assert_ne!(window.thread, first);
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    let (id, question, tell) = window.held(send.clone()).await;
+    let named = question.text.contains("Claude's own settings");
+    assert!(named, "{}", question.text);
+    tell.send(Answer::No).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    let (id, _, tell) = window.held(send.clone()).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    window.event(|e| e["kind"] == "turn_ended").await;
+
+    // With any other mode there, nothing asks.
+    settings("acceptEdits");
+    let open = json!({"type":"session.open","cwd":window.folder});
+    let made = window.ask(open).await;
+    window.thread = made["result"]["session"]["session_id"].clone();
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    window.passes(send).await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
 /// The float the server mounts next, checked to be the models plugin's.
 async fn list(got: &mut mpsc::UnboundedReceiver<Value>, title: &str) -> Value {
     let mount = until(got, |m| {

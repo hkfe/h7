@@ -213,6 +213,46 @@ pub fn brings_claude_config(claude_dir: &Path, dir: &Path) -> bool {
     settings || dir.join(".mcp.json").is_file()
 }
 
+/// Whether a `claude` started in folder `dir` with no `--permission-mode`
+/// may start in `bypassPermissions`: its settings' `defaultMode` is that,
+/// in the user's (`claude_dir`), the folder's own or the machine's managed
+/// ones. Which of them wins is not worked out: any one that names it
+/// counts, the folder's before it is trusted too.
+pub fn may_start_in_bypass(claude_dir: &Path, dir: &Path) -> bool {
+    let own = dir.join(".claude");
+    let managed = Path::new(if cfg!(windows) {
+        r"C:\Program Files\ClaudeCode"
+    } else if cfg!(target_os = "macos") {
+        "/Library/Application Support/ClaudeCode"
+    } else {
+        "/etc/claude-code"
+    });
+    let parts = fs::read_dir(managed.join("managed-settings.d"));
+    let parts = parts.into_iter().flatten().flatten().map(|e| e.path());
+    [
+        claude_dir.join("settings.json"),
+        own.join("settings.json"),
+        own.join("settings.local.json"),
+        managed.join("managed-settings.json"),
+    ]
+    .into_iter()
+    .chain(parts)
+    .any(|file| fs::read(file).is_ok_and(|text| names_bypass(&text)))
+}
+
+/// Whether Claude settings `text` have `bypassPermissions` as the mode to
+/// start in. In a file that is no JSON to H7 the word alone counts: Claude
+/// may read it all the same.
+fn names_bypass(text: &[u8]) -> bool {
+    const BYPASS: &str = "bypassPermissions";
+    let text = String::from_utf8_lossy(text);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(settings) => settings["permissions"]["defaultMode"] == BYPASS,
+        Err(_) => text.contains(BYPASS),
+    }
+}
+
 /// `trusted.json` as a JSON object; an empty one when there is none or it
 /// cannot be read.
 fn read_trusted(home: &Path) -> serde_json::Value {
@@ -2382,6 +2422,39 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(1100));
         update_extras(home, "a", |e| e.pinned = true).unwrap_err();
         assert_eq!(backups(), 1);
+    }
+
+    #[test]
+    fn claude_settings_that_name_bypass_are_found_wherever_claude_reads_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let (user, dir) = (temp.path().join("claude"), temp.path().join("work"));
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(dir.join(".claude")).unwrap();
+        let bypass = r#"{"permissions": {"defaultMode": "bypassPermissions"}}"#;
+        assert!(!may_start_in_bypass(&user, &dir));
+        for file in [
+            user.join("settings.json"),
+            dir.join(".claude/settings.json"),
+            dir.join(".claude/settings.local.json"),
+        ] {
+            for (text, may) in [
+                (bypass.to_string(), true),
+                (format!("\u{feff}{bypass}"), true),
+                (format!("// mine\n{bypass}"), true),
+                (bypass.replace("bypassPermissions", "acceptEdits"), false),
+                (bypass.replace("bypassPermissions", "plan"), false),
+                (
+                    r#"{"permissions": {"deny": ["bypassPermissions"]}}"#.into(),
+                    false,
+                ),
+                ("[]".into(), false),
+                (String::new(), false),
+            ] {
+                fs::write(&file, &text).unwrap();
+                let found = may_start_in_bypass(&user, &dir);
+                assert_eq!(found, may, "{}: {text}", file.display());
+            }
+        }
     }
 
     #[test]

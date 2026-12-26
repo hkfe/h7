@@ -58,3 +58,37 @@ async fn the_default_mode_command_turns_approvals_off_without_asking() {
         "bypassPermissions"
     );
 }
+
+// Until Claude starts, a new thread's `mode` is `default` whatever Claude's
+// own settings say: `may_bypass` tells a window that they turn approvals off.
+#[tokio::test]
+async fn a_thread_says_that_claude_s_own_settings_may_turn_approvals_off() {
+    let server = Server::start();
+    let dir = server.folder("work", "text.jsonl");
+    let mut client = server.client().await;
+    let settings = |mode: &str| {
+        let text = json!({"permissions": {"defaultMode": mode}}).to_string();
+        fs::write(server.claude_dir().join("settings.json"), text).unwrap();
+    };
+    fs::create_dir_all(server.claude_dir()).unwrap();
+    let new = json!({"type":"session.open","cwd":dir});
+    for (mode, may) in [("acceptEdits", false), ("bypassPermissions", true)] {
+        settings(mode);
+        let opened = client.request(new.clone()).await.unwrap();
+        assert_eq!(opened["session"]["mode"], "default");
+        assert_eq!(opened["session"]["may_bypass"], may, "{mode}");
+    }
+    // Read again when a window opens the thread, and settled by a mode.
+    let opened = client.request(new).await.unwrap();
+    let id = &opened["session"]["session_id"];
+    settings("plan");
+    let open = json!({"type":"session.open","cwd":dir,"session_id":id});
+    let again = client.request(open.clone()).await.unwrap();
+    assert_eq!(again["session"]["session_id"], *id);
+    assert_eq!(again["session"]["may_bypass"], false);
+    settings("bypassPermissions");
+    let set = json!({"type":"session.set_mode","session_id":id,"mode":"default"});
+    client.request(set).await.unwrap();
+    let again = client.request(open).await.unwrap();
+    assert_eq!(again["session"]["may_bypass"], false);
+}

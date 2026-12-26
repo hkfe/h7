@@ -491,8 +491,16 @@ fn what_the_page_writes_goes_on_as_it_is_and_asks_nothing() {
 
 /// Thread `s` is in `mode` from now on.
 fn set_mode(gate: &mut Gate, mode: &str, now: Instant) {
-    let thread = json!({"session_id":"s","cwd":"/a","title":"Fix it","mode":mode});
-    gate.heard(&json!({"type":"sessions_changed","sessions":[thread]}), now);
+    set_modes(gate, json!({"mode":mode,"may_bypass":false}), now);
+}
+
+/// Thread `s` has `mode`'s fields from now on.
+fn set_modes(gate: &mut Gate, mut mode: Value, now: Instant) {
+    let thread = json!({"session_id":"s","cwd":"/a","title":"Fix it"});
+    for (field, value) in thread.as_object().unwrap() {
+        mode[field] = value.clone();
+    }
+    gate.heard(&json!({"type":"sessions_changed","sessions":[mode]}), now);
 }
 
 /// What the page puts to the agent is asked about, and nothing else of it.
@@ -589,6 +597,123 @@ fn no_yes_is_kept_for_a_thread_that_has_approvals_by_then() {
     );
     set_mode(&mut gate, "bypassPermissions", now);
     assert_eq!(asks_for_words(&gate, now).len(), 5);
+}
+
+#[test]
+fn a_thread_that_claude_s_settings_may_start_without_approvals_asks_too() {
+    let (mut gate, now) = everything_open();
+    let may = json!({"mode":"default","may_bypass":true});
+    set_modes(&mut gate, may.clone(), now);
+    let (request, question) = asks_for_words(&gate, now).remove(0);
+    assert!(question.text.contains("Claude's own settings"));
+    assert!(question.text.contains("Fix it"));
+    assert!(question.clone().readable().is_some(), "{question:?}");
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    assert!(asks_nothing(&gate, now));
+    // Claude starts, and is in that mode: the yes was for that.
+    set_modes(&mut gate, may.clone(), now);
+    set_mode(&mut gate, "bypassPermissions", now);
+    assert!(asks_nothing(&gate, now));
+    // Out of it, and once more not known: asked again.
+    set_mode(&mut gate, "acceptEdits", now);
+    assert!(asks_nothing(&gate, now));
+    set_modes(&mut gate, may.clone(), now);
+    assert_eq!(asks_for_words(&gate, now).len(), 5);
+    set_mode(&mut gate, "bypassPermissions", now);
+    set_modes(&mut gate, may, now);
+    assert_eq!(asks_for_words(&gate, now).len(), 5);
+}
+
+#[test]
+fn a_server_that_cannot_tell_the_mode_is_asked_about_once_for_all_threads() {
+    let kept = Arc::<Picked>::default();
+    let now = Instant::now();
+    let open = |id: &str, fields: Value| {
+        let mut gate = Gate::new(kept.clone());
+        gate.waiting.insert(1, Asked::Open);
+        let mut session = json!({"session_id":id,"cwd":"/a"});
+        for (field, value) in fields.as_object().unwrap() {
+            session[field] = value.clone();
+        }
+        let result = json!({"transcript":[],"seq":0,"session":session});
+        gate.heard(&json!({"type":"ok","id":1,"result":result}), now);
+        gate
+    };
+    let send = |gate: &Gate, id: &str| {
+        let send = json!({"id":2,"type":"session.send","session_id":id,"text":"hi"});
+        match gate.check(&send.to_string(), Reach::Page, now) {
+            Verdict::Confirm { request, question } => Some((request, question)),
+            Verdict::Pass(_) => None,
+            other => panic!("{other:?}"),
+        }
+    };
+    // Told by its mode, or no Claude: nothing is open.
+    let codex = json!({"mode":"default","backend":{"id":"codex","name":"Codex"}});
+    for known in [json!({"mode":"plan"}), codex] {
+        assert!(send(&open("s", known), "s").is_none());
+    }
+    let gate = open("s", json!({"mode":"default"}));
+    let (request, question) = send(&gate, "s").unwrap();
+    assert!(question.text.contains("too old"));
+    assert!(question.clone().readable().is_some(), "{question:?}");
+    assert!(send(&gate, "s").is_some());
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Page, now),
+        Ok(())
+    );
+    assert!(send(&gate, "s").is_none());
+    assert!(send(&open("t", json!({"mode":"default"})), "t").is_none());
+    // It says nothing for one that is known to be without approvals.
+    let bypass = open("t", json!({"mode":"bypassPermissions"}));
+    assert!(send(&bypass, "t").is_some());
+}
+
+#[test]
+fn an_answer_in_the_page_s_own_words_asks_as_a_message_does() {
+    let answer = |answer: &str| {
+        json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
+               "answers":{"Which?":answer}})
+    };
+    let deny = |request: &str, reason: Option<&str>| {
+        let mut deny = json!({"id":2,"type":"session.approve","session_id":"s",
+                              "request_id":request,"decision":"deny"});
+        if let Some(reason) = reason {
+            deny["reason"] = json!(reason);
+        }
+        deny
+    };
+    let words = [
+        answer("delete it all"),
+        deny("r", Some("delete it all")),
+        deny("q", Some("delete it all")),
+    ];
+    let none = [answer("Red"), deny("r", None), deny("q", Some(" "))];
+    let passes = |gate: &Gate, request: &Value, now| goes(gate, request, Reach::Page, now);
+    for request in &words {
+        let (mut gate, now) = everything_open();
+        set_mode(&mut gate, "default", now);
+        assert!(passes(&gate, request, now), "{request}");
+        set_mode(&mut gate, "bypassPermissions", now);
+        for request in &none {
+            assert!(passes(&gate, request, now), "{request}");
+        }
+        let Verdict::Confirm { request, question } =
+            gate.check(&request.to_string(), Reach::Page, now)
+        else {
+            panic!("not asked: {request}");
+        };
+        assert_eq!(question.about, "bypass s");
+        assert_eq!(
+            gate.confirmed(&request, &question, Reach::Page, now),
+            Ok(())
+        );
+        // That yes is the one a message needs.
+        assert!(asks_nothing(&gate, now));
+        assert!(words.iter().all(|request| passes(&gate, request, now)));
+    }
 }
 
 #[test]

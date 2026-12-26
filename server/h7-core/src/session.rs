@@ -197,6 +197,10 @@ pub struct Snapshot {
     /// The mode the running agent was asked for and has not confirmed:
     /// `status.mode` is still the one before it.
     pub asked_mode: Option<String>,
+    /// No mode was chosen, the agent has not said which it is in, and
+    /// Claude's own settings may start it in `bypassPermissions` (see
+    /// [`Session::read_start_mode`]): `status.mode` does not tell.
+    pub may_bypass: bool,
     /// How many turns have ended since the session was made.
     pub turns: u64,
     /// The backend it is on, read together with the rest: what is kept of a
@@ -388,6 +392,9 @@ struct State {
     /// every launch passes it. Until then Claude starts in its own
     /// settings' mode.
     mode_known: bool,
+    /// Claude's own settings may start it in `bypassPermissions`; true
+    /// until they are read (see [`Session::read_start_mode`]).
+    settings_bypass: bool,
     /// See [`Snapshot::asked_mode`]. One that was refused stays here until
     /// the agent next says which mode it is in.
     asked_mode: Option<String>,
@@ -504,6 +511,7 @@ impl Session {
             launched_mode: None,
             starting: None,
             mode_known: mode.is_some(),
+            settings_bypass: true,
             asked_mode: None,
             turns: 0,
             version: 0,
@@ -1087,6 +1095,9 @@ impl Session {
                 .map(|item| item.id.clone())
                 .collect(),
             asked_mode: state.asked_mode.clone(),
+            may_bypass: !state.mode_known
+                && state.settings_bypass
+                && backend.id() == crate::backends::DEFAULT,
             turns: state.turns,
             backend: backend.id().into(),
             backend_name: backend.name().into(),
@@ -2055,6 +2066,25 @@ impl Session {
                 Ok(())
             }
         }
+    }
+
+    /// Reads whether Claude's own settings may start this session in
+    /// `bypassPermissions`, for [`Snapshot::may_bypass`]. Nothing is read
+    /// for one whose mode is known, or that sleeps: its folder may be on a
+    /// drive that is gone.
+    pub fn read_start_mode(&self) {
+        let (claude_dir, cwd) = {
+            let state = self.state();
+            match &state.trust {
+                Some((_, claude_dir)) if !state.mode_known && state.life == Life::Awake => {
+                    (claude_dir.clone(), state.status.cwd.clone())
+                }
+                _ => return,
+            }
+        };
+        // Off the lock: the drive may be slow.
+        let bypass = crate::home::may_start_in_bypass(&claude_dir, &cwd);
+        self.state().settings_bypass = bypass;
     }
 
     /// Sets how hard the model thinks: one of the efforts its backend's

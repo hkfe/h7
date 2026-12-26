@@ -208,8 +208,8 @@ export class AskGate {
     return { title: "Run this edited input?", text: `This is not what was asked for: it was edited in the app. ${what.tool} would run with\n${fields(m.input)}\n\n${folder}`, yes: "Run edited", about }
   }
 
-  /** `session.answer`: each question asked has an answer, and nothing else does. */
-  answer(m: Reply<"session.answer">): Refused | undefined {
+  /** `session.answer`: each question asked has an answer, and nothing else does. True if one is in words of the page's own. */
+  answer(m: Reply<"session.answer">): Refused | boolean {
     const ask = this.open(m.session_id, m.request_id)
     if ("code" in ask) return ask
     const { what } = ask
@@ -219,14 +219,16 @@ export class AskGate {
     const asked = new Set(what.questions.map((q) => q.question))
     const given = Object.keys(m.answers)
     if (given.length !== asked.size || !given.every((q) => asked.has(q))) return no("an answer is for each question asked, and for no other")
+    let own = false
     for (const question of what.questions) {
       const answer = m.answers[question.question]!
       const labels = question.options.map((o) => o.label)
       if (chosen(labels, question.multi_select, answer)) continue
       if (what.cut) return no("a question too long to show whole takes only its options")
       if (!answer.trim()) return no("an answer is empty")
+      own = true
     }
-    return undefined
+    return own
   }
 
   /** `session.seen`: of the open asks only the oldest is on the screen. */
@@ -259,10 +261,10 @@ export function modeRule(mode: string, title: string, folder: string): Refused |
   return { title: edits ? "Accept edits without asking?" : "Turn on auto mode?", text: `${title}\n${folder}\n\n${may} It stays so there until the mode is changed.`, yes: "Turn on", about: folder }
 }
 
-/** Asked before the first message to a thread in bypass mode (`settings::bypass`). */
-export const bypassDialog = (session: string, title: string, folder: string): Dialog => ({
-  title: "Write to a thread without approvals?",
-  text: `${title}\n${folder}\n\nIt is in bypass mode: the agent changes files and runs commands without asking you, there and elsewhere on this machine. You are asked this once, until the mode is changed or H7 is closed.`,
+/** Asked before the first message to a thread in bypass mode (`settings::bypass`), or, if not `sure`, to one that Claude's own settings may start in it (`settings::may_bypass`). */
+export const bypassDialog = (session: string, title: string, folder: string, sure = true): Dialog => ({
+  title: sure ? "Write to a thread without approvals?" : "Write to a thread that may not ask you?",
+  text: `${title}\n${folder}\n\n${sure ? "It is in bypass mode: the agent" : "It may run without asking, because Claude's own settings decide, and they name bypass mode: the agent then"} changes files and runs commands without asking you, there and elsewhere on this machine. You are asked this once, until the mode is changed or H7 is closed.`,
   yes: "Send",
   about: `bypass ${session}`,
 })

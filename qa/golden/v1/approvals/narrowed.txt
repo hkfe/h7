@@ -4,7 +4,7 @@ a  ui <ui 2>  motion  {"easings":{"enter":[0.0,0.0,0.2,1.0],"exit":[0.4,0.0,1.0,
 a  ui <ui 3>  keys  {"bindings":[{"action":"agents.plan","description":"This thread's todos, with the subagent each took","key":"ctrl+t"},{"action":"agents.threads","description":"Every thread, and the subagents at work","key":"ctrl+b"},{"action":"saver.idle","after_ms":300000,"description":"saver after 300 s idle","key":"idle"}]}
 a  ui <ui 4>  words  {"every_ms":4000,"style":{"anim":{"preset":"fade_in"}},"words":["Pondering","Mulling","Noodling","Brewing","Tinkering","Puzzling","Scheming","Musing","Percolating","Cogitating","Ruminating","Simmering","Conjuring","Untangling","Forging","Hammering","Kindling","Smelting","Whittling","Sketching","Divining","Hatching","Stewing","Marinating"]}
 a  step 2
-a  threads  s1-1  {"attached_clients":1,"busy":false,"cwd":"$WORK","mode":"default","pinned":false,"since_ms":0,"title":"","waiting":false}
+a  threads  s1-1  {"attached_clients":1,"busy":false,"cwd":"$WORK","may_bypass":false,"mode":"default","pinned":false,"since_ms":0,"title":"","waiting":false}
 a  step 3
 a  s1-1 #1  user  "write it"
 a  s1-1 #2  status  {"busy":true,"mode":"default"}
@@ -17,6 +17,6 @@ a  s1-1 #8  thinking  {"id":"t1","text":""}
 a  s1-1 #9  text  "The file wasn't created: an approvals rule refuses Write, so I haven't tried another way to write `probe.txt`."
 a  s1-1 #10  turn_ended  {"context_used":38301,"context_window":1000000,"cost_usd":0.00307401,"duration_ms":3419,"usage":{"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":18880},"cache_creation_input_tokens":18880,"cache_read_input_tokens":53661,"fallback_credit":null,"inference_geo":"global","input_tokens":4,"iterations":[{"cache_creation":{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":4057},"cache_creation_input_tokens":4057,"cache_read_input_tokens":34242,"input_tokens":2,"output_tokens":246,"type":"message"}],"output_tokens":354,"output_tokens_details":{"thinking_tokens":140},"server_tool_use":{"web_fetch_requests":0,"web_search_requests":0},"service_tier":"standard","speed":"standard"}}
 a  s1-1 #11  status  {"busy":false,"mode":"default","model":"claude-haiku-5-5"}
-a  s1-1 #11  session_updated  {"session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}}
-a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"since_ms":0,"title":"Fake answer","waiting":false}
+a  s1-1 #11  session_updated  {"session":{"attached_clients":1,"chat_id":"<id 1>","cwd":"$WORK","may_bypass":false,"mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"session_id":"s1-1","since_ms":0,"title":"Fake answer","waiting":false}}
+a  threads  s1-1  {"attached_clients":1,"busy":false,"chat_id":"<id 1>","cwd":"$WORK","may_bypass":false,"mode":"default","model":"claude-haiku-5-5","name":"Fake answer","pinned":false,"since_ms":0,"title":"Fake answer","waiting":false}
 claude  answer . <id 2>  deny  {"message":"denied by approvals: matches Write"}

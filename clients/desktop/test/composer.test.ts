@@ -503,6 +503,22 @@ describe("the home screen", () => {
     expect(sent(mock)).toEqual(["delete it all"])
   })
 
+  test("so does Claude's own settings' bypass mode, while the thread's mode is not known", async () => {
+    const { mock, app } = await world()
+    app.newThread("/work/demo")
+    mock.newMayBypass = true
+    app.composer.type("delete it all")
+    await app.composer.enter()
+    expect(app.session.info?.mode).toBe("default")
+    expect(shown(app)).toBe("delete it all")
+    expect(app.composer.said).toMatchObject({ level: "warn", text: expect.stringContaining("Claude's own settings") })
+    await Bun.sleep(10)
+    expect(sent(mock)).toEqual([])
+    await app.composer.enter()
+    await waitFor(() => sent(mock).length === 1)
+    expect(mock.asked.map((dialog) => dialog.title)).toEqual(["Write to a thread that may not ask you?"])
+  })
+
   test("/resume opens the chat list, another command of H7's says what it needs, and one of Claude's is a message", async () => {
     const { mock, app } = await world()
     let lists = 0

@@ -8,7 +8,7 @@ use std::time::Duration;
 use h7_protocol::transport;
 use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::PageLoadEvent;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{Manager, RunEvent, Url, WindowEvent, Wry};
 
 use crate::bridge::Links;
 use crate::commands;
@@ -36,6 +36,32 @@ pub fn say(line: &str) {
     let _ = out.flush();
 }
 
+/// Where Tauri serves the page: WebView2 has no schemes of an app's own.
+fn served(windows: bool, https: bool) -> &'static str {
+    match (windows, https) {
+        (false, _) => "tauri://localhost",
+        (true, false) => "http://tauri.localhost",
+        (true, true) => "https://tauri.localhost",
+    }
+}
+
+/// Whether `url` is the app's own page: at `served`, or in a dev build
+/// (`dev`) on the page's dev server. The window goes nowhere else, whatever
+/// the page or a link in it says.
+fn own_page(url: &Url, served: &str, dev: Option<&Url>) -> bool {
+    // An address with a scheme of its own has no origin to compare.
+    let place = |url: &Url| {
+        let port = url.port_or_known_default();
+        (
+            url.scheme().to_owned(),
+            url.host_str().map(str::to_owned),
+            port,
+        )
+    };
+    let mut own = Url::parse(served).ok().into_iter().chain(dev.cloned());
+    own.any(|own| place(&own) == place(url))
+}
+
 pub fn run(smoke: bool) -> tauri::Result<()> {
     if smoke {
         std::thread::Builder::new()
@@ -57,7 +83,15 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             window.background_throttling = Some(BackgroundThrottlingPolicy::Disabled);
         }
     }
+    let dev = (context.config().build.dev_url.clone()).filter(|_| tauri::is_dev());
+    let https = (context.config().app.windows.iter()).any(|window| window.use_https_scheme);
+    let served = served(cfg!(windows), https);
+    // A new window is refused in tauri.conf.json (`onNewWindow`).
+    let stay = tauri::plugin::Builder::<Wry>::new("stay")
+        .on_navigation(move |_, url| own_page(url, served, dev.as_ref()))
+        .build();
     let app = tauri::Builder::default()
+        .plugin(stay)
         .manage(Smoke(smoke))
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
@@ -121,4 +155,53 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn the_window_stays_on_the_app_s_own_page() {
+        let dev = Url::parse("http://127.0.0.1:5177").unwrap();
+        let goes = |url: &str, windows, dev| {
+            own_page(&Url::parse(url).unwrap(), served(windows, false), dev)
+        };
+        for (url, mac, windows, in_dev) in [
+            ("tauri://localhost", true, false, false),
+            ("tauri://localhost/index.html?a=1#b", true, false, false),
+            ("http://tauri.localhost/", false, true, false),
+            // Not Tauri there, but whatever listens on this machine.
+            ("https://tauri.localhost/index.html", false, false, false),
+            ("http://127.0.0.1:5177/", false, false, true),
+            ("http://127.0.0.1:5178/", false, false, false),
+            ("https://127.0.0.1:5177/", false, false, false),
+            ("http://localhost:5177/", false, false, false),
+            ("http://tauri.localhost:8080/", false, false, false),
+            ("https://tauri.localhost.evil.example/", false, false, false),
+            ("https://tauri.localhost@evil.example/", false, false, false),
+            ("tauri://evil.example/", false, false, false),
+            ("https://example.com/", false, false, false),
+            ("file:///etc/passwd", false, false, false),
+            ("data:text/html,hi", false, false, false),
+            ("about:blank", false, false, false),
+        ] {
+            assert_eq!(goes(url, false, None), mac, "{url}");
+            assert_eq!(goes(url, true, None), windows, "{url} on Windows");
+            assert_eq!(goes(url, false, Some(&dev)), mac || in_dev, "{url} in dev");
+        }
+        let https = Url::parse("https://tauri.localhost/").unwrap();
+        assert!(own_page(&https, served(true, true), None));
+    }
+
+    #[test]
+    fn no_window_of_the_app_opens_another() {
+        let config = include_str!("../tauri.conf.json");
+        let config: serde_json::Value = serde_json::from_str(config).unwrap();
+        for window in config["app"]["windows"].as_array().unwrap() {
+            assert_eq!(window["onNewWindow"]["action"], "deny");
+        }
+    }
 }
