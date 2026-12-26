@@ -1452,3 +1452,40 @@ async fn a_thread_keeps_the_environment_of_the_shell_that_opened_it_across_a_res
         assert_eq!(env["H7_TEST_UNSHARED"], "server", "{envs:?}");
     }
 }
+
+#[tokio::test]
+async fn a_new_chat_is_not_titled_by_its_id() {
+    /// The chat id `text.jsonl` reports.
+    const NEW: &str = "4dc73d39-8383-4de2-9a29-ae27cf1d62c5";
+    let mut server = Server::start();
+    let dir = server.folder("chat", "text.jsonl");
+    // Claude makes a chat's file a moment before the message is in it.
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{NEW}.jsonl"));
+    let owner = json!({"type":"session-owner","sessionId":NEW});
+    fs::write(&file, format!("{owner}\n")).unwrap();
+
+    let mut a = server.client().await;
+    let opened = a
+        .request(json!({"type":"session.open","cwd":dir}))
+        .await
+        .unwrap();
+    let id = opened["session"]["session_id"].clone();
+    a.request(json!({"type":"session.send","session_id":id,"text":"mend the gate"}))
+        .await
+        .unwrap();
+    a.events_until("turn_ended").await;
+    assert_eq!(listed(&mut a, NEW).await["title"], "mend the gate");
+
+    // One an earlier H7 kept with its id for a title gets its own back.
+    let user = json!({"type":"user","message":{"role":"user","content":"mend the gate"},
+                      "cwd":dir,"sessionId":NEW});
+    fs::write(&file, format!("{owner}\n{user}\n")).unwrap();
+    restart_with(
+        &mut server,
+        json!([{"id":"s1","chat_id":NEW,"cwd":dir,"title":NEW}]),
+    );
+    let mut b = server.client().await;
+    assert_eq!(listed(&mut b, NEW).await["title"], "mend the gate");
+}

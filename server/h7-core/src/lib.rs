@@ -288,9 +288,11 @@ impl Core {
     }
 
     /// Claude's own title for a chat (its `/rename`, its generated title,
-    /// a summary, else its first message), if its file exists.
+    /// a summary, else its first message), if its file has one: Claude
+    /// makes the file a moment before the first message is in it.
     pub fn claude_title(&self, id: &str) -> Option<String> {
-        h7_history::find_chat(&self.claude_dir, id).map(|c| c.title)
+        let title = h7_history::find_chat(&self.claude_dir, id)?.title;
+        (title != id).then_some(title)
     }
 
     /// Whether Claude has stored chat `id`, in any folder. Nothing is

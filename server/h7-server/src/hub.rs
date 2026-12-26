@@ -1193,7 +1193,7 @@ impl Hub {
                         chat_id: Some(thread.chat_id.clone()),
                         name: extra.name,
                         pinned: extra.pinned,
-                        claude_title: thread.title.clone(),
+                        claude_title: kept_title(&self.core, &thread),
                     }
                 }
             };
@@ -1896,7 +1896,7 @@ impl Hub {
             chat_id: Some(thread.chat_id.clone()),
             name: extra.name,
             pinned: extra.pinned,
-            claude_title: thread.title.clone(),
+            claude_title: kept_title(&self.core, &thread),
         };
         // A new id: windows that had the old one were told it ended.
         thread.id = None;
@@ -5242,6 +5242,15 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The title `thread` was kept with. H7 0.5.0 could keep a new chat's id
+/// for one: such a chat is read for its own.
+fn kept_title(core: &Core, thread: &Kept) -> Option<String> {
+    match &thread.title {
+        Some(title) if *title == thread.chat_id => core.claude_title(title),
+        title => title.clone(),
+    }
 }
 
 /// The name, pin and Claude's title of chat `chat_id`, if it has one.
