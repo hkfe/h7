@@ -37,6 +37,7 @@ fn the_same_seed_gives_the_same_sequence_and_another_seed_does_not() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn below_and_range_stay_in_bounds() {
     let mut rng = Rng::new(3);
     assert_eq!(rng.below(0), 0);
@@ -55,6 +56,7 @@ fn below_and_range_stay_in_bounds() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn below_is_uniform_enough() {
     let mut rng = Rng::new(11);
     let mut counts = [0u64; 10];
@@ -67,6 +69,7 @@ fn below_is_uniform_enough() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn chance_handles_the_edges() {
     let mut rng = Rng::new(5);
     for _ in 0..1000 {
@@ -110,6 +113,7 @@ fn seeds_parse_as_decimal_or_hex() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn seed_from_env_gives_a_seed() {
     // Whether or not H7_CHAOS_SEED is set, it returns and prints a seed;
     // with the variable set it must return that value.
@@ -137,6 +141,7 @@ fn rates() -> Faults {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn each_fault_draw_fires_at_its_rate() {
     let faults = rates();
     let mut rng = Rng::new(2024);
@@ -176,6 +181,7 @@ fn each_fault_draw_fires_at_its_rate() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_applied_fault_follows_the_precedence() {
     let faults = rates();
     let mut rng = Rng::new(77);
@@ -205,6 +211,7 @@ fn the_applied_fault_follows_the_precedence() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn none_never_fires_and_presets_are_sane() {
     let none = Faults::none();
     assert!(none.is_none());
@@ -220,6 +227,7 @@ fn none_never_fires_and_presets_are_sane() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_reorder_or_delay_without_room_never_fires() {
     let faults = Faults {
         reorder: 1.0,
@@ -236,6 +244,7 @@ fn a_reorder_or_delay_without_room_never_fires() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn each_io_fault_draw_fires_at_its_rate() {
     let faults = IoFaults {
         split: 0.2,

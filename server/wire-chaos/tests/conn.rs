@@ -75,6 +75,7 @@ async fn pump_b_to_a(mut a: Conn, mut b: Conn, n: u64) -> (Vec<u64>, u64) {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn no_faults_is_transparent_for_10k_envelopes_both_ways() {
     let ctl = ChaosCtl::new(1);
     let (a, b) = pair(Faults::none(), 1, &ctl);
@@ -95,6 +96,7 @@ async fn no_faults_is_transparent_for_10k_envelopes_both_ways() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn the_wrapper_keeps_the_conn_info() {
     let ctl = ChaosCtl::new(1);
     let (a, _b) = pair(Faults::none(), 1, &ctl);
@@ -114,6 +116,7 @@ async fn trace(seed: u64) -> Vec<(Dir, MsgId, Option<Fault>)> {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn the_same_seed_gives_the_same_fault_sequence() {
     let one = trace(4242).await;
     let two = trace(4242).await;
@@ -126,6 +129,7 @@ async fn the_same_seed_gives_the_same_fault_sequence() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn the_same_seed_gives_the_same_delivery() {
     // The receiver-side view must replay too, not just the log.
     let run = |seed| async move {
@@ -137,6 +141,7 @@ async fn the_same_seed_gives_the_same_delivery() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_fails_both_halves_and_the_peer_sees_end_of_stream() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(Faults::none(), 1, &ctl);
@@ -161,6 +166,7 @@ async fn kill_fails_both_halves_and_the_peer_sees_end_of_stream() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(Faults::none(), 1, &ctl);
@@ -176,6 +182,7 @@ async fn kill_wakes_a_receiver_parked_on_an_idle_conn() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_wakes_a_sender_blocked_on_a_full_queue() {
     let ctl = ChaosCtl::new(1);
     let (a, b) = Conn::pair(1);
@@ -193,6 +200,7 @@ async fn kill_wakes_a_sender_blocked_on_a_full_queue() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_kill_fault_on_send_kills_the_conn() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.kill = 1.0), 1, &ctl);
@@ -203,6 +211,7 @@ async fn a_kill_fault_on_send_kills_the_conn() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_kill_fault_on_receive_kills_the_conn() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.kill = 1.0), 1, &ctl);
@@ -213,6 +222,7 @@ async fn a_kill_fault_on_receive_kills_the_conn() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_peer_close_still_ends_the_stream_cleanly() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(Faults::none(), 1, &ctl);
@@ -224,6 +234,7 @@ async fn a_peer_close_still_ends_the_stream_cleanly() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn send_after_close_is_closed() {
     let ctl = ChaosCtl::new(1);
     let (mut a, _b) = pair(Faults::none(), 1, &ctl);
@@ -232,6 +243,7 @@ async fn send_after_close_is_closed() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn drop_on_send_loses_the_envelope_silently_in_raw_mode() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.drop = 1.0), 1, &ctl);
@@ -242,6 +254,7 @@ async fn drop_on_send_loses_the_envelope_silently_in_raw_mode() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn realistic_drop_on_send_kills_the_conn_after() {
     let ctl = ChaosCtl::new(1);
     let faults = Faults {
@@ -256,6 +269,7 @@ async fn realistic_drop_on_send_kills_the_conn_after() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn realistic_drop_on_receive_kills_the_conn() {
     let ctl = ChaosCtl::new(1);
     let faults = Faults {
@@ -269,6 +283,7 @@ async fn realistic_drop_on_receive_kills_the_conn() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn truncate_on_receive_is_a_bad_frame() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.truncate = 1.0), 1, &ctl);
@@ -282,6 +297,7 @@ async fn truncate_on_receive_is_a_bad_frame() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn realistic_truncate_on_receive_is_a_bad_frame_then_closed() {
     let ctl = ChaosCtl::new(1);
     let faults = Faults {
@@ -296,6 +312,7 @@ async fn realistic_truncate_on_receive_is_a_bad_frame_then_closed() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn truncate_on_send_ends_the_peers_stream() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.truncate = 1.0), 1, &ctl);
@@ -304,6 +321,7 @@ async fn truncate_on_send_ends_the_peers_stream() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn dup_delivers_twice() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(only(|f| f.dup = 1.0), 1, &ctl);
@@ -328,6 +346,7 @@ fn assert_bounded_reorder(got: &[u64], n: u64, depth: usize) {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn reorder_on_send_is_bounded_and_loses_nothing() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -344,6 +363,7 @@ async fn reorder_on_send_is_bounded_and_loses_nothing() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn reorder_on_receive_is_bounded_and_loses_nothing() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -358,6 +378,7 @@ async fn reorder_on_receive_is_bounded_and_loses_nothing() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn one_reorder_swaps_with_exactly_its_depth() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -384,6 +405,7 @@ async fn one_reorder_swaps_with_exactly_its_depth() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn realistic_reorder_kills_the_conn_once_released() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(
@@ -405,6 +427,7 @@ async fn realistic_reorder_kills_the_conn_once_released() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn held_envelopes_go_out_at_a_clean_close() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -424,6 +447,7 @@ async fn held_envelopes_go_out_at_a_clean_close() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn held_envelopes_come_out_at_end_of_stream() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -443,6 +467,7 @@ async fn held_envelopes_come_out_at_end_of_stream() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn delay_keeps_order_and_takes_time() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -463,6 +488,7 @@ async fn delay_keeps_order_and_takes_time() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn a_recv_cancelled_during_a_delay_loses_nothing() {
     let ctl = ChaosCtl::new(1);
     let faults = only(|f| {
@@ -488,6 +514,7 @@ async fn a_recv_cancelled_during_a_delay_loses_nothing() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn partition_swallows_both_ways_and_heal_ends_it() {
     let ctl = ChaosCtl::new(1);
     let (mut a, mut b) = pair(Faults::none(), 1, &ctl);
@@ -509,6 +536,7 @@ async fn partition_swallows_both_ways_and_heal_ends_it() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn heal_stops_the_faults_of_live_conns() {
     let ctl = ChaosCtl::new(1);
     let (a, b) = pair(only(|f| f.drop = 1.0), 1, &ctl);
@@ -529,6 +557,7 @@ async fn observed(faults: Faults, seed: u64) -> (h7_wire_chaos::Stats, Vec<u64>,
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn faults_fire_at_their_rates_through_a_conn() {
     let n = 100_000;
     let p = 0.02;
@@ -566,6 +595,7 @@ async fn faults_fire_at_their_rates_through_a_conn() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn raw_faults_on_both_sides_never_panic_or_hang() {
     // Both ends wrapped, every fault on, a long run: whatever happens the
     // pumps end (killed or done).

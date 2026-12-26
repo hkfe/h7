@@ -9,6 +9,7 @@ use h7_wire::Conn;
 use h7_wire_chaos::{ChaosCtl, Faults, REPORT_EVENTS, Rng, chaos_conn, watchdog};
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn watchdog_passes_the_result_through() {
     let ctl = ChaosCtl::new(1);
     let got = watchdog(Duration::from_secs(1), &ctl, async { 41 + 1 }).await;
@@ -16,6 +17,7 @@ async fn watchdog_passes_the_result_through() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 #[should_panic(expected = "h7-chaos seed=4242")]
 async fn watchdog_panics_with_the_seed() {
     let ctl = ChaosCtl::new(4242);
@@ -23,6 +25,7 @@ async fn watchdog_panics_with_the_seed() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn the_watchdog_report_has_the_replay_line_and_the_last_events() {
     let ctl = ChaosCtl::new(777);
     let (a, mut b) = Conn::pair(1024);
@@ -56,6 +59,7 @@ async fn the_watchdog_report_has_the_replay_line_and_the_last_events() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_event_log_keeps_only_its_cap() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -77,6 +81,7 @@ fn the_event_log_keeps_only_its_cap() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn dump_on_panic_is_quiet_without_a_panic() {
     let ctl = ChaosCtl::new(3);
     let dump = ctl.dump_on_panic();
@@ -84,6 +89,7 @@ fn dump_on_panic_is_quiet_without_a_panic() {
 }
 
 #[test]
+#[ignore = "nightly"]
 #[should_panic(expected = "boom")]
 fn dump_on_panic_lets_the_panic_through() {
     let ctl = ChaosCtl::new(3);

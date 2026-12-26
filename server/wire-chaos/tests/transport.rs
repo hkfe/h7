@@ -16,6 +16,7 @@ fn chaos(ctl: &ChaosCtl, seed: u64) -> (MemTransport, ChaosTransport) {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn it_keeps_the_inner_scheme_and_endpoints() {
     let ctl = ChaosCtl::new(1);
     let (_mem, t) = chaos(&ctl, 1);
@@ -29,6 +30,7 @@ async fn it_keeps_the_inner_scheme_and_endpoints() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn no_faults_is_transparent_both_ways_for_10k_envelopes() {
     let ctl = ChaosCtl::new(1);
     let (mem, t) = chaos(&ctl, 1);
@@ -64,6 +66,7 @@ async fn no_faults_is_transparent_both_ways_for_10k_envelopes() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn accepted_conns_are_wrapped_too() {
     let ctl = ChaosCtl::new(1);
     ctl.set_faults(Faults {
@@ -82,6 +85,7 @@ async fn accepted_conns_are_wrapped_too() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn new_conns_take_the_current_faults_and_heal_clears_them() {
     let ctl = ChaosCtl::new(1);
     let (_mem, t) = chaos(&ctl, 1);
@@ -95,6 +99,7 @@ async fn new_conns_take_the_current_faults_and_heal_clears_them() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_all_kills_every_conn_and_a_redial_works() {
     let ctl = ChaosCtl::new(1);
     let (_mem, t) = chaos(&ctl, 1);
@@ -122,6 +127,7 @@ async fn kill_all_kills_every_conn_and_a_redial_works() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_partition_fails_dials_until_healed() {
     let ctl = ChaosCtl::new(1);
     let (_mem, t) = chaos(&ctl, 1);
@@ -137,6 +143,7 @@ async fn a_partition_fails_dials_until_healed() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_partition_drops_inbound_conns_at_accept() {
     let ctl = ChaosCtl::new(1);
     let (mem, t) = chaos(&ctl, 1);
@@ -156,6 +163,7 @@ async fn a_partition_drops_inbound_conns_at_accept() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn the_same_seed_gives_each_conn_the_same_faults() {
     let run = |seed| async move {
         let ctl = ChaosCtl::new(seed);

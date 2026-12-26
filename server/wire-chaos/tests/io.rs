@@ -16,6 +16,7 @@ fn only(f: impl FnOnce(&mut IoFaults)) -> IoFaults {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn no_faults_is_transparent() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(4096);
@@ -35,6 +36,7 @@ async fn no_faults_is_transparent() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn split_writes_and_reads_still_move_every_byte_in_order() {
     let ctl = ChaosCtl::new(1);
     let (a, b) = duplex(4096);
@@ -55,6 +57,7 @@ async fn split_writes_and_reads_still_move_every_byte_in_order() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_split_write_is_short() {
     let ctl = ChaosCtl::new(1);
     let (a, _b) = duplex(4096);
@@ -66,6 +69,7 @@ async fn a_split_write_is_short() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn truncate_cuts_a_write_then_the_peer_sees_end_of_stream() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(4096);
@@ -85,6 +89,7 @@ async fn truncate_cuts_a_write_then_the_peer_sees_end_of_stream() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn write_all_over_a_truncating_stream_fails_instead_of_hanging() {
     let ctl = ChaosCtl::new(1);
     let (a, _b) = duplex(4096);
@@ -94,6 +99,7 @@ async fn write_all_over_a_truncating_stream_fails_instead_of_hanging() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_fails_both_directions_here_and_ends_the_peer() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(4096);
@@ -115,6 +121,7 @@ async fn kill_fails_both_directions_here_and_ends_the_peer() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_wakes_a_parked_reader() {
     let ctl = ChaosCtl::new(1);
     let (a, _b) = duplex(4096);
@@ -133,6 +140,7 @@ async fn kill_wakes_a_parked_reader() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn kill_wakes_a_writer_blocked_on_a_full_pipe() {
     let ctl = ChaosCtl::new(1);
     let (a, _b) = duplex(16);
@@ -148,6 +156,7 @@ async fn kill_wakes_a_writer_blocked_on_a_full_pipe() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn a_kill_fault_fails_the_op() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(4096);
@@ -160,6 +169,7 @@ async fn a_kill_fault_fails_the_op() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn stalls_take_virtual_time() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(1 << 20);
@@ -182,6 +192,7 @@ async fn stalls_take_virtual_time() {
 }
 
 #[tokio::test]
+#[ignore = "nightly"]
 async fn heal_stops_io_faults() {
     let ctl = ChaosCtl::new(1);
     let (a, mut b) = duplex(4096);
@@ -195,6 +206,7 @@ async fn heal_stops_io_faults() {
 }
 
 #[tokio::test(start_paused = true)]
+#[ignore = "nightly"]
 async fn the_same_seed_cuts_the_same_bytes() {
     let run = |seed| async move {
         let ctl = ChaosCtl::new(seed);

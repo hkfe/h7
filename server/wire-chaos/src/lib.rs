@@ -12,7 +12,13 @@
 //!
 //! Every run is seeded (`seed_from_env`, `H7_CHAOS_SEED` replays one) and
 //! draws from a SplitMix64 `Rng`, so a failing seed replays the same fault
-//! sequence. `soak.sh` next to this crate loops a suite over fresh seeds.
+//! sequence.
+//!
+//! Only nightly suites use this crate. Its own tests and the transport
+//! fault suite (`tests/transports.rs`) are `#[ignore = "nightly"]`, except
+//! a few millisecond seed and RNG checks. Run them all with
+//! `cargo test -p h7-wire-chaos -- --ignored`; `H7_CHAOS_SEED=<seed>`
+//! replays a failing run and `H7_CHAOS_SECS` sets the soak's length.
 //!
 //! Faults model Plan 3 Decision 9: transports are ordered and reliable.
 //! `Faults::realistic` kills the connection after every drop, reorder or
