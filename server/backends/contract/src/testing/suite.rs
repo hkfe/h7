@@ -137,7 +137,7 @@ impl Suite {
     /// only inside one, and turn starts and ends only of the main agent.
     pub fn turns_are_bracketed(&self) {
         for (name, bytes) in self.inputs() {
-            if let Err(why) = check_turns(&self.whole(&bytes).events) {
+            if let Some(why) = check_turns(&self.whole(&bytes).events) {
                 panic!("{name}: {why}");
             }
         }
@@ -215,7 +215,7 @@ impl Suite {
     /// it, come only after its `SubagentSpawned`; it finishes at most once.
     pub fn subagent_events_follow_their_spawn(&self) {
         for (name, bytes) in self.inputs() {
-            if let Err(why) = check_subagents(&self.whole(&bytes).events) {
+            if let Some(why) = check_subagents(&self.whole(&bytes).events) {
                 panic!("{name}: {why}");
             }
         }
@@ -466,7 +466,8 @@ fn assert_one_more_bad_line(base: &Output, with: &Output, what: &str) {
     );
 }
 
-fn check_turns(events: &[BackendEvent]) -> Result<(), String> {
+/// The first rule `events` break, if any.
+fn check_turns(events: &[BackendEvent]) -> Option<String> {
     let mut open = false;
     for (i, event) in events.iter().enumerate() {
         let bracket = matches!(
@@ -475,7 +476,7 @@ fn check_turns(events: &[BackendEvent]) -> Result<(), String> {
         );
         if let Some(agent) = &event.agent {
             if bracket {
-                return Err(format!(
+                return Some(format!(
                     "event {i}: subagent {} has a turn bracket",
                     agent.0
                 ));
@@ -484,55 +485,56 @@ fn check_turns(events: &[BackendEvent]) -> Result<(), String> {
         }
         match event.body {
             EventBody::TurnStarted if open => {
-                return Err(format!("event {i}: a second TurnStarted in one turn"));
+                return Some(format!("event {i}: a second TurnStarted in one turn"));
             }
             EventBody::TurnStarted => open = true,
             EventBody::TurnEnded { .. } if !open => {
-                return Err(format!("event {i}: TurnEnded with no turn open"));
+                return Some(format!("event {i}: TurnEnded with no turn open"));
             }
             EventBody::TurnEnded { .. } => open = false,
             ref body if opens_turn(body) && !open => {
-                return Err(format!(
+                return Some(format!(
                     "event {i}: turn content with no turn open: {body:?}"
                 ));
             }
             _ => {}
         }
     }
-    Ok(())
+    None
 }
 
-fn check_subagents(events: &[BackendEvent]) -> Result<(), String> {
+/// The first rule `events` break, if any.
+fn check_subagents(events: &[BackendEvent]) -> Option<String> {
     let mut spawned: BTreeSet<AgentId> = BTreeSet::new();
     let mut finished: BTreeSet<AgentId> = BTreeSet::new();
     for (i, event) in events.iter().enumerate() {
         if let Some(agent) = &event.agent
             && !spawned.contains(agent)
         {
-            return Err(format!("event {i}: subagent {} before its spawn", agent.0));
+            return Some(format!("event {i}: subagent {} before its spawn", agent.0));
         }
         match &event.body {
             EventBody::SubagentSpawned { id, .. } => {
                 spawned.insert(id.clone());
             }
             EventBody::SubagentProgress { id, .. } if !spawned.contains(id) => {
-                return Err(format!("event {i}: progress of {} before its spawn", id.0));
+                return Some(format!("event {i}: progress of {} before its spawn", id.0));
             }
             EventBody::SubagentUsage { id, .. } if !spawned.contains(id) => {
-                return Err(format!("event {i}: usage of {} before its spawn", id.0));
+                return Some(format!("event {i}: usage of {} before its spawn", id.0));
             }
             EventBody::SubagentFinished { id, .. } => {
                 if !spawned.contains(id) {
-                    return Err(format!("event {i}: {} finished before its spawn", id.0));
+                    return Some(format!("event {i}: {} finished before its spawn", id.0));
                 }
                 if !finished.insert(id.clone()) {
-                    return Err(format!("event {i}: {} finished twice", id.0));
+                    return Some(format!("event {i}: {} finished twice", id.0));
                 }
             }
             _ => {}
         }
     }
-    Ok(())
+    None
 }
 
 /// Runs the backend contract suite as one `#[test]` per rule, in a module

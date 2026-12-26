@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde_json::{Value, json};
 
-use crate::rpc::{self, RpcId, RpcMessage, RpcResponse};
+use crate::rpc::{self, RpcId, RpcMessage, RpcParseError, RpcResponse};
 use crate::{
     AgentId, Backend, BackendEvent, BackendInfo, BackendKind, BackendManifest, Capabilities,
     EventBody, LineBuffer, LineHandler, Lines, ParserOptions, Question, QuestionOption,
@@ -85,31 +85,41 @@ pub struct FakeHandler {
     responses: Vec<RpcResponse>,
 }
 
+/// Why a line is not a fake line (the cause of its `BAD_LINE` warning).
+#[derive(Debug, thiserror::Error)]
+enum NotFakeLine {
+    #[error("not an event: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("`reply` is not a string")]
+    ReplyNotText,
+    #[error("`response` is not a JSON-RPC reply")]
+    NotAReply,
+    #[error("`response`: {0}")]
+    Rpc(#[from] RpcParseError),
+}
+
 impl FakeHandler {
-    fn read(&mut self, line: &str) -> Result<Option<BackendEvent>, String> {
-        let value: Value = serde_json::from_str(line).map_err(|error| error.to_string())?;
+    fn read(&mut self, line: &str) -> Result<Option<BackendEvent>, NotFakeLine> {
+        let value: Value = serde_json::from_str(line)?;
         if let Value::Object(map) = &value
             && map.len() == 1
         {
             if let Some(reply) = map.get("reply") {
-                let reply = reply.as_str().ok_or("`reply` is not a string")?;
+                let reply = reply.as_str().ok_or(NotFakeLine::ReplyNotText)?;
                 self.replies.push(reply.to_owned());
                 return Ok(None);
             }
             if let Some(response) = map.get("response") {
-                return match rpc::parse(&response.to_string()) {
-                    Ok(RpcMessage::Response { id, result }) => {
+                return match rpc::parse(&response.to_string())? {
+                    RpcMessage::Response { id, result } => {
                         self.responses.push(RpcResponse { id, result });
                         Ok(None)
                     }
-                    Ok(_) => Err("`response` is not a JSON-RPC reply".into()),
-                    Err(error) => Err(error.to_string()),
+                    _ => Err(NotFakeLine::NotAReply),
                 };
             }
         }
-        serde_json::from_value(value)
-            .map(Some)
-            .map_err(|error| error.to_string())
+        Ok(Some(serde_json::from_value(value)?))
     }
 
     fn track(&mut self, event: &BackendEvent) {
@@ -138,7 +148,7 @@ impl LineHandler for FakeHandler {
                     codes::BAD_LINE,
                     "skipped a line from the fake backend that is not a fake line".into(),
                 )
-                .with_cause(why),
+                .with_cause(why.to_string()),
             )],
         }
     }
