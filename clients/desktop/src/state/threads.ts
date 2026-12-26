@@ -7,6 +7,7 @@ import type { Link } from "../connection/link"
 import type { Agent, BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"
+import type { Swarms } from "./swarms"
 import { agentMark, endsOf, endsSay } from "./tasks"
 import { Watch } from "./watch"
 
@@ -44,13 +45,31 @@ export interface ThreadRow {
 }
 
 export interface Group {
-  /** `needs`, `folder:<path>`, `dormant` or `recent`. */
+  /** `swarms`, `needs`, `folder:<path>`, `dormant`, `progress` or `archived`. */
   key: string
   tone: "needs" | "plain"
   label: string
   rows: ThreadRow[]
   /** How many stored chats there are, when more than the rows: a last line shows them all. */
   all?: number
+}
+
+/** Which threads the sidebar's Threads section shows: all, those that need the user, or those of the folder shown last. */
+export type Filter = "all" | "needs" | "folder"
+
+/** What the sidebar shows: the swarms and threads, or one of the lists that take their place. */
+export type SideView = "main" | "progress" | "archived"
+
+/** The sidebar's sections; an empty one has no rows. */
+export interface Side {
+  /** The threads that are swarms, dormant ones too. */
+  swarms: Group
+  /** The others, without empty groups: what needs the user, each folder, the dormant ones. */
+  threads: Group[]
+  /** Every thread at work, swarms too. */
+  progress: Group
+  /** The stored chats no thread has. */
+  archived: Group
 }
 
 /** One line of the sidebar's list. Its key is stable, so its element stays while what it says changes. */
@@ -60,7 +79,7 @@ export type Line =
   | { kind: "agent"; key: string; current: boolean; id: string; mark: Mark; title: string; note: string; since: number }
   /** The finished subagents, folded into one line that shows or hides them. */
   | { kind: "finished"; key: string; open: boolean; mark: Mark; title: string }
-  /** Under the recent chats: opens the list of every stored chat. */
+  /** Under the archived chats: opens the list of every stored chat. */
   | { kind: "all"; key: string; title: string }
 
 /** What the window shows, for the lines. */
@@ -83,7 +102,7 @@ const FINISHED = 3
 const RECENT = 4
 
 /** How many stored chats the sidebar lists. */
-const RECENT_ROWS = 10
+const ARCHIVED_ROWS = 50
 
 /**
  * A thread's mark. The server's dormant ones: idle for a while with no
@@ -168,12 +187,8 @@ function folderNames(folders: string[]): Map<string, string> {
   )
 }
 
-/**
- * The sidebar's groups: what needs you (the oldest wait first), each folder
- * by its latest thread, the dormant ones, then the first of `chats` that no
- * thread has. The TUI's list has no chats; it shows them on ctrl+r only.
- */
-export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[] = []): Group[] {
+/** The rows of `sessions`, apart: what needs you (the oldest wait first), then the others and the dormant ones, the newest first. */
+function sorted(sessions: readonly SessionInfo[]) {
   const needs: ThreadRow[] = []
   const active: ThreadRow[] = []
   const dormant: ThreadRow[] = []
@@ -181,8 +196,14 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
     const row = rowOf(info)
     ;(row.mark === "needs" ? needs : row.mark === "dormant" ? dormant : active).push(row)
   }
+  return { needs: needs.sort(bySince(true)), active: active.sort(bySince(false)), dormant: dormant.sort(bySince(false)) }
+}
+
+/** Threads in groups: what needs you, each folder by its latest thread, then the dormant ones. */
+export function groupsOf(sessions: readonly SessionInfo[]): Group[] {
+  const { needs, active, dormant } = sorted(sessions)
   const folders = new Map<string, ThreadRow[]>()
-  for (const row of active.sort(bySince(false))) {
+  for (const row of active) {
     const folder = folderOf(row.target.cwd)
     const rows = folders.get(folder)
     if (rows) rows.push(row)
@@ -191,20 +212,24 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
   // As the first one writes it: the key is not for reading.
   const written = new Map([...folders].map(([folder, [row]]) => [folder, row!.target.cwd.replace(/[\\/]+$/, "") || row!.target.cwd]))
   const names = folderNames([...written.values()])
-  const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
   const groups: Group[] = [
-    { key: "needs", tone: "needs", label: "Needs you", rows: needs.sort(bySince(true)) },
+    { key: "needs", tone: "needs", label: "Needs you", rows: needs },
     ...[...folders].map(([folder, rows]): Group => ({ key: `folder:${folder}`, tone: "plain", label: oneLine(names.get(written.get(folder)!)!), rows })),
-    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant.sort(bySince(false)) },
-    {
-      key: "recent",
-      tone: "plain",
-      label: "Recent",
-      rows: stored.slice(0, RECENT_ROWS).map(chatRow),
-      ...(stored.length > RECENT_ROWS ? { all: chats.length } : {}),
-    },
+    { key: "dormant", tone: "plain", label: "Dormant", rows: dormant },
   ]
   return groups.filter((group) => group.rows.length > 0)
+}
+
+/** The stored chats that none of `sessions` has, as they come, and how many chats there are when those are too many. */
+export function archivedOf(sessions: readonly SessionInfo[], chats: readonly Chat[]): Group {
+  const stored = chats.filter((chat) => !sessions.some((info) => has(info, chat)))
+  return {
+    key: "archived",
+    tone: "plain",
+    label: "Archived",
+    rows: stored.slice(0, ARCHIVED_ROWS).map(chatRow),
+    ...(stored.length > ARCHIVED_ROWS ? { all: chats.length } : {}),
+  }
 }
 
 function agentLine(agent: Agent, viewing: string | undefined): Line {
@@ -324,7 +349,10 @@ export class Threads {
   /** Chats that changed since it was asked for: it may have been read before. */
   private changedChats = new Map<string, Chat>()
 
-  constructor(private readonly link: Link) {}
+  constructor(
+    private readonly link: Link,
+    private readonly swarms: Pick<Swarms, "has"> = { has: () => false },
+  ) {}
 
   /** The threads the server holds, in the order they came. */
   get sessions(): SessionInfo[] {
@@ -393,9 +421,31 @@ export class Threads {
     return { inFolder: here.length > 0, chats: (here.length > 0 ? here : chats).slice(0, RECENT) }
   }
 
-  /** The sidebar: what needs you, then each folder's threads, the dormant ones and the recent chats. */
+  /** The sidebar's sections; `filter` is of the threads only. */
+  side(filter: Filter): Side {
+    const { sessions } = this
+    const swarms: SessionInfo[] = []
+    const others: SessionInfo[] = []
+    for (const info of sessions) (this.swarms.has(info) ? swarms : others).push(info)
+    const { needs, active, dormant } = sorted(swarms)
+    const working = sorted(sessions).active.filter((row) => row.mark === "working")
+    return {
+      swarms: { key: "swarms", tone: "plain", label: "Swarms", rows: [...needs, ...active, ...dormant] },
+      threads: groupsOf(others.filter((info) => this.passes(info, filter))),
+      progress: { key: "progress", tone: "plain", label: "In progress", rows: working },
+      archived: archivedOf(sessions, this.chats ?? []),
+    }
+  }
+
+  private passes(info: SessionInfo, filter: Filter): boolean {
+    if (filter === "needs") return markOf(info) === "needs"
+    return filter === "all" || sameFolder(info.cwd, this.folder)
+  }
+
+  /** The threads as the sidebar shows them with no filter, the swarms first: what the keys count and step through. */
   groups(): Group[] {
-    return groupsOf(this.sessions, this.chats)
+    const { swarms, threads } = this.side("all")
+    return swarms.rows.length > 0 ? [swarms, ...threads] : threads
   }
 
   /** Sessions came, changed or went: the newest record of each is kept. */

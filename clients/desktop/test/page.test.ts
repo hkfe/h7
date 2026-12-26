@@ -528,9 +528,16 @@ async function withCodex(backend: { id: string; name: string } | undefined) {
 test("the sidebar, the home screen, the chats and the open thread name the agent that is not Claude Code, once for each thread", async () => {
   const w = await withCodex({ id: "codex", name: "Codex" })
   const all = { one: "Codex", two: undefined, three: "Codex", four: undefined }
-  expect(w.side()).toEqual(all)
-  expect(w.all(".thread")).toHaveLength(4)
-  expect(w.all(".group-count").map((e) => e.textContent)).toEqual(["2", "2"])
+  expect(w.side()).toEqual({ one: "Codex", two: undefined })
+  expect(w.all(".thread")).toHaveLength(2)
+  expect(w.all(".group-count").map((e) => e.textContent)).toEqual(["2"])
+  // The chats no thread has are in a list of their own.
+  const archived = w.all(".side-ways button")[1] as unknown as HTMLElement
+  archived.click()
+  await w.settle()
+  expect(w.side()).toEqual({ three: "Codex", four: undefined })
+  archived.click()
+  await w.settle()
   expect(w.home()).toEqual(all)
   w.press("r", { ctrlKey: true })
   await w.settle()

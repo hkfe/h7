@@ -1,14 +1,27 @@
 /* The sidebar, the home screen and the chat list. The class names are listed in style.css. */
 
 .sidebar {
+  /* Between the tokens' sizes: names and heads, and the words of the card and the user. */
+  --side-text: 14px;
+  --side-words: 16px;
+  --side-width: min(272px, 100vw);
   display: flex;
   flex: none;
   flex-direction: column;
-  width: 288px;
+  width: var(--side-width);
   border-right: 1px solid var(--color-hair);
-  background: var(--color-panel);
+  background: var(--color-bg);
+  font-size: var(--side-text);
   -webkit-user-select: none;
   user-select: none;
+}
+
+.window[data-side="hidden"] .sidebar {
+  display: none;
+}
+
+.window[data-side="hidden"] .side-open {
+  display: flex;
 }
 
 /* The buttons of the window are in the system's own title bar. */
@@ -17,75 +30,330 @@
   flex: none;
   align-items: center;
   height: 48px;
-  padding: 0 20px;
+  padding: 3px 13px 0 18px;
 }
 
-.side-actions {
-  flex: none;
-  padding: 0 12px;
+.side-head > .logo {
+  margin-right: auto;
 }
 
-.side-actions .button-row {
-  gap: 8px;
-  height: 30px;
-  padding: 0 6px 0 8px;
-}
-
-.side-actions svg {
-  flex: none;
-  color: var(--color-t2);
-}
-
-.side-actions span {
-  flex: 1;
-}
-
-/* Its end fades: there is more to scroll to. */
-.side-list {
-  flex: 1;
-  min-height: 0;
-  padding: 4px 12px 28px;
-  overflow: hidden auto;
-  -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
-  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
-}
-
-.side-list > .quiet {
-  padding: 14px 8px;
-}
-
-.side-foot {
+.side-icon {
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-md);
+  color: var(--color-t2);
+}
+
+.side-hide {
+  color: var(--color-t1);
+}
+
+.side-icon:hover,
+.side-icon[aria-expanded="true"][aria-haspopup] {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.sidebar .icon {
+  flex: none;
+}
+
+/* The heads scroll with their lists: a low window has no room for them to stay. */
+.side-scroll {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 0 28px;
+  overflow: hidden auto;
+}
+
+/* A scroll bar that takes room takes the empty edge: nothing moves when it comes. */
+.side-scroll > * {
+  width: calc(var(--side-width) - 1px);
+}
+
+.side-scroll > .side-card {
+  width: calc(var(--side-width) - 23px);
+}
+
+.side-section {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 13px 0 20px;
+}
+
+:is(.side-list, .side-card, .side-none) + .side-section,
+.side-section + .side-section {
+  margin-top: 10px;
+}
+
+.side-section h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: inherit;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-note {
+  flex: none;
+  margin-right: 6px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-note[data-tone="needs"] {
+  color: var(--color-accent);
+}
+
+.side-back {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 8px 0 2px;
+  border-radius: var(--radius-md);
+}
+
+.side-back .icon {
+  color: var(--color-t2);
+}
+
+.side-back:hover {
+  background: var(--color-faint);
+}
+
+.side-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  margin: 0 13px 0 9px;
+  padding: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--color-raised);
+}
+
+.side-card p {
+  max-width: 162px;
+  color: var(--color-t2);
+  font-size: var(--side-words);
+  line-height: 22px;
+  text-align: center;
+}
+
+.side-card button {
+  height: 28px;
+  padding: 0 11px 1px;
+  border-radius: var(--radius-md);
+  background: var(--color-faint);
+  color: var(--color-t0);
+  font-weight: 500;
+}
+
+.side-card button:hover {
+  background: var(--color-t4);
+}
+
+.side-tiles {
+  display: flex;
   gap: 8px;
-  height: 44px;
-  padding: 0 20px;
-  border-top: 1px solid var(--color-hair);
+}
+
+/* A dark face in a rim that is lit from above. */
+.side-tiles > span {
+  --tile: #f26a58;
+  position: relative;
+  z-index: 0;
+  display: grid;
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  background: linear-gradient(rgb(255 255 255 / 45%), transparent 45%, rgb(0 0 0 / 45%)), var(--tile);
+  color: var(--tile);
+  place-items: center;
+}
+
+.side-tiles > span:nth-child(2) {
+  --tile: #ad95f0;
+}
+
+.side-tiles > span:nth-child(3) {
+  --tile: #6fc3ea;
+}
+
+.side-tiles > span::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 3px;
+  border-radius: 6px;
+  background: var(--color-bg);
+}
+
+.side-none {
+  padding: 5px 18px 6px;
+  color: var(--color-t2);
+  font-size: var(--text-base);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.side-list {
+  padding: 0 13px 0 9px;
+}
+
+.side-ways {
+  position: relative;
+  flex: none;
+  padding: 0 13px 0 9px;
+}
+
+/* The end of the lists fades: there is more to scroll to. No mask on them: it would cut their menu too. */
+.side-ways::before {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 28px;
+  background: linear-gradient(transparent, var(--color-bg));
+  pointer-events: none;
+}
+
+.side-ways > .button-row {
+  gap: 4px;
+  height: 31px;
+  padding: 0 9px 0 11px;
+  border-radius: var(--radius-md);
+  color: var(--color-t0);
+  font-weight: 500;
+}
+
+.side-ways > [aria-expanded="true"] {
+  background: var(--color-faint);
+}
+
+.side-ways .icon {
+  color: var(--color-t2);
+}
+
+.side-way {
+  flex: 1;
+}
+
+.side-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.side-foot {
+  flex: none;
+  padding: 16px 13px 13px 9px;
+}
+
+.side-user {
+  gap: 6px;
+  height: 36px;
+  padding: 0 11px 0 7px;
+  border-radius: var(--radius-md);
+  color: var(--color-t0);
+  font-size: var(--side-words);
+}
+
+.side-avatar {
+  position: relative;
+  display: grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #701d98;
+  color: var(--color-t0);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  place-items: center;
+}
+
+.side-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-link {
+  flex: none;
   color: var(--color-t2);
   font-size: var(--text-xs);
 }
 
+/* Only while there is no link. */
 .link-dot {
-  width: 6px;
-  height: 6px;
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--color-t3);
+  background: var(--color-t2);
+  box-shadow: 0 0 0 2px var(--color-bg);
 }
 
-[data-link="connected"] > .link-dot {
-  background: var(--color-ok);
+[data-link="reconnecting"] > .link-dot {
+  background: var(--color-accent);
 }
 
 [data-link="gone"] > .link-dot {
   background: var(--color-err);
 }
 
+/* Placed in the window by side_menu.tsx; menu.css, which comes later, has the rest. */
+.sidebar .side-menu {
+  position: fixed;
+  width: 200px;
+}
+
+.side-server {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+  padding: 6px 10px 10px;
+  border-bottom: 1px solid var(--color-hair);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.side-version {
+  color: var(--color-t1);
+}
+
+/* So low that the lists would have no room: all of it scrolls. */
+@media (max-height: 260px) {
+  .sidebar {
+    overflow: hidden auto;
+  }
+
+  .side-scroll {
+    flex: none;
+    overflow: visible;
+  }
+}
+
 .group {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  padding: 14px 10px 4px 8px;
+  padding: 10px 11px 4px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -110,7 +378,8 @@
   position: relative;
   align-items: flex-start;
   gap: 8px;
-  padding: 6px 10px 7px 8px;
+  padding: 6px 10px 7px 7px;
+  border-radius: var(--radius-md);
   line-height: 18px;
 }
 
@@ -160,12 +429,12 @@
 }
 
 .thread[data-depth="sub"] {
-  padding-left: 32px;
+  padding-left: 31px;
 }
 
 /* "Show all", under the titles. */
 .thread[data-all] {
-  padding-left: 30px;
+  padding-left: 29px;
   color: var(--color-t2);
 }
 
@@ -175,7 +444,7 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 14px;
+  left: 13px;
   width: 1px;
   background: var(--color-t4);
 }

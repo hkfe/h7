@@ -71,8 +71,19 @@ a click opens the app, on the thread it was on. From a server that the TUI or a
 build outside an app started they are Terminal's, and a click opens that. On
 Windows and Linux a click does nothing.
 
-The sidebar lists the threads the server holds, as the TUI does, and under
-them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+The sidebar has the threads the server holds, each in one place: a thread or
+chat in which this app has seen subagents is under "Swarms", the others are
+under "Threads", what waits for you first. The filter there shows all of
+them, those that need you, or this folder's. "Create swarm" opens a new
+thread with the first words of its message in the box, and sends nothing. At
+the bottom, "In progress" lists the threads at work and "Archived" the latest
+50 stored chats that are not open in H7; both open in the place of the
+threads, and `esc` or their head goes back. H7 has no archive of its own: no
+chat is moved. Your name at the bottom is this computer's account's and stays
+in the window; it opens a menu with the server's version, the state of the
+connection and the keys. The button at the top right hides the sidebar, also
+for the next start; the button in the top bar or `ctrl+b` brings it back.
+
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message
 box, Claude Code too.
@@ -81,14 +92,15 @@ While a thread's subagents work, a sidebar on the right lists them, each under
 the one that started it, with what it does and how it went; the agents of a
 workflow are there too. A press shows one's page in the chat's place, and
 "Main agent" is the way back. Many finished ones fold into one line. In a
-window narrower than 1,100 pixels it opens over the chat, with the button
-"Agents" in the top bar, which also brings it back once it was closed.
+window narrower than 1,100 pixels (830 while the left sidebar is hidden) it
+opens over the chat, with the button "Agents" in the top bar, which also
+brings it back once it was closed.
 
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
 | `ctrl+n` | the next thread that waits for you |
-| `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `ctrl+b` | to the list of threads and back, also when the sidebar is hidden; then the arrows and Enter |
 | `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
 | `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
 | `ctrl+t` | the thread's tasks, with the subagents that do them |
@@ -96,6 +108,7 @@ window narrower than 1,100 pixels it opens over the chat, with the button
 | `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
+| `esc` | in "In progress" and "Archived": back to the threads |
 | `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
 | arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
@@ -308,11 +321,13 @@ server): a link or script that would take it to another address does nothing,
 and no new window opens (`src-tauri/src/app.rs`, `onNewWindow` in
 `src-tauri/tauri.conf.json`).
 
-The page's other ways out are six commands:
+The page's other ways out are seven commands:
 
 - `pick_folder`: the system's folder picker.
 - `open_link`: opens only http, https and mailto addresses.
 - `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `account_name`: the first name of the account on this computer, for the
+  sidebar; it is sent to no server and not logged.
 - `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
   name each: at most 200, 64 MiB in all, and no other file. Those of windows
   that are gone are taken over up to that; the rest wait for a later window.

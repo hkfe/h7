@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 
 import type { Link } from "../src/connection/link"
 import type { Agent, Chat, SessionInfo } from "../src/protocol"
-import { agentName, chatTitle, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
+import { agentName, archivedOf, chatTitle, type Group, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
 import { sessionInfo } from "./helpers"
 
 const NOW = 10_000_000
@@ -56,22 +56,20 @@ test("what needs you is first, the oldest wait on top, then each folder by its l
   expect(groupsOf([])).toEqual([])
 })
 
-test("the recent chats are last: ten that no thread has, then a line to all of them", () => {
-  const chats = Array.from({ length: 13 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i }))
+test("the archived chats are those no thread has: fifty of them, then a line to all", () => {
+  const chats = Array.from({ length: 53 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i }))
   const sessions = [sessionInfo("s", { chat_id: "c0" }), sessionInfo("t", { chat_id: "other", aliases: ["c1"], dormant: true })]
-  const groups = groupsOf(sessions, chats)
-  expect(groups.map((g) => g.label)).toEqual(["w", "Dormant", "Recent"])
-  const recent = groups.at(-1)!
-  expect(recent.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2, 12).map((c) => c.id))
-  expect(recent.rows[0]).toMatchObject({ mark: "dormant", title: "chat c2", since: 98, target: { chat_id: "c2", cwd: "/w/api" } })
-  expect(recent.rows[0]!.target).not.toHaveProperty("session_id")
-  const lines = linesOf(groups, shown({ opening: { chat_id: "c3", cwd: "/w/api", title: "" } }))
-  expect(keys(lines).slice(4, 8)).toEqual(["group:recent", "thread:chat:c2", "thread:chat:c3*", "thread:chat:c4"])
-  expect(lines.at(-1)).toEqual({ kind: "all", key: "all", title: "Show all 13" })
-  expect(moved(lines, "thread:chat:c11", 1)).toBe("all")
+  const archived = archivedOf(sessions, chats)
+  expect(archived.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2, 52).map((c) => c.id))
+  expect(archived.rows[0]).toMatchObject({ mark: "dormant", title: "chat c2", since: 98, target: { chat_id: "c2", cwd: "/w/api" } })
+  expect(archived.rows[0]!.target).not.toHaveProperty("session_id")
+  const lines = linesOf([archived], shown({ opening: { chat_id: "c3", cwd: "/w/api", title: "" } }))
+  expect(keys(lines).slice(0, 4)).toEqual(["group:archived", "thread:chat:c2", "thread:chat:c3*", "thread:chat:c4"])
+  expect(lines.at(-1)).toEqual({ kind: "all", key: "all", title: "Show all 53" })
+  expect(moved(lines, "thread:chat:c51", 1)).toBe("all")
   // They all fit: no such line.
-  expect(linesOf(groupsOf(sessions, chats.slice(0, 12)), shown()).at(-1)!.key).toBe("thread:chat:c11")
-  expect(groupsOf(sessions, chats.slice(0, 2)).map((g) => g.label)).toEqual(["w", "Dormant"])
+  expect(linesOf([archivedOf(sessions, chats.slice(0, 52))], shown()).at(-1)!.key).toBe("thread:chat:c51")
+  expect(archivedOf(sessions, chats.slice(0, 2)).rows).toEqual([])
 })
 
 test("a row says what its thread does or asks", () => {
@@ -195,15 +193,66 @@ test("each row names the agent of its thread or chat, but for Claude Code", () =
     sessionInfo("claude"),
     sessionInfo("slept", { dormant: true, backend: CODEX }),
   ]
-  const rows = groupsOf(sessions, [chat("x", { backend: CODEX }), chat("y")]).flatMap((g) => g.rows)
+  const rows = [...groupsOf(sessions), archivedOf(sessions, [chat("x", { backend: CODEX }), chat("y")])].flatMap((g) => g.rows)
   expect(rows.map((r) => [r.key, r.backend])).toEqual([["asks", "Codex"], ["claude", ""], ["open", "Our agent"], ["slept", "Codex"], ["chat:x", "Codex"], ["chat:y", ""]])
 })
 
 test("a thread on another agent that is a stored chat too has one row", () => {
   const chats = Array.from({ length: 12 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i, backend: CODEX }))
-  const groups = groupsOf([sessionInfo("s", { chat_id: "c0", backend: CODEX }), sessionInfo("t", { chat_id: "c1", dormant: true, backend: CODEX })], chats)
-  expect(groups.map((g) => [g.label, g.rows.length, g.all])).toEqual([["w", 1, undefined], ["Dormant", 1, undefined], ["Recent", 10, undefined]])
+  const sessions = [sessionInfo("s", { chat_id: "c0", backend: CODEX }), sessionInfo("t", { chat_id: "c1", dormant: true, backend: CODEX })]
+  const groups = [...groupsOf(sessions), archivedOf(sessions, chats)]
+  expect(groups.map((g) => [g.label, g.rows.length, g.all])).toEqual([["w", 1, undefined], ["Dormant", 1, undefined], ["Archived", 10, undefined]])
   expect(groups.at(-1)!.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2).map((c) => c.id))
+})
+
+/** Threads that hold `sessions`, those in `swarms` as swarms. */
+function holding(sessions: SessionInfo[], swarms: string[] = []) {
+  const threads = new Threads({} as Link, { has: ({ session_id }) => swarms.includes(session_id ?? "") })
+  threads.sessionsChanged({ type: "sessions_changed", sessions })
+  return threads
+}
+const rowKeys = (...groups: Group[]) => groups.flatMap((g) => g.rows.map((r) => r.key))
+
+const MIXED = [
+  sessionInfo("idle", { since_ms: 9 }),
+  sessionInfo("works", { since_ms: 5, busy: true, cwd: "/w/h7" }),
+  sessionInfo("asks", { since_ms: 4, busy: true, waiting: true, cwd: "/w/h7" }),
+  sessionInfo("sleeps", { since_ms: 8, dormant: true }),
+  sessionInfo("swarm-sleeps", { since_ms: 99, dormant: true }),
+  sessionInfo("swarm-idle", { since_ms: 90 }),
+  sessionInfo("swarm-works", { since_ms: 95, busy: true }),
+  sessionInfo("swarm-late", { since_ms: 7, waiting: true }),
+  sessionInfo("swarm-first", { since_ms: 6, waiting: true }),
+]
+const SWARMS = MIXED.map((s) => s.session_id).filter((id) => id.startsWith("swarm"))
+
+test("each thread is a swarm or a thread, not both, and in each section what waits is first", () => {
+  const threads = holding(MIXED, SWARMS)
+  const side = threads.side("all")
+  const swarms = ["swarm-first", "swarm-late", "swarm-works", "swarm-idle", "swarm-sleeps"]
+  expect(rowKeys(side.swarms)).toEqual(swarms)
+  expect(side.swarms.rows[0]!.mark).toBe("needs")
+  expect(side.threads.map((g) => [g.key, ...rowKeys(g)])).toEqual([["needs", "asks"], ["folder:/w", "idle"], ["folder:/w/h7", "works"], ["dormant", "sleeps"]])
+  // At work, and not waiting for the user.
+  expect(rowKeys(side.progress)).toEqual(["swarm-works", "works"])
+  expect(side.archived.rows).toEqual([])
+  // What the keys step through is what shows.
+  expect(rowKeys(...threads.groups())).toEqual([...swarms, "asks", "idle", "works", "sleeps"])
+  expect(holding(MIXED).groups()[0]!.key).toBe("needs")
+  expect(holding([]).side("all")).toMatchObject({ swarms: { rows: [] }, threads: [], progress: { rows: [] }, archived: { rows: [] } })
+})
+
+test("a filter hides threads only: those that do not wait, or are not in the folder shown last", () => {
+  const threads = holding(MIXED, SWARMS)
+  const all = threads.side("all")
+  expect(rowKeys(...threads.side("needs").threads)).toEqual(["asks"])
+  // No folder is known yet.
+  expect(threads.side("folder").threads).toEqual([])
+  threads.folder = "/w/h7/"
+  expect(rowKeys(...threads.side("folder").threads)).toEqual(["asks", "works"])
+  threads.folder = "/w"
+  expect(rowKeys(...threads.side("folder").threads)).toEqual(["idle", "sleeps"])
+  for (const filter of ["needs", "folder"] as const) expect(threads.side(filter)).toMatchObject({ swarms: all.swarms, progress: all.progress })
 })
 
 /** A link that keeps each request until the test answers it. */

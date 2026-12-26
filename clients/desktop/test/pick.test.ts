@@ -7,7 +7,7 @@ import { Link } from "../src/connection/link"
 import type { Chat, SessionInfo } from "../src/protocol"
 import { App } from "../src/state/app"
 import { besideThread, longestWaiting, nextWaiting, pickThread, stepThread } from "../src/state/pick"
-import { groupsOf } from "../src/state/threads"
+import { groupsOf, Threads } from "../src/state/threads"
 import { sessionInfo, waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
 
@@ -36,7 +36,11 @@ const SESSIONS: SessionInfo[] = [
 const at = (id: string) => ({ session_id: id, cwd: "/w", title: id })
 
 test("the next thread is the one under it in the sidebar, round at the ends, and never a stored chat", () => {
-  const groups = groupsOf(SESSIONS, [chat("stored")])
+  const threads = new Threads({} as Link)
+  threads.sessionsChanged({ type: "sessions_changed", sessions: SESSIONS })
+  threads.chats = [chat("stored")]
+  expect(threads.side("all").archived.rows).toHaveLength(1)
+  const groups = threads.groups()
   const walk = (step: 1 | -1) => ["asks", "new", "old", "sleeps"].map((id) => besideThread(groups, at(id), step)?.key)
   expect(walk(1)).toEqual(["new", "old", "sleeps", "asks"])
   expect(walk(-1)).toEqual(["sleeps", "asks", "new", "old"])
@@ -74,6 +78,17 @@ test("a place opens what is there, and past the end nothing; two quick steps go 
   stepThread(app!, 1)
   stepThread(app!, 1)
   await waitFor(() => session.info?.session_id === order[2] && !session.switching, "the third")
+})
+
+test("the places and steps count the swarms first, as the sidebar shows them", async () => {
+  const mock = new MockServer()
+  for (const n of [1, 2, 3]) mock.thread({ session_id: `t${n}`, chat_id: `c${n}`, title: `t${n}`, since_ms: 10 - n })
+  const { session, swarms } = await on(mock, 3)
+  swarms.saw({ chat_id: "c3" })
+  pickThread(app!, 1)
+  await waitFor(() => session.info?.session_id === "t3" && !session.switching, "the swarm")
+  stepThread(app!, 1)
+  await waitFor(() => session.info?.session_id === "t1" && !session.switching, "the first thread")
 })
 
 test("ctrl+n with nothing that waits says so", async () => {

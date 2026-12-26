@@ -217,17 +217,15 @@
   opacity: 0.6;
 }
 
-/* No room beside the thread (window.tsx has the same width): it lies over it. */
-@media (max-width: 1099px) {
-  .swarm {
-    position: absolute;
-    z-index: 3;
-    top: 0;
-    right: 0;
-    bottom: 0;
-    max-width: calc(100vw - 40px);
-    box-shadow: 0 0 40px var(--color-bg);
-  }
+/* No room beside the thread (ROOMY in window.tsx): it lies over it. */
+.window[data-agents="over"] .swarm {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  max-width: calc(100vw - 40px);
+  box-shadow: 0 0 40px var(--color-bg);
 }
 
 /* Beside it the thread is narrow in a window that is not: as in base.css. */

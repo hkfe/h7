@@ -16,7 +16,7 @@ import { nowEvery, read } from "./watch"
 
 export interface BarProps {
   app: App
-  /** Shows the sidebar where the window is too narrow to keep it. */
+  /** Shows the sidebar where the window is too narrow to keep it, or where the user hid it. */
   openSide: () => void
   /** It shows. */
   side: boolean
@@ -25,7 +25,7 @@ export interface BarProps {
   showSwarm: () => void
 }
 
-/** Only in a narrow window (style.css): the sidebar is always there in a wide one. */
+/** Only in a narrow window, or while the sidebar of a wide one is hidden (lists.css). */
 function SideButton(props: { open: () => void; shown: boolean }) {
   return (
     <button type="button" class="side-open" aria-label="Threads" aria-expanded={props.shown} onClick={() => props.open()}>
