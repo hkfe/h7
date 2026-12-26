@@ -3,6 +3,8 @@
 // commands and backends at svc/<name>. Requests with no 0.6 service say so
 // with UNBOUND, so nothing pretends to work.
 
+import { posix, win32 } from "node:path"
+
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, type H7Client, serviceAddress } from "@h7/sdk"
 import { backends as backendsSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/sdk/gen"
@@ -81,6 +83,18 @@ async function pool<T, R>(items: readonly T[], n: number, fn: (item: T) => Promi
   return out
 }
 
+/** A top-level thread: <node>/thread/<id>. A subagent's thread sits below its parent's (spec 4, 7). */
+export function isTopThread(address: string): boolean {
+  const a = Address.tryParse(address)
+  return a !== undefined && a.kind === "thread" && a.parent()?.isNode() === true
+}
+
+/** A folder as listChats compares it: resolved (no trailing separator, no ..), any case on Windows. */
+export function sameFolder(a: string, b: string, platform: NodeJS.Platform = process.platform): boolean {
+  const norm = platform === "win32" ? (p: string) => win32.resolve(p).toLowerCase() : (p: string) => posix.resolve(p)
+  return norm(a) === norm(b)
+}
+
 function decodeBase64(data: string): Uint8Array {
   return Uint8Array.from(Buffer.from(data, "base64"))
 }
@@ -113,6 +127,8 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         const e = r.entry
         if (e?.kind !== "thread.created") return undefined
         const c = fromBinary(CreatedEventSchema, e.payload)
+        // A subagent is a thread with a parent, not a chat.
+        if (c.parent) return undefined
         return { id: address, title: c.title ?? "", cwd: c.cwd, updated_at: Number(updatedMs), pinned: false }
       }
     } catch {
@@ -129,9 +145,11 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
 
   const ports: Ports = {
     listChats: async (cwd, scope) => {
-      const list = (await threads.list({ limit: 0 })).threads.slice(0, LIST_MAX)
+      // limit 0 (the server default), not LIST_MAX: subagent threads are in
+      // the list too, and they must not push chats out of the first LIST_MAX.
+      const list = (await threads.list({ limit: 0 })).threads.filter((i) => isTopThread(i.address)).slice(0, LIST_MAX)
       const chats = await pool(list, LIST_PARALLEL, (i) => chatOf(i.address, i.updatedMs))
-      return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || c.cwd === cwd))
+      return chats.filter((c): c is Chat => c !== undefined && (scope === "all" || sameFolder(c.cwd, cwd)))
     },
     open: async (req) => {
       if (req.thread) return openThread(req.thread)
@@ -150,21 +168,26 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     send: async (req): Promise<SendResult | Record<string, never>> => {
       const th = thread(req.thread)
-      if (req.steer) await th.steer({ text: req.text })
+      // thread.steer has no images: a steer with images is sent as a normal
+      // (queued) message, so the images are not lost.
+      if (req.steer && req.attachments.length === 0) await th.steer({ text: req.text })
       // media_type has no 0.6 field: the server reads the bytes.
       else await th.send({ text: req.text, images: req.attachments.map((a) => decodeBase64(a.data)) })
+      // 0.6 thread.send has no send_id, so the server does not dedupe a retry.
       return req.sendId ? { send_id: req.sendId, state: "accepted", duplicate: false } : {}
     },
     chipRemove: async (address, chip) => {
       await thread(address).removeContext({ id: String(chip) })
     },
     approve: async (req) => {
+      // 0.6 has no "don't ask again" scope: `mode` switches the session's
+      // permission mode, so the App's scope is not sent, and "always" is a
+      // plain allow.
       await thread(req.thread).approve({
         requestId: req.requestId,
-        decision: req.decision,
+        decision: req.decision === "always" ? "allow" : req.decision,
         ...(req.input === undefined ? {} : { editedJson: JSON.stringify(req.input) }),
         ...(req.reason ? { reason: req.reason } : {}),
-        ...(req.scope ? { mode: req.scope } : {}),
       })
     },
     // No 0.6 concept; SdkServer still sends it, so it must not fail.

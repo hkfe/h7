@@ -195,7 +195,15 @@ export async function connectSdk(
     // Thread calls go to the thread's own address, not svc/thread.
     addressOf: tuiAddressOf(id.node),
   })
-  return new SdkServer(client, (opts.ports ?? servicePorts)(client), opts.decoders ?? logDecoders())
+  let ports: Ports
+  try {
+    ports = (opts.ports ?? servicePorts)(client)
+  } catch (e) {
+    // The link and its redials must not outlive a failed connect.
+    void client.close()
+    throw e
+  }
+  return new SdkServer(client, ports, opts.decoders ?? logDecoders())
 }
 
 /** The window's whole first-run-safe connect: key, pairing, start, identity. */

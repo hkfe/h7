@@ -103,6 +103,8 @@ const pascal = (k: string) => k.replace(/(^|_)([a-z])/g, (_, __, c: string) => c
 const ADAPT: Record<string, (m: Model, e: LogRecord) => Model> = {
   // v8 needs an id per thinking block; 0.6 logs none.
   thinking: (m, e) => ({ ...m, id: `th-${e.seq}` }),
+  // v8 notice.level is required; 0.6 leaves an unset level out.
+  notice: (m) => ({ ...m, level: m.level ?? "info" }),
   turn_ended: (m) => {
     const usage = m.usage as Model | undefined
     return {

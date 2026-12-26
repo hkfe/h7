@@ -15,7 +15,8 @@ import { FakeGateway } from "@h7/sdk/testing"
 
 import { ServerError } from "../src/connection/port"
 import { logDecoders, messageToModel } from "../src/connection/sdk/decode"
-import { portsOver, servicePorts, tuiAddressOf, UNBOUND } from "../src/connection/sdk/ports"
+import { connectSdk } from "../src/connection/sdk/identity"
+import { isTopThread, LIST_MAX, LIST_PARALLEL, portsOver, sameFolder, servicePorts, tuiAddressOf, UNBOUND } from "../src/connection/sdk/ports"
 import type { LogRecord, Ports } from "../src/connection/sdk/types"
 import { NODE, T1 } from "./sdk_fakes"
 
@@ -96,7 +97,11 @@ describe("thread calls go to the thread's own address", () => {
     })
     expect(await ports.send({ thread: T1, text: "no id", attachments: [] })).toEqual({})
     expect(await ports.send({ thread: T1, text: "more", attachments: [], steer: true })).toEqual({})
-    await ports.approve({ thread: T1, requestId: "r1", decision: "allow", input: { path: "/a" }, reason: "ok", scope: "folder" })
+    // thread.steer has no images: a steer with images goes as a normal send, images kept.
+    await ports.send({ thread: T1, text: "look", attachments: [{ kind: "image", media_type: "image/png", data: "AQID" }], steer: true })
+    // 0.6 mode switches the permission mode: the App's remember scope is not sent; always is allow.
+    await ports.approve({ thread: T1, requestId: "r1", decision: "always", input: { path: "/a" }, reason: "ok", scope: "folder" })
+    await ports.approve({ thread: T1, requestId: "r2", decision: "deny" })
     await ports.answer(T1, "q1", { "Which?": "A" })
     await ports.interrupt(T1)
     await ports.chipRemove(T1, 7)
@@ -112,7 +117,9 @@ describe("thread calls go to the thread's own address", () => {
       "send hi 1,2,3",
       "send no id ",
       "steer more",
-      `approve r1 allow {"path":"/a"} ok folder`,
+      "send look 1,2,3",
+      `approve r1 allow {"path":"/a"} ok undefined`,
+      "approve r2 deny undefined undefined undefined",
       `answer q1 {"Which?":"A"}`,
       "interrupt",
       "chip 7",
@@ -137,6 +144,38 @@ describe("thread calls go to the thread's own address", () => {
     const client = await H7Client.connect({ endpoint: "mem:", client: NODE.child("client", "tui-1"), signer: await signerFromSeed(newSeed()), dial: gw.dial })
     closers.push(() => client.close())
     expect(() => servicePorts(client)).toThrow(/addressOf/)
+  })
+})
+
+describe("connectSdk", () => {
+  const identity = async () => ({
+    home: "",
+    node: NODE,
+    client: NODE.child("client", "tui-1"),
+    name: "tui-1",
+    endpoint: "mem:",
+    signer: await signerFromSeed(newSeed()),
+  })
+
+  test("connects with tuiAddressOf, so the real ports can be built", async () => {
+    const gw = await FakeGateway.create(NODE)
+    const server = await connectSdk(await identity(), { dial: gw.dial })
+    closers.push(() => server.close())
+  })
+
+  test("closes the client when the ports cannot be built", async () => {
+    const gw = await FakeGateway.create(NODE)
+    let closed = 0
+    const e = await connectSdk(await identity(), {
+      dial: gw.dial,
+      ports: (c) => {
+        const close = c.close.bind(c)
+        c.close = () => (closed++, close())
+        throw new Error("no ports")
+      },
+    }).catch((x: unknown) => x)
+    expect((e as Error).message).toBe("no ports")
+    expect(closed).toBe(1)
   })
 })
 
@@ -289,6 +328,82 @@ describe("listChats", () => {
   test("here keeps the threads of this folder", async () => {
     const ports = portsOver(scripted(script))
     expect((await ports.listChats("/b", "here")).map((c) => c.id)).toEqual([B])
+    // The same folder with a trailing separator.
+    expect((await ports.listChats("/b/", "here")).map((c) => c.id)).toEqual([B])
+  })
+
+  test("subagent threads are not chats", async () => {
+    const SUB = `${A}/agent/1`
+    const FLAT = "h7://you/laptop/thread/f"
+    const calls: string[] = []
+    const read: string[] = []
+    const ports = portsOver(
+      scripted(
+        {
+          "threads.list": () =>
+            bin(ths.ListReplySchema, {
+              threads: [
+                { address: SUB, headSeq: 1n, updatedMs: 3000n },
+                { address: FLAT, headSeq: 1n, updatedMs: 2500n },
+                { address: A, headSeq: 9n, updatedMs: 2000n },
+              ],
+            }),
+          "threads.transcript": (req) => {
+            const r = fromBinary(ths.TranscriptRequestSchema, req)
+            read.push(r.thread)
+            const payload = r.thread === A ? bin(th.CreatedEventSchema, { cwd: "/a", backend: "claude" }) : bin(th.CreatedEventSchema, { cwd: "/a", backend: "claude", parent: A })
+            return [bin(ths.TranscriptReplySchema, { entry: { seq: 1n, kind: "thread.created", payload } })]
+          },
+        },
+        calls,
+      ),
+    )
+    expect((await ports.listChats("/a", "all")).map((c) => c.id)).toEqual([A])
+    // A thread below another is dropped by its address, before its log is read.
+    expect(read).toEqual([FLAT, A])
+  })
+
+  test("at most LIST_MAX chats, subagents not counted, LIST_PARALLEL logs read at once", async () => {
+    const subs = Array.from({ length: LIST_MAX }, (_, i) => ({ address: `${A}/agent/${i}`, headSeq: 1n, updatedMs: 9000n }))
+    const tops = Array.from({ length: LIST_MAX + 5 }, (_, i) => ({ address: `h7://you/laptop/thread/t${i}`, headSeq: 1n, updatedMs: BigInt(i) }))
+    let open = 0
+    let most = 0
+    const t: Transport = {
+      ...recording([]),
+      call: async (service, method) => {
+        expect(`${service}.${method}`).toBe("threads.list")
+        return bin(ths.ListReplySchema, { threads: [...subs, ...tops] })
+      },
+      stream: () =>
+        (async function* () {
+          open++
+          most = Math.max(most, open)
+          await new Promise((r) => setTimeout(r, 1))
+          open--
+          yield bin(ths.TranscriptReplySchema, { entry: { seq: 1n, kind: "thread.created", payload: bin(th.CreatedEventSchema, { cwd: "/w", backend: "claude" }) } })
+        })(),
+    }
+    const chats = await portsOver(t).listChats("/w", "all")
+    expect(chats.length).toBe(LIST_MAX)
+    expect(chats.map((c) => c.id)).toEqual(tops.slice(0, LIST_MAX).map((x) => x.address))
+    expect(most).toBe(LIST_PARALLEL)
+  })
+})
+
+describe("listChats helpers", () => {
+  test("isTopThread", () => {
+    expect(isTopThread("h7://you/laptop/thread/1")).toBe(true)
+    expect(isTopThread("h7://you/laptop/thread/1/agent/7")).toBe(false)
+    expect(isTopThread("h7://you/laptop")).toBe(false)
+    expect(isTopThread("h7://you/laptop/svc/threads")).toBe(false)
+    expect(isTopThread("not an address")).toBe(false)
+  })
+
+  test("sameFolder: case and trailing separators on Windows, exact case elsewhere", () => {
+    expect(sameFolder("C:\\Work\\App", "c:\\work\\app\\", "win32")).toBe(true)
+    expect(sameFolder("C:\\work\\app", "C:\\work\\other", "win32")).toBe(false)
+    expect(sameFolder("/work/app/", "/work/app", "linux")).toBe(true)
+    expect(sameFolder("/work/App", "/work/app", "linux")).toBe(false)
   })
 })
 
@@ -335,6 +450,8 @@ describe("log decoders", () => {
 
   test("enums by name, nested messages, renamed kinds and thinking ids", () => {
     expect(ev("notice", th.NoticeEventSchema, { level: th.Level.WARN, text: "careful", code: "h7/x" })).toEqual([{ kind: "notice", level: "warn", text: "careful", code: "h7/x" }])
+    // v8 notice.level is required: an unset level is info.
+    expect(ev("notice", th.NoticeEventSchema, { text: "plain" })).toEqual([{ kind: "notice", level: "info", text: "plain" }])
     const q = ev("question", th.QuestionEventSchema, {
       requestId: "q1",
       questions: [{ question: "Which?", header: "Pick", multiSelect: true, options: [{ label: "A", description: "first" }] }],
@@ -351,6 +468,15 @@ describe("log decoders", () => {
     ])
     const thinking = decoders.decode({ ...entry("thread.thinking", bin(th.ThinkingEventSchema, { text: "hmm" })), seq: 41n })
     expect(thinking).toEqual([{ kind: "thinking", id: "th-41", text: "hmm" }])
+  })
+
+  test("usage, goal and the approval kinds", () => {
+    expect(ev("usage", th.UsageEventSchema, { outputTokens: 12n })).toEqual([{ kind: "usage", output_tokens: 12 }])
+    expect(ev("goal", th.GoalEventSchema, { condition: "tests pass", state: "met", reason: "green" })).toEqual([{ kind: "goal", condition: "tests pass", state: "met", reason: "green" }])
+    expect(ev("approval_needed", th.ApprovalNeededEventSchema, { requestId: "r1", tool: "Bash", inputJson: '{"command":"ls"}', toolUseId: "tu1" })).toEqual([
+      { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls" }, tool_use_id: "tu1" },
+    ])
+    expect(ev("approval_cancelled", th.ApprovalCancelledEventSchema, { requestId: "r1" })).toEqual([{ kind: "approval_cancelled", request_id: "r1" }])
   })
 
   test("kinds the TUI does not show, other services and bad bytes give nothing", () => {
