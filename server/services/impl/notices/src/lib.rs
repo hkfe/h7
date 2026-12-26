@@ -40,13 +40,21 @@ const CORE_AREA: &str = "h7";
 
 /// `^[a-z0-9_]+/[a-z0-9_]+$`.
 pub fn valid_code(code: &str) -> bool {
-    let part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    let part = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
     matches!(code.split_once('/'), Some((area, name)) if part(area) && part(name))
 }
 
 /// One line (line breaks become spaces), trimmed, at most [`TEXT_CHARS`].
 fn one_line(text: &str) -> String {
-    let joined = text.split(['\r', '\n']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let joined = text
+        .split(['\r', '\n'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     joined.trim().chars().take(TEXT_CHARS).collect()
 }
 
@@ -67,7 +75,15 @@ pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
     match e.entry.kind.as_str() {
         RAISED => {
             if let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) {
-                open.push(n::Notice { id: ev.id, level: ev.level, code: ev.code, message: ev.message, next: ev.next, at_ms: e.entry.time_ms, source: e.entry.actor.to_string() });
+                open.push(n::Notice {
+                    id: ev.id,
+                    level: ev.level,
+                    code: ev.code,
+                    message: ev.message,
+                    next: ev.next,
+                    at_ms: e.entry.time_ms,
+                    source: e.entry.actor.to_string(),
+                });
             }
         }
         CLEARED => {
@@ -80,7 +96,9 @@ pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
 }
 
 fn bad(why: &str) -> NoticesError {
-    NoticesError::NoticesBadNotice { why: why.to_owned() }
+    NoticesError::NoticesBadNotice {
+        why: why.to_owned(),
+    }
 }
 
 /// The schema's area rule: a plugin raises codes in its own area; only core
@@ -90,7 +108,9 @@ fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
     match ctx.plugin_name() {
         Some(plugin) if area != plugin => Err(bad("a plugin raises codes in its own area")),
         Some(_) => Ok(()),
-        None if area == CORE_AREA && ctx.runs_as() != Level::I0 => Err(bad("only core raises h7/ codes")),
+        None if area == CORE_AREA && ctx.runs_as() != Level::I0 => {
+            Err(bad("only core raises h7/ codes"))
+        }
         None => Ok(()),
     }
 }
@@ -103,7 +123,10 @@ fn may_clear(ctx: &CallCtx, source: &str) -> bool {
         return true;
     }
     let own = ctx.caller().to_string();
-    source == own || source.strip_prefix(own.as_str()).is_some_and(|rest| rest.starts_with('/'))
+    source == own
+        || source
+            .strip_prefix(own.as_str())
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// The `notices` service: raise, clear and list coded notices.
@@ -119,13 +142,19 @@ impl Notices {
     /// The open notices of the log at `ctx.service()`, oldest first.
     async fn open(&self, ctx: &CallCtx) -> Result<Vec<n::Notice>, NoticesError> {
         let key = format!("notices/open/{}", ctx.service());
-        let state: n::ListReply = folded(&self.store, ctx.service(), &key, apply).await.map_err(NoticesError::Other)?;
+        let state: n::ListReply = folded(&self.store, ctx.service(), &key, apply)
+            .await
+            .map_err(NoticesError::Other)?;
         Ok(state.notices)
     }
 }
 
 impl NoticesService<CallCtx> for Notices {
-    fn raise<'a>(&'a self, ctx: &'a CallCtx, req: n::RaiseRequest) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
+    fn raise<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: n::RaiseRequest,
+    ) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
         Box::pin(async move {
             if !matches!(req.level.as_str(), "info" | "warn" | "error") {
                 return Err(bad("level is info, warn or error"));
@@ -139,29 +168,69 @@ impl NoticesService<CallCtx> for Notices {
                 return Err(bad("message is not empty"));
             }
             let id = MsgId::generate().to_string();
-            let ev = tree::NoticeEvent { id: id.clone(), level: req.level, code: req.code, message, next: one_line(&req.next) };
-            append_event(&self.store, ctx.service(), ctx.caller(), RAISED, &ev, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(NoticesError::Other)?;
+            let ev = tree::NoticeEvent {
+                id: id.clone(),
+                level: req.level,
+                code: req.code,
+                message,
+                next: one_line(&req.next),
+            };
+            append_event(
+                &self.store,
+                ctx.service(),
+                ctx.caller(),
+                RAISED,
+                &ev,
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(NoticesError::Other)?;
             Ok(n::RaiseReply { id })
         })
     }
 
-    fn clear<'a>(&'a self, ctx: &'a CallCtx, req: n::ClearRequest) -> rt::BoxFuture<'a, Result<n::ClearReply, NoticesError>> {
+    fn clear<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: n::ClearRequest,
+    ) -> rt::BoxFuture<'a, Result<n::ClearReply, NoticesError>> {
         Box::pin(async move {
             let open = self.open(ctx).await?;
-            if !open.iter().any(|x| x.id == req.id && may_clear(ctx, &x.source)) {
+            if !open
+                .iter()
+                .any(|x| x.id == req.id && may_clear(ctx, &x.source))
+            {
                 return Ok(n::ClearReply { cleared: false });
             }
             let ev = tree::NoticeClearedEvent { id: req.id };
-            append_event(&self.store, ctx.service(), ctx.caller(), CLEARED, &ev, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(NoticesError::Other)?;
+            append_event(
+                &self.store,
+                ctx.service(),
+                ctx.caller(),
+                CLEARED,
+                &ev,
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(NoticesError::Other)?;
             Ok(n::ClearReply { cleared: true })
         })
     }
 
-    fn list<'a>(&'a self, ctx: &'a CallCtx, req: n::ListRequest) -> rt::BoxFuture<'a, Result<n::ListReply, NoticesError>> {
+    fn list<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: n::ListRequest,
+    ) -> rt::BoxFuture<'a, Result<n::ListReply, NoticesError>> {
         Box::pin(async move {
             let mut notices = self.open(ctx).await?;
             notices.reverse();
-            let limit = req.limit.filter(|l| *l > 0).map_or(DEFAULT_LIMIT, |l| usize::try_from(l).unwrap_or(MAX_LIMIT));
+            let limit = req
+                .limit
+                .filter(|l| *l > 0)
+                .map_or(DEFAULT_LIMIT, |l| usize::try_from(l).unwrap_or(MAX_LIMIT));
             notices.truncate(limit.min(MAX_LIMIT));
             Ok(n::ListReply { notices })
         })
@@ -173,7 +242,12 @@ impl Hosted for Notices {
         KEY
     }
 
-    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         notices::dispatch(self, ctx, method, args)
     }
 }
@@ -196,8 +270,18 @@ impl NoticesSink {
         NoticesSink::with_in_flight(store, log, handle, SINK_IN_FLIGHT)
     }
 
-    fn with_in_flight(store: Arc<Store>, log: Address, handle: tokio::runtime::Handle, permits: usize) -> NoticesSink {
-        NoticesSink { store, log, handle, in_flight: Arc::new(Semaphore::new(permits)) }
+    fn with_in_flight(
+        store: Arc<Store>,
+        log: Address,
+        handle: tokio::runtime::Handle,
+        permits: usize,
+    ) -> NoticesSink {
+        NoticesSink {
+            store,
+            log,
+            handle,
+            in_flight: Arc::new(Semaphore::new(permits)),
+        }
     }
 }
 
@@ -208,7 +292,13 @@ impl NoticeSink for NoticesSink {
             return;
         };
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
-        let ev = tree::NoticeEvent { id: MsgId::generate().to_string(), level: "warn".into(), code: notice.code.to_owned(), message: one_line(&notice.detail), next: one_line(notice.next) };
+        let ev = tree::NoticeEvent {
+            id: MsgId::generate().to_string(),
+            level: "warn".into(),
+            code: notice.code.to_owned(),
+            message: one_line(&notice.detail),
+            next: one_line(notice.next),
+        };
         self.handle.spawn(async move {
             if let Err(e) = append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {
                 tracing::warn!(code = %e.code, "a kernel notice could not be stored: {}", e.message);
@@ -227,8 +317,16 @@ mod tests {
     #[test]
     fn one_line_joins_trims_and_cuts() {
         assert_eq!(one_line(" a\r\n\nb "), "a b");
-        assert_eq!(one_line("x".repeat(TEXT_CHARS + 5).as_str()).len(), TEXT_CHARS);
-        assert_eq!(one_line("\u{e9}".repeat(TEXT_CHARS + 5).as_str()).chars().count(), TEXT_CHARS);
+        assert_eq!(
+            one_line("x".repeat(TEXT_CHARS + 5).as_str()).len(),
+            TEXT_CHARS
+        );
+        assert_eq!(
+            one_line("\u{e9}".repeat(TEXT_CHARS + 5).as_str())
+                .chars()
+                .count(),
+            TEXT_CHARS
+        );
         assert!(one_line(" \n ").is_empty());
     }
 
@@ -237,9 +335,24 @@ mod tests {
         let env = h7_services_host::testing::TestEnv::new();
         let store = env.store();
         let log = env.addr("svc/notices");
-        let sink = NoticesSink::with_in_flight(Arc::clone(&store), log.clone(), tokio::runtime::Handle::current(), 0);
-        sink.notice(Notice::new("h7/actor_failed", env.addr("thread/1"), "x", "y"));
+        let sink = NoticesSink::with_in_flight(
+            Arc::clone(&store),
+            log.clone(),
+            tokio::runtime::Handle::current(),
+            0,
+        );
+        sink.notice(Notice::new(
+            "h7/actor_failed",
+            env.addr("thread/1"),
+            "x",
+            "y",
+        ));
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(h7_services_host::own_log::read_all(&store, &log, 10).await.unwrap().is_empty());
+        assert!(
+            h7_services_host::own_log::read_all(&store, &log, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }
