@@ -137,12 +137,16 @@ GROUPS = {
     # no Rust job builds it) and the crates that core uses (protocol/). The
     # root Cargo.toml has the version and the dependencies those crates
     # inherit, and the toolchain, lint and cargo settings apply to every
-    # folder below. A server change does not run it: the TUI's e2e does. A
+    # folder below. The installers name the licence of every crate the server
+    # has, so its crates run it. No other server change does: the TUI's e2e
+    # does. A
     # default plugin does (SEEDED_KEYS).
     "desktop": [
         "clients/desktop/*",
         "protocol/*",
         "Cargo.toml",
+        "Cargo.lock",
+        "server/*/Cargo.toml",
         "rust-toolchain.toml",
         "rust-toolchain",
         ".cargo/*",

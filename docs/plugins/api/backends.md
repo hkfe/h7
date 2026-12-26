@@ -64,7 +64,7 @@ Since 2.0.
 function Usage(self, id: string): Future<UsageLimits?>
 ```
 
-How much of its plan a backend has used, without a thread on it. Codex is asked now, which can take a few seconds; for another backend, and one that is off, it is what one of its threads last reported. nil if nothing is known. It fails with h7/unavailable, saying why, when the backend gives no answer (signed out, an older CLI, too slow).
+How much of its plan a backend has used, without a thread on it. Claude Code and Codex are asked now, which can take a few seconds; for another backend, and one that is off, it is what one of its threads last reported. nil if nothing is known. It fails with h7/unavailable, saying why, when the backend gives no answer (signed out, an older CLI, too slow).
 
 Since 2.1.
 

@@ -365,6 +365,9 @@ behaviour within a protocol is gated by a capability a client declares
   Capability `update`: such a client gets `update_ready {version}` then,
   and after its `hello` while the update waits, and `update_ready` with
   no `version` once the updater's connection closes.
+- `Agent.parent`: the id of the subagent that started it, for a subagent
+  of a subagent. A `Workflow` call of Claude's is an `Agent` too, of the
+  kind `workflow`. Every client gets both, protocol 6 included.
 
 ## 6
 

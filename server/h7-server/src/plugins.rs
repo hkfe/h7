@@ -1614,12 +1614,12 @@ impl Plugins {
 }
 
 /// What an agent was to do in a folder the user has not trusted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustFor {
     /// Answer a message.
     Message,
-    /// Take over a thread.
-    Thread,
+    /// Take over thread `session_id`, as the backend `backend`: a yes does it.
+    Thread { session_id: String, backend: String },
 }
 
 /// An open "trust this folder?" question.
@@ -1645,6 +1645,9 @@ struct Host {
     forms: HashMap<String, String>,
     /// Open "trust this folder?" questions, by `ui_id`.
     trust_picks: HashMap<String, TrustPick>,
+    /// Questions of threads whose change went ahead with the yes to another
+    /// question of their folder: a window may still answer them.
+    trust_done: HashSet<String>,
     /// Folders whose question the user answered since the server started.
     trust_asked: HashSet<PathBuf>,
     /// Folders told since the server started that their `.h7/scripts` no
@@ -1705,6 +1708,7 @@ impl Host {
             picks: HashMap::new(),
             forms: HashMap::new(),
             trust_picks: HashMap::new(),
+            trust_done: HashSet::new(),
             trust_asked: HashSet::new(),
             scripts_told: HashSet::new(),
             disabled,
@@ -1943,16 +1947,23 @@ impl Host {
                     return true;
                 };
                 let trusted = value == Some(0);
-                // Answered: the folder's other copies of the question
-                // (asked again of an unanswered window) are void. An agent
-                // turned down says nothing of the folder's scripts.
-                if trusted || agent.is_none() {
+                let scripts = agent.is_none();
+                let changing = match &agent {
+                    Some((_, TrustFor::Thread { session_id, .. })) => Some(session_id.clone()),
+                    _ => None,
+                };
+                let shown = self.trust_answer(&cwd, agent, trusted);
+                if trusted && self.core.folder_trusted(&cwd) {
+                    self.trust_settled(&cwd, changing);
+                } else if scripts {
+                    // Its other copies (asked again of an unanswered window)
+                    // are void. An agent waiting for the folder still is.
                     let folder = folder_of(&cwd);
-                    self.trust_picks
-                        .retain(|_, asked| folder_of(&asked.cwd) != folder);
+                    self.trust_picks.retain(|_, asked| {
+                        asked.agent.is_some() || folder_of(&asked.cwd) != folder
+                    });
                     self.trust_asked.insert(folder);
                 }
-                let shown = self.trust_answer(&cwd, agent, trusted);
                 let _ = reply.send(Some(shown));
             }
             Job::Reply {
@@ -1960,6 +1971,10 @@ impl Host {
                 value,
                 reply,
             } => {
+                if self.trust_done.remove(&ui_id) {
+                    let _ = reply.send(Some(Shown::default()));
+                    return true;
+                }
                 let pick = self.picks.remove(&ui_id);
                 self.at(pick.as_ref().and_then(|(_, here)| here.as_deref()));
                 let answered = pick.and_then(|(session_id, _)| {
@@ -2218,7 +2233,9 @@ impl Host {
         let folder = folder_of(cwd);
         let open = (self.trust_picks.iter())
             .find(|(_, p)| {
-                p.agent.as_ref().is_some_and(|(a, _)| *a == agent) && folder_of(&p.cwd) == folder
+                // Each thread its own: the answer changes that one.
+                (p.agent.as_ref()).is_some_and(|(a, w)| *a == agent && *w == wanted)
+                    && folder_of(&p.cwd) == folder
             })
             .map(|(ui_id, _)| ui_id.clone());
         let mut title = format!(
@@ -2253,7 +2270,7 @@ impl Host {
                         "Not now",
                         match wanted {
                             TrustFor::Message => "asked again at the next message",
-                            TrustFor::Thread => "the thread stays on its agent",
+                            TrustFor::Thread { .. } => "the thread stays on its agent",
                         },
                         Some(true),
                     ),
@@ -2267,6 +2284,63 @@ impl Host {
         };
         self.trust_picks.insert(ui.ui_id.clone(), pick);
         ui
+    }
+
+    /// The user trusted `cwd`: its other open questions are answered too, and
+    /// the threads that waited for it change their agents, but for
+    /// `changing`, which does already.
+    fn trust_settled(&mut self, cwd: &Path, changing: Option<String>) {
+        let folder = folder_of(cwd);
+        let settled: Vec<(String, TrustPick)> = (self.trust_picks)
+            .extract_if(|_, asked| folder_of(&asked.cwd) == folder)
+            .collect();
+        let mut changing: HashSet<String> = changing.into_iter().collect();
+        for (ui_id, asked) in settled {
+            if let Some((
+                _,
+                TrustFor::Thread {
+                    session_id,
+                    backend,
+                },
+            )) = asked.agent
+            {
+                self.trust_done.insert(ui_id);
+                if changing.insert(session_id.clone()) {
+                    self.take_over(session_id, backend);
+                }
+            }
+        }
+        self.trust_asked.insert(folder);
+    }
+
+    /// Changes the agent of thread `session_id` to `backend`, which waited
+    /// for the folder to be trusted. On a thread of its own: it waits for the
+    /// old agent to stop.
+    fn take_over(&self, session_id: String, backend: String) {
+        let hub = self.hub.clone();
+        thread::spawn(move || {
+            let Some(hub) = hub.upgrade() else {
+                return;
+            };
+            let Err((_, why)) = hub.swap_backend(&session_id, &backend) else {
+                return;
+            };
+            let piece = UiPiece::Notice {
+                text: format!("the agent was not changed: {why}"),
+                level: Level::Warn,
+            };
+            let ui = Ui {
+                ui_id: next_ui_id(),
+                piece,
+                script: String::new(),
+            };
+            let shown = Shown {
+                session_id: Some(session_id),
+                ui: vec![ui],
+                ..Shown::default()
+            };
+            hub.deliver(None, shown);
+        });
     }
 
     /// The user answered whether to trust `cwd`'s Claude settings (and
@@ -2309,10 +2383,19 @@ impl Host {
         }
         log::write(format!("trusted {}", cwd.display()));
         let text = match (agent, self.core.brings_claude_config(cwd)) {
-            (Some((agent, TrustFor::Thread)), _) => format!(
-                "trusted {}: change the agent again, {agent} can take over now",
-                cwd.display()
-            ),
+            (
+                Some((
+                    agent,
+                    TrustFor::Thread {
+                        session_id,
+                        backend,
+                    },
+                )),
+                _,
+            ) => {
+                self.take_over(session_id, backend);
+                format!("trusted {}: {agent} takes over the thread", cwd.display())
+            }
             (Some((agent, TrustFor::Message)), _) => format!(
                 "trusted {}: send your message again to start {agent}",
                 cwd.display()

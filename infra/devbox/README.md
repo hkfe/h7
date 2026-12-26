@@ -238,9 +238,20 @@ up on its own; all of it lives in `scheduler/devbox_scheduler/cleanup.py`.
   `target/` builds from sccache next time.
 - **Size cap.** An idle slot whose `target/` is over `slot_target_max_gb`
   (25) is removed even when the disk is fine. Sizes are measured every
-  `size_check_secs` (600); 0 turns the cap off.
+  `size_check_secs` (600), busy slots too; 0 turns the cap off.
+- **Slot cleaning.** With a long queue no slot is ever idle, so the steps
+  above alone free nothing. A slot is put in the `cleaning` state, before
+  any job can take it, when its job ends and: its `target/` was over the
+  cap at the last size check, or free disk is under the floor, or an admin
+  ran `devbox-job clean <slot>`. Its `target/` is renamed into
+  `/srv/devbox/trash` (instant), the slot goes back to work, and one
+  low-priority background thread deletes the trash. When the disk is low,
+  every slot is busy and none is marked yet, the busy slot with the
+  largest `target/` is marked `clean-pending`. `devbox-job clean <slot>`
+  on a busy slot marks it `clean-pending`; its job is never stopped.
 - **Emergency.** Under a third of the floor (10 GB), the scheduler logs an
-  `EMERGENCY` line, removes every idle `target/` and sweeps `/tmp` at once.
+  `EMERGENCY` line with what it freed, removes every idle `target/` and
+  sweeps `/tmp` at once.
 - **Temp.** Every 30 minutes, top-level entries in `/tmp` (on the OS disk)
   that `builder` owns go once nothing anywhere inside them changed for
   `tmp_max_age_hours` (6), nor since the oldest running job started.
@@ -261,8 +272,12 @@ Each cleanup that removed something prints one line to the scheduler's
 journal (`journalctl -u devbox-scheduler`) with what went, the space freed
 and free disk before and after. `devbox status` and
 `devbox-job status --json` show `last_cleanup` (`at`, `removed`,
-`freed_gb`, `reason`) next to `free_disk_gb`, `disk_floor_gb` and
-`disk_target_gb`. The settings are `devbox.scheduler.settings` in
+`freed_gb`, `reason`, `pending`) next to `free_disk_gb`, `disk_floor_gb` and
+`disk_target_gb`; a low-disk or emergency pass is recorded even when it
+freed nothing. Each slot entry has a `state` (`idle`, `busy`,
+`clean-pending`, `cleaning`), and `trash` and `cleanings` list deletes in
+flight and recent slot cleanings. The dashboard shows cleaning slots in
+the slot strip and the slot timeline. The settings are `devbox.scheduler.settings` in
 `nixos/modules/scheduler.nix`.
 
 ## Cost

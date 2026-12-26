@@ -1,9 +1,11 @@
 # H7 desktop
 
 The desktop app: a window (Tauri 2, Solid) on the same `h7-server` the
-terminal UI uses. This is its base. It connects, lists the threads and
-draws the plugins' segments in each bar, without a design yet. A normal
-window opens no thread, so its bars are mostly empty.
+terminal UI uses. It lists the threads, opens a thread or a stored chat and
+follows it live, with its tools, diffs and subagents. It starts new threads
+and writes to them ([below](#writing)). Approvals and questions are answered
+on their cards, the server's question whether to trust a folder too, and the
+thread's mode is set at the foot.
 
 ## The split
 
@@ -11,15 +13,246 @@ window opens no thread, so its bars are mostly empty.
 | --- | --- | --- |
 | server | `server/`, unchanged | owns the threads and runs the plugins; it lives on when the window closes |
 | plugins | `plugins/`, unchanged | run in the server and send view trees, never code or HTML |
-| client: Rust core | `src-tauri/` | finds or starts the server, says hello, passes messages on; the page may send only the requests in `ALLOWED` (`src-tauri/src/commands.rs`) |
+| client: Rust core | `src-tauri/` | finds or starts the server, says hello, passes messages on; checks every request of the page ([below](#what-the-page-may-ask)) |
 | client: page | `src/` | the app's state, and view trees drawn as elements |
 
-In the page, `src/connection/` is the link to the server, `src/state/` the
-app's state, `src/view/` turns a view tree into a plain one, and `src/ui/`
-draws that. The modules follow `clients/tui`; keep them alike.
+In the page:
+
+- `src/connection/` is the link to the server.
+- `src/state/` is the window's state, without Solid: the threads and chats
+  (`threads.ts`), the thread shown (`session.ts`), its page with what the
+  user did to it (`page.ts`), the user's answers on their way to the server
+  (`asks.ts`). What is written is in `composer.ts` (drafts, history, the
+  queue's keys), `sends.ts` (messages on their way, the queue, stop),
+  `attachments.ts` (pictures and long pastes), `complete.ts` (the `/` and `@`
+  menus) and `folders.ts` (where a new thread starts). `watch.ts` says how a
+  change reaches the page.
+- `src/view/` turns what the server sends into plain data: a transcript's
+  items and blocks, what a tool's row says, Markdown, a plugin's view tree.
+- `src/ui/` draws that. `style.css` lists the class names; `tokens.css` has
+  the design's colours, sizes and fonts.
+
+The modules follow `clients/tui`; keep them alike. Text from the server is
+drawn as text, never as HTML, and a character that does not show is written
+out (`<U+200B>`) wherever a command is to be judged. The fonts (Geist and
+JetBrains Mono, OFL-1.1) come with the app; their licences are in
+`public/licenses/`.
+
+When the connection drops, the thread stays in sight and opens again once
+the server is back, by the ids the new connection names. One that cannot be
+opened again gives way to the home screen, which says why; the TUI makes a
+new chat there.
+
+Started without a terminal (Finder, the start menu, a launcher), the app
+knows little of the user's PATH, and nothing of what a shell sets. When it
+then has to start the server, it asks the login shell, for 3 seconds at most,
+and gives the server its PATH and its other variables, as a terminal would:
+`ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
+(`src-tauri/src/search_path.rs`). They go to that server only, never to the
+page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
+from the system's settings, and the app has the variables set there already;
+those of a PowerShell profile are not read. From a terminal the app keeps what
+it has. Either way the folders where `claude` is usually found come last.
+If `claude` is still not found, and `config.toml` names none, a line over the
+thread says so. A second app started is a second window on the same server.
+
+The sidebar lists the threads the server holds, as the TUI does, and under
+them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+
+| Key | What it does |
+| --- | --- |
+| `ctrl+r` | the list of stored chats |
+| `ctrl+n` | the next thread that waits for you |
+| `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `ctrl+1` to `ctrl+9` | a thread by its place in the sidebar |
+| `ctrl+tab`, `ctrl+shift+tab` or `ctrl+pgdn`, `ctrl+pgup` | the next thread, the previous one |
+| `ctrl+t` | the thread's tasks, with the subagents that do them |
+| `pgup`, `pgdn`; `ctrl+up`, `ctrl+down` | scroll the chat by a page, by three lines |
+| `home`, `end`; `ctrl+home`, `ctrl+end` | the start and the end of the chat |
+| `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
+| `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `ctrl+a` | the code or the output the keys are in; again, the whole chat |
+| `ctrl+c` | copy what is selected |
+| `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
+| `ctrl+plus`, `ctrl+minus`, `ctrl+0` | everything larger, smaller, the usual size |
+| `?`, `F1`, `ctrl+/` | the list of keys |
+| `1` to `9`, the arrows, Enter | on a card: its answers |
+| `y`, `n` or `esc`, `e` | on an approval: yes, no, edit it first |
+| Space, left and right, `esc` | on a question: tick, the other questions, dismiss them |
+
+On macOS `cmd` works too, but not for `n`, `tab` and the scrolling keys;
+there `cmd+up` and `cmd+down` are the start and the end of the chat, and the
+system keeps `ctrl+up` and `ctrl+down` for itself. Where the 6 types the
+minus (a French keyboard), `ctrl+6` makes the text smaller and opens no
+thread. While a
+text box has the keys, the plain ones and those that move its caret are its
+own.
+`src/ui/keys.ts` has them all; a test holds the list and the keys together.
+
+A copy gives text as it reads, without line numbers and marks; what was
+written out as an escape copies as the character it stands for, and the
+window says so, also of a character in an answer that does not show at all.
+Control characters are never copied. "Copy answer" gives the answer's own
+Markdown. The size is kept for the next start (`src/state/zoom.ts`).
+
+A card takes no answer in its first second, nor in the one after a key that
+was not for it. It stays until the server says that it was answered, and
+says why when an answer did not count; one answered in another window goes.
+A no may say what to do instead; one that says nothing stops the turn, unless
+a subagent asked. The app never offers bypass mode: a thread that is in it
+shows so, and can be taken out of it. The server asks whether to trust a
+folder when a window comes to it from another; about the first folder of a
+window it asks only in the terminal window, and until then the folder stays
+untrusted.
+
+## Writing
+
+**A new thread** starts with its first message, written on the home screen, in
+the folder named there. A click on the name offers the known folders and the
+system's folder picker. `New thread` and `/clear` go to the home screen; the
+TUI makes the thread at once. If the user's own `config.toml` starts threads in
+bypass mode, the page says so and sends the first message only on a second
+`enter`; the core does not hold it back.
+
+| Key in the text box | What it does |
+| --- | --- |
+| `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
+| `up`, `down` | in the empty box: the queued messages, then those sent before |
+| `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
+| `/`, `@` | the commands, and the files of the folder |
+
+On a queued message `enter` edits, `s` sends it now, `del` takes it out and
+`shift+up` and `shift+down` move it; its buttons do the same. There is no key
+that sends into a running turn (the TUI's `ctrl+enter`), as the core refuses
+`steer`.
+
+**Pictures** are pasted, dropped anywhere in the window, or chosen with the
+button in the box: PNG, JPEG, GIF or WebP, at most 10, of 3.75 MB and 8000
+pixels a side each, and 12 MB for the whole message. None is made smaller. A
+paste of more than 10 lines or 1000 characters is folded into a mark, and sent
+whole.
+
+**`/`** has Claude's commands and those of H7 that work here: `/clear`,
+`/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/model`,
+`/usage`, `/wt` and `/backend`. Alone, `/model`, `/rename`, `/usage`, `/wt` and
+`/backend` open their plugin's list, field or screen. `/wt new`, `/wt rm` and
+`/wt prune` first ask in a system dialog, and so does the choice in the list of
+`/backend`, which takes no words here. Another one of H7's (`/plugin`, `/mode`,
+`/dispatch`) says that it runs in the terminal window, and is never sent to
+Claude as words.
+
+**Nothing written is lost.** Each thread has its own draft, and so has the home
+screen. A message goes with an id, so that one whose answer was lost with the
+connection comes back into the box and can be sent again without reaching
+Claude twice. When its thread is gone or its box holds other words, `up` in an
+empty box brings it back. What is not
+sent stays on disk (`src-tauri/src/drafts.rs`), a moment after it is typed, and
+is there again for the next window: in `desktop/drafts` in H7's home, with its
+pictures, readable by the user's account only, until it is sent or cleared.
+Two windows open at once each have their own. Of messages that did not go and
+are in no box, the 20 newest stay. An edit of a queued message is not kept.
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
+
+The model's button in the top bar opens the models plugin's own list, first
+the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). The
+button runs `/model`, and so does `/model` alone in the text box. The other
+views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
+other float, split or screen is closed as it comes, and the window says to open
+it in the terminal. A bar's segment and what is on a row draw no fields, tables,
+trees or tabs, but their fallback text: nothing there goes to a plugin.
+
+On the rows of a thread it draws what three of H7's plugins put there: the card
+of a subagent, the words after a thought and the sign of a call a rule asked
+about or refused (`src/ui/decor.tsx`). Another plugin's is not drawn: it could
+hide what a tool did.
+
+## What the page may ask
+
+The core does not trust the page. Each connection has a gate
+(`src-tauri/src/gate.rs`) that hears what the server says and checks every
+request against it, by contents and not only by type. What passes is written
+anew from the fields the app knows, so unknown fields and `env` are gone. The
+rest is answered with an `error` that has the request's id, as the server
+would: `forbidden`, `bad_request`, `too_large`, `busy` or `overloaded`.
+
+On now:
+
+| Request | Passes when |
+| --- | --- |
+| `sessions.list`, `view.resync` | always |
+| `chats.list` | `cwd` is a whole path, or `/`; on Windows a network path must also be known or picked |
+| `session.open` | the server named the thread and the chat on this connection; without a chat, `cwd` must also be the thread's folder, one the user picked, or one of a known thread or chat |
+| `session.detach`, `session.agent` | this connection opened the thread |
+| `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
+| `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
+| `session.queue`, `session.interrupt` | this connection opened the thread |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
+| `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
+| `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
+| `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
+| `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |
+
+`session.set_model` is on for `--smoke` only. Everything else is refused.
+
+Of a plugin's views the gate keeps the tree as the server sent it, every patch
+followed (`src-tauri/src/gate/floats.rs`). An event passes only for a node that
+is in it and shown, with an id that node lists once, and a key only if the view
+takes it. A view the gate cannot follow, and any that is not here, can only be
+closed:
+
+| View | Kind | Also passes |
+| --- | --- | --- |
+| `models/pick` | float | in the list of models or efforts `select` and `enter`; the list of `/mode`, drawn in the same float, can only be closed |
+| `usage/usage` | screen | `select` of a tab or a row; `tab`, `enter`, `r` |
+| `usage/turns` | screen | `select` of a row |
+| `chats/rename` | float | `change` of the name, one line of at most 1024 bytes; `enter` |
+| `worktrees/worktrees` | float | `select` and `activate` of a row |
+| `backend/pick` | float | `select` of an agent; `enter` asks first |
+
+A plugin of the user's own that has the name of one of H7's is not told apart:
+nothing the server sends does. It gets these events and commands, and no others.
+
+What outlives the moment (a rule kept for a folder, an edited command, a
+trusted folder, `acceptEdits` or `auto` mode, a worktree made or removed,
+another agent for a thread) also needs the user's yes in a
+system dialog, which the page cannot draw or press. So does the first message
+to a thread in bypass mode, or a change to one queued there: nothing else
+would ask before Claude acts on it. That yes is for the one thread, until its
+mode is changed or the app is closed. The request waits
+meanwhile and others go on. A no is `forbidden`, with a message that starts
+"declined". Neither the box nor an approval takes a yes in its first second.
+One box is up at a time, and after two noes in a row the next has to wait
+(`busy`), longer with each no. An edited command may change only the fields
+that were asked for, and only as much as the box can show whole.
+
+The page's other ways out are six commands:
+
+- `pick_folder`: the system's folder picker.
+- `open_link`: opens only http, https and mailto addresses.
+- `zoom`: sizes the window's contents, from 80 to 200 percent.
+- `drafts_load`, `drafts_keep`: this window's unsent drafts on disk, by a plain
+  name each: at most 200, 64 MiB in all, and no other file.
+- `list_files`: the names of the files below a folder, for `@`; never what
+  is in them. The folder must be one a new thread may use, and not a whole
+  drive. Links are not followed, folders such as `.git` and `node_modules`
+  are left out, and it ends at 5000 files, 12 folders deep, or after three
+  seconds. One list is made at a time.
+
+To turn a request on, in the change whose page code sends it:
+
+1. In `Gate::rule` (`src-tauri/src/gate.rs`), change its `on(Later)` to
+   `on(Page)`. A type that is not in the table yet, or is under "Never",
+   needs a rule of its own first.
+2. Read its rule in `src-tauri/src/gate/` against what the page will send,
+   and change the test that says it is off
+   (`what_is_off_is_refused_only_because_it_is_off`).
+3. Add it to `src-tauri/tests/server.rs`, against the real server, and move
+   it in the lists above.
 
 ## Install
 
@@ -39,8 +272,8 @@ what Tauri needs
     libssl-dev xvfb xauth
   ```
 
-Only macOS has been tried so far. On Windows and Linux nothing here has
-been run yet.
+Tried so far: the app on macOS (Apple silicon), and on Ubuntu 22.04 an early
+state of it. On Windows nothing here has been tried by hand yet.
 
 Then, from the repo root:
 
@@ -92,6 +325,29 @@ It builds the Rust core, opens the window, reloads the page as you edit
 be free. On Windows a rebuild of `src-tauri/` can also end the server the
 app started; the app starts it again.
 
+### Without a server
+
+```
+npm run dev:mock
+```
+
+It opens the page alone in your browser, on a mock server inside the page,
+with sample threads: a turn that streams, tools and diffs, approvals and
+questions of every kind, subagents, queues and 5,000 items; the views of H7's
+plugins that show here work too. What you write is
+answered; `ask` gets an approval and `fail` a failure. It needs no Rust, no
+`h7-server` and no temporary home. The address picks what shows:
+`?thread=tools`, `?thread=agents&agent=task1`,
+`?thread=scopes&answer=edit` for a card's states, `?show=refused` or another
+state of writing, `?thread=agents&show=tasks` or another of what lies over a
+thread (`keys`, `model`, `effort`, `usage`, `worktrees`, `lacks`, `tell`), `?link=reconnecting`, and `still` keeps it from moving (see
+`dev/main.tsx`; the threads and states are in `dev/scenes.ts`). The browser's
+own question stands in for the system dialog. The mock lets through only what
+the Rust core does: when the core's rules change, change `FORWARDED` and
+`forbidden` in `test/mock.ts` too, and for answers and the mode
+`test/mock_gate.ts`. Neither `dev/` nor the mock is in the app.
+Vite runs one dev server for this folder at a time: stop `npm run dev` first.
+
 ## Test
 
 ```
@@ -104,10 +360,27 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
+`test/page.test.ts` plays the window itself, its cards, keys and clicks, on
+a small page of its own (`test/page.ts`): no browser is needed, and nothing
+in it has a size. How the window looks, and what scrolls, is for `dev:mock`.
+
 `build:page` comes before cargo because Tauri embeds `dist/` when it
 compiles. The tests against a real server run only when `H7_SERVER` is set;
-each makes a temporary home of its own. The Rust core is a Cargo workspace
-of its own, so `cargo test --workspace` at the root does not run its tests.
+each makes a temporary home of its own. The licence test
+(`test/notices.test.ts`) needs cargo, and the internet the first time: cargo
+fetches the crates of all three systems. Without cargo it is skipped.
+`test/webkit.test.ts` runs the page in the system's WebKit, on macOS only. The
+Rust core is a Cargo workspace of its own, so `cargo test --workspace` at the
+root does not run its tests.
+
+`test/webview.test.ts` opens the page on the mock in the system's WebKit,
+and tries keys, presses, scrolling and copies there. It runs on macOS only;
+elsewhere the file has no tests, and the smoke run below tries less.
+
+`node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
+(macOS only) times the window in the system's WebKit
+with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
+in `test/speed.test.ts`, which compares one size with four times the size.
 
 ## Build
 
@@ -117,21 +390,140 @@ npm run build
 ```
 
 The app is `src-tauri/target/debug/h7-desktop` or
-`src-tauri/target/release/h7-desktop` (`.exe` on Windows). There is no
-installer yet.
+`src-tauri/target/release/h7-desktop` (`.exe` on Windows). It has no
+`h7-server` beside it; the [installers](#installers) do.
+
+## Installers
+
+| System | File, after `h7-desktop-<version>-` | Needs |
+| --- | --- | --- |
+| Windows | `x86_64-pc-windows-msvc-setup.exe` | WebView2, see below; no administrator |
+| macOS | `aarch64-apple-darwin.dmg` (Apple silicon), `x86_64-apple-darwin.dmg` (Intel) | macOS 13.3 or newer |
+| Debian, Ubuntu | `x86_64-unknown-linux-gnu.deb` | Debian 12, Ubuntu 22.04 (with its updates) or newer |
+
+They are not published yet: CI keeps them for 7 days, as the artifacts
+`desktop-installers-<system>` of a run that built them. `SHA256SUMS` lies
+beside them. Claude Code itself is not in them: `claude` has to be installed.
+
+- **Windows**: open the file. It installs for you alone, into
+  `%LOCALAPPDATA%\H7`. The window is drawn by Microsoft's WebView2, which
+  Windows 11 has and Windows 10 nearly always. Where it is missing, the
+  installer fetches it from Microsoft; without the internet it says so and
+  stops. This installer has not been run on a Windows yet.
+- **macOS**: open the .dmg, drag H7 to Applications, and open it from there.
+  Opened from the .dmg, its server would run from the .dmg, which then cannot
+  be ejected.
+- **Debian, Ubuntu**: `sudo apt install ./h7-desktop-<version>-x86_64-unknown-linux-gnu.deb`,
+  with the `./`. The terminal H7's own package can be installed beside it.
+- **Other Linux**: nothing yet. An AppImage is not made for now: what it sets
+  for itself would reach the commands Claude runs, and let a library that lies
+  in a project's folder run as code there, without being asked.
+
+### What the system warns about
+
+The files are not signed yet, so the system cannot tell who made them. Compare
+yours with `SHA256SUMS` first: `shasum -a 256 FILE`, on Windows
+`certutil -hashfile FILE SHA256`.
+
+- **Windows**: "Windows protected your PC". *More info*, then *Run anyway*.
+- **macOS**: most likely "H7 is damaged and can't be opened". It is not: macOS
+  takes the missing signature of a downloaded app for damage, and has no button
+  to go on. With H7 in Applications, run `xattr -dr com.apple.quarantine /Applications/H7.app`.
+  [SIGNING.md](packaging/macos/SIGNING.md) says more.
+
+### Which server it uses
+
+One that already runs for your H7 home (`~/.h7`). If none does, the app starts
+the installed H7's, and only without one the `h7-server` that came with it. So
+the app and the terminal's `h7` show the same threads.
+
+The app finds an H7 that `install.sh`, `install.ps1` or `h7 update` put into
+`~/.h7`. It does not find one from Homebrew, Scoop, winget or a .deb, and starts
+its own server then. To use that H7's server, run `h7 stop` and open `h7` in a
+terminal before the app.
+
+The two may have different versions, as long as they share a protocol
+(`src/protocol.ts` has the range). When they do not, the app says "h7-server is
+another version". Update the older of the two:
+
+- "this H7 is older than h7-server": the app. Install a newer one; `h7 update`
+  does not touch it.
+- else the server: run `h7 update`, then `h7 stop`, and open H7 again. With the
+  app alone, stop the server as below.
+
+`/plugin` in a terminal window works only on an installed H7's server: the
+program that installs plugins does not come with the app.
+
+### Update and remove
+
+`h7-server` runs on when the window closes, so that threads go on. The app
+cannot stop it yet. Close all H7 windows first, as an open one starts a new
+server at once. Then use `h7 stop`, or end `h7-server` in the Task Manager
+(Windows), Activity Monitor (macOS) or System Monitor (Linux). Threads that are
+working stop then; what they did so far is kept.
+
+- **Windows**: a new installer goes over the old one. It asks how to install:
+  leave *Do not uninstall* chosen. *Uninstall before installing* opens the
+  uninstaller first, and takes H7 off the taskbar and the desktop. *Installed
+  apps* in Settings removes the app, as "H7 Desktop". Both close the window and
+  end the app's own server, after asking.
+- **macOS, Linux**: drag the new app over the old one, or install the new
+  .deb. To remove it, move H7 to the Trash, or `sudo apt remove h7-desktop`.
+  The old server runs on either way, until it is stopped or you log out or
+  restart.
+
+`~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
+Windows, tick *Delete the application data* to remove the window's own data.
+
+### Build them
+
+```
+npm run package
+npm run package:check -- --folder src-tauri/target/installers
+```
+
+On the system the files are for: the first command builds `h7-server`, the
+page and the app, and puts the installers and `SHA256SUMS` into that folder.
+`--target x86_64-apple-darwin` makes the Intel files on Apple silicon (first
+`rustup target add x86_64-apple-darwin`), `--out` names another folder. A Linux
+file runs only where glibc is as new as on the machine that built it, or newer,
+so build on Ubuntu 22.04 for others.
+
+The second command tries them: it runs the app with `--smoke` on a home of its
+own, where only the server that came with it can be found. It needs a built
+`fake-claude`, named by `FAKE_CLAUDE`. On macOS and Linux it only unpacks; on
+Linux it needs binutils, and `xvfb-run` where there is no screen. On Windows it
+really installs, updates and removes H7 for your user and deletes the window's
+data, so it asks for `--install`; it stops if H7 is installed. What each system
+checks is in `packaging/<system>/check.ts`, for Windows also what is left to try
+by hand: the check never opens the installer's window.
+
+CI does both, in the `desktop` job of
+[ci.yml](../../.github/workflows/ci.yml), on Windows, Ubuntu 22.04 and macOS:
+on full runs, and on a pull request that runs this job and changes how the
+installers are made or how the app starts its server, or that has the label
+`build` or `preview`. The label alone does not start the job: a change to
+`server/` alone gets no installer. "Installers or not" in that file has the list.
 
 ## Smoke
 
 ```
+node_modules/.bin/bun scripts/smoke_chat.ts
 src-tauri/target/debug/h7-desktop --smoke
 ```
 
-The real app starts, connects, opens a thread of its own and waits for the
-status plugin's segment to be drawn. It prints one line and exits 0, or 1
-with what was missing. Use it only with the temporary home above. On Linux
-without a screen, put `xvfb-run -a` in front. On Windows use the debug
-build: the release build has no console, and prints only when its output
-goes to a file or a pipe.
+The first makes a folder in the temporary home, with a stored chat that names
+it. The real app then starts, connects, opens a thread of its own, waits for
+the status plugin's segment to be drawn and loads the bundled fonts. It opens and
+closes the tasks and the list of keys, looks that the keys go back to the
+chat, copies a line, makes the text larger and back, and opens the list of
+models. Last it
+writes one message in the text box, for a new thread in that folder, and waits
+for the whole reply. It prints one line and exits 0, or 1 with what was
+missing; without the stored chat it sends nothing and exits 1. Use it only
+with the temporary home above. On Linux without a screen, put `xvfb-run -a`
+in front. On Windows use the debug build: the release build has no console,
+and prints only when its output goes to a file or a pipe.
 
 `cargo build` and `cargo test` put a dev build in the same place, which has
 no page of its own: run `npm run build -- --debug` again before this.

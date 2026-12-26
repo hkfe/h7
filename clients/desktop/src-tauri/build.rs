@@ -8,6 +8,12 @@ fn main() {
         "link_send",
         "link_close",
         "link_caught_up",
+        "pick_folder",
+        "list_files",
+        "drafts_load",
+        "drafts_keep",
+        "open_link",
+        "zoom",
         "smoke_done",
     ]);
     if let Err(e) = tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands)) {

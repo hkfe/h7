@@ -1,66 +1,44 @@
-/* The page's style. In a file: the content security policy allows no inline style. */
+/* The page's style. In files: the content security policy allows no inline style.
+   base.css has what is common to all, the window, the top bar and the foot;
+   lists.css the sidebar, the home screen and the chat list; chat.css the
+   transcript, its rows, Markdown and the cards; approve.css and question.css
+   their answers; menu.css a button's menu. A later file has the last word.
 
-:root {
-  color-scheme: dark;
-  background: var(--h7-bg, #0c0c0c);
-  color: #d0d0d0;
-  font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
-}
+   The classes the components and these files agree on; state goes in data attributes.
+   window      .window[data-link][data-side=open] .scrim .main[data-inside] .start .gone
+   topbar      .topbar[data-inside] .side-open .title .path .back .slash .agent-state .topbar-end .waiting .hints
+               .segments[data-bar] .segment
+   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta .mode[data-inside] .own .meter
+   sidebar     .sidebar .side-head .side-actions .side-list .side-foot .link-dot
+               .group[data-tone] .group-name .group-count
+               .thread[data-mark][data-current][data-depth=sub][data-all] > .mark .thread-body(.thread-title .thread-note) .thread-time
+   home        .home .logo .problem .notice .recent(-n -title -folder -time)
+   chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
+   transcript  .transcript (scrolls) .column (768px, in its middle) .blocks .block-place .below
+   rows        .block .items[data-in=batch] .user .context .answer .thought .notice[data-level] .worked
+               .tool[data-kind][data-state=running|waiting|done|failed|interrupted]
+                 > .mark .verb .target .leader .said .result .chevron[data-open][data-none]
+               .body[data-kind=diff|lines] .row[data-sign=add|del] > .row-n .row-sign .row-text .row-over; .more; [data-tone] on a Bit
+   markdown    .md, plain elements in it, .code[data-kind] for a CodeBit, .code-block, .task
+   cards       .card(-head -title -from -count -asked -body -more -part -name -what -about -cut -question) .escape
+   answers     .answers > .answers-body (scrolls); button.answer[data-current][aria-disabled] > .answer-n .answer-tick[data-on] .answer-text(.answer-label .answer-note) .answer-hint
+               .answer-edit .answer-field(.answer-name .answer-exact[data-changed] .answer-hides) .answer-changed
+               .answer-buttons .answer-said[data-kind] .card-keys
+   question    .steps > .step[aria-current][data-answered] > .step-mark .step-name; .review
+   menu        .menu-root .menu[data-side=below] .menu-item > .menu-label .menu-note; .mode-said
+    writing     ./write.css says its own
+   over it     .tell .panel .float .context-menu .lacks and more: see daily.css
+   plugins     ./plugins.css says its own
+   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
 
-body {
-  margin: 0;
-}
-
-main {
-  padding: 16px;
-}
-
-h1 {
-  margin: 0 0 12px;
-  font-size: 15px;
-}
-
-dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0 16px;
-  margin: 0;
-}
-
-dt,
-.bar-name {
-  color: #808080;
-}
-
-dd {
-  margin: 0;
-}
-
-.threads {
-  margin: 12px 0;
-  padding-left: 16px;
-}
-
-.bar {
-  display: flex;
-  gap: 16px;
-  padding: 4px 0;
-  border-top: 1px solid #262626;
-}
-
-/* No wider than the room it has, so what is too long ends in an ellipsis. */
-.segment {
-  min-width: 0;
-}
-
-.gone {
-  margin: 12px 0;
-}
-
-button {
-  padding: 4px 12px;
-  border: 1px solid #404040;
-  background: #1a1a1a;
-  color: inherit;
-  font: inherit;
-}
+@import "./tokens.css";
+@import "./fonts.css";
+@import "./base.css";
+@import "./lists.css";
+@import "./chat.css";
+@import "./approve.css";
+@import "./question.css";
+@import "./menu.css";
+@import "./write.css";
+@import "./daily.css";
+@import "./plugins.css";

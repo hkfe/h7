@@ -1,0 +1,175 @@
+// Choosing the model and the effort: the models plugin's own list, a float
+// it opens in this window after `/model`. What may be sent to it is the
+// Rust core's to say (src-tauri/src/gate/floats.rs), and this follows it:
+// a row is chosen by its id, never by its place. The other plugins' floats
+// are ./surfaces.ts's, which also closes those nobody can see here.
+//
+// The selection moves here only, and goes to the server with the choice:
+// an echo that comes late cannot turn it back.
+
+import type { FloatView, View, ViewMessage } from "../view/store"
+import { type Entry, entriesOf, movedTo, selectedAt } from "../view/list"
+import type { App } from "./app"
+
+/** The view ids of the plugin's list, up to the window's number. */
+export const MODEL_FLOAT = "models/pick#"
+
+/** Where the plugin draws the list: under the title. */
+const LIST = [1]
+
+/** The permission modes no list of models or efforts has: `/mode` draws its own in the same float. */
+const MODES = ["acceptedits", "auto", "bypasspermissions", "dontask", "plan"]
+
+/** The list as it can be chosen from. */
+export interface PickList {
+  title: "model" | "effort"
+  items: Entry[]
+  /** The index of the selected item; -1 when none can be. */
+  at: number
+}
+
+/** The list float `view` shows; none when it is not that of the models or the efforts. */
+export function pickList(view: View): PickList | undefined {
+  const [title, list, ...more] = view.tree.c ?? []
+  const said = title?.p.text
+  if (!view.view.startsWith(MODEL_FLOAT) || view.tree.t !== "Column" || more.length > 0) return undefined
+  if (title?.t !== "Text" || (said !== "model" && said !== "effort") || list?.t !== "List") return undefined
+  const items = entriesOf(list.p.items)
+  if (items.some((item) => MODES.includes(item.id.toLowerCase()))) return undefined
+  return { title: said, items, at: selectedAt(items, list.p.selected) }
+}
+
+/** The parts of a KeyboardEvent the list reads. */
+export type PickKey = Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "repeat" | "isComposing">
+
+/** The digit of `e`, 1 to 9, also where the row above the letters needs shift for it (AZERTY). */
+export function digit(e: Pick<PickKey, "key" | "code">): number | undefined {
+  const found = /^[1-9]$/.exec(e.key)?.[0] ?? /^Digit([1-9])$/.exec(e.code)?.[1]
+  return found === undefined ? undefined : Number(found)
+}
+
+export class ModelPicker {
+  /** The thread the list was opened for: what is chosen is for that one, whatever shows. */
+  private thread: string | undefined
+  /** A choice is on its way: a second Enter must not choose in the list that comes next. */
+  private chosen = false
+  /** Closed while a choice was on its way: the list that comes next is not wanted. */
+  private unwanted = false
+
+  constructor(private readonly app: App) {
+    app.session.watch.on(() => this.follow())
+  }
+
+  /** The list's float while it is open. */
+  get float(): FloatView | undefined {
+    return this.app.views.floats().findLast((view) => pickList(view) !== undefined)
+  }
+
+  /** A view message was taken in. */
+  viewed(message: ViewMessage) {
+    if (message.type === "view.mount" && message.surface.kind === "float") this.mounted(message.view)
+  }
+
+  private mounted(id: string) {
+    const view = this.app.views.get(id)
+    const list = view && pickList(view)
+    if (!list) return
+    // The effort's list follows the choice of a model; the model's begins anew.
+    const follows = list.title === "effort" && this.thread !== undefined
+    if (!follows) this.thread = this.app.session.info?.session_id
+    this.chosen = false
+    if (follows && this.unwanted) this.close()
+    this.unwanted = false
+    this.follow()
+  }
+
+  /** Closes the list once another thread was asked for or shows, or a subagent's page, which has no model to choose. */
+  follow() {
+    const { info, viewing, switching } = this.app.session
+    if (info?.session_id !== this.thread || viewing !== undefined || switching !== undefined) this.close()
+  }
+
+  /** What a key does to the list; false when the list leaves it to the window. */
+  key(e: PickKey): boolean {
+    const view = this.float
+    const list = view && pickList(view)
+    if (!list || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return false
+    if (e.key === "Escape") {
+      this.close()
+      return true
+    }
+    if (e.key === "Enter") {
+      // Held down, it would go on into the next list.
+      const item = list.items[list.at]
+      if (item && !e.repeat) void this.choose(item.id)
+      return true
+    }
+    const to = movedTo(list.items, list.at, e.key)
+    if (to) {
+      if (!this.chosen) this.select(view, to.id)
+      return true
+    }
+    const n = digit(e)
+    // As the rows are numbered: by place.
+    const item = n === undefined || e.repeat ? undefined : list.items.find((one) => one.index === n - 1 && !one.heading)
+    if (item) void this.choose(item.id)
+    // A letter meant for nothing here must not reach what is under the list.
+    return e.key.length === 1
+  }
+
+  /** Moves the highlight to `id`, here only. */
+  private select(view: View, id: string) {
+    this.app.views.setProps(view.view, LIST, { selected: id })
+    this.app.viewsWatch.changed()
+  }
+
+  /** Chooses `id`: the plugin sets it, and after a model may ask for the effort. It never rejects: a failure is told. */
+  async choose(id: string): Promise<void> {
+    const view = this.float
+    const list = view && pickList(view)
+    if (!list || this.chosen) return
+    this.chosen = true
+    this.select(view, id)
+    try {
+      const { stale } = await this.app.link.request({ type: "view.event", view: view.view, node: LIST, event: "select", value: id, rev: view.rev })
+      const now = this.float
+      // Closed, or another list by now: the Enter is not for that one.
+      if (!now || pickList(now)?.title !== list.title || !this.chosen) return
+      if (stale) throw new Error("the list has changed")
+      await this.app.link.request({ type: "view.event", view: now.view, node: [], event: "key", value: "enter", rev: now.rev })
+    } catch (error) {
+      this.chosen = false
+      this.app.tells.tell(`Could not set the ${list.title}: ${(error as Error).message}`, "warn")
+    }
+  }
+
+  /** Closes the list, if it is open; nothing is chosen. */
+  close() {
+    const view = this.float
+    if (this.chosen) this.unwanted = true
+    if (view) this.shut(view)
+  }
+
+  /** Closes float `view` here at once, and tells its plugin. */
+  private shut(view: View) {
+    this.app.views.close(view.view)
+    this.app.viewsWatch.changed()
+    // It fails when the float has just gone: then it is closed.
+    this.app.link.request({ type: "view.event", view: view.view, node: [], event: "key", value: "esc", rev: view.rev }).catch(() => {})
+  }
+}
+
+/** Opens the list (`/model`). It never rejects: a failure is told. */
+export async function pickModel(app: App): Promise<void> {
+  const { info } = app.session
+  if (!info) return
+  try {
+    const { handled } = await app.link.request({ type: "command.run", session_id: info.session_id, cwd: info.cwd, name: "model", args: "" })
+    // Another thread shows by now: the list, which came before the answer, was for the one left.
+    if (app.session.info?.session_id !== info.session_id) return app.models.close()
+    // As when the user turned the plugin off.
+    if (!handled) app.tells.tell("The models plugin is off: choose the model in the terminal window", "warn")
+  } catch (error) {
+    app.tells.tell(`Could not list the models: ${(error as Error).message}`, "warn")
+  }
+}

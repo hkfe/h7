@@ -1,0 +1,102 @@
+/* A button's menu (menu.tsx places it), and the mode at the foot. */
+
+.menu-root {
+  position: relative;
+}
+
+.menu {
+  position: absolute;
+  z-index: 3;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  overflow: hidden auto;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  font-size: var(--text-sm);
+  line-height: 18px;
+  white-space: normal;
+}
+
+.menu[data-side="below"] {
+  top: calc(100% + 6px);
+  bottom: auto;
+}
+
+.menu:focus-visible {
+  outline: 0;
+}
+
+.menu-item {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 6px 32px 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t0);
+}
+
+.menu-item:focus {
+  background: var(--color-selected);
+}
+
+.menu-item:focus .menu-label {
+  color: var(--color-accent);
+}
+
+.menu-item:focus .menu-note {
+  color: var(--color-t1);
+}
+
+/* A tick on the one that holds. */
+.menu-item[aria-checked="true"]::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  right: 14px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--color-ok);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+.menu-label,
+.menu-note {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.menu-label {
+  font-weight: 600;
+}
+
+.menu-note {
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+button.mode:hover:not([aria-disabled="true"]),
+button.mode[aria-expanded="true"] {
+  color: var(--color-t0);
+}
+
+button.mode[aria-disabled="true"] {
+  color: var(--color-t2);
+}
+
+/* It says it whole, on a second line where one is too short. */
+.meta > .mode-said {
+  flex: 0 1 auto;
+  min-width: 160px;
+  white-space: normal;
+}
+
+/* No gap for nothing. It is not hidden: a screen reader listens to it. */
+.meta > .mode-said:empty {
+  min-width: 0;
+  margin-left: -16px;
+}
