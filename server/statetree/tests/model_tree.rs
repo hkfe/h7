@@ -357,7 +357,8 @@ impl Model {
                 continue;
             }
             for (p, mp) in &n.props {
-                if n.ty.prop(p).unwrap().visibility == Visibility::Replicated && !mp.value.is_null() {
+                if n.ty.prop(p).unwrap().visibility == Visibility::Replicated && !mp.value.is_null()
+                {
                     out.insert((k.clone(), *p), canon(&mp.value));
                 }
             }
@@ -426,7 +427,10 @@ fn latest_wins(tree: &StateTree, m: &Model, changes: &[Change], after: u64, curs
     let mut seen = BTreeSet::new();
     let mut last = after;
     for c in changes {
-        assert!(c.ver() > last, "scan out of order or not after {after}: {changes:?}");
+        assert!(
+            c.ver() > last,
+            "scan out of order or not after {after}: {changes:?}"
+        );
         assert!(c.ver() <= cursor, "change past the cursor {cursor}: {c:?}");
         last = c.ver();
         if let Change::Set {
@@ -442,8 +446,16 @@ fn latest_wins(tree: &StateTree, m: &Model, changes: &[Change], after: u64, curs
                 "({addr}, {prop}) twice in one scan: {changes:?}"
             );
             let now = tree.get(addr, prop).cloned().unwrap_or(Value::Null);
-            assert_eq!(canon(value), canon(&now), "a scan sent a stale value: {c:?}");
-            if let Some(mp) = m.nodes.get(&addr.to_string()).and_then(|n| n.props.get(prop)) {
+            assert_eq!(
+                canon(value),
+                canon(&now),
+                "a scan sent a stale value: {c:?}"
+            );
+            if let Some(mp) = m
+                .nodes
+                .get(&addr.to_string())
+                .and_then(|n| n.props.get(prop))
+            {
                 assert_eq!(*ver, mp.ver, "a scan sent a stale version: {c:?}");
             }
         }
@@ -461,7 +473,11 @@ fn check_tree(tree: &StateTree, m: &Model) {
         }
     }
     want.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
-    assert_eq!(all_rows(&tree.subtree(&all, View::Server)), want, "server view");
+    assert_eq!(
+        all_rows(&tree.subtree(&all, View::Server)),
+        want,
+        "server view"
+    );
 
     let mut nodes = BTreeSet::new();
     tree.visit(&all, View::Server, &mut |n| {
@@ -479,18 +495,30 @@ fn check_tree(tree: &StateTree, m: &Model) {
     for i in 0..THREADS.len() {
         let th = thread(i);
         assert_eq!(tree.floor(&th), m.floor(&th), "floor of {th}");
-        assert_eq!(tree.position(&th), m.positions.get(&th).copied(), "position of {th}");
+        assert_eq!(
+            tree.position(&th),
+            m.positions.get(&th).copied(),
+            "position of {th}"
+        );
     }
     assert_eq!(tree.positions().count(), m.positions.len());
 
     // Property (5): a watermark below a forgotten tombstone resets.
     if m.forgotten > 0 {
         let below = tree.changes_after(m.forgotten - 1, &all, View::Client, usize::MAX);
-        assert!(below.reset, "watermark {} is below a forgotten tombstone", m.forgotten - 1);
+        assert!(
+            below.reset,
+            "watermark {} is below a forgotten tombstone",
+            m.forgotten - 1
+        );
     }
     for view in [View::Client, View::Server] {
         let s = tree.changes_after(m.forgotten, &all, view, usize::MAX);
-        assert!(!s.reset, "watermark {} saw every forgotten tombstone", m.forgotten);
+        assert!(
+            !s.reset,
+            "watermark {} saw every forgotten tombstone",
+            m.forgotten
+        );
         assert!(s.done);
         assert_eq!(s.cursor, tree.version().max(m.forgotten));
         latest_wins(tree, m, &s.changes, m.forgotten, s.cursor);
@@ -609,7 +637,14 @@ fn to_src(s: Option<(usize, u64)>) -> Option<Src> {
     })
 }
 
-fn do_set(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, prop: usize, value: usize, src: Option<(usize, u64)>) {
+fn do_set(
+    tree: &mut StateTree,
+    m: &mut Model,
+    at: &AddrSpec,
+    prop: usize,
+    value: usize,
+    src: Option<(usize, u64)>,
+) {
     let a = at.address();
     let key = a.to_string();
     let ty = match m.nodes.get(&key) {
@@ -635,13 +670,22 @@ fn do_set(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, prop: usize, value
         .unwrap_or_else(|| canon(&Value::Null));
     if old == canon(&v) {
         // Property (4): the same value (absent counts as Null) is no change.
-        assert!(got.is_none(), "same-value set of {key} {} = {v:?} changed: {got:?}", def.name);
+        assert!(
+            got.is_none(),
+            "same-value set of {key} {} = {v:?} changed: {got:?}",
+            def.name
+        );
         assert_eq!(tree.version(), before, "a same-value set moved the version");
         return;
     }
     m.version += 1;
     let ver = m.version;
-    let got = got.unwrap_or_else(|| panic!("set of {key} {} from {old} to {v:?} was no change", def.name));
+    let got = got.unwrap_or_else(|| {
+        panic!(
+            "set of {key} {} from {old} to {v:?} was no change",
+            def.name
+        )
+    });
     match &got {
         Change::Set {
             addr: ga,
@@ -685,9 +729,15 @@ fn do_remove(tree: &mut StateTree, m: &mut Model, at: &AddrSpec, src: Option<(us
     for c in &got {
         match c {
             Change::Removed {
-                addr, ty, ver, src: s,
+                addr,
+                ty,
+                ver,
+                src: s,
             } => {
-                let n = m.nodes.remove(&addr.to_string()).unwrap_or_else(|| panic!("removed {addr}, which the model does not have"));
+                let n = m
+                    .nodes
+                    .remove(&addr.to_string())
+                    .unwrap_or_else(|| panic!("removed {addr}, which the model does not have"));
                 assert_eq!(*ty, n.ty.name);
                 assert_eq!(s, &src);
                 assert!(vers.insert(*ver));
@@ -747,14 +797,17 @@ fn do_drop_thread(tree: &mut StateTree, m: &mut Model, t: usize) {
         assert!(vers.insert(c.ver()));
         match c {
             Change::Set {
-                addr, prop, value, ver, src, ..
+                addr,
+                prop,
+                value,
+                ver,
+                src,
+                ..
             } => {
                 assert!(value.is_null(), "drop_thread set a value: {c:?}");
                 got_cleared.insert((addr.to_string(), *prop), (*ver, src.clone()));
             }
-            Change::Removed {
-                addr, ty, ver, src,
-            } => {
+            Change::Removed { addr, ty, ver, src } => {
                 got_removed.insert(addr.to_string());
                 tombs.push(MTomb {
                     ver: *ver,
@@ -765,11 +818,20 @@ fn do_drop_thread(tree: &mut StateTree, m: &mut Model, t: usize) {
             }
         }
     }
-    assert_eq!(got_removed, emptied, "drop_thread({th}) removes the nodes left with no other value");
+    assert_eq!(
+        got_removed, emptied,
+        "drop_thread({th}) removes the nodes left with no other value"
+    );
     let got_keys: BTreeSet<(String, &'static str)> = got_cleared.keys().cloned().collect();
-    assert_eq!(got_keys, cleared, "drop_thread({th}) clears the thread's props on the other nodes");
+    assert_eq!(
+        got_keys, cleared,
+        "drop_thread({th}) clears the thread's props on the other nodes"
+    );
     let expect: BTreeSet<u64> = (m.version + 1..=m.version + got.len() as u64).collect();
-    assert_eq!(vers, expect, "each drop_thread change gets the next version");
+    assert_eq!(
+        vers, expect,
+        "each drop_thread change gets the next version"
+    );
     m.version += got.len() as u64;
     for k in &emptied {
         m.nodes.remove(k);
@@ -828,11 +890,20 @@ fn check_image(tree: &StateTree) {
             "from_image(image()) differs in {view:?} view"
         );
     }
-    no_leak(&back.subtree(&all, View::Client), "subtree after from_image");
+    no_leak(
+        &back.subtree(&all, View::Client),
+        "subtree after from_image",
+    );
     for (th, m) in tree.positions() {
         assert_eq!(back.position(th), Some(*m));
-        assert!(back.floor(th) >= m.seq, "floor of {th} is below its position");
-        assert!(back.floor(th) >= tree.floor(th), "from_image lowered the floor of {th}");
+        assert!(
+            back.floor(th) >= m.seq,
+            "floor of {th} is below its position"
+        );
+        assert!(
+            back.floor(th) >= tree.floor(th),
+            "from_image lowered the floor of {th}"
+        );
     }
     assert_eq!(back.positions().count(), tree.positions().count());
 }
@@ -861,8 +932,13 @@ fn check_pages(tree: &StateTree, m: &Model, pattern: &str, size: usize) {
                 pages += 1;
                 assert!(pages <= m.nodes.len() + 2, "paging never ended");
                 let page = tree.subtree_page(&p, view, from.as_deref(), size, &mut |c| keep_it(c));
-                let addrs: BTreeSet<String> = page.changes.iter().map(|c| c.addr().to_string()).collect();
-                assert!(addrs.len() <= size, "a page of {size} held {} nodes", addrs.len());
+                let addrs: BTreeSet<String> =
+                    page.changes.iter().map(|c| c.addr().to_string()).collect();
+                assert!(
+                    addrs.len() <= size,
+                    "a page of {size} held {} nodes",
+                    addrs.len()
+                );
                 for c in &page.changes {
                     let k = c.addr().to_string();
                     if let Some(l) = &last_key {
@@ -876,26 +952,50 @@ fn check_pages(tree: &StateTree, m: &Model, pattern: &str, size: usize) {
                 joined.extend(page.changes);
                 match page.next {
                     Some(n) => {
-                        assert!(from.as_ref().is_none_or(|f| n > *f), "page key did not move");
+                        assert!(
+                            from.as_ref().is_none_or(|f| n > *f),
+                            "page key did not move"
+                        );
                         from = Some(n);
                     }
                     None => break,
                 }
             }
-            let whole: Vec<Change> = tree.subtree(&p, view).into_iter().filter(|c| keep_it(c)).collect();
+            let whole: Vec<Change> = tree
+                .subtree(&p, view)
+                .into_iter()
+                .filter(|c| keep_it(c))
+                .collect();
             // `subtree` is oldest change first.
-            assert!(whole.windows(2).all(|w| w[0].ver() < w[1].ver()), "subtree is not in version order");
-            assert_eq!(all_rows(&joined), all_rows(&whole), "{pattern} pages of {size} ({view:?}, filtered {filtered})");
+            assert!(
+                whole.windows(2).all(|w| w[0].ver() < w[1].ver()),
+                "subtree is not in version order"
+            );
+            assert_eq!(
+                all_rows(&joined),
+                all_rows(&whole),
+                "{pattern} pages of {size} ({view:?}, filtered {filtered})"
+            );
         }
     }
     // visit: what a Client may read of each node.
     let mut seen = BTreeSet::new();
     tree.visit(&p, View::Client, &mut |n| {
-        assert_eq!(n.ty.visibility, Visibility::Replicated, "visit showed a server-only node {}", n.addr);
+        assert_eq!(
+            n.ty.visibility,
+            Visibility::Replicated,
+            "visit showed a server-only node {}",
+            n.addr
+        );
         for def in n.ty.props {
             let got = n.get(def.name);
             if def.visibility == Visibility::ServerOnly {
-                assert!(got.is_none(), "visit showed server-only {}.{}", n.addr, def.name);
+                assert!(
+                    got.is_none(),
+                    "visit showed server-only {}.{}",
+                    n.addr,
+                    def.name
+                );
             } else {
                 let want = m
                     .nodes
@@ -923,17 +1023,29 @@ fn check_tombs(tree: &StateTree, m: &Model, pattern: &str, t: usize, seq: u64) {
     let th = thread(t);
     for view in [View::Client, View::Server] {
         let shown = |tb: &&MTomb| {
-            p.matches(&tb.addr) && (view == View::Server || tb.ty.visibility == Visibility::Replicated)
+            p.matches(&tb.addr)
+                && (view == View::Server || tb.ty.visibility == Visibility::Replicated)
         };
-        let since: Vec<u64> = tree.tombstones_since(&p, view, &th, seq).iter().map(Change::ver).collect();
+        let since: Vec<u64> = tree
+            .tombstones_since(&p, view, &th, seq)
+            .iter()
+            .map(Change::ver)
+            .collect();
         let want: Vec<u64> = m
             .tombs
             .iter()
             .filter(shown)
-            .filter(|tb| tb.src.as_ref().is_some_and(|s| s.thread == th && s.seq > seq))
+            .filter(|tb| {
+                tb.src
+                    .as_ref()
+                    .is_some_and(|s| s.thread == th && s.seq > seq)
+            })
             .map(|tb| tb.ver)
             .collect();
-        assert_eq!(since, want, "tombstones_since({pattern}, {view:?}, {th}, {seq})");
+        assert_eq!(
+            since, want,
+            "tombstones_since({pattern}, {view:?}, {th}, {seq})"
+        );
         let wh = tree.tombstones_where(&p, view, &|a: &Address| *a == th);
         let want: Vec<u64> = m
             .tombs
@@ -942,13 +1054,23 @@ fn check_tombs(tree: &StateTree, m: &Model, pattern: &str, t: usize, seq: u64) {
             .filter(|tb| tb.src.as_ref().is_some_and(|s| s.thread == th))
             .map(|tb| tb.ver)
             .collect();
-        assert_eq!(wh.iter().map(Change::ver).collect::<Vec<_>>(), want, "tombstones_where({pattern}, {view:?}, {th})");
+        assert_eq!(
+            wh.iter().map(Change::ver).collect::<Vec<_>>(),
+            want,
+            "tombstones_where({pattern}, {view:?}, {th})"
+        );
         if view == View::Client {
-            no_leak(&tree.tombstones_since(&p, view, &th, seq), "tombstones_since");
+            no_leak(
+                &tree.tombstones_since(&p, view, &th, seq),
+                "tombstones_since",
+            );
             no_leak(&wh, "tombstones_where");
         }
         for c in &wh {
-            assert!(matches!(c, Change::Removed { .. }), "a tombstone read returned a set: {c:?}");
+            assert!(
+                matches!(c, Change::Removed { .. }),
+                "a tombstone read returned a set: {c:?}"
+            );
         }
     }
 }
@@ -1044,11 +1166,19 @@ fn t1(seq: u64) -> Option<Src> {
 #[test]
 fn clearing_an_absent_prop_is_no_change() {
     let mut t = StateTree::with_tombstones(types(), CAP);
-    assert_eq!(t.set(&addr(JOB1), "state", Value::Null, None).unwrap(), None);
+    assert_eq!(
+        t.set(&addr(JOB1), "state", Value::Null, None).unwrap(),
+        None
+    );
     assert_eq!(t.version(), 0);
     assert!(!t.exists(&addr(JOB1)), "no ghost node");
-    t.set(&addr(JOB1), "state", "a".into(), None).unwrap().unwrap();
-    assert_eq!(t.set(&addr(JOB1), "count", Value::Null, None).unwrap(), None);
+    t.set(&addr(JOB1), "state", "a".into(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        t.set(&addr(JOB1), "count", Value::Null, None).unwrap(),
+        None
+    );
     assert_eq!(t.version(), 1);
 }
 
@@ -1058,13 +1188,24 @@ fn clearing_an_absent_prop_is_no_change() {
 #[test]
 fn floats_compare_by_encoding() {
     let mut t = StateTree::with_tombstones(types(), CAP);
-    t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None).unwrap().unwrap();
-    assert_eq!(t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None).unwrap(), None);
+    t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        t.set(&addr(JOB1), "ratio", Value::F64(f64::NAN), None)
+            .unwrap(),
+        None
+    );
     assert_eq!(t.version(), 1);
-    t.set(&addr(JOB1), "ratio", Value::F64(0.0), None).unwrap().unwrap();
+    t.set(&addr(JOB1), "ratio", Value::F64(0.0), None)
+        .unwrap()
+        .unwrap();
     let c = t.set(&addr(JOB1), "ratio", Value::F64(-0.0), None).unwrap();
     assert!(c.is_some(), "-0.0 after 0.0 is a change");
-    assert_eq!(canon(t.get(&addr(JOB1), "ratio").unwrap()), canon(&Value::F64(-0.0)));
+    assert_eq!(
+        canon(t.get(&addr(JOB1), "ratio").unwrap()),
+        canon(&Value::F64(-0.0))
+    );
 }
 
 /// `drop_thread` must not leave a node whose props are all null. Here
@@ -1073,20 +1214,36 @@ fn floats_compare_by_encoding() {
 #[test]
 fn drop_thread_removes_a_node_left_with_only_null_props() {
     let mut t = StateTree::with_tombstones(types(), CAP);
-    t.set(&addr(JOB1), "state", "a".into(), t0(1)).unwrap().unwrap();
-    t.set(&addr(JOB1), "count", Value::U64(1), t1(1)).unwrap().unwrap();
-    t.set(&addr(JOB1), "count", Value::Null, t1(2)).unwrap().unwrap();
+    t.set(&addr(JOB1), "state", "a".into(), t0(1))
+        .unwrap()
+        .unwrap();
+    t.set(&addr(JOB1), "count", Value::U64(1), t1(1))
+        .unwrap()
+        .unwrap();
+    t.set(&addr(JOB1), "count", Value::Null, t1(2))
+        .unwrap()
+        .unwrap();
     let changes = t.drop_thread(&thread(0));
-    assert!(!t.exists(&addr(JOB1)), "a ghost node with only null props is left");
+    assert!(
+        !t.exists(&addr(JOB1)),
+        "a ghost node with only null props is left"
+    );
     assert!(
         matches!(changes.as_slice(), [Change::Removed { addr: a, .. }] if *a == addr(JOB1)),
         "one removal: {changes:?}"
     );
     // A node that keeps another thread's value stays, with t0's prop cleared.
-    t.set(&addr(JOB1), "state", "a".into(), t0(3)).unwrap().unwrap();
-    t.set(&addr(JOB1), "count", Value::U64(7), t1(3)).unwrap().unwrap();
+    t.set(&addr(JOB1), "state", "a".into(), t0(3))
+        .unwrap()
+        .unwrap();
+    t.set(&addr(JOB1), "count", Value::U64(7), t1(3))
+        .unwrap()
+        .unwrap();
     t.drop_thread(&thread(0));
     assert!(t.exists(&addr(JOB1)));
-    assert_eq!(t.get(&addr(JOB1), "state").cloned().unwrap_or(Value::Null), Value::Null);
+    assert_eq!(
+        t.get(&addr(JOB1), "state").cloned().unwrap_or(Value::Null),
+        Value::Null
+    );
     assert_eq!(t.get(&addr(JOB1), "count"), Some(&Value::U64(7)));
 }
