@@ -892,7 +892,7 @@ fn malformed_authority_facts_are_refused() {
         ),
         (
             "empty tool name",
-            plus_line(r#"tool("")"#),
+            with_line(1, r#"tool("")"#),
             bad(BadTool(String::new())),
         ),
     ];
