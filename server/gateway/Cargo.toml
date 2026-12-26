@@ -23,6 +23,7 @@ tokio.workspace = true
 h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
+h7-errors.workspace = true
 tempfile.workspace = true
 
 [lints]

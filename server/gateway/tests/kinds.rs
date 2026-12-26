@@ -51,6 +51,9 @@ fn the_schema_node_types_are_generated() {
         ValueKind::Any
     );
     assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
+    for n in t.iter().filter(|n| n.kind != "client") {
+        assert_eq!(n.lifetime, Lifetime::Derived, "{} is not derived", n.name);
+    }
     assert_eq!(
         t.for_addr(&a("h7://you/laptop/thread/1/agent/2/agent/3"))
             .unwrap()
@@ -109,6 +112,21 @@ fn values_round_trip_through_the_client_protocol() {
         ..Default::default()
     };
     assert_eq!(value_from_pb(&bad), Value::Null);
+    let two = pb::tree::Value {
+        flag: Some(true),
+        int: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(
+        value_from_pb(&two),
+        Value::Bool(true),
+        "the first field wins"
+    );
+    assert_eq!(
+        value_from_pb(&pb::tree::Value::default()),
+        Value::Null,
+        "no field set is Null"
+    );
 }
 
 async fn derived(entries: &[(&str, Vec<u8>, u64)]) -> Replicator {
@@ -228,4 +246,30 @@ async fn notices_and_views_come_and_go() {
     let tree = rep.read();
     assert!(!tree.exists(&a("h7://you/laptop/thread/1/notice/n1")));
     assert!(!tree.exists(&a("h7://you/laptop/thread/1/view/main")));
+}
+
+#[tokio::test]
+async fn a_close_with_a_bad_by_leaves_answered_by_unset() {
+    let open = pb::tree::PromptOpenEvent {
+        id: "p3".into(),
+        question: "Allow?".into(),
+        choices: Vec::new(),
+        timeout_ms: None,
+    };
+    let closed = pb::tree::PromptClosedEvent {
+        id: "p3".into(),
+        outcome: "answered".into(),
+        answer: Some("yes".into()),
+        by: Some("bad".into()),
+    };
+    let rep = derived(&[
+        ("tree.prompt_open", open.encode_to_vec(), 1000),
+        ("tree.prompt_closed", closed.encode_to_vec(), 2000),
+    ])
+    .await;
+    let tree = rep.read();
+    let p = a("h7://you/laptop/thread/1/prompt/p3");
+    assert_eq!(tree.get(&p, "status"), Some(&Value::from("answered")));
+    assert_eq!(tree.get(&p, "answer"), Some(&Value::from("yes")));
+    assert_eq!(tree.get(&p, "answered_by"), None);
 }
