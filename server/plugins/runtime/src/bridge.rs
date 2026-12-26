@@ -206,14 +206,14 @@ pub fn reply(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
     let answer = match Reply::decode(bytes) {
         Ok(Reply {
             result: Some(reply::Result::Ok(ok)),
-            ..
+            taint: _,
         }) => match decode(lua, &ok) {
             Ok(values) => Ok(first(values)),
             Err(e) => Err(internal(format!("the reply does not decode: {e}"))),
         },
         Ok(Reply {
             result: Some(reply::Result::Error(e)),
-            ..
+            taint: _,
         }) => Err(failure_of(&e)),
         Ok(Reply { result: None, .. }) | Err(_) => Err(internal("the reply does not decode")),
     };
@@ -230,7 +230,7 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
     match Reply::decode(bytes) {
         Ok(Reply {
             result: Some(reply::Result::Ok(ok)),
-            ..
+            taint: _,
         }) => match decode(lua, &ok) {
             Ok(values) => stream::push(lua, id, first(values)),
             Err(e) => stream::end(
@@ -241,7 +241,7 @@ pub fn chunk(lua: &Lua, id: CallId, bytes: &[u8]) -> mlua::Result<()> {
         },
         Ok(Reply {
             result: Some(reply::Result::Error(e)),
-            ..
+            taint: _,
         }) => stream::end(lua, id, Some(failure_of(&e))),
         Ok(Reply { result: None, .. }) | Err(_) => {
             stream::end(lua, id, Some(internal("a stream item does not decode")))

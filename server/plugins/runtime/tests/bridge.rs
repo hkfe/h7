@@ -134,7 +134,7 @@ fn a_call_posts_the_request_and_its_reply_settles_the_future() {
     assert_eq!(state, "pending");
     let ok = Reply {
         result: Some(reply::Result::Ok(Vec::new())),
-        ..Default::default()
+        taint: 0,
     }
     .encode_to_vec();
     vm.run(Entry::Event, |lua| bridge::reply(lua, id, &ok))
@@ -173,7 +173,7 @@ fn a_failed_reply_fails_the_future_with_code_message_and_next() {
     };
     let bytes = Reply {
         result: Some(reply::Result::Error(err)),
-        ..Default::default()
+        taint: 0,
     }
     .encode_to_vec();
     vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes))
@@ -273,7 +273,7 @@ fn a_stream_queues_items_then_ends() {
         lua.globals().set("S", s)?;
         let chunk = Reply {
             result: Some(reply::Result::Ok(b"a".to_vec())),
-            ..Default::default()
+            taint: 0,
         }
         .encode_to_vec();
         bridge::chunk(lua, 5, &chunk)?;
@@ -282,7 +282,7 @@ fn a_stream_queues_items_then_ends() {
             5,
             &StreamClose {
                 error: None,
-                ..Default::default()
+                taint: 0,
             }
             .encode_to_vec(),
         )
@@ -309,7 +309,7 @@ fn a_stream_nobody_reads_ends_with_stream_overrun_and_closes_instead_of_dropping
         lua.globals().set("S", stream::open(lua, 5, decode)?)?;
         let chunk = Reply {
             result: Some(reply::Result::Ok(b"a".to_vec())),
-            ..Default::default()
+            taint: 0,
         }
         .encode_to_vec();
         for _ in 0..=stream::STREAM_QUEUE {
@@ -389,7 +389,7 @@ fn bytes_item(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
 fn ok_reply(body: &[u8]) -> Vec<u8> {
     Reply {
         result: Some(reply::Result::Ok(body.to_vec())),
-        ..Default::default()
+        taint: 0,
     }
     .encode_to_vec()
 }
