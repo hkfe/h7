@@ -8,7 +8,6 @@
     "./gen": "./src/gen/index.ts",
     "./pb/*": "./src/gen/pb/*.ts",
     "./node": "./src/node/index.ts",
-    "./actions": "./src/client/actions.ts",
     "./testing": "./src/testing/index.ts"
   },
   "files": ["src"],

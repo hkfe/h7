@@ -1,37 +1,71 @@
 import { expect, test } from "bun:test"
 
-import { ACTIONS, type ActionId, actionInfo, bindKeys, isActionId } from "../src/client/actions"
+import { ACTIONS, type ActionId, actionCapability, availableActions, bindKeys, isActionId } from "../src/client/actions"
+import { CAPABILITIES } from "../src/gen/capabilities"
 
-// Any two ids from the generated registry; the tests never assert its contents.
+// Ids come from the generated registry; the tests never assert its contents.
 const ids = Object.keys(ACTIONS) as ActionId[]
-const [first, second] = ids as [ActionId, ActionId]
 const madeUp = "no_such_service.no_such_action"
 
-test("isActionId accepts a registry id and rejects a made-up one", () => {
-  expect(isActionId(first)).toBe(true)
-  expect(isActionId(madeUp)).toBe(false)
-  expect(isActionId("toString")).toBe(false)
+function anId(): ActionId {
+  const id = ids[0]
+  if (id === undefined) throw new Error("the generated action registry is empty")
+  return id
+}
+
+function twoIds(): [ActionId, ActionId] {
+  const [a, b] = ids
+  if (a === undefined || b === undefined) throw new Error("the generated action registry has fewer than 2 ids")
+  return [a, b]
+}
+
+test.each([
+  ["a registry id", () => anId(), true],
+  ["a made-up id", () => madeUp, false],
+  ["an Object prototype name", () => "toString", false],
+])("isActionId on %s", (_name, id, want) => {
+  expect(isActionId(id())).toBe(want)
 })
 
-test("actionInfo carries the registry's label and help for the id", () => {
-  const info = actionInfo(first)
-  expect(info.id).toBe(first)
-  expect(info.label).toBe(ACTIONS[first].label)
-  expect(info.help).toBe(ACTIONS[first].doc)
+test("availableActions keeps every action when the server lists every capability", () => {
+  expect(availableActions(new Set<string>(CAPABILITIES))).toEqual(ids)
 })
 
-test("bindKeys maps keys to their actions and reports unknown ids without throwing", () => {
-  const map = { [first]: ["a"], [madeUp]: ["b"], [second]: ["c"] } as Partial<Record<ActionId, string[]>>
-  const { byKey, unknown } = bindKeys(map)
-  expect(byKey.get("a")).toBe(first)
-  expect(byKey.get("c")).toBe(second)
-  expect(byKey.has("b")).toBe(false)
+test("availableActions hides an action whose capability the server did not list", () => {
+  const id = anId()
+  const cap = actionCapability(id)
+  expect(cap).not.toBeNull()
+  const listed = new Set<string>(CAPABILITIES.filter((c) => c !== cap))
+  expect(availableActions(listed)).not.toContain(id)
+})
+
+test("bindKeys maps each key to its action", () => {
+  const [a, b] = twoIds()
+  const { byKey } = bindKeys({ [a]: ["x"], [b]: ["y"] } as Partial<Record<ActionId, string[]>>)
+  expect([...byKey]).toEqual([
+    ["x", a],
+    ["y", b],
+  ])
+})
+
+test("bindKeys reports ids it does not know instead of throwing", () => {
+  const id = anId()
+  const { byKey, unknown } = bindKeys({ [madeUp]: ["b"], [id]: ["c"] } as Partial<Record<ActionId, string[]>>)
   expect(unknown).toEqual([madeUp])
+  expect(byKey.has("b")).toBe(false)
 })
 
 test("two keys bound to one action both map to it", () => {
-  const { byKey, unknown } = bindKeys({ [first]: ["ctrl+c", "esc"] } as Partial<Record<ActionId, string[]>>)
-  expect(byKey.get("ctrl+c")).toBe(first)
-  expect(byKey.get("esc")).toBe(first)
-  expect(unknown).toEqual([])
+  const id = anId()
+  const { byKey, conflicts } = bindKeys({ [id]: ["ctrl+c", "esc"] } as Partial<Record<ActionId, string[]>>)
+  expect(byKey.get("ctrl+c")).toBe(id)
+  expect(byKey.get("esc")).toBe(id)
+  expect(conflicts).toEqual([])
+})
+
+test("a key bound to two actions keeps the first and reports the conflict", () => {
+  const [a, b] = twoIds()
+  const { byKey, conflicts } = bindKeys({ [a]: ["ctrl+k"], [b]: ["ctrl+k"] } as Partial<Record<ActionId, string[]>>)
+  expect(byKey.get("ctrl+k")).toBe(a)
+  expect(conflicts).toEqual([{ key: "ctrl+k", kept: a, dropped: b }])
 })

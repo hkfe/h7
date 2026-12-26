@@ -25,8 +25,12 @@ export {
   ACTIONS,
   type ActionId,
   type ActionInfo,
+  actionCapability,
   actionInfo,
+  availableActions,
   bindKeys,
+  type CapabilitySet,
   isActionId,
   type KeyBindings,
+  type KeyConflict,
 } from "./client/actions.js"
