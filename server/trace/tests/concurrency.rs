@@ -8,9 +8,12 @@
 //! The crate owns no atomics, locks or channels of its own (the cache is
 //! `quick_cache`, the global is a `OnceLock`), so there is nothing for a
 //! loom or shuttle model to permute; these are real-thread stress tests.
-//! Under Miri the cache tests are skipped: on contention `quick_cache`
-//! parks through `parking_lot_core` 0.9, which passes `&AtomicI32` to the
-//! variadic futex syscall, and Miri reports that argument type as UB.
+//! The stress tests are heavy, so they run nightly (`--ignored`), not on
+//! every PR; the rules they stress have single-threaded tests in cause.rs,
+//! logfile.rs and fuzz_props.rs. Do not run the cache ones under Miri: on
+//! contention `quick_cache` parks through `parking_lot_core` 0.9, which
+//! passes `&AtomicI32` to the variadic futex syscall, and Miri reports
+//! that argument type as UB.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -81,10 +84,7 @@ fn tree(thread: usize, chain: u16) -> String {
 // child's parent is its cause's real span, in its own tree's trace, even
 // while other threads insert and evict.
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "quick_cache parks on parking_lot_core 0.9, whose futex syscall Miri rejects"
-)]
+#[ignore = "nightly"]
 fn concurrent_chains_keep_their_parents_and_traces() {
     let causes = Arc::new(CauseSpans::new(65_536));
     let exporter = InMemorySpanExporter::default();
@@ -151,10 +151,7 @@ fn concurrent_chains_keep_their_parents_and_traces() {
 // A small cache hammered from many threads stays bounded, and a child of
 // an evicted cause still lands in its tree's trace (with a stand-in).
 #[test]
-#[cfg_attr(
-    miri,
-    ignore = "quick_cache parks on parking_lot_core 0.9, whose futex syscall Miri rejects"
-)]
+#[ignore = "nightly"]
 fn a_small_cache_under_contention_stays_bounded_and_in_trace() {
     let causes = Arc::new(CauseSpans::new(32));
     let exporter = InMemorySpanExporter::default();
@@ -232,6 +229,7 @@ impl Write for Tracked {
 // worker to drop the log instead (a slow run, such as under Miri, lost
 // lines when it trusted the guard).
 #[test]
+#[ignore = "nightly"]
 fn many_threads_through_the_non_blocking_writer_keep_lines_whole() {
     const MAX_BYTES: u64 = if cfg!(miri) { 300 } else { 4096 };
     const LINES: usize = if cfg!(miri) { 20 } else { 300 };
