@@ -230,12 +230,7 @@ impl Store {
         .await
         .map_err(StoreError::from_task)?;
         if let Err(e) = res {
-            note_error(
-                &self.index,
-                &self.index_errors,
-                &self.last_index_error,
-                &e,
-            );
+            note_error(&self.index, &self.index_errors, &self.last_index_error, &e);
         }
         Ok(())
     }
@@ -352,7 +347,10 @@ mod tests {
         let a: Address = "h7://you/laptop/thread/1".parse().unwrap();
         let at = s
             .logs()
-            .append(&a, NewEntry::new(a.clone(), "user", Bytes::from_static(b"x")))
+            .append(
+                &a,
+                NewEntry::new(a.clone(), "user", Bytes::from_static(b"x")),
+            )
             .await
             .unwrap();
         s.end_turn(&a).await.unwrap();
