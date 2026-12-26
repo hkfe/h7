@@ -9,6 +9,8 @@ export * as files from "./files.js";
 export * as git from "./git.js";
 export * as net from "./net.js";
 export * as notify from "./notify.js";
+export * as plugin from "./plugin.js";
+export * as plugins from "./plugins.js";
 export * as secrets from "./secrets.js";
 export * as storage from "./storage.js";
 export * as thread from "./thread.js";

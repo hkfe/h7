@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Loads the golden .d.luau bundle and Global.d.luau in luau-lsp (pinned in
 # tools/plugin-toolchain.toml, as CI's luau job does) with the real
-# apis/_shared/Core.d.luau plus stream.d.luau, and type-checks uses.luau
+# apis/_shared/Core.d.luau, and type-checks uses.luau
 # against them. Linux devbox or CI only.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +20,6 @@ chmod +x "$work/luau-lsp"
 "$work/luau-lsp" analyze \
   --platform=standard \
   --definitions="$root/apis/_shared/Core.d.luau" \
-  --definitions="$here/stream.d.luau" \
   --definitions="$here/../golden/luau/h7-services.d.luau" \
   --definitions="$here/../golden/luau/Global.d.luau" \
   "$here/uses.luau"

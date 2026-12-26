@@ -336,6 +336,8 @@ Since 2.0.
 export type H7Error = {
 	code: string,
 	message: string,
+	--- What to do about it, when H7 knows.
+	next: string?,
 	vars: { [string]: any }?,
 }
 ```
@@ -366,6 +368,21 @@ export type Future<T> = {
 ```
 
 A result that comes later. Await yields the current task.
+
+Since 2.0.
+
+### `Stream`
+
+```luau
+export type Stream<T> = {
+	--- Waits for the next item: (item, nil), then (nil, nil) at a clean end or (nil, H7Error).
+	Next: (self: Stream<T>) -> (T?, H7Error?),
+	--- Ends the stream early.
+	Close: (self: Stream<T>) -> (),
+}
+```
+
+The replies of a stream call, one at a time.
 
 Since 2.0.
 
