@@ -58,5 +58,9 @@ fn h7_deps_sees_tables_and_renames() {
 #[test]
 fn store_depends_on_no_h7_crate_but_the_kernel() {
     let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-    assert_eq!(h7_deps(&toml), ["h7-kernel"]);
+    let mut deps = h7_deps(&toml);
+    // The kernel shows up twice: a dependency, and a dev-dependency for its
+    // `testing` fakes.
+    deps.dedup();
+    assert_eq!(deps, ["h7-kernel"]);
 }
