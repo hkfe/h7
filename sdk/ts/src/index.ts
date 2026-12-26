@@ -80,3 +80,5 @@ export {
   saveSettings,
   selectOptions,
 } from "./client/form.js"
+// Client parity: one choice picker for a thread option, a setting or the model (keys and drawing stay in the client).
+export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickTarget } from "./client/pick.js"
