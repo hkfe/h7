@@ -64,6 +64,9 @@ interface Followed {
 /** The most kept of the pictures sent, as base64: past it the oldest go. */
 const KEPT_PICTURES = 48 * 1024 * 1024
 
+/** The server could not start `claude`, as there is no such file (server/h7-claude/src/process.rs, `start_error`). */
+const NO_PROGRAM = /^could not start .*\(os error [23]\)/
+
 export class Sends {
   /** `all` or `picturesOf` changed. The queue is in the thread's record: `session.watch`. */
   readonly watch = new Watch()
@@ -124,9 +127,10 @@ export class Sends {
    * Sends `draft` to the thread shown, or runs the command it is; while a
    * turn runs the server queues it. False, having said why, when it cannot
    * go: the caller keeps the draft. After true, one that fails comes back
-   * by `composer.giveBack`, never before this returned.
+   * by `composer.giveBack`, never before this returned. `steer`: into the
+   * running turn if the server can, else first in the queue: it says which.
    */
-  send(draft: Draft): boolean {
+  send(draft: Draft, steer = false): boolean {
     const { session, composer } = this.app
     const message = messageOf(draft)
     const why = this.blocked() ?? tooBig(message)
@@ -141,12 +145,12 @@ export class Sends {
     this.followed.push(f)
     this.keepPictures(one)
     this.publish()
-    this.before = this.go(f, this.before)
+    this.before = this.go(f, this.before, steer)
     return true
   }
 
   /** Resolves once `f` is out, not once it is answered. It never rejects. */
-  private async go(f: Followed, before: Promise<void>): Promise<void> {
+  private async go(f: Followed, before: Promise<void>, steer: boolean): Promise<void> {
     await before
     const { link } = this.app
     const { id, session, message } = f.one
@@ -196,7 +200,7 @@ export class Sends {
     f.before = new Set(this.queued(session_id).map((item) => item.id))
     this.become(f, "asked")
     const attachments = attachmentsOf(pictures)
-    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id }).then(
+    void link.request({ type: "session.send", session_id, text, ...(attachments.length > 0 ? { attachments } : {}), send_id: id, ...(steer ? { steer } : {}) }).then(
       (result) => this.answered(f, result),
       (error: Failure) => this.failed(f, error, true),
     )
@@ -265,7 +269,9 @@ export class Sends {
     }
     // Its turn started, so the server has it, whatever became of the reply: `opened` or its end says the rest.
     if (asked && f.started && !f.stopped && !this.closed.has(session_id)) return f.over ? this.forget(f) : this.become(f, "sending")
-    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}`, "error")
+    // Else the system's words are all a new user gets.
+    const missing = NO_PROGRAM.test(error.message) ? ". Is Claude Code installed? It is at claude.com/claude-code" : ""
+    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}${missing}`, "error")
   }
 
   private takenBy(): Sends | undefined {

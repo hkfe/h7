@@ -52,14 +52,11 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"debug.state"}),
         json!({"id":2,"type":"session.close","session_id":"s"}),
         json!({"id":2,"type":"session.chip_remove","session_id":"s","chip":1}),
-        json!({"id":2,"type":"session.seen","session_id":"s","request_id":"r"}),
         json!({"id":2,"type":"ui.form.reply","ui_id":"u","rev":"1","op":{"kind":"save"}}),
-        json!({"id":2,"type":"ui.load","cwd":"/a"}),
         json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
         json!({"id":2,"type":"backends.list"}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
         json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
-        json!({"id":2,"type":"window.state","window":1}),
     ];
     for request in &never {
         // Refused for what it is, not for how it is written.
@@ -75,6 +72,39 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
             (Some(2), ErrorCode::Forbidden)
         );
     }
+}
+
+#[test]
+fn the_page_speaks_of_its_own_window_only() {
+    let state = |window: u64| json!({"id":2,"type":"window.state","window":window,"focused":true});
+    let says = |gate: &Gate, window: u64| {
+        gate.check(&state(window).to_string(), Reach::Page, Instant::now())
+    };
+    let mut gate = gate();
+    // An older server gives the window no number.
+    assert!(forbidden(&says(&gate, 0)));
+    gate.is_window(Some(7));
+    assert_eq!(passed(&gate, &state(7)).value, state(7));
+    assert!(forbidden(&says(&gate, 8)));
+}
+
+#[test]
+fn only_the_ask_on_the_screen_is_said_to_be_seen() {
+    let (mut gate, now) = everything_open();
+    let seen = |gate: &Gate, session: &str, request: &str| {
+        let line = json!({"id":2,"type":"session.seen","session_id":session,"request_id":request});
+        gate.check(&line.to_string(), Reach::Page, now)
+    };
+    assert!(matches!(seen(&gate, "s", "r"), Verdict::Pass(_)));
+    for (session, request) in [("s", "q"), ("s", "none"), ("other", "r")] {
+        assert!(forbidden(&seen(&gate, session, request)), "{request}");
+    }
+    let answered = json!({"type":"event","session_id":"s","seq":9,
+                          "event":{"kind":"approval_resolved","request_id":"r"}});
+    gate.heard(&answered, now);
+    assert!(forbidden(&seen(&gate, "s", "r")));
+    // The question behind it comes up.
+    assert!(matches!(seen(&gate, "s", "q"), Verdict::Pass(_)));
 }
 
 #[test]
@@ -435,6 +465,7 @@ fn writing() -> Vec<Value> {
         json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-1"}),
         json!({"id":2,"type":"session.send","session_id":"s","text":"[Image #1]","send_id":"w-2",
                "attachments":[{"kind":"image","media_type":"image/png","data":"aGk="}]}),
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","send_id":"w-3","steer":true}),
         op(json!({"kind":"edit","text":"new"})),
         op(json!({"kind":"withdraw"})),
         op(json!({"kind":"move","to":0})),
@@ -491,7 +522,7 @@ fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
     for mode in ["bypassPermissions", "BypassPermissions"] {
         set_mode(&mut gate, mode, now);
         let asked = asks_for_words(&gate, now);
-        assert_eq!(asked.len(), 4);
+        assert_eq!(asked.len(), 5);
         for (request, question) in &asked {
             assert!(question.text.contains("Fix it") && question.text.contains("/a"));
             assert!(question.clone().readable().is_some(), "{question:?}");
@@ -499,14 +530,14 @@ fn a_thread_without_approvals_takes_the_page_s_words_after_one_yes() {
             assert_eq!(request.value["session_id"], "s");
         }
         // Being asked is no yes, and one for another thread is none here.
-        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        assert_eq!(asks_for_words(&gate, now).len(), 5);
         let (request, question) = &asked[0];
         let other = Question {
             about: "bypass t".into(),
             ..question.clone()
         };
         assert!(gate.confirmed(request, &other, Reach::Page, now).is_err());
-        assert_eq!(asks_for_words(&gate, now).len(), 4);
+        assert_eq!(asks_for_words(&gate, now).len(), 5);
 
         assert_eq!(gate.confirmed(request, question, Reach::Page, now), Ok(()));
         assert!(asks_nothing(&gate, now));
@@ -542,7 +573,7 @@ fn the_yes_to_a_thread_without_approvals_outlives_the_link_and_not_the_mode() {
     let (mut gate, now) = open();
     assert!(asks_nothing(&gate, now));
     set_mode(&mut gate, "plan", now);
-    assert_eq!(asks_for_words(&open().0, now).len(), 4);
+    assert_eq!(asks_for_words(&open().0, now).len(), 5);
 }
 
 #[test]
@@ -557,7 +588,7 @@ fn no_yes_is_kept_for_a_thread_that_has_approvals_by_then() {
         Ok(())
     );
     set_mode(&mut gate, "bypassPermissions", now);
-    assert_eq!(asks_for_words(&gate, now).len(), 4);
+    assert_eq!(asks_for_words(&gate, now).len(), 5);
 }
 
 #[test]
@@ -595,19 +626,6 @@ fn no_way_round_the_rules_of_what_is_written() {
     };
     use ErrorCode::{BadRequest, Forbidden};
     for (line, code) in [
-        // Steering, plain, as the last of two, and by an escaped name.
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":true}"#,
-            Forbidden,
-        ),
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","steer":false,"steer":true}"#,
-            Forbidden,
-        ),
-        (
-            r#"{"id":2,"type":"session.send","session_id":"s","text":"a","st\u0065er":true}"#,
-            Forbidden,
-        ),
         (
             r#"{"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,"op":{"kind":"steer"}}"#,
             BadRequest,
@@ -690,7 +708,6 @@ fn the_table_holds_a_request_to_its_rule() {
                "decision":"allow","scope":"global"}),
         json!({"id":2,"type":"session.approve","session_id":"s","request_id":"q",
                "decision":"allow"}),
-        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","steer":true}),
         json!({"id":2,"type":"ui.reply","ui_id":"u","value":2}),
         unasked,
     ] {
@@ -1126,4 +1143,52 @@ fn a_command_of_a_plugin_is_asked_about_or_refused_by_whose_it_is() {
     gate.heard(&none, Instant::now());
     let still = gate.confirmed(&request, &question, Reach::Page, Instant::now());
     assert!(still.is_err());
+}
+
+/// The server asks by itself only on the way to another folder: about the
+/// first one the page has it say so, and the answer passes as after a `ui`.
+#[test]
+fn a_known_folder_is_loaded_and_the_question_that_comes_with_it_answered() {
+    let picked = Arc::new(Picked::default());
+    let folder = if cfg!(windows) { r"C:\first" } else { "/first" };
+    picked.add(folder.into());
+    let mut gate = Gate::new(picked);
+    let at = Instant::now();
+    let load = |cwd: &str| json!({"id":2,"type":"ui.load","cwd":cwd}).to_string();
+    let other = if cfg!(windows) { r"C:\other" } else { "/other" };
+    assert!(forbidden(&gate.check(&load(other), Reach::Page, at)));
+    let title = format!(
+        "Trust {folder}? Its .h7/env.toml would set the PATH and variables Claude runs \
+         with; until then it is not read."
+    );
+    let option = |label: &str, about: &str| json!({"label":label,"description":about});
+    let pieces = json!([
+        {"ui_id":"n","piece":{"kind":"notice","text":"hello","level":"info"}},
+        {"ui_id":"u","piece":{"kind":"pick","title":title,"options":[
+            option("Trust this folder", "load them now and from now on (saved in trusted.json)"),
+            option("Don't load them", "until H7 restarts")]}},
+    ]);
+    let answer = json!({"type":"ok","id":2,"result":{"pieces":pieces}});
+    let reply = json!({"id":3,"type":"ui.reply","ui_id":"u","value":0}).to_string();
+    let later = at + crate::dialogs::GUARD;
+
+    // What answers something else asks nothing.
+    gate.waiting.insert(2, Asked::Other);
+    gate.heard(&answer, at);
+    let verdict = gate.check(&reply, Reach::Page, later);
+    assert!(matches!(verdict, Verdict::Refuse { .. }), "{verdict:?}");
+
+    let Verdict::Pass(request) = gate.check(&load(folder), Reach::Page, at) else {
+        panic!("a known folder is not loaded");
+    };
+    gate.sent(&request);
+    gate.heard(&answer, at);
+    let early = gate.check(&reply, Reach::Page, at);
+    assert!(matches!(early, Verdict::Refuse { .. }), "{early:?}");
+    match gate.check(&reply, Reach::Page, later) {
+        Verdict::Confirm { question, .. } => {
+            assert!(question.text.contains(folder), "{}", question.text);
+        }
+        other => panic!("no dialog: {other:?}"),
+    }
 }

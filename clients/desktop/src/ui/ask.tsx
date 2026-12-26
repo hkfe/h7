@@ -318,6 +318,13 @@ export function AskCard(props: { app: App; card: Card }) {
   const cards = read(app.session.watch, () => app.session.cards)
   const agents = read(app.session.watch, () => app.session.agents)
   const from = createMemo(() => (card.agentId === undefined ? undefined : agents().find((agent) => agent.id === card.agentId)))
+  // In a window out of sight nobody has seen it yet.
+  const shown = () => document.visibilityState === "visible" && app.cardShown(card)
+  onMount(() => {
+    shown()
+    document.addEventListener("visibilitychange", shown)
+    onCleanup(() => document.removeEventListener("visibilitychange", shown))
+  })
   return (
     <section class="card" data-kind={card.kind} aria-label="Claude waits for you">
       <header class="card-head">

@@ -102,6 +102,8 @@ enum Asked {
     Agent,
     /// The list of commands.
     Commands,
+    /// What the server says of a folder: also whether to trust it.
+    Load,
     /// Chooses `id` in the list of agents, float `view` as opened then.
     Choose {
         view: String,
@@ -197,6 +199,8 @@ pub struct Gate {
     floats: floats::Floats,
     commands: plugins::Commands,
     picked: std::sync::Arc<Picked>,
+    /// The connection's number in the server, which is the window's.
+    window: Option<u64>,
     /// The requests without an answer yet, by id.
     waiting: HashMap<u64, Asked>,
 }
@@ -209,8 +213,14 @@ impl Gate {
             floats: floats::Floats::default(),
             commands: plugins::Commands::default(),
             picked,
+            window: None,
             waiting: HashMap::new(),
         }
+    }
+
+    /// Hello is said: the server knows this window as `conn`.
+    pub fn is_window(&mut self, conn: Option<u64>) {
+        self.window = conn;
     }
 
     /// Learns from a message of the server. Called before the page gets it,
@@ -282,6 +292,7 @@ impl Gate {
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
             ClientMessage::CommandsList { .. } => Asked::Commands,
+            ClientMessage::UiLoad { .. } => Asked::Load,
             ClientMessage::ViewEvent {
                 view,
                 node,
@@ -467,12 +478,14 @@ impl Gate {
                 text: _,
                 attachments,
                 send_id,
-                steer,
+                // Into the turn that runs, as `SendNow` below may: it
+                // answers no approval, and needs the same yes as any words.
+                steer: _,
             } => {
                 on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)?;
+                threads::send(attachments, send_id.as_deref())?;
                 Ok(threads.unasked(session_id))
             }
             M::SessionQueue {
@@ -517,6 +530,30 @@ impl Gate {
                 };
                 self.asks.approve(session_id, request_id, &answer, now)
             }
+            // Keeps a notification from coming: only for what is on the
+            // screen.
+            M::SessionSeen {
+                id: _,
+                session_id,
+                request_id,
+            } => {
+                on(Page)?;
+                threads.mine(session_id)?;
+                self.asks.seen(session_id, request_id)
+            }
+            // So does this: the page speaks for its own window only.
+            M::WindowState {
+                id: _,
+                window,
+                focused: _,
+                idle_ms: _,
+            } => {
+                on(Page)?;
+                if self.window != Some(*window) {
+                    return Err(Refusal::forbidden("that is not this window"));
+                }
+                Ok(None)
+            }
             M::SessionAnswer {
                 id: _,
                 session_id,
@@ -534,6 +571,12 @@ impl Gate {
             } => {
                 on(Page)?;
                 self.asks.pick(ui_id, *value, now)
+            }
+            // Has the server ask whether to trust the folder, which it does
+            // by itself only on the way from one folder to another.
+            M::UiLoad { id: _, cwd } => {
+                on(Page)?;
+                threads.place(None, cwd)
             }
             // The smoke run needs a thread whose model is known, for the
             // status plugin to draw something.
@@ -613,14 +656,11 @@ impl Gate {
             | M::DebugState { .. }
             | M::SessionClose { .. }
             | M::SessionChipRemove { .. }
-            | M::SessionSeen { .. }
             | M::UiFormReply { .. }
-            | M::UiLoad { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
             | M::ViewSize { .. }
-            | M::ClipboardReply { .. }
-            | M::WindowState { .. } => Err(never()),
+            | M::ClipboardReply { .. } => Err(never()),
         }
     }
 }

@@ -214,6 +214,7 @@ test("the smoke run opens a new thread, gives it a model and leaves the others a
     { type: "session.set_model", session_id: "new", model: "opus" },
     { type: "sessions.list" },
     { type: "session.open", session_id: "new", cwd: "/", full: true },
+    { type: "ui.load", cwd: "/" },
   ])
   expect(app.session.info?.session_id).toBe("new")
 })

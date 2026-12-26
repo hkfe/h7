@@ -45,6 +45,10 @@ export interface Notice {
 /** Events that come many times a second, or a frame with many subagents. */
 const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
 
+/** What Claude Code says of a turn it could not run for want of an account; its `/login` runs in a terminal only. */
+const NOT_SIGNED_IN = /^the turn failed: .*Please run \/login/s
+const SIGN_IN = "Claude Code is not signed in. Run claude in a terminal and sign in there, then send your message again."
+
 /** The most notices kept while no thread shows. */
 const MOST_NOTICES = 20
 
@@ -277,7 +281,10 @@ export class Session {
   event(message: EventMessage) {
     // While `behind`, the whole thread is on its way again, this event with it.
     if (message.session_id !== this.info?.session_id || this.behind) return
-    if (!this.follow(message.event, true)) return
+    const { event } = message
+    const changed = this.follow(event, true)
+    if (event.kind === "notice" && NOT_SIGNED_IN.test(event.text)) this.page?.transcript.notice(SIGN_IN, "warn")
+    if (!changed) return
     if (OFTEN.has(message.event.kind)) this.pace(this.late)
     else this.watch.changed()
   }

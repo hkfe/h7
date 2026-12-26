@@ -397,11 +397,15 @@ impl Hub {
         for (id, live) in self.state().sessions.iter_mut() {
             let chat = (live.naming.chat_id.as_deref()).and_then(|id| chats.get(id));
             // One that changed agent has a title of its own.
-            let Some((chat, extra)) = chat.filter(|_| live.snapshot.swap.is_none()) else {
+            let Some((chat, _)) = chat.filter(|_| live.snapshot.swap.is_none()) else {
                 continue;
             };
             if let Some(given) = &chat.given {
-                live.naming.name = extra.name.clone();
+                // `listed` was read before this lock: a name the user gave
+                // since stays, and any but an automatic one.
+                if std::mem::take(&mut live.naming.automatic) {
+                    live.naming.name = None;
+                }
                 live.naming.claude_title = Some(given.clone());
             }
             let written = (chat.modified.duration_since(std::time::UNIX_EPOCH))

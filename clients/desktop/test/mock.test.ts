@@ -243,6 +243,22 @@ test("while an ask is open a stop waits for it, and one sent now goes into the t
   expect([w.mock.record(w.id).busy, w.queue()]).toEqual([false, ["q2 /compact waits"]])
 })
 
+test("a steered message goes into the turn while an ask is open, else first in the queue, and starts a turn when none runs", async () => {
+  const w = await writing()
+  const steer = (text: string, send_id?: string) => w.client.request({ type: "session.send", session_id: w.id, text, steer: true, ...(send_id ? { send_id } : {}) })
+  await steer("run")
+  await w.send("later")
+  expect(await steer("first", "f")).toMatchObject({ state: "queued" })
+  w.mock.play(w.id, approval("r"))
+  expect(await steer("now", "n")).toMatchObject({ state: "accepted" })
+  await steer("/compact")
+  expect([w.said(), w.queue()]).toEqual([["run", "now"], ["q3 /compact", "q2 first", "q1 later"]])
+  w.mock.steers = false
+  await steer("older")
+  expect(w.queue()[0]).toBe("q4 older")
+  expect(w.mock.record(w.id).waiting).toBe(true)
+})
+
 test("a long queued text is listed by its start, and read whole", async () => {
   const w = await writing()
   const long = "\u00e9".repeat(3000)
@@ -285,7 +301,6 @@ test("what the core refuses to write never reaches the server", async () => {
   expect(await w.code({ type: "session.send", session_id: other, text: "x" })).toBe("forbidden")
   expect(await w.code({ type: "session.queue", session_id: other, item: "q1", rev: 1, op: { kind: "withdraw" } })).toBe("forbidden")
   expect(await w.code({ type: "session.interrupt", session_id: other })).toBe("forbidden")
-  expect(await send({ steer: true })).toBe("forbidden")
   const image = (media_type: string, data: string) => ({ kind: "image" as const, media_type, data })
   expect(await send({ attachments: [image("image/svg+xml", "AAAA")] })).toBe("bad_request")
   expect(await send({ attachments: [image("image/png", "AAA")] })).toBe("bad_request")
