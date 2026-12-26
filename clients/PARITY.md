@@ -82,3 +82,25 @@ and commit the rewritten files. New items show up as
 `gap: not triaged yet` in each client's file, so the gap is visible in
 review; the client's owners turn them into `supported` or `no: <reason>`
 when they triage them.
+
+## No hard-coded choice lists
+
+`python tools/choice_lint.py check` scans `clients/*/src` and `sdk/ts/src`
+(not `sdk/ts/src/gen/`, tests or `node_modules`). It fails on literal
+groups of strings (array literals, `new Set([...])`, object literal keys
+and string unions) that list:
+
+- efforts: 3 or more of `minimal low medium high xhigh max`;
+- models: a model id (`claude-...`, `gpt-...`, `gemini-...`, `o3`, `opus`...)
+  among 2 or more strings;
+- permission modes: 2 or more modes, one of them other than `default`,
+  `plan` or `auto`;
+- slash commands: 2 or more `/name` strings.
+
+Read them from the catalog through the `@h7/client` selectors
+(`effortOptions(thread)`, `models()`, `commands(filter)`, `settings()`)
+instead. A real exception takes `// choice-lint: allow <reason>` on the
+group's first line or the line above; the reason is required. Known hits
+are listed in `clients/choice-lint.toml` as `[[allow]]` entries (`file`,
+`category`, `reason`); an entry that no longer matches only warns, so
+delete it when the code goes.
