@@ -44,7 +44,8 @@ impl Pinger {
         };
         self.left -= 1;
         ctx.send(peer, Kind::Call, Body::local(()))
-            .map_err(|e| ActorFault::failed("h7/internal", e))
+            .map_err(|e| ActorFault::failed("h7/internal", e))?;
+        Ok(())
     }
 
     fn finish(&mut self) {
