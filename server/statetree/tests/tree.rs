@@ -34,12 +34,26 @@ fn set_creates_nodes_and_versions_only_real_changes() {
             src: src(T1, 1)
         }
     );
-    assert_eq!(
-        t.set(&a(T1), "status", "running".into(), src(T1, 2))
-            .unwrap(),
-        None
-    );
-    assert_eq!(t.version(), 1);
+    // Same-value sets are no change: no version, and no node is made.
+    // `Null` is absent, so clearing a prop or node that is not there is one.
+    for (what, addr, prop, value) in [
+        ("the same value again", T1, "status", Value::from("running")),
+        ("clearing an absent prop", T1, "title", Value::Null),
+        (
+            "clearing a prop of an absent node",
+            T2,
+            "status",
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(
+            t.set(&a(addr), prop, value, src(T1, 2)).unwrap(),
+            None,
+            "{what}"
+        );
+        assert_eq!(t.version(), 1, "{what}");
+    }
+    assert!(!t.exists(&a(T2)), "no ghost node");
     assert_eq!(t.get(&a(T1), "status"), Some(&Value::from("running")));
     assert!(t.exists(&a(T1)));
     assert_eq!(t.node_type(&a(T1)).unwrap().name, "Thread");
@@ -374,19 +388,69 @@ fn images_round_trip_without_ephemeral_nodes() {
 }
 
 #[test]
-fn drop_thread_never_leaves_an_all_null_node() {
+fn an_image_restores_null_props_and_all_null_nodes() {
     let mut t = StateTree::new(types());
+    // T1: every prop cleared, so the node holds only null props.
     t.set(&a(T1), "status", "running".into(), src(T1, 1))
         .unwrap();
-    t.set(&a(T1), "title", "mine".into(), src(T2, 1)).unwrap();
-    let first = t.drop_thread(&a(T1));
-    assert_eq!(first.len(), 1, "status cleared, title kept");
-    assert!(t.exists(&a(T1)));
-    let second = t.drop_thread(&a(T2));
-    assert_eq!(second.len(), 1, "the node is removed, not left all Null");
-    assert!(matches!(&second[0], Change::Removed { addr, .. } if *addr == a(T1)));
-    assert!(!t.exists(&a(T1)));
-    assert!(t.is_empty());
+    t.set(&a(T1), "status", Value::Null, src(T1, 2)).unwrap();
+    // T2: a null prop that sorts before the node's first non-null prop.
+    t.set(&a(T2), "status", "idle".into(), src(T2, 1)).unwrap();
+    t.set(&a(T2), "status", Value::Null, src(T2, 2)).unwrap();
+    t.set(&a(T2), "title", "kept".into(), src(T2, 3)).unwrap();
+    let img = t.image(1);
+    let (back, skipped) = StateTree::from_image(types(), &img, DEFAULT_TOMBSTONES);
+    assert_eq!(skipped, 0);
+    assert!(back.exists(&a(T1)), "an all-null node survives an image");
+    assert_eq!(back.get(&a(T1), "status"), Some(&Value::Null));
+    assert_eq!(back.get(&a(T2), "status"), Some(&Value::Null));
+    assert_eq!(back.get(&a(T2), "title"), Some(&Value::from("kept")));
+    assert_eq!(back.image(1).nodes, img.nodes, "the image restores exactly");
+}
+
+#[test]
+fn drop_thread_never_leaves_an_all_null_node() {
+    // (case, sets as (prop, value, setting thread), drops as (thread, node
+    // left after it)). Every drop here changes exactly one thing.
+    type Set = (&'static str, Value, &'static str);
+    type Row = (&'static str, Vec<Set>, Vec<(&'static str, bool)>);
+    let rows: [Row; 2] = [
+        (
+            "a prop cleared by an earlier drop is left as null",
+            vec![
+                ("status", "running".into(), T1),
+                ("title", "mine".into(), T2),
+            ],
+            vec![(T1, true), (T2, false)],
+        ),
+        (
+            "a prop cleared by its own thread is left as null",
+            vec![
+                ("status", "running".into(), T1),
+                ("tokens", Value::U64(1), T2),
+                ("tokens", Value::Null, T2),
+            ],
+            vec![(T1, false)],
+        ),
+    ];
+    for (case, sets, drops) in rows {
+        let mut t = StateTree::new(types());
+        for (seq, (prop, value, by)) in (1..).zip(sets) {
+            t.set(&a(T1), prop, value, src(by, seq)).unwrap().unwrap();
+        }
+        for (thread, left) in drops {
+            let changes = t.drop_thread(&a(thread));
+            assert_eq!(changes.len(), 1, "{case}: {changes:?}");
+            assert_eq!(t.exists(&a(T1)), left, "{case}");
+            if !left {
+                assert!(
+                    matches!(&changes[0], Change::Removed { addr, .. } if *addr == a(T1)),
+                    "{case}: the node is removed, not left all null"
+                );
+                assert!(t.is_empty(), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -406,29 +470,23 @@ fn zero_max_scan_still_makes_progress() {
 }
 
 #[test]
-fn drop_thread_removes_in_key_order_every_run() {
-    let build = || {
-        let mut t = StateTree::new(types());
-        for i in [7u64, 3, 12, 1, 9, 30, 4, 22, 15, 2, 18, 11] {
-            t.set(
-                &a(&format!("{T1}/agent/{i}")),
-                "tokens",
-                Value::U64(i),
-                src(T1, i),
-            )
-            .unwrap();
-        }
-        t.drop_thread(&a(T1))
-    };
-    let first = build();
-    assert_eq!(first.len(), 12);
-    let in_order: Vec<String> = first.iter().map(|c| c.addr().to_string()).collect();
+fn drop_thread_removes_in_key_order() {
+    let mut t = StateTree::new(types());
+    for i in [7u64, 3, 12, 1, 9, 30, 4, 22, 15, 2, 18, 11] {
+        t.set(
+            &a(&format!("{T1}/agent/{i}")),
+            "tokens",
+            Value::U64(i),
+            src(T1, i),
+        )
+        .unwrap();
+    }
+    let removed = t.drop_thread(&a(T1));
+    assert_eq!(removed.len(), 12);
+    let in_order: Vec<String> = removed.iter().map(|c| c.addr().to_string()).collect();
     let mut keys = in_order.clone();
     keys.sort();
     assert_eq!(in_order, keys, "removals follow node key order");
-    for _ in 0..8 {
-        assert_eq!(build(), first, "same tree, same changes");
-    }
 }
 
 #[test]

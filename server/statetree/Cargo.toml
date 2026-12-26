@@ -17,6 +17,8 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+h7-test-support = { workspace = true, features = ["proptest"] }
+proptest.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

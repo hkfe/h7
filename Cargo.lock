@@ -2079,6 +2079,8 @@ dependencies = [
  "bytes",
  "h7-kernel",
  "h7-store",
+ "h7-test-support",
+ "proptest",
  "prost",
  "tempfile",
  "thiserror",
