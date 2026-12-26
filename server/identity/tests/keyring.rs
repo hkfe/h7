@@ -184,3 +184,18 @@ fn save_is_byte_stable() {
     Keyring::open(home.path()).unwrap().save().unwrap();
     assert_eq!(first, std::fs::read(&path).unwrap());
 }
+
+/// The Warden admits peer links by `known.toml`, so only its owner may
+/// write it.
+#[cfg(unix)]
+#[test]
+fn the_keyring_file_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let mut ring = Keyring::open(home.path()).unwrap();
+    ring.add(key(1), KeyKind::Node, "laptop").unwrap();
+    ring.save().unwrap();
+    let path = home.path().join("identity").join("known.toml");
+    let mode = std::fs::metadata(path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
