@@ -68,6 +68,8 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # Cross-crate test crates (tests/e2e-06).
+    "tests/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
@@ -139,6 +141,9 @@ GROUPS = {
         "install.py",
         "tools/*",
         "devtools/drift/*",
+        # The testing rules check and its tests (the test-rules job runs the
+        # check itself on every change).
+        "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",
