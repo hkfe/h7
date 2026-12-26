@@ -15,6 +15,8 @@ pub mod kernel;
 pub mod log;
 pub mod search;
 pub mod store;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use config::StoreConfig;
 pub use error::StoreError;
