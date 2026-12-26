@@ -20,15 +20,9 @@ import type {
   UiLoadResult,
   ViewEventResult,
 } from "../protocol"
-import type { Command as CatalogCommand } from "@h7/client/pb/h7/svc/catalog_pb"
+import type { Catalog, Command as CatalogCommand } from "@h7/client"
 
 export type { CatalogCommand }
-
-/** TEMP until the SDK Catalog lands: the part of it the App reads. */
-export interface Catalog {
-  commands(filter?: string): CatalogCommand[]
-  readonly changed: { connect(fn: () => void): () => void }
-}
 
 /** What a pick changes for a thread (`catalog.select`): omitted parts keep their value; "" clears an option. */
 export interface CatalogPick {

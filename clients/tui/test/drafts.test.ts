@@ -10,6 +10,7 @@ import { join } from "node:path"
 
 import type { Attached } from "../src/connection/client"
 import type { SessionsChangedMessage, UiMessage } from "../src/connection/client"
+import { catalogCommand, MockCatalog } from "../mock/catalog"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { char, ctrl, key } from "../src/input/key"
@@ -20,12 +21,13 @@ const user = (text: string): Event => ({ kind: "user", text })
 /**
  * An app on a fake server: `session.open` answers at once (a new chat
  * waits while `holdNew` is set, a thread named while `holdOpen` is;
- * `ui.load` while `holdUi` is, `commands.list` while `holdCommands` is); a
+ * `ui.load` while `holdUi` is); a
  * `session.send` waits for the test; `command.run` is handled unless
  * `unhandled` is set. Approvals are kept in `approvals`. As h7-server does, a new chat nobody
  * wrote in ends when the window leaves it; with `redirect`, a thread named
  * that ended opens a new chat in its place, as h7-server does. `cwds`: a
- * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn.
+ * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn. Its
+ * catalog lists `commands` until `list` writes another list.
  */
 function fake() {
   const runs: Record<string, unknown>[] = []
@@ -34,8 +36,8 @@ function fake() {
   const approvals: Record<string, unknown>[] = []
   const sends: { request: Record<string, unknown>; settle: (error?: Error) => void }[] = []
   const transcripts: Record<string, Event[]> = {}
-  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[]; commands: (() => void)[] } = { news: [], opens: [], ui: [], commands: [] }
-  const hold = { holdNew: false, holdOpen: false, holdUi: false, holdCommands: false, unhandled: false, redirect: false }
+  const held: { news: (() => void)[]; opens: (() => void)[]; ui: (() => void)[] } = { news: [], opens: [], ui: [] }
+  const hold = { holdNew: false, holdOpen: false, holdUi: false, unhandled: false, redirect: false }
   const cwds: Record<string, string> = {}
   const busy = new Set<string>()
   let fresh = 0
@@ -63,9 +65,12 @@ function fake() {
     { name: "status", description: "A plugin's", source: "script", runs: true },
     { name: "status", description: "Claude's", source: "claude", runs: false },
   ]
-  /** A thread's own command list, in place of `commands`. */
-  const commandsFor: Record<string, Command[]> = {}
+  const catalog = new MockCatalog(commands)
+  /** The server writes its commands list again, whole. */
+  const list = (rows: Command[]) => catalog.writeCommands(rows.map(catalogCommand))
   const server: Server = {
+    caps: ["catalog.v1", "ui.v1"],
+    catalog: catalog.catalog(),
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
         // A stored chat named by its id (`c-<thread>`) opens that thread.
@@ -103,13 +108,8 @@ function fake() {
         return new Promise((resolve, reject) => sends.push({ request: r, settle: (error) => (error ? reject(error) : resolve({} as never)) }))
       }
       if (r.type === "ui.load" && hold.holdUi) return new Promise((resolve) => held.ui.push(() => resolve({ pieces: [] } as never)))
-      if (r.type === "commands.list") {
-        const reply = () => ({ commands: commandsFor[r.session_id as string] ?? commands })
-        if (hold.holdCommands) return new Promise((resolve) => held.commands.push(() => resolve(reply() as never)))
-        return Promise.resolve(reply())
-      }
       if (r.type === "sessions.list") return Promise.resolve({ sessions: [...opened].filter((id) => !ended.has(id)).map(info) })
-      const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "commands.list": { commands }, "chats.list": { chats: [] } }
+      const answers: Record<string, unknown> = { "ui.load": { pieces: [] }, "chats.list": { chats: [] } }
       return Promise.resolve(answers[r.type] ?? {})
     }) as Server["request"],
     onEvent: (handler) => {
@@ -127,7 +127,7 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, commandsFor, clip, cwds, busy, ui, opens }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, list, clip, cwds, busy, ui, opens }
 }
 
 /** The texts of the notices shown. */
@@ -772,15 +772,13 @@ test("keys held when a draft is put back do not lift its guard", async () => {
 })
 
 test("a draft put back has the menu row typing it would highlight, not the row another input left", async () => {
-  const { app, runs, advance, commandsFor } = fake()
-  const both: Command[] = [
+  const { app, runs, advance, list } = fake()
+  list([
     { name: "mode", description: "", source: "script", runs: true },
     { name: "model", description: "", source: "script", runs: true },
-  ]
-  commandsFor.s1 = both
-  commandsFor.s2 = both
+  ])
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/mode")
   await app.openSession("s2")
   type(app, "/mo")
@@ -1309,22 +1307,21 @@ test("the rest of a paste into an approval's input stays out of the chat draft w
 })
 
 test("a draft put back while a card hides the / menu gets the row typing it would highlight once the card goes", async () => {
-  const { app, runs, advance, commandsFor, hold, held } = fake()
+  const { app, runs, advance, list } = fake()
   const both: Command[] = [
     { name: "deploy-prod", description: "", source: "script", runs: true },
     { name: "deploy", description: "", source: "user", runs: true },
   ]
-  commandsFor.s1 = both
+  list(both)
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/deploy")
   await app.openSession("s2")
-  hold.holdCommands = true
   await app.openSession("s1")
   app.cards.push(approval())
   app.changed()
-  held.commands.splice(0).forEach((reply) => reply())
-  await waitFor(() => app.commands.length === 2, "s1's commands")
+  // The server writes the list again while the card shows.
+  list(both)
   app.cards = []
   app.changed()
   advance(GUARD_MS)
@@ -1391,11 +1388,11 @@ test("the rest of a paste into a chat closed during it joins the draft kept for 
 })
 
 test("a bare / command put back and sent again from the menu is in recall once", async () => {
-  const { app, sends, advance, commandsFor, hold } = fake()
-  commandsFor.s1 = [{ name: "status", description: "", source: "user", runs: true }]
+  const { app, sends, advance, list, hold } = fake()
+  list([{ name: "status", description: "", source: "user", runs: true }])
   hold.unhandled = true
   await app.openSession("s1")
-  await waitFor(() => app.commands.length === 1, "the commands")
+  await waitFor(() => app.commandList().length === 1, "the commands")
   type(app, "/status")
   press(app, "enter")
   await waitFor(() => sends.length === 1, "the send")
@@ -1565,22 +1562,6 @@ test("what is typed for a thread that is gone does not go to the new chat opened
   await app.openSession("s1")
   expect(app.composer.text()).toBe("")
   expect(app.draft()).toBe("[/w/s2]\nfor s2")
-})
-
-test("the / menu does not complete to the thread left's commands while another opens", async () => {
-  const { app, hold, held, commandsFor } = fake()
-  commandsFor.s1 = [{ name: "deploy-prod", description: "", source: "user", runs: false }]
-  await app.openSession("s2")
-  await app.openSession("s1")
-  await waitFor(() => app.commands.some((c) => c.name === "deploy-prod"), "the commands")
-  hold.holdOpen = true
-  const opening = app.openSession("s2")
-  type(app, "/deploy")
-  press(app, "enter")
-  press(app, "tab")
-  held.opens.shift()!()
-  await opening
-  expect(app.composer.text()).toBe("/deploy")
 })
 
 test("a file dropped while another thread opens keeps its whole path", async () => {
@@ -1814,17 +1795,17 @@ test("a tool's output missing from a replay of the stored log is not new below",
 })
 
 test("a command list that comes while the @ list is open keeps the file highlighted", async () => {
-  const { app, cwds } = fake()
+  const { app, cwds, list } = fake()
   const dir = mkdtempSync(join(tmpdir(), "h7-at-"))
   for (const name of ["a1.txt", "a2.txt", "a3.txt"]) writeFileSync(join(dir, name), "a")
   cwds.s1 = dir
   await app.openSession("s1")
-  await waitFor(() => app.commands.length > 0, "the commands")
+  await waitFor(() => app.commandList().length > 0, "the commands")
   type(app, "see @a")
   const files = app.mentions()!
   expect(files.length).toBe(3)
   press(app, "down")
-  await app.refreshCommands()
+  list([{ name: "status", description: "A plugin's", source: "script", runs: true }])
   press(app, "tab")
   expect(app.composer.text()).toBe(`see @${files[1]} `)
   rmSync(dir, { recursive: true, force: true })
@@ -2516,12 +2497,12 @@ test("an overtaken switch back to the thread shown keeps where it was scrolled a
 test("a kept draft brought back with Up and sent through the / menu is no longer kept", async () => {
   const { app, end, runs } = fake()
   await app.openSession("s2")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/status")
   await app.openSession("s1")
   end("s2")
   expect(app.draft()).toContain("/status")
-  await waitFor(() => app.commands.length === 2, "the commands")
+  await waitFor(() => app.commandList().length === 2, "the commands")
   press(app, "up")
   expect(app.composer.text()).toBe("/status")
   type(app, " ")

@@ -95,7 +95,7 @@ test("a key H7 uses itself never goes to the scripts", async () => {
 test("a binding for a key the cards, lists or composer use (tab, shift+tab, esc, a character) never fires", async () => {
   const taken = ["tab", "shift+tab", "esc", "enter", "y", "1"].map((key) => ({ key, description: "mine" }))
   w = await world({ ...script, ui: [{ kind: "keys", bindings: taken }] })
-  await waitFor(() => w!.app.bindings.length > 0 && w!.app.commands.length > 0, "the bindings and commands")
+  await waitFor(() => w!.app.bindings.length > 0 && w!.app.commandList().length > 0, "the bindings and commands")
   type(w.app, "/mod")
   press(w.app, "tab")
   expect(w.app.composer.text()).toBe("/model ")

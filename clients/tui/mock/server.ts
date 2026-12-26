@@ -6,6 +6,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
 import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+import { catalogCommand, MockCatalog, mockModels, threadAt } from "./catalog"
 import { withView } from "./view"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
@@ -242,6 +243,8 @@ function cutId(id: string): string {
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
 const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
+/** The services the mock lists as an H7 0.6 server does, whatever the client declared: its catalog and the shared actions. Not as an older server (`caps` given). */
+const SERVICE_CAPS = ["catalog.v1", "ui.v1"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -336,12 +339,21 @@ export class MockServer {
   /** Folders gone from disk: a new chat there is refused, as the server's is. */
   readonly missing = new Set<string>()
   onStop: (() => void) | undefined
+  /** The catalog tree it keeps: the commands, the models and each thread's selection. */
+  readonly catalog: MockCatalog
 
   constructor(
     private script: Script,
     /** `caps`: what it grants, as an older server would; all of `CAPS` by default. */
     private options: { stepDelay?: number; caps?: string[] } = {},
-  ) {}
+  ) {
+    this.catalog = new MockCatalog([...BUILTINS, ...(script.commands ?? [])], mockModels(script.model))
+  }
+
+  /** The server lists its commands again (a plugin's changed): the catalog's list is written again, whole, from the script's. */
+  relist() {
+    this.catalog.writeCommands([...BUILTINS, ...(this.script.commands ?? [])].map(catalogCommand))
+  }
 
   listen(address: string): Promise<void> {
     return new Promise((resolve, reject) => {
@@ -644,7 +656,7 @@ export class MockServer {
                 (cap !== "view" || draws) &&
                 // Read-only, a debug client could not answer a clipboard request, nor say what its user does.
                 ((cap !== "clipboard" && cap !== "window.state") || declared?.kind !== "debug"),
-            )
+            ).concat(this.options.caps || declared?.kind === "debug" ? [] : SERVICE_CAPS.filter((cap) => !this.script.without?.includes(cap)))
           : []
       c.caps = caps
       c.debug = declared?.kind === "debug"
@@ -688,7 +700,9 @@ export class MockServer {
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
         if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
-        const id = `s${this.epoch}-${this.nextId++}`
+        // A thread's address, as a 0.6 server names it: the catalog's selection is under it.
+        const id = threadAt(`s${this.epoch}-${this.nextId++}`)
+        this.catalog.opened(id)
         const s: Session = {
           info: {
             session_id: id,

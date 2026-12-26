@@ -333,7 +333,7 @@ describe("the app", () => {
     const files = w.app.mentions()!
     expect(files.length).toBeGreaterThan(1)
     press(w.app, "down")
-    await w.app.refreshCommands()
+    w.server.relist()
     expect(w.app.menuSelected).toBe(1)
     press(w.app, "tab")
     expect(w.app.composer.text()).toContain(files[1]!)

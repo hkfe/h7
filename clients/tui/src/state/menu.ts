@@ -31,10 +31,17 @@ function named(entries: readonly Named[], typed: string): number {
   return entries.findIndex((c) => c.name.toLowerCase() === q)
 }
 
-/** Where the menu's highlight starts: on the command named exactly what is typed, else the first. */
+/**
+ * Where the menu's highlight starts: on the command named exactly what is
+ * typed, else the first whose name starts with it (the server's filter also
+ * matches descriptions, listed in its order), else the first.
+ */
 export function exactAt(entries: readonly Named[] | undefined, typed: string | undefined): number {
   if (!entries || typed === undefined) return 0
-  return Math.max(0, named(entries, typed))
+  const at = named(entries, typed)
+  if (at >= 0) return at
+  const q = typed.toLowerCase()
+  return Math.max(0, entries.findIndex((c) => c.name.toLowerCase().startsWith(q)))
 }
 
 /**

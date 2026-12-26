@@ -24,6 +24,9 @@ test("a name typed in full is highlighted, in the same case first", () => {
   expect(exactAt(rows, "mode")).toBe(1)
   expect(exactAt(rows, "MODE")).toBe(1)
   expect(exactAt(rows, "mo")).toBe(0)
+  // Listed for a description first, the row whose name starts with what is typed is highlighted.
+  expect(exactAt(named("plugin", "resume"), "res")).toBe(1)
+  expect(exactAt(named("plugin", "help"), "zz")).toBe(0)
   expect(exactAt(rows, "claude:review")).toBe(3)
   expect(exactOnly(rows, "claude:review")).toBe(3)
   // Only the same case is highlighted when none would be: the server matches names in the same case.

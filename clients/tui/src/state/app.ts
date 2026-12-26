@@ -3,9 +3,10 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, Capabilities } from "@h7/client"
+import { type ActionId, actionInfo, Capabilities, ChoiceList, isActionId, type ModelEntry } from "@h7/client"
 import type {
   CatalogCommand,
+  CatalogPick,
   ChipsMessage,
   ClipboardAnswer,
   ClipboardRequest,
@@ -158,7 +159,33 @@ const asked = new WeakMap<Card, string>()
 /** A card or a popup in front waits out the guard before it takes its keys. */
 const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("surface:")
 
-export type PickerState = { kind: "chats"; picker: Picker<Chat> }
+/** What a 0.5 h7-server runs of the action registry, though it lists none of it: every shared action. */
+const LEGACY_ACTION_CAPS = ["ui.v1"]
+
+/** The option a picker sets: a model, or one of the current model's options by id. */
+const MODEL = "model"
+/** The ids of the effort and mode options, the same for every provider (backends/contract `EFFORT`). */
+const EFFORT = "effort"
+const MODE = "mode"
+
+/**
+ * A choice the catalog offers, being picked for a thread: a model, or one
+ * of its options. `models`: for the model picker, each row's model by its
+ * value (the model's address). `reason`: why the highlighted choice cannot
+ * be picked, as the server words it.
+ */
+export type OptionPick = {
+  kind: "option"
+  title: string
+  option: string
+  thread: string
+  list: ChoiceList
+  /** The value the thread has now, marked in the list. */
+  current?: string
+  models?: Map<string, ModelEntry>
+  reason?: string
+}
+export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick
 
 export interface AppOptions {
   cwd: string
@@ -517,7 +544,7 @@ export class App {
     })
     server.onClipboard?.((request) => this.clipboardRequest(request))
     server.onView?.((message) => this.view(message))
-    server.catalog?.changed.connect(() => this.commandsChanged())
+    server.catalog?.changed.connect(() => this.catalogChanged())
     this.presence = new Presence(server, { now: this.now })
     this.presence.connected()
   }
@@ -2156,7 +2183,9 @@ export class App {
         this.transcript.notice(piece.text, piece.level)
         break
       case "action":
-        this.action(piece.name, piece.arg, piece.session_id, piece.back)
+        // A shared action id (`ui.pick_model`): the server asks for a picker or a form.
+        if (isActionId(piece.name)) this.runAction(piece.name)
+        else this.action(piece.name, piece.arg, piece.session_id, piece.back)
         break
       case "theme": {
         const { palette, bad } = themeColors(piece.colors)
@@ -2288,7 +2317,11 @@ export class App {
 
   /** The capabilities the server listed: the TUI shows and runs only the actions they cover. */
   actionCaps(): Capabilities {
-    return Capabilities.from(this.server.caps ?? [])
+    const caps = this.server.caps ?? []
+    // A server with no catalog is a 0.5 h7-server, which predates the action
+    // registry and lists none of its capabilities: its keys stay as they were
+    // until 0.5 servers are refused. A 0.6 server lists what it runs.
+    return Capabilities.from(this.server.catalog === undefined ? [...caps, ...LEGACY_ACTION_CAPS] : caps)
   }
 
   /** `/help`: the keys, then the commands in the server's order, each with where it comes from. */
@@ -2321,14 +2354,78 @@ export class App {
 
   // Input.
 
-  /** TEMP: the thread's model and mode as the server labels them (the SDK catalog's `selection`). */
-  selectedLabels(): { model?: string; mode?: string } {
-    return {}
+  /** The thread shown, as the catalog names it. */
+  private thread(): string | undefined {
+    return this.session?.session_id
   }
+
+  /** The thread's model and mode as the server labels them: its selection, read through the SDK catalog. */
+  selectedLabels(): { model?: string; mode?: string } {
+    const catalog = this.server.catalog
+    const thread = this.thread()
+    const selection = thread === undefined ? undefined : catalog?.selection(thread)
+    if (!catalog || thread === undefined || !selection) return {}
+    const model = catalog.models({ thread }).find((m) => m.provider === selection.provider && m.id === selection.model)?.label
+    const mode = catalog.effortOptions(thread).find((o) => o.id === MODE)
+    const value = mode?.value ?? mode?.default
+    const modeLabel = mode?.choices.find((c) => c.value === value)?.label
+    return { ...(model ? { model } : {}), ...(modeLabel ? { mode: modeLabel } : {}) }
+  }
+
+  /** Runs one of the shared actions that open a picker or a form (from a key or the server). */
+  runAction(action: ActionId) {
+    if (action === "ui.pick_model") this.openOptionPicker(MODEL)
+    else if (action === "ui.pick_effort") this.openOptionPicker(EFFORT)
+    else if (action === "ui.pick_mode") this.openOptionPicker(MODE)
+    else if (action === "ui.open_settings") this.openSettings()
+    this.changed()
+  }
+
+  /**
+   * The picker over the catalog's models, or over one option of the
+   * thread's model, starting on what the thread has now. Nothing opens when
+   * the catalog lists no such option.
+   */
+  openOptionPicker(option: string) {
+    const catalog = this.server.catalog
+    const thread = this.thread()
+    if (!catalog || thread === undefined) return
+    if (option === MODEL) {
+      const models = catalog.models({ thread })
+      const selection = catalog.selection(thread)
+      const current = models.find((m) => m.provider === selection?.provider && m.id === selection?.model)?.address
+      const rows = models.map((m) => ({ id: m.address, label: m.label, help: m.help, enabled: m.enabled, ...(m.reason !== undefined ? { reason: m.reason } : {}) }))
+      const list = ChoiceList.fromModels(MODEL, rows, current)
+      const byValue = new Map(models.map((m) => [m.address, m]))
+      this.picker = { kind: "option", title: actionInfo("ui.pick_model").label, option, thread, list, models: byValue, ...(current !== undefined ? { current } : {}) }
+      return
+    }
+    const found = catalog.effortOptions(thread).find((o) => o.id === option)
+    if (!found) return
+    const current = found.value ?? found.default
+    this.picker = { kind: "option", title: found.label, option, thread, list: new ChoiceList(found), ...(current !== undefined ? { current } : {}) }
+  }
+
+  /** Enter in an option picker: the choice goes to the server (`catalog.select`); a refused one stays, with the server's reason. */
+  private choose(state: OptionPick) {
+    const result = state.list.enter()
+    if (!result) return
+    if (result.kind === "refused") {
+      state.reason = result.reason
+      return
+    }
+    this.closePicker()
+    const model = state.models?.get(result.value)
+    const pick: CatalogPick = model ? { provider: model.provider, model: model.id, options: {} } : { options: { [state.option]: result.value } }
+    this.server.select?.(state.thread, pick).catch((error) => this.fail("could not pick", error))
+  }
+
+  /** TEMP until the option UI lands: the settings form over the catalog's settings. */
+  openSettings() {}
 
   /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
   commandList(filter = ""): CatalogCommand[] {
-    return this.server.catalog?.commands(filter) ?? []
+    return this.server.catalog?.commands(filter ? { text: filter } : {}) ?? []
   }
 
   /** The `/` menu entries for what is typed, if the menu is open. */
@@ -2342,32 +2439,37 @@ export class App {
   /** The `/` menu entries for what is typed, as they show once no card or edit is in the way. */
   private menuEntries(): CatalogCommand[] | undefined {
     // A recalled `/command` opens no menu: Up and Down keep going through history.
-    if (this.composer.recalling()) return undefined
-    const q = query(this.composer.text())
-    if (q === undefined) return undefined
-    const shown = this.commandList(q)
-    this.menuLast = shown.length > 0 ? shown : undefined
-    return this.menuLast
+    const q = this.composer.recalling() ? undefined : query(this.composer.text())
+    if (q === undefined) {
+      this.menuLast = undefined
+      return undefined
+    }
+    // Kept when empty too: a list that comes then opens the menu as typing does.
+    this.menuLast = this.commandList(q)
+    return this.menuLast.length > 0 ? this.menuLast : undefined
   }
 
   /**
-   * The server wrote the commands list again: the menu shows the new list
+   * The server wrote part of the catalog again (the commands list, a
+   * model's options, the thread's selection): the menu shows the new list
    * in its order. The highlighted row stays highlighted where the new list
    * moves it. Gone, another is highlighted only if it is named exactly
    * what is typed: Enter would put a longer name in place of it.
    */
-  private commandsChanged() {
+  private catalogChanged() {
+    // The menu as last worked out for what is typed: undefined when it was
+    // not (a card hid it), empty when no command matched.
     const before = this.menuLast
-    // None highlighted stays so: a row would put its name in place of what is typed.
-    const none = before !== undefined && this.menuSelected < 0
-    const held = none ? undefined : before?.[Math.min(this.menuSelected, before.length - 1)]
+    const held = before && before.length > 0 && this.menuSelected >= 0 ? before[Math.min(this.menuSelected, before.length - 1)] : undefined
     const after = this.menuEntries()
     if (after) {
       const at = held ? after.findIndex((c) => sameCommand(c, held)) : -1
       if (at >= 0) this.menuSelected = at
-      else if (!held && !none) this.menuSelected = this.menuStart()
+      else if (before?.length === 0) this.menuSelected = this.menuStart()
+      // None highlighted stays so, and an unknown or gone row is not replaced
+      // by a longer name: only a row named exactly what is typed.
       else this.menuSelected = exactOnly(after, query(this.composer.text()))
-    } else if (before) this.menuSelected = 0
+    } else if (before && before.length > 0) this.menuSelected = 0
     this.changed()
   }
 
@@ -2505,7 +2607,8 @@ export class App {
     // card or pick shown meanwhile waits on.
     if (this.pickerSwitching(at)) return this.typed()
     if (this.picker) {
-      for (const c of text) if (!/\p{Cc}/u.test(c)) this.picker.picker.typeChar(c)
+      const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.list
+      for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
       return
     }
     // A paste ends a queue pick, as a typed letter does: the keys after it
@@ -3459,7 +3562,9 @@ export class App {
 
   private pickerKey(key: Key) {
     const state = this.picker!
-    const picker = state.picker
+    const picker = state.kind === "chats" ? state.picker : state.list
+    // Any key but enter takes back the reason a choice was refused.
+    if (state.kind === "option" && key.name !== "enter") state.reason = undefined
     switch (key.name) {
       case "escape":
         this.closePicker()
@@ -3478,6 +3583,7 @@ export class App {
         if (key.char && !key.ctrl) picker.typeChar(key.char)
         return
       case "enter": {
+        if (state.kind === "option") return this.choose(state)
         this.closePicker()
         const chat = state.picker.chosen()
         if (!chat) return

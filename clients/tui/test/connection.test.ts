@@ -14,6 +14,9 @@ import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from ".
 import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
 
+/** The services the mock lists whatever a client declares, as a 0.6 server. */
+const SERVICES = ["catalog.v1", "ui.v1"]
+
 async function mock() {
   const address = freshAddress()
   const server = new MockServer(demo)
@@ -32,7 +35,7 @@ test("the handshake, then requests answered by id", async () => {
       client.request({ type: "session.open", cwd: "/work/demo" }),
       client.request({ type: "chats.list", cwd: "/work/demo", scope: "all" }),
     ])
-    expect(opened.session.session_id).toMatch(/^s\d+-\d+$/)
+    expect(opened.session.session_id).toMatch(/\/thread\/s\d+-\d+$/)
     expect(opened.transcript).toEqual([])
     expect(chats.chats.map((c) => c.id)).toEqual(["chat-1", "chat-2"])
     expect(server.received.map((m) => [m.type, m.id])).toEqual([
@@ -447,7 +450,7 @@ describe("protocol 7", () => {
       const declared = hello.declaration
       expect(declared.kind).toBe("tui")
       expect(declared.name).toBe("h7-tui")
-      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "ui.form", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "window.state", "view"])
+      expect(declared.caps).toEqual(["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "output.delta", "commands.claude", "update", "chips", "clipboard", "approvals.seen", "window.state", "view"])
       // It draws plugin views: every component, in the bars' segments and the transcript's rows.
       expect(declared.view).toEqual(VIEW)
       expect(VIEW.surfaces).toEqual(["segment", "decoration", "row", "split", "float", "screen"])
@@ -1115,7 +1118,7 @@ describe("the mock's protocol 8", () => {
 
   test("view is granted only to a client that says what it draws", async () => {
     const [hello] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "lanes"]) }])
-    expect(hello).toMatchObject({ type: "hello_ok", caps: ["lanes"] })
+    expect(hello).toMatchObject({ type: "hello_ok", caps: ["lanes", ...SERVICES] })
   })
 
   test("view requests need the capability; view.size names its window by hello_ok.conn and a long id is cut", async () => {
@@ -1125,7 +1128,7 @@ describe("the mock's protocol 8", () => {
       { type: "view.size", window: 1_000_000, columns: 120, rows: 40 },
       { type: "view.event", view, node: [0], event: "activate", rev: 1 },
     ])
-    expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view"] })
+    expect(granted[0]).toMatchObject({ type: "hello_ok", caps: ["view", ...SERVICES] })
     expect(granted[1]).toMatchObject({ type: "error", code: "not_found", message: "no window 1000000" })
     expect(granted[2]).toMatchObject({ type: "error", code: "not_found" })
     expect(String(granted[2]?.message).length).toBeLessThan(100)
@@ -1283,7 +1286,7 @@ describe("the mock's protocol 8", () => {
       expect(refused).toMatchObject({ type: "error", code: "bad_request", message })
     }
     const [granted] = await exchange([{ type: "hello", protocol: 8, min_protocol: 8, client: "t", version: "0", declaration: declaration(["view", "x.y_z-1"], { components: ["Text"] }) }])
-    expect(granted).toMatchObject({ type: "hello_ok", caps: ["view"] })
+    expect(granted).toMatchObject({ type: "hello_ok", caps: ["view", ...SERVICES] })
   })
 
   test("a protocol-6 hello's declaration limits are ignored, as h7-server serves the legacy profile", async () => {

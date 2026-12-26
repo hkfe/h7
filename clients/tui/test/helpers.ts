@@ -7,6 +7,7 @@ import { join } from "node:path"
 import { MockServer, type Script } from "../mock/server"
 import { serverAddress } from "../src/connection/address"
 import { Client } from "../src/connection/client"
+import type { Server } from "../src/connection/port"
 import { char, type Key, key } from "../src/input/key"
 import { App, type AppOptions } from "../src/state/app"
 
@@ -38,7 +39,7 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
   let now = 1_000_000
   // Never the real clipboard: a test that wants one gives a fake.
-  const app = new App(client, {
+  const app = new App(withCatalog(client, server), {
     cwd,
     version: "0.1.0",
     now: () => now,
@@ -65,6 +66,16 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
       await server.close()
     },
   }
+}
+
+/** `client` with the mock server's catalog and its `catalog.select` and `catalog.set`, as a 0.6 server's port has them. */
+export function withCatalog<T extends Server>(client: T, server: MockServer): T {
+  const catalog = server.catalog.catalog()
+  return Object.assign(client, {
+    catalog,
+    select: (thread: string, pick: Parameters<NonNullable<Server["select"]>>[1]) => server.catalog.select(thread, pick),
+    set: (id: string, value: string) => server.catalog.set(id, value),
+  })
 }
 
 /** Waits until `done` holds, for up to 3 s. */
