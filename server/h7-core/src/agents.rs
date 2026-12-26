@@ -11,8 +11,8 @@
 //! `TodoWrite`; the main agent's are kept apart.
 //!
 //! A `Workflow` call, which runs a script that starts agents of its own, is
-//! followed as one such background agent, of the kind `workflow`. The CLI
-//! says when it starts and ends; what its agents do does not come here.
+//! followed as one such background agent, of the kind `workflow`. The
+//! agents it starts are its nested ones (h7-claude's `workflow.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -114,6 +114,10 @@ pub struct Agents {
     owners: HashMap<String, String>,
     /// Open approvals and questions of subagents: request id to agent id.
     waiting: HashMap<String, String>,
+    /// Open approvals and questions for calls no subagent is known to have
+    /// made: tool call id to request id. A workflow's calls are read from a
+    /// file, and may come after their approval.
+    unowned: HashMap<String, String>,
     todos: Vec<Todo>,
 }
 
@@ -242,6 +246,7 @@ impl Agents {
                     return vec![Change::Withdrawn(request_id.clone())];
                 }
                 let Some(agent_id) = self.owners.get(call).cloned() else {
+                    self.unowned.insert(call.clone(), request_id.clone());
                     return Vec::new();
                 };
                 self.waiting.insert(request_id.clone(), agent_id.clone());
@@ -250,8 +255,14 @@ impl Agents {
             Event::ApprovalCancelled { request_id } | Event::ApprovalResolved { request_id } => {
                 self.answered(request_id)
             }
+            // Those of the main agent's calls end with its turn.
+            Event::TurnEnded { .. } => {
+                self.unowned.clear();
+                Vec::new()
+            }
             Event::Ended { .. } => {
                 self.waiting.clear();
+                self.unowned.clear();
                 let open: Vec<String> = self
                     .entries
                     .iter()
@@ -275,6 +286,7 @@ impl Agents {
 
     /// An approval or question was answered (or withdrawn): its agent runs on.
     pub fn answered(&mut self, request_id: &str) -> Vec<Change> {
+        self.unowned.retain(|_, request| request != request_id);
         let Some(agent_id) = self.waiting.remove(request_id) else {
             return Vec::new();
         };
@@ -486,7 +498,17 @@ impl Agents {
         // The call itself is the parent's: an approval for it makes the
         // parent wait.
         if let Some(call) = owned {
+            let asked = self.unowned.remove(&call);
             self.owners.insert(call, parent.into());
+            let failed = |e: &Entry| e.agent.state == AgentState::Failed;
+            if let Some(request_id) = asked {
+                if self.entry(parent).is_some_and(failed) {
+                    changes.push(Change::Withdrawn(request_id));
+                    return changes;
+                }
+                self.waiting.insert(request_id, parent.into());
+                changes.extend(self.set_state(parent, AgentState::Waiting));
+            }
         }
         // A subagent's own Task (or a forked skill's) is answered in its
         // parent's stream: that ends the child agent.

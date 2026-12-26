@@ -480,6 +480,38 @@ fn a_failed_child_withdraws_its_open_requests() {
     assert_eq!(agents.for_request("r1"), None);
 }
 
+// What a workflow's agents do is read from their files, up to a second
+// late: an approval may come before the call it is for.
+#[test]
+fn an_approval_that_comes_before_its_call_makes_the_agent_wait() {
+    let ls = serde_json::json!({"command": "ls"});
+    let asks = Event::ApprovalNeeded {
+        request_id: "r1".into(),
+        tool: "Bash".into(),
+        input: ls.clone(),
+        tool_use_id: Some("b1".into()),
+    };
+    for answered in [false, true] {
+        let mut agents = Agents::default();
+        let task = serde_json::json!({"description": "survey"});
+        agents.fold(&call("t1", "Task", task), 1);
+        agents.fold(&asks, 2);
+        assert_eq!(agents.for_request("r1"), None);
+        if answered {
+            agents.answered("r1");
+        }
+        agents.fold(&nested("t1", call("b1", "Bash", ls.clone())), 3);
+        let waits = (agents.for_request("r1"), agents.list()[0].state);
+        if answered {
+            assert_eq!(waits, (None, AgentState::Running));
+        } else {
+            assert_eq!(waits, (Some("t1".into()), AgentState::Waiting));
+            agents.answered("r1");
+            assert_eq!(agents.list()[0].state, AgentState::Running);
+        }
+    }
+}
+
 // Swarms in swarms: each says who started it from its first event on, and
 // still does once the thread is read back from what H7 kept.
 #[test]
