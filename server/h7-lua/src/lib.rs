@@ -60,6 +60,9 @@ pub mod json;
 pub mod keymap;
 mod lazy;
 mod manage;
+// One file for both runtimes, as `stdlib` below.
+#[path = "../../h7-api/src/meter.rs"]
+mod meter;
 mod problems;
 pub mod scrub;
 pub mod secret;
@@ -4014,7 +4017,11 @@ impl Scripts {
             Entry::Call | Entry::Timer => budgets.call,
             Entry::Approval(left) => budgets.event.min(left),
         };
-        let armed = self.gate.arm(budget);
+        let armed = match entry {
+            // The gate waits no longer than this for it.
+            Entry::Approval(left) => self.gate.arm_until(budget, left),
+            _ => self.gate.arm(budget),
+        };
         let outer_entry = armed.is_some();
         let started = Instant::now();
         let result =
@@ -4107,7 +4114,11 @@ impl Scripts {
             Entry::Call | Entry::Timer => budgets.call,
             Entry::Approval(left) => budgets.event.min(left),
         };
-        let armed = self.gate.arm(budget);
+        let armed = match task.entry {
+            // The gate waits no longer than this for it.
+            Entry::Approval(left) => self.gate.arm_until(budget, left),
+            _ => self.gate.arm(budget),
+        };
         let outer_entry = armed.is_some();
         let started = Instant::now();
         let ctx = match ctx {

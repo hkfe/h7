@@ -18,7 +18,8 @@ file) and writes what is generated from it (design spec 12.2).
     server/h7-api/types/h7.d.luau, h7-test.d.luau, and the GetService
       overloads of apis/_shared/Global.d.luau  emit_bundle
     protocol/rust/src/view/components.json,
-      clients/tui/src/view/components.ts emit_components
+      clients/tui/src/view/components.ts,
+      clients/desktop/src/view/components.ts  emit_components
     docs/plugins/api/*.md                   emit_docs
 
 An output under apis/ is written to the --apis folder. The deep layout

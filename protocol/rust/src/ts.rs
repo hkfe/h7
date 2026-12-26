@@ -1,6 +1,8 @@
-//! Generates the TUI's `clients/tui/src/protocol.ts` from the types here.
+//! Generates `clients/tui/src/protocol.ts` and
+//! `clients/desktop/src/protocol.ts` from the types here. Both hold the
+//! same text.
 //!
-//! The test fails when the checked-in file is stale. To write it:
+//! The test fails when a checked-in file is stale. To write both:
 //! `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`.
 
 use std::fs;
@@ -9,6 +11,12 @@ use std::path::Path;
 use ts_rs::{Config, TS};
 
 use crate::*;
+
+/// The files written, from the repo root.
+const OUTPUTS: [&str; 2] = [
+    "clients/tui/src/protocol.ts",
+    "clients/desktop/src/protocol.ts",
+];
 
 const HEADER: &str = "\
 // The H7 protocol: the messages between the TUI and h7-server.
@@ -180,17 +188,27 @@ fn split_top(text: &str, separator: char) -> Vec<String> {
 
 #[test]
 fn protocol_ts_is_current() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../clients/tui/src/protocol.ts");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wanted = generate();
-    if std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some() {
-        fs::write(&path, &wanted).unwrap();
+    let write = std::env::var_os("H7_WRITE_PROTOCOL_TS").is_some();
+    let mut stale = Vec::new();
+    for output in OUTPUTS {
+        let path = root.join(output);
+        if write {
+            fs::write(&path, &wanted).unwrap();
+        }
+        let found = fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        if found != wanted {
+            stale.push(output);
+        }
     }
-    let found = fs::read_to_string(&path)
-        .unwrap_or_default()
-        .replace("\r\n", "\n");
     assert!(
-        found == wanted,
-        "clients/tui/src/protocol.ts is stale; regenerate it with \
-         `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`"
+        stale.is_empty(),
+        "stale: {}; regenerate {} with \
+         `H7_WRITE_PROTOCOL_TS=1 cargo test -p h7-protocol protocol_ts`",
+        stale.join(", "),
+        OUTPUTS.join(" and ")
     );
 }

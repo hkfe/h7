@@ -35,7 +35,7 @@ class PlanTest(unittest.TestCase):
 
     def test_qa_scenarios_run_rust_and_qa(self):
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"]), {"rust", "e2e", "qa", "snap"})
-        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "qa", "snap", "luau"})
+        self.assertEqual(runs(["protocol/conformance/hello-v6.toml"]), {"rust", "e2e", "desktop", "qa", "snap", "luau"})
         # The golden captures: h7-qa parses their scenarios and checks them.
         self.assertEqual(runs(["qa/golden/v1/transcript/text.jsonl"]), {"rust", "tui", "e2e", "qa", "snap"})
         # The TUI's tests read the golden frames.
@@ -54,13 +54,40 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["server/h7-core/src/lib.rs"]), {"rust", "e2e", "qa", "snap", "luau"})
 
     def test_the_protocol_runs_the_tui_too(self):
-        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "qa", "snap", "tui", "luau"})
+        self.assertEqual(runs(["protocol/rust/src/message.rs"]), {"rust", "e2e", "desktop", "qa", "snap", "tui", "luau"})
 
     def test_tui_source(self):
         self.assertEqual(runs(["clients/tui/src/view/app.tsx"]), {"tui", "e2e", "snap"})
 
     def test_generated_protocol_is_checked_from_rust(self):
         self.assertEqual(runs(["clients/tui/src/protocol.ts"]), {"tui", "e2e", "snap", "rust"})
+
+    def test_the_desktop_app_runs_its_own_job_only(self):
+        for path in (
+            "clients/desktop/src/main.tsx",
+            "clients/desktop/package-lock.json",
+            "clients/desktop/test/socket.ts",
+            "clients/desktop/src-tauri/src/main.rs",
+            "clients/desktop/src-tauri/build.rs",
+            "clients/desktop/src-tauri/Cargo.toml",
+        ):
+            self.assertEqual(runs([path]), {"desktop"}, path)
+        # tools/test_release.py reads the lock file.
+        self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
+
+    def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
+        self.assertEqual(runs(["clients/desktop/src/protocol.ts"]), {"desktop", "rust"})
+        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop", "python", "apis"})
+
+    def test_what_the_desktop_builds_with_runs_it(self):
+        # Its Rust core uses protocol/'s crates, which inherit from the root
+        # Cargo.toml; cargo's settings apply to every folder below the root.
+        for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
+            self.assertIn("desktop", runs([path]), path)
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/celebrate/init.luau"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its tests wait for the status plugin's segment.
+        self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
     def test_the_tuis_env_list_is_checked_from_rust(self):
         self.assertEqual(runs(["clients/tui/src/connection/env.ts"]), {"tui", "e2e", "snap", "rust"})
@@ -90,7 +117,7 @@ class PlanTest(unittest.TestCase):
         # or to the list, changes the server, its Rust tests and the e2e
         # tests that drive their commands (not the TUI unit tests).
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e", "desktop"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):
@@ -184,6 +211,7 @@ class PlanTest(unittest.TestCase):
             "server/h7-manifest/src/gen/services.rs",
             "protocol/rust/src/view/components.json",
             "clients/tui/src/view/components.ts",
+            "clients/desktop/src/view/components.ts",
             "docs/plugins/api/tasks.md",
         ]:
             self.assertIn("apis", runs([path]), path)
@@ -271,7 +299,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -286,7 +314,7 @@ class PlanTest(unittest.TestCase):
             ".github/scripts/release.py",
         ]:
             self.assertIn("build", runs([path]), path)
-        for path in ["server/h7-server/src/main.rs", "clients/tui/src/main.tsx", "README.md"]:
+        for path in ["server/h7-server/src/main.rs", "clients/tui/src/main.tsx", "clients/desktop/src-tauri/build.rs", "README.md"]:
             self.assertNotIn("build", runs([path]), path)
 
     def test_build_and_preview_labels(self):
@@ -563,6 +591,13 @@ class GateTest(unittest.TestCase):
         self.assertNotIn("branches", on.split("  pull_request:", 1)[1].split("  merge_group:", 1)[0])
         # v2 pushes save the Rust cache its pull requests restore.
         self.assertIn("save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}", ci)
+
+    def test_desktop_is_gated(self):
+        self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for key in changes.JOB_KEYS.values():
+            if key != "coverage":  # it reads the event itself
+                self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
 
     def test_apis_is_gated(self):
         self.assertEqual(changes.JOB_KEYS["apis"], "apis")

@@ -90,6 +90,7 @@ class AffectedTest(unittest.TestCase):
             ".cargo/config.toml",
             "protocol/rust/src/message.rs",
             "clients/tui/src/protocol.ts",
+            "clients/desktop/src/protocol.ts",
             "devtools/fake-claude/src/main.rs",
             ".config/nextest.toml",
             ".github/workflows/ci.yml",

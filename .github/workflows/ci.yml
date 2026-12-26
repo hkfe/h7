@@ -1,7 +1,7 @@
 name: CI
 
 # Rust (fmt, clippy, tests), the TUI (typecheck, tests), the TUI against the
-# real server (e2e), the Python tools, the plugin registry and the workflow
+# real server (e2e), the desktop app, the Python tools, the plugin registry and the workflow
 # files. Tests use fake-claude and a fake Discord pipe; nothing here runs the
 # real `claude`.
 #
@@ -55,6 +55,7 @@ jobs:
       rust: ${{ steps.plan.outputs.rust }}
       tui: ${{ steps.plan.outputs.tui }}
       e2e: ${{ steps.plan.outputs.e2e }}
+      desktop: ${{ steps.plan.outputs.desktop }}
       qa: ${{ steps.plan.outputs.qa }}
       snap: ${{ steps.plan.outputs.snap }}
       python: ${{ steps.plan.outputs.python }}
@@ -352,6 +353,128 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: junit-e2e-${{ matrix.os }}
+          path: ${{ runner.temp }}/junit/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Kill leftover servers
+        if: always()
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            taskkill //F //IM h7-server.exe //T 2>/dev/null || true
+            taskkill //F //IM fake-claude.exe //T 2>/dev/null || true
+          else
+            pkill -9 -x h7-server || true
+            pkill -9 -x fake-claude || true
+          fi
+
+  # The desktop app (clients/desktop, Tauri 2): the page's types and tests,
+  # some of them against the real h7-server with fake-claude as `claude`;
+  # its Rust core, a Cargo workspace of its own; and the built app, started
+  # once with --smoke, where the page connects through the Rust core to a
+  # server the app starts, and the app exits 0 when that worked.
+  desktop:
+    name: desktop (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      # Same as the rust job, so its cache key matches.
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      # A backstop: chat locks of a harness that forgot its own lock dir
+      # land here, never in ~/.h7.
+      - name: Lock dir backstop
+        run: echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"
+      # What Tauri 2 links on Linux (v2.tauri.app/start/prerequisites), and
+      # xvfb, the screen the smoke test's window opens on.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
+            libayatana-appindicator3-dev libxdo-dev libssl-dev xvfb xauth
+      # The server's build reuses the rust job's cache (same key); only the
+      # rust job saves it.
+      - uses: ./.github/actions/rust
+      # The Rust core's own workspace, which no other job builds.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: desktop
+          workspaces: clients/desktop/src-tauri -> target
+          save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+        working-directory: clients/desktop
+      - run: npm run typecheck
+        working-directory: clients/desktop
+      - run: cargo build --locked -p h7-server -p fake-claude
+      - name: bun test
+        working-directory: clients/desktop
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+          JOB: desktop (${{ matrix.os }})
+          # A skipped test is a failure here, as in the e2e job.
+          NO_SKIPS: "1"
+        run: ../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop
+      # Before the Rust steps: tauri embeds dist/ when it compiles.
+      - name: Page build
+        working-directory: clients/desktop
+        run: npm run build:page
+      - run: cargo fmt -- --check
+        working-directory: clients/desktop/src-tauri
+      - run: cargo clippy --locked --all-targets -- -D warnings
+        working-directory: clients/desktop/src-tauri
+      - run: cargo test --locked
+        working-directory: clients/desktop/src-tauri
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          H7_HOME: ${{ runner.temp }}/h7-home
+      - name: Build the app
+        working-directory: clients/desktop
+        run: npm run build -- --debug
+      - name: Smoke test
+        timeout-minutes: 3
+        env:
+          H7_SERVER: ${{ github.workspace }}/target/debug/h7-server${{ runner.os == 'Windows' && '.exe' || '' }}
+          FAKE_CLAUDE: ${{ github.workspace }}/target/debug/fake-claude${{ runner.os == 'Windows' && '.exe' || '' }}
+          H7_HOME: ${{ runner.temp }}/h7-smoke/home
+          CLAUDE_CONFIG_DIR: ${{ runner.temp }}/h7-smoke/claude
+        run: |
+          mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
+          # A TOML literal string: a Windows path has backslashes.
+          echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+          app=clients/desktop/src-tauri/target/debug/h7-desktop
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a "$app" --smoke
+          else
+            "$app" --smoke
+          fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: desktop-smoke-${{ matrix.os }}
+          path: ${{ runner.temp }}/h7-smoke/home/*.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: junit-desktop-${{ matrix.os }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
@@ -919,11 +1042,11 @@ jobs:
   # Flaky tests (passed only on retry), from every test job's JUnit: a
   # sticky comment on the pull request and an entry in the `flaky` issue.
   report:
-    needs: [changes, rust, tui, e2e]
+    needs: [changes, rust, tui, e2e, desktop]
     if: >-
       ${{ !cancelled() && needs.changes.result == 'success' &&
       (needs.changes.outputs.rust == 'true' || needs.changes.outputs.tui == 'true' ||
-      needs.changes.outputs.e2e == 'true') }}
+      needs.changes.outputs.e2e == 'true' || needs.changes.outputs.desktop == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1008,7 +1131,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, perf, snap, python, actionlint, index, luau, plugins, apis, build, coverage, report]
+    needs: [changes, rust, tui, e2e, desktop, qa, perf, snap, python, actionlint, index, luau, plugins, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
