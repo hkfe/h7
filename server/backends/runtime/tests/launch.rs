@@ -4,11 +4,17 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use h7_backend_runtime::launch::{
-    DetectError, SpawnError, command, detect, effective_path, parse_version, resolve_program,
-    version_cmp,
+    SpawnError, command, effective_path, parse_version, resolve_program, version_cmp,
 };
-use h7_backend_runtime::{LaunchSpec, SecretEnv, codes};
-use h7_warden::{SecretName, SecretValue, Vault, VaultError};
+use h7_backend_runtime::{LaunchSpec, codes};
+use h7_warden::{SecretName, SecretValue, Vault};
+// Only the Unix tests (scripts, process groups) use these.
+#[cfg(unix)]
+use h7_backend_runtime::SecretEnv;
+#[cfg(unix)]
+use h7_backend_runtime::launch::{DetectError, detect};
+#[cfg(unix)]
+use h7_warden::VaultError;
 
 /// Held while a test writes a script it runs or starts a process: a fork
 /// in another test thread could otherwise hold the script open for writing
