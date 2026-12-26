@@ -40,6 +40,7 @@ prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+arbitrary.workspace = true
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true

@@ -50,3 +50,21 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## Wire targets
+
+The `wire_*` targets fuzz h7-wire. `wire_frame_codec` and `wire_frame_read`
+check the varint framing (`FrameCodec`, `read_frame`, `write_frame`)
+against prost, with arbitrary chunk splits, short reads and hostile
+length prefixes. Their checks live in
+[server/wire/fuzz/frame.rs](../../server/wire/fuzz/frame.rs), which
+h7-wire's `tests/fuzz_frame_props.rs` also runs under proptest; that test
+replays the committed corpus in `server/wire/fuzz/corpus/wire_frame_*/`
+and `regressions/wire_frame_*/`, and writes the seeds:
+
+```
+cargo test -p h7-wire --test fuzz_frame_props -- --ignored write_fuzz_seeds
+cargo +nightly fuzz run wire_frame_codec server/wire/fuzz/corpus/wire_frame_codec devtools/fuzz/seeds/wire_frame_codec --fuzz-dir devtools/fuzz
+```
+
+They are not in the nightly matrix yet.
