@@ -110,6 +110,8 @@ export function Foot(props: { app: App; start: Start }) {
   const folder = read(app.asks.watch, () => app.asks.picks[0]?.folder)
   const opening = read(session.watch, () => session.switching)
   const problem = read(session.watch, () => session.problem)
+  /** The subagent's page shown lacks something: the server could not give it. */
+  const lacking = read(session.watch, () => (session.viewing === undefined ? undefined : session.agentProblem(session.viewing)))
   const started = read(session.watch, () => session.turn.started)
   const views = tick(app.viewsWatch)
   const branch = () => (views(), app.views.segments("top").some(({ view }) => view.startsWith("git/")))
@@ -144,6 +146,20 @@ export function Foot(props: { app: App; start: Start }) {
           <p role="alert">{problem()}</p>
           <button type="button" class="button" onClick={() => session.dismiss()}>
             Dismiss
+          </button>
+        </div>
+      </Show>
+      <Show when={link() === undefined && lacking()}>
+        <div class="foot-problem">
+          <p role="alert">{lacking()}</p>
+          <button
+            type="button"
+            class="button"
+            // It goes with the press, and would take the keys along.
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => session.view(viewing())}
+          >
+            Try again
           </button>
         </div>
       </Show>

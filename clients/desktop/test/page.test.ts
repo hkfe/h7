@@ -571,3 +571,20 @@ test("in the agents' sidebar the keys stay in the list when the row they are on 
   await w.settle()
   expect(w.mock.requests("session.interrupt")).toEqual([])
 })
+
+test("a subagent's page that cannot be loaded says so there, with a way to try again", async () => {
+  const agent = { id: "a1", n: 1, name: "look", kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [] }
+  const w = await on([{ kind: "agent", agent } as Event])
+  w.mock.refuse.set("session.agent", { code: "internal", message: "the disk is full" })
+  w.app.session.view("a1")
+  await w.settle()
+  expect(w.text(".foot-problem p")).toBe("Could not load this agent's messages: the disk is full")
+  w.mock.refuse.delete("session.agent")
+  w.get(".foot-problem .button").click()
+  await w.settle()
+  expect(w.has(".foot-problem")).toBe(false)
+  expect(w.mock.requests("session.agent")).toHaveLength(2)
+  w.app.session.view(undefined)
+  await w.settle()
+  expect(w.text(".transcript")).not.toContain("disk is full")
+})

@@ -111,6 +111,8 @@ export class Session {
   private drops = 0
   private readonly agentTranscripts: AgentTranscripts
   private readonly agentPages = new Map<string, Page>()
+  /** Why the last fetch of a subagent's transcript failed, by its id. */
+  private readonly agentFailures = new Map<string, string>()
 
   constructor(
     private readonly link: Link,
@@ -263,6 +265,14 @@ export class Session {
     const page = known ? Page.after(known, transcript) : new Page(transcript)
     this.agentPages.set(id, page)
     return page
+  }
+
+  /** What of subagent `id`'s page could not be loaded, and why; `view(id)` tries again. */
+  agentProblem(id: string): string | undefined {
+    const own = this.agentFailures.get(id)
+    if (own !== undefined) return `Could not load this agent's messages: ${own}`
+    const task = this.agentFailures.get(this.starterOf(id)?.id ?? "")
+    return task === undefined ? undefined : `Could not load what this agent was asked: ${task}`
   }
 
   /** What subagent `id` was asked to do: the prompt of the call that started it, in the main chat or in another subagent. */
@@ -499,6 +509,7 @@ export class Session {
     this.context = { used: 0, window: 0 }
     this.cost = 0
     this.agentTranscripts.clear()
+    this.agentFailures.clear()
   }
 
   /** Shows an opened thread from its whole transcript. */
@@ -644,8 +655,10 @@ export class Session {
     if (!info || !page) return
     const drop = this.drops
     const done = this.agentTranscripts.fetching(id)
+    if (this.agentFailures.delete(id)) this.watch.changed()
     const before = this.agents.find((agent) => agent.id === id)
-    const fail = (error: Error) => page.transcript.notice(`could not open the agent: ${error.message}`, "error")
+    // Said on its page, not in the main chat: that is not what the user looks at.
+    const fail = (error: Error) => void this.agentFailures.set(id, error.message)
     this.link.request({ type: "session.agent", session_id: info.session_id, agent_id: id }).then(
       (result) => {
         // One a switch, or the thread opened again, overtook changes nothing.
