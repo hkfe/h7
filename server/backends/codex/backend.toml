@@ -10,7 +10,8 @@ protocol = "codex-app-server"
 # 0.178.0 (spec 1.1) and turns this on if it exists.
 fork = false
 resume = true
-# Collaboration agents: synthetic fixtures only (Plan 6A Task 11).
+# Collaboration agents: synthetic fixture only, see
+# tests/fixtures/codex-0.178.0/README.md.
 subagents = "mirrored"
 sandbox_modes = ["read-only", "workspace-write", "danger-full-access"]
 images = true
