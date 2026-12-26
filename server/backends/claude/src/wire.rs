@@ -313,4 +313,14 @@ mod tests {
             json!({"Which?": "Blue"})
         );
     }
+
+    #[test]
+    fn a_control_error_names_its_request_and_error() {
+        assert_eq!(
+            parsed(control_error("req-1", "no such tool")),
+            json!({"type": "control_response",
+                   "response": {"subtype": "error", "request_id": "req-1",
+                                "error": "no such tool"}})
+        );
+    }
 }
