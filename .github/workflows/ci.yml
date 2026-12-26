@@ -1072,12 +1072,50 @@ jobs:
             target/llvm-cov/html/
           retention-days: 30
 
-  # A required check, with `parity` (parity.yml). Passes when every job
+  # Client parity (clients/PARITY.md): every replicated node, call, remote,
+  # action and Option kind in the schema is marked in each
+  # clients/*/parity.toml, and client code holds no hard-coded effort, model,
+  # mode or command lists. Always runs (no changes filter): a schema-only
+  # change can leave a mark stale, and the job takes seconds.
+  client-parity:
+    name: client-parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Every client marks every ledger item
+        run: |
+          set -o pipefail
+          {
+            echo '### Client parity'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: No hard-coded choice lists in client code
+        run: |
+          set -o pipefail
+          {
+            echo '### Choice lists'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  # A required check, with `parity` (parity.yml, the plugin behaviour
+  # ledger, not client parity). Passes when every job
   # that had to run passed; a job skipped as irrelevant counts as passed,
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, sdk, e2e, qa, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report]
+    needs: [changes, rust, tui, sdk, e2e, qa, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report, client-parity]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
