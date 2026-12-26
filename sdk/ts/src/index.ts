@@ -80,3 +80,5 @@ export {
   saveSettings,
   selectOptions,
 } from "./client/form.js"
+// Prompts as Options, and answering them (client parity design section 3).
+export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"

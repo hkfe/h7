@@ -98,6 +98,8 @@ export class FakeGateway {
   private readonly streams = new Map<string, Stream>()
   private readonly closedPrompts = new Set<string>()
   private readonly expiredPrompts = new Set<string>()
+  /** The next answer_prompt call fails with this error, once. */
+  answerFailure: { code: string; message: string; next?: string } | undefined
 
   private constructor(
     readonly peer: TestPeer,
@@ -325,6 +327,11 @@ export class FakeGateway {
   private onFunctionRemote(env: Envelope, name: string, args: Uint8Array): void {
     if (name !== "gateway.answer_prompt") return this.refuse(env, GATEWAY_REFUSALS.unknownRemote, name)
     const req = fromBinary(AnswerPromptRemoteSchema, args)
+    const failure = this.answerFailure
+    if (failure) {
+      this.answerFailure = undefined
+      return this.fail(env, failure.code, failure.message, failure.next ?? "")
+    }
     if (this.closedPrompts.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.answered, req.prompt)
     if (this.expiredPrompts.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.expired, req.prompt)
     if (!this.nodes.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.unknownPrompt, req.prompt)
