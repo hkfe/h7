@@ -12,8 +12,8 @@ use h7_backend_contract::catalog::{
 use serde_json::Value;
 
 /// The events in a successful `initialize` answer (its `response`): the
-/// whole model list with any fixes `tidy` made, then the whole command
-/// list. A list the answer does not hold as an array is not reported.
+/// whole model list, then the whole command list, each followed by the
+/// fixes `tidy` made to it. A list the answer does not hold as an array is not reported.
 pub(crate) fn offered(answer: &Value) -> Vec<EventBody> {
     let mut events = Vec::new();
     if let Some(entries) = answer["models"].as_array() {
@@ -22,9 +22,10 @@ pub(crate) fn offered(answer: &Value) -> Vec<EventBody> {
         events.extend(notices);
     }
     if let Some(entries) = answer["commands"].as_array() {
-        events.push(EventBody::CommandsOffered {
-            commands: entries.iter().filter_map(command).collect(),
-        });
+        let (commands, notices) =
+            catalog::tidy_commands(entries.iter().filter_map(command).collect());
+        events.push(EventBody::CommandsOffered { commands });
+        events.extend(notices);
     }
     events
 }
@@ -78,16 +79,11 @@ fn model(entry: &Value) -> Option<ProviderModel> {
     })
 }
 
-/// One slash command, or `None` with no name. The name is kept without
-/// its leading `/`.
+/// One slash command, or `None` when its name is not text. `tidy_commands`
+/// strips the leading `/` and drops blank names.
 fn command(entry: &Value) -> Option<ProviderCommand> {
-    let name = text(&entry["name"])?;
-    let name = name.trim_start_matches('/').to_owned();
-    if name.is_empty() {
-        return None;
-    }
     Some(ProviderCommand {
-        name,
+        name: entry["name"].as_str()?.trim().to_owned(),
         description: text(&entry["description"]).unwrap_or_default(),
         args_hint: text(&entry["argumentHint"]),
         source: CommandSource::Provider,

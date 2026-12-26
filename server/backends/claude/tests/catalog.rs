@@ -133,7 +133,7 @@ fn the_initialize_answer_becomes_whole_model_and_command_lists() {
             answer(json!({"commands": [
                 {"name": "/init", "description": "Set up the project", "argumentHint": " "},
                 {"name": "bare"},
-                {"name": ""}, {"name": "/"}, {"description": "No name"}, {"name": 3}, "text",
+                {"description": "No name"}, {"name": 3}, "text",
             ]})),
             vec![commands(vec![
                 command("init", "Set up the project", None),
@@ -157,22 +157,50 @@ fn the_initialize_answer_becomes_whole_model_and_command_lists() {
     }
 }
 
-#[test]
-fn a_repeated_model_is_reported_once_with_a_coded_warning() {
-    let line = answer(json!({"models": [
-        {"value": "one", "displayName": "First"},
-        {"value": "one", "displayName": "Second"},
-    ]}));
-    let events = after_initialize(&line);
-    assert_eq!(events[0], models(vec![model("one", "First", "", &[])]));
-    let warnings: Vec<_> = events[1..]
+/// The warning codes among `events`, in order.
+fn warning_codes(events: &[EventBody]) -> Vec<&str> {
+    events
         .iter()
-        .map(|event| match event {
+        .filter_map(|event| match event {
             EventBody::Notice { code, .. } => code.as_deref(),
-            other => panic!("not a notice: {other:?}"),
+            _ => None,
         })
-        .collect();
-    assert_eq!(warnings, [Some(codes::CATALOG_DUPLICATE)]);
+        .collect()
+}
+
+#[test]
+fn repeated_or_nameless_entries_are_dropped_with_a_coded_warning() {
+    let cases = [
+        (
+            "a repeated model: the first is kept",
+            json!({"models": [
+                {"value": "one", "displayName": "First"},
+                {"value": "one", "displayName": "Second"},
+            ]}),
+            vec![models(vec![model("one", "First", "", &[])])],
+            vec![codes::CATALOG_DUPLICATE],
+        ),
+        (
+            "a repeated command and a blank name",
+            json!({"commands": [
+                {"name": "review", "description": "First"},
+                {"name": "/review", "description": "Second"},
+                {"name": "/"},
+            ]}),
+            vec![commands(vec![command("review", "First", None)])],
+            vec![codes::CATALOG_DUPLICATE, codes::CATALOG_EMPTY_ID],
+        ),
+    ];
+    for (name, response, lists, warnings) in cases {
+        let events = after_initialize(&answer(response));
+        let offered: Vec<EventBody> = events
+            .iter()
+            .filter(|event| !matches!(event, EventBody::Notice { .. }))
+            .cloned()
+            .collect();
+        assert_eq!(offered, lists, "{name}");
+        assert_eq!(warning_codes(&events), warnings, "{name}");
+    }
 }
 
 #[test]
