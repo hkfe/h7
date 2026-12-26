@@ -24,9 +24,7 @@ async fn the_fake_entry_source_keeps_the_contract() {
     entry_source_contract(&*fake_entry_source(), &a(THREAD), &a(UNKNOWN)).await;
 }
 
-// TODO(store fake): run this over h7-store's `fake_log_store()` once it can
-// serve catch-ups; until then the real `LogStore` in a temp folder is the
-// only implementation of the trait to check.
+// The real `LogStore` runs this as the real implementation; `fake_log_store()` has no catch-up.
 struct Store {
     _dir: tempfile::TempDir,
     log: LogStore,

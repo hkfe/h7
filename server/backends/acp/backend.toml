@@ -1,0 +1,29 @@
+# Any Agent Client Protocol agent over stdio (spec 11). Experimental: the
+# fixtures are synthetic until a real exchange is recorded per agent.
+# Capabilities are the ceiling for any ACP agent; Plan 6B narrows them
+# from the agent's `initialize` answer (promptCapabilities, modes, models).
+[backend]
+id = "acp"
+name = "ACP agent"
+kind = "cli"
+protocol = "acp"
+
+[capabilities]
+fork = false
+resume = false
+subagents = "none"
+images = true
+text_deltas = true
+thinking = true
+mode_live = true
+model_live = true
+
+[settings.command]
+type = "string"
+description = "The agent's program (for example gemini or opencode)"
+required = true
+
+[settings.args]
+type = "string_list"
+description = "Arguments that start its ACP mode (for example --acp)"
+default = []
