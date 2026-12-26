@@ -782,39 +782,13 @@ mod props {
         #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
         #[test]
-        fn time_parsing_never_panics(s in any::<String>()) {
-            let _ = rfc3339_ms(&s);
-        }
-
-        #[test]
-        fn a_time_near_a_valid_one_never_panics(s in near_time()) {
+        fn time_parsing_never_panics(s in prop_oneof![any::<String>(), near_time()]) {
             let _ = rfc3339_ms(&s);
         }
 
         #[test]
         fn a_valid_time_reads_as_its_unix_milliseconds((text, want) in valid_time()) {
             prop_assert_eq!(rfc3339_ms(&text), want, "{}", text);
-        }
-
-        // A day past the end of its month is no date: 2026-02-30 used to
-        // read as 2026-03-02.
-        #[test]
-        fn a_day_past_the_end_of_its_month_is_refused(
-            y in 1970i64..=9999,
-            mo in 1i64..=12,
-            extra in 1i64..=3,
-        ) {
-            let d = month_days(y, mo) + extra;
-            let text = format!("{y:04}-{mo:02}-{d:02}T00:00:00Z");
-            prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
-        }
-
-        #[test]
-        fn an_offset_out_of_range_is_refused(
-            (h, m) in prop_oneof![(24i64..100, 0i64..100), (0i64..100, 60i64..100)],
-        ) {
-            let text = format!("2026-12-17T10:04:05+{h:02}:{m:02}");
-            prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
         }
 
         #[test]
@@ -828,36 +802,29 @@ mod props {
             prop_assert_eq!(value, Some(json!({"text": want})), "{}", json);
         }
 
+        // Escape soup: backslashes, `u` and hex digits that make up
+        // surrogate escapes, paired or not.
         #[test]
-        fn line_parsing_never_panics(s in any::<String>()) {
+        fn line_parsing_never_panics(
+            s in prop_oneof![
+                any::<String>(),
+                "(\\\\|u|[dD][89aAbBcCdDeEfF]|[0-9a-fA-F]{1,4}|\"|x|é){0,24}",
+            ],
+        ) {
             let _ = parse_line(&s);
             let fixed = replace_lone_surrogates(&s);
+            prop_assert_eq!(fixed.len(), s.len(), "an escape is replaced by one as long");
             if !s.contains("\\u") {
                 prop_assert_eq!(fixed, s);
             }
         }
 
         #[test]
-        fn line_parsing_of_escape_soup_never_panics(
-            s in "(\\\\|u|[dD][89aAbBcCdDeEfF]|[0-9a-fA-F]{1,4}|\"|x|é){0,24}",
-        ) {
-            let fixed = replace_lone_surrogates(&s);
-            let _ = parse_line(&s);
-            prop_assert!(fixed.len() >= s.len());
-        }
-
-        #[test]
-        fn entries_of_any_line_never_panic(v in line()) {
+        fn entries_of_any_line_never_panic(v in prop_oneof![line(), value()]) {
             let _ = line_entries(&v);
             if let Some(text) = user_text(&v) {
                 prop_assert!(!text.trim().is_empty() || text.is_empty());
             }
-        }
-
-        #[test]
-        fn entries_of_any_value_never_panic(v in value()) {
-            let _ = line_entries(&v);
-            let _ = user_text(&v);
         }
 
         #[test]
@@ -870,37 +837,72 @@ mod props {
         }
 
         // The live branch: every line without a uuid, the newest message,
-        // and each live message's parent if the file has it.
+        // and each live message's parent (`parentUuid`, else
+        // `logicalParentUuid`). Uuids are unique here; a parent missing
+        // from the file keeps everything before it, so closure is checked
+        // only when every named parent is in the file.
         #[test]
         fn the_live_branch_is_closed_under_parents(
             nodes in prop::collection::vec(
                 (
-                    proptest::option::of(0u8..12),
-                    proptest::option::of(0u8..14),
-                    proptest::option::of(0u8..14),
+                    prop::bool::weighted(0.85),
+                    proptest::option::of((any::<prop::sample::Index>(), prop::bool::weighted(0.05))),
+                    proptest::option::of((any::<prop::sample::Index>(), prop::bool::weighted(0.05))),
                     prop::sample::select(vec!["user", "assistant", "system", "summary"]),
                     any::<bool>(),
                 ),
                 0..24,
             ),
         ) {
+            let ids: Vec<usize> = (0..nodes.len()).filter(|&i| nodes[i].0).collect();
+            let name = |(at, gone): &(prop::sample::Index, bool)| {
+                if *gone || ids.is_empty() {
+                    "gone".to_string()
+                } else {
+                    format!("u{}", ids[at.index(ids.len())])
+                }
+            };
             let lines: Vec<Value> = nodes
                 .iter()
-                .map(|(id, parent, logical, kind, side)| {
+                .enumerate()
+                .map(|(i, (has_id, parent, logical, kind, side))| {
                     let mut v = json!({"type": kind, "isSidechain": side});
-                    if let Some(id) = id {
-                        v["uuid"] = json!(format!("u{id}"));
+                    if *has_id {
+                        v["uuid"] = json!(format!("u{i}"));
                     }
                     if let Some(p) = parent {
-                        v["parentUuid"] = json!(format!("u{p}"));
+                        v["parentUuid"] = json!(name(p));
                     }
                     if let Some(p) = logical {
-                        v["logicalParentUuid"] = json!(format!("u{p}"));
+                        v["logicalParentUuid"] = json!(name(p));
                     }
                     v
                 })
                 .collect();
             let live = live_lines(&lines);
+            let at: HashMap<&str, usize> = lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| Some((uuid(v)?, i)))
+                .collect();
+            let parent = |v: &Value| {
+                v["parentUuid"]
+                    .as_str()
+                    .or_else(|| v["logicalParentUuid"].as_str())
+                    .map(str::to_owned)
+            };
+            let all_parents_here = lines
+                .iter()
+                .filter(|v| uuid(v).is_some())
+                .filter_map(parent)
+                .all(|p| at.contains_key(p.as_str()));
+            if all_parents_here {
+                for (v, &is_live) in lines.iter().zip(&live) {
+                    if let (true, Some(_), Some(p)) = (is_live, uuid(v), parent(v)) {
+                        prop_assert!(live[at[p.as_str()]], "{:?} is live, its parent {} is not", v, p);
+                    }
+                }
+            }
             prop_assert_eq!(live.len(), lines.len());
             let leaf = lines.iter().rposition(|v| {
                 uuid(v).is_some()

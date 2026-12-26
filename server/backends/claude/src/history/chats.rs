@@ -294,12 +294,7 @@ mod props {
         #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
         #[test]
-        fn a_title_is_one_short_clean_line(s in text()) {
-            check_title(&s)?;
-        }
-
-        #[test]
-        fn any_string_makes_a_title(s in any::<String>()) {
+        fn a_title_is_one_short_clean_line(s in prop_oneof![text(), any::<String>()]) {
             check_title(&s)?;
         }
 

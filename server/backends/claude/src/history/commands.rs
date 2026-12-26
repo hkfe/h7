@@ -366,17 +366,14 @@ mod props {
         #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
         #[test]
-        fn frontmatter_and_body_never_panic(s in text(), key in "name|description|user-invocable") {
+        fn frontmatter_and_body_never_panic(
+            s in prop_oneof![text(), any::<String>()],
+            key in "name|description|user-invocable",
+        ) {
             let _ = frontmatter(&s, &key);
             let _ = description(&s);
             let rest = body(&s);
             prop_assert!(s.ends_with(rest));
-        }
-
-        #[test]
-        fn frontmatter_of_any_string_never_panics(s in any::<String>()) {
-            let _ = frontmatter(&s, "name");
-            let _ = description(&s);
         }
 
         #[test]

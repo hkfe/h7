@@ -97,13 +97,7 @@ mod props {
         #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
         #[test]
-        fn splitting_never_panics_and_leaves_a_suffix(s in text()) {
-            let (_, rest) = split_context(&s);
-            prop_assert!(s.ends_with(rest));
-        }
-
-        #[test]
-        fn splitting_any_string_never_panics(s in any::<String>()) {
+        fn splitting_never_panics_and_leaves_a_suffix(s in prop_oneof![text(), any::<String>()]) {
             let (_, rest) = split_context(&s);
             prop_assert!(s.ends_with(rest));
         }
