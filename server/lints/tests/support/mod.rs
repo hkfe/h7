@@ -27,6 +27,10 @@ pub const CORE_DIRS: &[&str] = &[
     "server-06",
 ];
 
+/// A table row of a scan test: (what, text, what the scan must report,
+/// as (line, name)).
+pub type Case = (&'static str, &'static str, &'static [(usize, &'static str)]);
+
 /// The error registry as the server installs it: `h7_errors::BUILTIN`
 /// plus the schema's generated parts.
 pub fn installed_registry() -> h7_errors::Registry {

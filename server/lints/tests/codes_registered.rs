@@ -59,7 +59,7 @@ fn every_code_in_the_core_is_registered() {
 }
 
 /// (what, text, the codes the check must see as (line, code)).
-const CASES: &[(&str, &str, &[(usize, &str)])] = &[
+const CASES: &[support::Case] = &[
     (
         "a code literal; not a comment, a byte string or a test module",
         "const X: Code = Code::new(\"h7/plugin_error\");\n// \"h7/in_a_comment\"\nlet p = b\"h7/\";\n#[cfg(test)]\nmod tests { const T: &str = \"h7/test_only\"; }\n",

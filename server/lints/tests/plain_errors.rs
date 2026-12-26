@@ -144,9 +144,16 @@ fn the_lints_see_the_core_crates() {
     assert!(!has("errors/tests/registry.rs"), "{files:?}");
 }
 
+/// (rule, caught snippets, allowed snippets).
+type RuleCase = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
 /// One row per rule: snippets it must catch, and typed errors or
 /// lookalikes that must pass every rule.
-const RULE_CASES: &[(&str, &[&str], &[&str])] = &[
+const RULE_CASES: &[RuleCase] = &[
     (
         RESULT_RULE,
         &[
@@ -323,7 +330,7 @@ fn each_rule_catches_text_errors_and_passes_typed_ones() {
 }
 
 /// How the scan reads a file: (what, text, the hits it must report).
-const SCAN_CASES: &[(&str, &str, &[(usize, &str)])] = &[
+const SCAN_CASES: &[support::Case] = &[
     (
         "a signature rustfmt splits is one hit, on its first line",
         "fn f() -> Result<\n    Config,\n    String,\n> {",

@@ -114,7 +114,7 @@ fn every_code_is_defined_in_one_crate() {
 }
 
 /// (what, text, the definitions it holds as (line, code)).
-const DEFINITION_CASES: &[(&str, &str, &[(usize, &str)])] = &[
+const DEFINITION_CASES: &[support::Case] = &[
     (
         "a &str const",
         "pub const A: &str = \"h7/a_one\";\n",
