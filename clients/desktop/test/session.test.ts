@@ -560,7 +560,18 @@ test("a subagent seen from its first event is not fetched; one that cannot be sa
   h.session.view("a2")
   h.say({ type: "error", id: h.fetches[0]!.id, code: "not_found", message: "no such agent" })
   await Bun.sleep(1)
-  expect(h.texts()).toEqual(["one", "could not open the agent: no such agent"])
+  // On its page, where the user looks, and not in the main chat.
+  expect(h.session.agentProblem("a2")).toBe("Could not load this agent's messages: no such agent")
+  expect(h.session.agentProblem("a1")).toBeUndefined()
+  expect(h.texts()).toEqual(["one"])
+  // Tried again.
+  h.session.view("a2")
+  expect(h.fetches).toHaveLength(2)
+  expect(h.session.agentProblem("a2")).toBeUndefined()
+  h.say({ type: "ok", id: h.fetches[1]!.id, result: { agent: agent("a2", 2), events: [user("look")], more: false, next: 1 } })
+  await Bun.sleep(1)
+  expect(h.session.agentProblem("a2")).toBeUndefined()
+  expect(h.session.agentPage("a2")!.transcript.items).toHaveLength(1)
 })
 
 test("a subagent's reply after a switch changes nothing", async () => {

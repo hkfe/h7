@@ -626,7 +626,15 @@ async fn a_hello_that_fails_says_which_way() {
     })
     .await;
     assert_eq!(wrong.unwrap_err().kind, Kind::NotOurs);
-    for theirs in ["9 to 10", "5", "8", "99999999999"] {
+    let update_app = "Install a newer H7 desktop app";
+    let update_server = "Run `h7 update`, then `h7 stop`";
+    for (theirs, says, not) in [
+        // Stopped, the installed H7 would start the same server again.
+        ("9 to 10", update_app, "h7 stop"),
+        ("99999999999", update_app, "h7 stop"),
+        ("5", update_server, update_app),
+        ("8", update_server, update_app),
+    ] {
         let (_, other) = greet(|hello, _| {
             json!({"type":"error","id":hello["id"],"code":"protocol_mismatch",
                    "message":format!("the server speaks protocol {theirs}, not 8")})
@@ -634,7 +642,12 @@ async fn a_hello_that_fails_says_which_way() {
         .await;
         let other = serde_json::to_value(other.unwrap_err()).unwrap();
         assert_eq!(other["kind"], "protocol_mismatch");
-        assert!(other["message"].as_str().unwrap().contains("h7 stop"));
+        let message = other["message"].as_str().unwrap();
+        assert!(message.starts_with("h7-server is another version"));
+        assert!(
+            message.contains(says) && !message.contains(not),
+            "{message}"
+        );
     }
 }
 

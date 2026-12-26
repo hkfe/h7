@@ -41,7 +41,9 @@ JetBrains Mono, OFL-1.1) come with the app; their licences are in
 When the connection drops, the thread stays in sight and opens again once
 the server is back, by the ids the new connection names. One that cannot be
 opened again gives way to the home screen, which says why; the TUI makes a
-new chat there.
+new chat there. Enter pressed meanwhile sends the message once the thread is
+back, unless the user presses Esc or writes on; once the app gave up, the
+message waits in the box for another Enter, and it says so.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
 knows little of the user's PATH, and nothing of what a shell sets. When it
@@ -70,7 +72,8 @@ Windows and Linux a click does nothing.
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
-name beside its title.
+name beside its title there. An open thread's agent stands under the message
+box, Claude Code too.
 
 While a thread's subagents work, a sidebar on the right lists them, each under
 the one that started it, with what it does and how it went; the agents of a
@@ -451,6 +454,11 @@ root does not run its tests.
 and tries keys, presses, scrolling and copies there. It runs on macOS only;
 elsewhere the file has no tests, and the smoke run below tries less.
 
+`test/robot/` uses the app as a person does, with real clicks and keys, a real
+server and `fake-claude`: on Linux the real app in its window, on macOS the
+built page with the app's Rust core. `npm test` does not run it;
+[its README](test/robot/README.md) says how.
+
 `node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
 (macOS only) times the window in the system's WebKit
 with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
@@ -483,7 +491,8 @@ beside them. Claude Code itself is not in them: `claude` has to be installed.
   `%LOCALAPPDATA%\H7`. The window is drawn by Microsoft's WebView2, which
   Windows 11 has and Windows 10 nearly always. Where it is missing, the
   installer fetches it from Microsoft; without the internet it says so and
-  stops. This installer has not been run on a Windows yet.
+  stops. CI installs, updates and removes it on Windows; nobody has tried it
+  by hand yet.
 - **macOS**: open the .dmg, drag H7 to Applications, and open it from there.
   Opened from the .dmg, its server would run from the .dmg, which then cannot
   be ejected.

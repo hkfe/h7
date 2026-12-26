@@ -97,6 +97,8 @@ describe("drafts", () => {
     await app.composer.enter()
     expect(said(app)).toContain("Reconnecting to h7-server")
     expect(shown(app)).toBe("before and during")
+    // Else it would go by itself (sends.test.ts).
+    expect(app.composer.escape()).toBe(true)
     mock.start()
     await waitFor(() => app.status === "connected" && app.sends.blocked() === undefined, "the link")
     expect(shown(app)).toBe("before and during")

@@ -169,10 +169,33 @@ fn older_protocol(error: &ServerError) -> Option<u32> {
     else {
         return None;
     };
+    let theirs = lowest_protocol(message)?.try_into().ok()?;
+    (MIN_PROTOCOL..PROTOCOL).contains(&theirs).then_some(theirs)
+}
+
+/// The lowest protocol a server that refused ours says it speaks.
+fn lowest_protocol(message: &str) -> Option<u64> {
     let (_, rest) = message.split_once("speaks protocol ")?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    let theirs = digits.parse().ok()?;
-    (MIN_PROTOCOL..PROTOCOL).contains(&theirs).then_some(theirs)
+    digits.parse().ok()
+}
+
+/// What to do about a server that shares no protocol with this app: the
+/// README's "Which server it uses" says the same. A newer one is not to be
+/// stopped: the installed H7 would start the same again.
+fn other_version(message: &str) -> String {
+    match lowest_protocol(message) {
+        Some(theirs) if theirs > u64::from(PROTOCOL) => format!(
+            "h7-server is another version: this H7 is older than h7-server, which speaks \
+             protocol {theirs} and not {PROTOCOL}. Install a newer H7 desktop app; `h7 update` \
+             does not touch it"
+        ),
+        _ => format!(
+            "h7-server is another version ({message}). Run `h7 update`, then `h7 stop`, and open \
+             H7 again. Without `h7` in a terminal, close all H7 windows, end the h7-server \
+             process and open H7 again"
+        ),
+    }
 }
 
 fn hello_error(error: ServerError, address: &Address) -> OpenError {
@@ -186,12 +209,7 @@ fn hello_error(error: ServerError, address: &Address) -> OpenError {
             code: ErrorCode::ProtocolMismatch,
             message,
             ..
-        } => OpenError::new(
-            Kind::ProtocolMismatch,
-            format!(
-                "h7-server is another version ({message}); stop it with `h7 stop` and open H7 again"
-            ),
-        ),
+        } => OpenError::new(Kind::ProtocolMismatch, other_version(&message)),
         ServerError::TimedOut => OpenError::failed(format!(
             "h7-server at {at} did not answer hello within {} s: it may be stuck. \
              Run `h7 stop`; if that hangs too, end the h7-server process",
