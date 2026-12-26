@@ -18,6 +18,8 @@ members = [
     "server/identity",
     "server/kernel",
     "server/lints",
+    "server/plugins/runtime",
+    "server/plugins/host",
     "server/services/api",
     "server/wire",
     "server/wire-chaos",
@@ -49,6 +51,7 @@ rust-version = "1.95"
 # does not, maps are sorted. Code must not depend on either: sort keys
 # explicitly where order shows (hashes, golden text, canonical JSON).
 anthropic = { version = "0.5", default-features = false }
+arbitrary = { version = "1", features = ["derive"] }
 biscuit-auth = { version = "7.1", default-features = false }
 blake3 = "1"
 bytes = "1"
@@ -56,6 +59,7 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 dashmap = "6"
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+flate2 = "1"
 futures = "0.3"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
@@ -69,8 +73,10 @@ h7-test-support = { path = "server/test-support" }
 heck = "0.5"
 hex = "0.4"
 interprocess = { version = "2.4", features = ["tokio"] }
+jsonschema = { version = "0.67", default-features = false }
 libc = "0.2"
 lru = "0.18"
+memchr = "2"
 miette = { version = "7", default-features = false }
 mlua = { version = "~0.12.3", features = ["luau", "serde"] }
 opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
@@ -88,11 +94,14 @@ quinn = { version = "0.11", default-features = false, features = ["runtime-tokio
 ractor = { version = "0.16", default-features = false, features = ["tokio_runtime"] }
 redb = "5"
 regex = "1"
-rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
+regex-lite = "0.1"
+ring = "0.17"
+rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 schemars = "1"
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10"
 syn = { version = "2", features = ["full"] }
 sysinfo = { version = "0.37", default-features = false, features = ["system"] }
 tantivy = "0.27"
@@ -109,6 +118,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
+ureq = { version = "~3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip", "socks-proxy"] }
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
 walkdir = "2"
