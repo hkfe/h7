@@ -5,7 +5,11 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::{ConfigError, Host, Isolation, Limits, Origins, Partial, Source};
+use serde::Deserialize;
+
+use crate::{
+    ConfigError, Host, Isolation, Limits, Origins, Partial, PartialIsolation, PartialLimits, Source,
+};
 
 /// `H7_LIMITS_MAILBOX=2048` sets `limits.mailbox`.
 pub const ENV_LIMITS: &str = "H7_LIMITS_";
@@ -28,20 +32,34 @@ impl Layer {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(ConfigError::Read { at, error }),
         };
-        let root = toml::from_str(&text).map_err(|error| ConfigError::Toml {
-            at: at.clone(),
-            error: Box::new(error),
-        })?;
-        Ok(Some(Layer { at, root }))
+        Layer::from_text(at, &text).map(Some)
     }
 
     /// A layer from TOML text, named `name` in errors and origins.
     pub fn inline(name: &'static str, text: &str) -> Result<Layer, ConfigError> {
-        let at = Source::Inline(name);
+        Layer::from_text(Source::Inline(name), text)
+    }
+
+    /// Parses `text`. A bad key or type in `[limits]` or `[isolation]` is
+    /// refused here, while the text is at hand, so the error names its
+    /// line: the parsed table has no positions.
+    fn from_text(at: Source, text: &str) -> Result<Layer, ConfigError> {
         let root = toml::from_str(text).map_err(|error| ConfigError::Toml {
             at: at.clone(),
             error: Box::new(error),
         })?;
+        if let Err(ConfigError::Shape { section, error, .. }) = Partial::from_root(&root, &at) {
+            let spanned = match section {
+                "limits" => toml::from_str::<LimitsOnly>(text).err(),
+                "isolation" => toml::from_str::<IsolationOnly>(text).err(),
+                _ => None,
+            };
+            return Err(ConfigError::Shape {
+                at,
+                section,
+                error: spanned.map_or(error, Box::new),
+            });
+        }
         Ok(Layer { at, root })
     }
 
@@ -94,6 +112,20 @@ impl Layer {
         found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found.into_iter().map(|(_, layer)| layer).collect())
     }
+}
+
+/// `[limits]` alone, read from the text for an error with a position.
+#[derive(Deserialize)]
+struct LimitsOnly {
+    #[serde(rename = "limits")]
+    _limits: PartialLimits,
+}
+
+/// `[isolation]` alone, likewise.
+#[derive(Deserialize)]
+struct IsolationOnly {
+    #[serde(rename = "isolation")]
+    _isolation: PartialIsolation,
 }
 
 /// Whether a variable name starts with `H7_LIMITS_` or `H7_ISOLATION_`,

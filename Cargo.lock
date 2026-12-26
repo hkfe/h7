@@ -1132,6 +1132,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1434,7 +1435,6 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
- "toml",
  "tracing",
  "tracing-appender",
  "tracing-chrome",

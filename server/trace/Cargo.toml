@@ -25,7 +25,6 @@ tracing-subscriber.workspace = true
 opentelemetry_sdk = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
-toml.workspace = true
 
 [lints]
 workspace = true

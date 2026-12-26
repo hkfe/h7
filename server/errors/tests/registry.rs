@@ -22,6 +22,11 @@ fn every_builtin_spec_is_complete() {
         assert!(!spec.title.is_empty(), "{}", spec.code);
         assert!(!spec.next.is_empty(), "{}", spec.code);
         assert!(!spec.doc.is_empty(), "{}", spec.code);
+        // Every code is a valid code and renders in the one form.
+        assert!(Code::parse(spec.code.as_str()).is_ok(), "{}", spec.code);
+        let shown = spec.error("it failed", &[]).render();
+        let head = format!("it failed: {}\n  next:   ", spec.code);
+        assert!(shown.starts_with(&head), "{shown}");
     }
 }
 
