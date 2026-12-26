@@ -38,6 +38,22 @@ test("a pick sends catalog.select with the chosen value, and the labels follow t
   await waitFor(() => w.app.selectedLabels().mode === "plan mode", "the mode's label")
 })
 
+test("the settings form saves a changed setting with catalog.set, and the server's next list drops the edit", async () => {
+  w = await world()
+  w.app.runAction("ui.open_settings")
+  expect(w.app.settings?.form.options.map((o) => o.id)).toEqual(["theme"])
+  press(w.app, "enter")
+  press(w.app, "down")
+  press(w.app, "enter")
+  expect(w.app.settings!.form.changes()).toEqual([{ id: "theme", value: "light" }])
+  press(w.app, ctrl("s"))
+  await waitFor(() => w.server.catalog.sets.length === 1, "the save")
+  expect(w.server.catalog.sets).toEqual([{ id: "theme", value: "light" }])
+  await waitFor(() => w.app.settings!.form.changes().length === 0, "the edit dropped once the server holds it")
+  press(w.app, "escape")
+  expect(w.app.settings).toBeUndefined()
+})
+
 test("a server rewrite of the commands list redraws the menu in the server's order, keeping the highlighted row", async () => {
   w = await world()
   type(w.app, "/")

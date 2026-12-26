@@ -82,7 +82,7 @@ export function queueBox(app: App, columns: number, room = QUEUE_ROWS + 2): Line
 /** The composer's text rows for `width` columns of text, and the cursor in them. */
 export function composerLines(app: App, width: number, rows = MAX_INPUT_ROWS): { lines: Line[]; cursor: [number, number] } {
   if (app.picker) {
-    const filter = app.picker.kind === "chats" ? app.picker.picker.filter : app.picker.list.filter
+    const filter = app.picker.kind === "chats" ? app.picker.picker.filter : app.picker.option.list.filter
     const shown = filter ? span(filter, { fg: "t0" }) : span(app.picker.kind === "chats" ? "type to filter chats" : "type to filter", { fg: "t3" })
     return { lines: [[shown]], cursor: [columnsOf(filter), 0] }
   }

@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, actionInfo, type CapabilitySet, ChoiceList, isActionId, type ModelEntry } from "@h7/client"
+import { type ActionId, actionInfo, type CapabilitySet, isActionId, type Refusal } from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -41,6 +41,7 @@ import { type Approval, type ApprovalAnswer, type Card, answers, approvalOptions
 import { keyName } from "./keys"
 import { type ListView, move as moveList } from "./list"
 import { exactAt, exactOnly, parseCommand, query } from "./menu"
+import { type OptionStep, OptionPicker, SettingsForm } from "./options"
 import { Picker, chatPicker } from "./picker"
 import { type Pager, approvalPage, textPage, toolPage } from "./pager"
 import { chipPage } from "./chips"
@@ -165,23 +166,8 @@ const MODEL = "model"
 const EFFORT = "effort"
 const MODE = "mode"
 
-/**
- * A choice the catalog offers, being picked for a thread: a model, or one
- * of its options. `models`: for the model picker, each row's model by its
- * value (the model's address). `reason`: why the highlighted choice cannot
- * be picked, as the server words it.
- */
-export type OptionPick = {
-  kind: "option"
-  title: string
-  option: string
-  thread: string
-  list: ChoiceList
-  /** The value the thread has now, marked in the list. */
-  current?: string
-  models?: Map<string, ModelEntry>
-  reason?: string
-}
+/** A choice the catalog offers for the thread (a model, or one of its options); `refusal`: the last pick refused, with the server's reason. */
+export type OptionPick = { kind: "option"; option: OptionPicker; refusal?: Refusal }
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick
 
 export interface AppOptions {
@@ -254,6 +240,8 @@ export class App {
   /** The composer holds a queued message being edited: its id, and the rev it was read at. */
   queueEdit: { item: string; rev: number } | undefined
   picker: PickerState | undefined
+  /** The settings form (`ui.open_settings`), the whole window while open. */
+  settings: SettingsForm | undefined
   /** The highlighted `/` menu entry. */
   menuSelected = 0
   /** A card or an approval's input hid the `/` menu when its highlight was placed (see `placeMenu`). */
@@ -2384,37 +2372,54 @@ export class App {
     const thread = this.thread()
     if (!catalog || thread === undefined) return
     if (option === MODEL) {
-      const models = catalog.models({ thread })
-      const selection = catalog.selection(thread)
-      const current = models.find((m) => m.provider === selection?.provider && m.id === selection?.model)?.address
-      const rows = models.map((m) => ({ id: m.address, label: m.label, help: m.help, enabled: m.enabled, ...(m.reason !== undefined ? { reason: m.reason } : {}) }))
-      const list = ChoiceList.fromModels(MODEL, rows, current)
-      const byValue = new Map(models.map((m) => [m.address, m]))
-      this.picker = { kind: "option", title: actionInfo("ui.pick_model").label, option, thread, list, models: byValue, ...(current !== undefined ? { current } : {}) }
+      this.picker = { kind: "option", option: OptionPicker.forModels(catalog.models({ thread }), thread, catalog.selection(thread)) }
       return
     }
     const found = catalog.effortOptions(thread).find((o) => o.id === option)
-    if (!found) return
-    const current = found.value ?? found.default
-    this.picker = { kind: "option", title: found.label, option, thread, list: new ChoiceList(found), ...(current !== undefined ? { current } : {}) }
+    if (found) this.picker = { kind: "option", option: OptionPicker.forThreadOption(found, thread) }
   }
 
-  /** Enter in an option picker: the choice goes to the server (`catalog.select`); a refused one stays, with the server's reason. */
-  private choose(state: OptionPick) {
-    const result = state.list.enter()
-    if (!result) return
-    if (result.kind === "refused") {
-      state.reason = result.reason
+  /** The settings form over the catalog's settings, the whole window, until it closes. */
+  openSettings() {
+    const catalog = this.server.catalog
+    if (catalog) this.settings = new SettingsForm(catalog.settings())
+  }
+
+  /**
+   * What a key in an option picker or the settings form did: a refusal
+   * shows the server's reason; a pick or a save goes to the server as the
+   * catalog calls it means. A picker closes once its pick is sent; the form
+   * stays, and marks what the server took (the next list drops those edits).
+   */
+  private optionStep(step: OptionStep, where: OptionPick | SettingsForm) {
+    if (step.kind === "none" || step.kind === "refused") return
+    if (step.kind === "close") {
+      if (where instanceof SettingsForm) this.settings = undefined
+      else this.closePicker()
       return
     }
-    this.closePicker()
-    const model = state.models?.get(result.value)
-    const pick: CatalogPick = model ? { provider: model.provider, model: model.id, options: {} } : { options: { [state.option]: result.value } }
-    this.server.select?.(state.thread, pick).catch((error) => this.fail("could not pick", error))
+    if (!(where instanceof SettingsForm)) this.closePicker()
+    for (const call of step.calls) {
+      const sent =
+        call.method === "select"
+          ? this.server.select?.(call.request.thread, { ...(call.request.provider !== undefined ? { provider: call.request.provider } : {}), ...(call.request.model !== undefined ? { model: call.request.model } : {}), options: call.request.options ?? {} })
+          : this.server.set?.(call.request.id, call.request.value)
+      sent
+        ?.then(() => {
+          if (!(where instanceof SettingsForm)) return
+          where.form.accept(call.method === "set" ? [call.request] : Object.entries(call.request.options ?? {}).map(([id, value]) => ({ id, value })))
+          this.changed()
+        })
+        .catch((error) => this.fail(call.method === "set" ? "could not save the setting" : "could not pick", error))
+    }
   }
 
-  /** TEMP until the option UI lands: the settings form over the catalog's settings. */
-  openSettings() {}
+  /** Keys of the settings form. */
+  private settingsKey(key: Key) {
+    const form = this.settings!
+    const step = form.key(key)
+    this.optionStep(step, form)
+  }
 
   /** The commands the server lists, in its order, those matching `filter` (the SDK catalog's `commands`). */
   commandList(filter = ""): CatalogCommand[] {
@@ -2450,6 +2455,9 @@ export class App {
    * what is typed: Enter would put a longer name in place of it.
    */
   private catalogChanged() {
+    // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
+    const catalog = this.server.catalog
+    if (this.settings && catalog) this.settings.form.adopt(catalog.settings())
     // The menu as last worked out for what is typed: undefined when it was
     // not (a card hid it), empty when no command matched.
     const before = this.menuLast
@@ -2599,8 +2607,12 @@ export class App {
     // it, also when it is handed on after the guard ended. It is typing: a
     // card or pick shown meanwhile waits on.
     if (this.pickerSwitching(at)) return this.typed()
+    if (this.settings) {
+      for (const c of text) if (!/\p{Cc}/u.test(c)) this.settings.key({ name: "char", char: c })
+      return
+    }
     if (this.picker) {
-      const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.list
+      const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.option.list
       for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
       return
     }
@@ -2795,6 +2807,7 @@ export class App {
     if (key.ctrl && key.name === "char" && key.char === "o" && top?.kind === "approval" && !this.picker && this.editing === undefined) {
       return this.openPager(approvalPage(top, this.transcript.cwd))
     }
+    if (this.settings) return this.settingsKey(key)
     if (this.scrollKey(key)) return
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
@@ -3555,9 +3568,13 @@ export class App {
 
   private pickerKey(key: Key) {
     const state = this.picker!
-    const picker = state.kind === "chats" ? state.picker : state.list
-    // Any key but enter takes back the reason a choice was refused.
-    if (state.kind === "option" && key.name !== "enter") state.reason = undefined
+    if (state.kind === "option") {
+      const step = state.option.key(key)
+      // A refusal shows until the next key.
+      state.refusal = step.kind === "refused" ? step : undefined
+      return this.optionStep(step, state)
+    }
+    const picker = state.picker
     switch (key.name) {
       case "escape":
         this.closePicker()
@@ -3576,7 +3593,6 @@ export class App {
         if (key.char && !key.ctrl) picker.typeChar(key.char)
         return
       case "enter": {
-        if (state.kind === "option") return this.choose(state)
         this.closePicker()
         const chat = state.picker.chosen()
         if (!chat) return

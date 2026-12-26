@@ -53,14 +53,20 @@ export function mockModels(first = "claude-opus-5-5"): MockModel[] {
   ]
 }
 
-const choice = (id: string, label: string, values: [string, string][], dflt: string) =>
-  toBinary(OptionSchema, create(OptionSchema, { id, label, help: "", kind: OptionKind.CHOICE, choices: values.map(([value, l]) => ({ value, label: l, help: "" })), default: dflt, enabled: true, source: "builtin" }))
+const choice = (id: string, label: string, values: [string, string][], dflt: string, value?: string) =>
+  toBinary(
+    OptionSchema,
+    create(OptionSchema, { id, label, help: "", kind: OptionKind.CHOICE, choices: values.map(([v, l]) => ({ value: v, label: l, help: "" })), default: dflt, ...(value !== undefined ? { value } : {}), enabled: true, source: "builtin" }),
+  )
 
 /** Each model's options: an effort and a mode, labelled by the server. */
 const OPTIONS = [
   choice("effort", "Effort", [["low", "low"], ["medium", "medium"], ["high", "high"]], "medium"),
   choice("mode", "Mode", [["default", "default"], ["acceptEdits", "accept edits"], ["plan", "plan mode"], ["auto", "auto mode"]], "default"),
 ]
+
+/** The node's settings: one choice, with the value the server holds. */
+const settings = (theme?: string) => [choice("theme", "Theme", [["dark", "dark"], ["light", "light"]], "dark", theme)]
 
 export class MockCatalog {
   /** Every `catalog.select`, in order. */
@@ -86,6 +92,8 @@ export class MockCatalog {
       const req = fromBinary(SetRequestSchema, args)
       this.sets.push({ id: req.id, value: req.value })
       this.refused(req.id)
+      // The server holds the new value and writes its settings list again.
+      if (req.id === "theme") this.write(CATALOG, "Catalog", { settings: settings(req.value) })
       return toBinary(SetReplySchema, create(SetReplySchema, {}))
     })
   }
@@ -94,6 +102,7 @@ export class MockCatalog {
   static async create(commands: ScriptCommand[], models: MockModel[] = mockModels()): Promise<MockCatalog> {
     const c = new MockCatalog(await FakeGateway.create(Address.parse(MOCK_NODE)), models[0]!)
     c.writeCommands(commands.map(catalogCommand))
+    c.write(CATALOG, "Catalog", { settings: settings() })
     const providers = [...new Set(models.map((m) => m.provider))]
     providers.forEach((p, order) => c.write(`${CATALOG}/provider/${p}`, "Provider", { label: p, enabled: true, order }))
     models.forEach((m, order) =>
