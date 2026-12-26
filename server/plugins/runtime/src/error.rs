@@ -16,7 +16,7 @@ pub const DEP_MISSING: Code = Code::new("h7/dep_missing");
 /// Calls between plugins nest too deep, which a cycle of awaits does.
 pub const EXPORT_CYCLE: Code = Code::new("h7/export_cycle");
 /// H7 failed, not the plugin.
-pub const INTERNAL: Code = Code::new("h7/internal");
+pub const INTERNAL: Code = h7_errors::INTERNAL;
 /// A lazy plugin made a lasting call as it loaded.
 pub const LAZY_LASTING: Code = Code::new("h7/lazy_lasting");
 /// Waiting outside a task: `Signal:Wait()` in plain code.
