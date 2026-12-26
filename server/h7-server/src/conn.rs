@@ -2026,6 +2026,7 @@ mod tests {
             todos: Vec::new(),
             result: None,
             todo: None,
+            parent: None,
         };
         let lines = agent_lines(9, "s1", &agent, &events, 40);
         assert!(lines.len() > 2, "{}", lines.len());
