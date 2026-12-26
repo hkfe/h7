@@ -36,6 +36,18 @@ fn its_parser_reads_a_turn_without_being_told_the_prompt_id() {
             ..
         }
     ));
+    assert!(
+        events.contains(&EventBody::ThinkingDelta {
+            text: "Look.".into()
+        }),
+        "{events:?}"
+    );
+    assert!(
+        events.contains(&EventBody::TextDelta {
+            text: "Done.".into()
+        }),
+        "{events:?}"
+    );
 }
 
 #[test]
