@@ -5,6 +5,7 @@
 //! child process environment.
 
 mod action;
+mod audit;
 mod budgets;
 mod cache;
 mod jail;
@@ -14,6 +15,10 @@ mod vault;
 mod warden;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
+pub use audit::{
+    AuditEntry, AuditSink, Decision, GrantSeen, MemoryAudit, NullAudit, TOOL_LABEL_MAX_CHARS,
+    action_label,
+};
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
 pub use cache::SenderCache;
 pub use jail::{Jail, JailError};
