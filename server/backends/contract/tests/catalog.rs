@@ -34,8 +34,8 @@ fn effort(default: Option<&str>) -> ModelOption {
 }
 
 /// A kept model: id, label, is_default, then each option's id and default.
-type Kept = (&'static str, &'static str, bool, Vec<Opt>);
-type Opt = (&'static str, Option<&'static str>);
+type Row<'a> = (&'a str, &'a str, bool, Vec<(&'a str, Option<&'a str>)>);
+type Kept = Row<'static>;
 
 /// Name, input, kept models, warning codes in order.
 type Case = (
@@ -162,7 +162,7 @@ fn tidy_keeps_one_clean_whole_list() {
     ];
     for (name, input, want, want_codes) in cases {
         let (models, notices) = tidy(input);
-        let got: Vec<(&str, &str, bool, Vec<(&str, Option<&str>)>)> = models
+        let got: Vec<Row<'_>> = models
             .iter()
             .map(|m| {
                 let options = m
