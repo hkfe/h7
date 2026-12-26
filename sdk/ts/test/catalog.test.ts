@@ -158,6 +158,16 @@ test.each([
     { model: "Model M", options: { effort: "High", mode: "Plan" } },
   ],
   ["the selection names a model the catalog does not list", [...provider("p"), ...LABELLED_MODEL, ...selection("p", "gone", { mode: "plan" })], { options: {} }],
+  [
+    "the selection sets a value the option does not list (no fall back to the default)",
+    [...provider("p"), ...LABELLED_MODEL, ...selection("p", "m", { effort: "gone" })],
+    { model: "Model M", options: { mode: "Ask first" } },
+  ],
+  [
+    "the current model is hidden",
+    [...provider("p"), ...model("p", "m", { label: "Model M", hidden: true }), ...selection("p", "m")],
+    { model: "Model M", options: {} },
+  ],
 ] as const)("selectionLabels uses only the server's labels when %s", (_case, writes, labels) => {
   const { replica, catalog } = setup()
   apply(replica, [...writes])

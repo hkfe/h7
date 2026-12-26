@@ -10,6 +10,7 @@ import { NODES } from "../gen/catalog.js"
 import type { Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import { Signal } from "../signal.js"
+import { OptionKind } from "../gen/pb/h7/svc/catalog_pb.js"
 import { checkChoice, type DecodedOption, decodeCommands, decodeOptions } from "./option.js"
 import { bool, dict, num, str } from "./tolerant.js"
 import type { Warnings } from "./warnings.js"
@@ -201,6 +202,7 @@ export class Catalog {
     const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label
     const options: Record<string, string> = {}
     for (const o of this.effortOptions(thread)) {
+      if (o.kind !== OptionKind.CHOICE) continue
       const value = o.value ?? o.default
       const label = o.choices.find((c) => c.value === value)?.label
       if (label !== undefined) options[o.id] = label

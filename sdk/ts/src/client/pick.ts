@@ -37,9 +37,15 @@ export type PickTarget =
  * The thread option each shared pick action opens, by the option's catalog
  * id. `effort` is the backends contract's EFFORT id
  * (server/backends/contract/src/catalog.rs). `mode` is the id the ACP
- * backend gives the permission mode; it follows ACP until the backends
- * contract has a MODE constant (requested from the backends track).
+ * backend gives the permission mode in its legacy fallback; the backends
+ * contract has no MODE constant yet, and Claude and Codex send no mode
+ * option, so ui.pick_mode opens nothing there (OptionPick.open gives none).
  * This is a map from action id to option id, not a list of choices.
+ *
+ * TODO(schema): this map is server knowledge written by hand. Move it into
+ * the schema (`option = "effort"` / `option = "mode"` on [actions.pick_effort]
+ * and [actions.pick_mode] in server/services/schema/ui.toml, generated into
+ * ACTIONS) so Rust, TS and Luau share one source, then read it from there.
  */
 export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "ui.pick_effort": "effort", "ui.pick_mode": "mode" }
 
@@ -48,6 +54,10 @@ export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "ui.p
  * same picker for the same action: ui.pick_model the thread's model,
  * ui.pick_effort and ui.pick_mode that option of the current model. Any
  * other action opens no picker.
+ *
+ * A target does not mean the current model has that option. Clients open it
+ * with `OptionPick.open`, and hide or disable the action when that gives
+ * nothing (for example ui.pick_mode on a model with no mode option).
  */
 export function pickTargetFor(action: ActionId, thread: string): PickTarget | undefined {
   if (action === "ui.pick_model") return { kind: "model", thread }
