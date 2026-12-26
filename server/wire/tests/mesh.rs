@@ -20,7 +20,6 @@ fn a(s: &str) -> Address {
 }
 
 #[tokio::test]
-#[ignore = "nightly"]
 async fn three_nodes_exchange_envelopes_in_order() {
     let mesh = Mesh::start(3).await.unwrap();
     let per_lane = 300u32;
@@ -62,7 +61,6 @@ async fn three_nodes_exchange_envelopes_in_order() {
 }
 
 #[tokio::test]
-#[ignore = "nightly"]
 async fn a_slow_receiver_gets_busy_and_nothing_is_lost() {
     let mesh = Mesh::start_with(2, WireConfig::default(), |i| {
         if i == 1 {
@@ -100,7 +98,6 @@ async fn a_slow_receiver_gets_busy_and_nothing_is_lost() {
 }
 
 #[tokio::test]
-#[ignore = "nightly"]
 async fn a_severed_link_resends_without_loss_or_duplicates() {
     let mesh = Mesh::start(2).await.unwrap();
     let (src, dst) = (&mesh.nodes[0], &mesh.nodes[1]);
@@ -126,7 +123,6 @@ async fn a_severed_link_resends_without_loss_or_duplicates() {
 }
 
 #[tokio::test]
-#[ignore = "nightly"]
 async fn a_missing_required_feature_is_refused_with_a_code_both_ways() {
     let mesh = Mesh::start(1).await.unwrap();
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
@@ -179,7 +175,6 @@ fn log(thread: &Address) -> Vec<Bytes> {
 }
 
 #[tokio::test]
-#[ignore = "nightly"]
 async fn catch_up_streams_only_the_missing_entries() {
     let mesh = Mesh::start(2).await.unwrap();
     let (owner, reader) = (&mesh.nodes[0], &mesh.nodes[1]);
