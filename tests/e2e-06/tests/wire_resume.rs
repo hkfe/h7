@@ -357,6 +357,7 @@ fn assert_no_faults(sides: [&Side; 2]) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
 async fn a_dropped_websocket_resumes_exactly_once_and_in_order_per_lane() {
     let cfg = WireConfig::default();
     let l = lanes();
