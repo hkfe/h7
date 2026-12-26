@@ -240,12 +240,9 @@ local function itemsOf(use: Use, view: View, tab: string): { any }
 	return {}
 end
 
-local function peek(x: any): any
-	while type(x) == "table" and type(x.Get) == "function" do
-		local get: any = x.Get
-		x = get(x)
-	end
-	return x
+-- `itemsOf`'s `use` outside a Computed: what the value holds now.
+local function peek(value: ReadValue<any>): any
+	return value:Get()
 end
 
 -- A row's id in a tab's table.

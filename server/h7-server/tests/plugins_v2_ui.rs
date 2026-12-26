@@ -367,3 +367,45 @@ async fn a_tool_row_decoration_sees_the_call_go_live_then_its_result() {
     .await;
     assert_eq!(text, "tool Write live false result 1 line");
 }
+
+// The keys of the manager's list act on the selected row. A key reads the
+// lists outside a Computed, where the values are the runtime's own and no
+// tables.
+// parity: P-MANAGER-02
+#[tokio::test]
+async fn the_manager_opens_and_turns_off_the_plugin_its_list_selects() {
+    let server = Server::start();
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let run =
+        json!({"type":"command.run","cwd":here,"name":"plugins","args":"installed worktrees"});
+    client.request(run).await.unwrap();
+
+    let state = |state: &'static str| {
+        move |m: &Value| {
+            let tree = tree(m).to_string();
+            tree.contains("worktrees") && tree.contains(state)
+        }
+    };
+    let mut list = view_until(&mut client, "manager/plugins#w", state("official")).await;
+    let view = list["view"].clone();
+    // Again when the list was drawn anew under the key.
+    for (key, opens) in [("enter", "manager/plugin#w"), ("d", "manager/plugins#w")] {
+        loop {
+            let press = json!({"type":"view.event","view":view,"node":[],"event":"key",
+                               "value":key,"rev":list["rev"]});
+            if client.request(press).await.unwrap()["stale"] != true {
+                break;
+            }
+            list = view_until(&mut client, "manager/plugins#w", |_| true).await;
+        }
+        let want = if key == "enter" {
+            "worktrees"
+        } else {
+            "disabled"
+        };
+        view_until(&mut client, opens, state(want)).await;
+    }
+}
