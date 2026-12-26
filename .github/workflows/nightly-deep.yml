@@ -15,9 +15,9 @@ name: Nightly deep
 # A red suite opens or updates the issue "Nightly red: <suite>" (labels
 # `nightly` and `nightly:<suite>`); its next green run closes it, a
 # skipped run never does (nightly_issue.py). An open `nightly` issue
-# blocks the next release. The rotating suites name the crate in the
-# suite (`asan-h7-wire`), so only a green run on the same crate closes
-# the issue of a red one.
+# blocks the next release. The rotating suites pass the crate as the
+# slice (`asan/h7-wire`, issue "Nightly red: asan h7-wire"), so only a
+# green run on the same crate closes the issue of a red one.
 #
 # Mutants: a crate with more than MUTANTS_PER_NIGHT mutants is cut into
 # shards, and each visit of the rotation to that crate tests the next
@@ -518,8 +518,8 @@ jobs:
             exit 1
           fi
           echo "DEFAULT_BRANCH=$branch" >> "$GITHUB_ENV"
-      # The rotating suites carry the crate in the suite's name, so each
-      # crate has its own issue and only its own green run closes it.
+      # The rotating suites pass the crate as the slice, so each crate has
+      # its own issue and only its own green run closes it.
       - name: Summary, and an issue per red suite
         env:
           GH_TOKEN: ${{ github.token }}
@@ -539,9 +539,9 @@ jobs:
           set -euo pipefail
           python .github/scripts/nightly_issue.py --repo "$REPO" --branch "$BRANCH" \
             --default-branch "$DEFAULT_BRANCH" --run-url "$RUN" \
-            --result "deep-plan=$PLAN" --result "asan-$CRATE=$ASAN" --result "tsan-$CRATE=$TSAN" \
-            --result "models=$MODELS" --result "mutants-$MCRATE=$MUTANTS" --result "bench=$BENCH" \
-            --note "mutants-$MCRATE=Shard ${SHARD:-unknown}. Red means the crate's tests fail without a mutant, or the slice ran out."
+            --result "deep-plan=$PLAN" --result "asan/$CRATE=$ASAN" --result "tsan/$CRATE=$TSAN" \
+            --result "models=$MODELS" --result "mutants/$MCRATE=$MUTANTS" --result "bench=$BENCH" \
+            --note "mutants/$MCRATE=Shard ${SHARD:-unknown}. Red means the crate's tests fail without a mutant, or the slice ran out."
       # Missed mutants do not block a release: they go to a to-do issue
       # per crate without the `nightly` label. A human closes it, because
       # a shard with none missed says nothing about the other shards.

@@ -102,7 +102,7 @@ to `run.sh`; move it forward by hand) with `rust-src` and `llvm-tools` (for
 `summary.txt` are a 7-day artifact of the run.
 
 A red job opens or updates the issue for that suite and crate
-(`Nightly red: asan-h7-wire`, labels `nightly` and `nightly:asan-h7-wire`),
+(`Nightly red: asan h7-wire`, labels `nightly` and `nightly:asan`),
 and an open `nightly` issue blocks the next release. Only a green run of
 the same suite on the same crate closes it. Fix the report in the crate (a report whose top frame is
 H7 code is a bug), then rerun the job for that crate by hand: Actions,
