@@ -264,9 +264,9 @@ async fn concurrent_parks_and_sends_on_threads_lose_nothing() {
     parks_and_sends_race(4, 500).await;
 }
 
-/// `senders` tasks each append `each` letters to one address while
+/// `writers` tasks each append `each` letters to one address while
 /// another task parks it in a loop.
-async fn parks_and_sends_race(senders: usize, each: u64) {
+async fn parks_and_sends_race(writers: usize, each: u64) {
     let (fx, store) = start(64);
     let census = fx.census.clone();
     let kernel = Arc::new(fx.kernel);
@@ -284,7 +284,7 @@ async fn parks_and_sends_race(senders: usize, each: u64) {
             parks
         }
     });
-    let senders: Vec<_> = (0..senders)
+    let senders: Vec<_> = (0..writers)
         .map(|_| {
             let (kernel, t) = (kernel.clone(), t.clone());
             tokio::spawn(async move {
@@ -310,7 +310,7 @@ async fn parks_and_sends_race(senders: usize, each: u64) {
         1,
         "never two incarnations of one address at once (decision 10)"
     );
-    let total = u64::try_from(senders).unwrap() * each;
+    let total = u64::try_from(writers).unwrap() * each;
     let raw = store.raw(&t);
     assert_eq!(
         u64::try_from(raw.len()).unwrap(),
