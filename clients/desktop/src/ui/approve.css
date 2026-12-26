@@ -1,0 +1,250 @@
+/* The answers of the cards. After chat.css, which has the cards themselves. */
+
+/* The foot does not shrink: a card that is higher than the window, but for
+   its bars, scrolls inside. `--bars` is what stands around it. */
+.card {
+  --bars: 130px;
+
+  max-height: calc(100vh - var(--bars));
+}
+
+/* The line that the link is down stands under it. */
+.window:not([data-link="connected"]) .card {
+  --bars: 186px;
+}
+
+.card-asked {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* The answers leave the head and a few lines of what is asked. */
+.card-asked + .answers {
+  flex: none;
+  max-height: calc(100vh - var(--bars) - 112px);
+}
+
+/* A part of what is asked is below the fold. Over it: in the layout it would change what fits. */
+.card-more {
+  position: absolute;
+  inset: auto 16px 0;
+  padding: 4px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--color-faint);
+  color: var(--color-look);
+  font-size: var(--text-xs);
+}
+
+.answers {
+  flex: 0 1 auto;
+  min-height: 0;
+  padding: 10px 8px 12px;
+  overflow: hidden auto;
+}
+
+/* What is long scrolls by itself: why an answer did not count, a question's steps and what sends it stay in sight. */
+.card:not([data-kind="trust"]) .answers {
+  display: flex;
+  flex-direction: column;
+}
+
+.card:not([data-kind="trust"]) .answers > * {
+  flex: none;
+}
+
+/* The padding: a row brought into sight is not under the line at its foot. */
+.card .answers > .answers-body {
+  flex: 0 1 auto;
+  min-height: 72px;
+  overflow: hidden auto;
+  scroll-padding-bottom: 26px;
+}
+
+/* It stays at the foot of what scrolls, and takes no room there: that would change what fits. */
+.answers-body > .card-more {
+  position: sticky;
+  bottom: 0;
+  height: 26px;
+  margin: -26px 10px 0;
+  white-space: nowrap;
+}
+
+/* `button`: in the transcript `.answer` is what Claude said. */
+button.answer {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 10px 6px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t1);
+  line-height: 20px;
+}
+
+button.answer:hover:not([aria-disabled="true"]) {
+  background: var(--color-faint);
+}
+
+.answer-n {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--color-faint);
+  color: var(--color-t2);
+  font: var(--text-xs) / 20px var(--font-mono);
+  text-align: center;
+}
+
+.answer-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.answer-note {
+  display: block;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.answer-hint {
+  flex: none;
+  color: var(--color-t2);
+  font: var(--text-xs) / 20px var(--font-mono);
+}
+
+button.answer[data-current] {
+  background: var(--color-selected);
+  color: var(--color-t0);
+  font-weight: 600;
+}
+
+button.answer[data-current] .answer-n {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+button.answer[data-current] .answer-note {
+  color: var(--color-t1);
+  font-weight: 400;
+}
+
+/* It takes no answer yet: just shown, or one is on its way. */
+:is(button.answer, .answer-edit, .answer-buttons .button)[aria-disabled="true"] {
+  opacity: 0.55;
+}
+
+.answer-edit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 6px 10px 2px 6px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.answer-edit:hover:not([aria-disabled="true"]) {
+  color: var(--color-t0);
+}
+
+.answer-field {
+  display: block;
+  padding: 0 10px 10px;
+  color: var(--color-t1);
+  overflow-wrap: anywhere;
+}
+
+.answer-field :is(input, textarea) {
+  display: block;
+  width: 100%;
+  max-height: 40vh;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-t0);
+  font: var(--text-sm) / 20px var(--font-sans);
+  resize: none;
+}
+
+/* The same rules as for what is asked: a command reads in the order it runs. */
+.answer-field .answer-exact {
+  direction: ltr;
+  font-family: var(--font-mono);
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  unicode-bidi: bidi-override;
+}
+
+.answer-field textarea[data-changed] {
+  border-color: var(--color-accent-dim);
+}
+
+.answer-field ::placeholder {
+  color: var(--color-t2);
+}
+
+.answer-name {
+  display: flex;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+.answer-changed {
+  color: var(--color-accent);
+}
+
+.answer-hides {
+  display: block;
+  margin-top: 4px;
+  color: var(--color-look);
+  font-size: var(--text-xs);
+}
+
+.answer-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+}
+
+.card-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 10px 6px 0;
+  font-size: var(--text-xs);
+}
+
+.card-keys .key {
+  margin-right: 4px;
+}
+
+/* Why an answer did not count; what the user did themselves stays quiet. */
+.answer-said {
+  padding: 8px 10px 0;
+  color: var(--color-look);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.answer-said:is([data-kind="sending"], [data-kind="declined"]) {
+  color: var(--color-t2);
+}
+
+.answer-said[data-kind="refused"] {
+  color: var(--color-err);
+}
+
+/* No room for nothing. It is not hidden: a screen reader listens to it. */
+.answer-said:empty {
+  padding: 0;
+}

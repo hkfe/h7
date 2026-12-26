@@ -278,12 +278,60 @@ describe("the plugin", function()
 		expect(w:Front()):toContain("limited · resets 03:00")
 	end)
 
-	it("the Limits tab says when no limit was reported", function()
+	it("the Limits tab says when no limit is known", function()
 		w:Command("/usage")
 		for _ = 1, 4 do
 			w:Press("tab")
 		end
-		expect(w:Front()):toContain("no limits reported yet")
+		expect(w:Front()):toContain("no plan limits known")
+	end)
+
+	local function limitsTab(): string
+		w:Command("/usage")
+		for _ = 1, 4 do
+			w:Press("tab")
+		end
+		return w:Front()
+	end
+
+	it("the Limits tab asks Claude, with no turn needed, and r asks again", function()
+		h.Backends:SetUsage("claude", { Session = 0.25, Weekly = 0.41, Limited = false })
+		local front = limitsTab()
+		expect(front):toMatch("5%-hour .* 25%%")
+		expect(front):toMatch("weekly .* 41%%")
+		h.Backends:SetUsage("claude", { Session = 0.3, Weekly = 0.42, Limited = false })
+		w:Press("r")
+		expect(w:Front()):toMatch("5%-hour .* 30%%")
+	end)
+
+	local function codex(): BackendInfo
+		local info: any = table.clone((h.Backends :: any)._all[1])
+		info.Id, info.Name = "codex", "Codex CLI"
+		return info
+	end
+
+	it("each agent's limits have its name, and one that fails does not hide the other", function()
+		h.Backends:Set(codex())
+		h.Backends:SetUsage("claude", { Session = 0.25, Limited = false })
+		h.Backends:SetUsage("codex", { Session = 1, Limited = true })
+		local front = limitsTab()
+		expect(front):toMatch("Claude Code · 5%-hour .* 25%%")
+		expect(front):toMatch("Codex CLI · 5%-hour .* 100%%")
+		expect(front):toContain("Codex CLI · limited")
+		expect(front).never:toContain("Claude Code · limited")
+		w:Press("esc")
+		h.Backends:SetUsage("codex", "Codex CLI: signed out")
+		front = limitsTab()
+		expect(front):toMatch("Claude Code · 5%-hour .* 25%%")
+		expect(front):toContain("Codex CLI: signed out")
+	end)
+
+	it("a Codex thread's limits are never shown as Claude's", function()
+		h.Backends:Set(codex())
+		h:Session({ Cwd = "/work/b", Backend = "codex" }):Set("Limits", { Session = 0.9, Limited = false })
+		local front = limitsTab()
+		expect(front):toMatch("Codex CLI · 5%-hour .* 90%%")
+		expect(front).never:toContain("Claude Code · 5-hour")
 	end)
 end)
 

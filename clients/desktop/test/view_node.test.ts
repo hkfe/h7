@@ -21,10 +21,10 @@ const size = (d: Drawn): number => all(d).length
 const styleOf = (d: Drawn, text: string) => all(d).find((x) => x.text?.includes(text))?.style
 
 test("what it draws is in the schemas, and each has its own class", () => {
-  expect([...DRAWN].sort()).toEqual(["Badge", "Box", "Column", "KeyHint", "Progress", "Row", "Spacer", "Spinner", "Stack", "Text", "Time"])
+  expect([...DRAWN].sort()).toEqual(Object.keys(SCHEMA.components).sort())
+  const every = { text: "x", keys: [], items: [], at_ms: 1, progress: 0, columns: [], rows: [], tabs: [], selected: "", patch: "", label: "", value: 0, options: [] }
   for (const name of DRAWN) {
-    expect(Object.keys(SCHEMA.components)).toContain(name)
-    expect(top(n(name, { text: "x", keys: [], at_ms: 1, progress: 0 })).class).toBe(`view-${name.toLowerCase()}`)
+    expect(top(n(name, every)).class).toBe(`view-${name.toLowerCase()}`)
   }
 })
 
@@ -119,6 +119,11 @@ test("Box: a border by token, its titles, a background and padding", () => {
   expect(top(n("Box", { border: "none", title: "gone" }, [txt("x")]))).toMatchObject({ style: { padding: "0 0ch" }, children: [{ children: [{ text: "x" }] }] })
 })
 
+test("Box: its titles are in the border's colour, but for one meant for lines", () => {
+  const frame = (border_color: string) => top(n("Box", { title: "Task", border_color }, [])).children[0]!.style?.color
+  expect([frame("accent"), frame("agent_rail"), frame("hair")]).toEqual([colorVar("accent"), colorVar("t3"), colorVar("t3")])
+})
+
 test("Box: under two rows it has no border or titles, only its padding", () => {
   const box = n("Box", { title: "branch" }, [txt("main")])
   for (const one of [top(box, { rows: 1 }), top({ ...box, p: { ...box.p, height: 1 } }), top(n("Box", { height: 3 }, [box])).children[0]!.children[0]!]) {
@@ -179,6 +184,11 @@ test("Spinner: its preset's first frame", () => {
   for (const preset of ["constructor", "pulse", 3]) expect(plain(draw(n("Spinner", { preset })))).toBe("⠋")
 })
 
+test("Spinner and Progress to a screen reader: nothing, and how far it is", () => {
+  expect(top(n("Spinner")).attrs).toEqual({ "aria-hidden": "true" })
+  expect(top(n("Progress", { progress: 0.286, label: "2/7" })).attrs).toEqual({ role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "29", "aria-label": "2/7" })
+})
+
 test("Progress: filled to its share, then its label", () => {
   const bar = (p: Record<string, unknown>) => top(n("Progress", p)).children
   expect(bar({ progress: 0.28, label: "28%" })[0]!.children[0]!.style).toMatchObject({ width: "28%", "background-color": colorVar("meter_on")! })
@@ -191,7 +201,7 @@ test("Progress: filled to its share, then its label", () => {
 
 test("what it does not draw shows its fallback, its own text, or its children's", () => {
   expect(plain(draw(n("Sparkline", { fallback: "▁▃▅▇" })))).toBe("▁▃▅▇")
-  expect(plain(draw(n("Markdown", { text: "# hi" })))).toBe("# hi")
+  expect(plain(draw(n("Markdown", { text: "# hi" }), { components: ["Text"] }))).toBe("# hi")
   expect(fallbackText(n("Fancy", {}, [txt("main"), n("Row", {}, [txt("●3"), txt(""), txt("no", { visible: false })])]))).toBe("main ●3")
   expect(styleOf(draw(n("Fancy", { color: "accent" }, [txt("main")])), "main")).toMatchObject({ color: colorVar("accent")! })
   // A required prop is missing.
@@ -199,8 +209,8 @@ test("what it does not draw shows its fallback, its own text, or its children's"
 })
 
 test("a component the client did not declare falls back; declaring one it cannot draw changes nothing", () => {
-  const tree = n("Row", {}, [n("Box", { fallback: "[box]" }, [txt("inside")]), n("List", { items: [], fallback: "[list]" })])
-  expect(plain(draw(tree, { components: ["Row", "Text", "List"] }))).toBe("[box][list]")
+  const tree = n("Row", {}, [n("Box", { fallback: "[box]" }, [txt("inside")]), n("Gizmo", { items: [], fallback: "[list]" })])
+  expect(plain(draw(tree, { components: ["Row", "Text", "Gizmo"] }))).toBe("[box][list]")
 })
 
 // Hostile trees

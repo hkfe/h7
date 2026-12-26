@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=H7
+Comment={{comment}}
+Exec={{exec}}{{exec_arg}}
+Icon={{icon}}
+StartupWMClass={{exec}}
+Terminal=false
+Categories={{categories}}

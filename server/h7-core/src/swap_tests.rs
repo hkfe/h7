@@ -1246,6 +1246,7 @@ fn agent(id: &str, state: AgentState) -> Agent {
         todos: Vec::new(),
         result: None,
         todo: None,
+        parent: None,
     }
 }
 

@@ -6,10 +6,13 @@
   "scripts": {
     "dev": "tauri dev",
     "dev:page": "vite",
-    "test": "bun test",
+    "dev:mock": "vite --port 5178 --open /dev/",
+    "test": "bun test --isolate",
     "typecheck": "tsc --noEmit -p .",
     "build:page": "vite build",
     "build": "tauri build --no-bundle",
+    "package": "bun scripts/package.ts",
+    "package:check": "bun scripts/check.ts",
     "tauri": "tauri"
   },
   "devDependencies": {
@@ -21,6 +24,8 @@
     "vite-plugin-solid": "^2.11.17"
   },
   "dependencies": {
+    "@fontsource/geist": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1",
     "@tauri-apps/api": "^2.13.0",
     "solid-js": "^1.9.21"
   }
