@@ -149,6 +149,41 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "server.log could not be opened, the log filter is not valid, or an exporter \
               named in H7_TRACE could not start.",
     },
+    // The server binary's codes (h7_server_06::error::codes).
+    ErrorSpec {
+        code: Code::new("h7/server_usage"),
+        title: "h7-server-06 was given arguments it does not know",
+        next: "run h7-server-06 --help for the commands",
+        doc: "The server binary's command line did not parse.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_start"),
+        title: "The server could not start",
+        next: "read the cause; server.log in the home's logs folder has the details",
+        doc: "A part the server needs (store, keys, wire listener, kernel) failed to open.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_old_home"),
+        title: "This home holds H7 0.5 data",
+        next: "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 \
+               release",
+        doc: "The 0.6 server never opens a home a 0.5 server wrote (chats.json or server.lock), \
+              so the two never mix.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/pair_invalid"),
+        title: "The pairing is not valid",
+        next: "give a client name and its 64-hex public key: h7-server-06 pair <name> <key>",
+        doc: "h7-server-06 pair or unpair got a bad name, key, tool list or isolation level, or \
+              clients.toml could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_unencodable"),
+        title: "A message could not be put on the wire",
+        next: "it was logged in server.log; /log h7/server_unencodable shows it, attach those \
+               lines to a bug report",
+        doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
+    },
     ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
