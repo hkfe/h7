@@ -61,7 +61,8 @@ thread says so. A second app started is a second window on the same server.
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
-name beside its title.
+name beside its title there. An open thread's agent stands under the message
+box, Claude Code too.
 
 While a thread's subagents work, a sidebar on the right lists them, each under
 the one that started it, with what it does and how it went; the agents of a

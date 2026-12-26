@@ -506,7 +506,7 @@ async function withCodex(backend: { id: string; name: string } | undefined) {
   return { ...window, mock, side: () => names(".thread", ".thread-title"), home: () => names(".recent .button-row", ".recent-title"), picker: () => names(".picker-row", ".picker-title") }
 }
 
-test("the sidebar, the home screen, the chats and the top bar name the agent that is not Claude Code, once for each thread", async () => {
+test("the sidebar, the home screen, the chats and the open thread name the agent that is not Claude Code, once for each thread", async () => {
   const w = await withCodex({ id: "codex", name: "Codex" })
   const all = { one: "Codex", two: undefined, three: "Codex", four: undefined }
   expect(w.side()).toEqual(all)
@@ -523,11 +523,11 @@ test("the sidebar, the home screen, the chats and the top bar name the agent tha
   w.press("Escape")
   await w.open("s1")
   await w.settle()
-  expect(w.text(".topbar .backend")).toBe("Codex")
+  // The open thread's is under the box, and not in the top bar as well.
   expect(w.text(".under-agent")).toBe("Codex")
+  expect(w.has(".topbar .backend")).toBe(false)
   await w.open("s2")
   await w.settle()
-  expect(w.has(".topbar .backend")).toBe(false)
   // Under the box it is said of Claude Code too.
   expect(w.text(".under-agent")).toBe("Claude Code")
 })
@@ -539,10 +539,10 @@ test("when another agent takes over the thread, every place says so at once", as
   await w.settle()
   w.mock.update("s2", { backend: { id: "own", name: "Ours" } })
   await w.settle()
-  expect([w.side().two, w.picker().two, w.text(".topbar .backend"), w.text(".under-agent")]).toEqual(["Ours", "Ours", "Ours", "Ours"])
+  expect([w.side().two, w.picker().two, w.text(".under-agent")]).toEqual(["Ours", "Ours", "Ours"])
   w.mock.update("s2", { backend: undefined })
   await w.settle()
-  expect([w.side().two, w.picker().two, w.has(".topbar .backend")]).toEqual([undefined, undefined, false])
+  expect([w.side().two, w.picker().two, w.text(".under-agent")]).toEqual([undefined, undefined, "Claude Code"])
 })
 
 test("a server that names no agent changes nothing in the window", async () => {
