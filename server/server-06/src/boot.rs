@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use h7_config::Config;
 use h7_errors::{BUILTIN, Registry};
-use h7_trace::{LogRotation, TraceGuard, TraceSettings};
+use h7_trace::LogRotation;
+use h7_trace::setup::{TraceGuard, TraceSettings};
 
 use crate::error::ServerError;
 
@@ -20,6 +21,17 @@ pub struct Booted {
     pub log_dir: PathBuf,
     /// Keeps the log writer alive; `None` when tracing was not asked for.
     pub guard: Option<TraceGuard>,
+}
+
+impl std::fmt::Debug for Booted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Booted")
+            .field("home", &self.home)
+            .field("config", &self.config)
+            .field("log_dir", &self.log_dir)
+            .field("tracing", &self.guard.is_some())
+            .finish()
+    }
 }
 
 /// The `--home` argument, else `h7_config::h7_home()`.
@@ -67,7 +79,7 @@ pub fn boot(home: &Path, tracing: bool) -> Result<Booted, ServerError> {
         let settings = TraceSettings::new(log_dir.clone(), rotation)
             .with_env()
             .map_err(|e| ServerError::Coded(e.into()))?;
-        Some(h7_trace::init(&settings).map_err(|e| ServerError::Coded(e.into()))?)
+        Some(h7_trace::setup::init(&settings).map_err(|e| ServerError::Coded(e.into()))?)
     } else {
         None
     };
