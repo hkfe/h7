@@ -83,6 +83,7 @@ fn handshake_msg() -> impl Strategy<Value = Vec<u8>> {
                     code: text,
                     detail: features.join(","),
                     refuser_lacks: a.is_multiple_of(2),
+                    message: features.join(" "),
                 }),
             };
             pb::HandshakeMsg { msg: Some(msg) }.encode_to_vec()
@@ -237,6 +238,7 @@ fn write_fuzz_seeds() {
             code: "h7/wire_feature_missing".into(),
             detail: "x.req".into(),
             refuser_lacks: true,
+            message: String::new(),
         }),
     ];
     let dir = repo().join("devtools/fuzz/seeds/wire_handshake_msg");
