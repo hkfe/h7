@@ -28,8 +28,10 @@ h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
 h7-errors.workspace = true
+h7-test-support.workspace = true
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

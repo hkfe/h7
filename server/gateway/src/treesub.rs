@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use h7_kernel::{AddrPattern, Address};
 use h7_statetree::image::Mark;
+use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::{Change, StateTree, View};
 
 /// What a client asks for when it opens a tree subscription.
@@ -71,6 +72,8 @@ pub struct TreeSub {
     keep_after: HashMap<Address, u64>,
     /// Threads reset on the client: resend everything they sourced.
     resend: HashSet<Address>,
+    /// Nodes the resume header removes that exist again: resend them whole.
+    renew: HashSet<Address>,
     /// The header of the first batch (full or resume).
     pending: Option<TreeBatch>,
     /// Threads that sourced something since the last marks went out.
@@ -102,6 +105,7 @@ impl TreeSub {
             resume: false,
             keep_after: HashMap::new(),
             resend: HashSet::new(),
+            renew: HashSet::new(),
             pending: None,
             touched: HashSet::new(),
         };
@@ -119,6 +123,13 @@ impl TreeSub {
                     // reset would leave behind, so resend everything.
                     resume = false;
                     break;
+                }
+                // A mark below the thread's fork head is still on the
+                // chain, but the client may hold values of the dropped
+                // branch past it: reset the thread like an invalid mark.
+                if tree.fork_head(t) > m.seq {
+                    sub.resend.insert(t.clone());
+                    continue;
                 }
                 // Not `touched`: a thread gets a mark only when it sourced
                 // something sent under the pattern, so marks never leak the
@@ -148,6 +159,14 @@ impl TreeSub {
             header
                 .changes
                 .extend(tree.tombstones_where(&sub.pattern, View::Client, &|t| !marked(t)));
+            // A header removal of a node that exists again (created since
+            // by a thread whose mark is kept) drops it on the client: resend
+            // every property of such a node.
+            for c in &header.changes {
+                if tree.exists(c.addr()) {
+                    sub.renew.insert(c.addr().clone());
+                }
+            }
             sub.resume = true;
             sub.pending = Some(header);
         } else {
@@ -162,6 +181,7 @@ impl TreeSub {
         self.resume = false;
         self.keep_after.clear();
         self.resend.clear();
+        self.renew.clear();
         self.touched.clear();
         self.pending = Some(TreeBatch {
             full: true,
@@ -224,10 +244,12 @@ impl TreeSub {
         match &self.phase {
             Phase::Initial { from } => {
                 let mut from = from.clone();
-                let (keep_after, resend, resume) = (&self.keep_after, &self.resend, self.resume);
+                let (keep_after, resend, renew, resume) =
+                    (&self.keep_after, &self.resend, &self.renew, self.resume);
                 let mut keep = |c: &Change| match c.src() {
                     None => true,
                     Some(_) if !resume => true,
+                    Some(_) if renew.contains(c.addr()) => true,
                     Some(s) if resend.contains(&s.thread) => true,
                     Some(s) => keep_after.get(&s.thread).is_none_or(|seq| s.seq > *seq),
                 };
