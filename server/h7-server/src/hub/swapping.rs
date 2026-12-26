@@ -19,7 +19,7 @@ use h7_core::swap::{
 use h7_core::{AllExtras, ChatExtras, ChatSummary, Scope, Session, Snapshot, Transition};
 use h7_protocol::{ErrorCode, Event};
 
-use super::{Failure, Hub, Live, Log, carried_mode, now_ms, settle_deltas};
+use super::{Failure, Hub, Listed, Live, Log, carried_mode, now_ms, settle_deltas};
 use crate::kept::{Kept, KeptPending, KeptSwap};
 use crate::plugins::{Shown, TrustFor};
 use crate::{events, handoff, log};
@@ -363,58 +363,95 @@ impl Hub {
         Ok((session, transcript))
     }
 
-    /// The chats of `scope`: Claude's, and the closed threads only H7 keeps
-    /// ([`Hub::closed_chats`]); this folder's first, each group newest
-    /// first, the pinned ones before all.
+    /// The chats of `scope`: Claude's, and those only H7 can list
+    /// ([`Hub::own_chats`]); this folder's first, each group newest first,
+    /// the pinned ones before all.
     ///
     /// A thread that changed agent is one chat, whatever chats its agents
-    /// have of it: those it had before are left out, and the one it is on
-    /// has the thread's title. Closed, its own row takes the place of
-    /// Claude's.
-    pub fn chats(&self, scope: &Scope) -> Vec<(ChatSummary, ChatExtras)> {
-        let mut listed = self.core.chats(scope.clone());
-        let hidden = self.earlier_chats();
-        let closed = self.closed_chats(scope);
-        let replaced: BTreeSet<&str> = closed.iter().map(|(c, _)| c.id.as_str()).collect();
-        listed.retain(|(c, _)| !hidden.contains(&c.id) && !replaced.contains(c.id.as_str()));
-        let titles: BTreeMap<String, String> = (self.state().sessions.values())
-            .filter(|live| live.snapshot.swap.is_some())
-            .filter_map(|live| Some((live.naming.chat_id.clone()?, live.sent.title.clone())))
-            .filter(|(_, title)| !title.is_empty())
+    /// have of it: those it had before are left out, and its own row takes
+    /// the place of Claude's.
+    pub fn chats(&self, scope: &Scope) -> Vec<Listed> {
+        let claude = self.core.chats(scope.clone());
+        self.catch_up(&claude);
+        let (own, hidden) = self.own_threads();
+        let own = self.own_rows(own, scope);
+        let replaced: BTreeSet<&str> = own.iter().map(|(c, ..)| c.id.as_str()).collect();
+        let mut listed: Vec<Listed> = (claude.into_iter())
+            .filter(|(c, _)| !hidden.contains(&c.id) && !replaced.contains(c.id.as_str()))
+            .map(|(c, e)| (c, e, None))
             .collect();
-        for (chat, _) in &mut listed {
-            if let Some(title) = titles.get(&chat.id) {
-                chat.title = title.clone();
-            }
-        }
-        if !closed.is_empty() {
-            listed.extend(closed);
-            listed.sort_by(|(a, _), (b, _)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
-            listed.sort_by_key(|(_, e)| !e.pinned);
+        if !own.is_empty() {
+            listed.extend(own);
+            listed
+                .sort_by(|(a, ..), (b, ..)| b.here.cmp(&a.here).then(b.modified.cmp(&a.modified)));
+            listed.sort_by_key(|(_, e, _)| !e.pinned);
         }
         listed
     }
 
-    /// The chats that are only a part of a thread that changed agent, held
-    /// or closed: none that a thread is on.
-    pub(super) fn earlier_chats(&self) -> BTreeSet<String> {
+    /// The threads take over what became of their chats outside H7, in a
+    /// `claude` of the user's: the name it has there, and when it last
+    /// changed, for one that sleeps here.
+    fn catch_up(&self, listed: &[(ChatSummary, ChatExtras)]) {
+        let chats: BTreeMap<&str, _> = listed.iter().map(|c| (c.0.id.as_str(), c)).collect();
+        for (id, live) in self.state().sessions.iter_mut() {
+            let chat = (live.naming.chat_id.as_deref()).and_then(|id| chats.get(id));
+            // One that changed agent has a title of its own.
+            let Some((chat, _)) = chat.filter(|_| live.snapshot.swap.is_none()) else {
+                continue;
+            };
+            if let Some(given) = &chat.given {
+                // `listed` was read before this lock: a name the user gave
+                // since stays, and any but an automatic one.
+                if std::mem::take(&mut live.naming.automatic) {
+                    live.naming.name = None;
+                }
+                live.naming.claude_title = Some(given.clone());
+            }
+            let written = (chat.modified.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |at| at.as_millis() as u64);
+            // `claude` writes a little after its turn is over.
+            let known = live.sent.since_ms.unwrap_or(0) + 60_000;
+            if live.snapshot.asleep() && written > known {
+                live.written_ms = Some(written);
+            }
+            super::update(id, live, None);
+        }
+    }
+
+    /// The threads [`Hub::own_chats`] lists, and the chats that are only a
+    /// part of a thread that changed agent, held or closed: none that a
+    /// thread is on. All from one moment, so a thread that is closed,
+    /// reopened or changes agent meanwhile is still one chat.
+    pub(super) fn own_threads(&self) -> (Vec<OwnChat>, BTreeSet<String>) {
         let mut chats = BTreeSet::new();
         let mut on = BTreeSet::new();
         // The memory lock comes first, as in `save`.
         let memory = self.memory();
+        let state = self.state();
         for thread in &memory.closed_threads {
             on.insert(thread.chat_id.clone());
             if thread.swap.is_some() {
                 chats.extend(thread.aliases.iter().cloned());
             }
         }
-        for live in self.state().sessions.values() {
+        for live in state.sessions.values() {
             on.extend(live.naming.chat_id.clone());
             if live.snapshot.swap.is_some() {
                 chats.extend(live.aliases.iter().cloned());
             }
         }
-        &chats - &on
+        let held: BTreeSet<&String> = (state.sessions.values())
+            .flat_map(|live| live.naming.chat_id.iter().chain(&live.aliases))
+            .collect();
+        let closed = (memory.closed_threads.iter().rev())
+            .filter(|t| !held.contains(&t.chat_id))
+            .map(OwnChat::closed);
+        let own = (state.sessions.values())
+            .filter_map(OwnChat::open)
+            .chain(closed)
+            .collect();
+        (own, &chats - &on)
     }
 }
 
@@ -445,14 +482,63 @@ pub(super) fn kept_transcript(thread: &Kept) -> Vec<Arc<Event>> {
     transcript
 }
 
-/// H7's extras of closed `thread`: those of its chat, or of one it had
-/// before if they did not move yet (see [`Hub::follow_chat`]).
-pub(super) fn extras_of(thread: &Kept, extras: &AllExtras) -> ChatExtras {
-    let earlier = thread.aliases.iter().filter(|_| thread.swap.is_some());
-    std::iter::once(&thread.chat_id)
-        .chain(earlier)
-        .find_map(|chat| extras.get(chat).cloned())
-        .unwrap_or_default()
+/// What H7 knows of a chat it lists itself (see [`Hub::own_chats`]).
+pub(super) struct OwnChat {
+    pub chat_id: String,
+    /// The chats a thread that changed agent had before.
+    earlier: Vec<String>,
+    /// Its title without a name given in H7.
+    pub title: Option<String>,
+    pub cwd: PathBuf,
+    /// When it last became busy or idle, or was closed (Unix ms).
+    pub since_ms: u64,
+    /// The agent it runs on: a pending swap's target, as its record says
+    /// (see [`super::backend_tag`]).
+    pub backend: String,
+    pub backend_name: Option<String>,
+    pub transcript_file: Option<String>,
+}
+
+impl OwnChat {
+    /// That of open thread `live`: none while it has no chat, or if it is
+    /// Claude's alone.
+    fn open(live: &Live) -> Option<OwnChat> {
+        let on = &live.snapshot;
+        if on.backend == DEFAULT && on.swap.is_none() {
+            return None;
+        }
+        Some(OwnChat {
+            chat_id: live.naming.chat_id.clone()?,
+            earlier: (on.swap.as_ref()).map_or_else(Vec::new, |_| live.aliases.clone()),
+            title: (live.naming.claude_title.clone()).or_else(|| live.first_user.clone()),
+            cwd: on.status.cwd.clone(),
+            since_ms: live.sent.since_ms.unwrap_or_default(),
+            backend: on.backend.clone(),
+            backend_name: Some(on.backend_name.clone()),
+            transcript_file: None,
+        })
+    }
+
+    fn closed(thread: &Kept) -> OwnChat {
+        OwnChat {
+            chat_id: thread.chat_id.clone(),
+            earlier: (thread.swap.as_ref()).map_or_else(Vec::new, |_| thread.aliases.clone()),
+            title: thread.title.clone(),
+            cwd: thread.cwd.clone(),
+            since_ms: thread.since_ms.unwrap_or_default(),
+            backend: thread.runs_on().0.into(),
+            backend_name: None,
+            transcript_file: thread.transcript_file.clone(),
+        }
+    }
+
+    /// H7's extras of it: those of its chat, or of one it had before if
+    /// they did not move yet (see [`Hub::follow_chat`]).
+    pub fn extras(&self, extras: &AllExtras) -> ChatExtras {
+        (std::iter::once(&self.chat_id).chain(&self.earlier))
+            .find_map(|chat| extras.get(chat).cloned())
+            .unwrap_or_default()
+    }
 }
 
 /// What a record says of the agents of a thread, all from one snapshot.

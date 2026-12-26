@@ -1,0 +1,35 @@
+# An open Codex thread is in the chat list once it has a chat, with its
+# agent; renamed, every window hears of it with the agent too.
+name = "codex-chat-list"
+# Codex starts only in a folder the user trusted.
+trust_work = true
+
+[config]
+default_backend = "codex"
+backends = { codex = { enabled = true }, gemini = { enabled = false } }
+plugins = { disabled = ["autotitle"] }
+
+[[step]]
+send = { type = "session.open", cwd = "$WORK" }
+expect = { type = "ok", result = { session = { session_id = "*", backend = { id = "codex", name = "Codex CLI" } } } }
+save = { sid = "result.session.session_id" }
+
+[[step]]
+send = { type = "session.send", session_id = "$sid", text = "ping" }
+
+[[step]]
+expect = { type = "event", session_id = "$sid", event = { kind = "turn_ended" } }
+
+[[step]]
+send = { type = "chats.list", cwd = "$WORK", scope = "here" }
+expect = { type = "ok", result = { chats = [{ id = "*", title = "ping", backend = { id = "codex", name = "Codex CLI" } }] } }
+expect_absent = ["result.chats.1"]
+
+[[step]]
+send = { type = "command.run", session_id = "$sid", cwd = "$WORK", name = "rename", args = "Mine" }
+
+[[step]]
+expect = { type = "chats_changed", chat = { title = "Mine", backend = { id = "codex" } } }
+
+[assert]
+never = [{ type = "error" }]

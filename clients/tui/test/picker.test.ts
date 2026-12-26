@@ -30,6 +30,52 @@ test("a chat's H7 name replaces its title in the filter", () => {
   expect(picker.visible().length).toBe(1)
 })
 
+const codex = { id: "codex", name: "Codex" }
+
+test("the filter finds the chats of another agent by its name", () => {
+  const picker = chatPicker([chat("a1", "Fix login"), { ...chat("b2", "Plan release"), backend: codex }])
+  for (const c of "codex") picker.typeChar(c)
+  expect(picker.visible().map((c) => c.id)).toEqual(["b2"])
+})
+
+/** The picker's rows for `chats`, `columns` wide, without the box. */
+const chatRows = (chats: Chat[], columns: number) => {
+  const rows = pickerBox({ kind: "chats", picker: chatPicker(chats) }, "/work/demo", columns).map((row) => plain(row))
+  for (const row of rows) expect(width(row)).toBe(columns)
+  return rows.slice(1, -1).map((row) => row.slice(2, -2))
+}
+
+test("a chat says which agent it runs on after its title; a Claude Code one says nothing", () => {
+  const rows = chatRows([chat("a1", "Fix login"), { ...chat("b2", "Plan release"), backend: codex, pinned: true }], 80)
+  expect(rows[0]).toMatch(/^❯ Fix login {2,}here +now ?$/)
+  expect(rows[1]).toMatch(/^ {2}Plan release · Codex · pinned {2,}here +now ?$/)
+})
+
+test("in a narrow window the title gives way to the agent, and the columns stay in line", () => {
+  const long = "Rewrite the parser so that nested arrays work"
+  const wide = "解析器を書き直して入れ子の配列を直す"
+  const plainChat = chat("a1", "Fix")
+  for (const columns of [80, 60, 50]) {
+    const rows = chatRows([plainChat, { ...chat("b2", long), backend: codex }, { ...chat("c3", wide), backend: codex }], columns)
+    // The folder starts at the same cell on each row.
+    const at = rows.map((row) => width(row.slice(0, row.indexOf("here"))))
+    expect(at).toEqual([at[0]!, at[0]!, at[0]!])
+    if (columns < 80) expect(rows[1]).toMatch(/^ {2}Rewrite.*… · Codex +here/)
+    expect(rows[2]).toMatch(/^ {2}解析.* · Codex +here/)
+  }
+  // No room for four cells of title and three letters of a name: the title only.
+  const [tight] = chatRows([{ ...chat("b2", long), backend: codex }], 38)
+  expect(tight).toMatch(/^❯ Rewri… +here +now ?$/)
+})
+
+test("a long agent name is cut, by its width", () => {
+  const named = (name: string) => ({ ...chat("a1", "Fix login"), backend: { id: "custom", name } })
+  const rows = chatRows([named("My very own coding agent for work"), named("とても長い名前のエージェント"), named("two\nlines")], 80)
+  expect(rows[0]).toMatch(/^❯ Fix login · My very own cod… +here/)
+  expect(rows[1]).toMatch(/^ {2}Fix login · とても長い名前… +here/)
+  expect(rows[2]).toMatch(/^ {2}Fix login · twolines +here/)
+})
+
 test("ages are short words", () => {
   const now = Date.now()
   expect(ago(now - 20_000, now)).toBe("now")

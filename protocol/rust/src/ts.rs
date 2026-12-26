@@ -33,6 +33,7 @@ fn generate() -> String {
         ServerMessage::decl(&cfg),
         Event::decl(&cfg),
         UiPiece::decl(&cfg),
+        BackendTag::decl(&cfg),
         Chat::decl(&cfg),
         SessionInfo::decl(&cfg),
         Background::decl(&cfg),

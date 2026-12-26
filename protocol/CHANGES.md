@@ -146,6 +146,10 @@ behaviour within a protocol is gated by a capability a client declares
   (`agents.threads`). Its `key` may be a chord, keys split by one space
   (`ctrl+space t`): the client sends the whole chord as the key. Older
   clients ignore `action` and never match a chord.
+- `backend` (`{id, name}`) on a chat of `chats.list` and `chats_changed`,
+  and on a session's record: the agent CLI it runs on, absent for Claude
+  Code. `chats.list` also has the open threads of the other agents, which
+  it left out. Older clients ignore the field.
 
 ## 7
 

@@ -636,6 +636,77 @@ async fn a_dormant_thread_keeps_its_last_activity_across_a_restart() {
     }
 }
 
+// A chat used in the user's own `claude` kept the title autotitle gave it
+// over the name the user gave it there, and the time H7 last ran it.
+#[tokio::test]
+async fn a_dormant_thread_takes_the_name_and_time_its_chat_got_in_claude() {
+    let mut server = Server::start();
+    let here = server.folder("here", "resume.jsonl");
+    let chats = ["c-auto", "c-mine", "c-plain"];
+    for chat in chats {
+        stored_chat_as(&server, &here, chat);
+    }
+    let project = (server.claude_dir().join("projects")).join(project_key(&here));
+    for chat in ["c-auto", "c-mine"] {
+        let file = project.join(format!("{chat}.jsonl"));
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"Given in Claude\"}\n");
+        fs::write(&file, text).unwrap();
+    }
+    fs::write(
+        server.home.join("chats.json"),
+        json!({
+            "c-auto": {"name":"I can't open those","named_by":"autotitle","pinned":true},
+            "c-mine": {"name":"Given in H7","named_by":"chats"},
+            "c-plain": {"name":"A fine title","named_by":"autotitle"},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let kept: Vec<_> = (chats.iter())
+        .map(|c| json!({"id":format!("s1-{c}"),"chat_id":c,"cwd":here,"since_ms":1_700_000_000_000u64}))
+        .collect();
+    restart_with(&mut server, json!(kept));
+    let mut client = server.client().await;
+    let listed = client
+        .request(json!({"type":"chats.list","cwd":here,"scope":"here"}))
+        .await
+        .unwrap();
+    let names = |list: &[Value], id: &str| -> Vec<String> {
+        (chats.iter())
+            .map(|c| {
+                let one = list.iter().find(|s| s[id] == **c).unwrap();
+                (one["name"].as_str().or(one["title"].as_str()))
+                    .unwrap()
+                    .into()
+            })
+            .collect()
+    };
+    let wanted = ["Given in Claude", "Given in H7", "A fine title"];
+    assert_eq!(names(listed["chats"].as_array().unwrap(), "id"), wanted);
+    let held = sessions(&mut client).await;
+    assert_eq!(names(&held, "chat_id"), wanted);
+    for thread in &held {
+        assert!(
+            thread["since_ms"].as_u64() > Some(1_700_000_000_000),
+            "{thread}"
+        );
+        assert_eq!(thread["dormant"], true);
+    }
+    // Only the automatic name went, not the pin.
+    let text = fs::read_to_string(server.home.join("chats.json")).unwrap();
+    let extras: Value = serde_json::from_str(&text).unwrap();
+    assert!(extras["c-auto"]["name"].is_null(), "{text}");
+    assert_eq!(extras["c-auto"]["pinned"], true);
+    // While the file cannot be read, the threads keep the names they have.
+    fs::write(server.home.join("chats.json"), "{,}").unwrap();
+    client
+        .request(json!({"type":"chats.list","cwd":here,"scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(names(&sessions(&mut client).await, "chat_id"), wanted);
+}
+
 /// A protocol-7 window, `instance` its own: it reads the queue (a
 /// protocol-6 client gets none).
 async fn window(server: &Server, instance: &str) -> Client {
