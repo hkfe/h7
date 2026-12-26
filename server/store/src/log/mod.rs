@@ -413,14 +413,15 @@ impl LogStore {
     /// `TooLarge` when the thread's address is too long for a log header:
     /// no sync could ever write such a thread, so its tail would stay dirty.
     pub async fn append(&self, thread: &Address, e: NewEntry) -> Result<Appended, StoreError> {
-        let t = self.inner.thread(thread);
-        let address_len = usize::try_from(t.first - frame::header_len("")).unwrap_or(usize::MAX);
+        // Checked before `thread()`, so a refused address leaves no entry.
+        let address_len = thread.to_string().len();
         if u16::try_from(address_len).is_err() {
             return Err(StoreError::TooLarge {
                 size: address_len,
                 max: usize::from(u16::MAX),
             });
         }
+        let t = self.inner.thread(thread);
         let st = self.inner.load(&t).await?;
         let out = {
             let mut s = lock(st);

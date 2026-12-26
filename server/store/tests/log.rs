@@ -679,4 +679,6 @@ async fn a_thread_whose_address_cannot_head_a_log_refuses_appends() {
     s.flush_all().await.unwrap();
     assert_eq!(s.head(&a).await.unwrap().0, 0);
     assert!(!s.path_for(&a).exists());
+    assert!(!s.is_loaded(&a));
+    assert_eq!(s.loaded_threads(), 0);
 }

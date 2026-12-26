@@ -3,9 +3,10 @@
 //! `src/log/sync.rs`. It runs only in the nightly job:
 //!
 //! ```text
-//! RUSTFLAGS="--cfg shuttle" CARGO_TARGET_DIR=target-shuttle \
-//!     cargo test -p h7-store --test syncer_model --release
+//! RUSTFLAGS="--cfg shuttle" cargo test --release -p h7-store -- shuttle
 //! ```
+//!
+//! Every test name starts with `shuttle_`, so that filter finds them.
 //!
 //! `H7_SHUTTLE_ITERS` sets the iterations per scheduler (default 10 000
 //! random plus 10 000 PCT per model).
@@ -36,7 +37,7 @@
 //!    (a current-thread runtime blocked in a reopen), so the reopen gets
 //!    the `LOCK`. [`Gate`] freezes the async side to check this.
 //!
-//! `old_protocol_holds_the_store_across_await` runs the protocol as it was
+//! `shuttle_old_protocol_holds_the_store_across_await` runs the protocol as it was
 //! before the fix (the syncer and its tasks held a strong `Arc<Inner>`
 //! across `sync_many(..).await`) and expects shuttle to find the deadlock:
 //! the reopen waits for a `LOCK` only a frozen task can release. That is
@@ -506,28 +507,28 @@ fn drop_mid_pass(protocol: Protocol) {
 }
 
 #[test]
-fn durability_random() {
+fn shuttle_durability_random() {
     shuttle::check_random(|| durability(Protocol::Weak), iters());
 }
 
 #[test]
-fn durability_pct() {
+fn shuttle_durability_pct() {
     shuttle::check_pct(|| durability(Protocol::Weak), iters(), 3);
 }
 
 #[test]
-fn drop_mid_pass_random() {
+fn shuttle_drop_mid_pass_random() {
     shuttle::check_random(|| drop_mid_pass(Protocol::Weak), iters());
 }
 
 #[test]
-fn drop_mid_pass_pct() {
+fn shuttle_drop_mid_pass_pct() {
     shuttle::check_pct(|| drop_mid_pass(Protocol::Weak), iters(), 3);
 }
 
 /// The old protocol keeps invariants 1 to 3 ...
 #[test]
-fn old_protocol_durability_random() {
+fn shuttle_old_protocol_durability_random() {
     shuttle::check_random(|| durability(Protocol::Old), iters() / 10);
 }
 
@@ -535,6 +536,6 @@ fn old_protocol_durability_random() {
 /// that a frozen syncer task holds.
 #[test]
 #[should_panic(expected = "deadlock")]
-fn old_protocol_holds_the_store_across_await() {
+fn shuttle_old_protocol_holds_the_store_across_await() {
     shuttle::check_pct(|| drop_mid_pass(Protocol::Old), iters(), 3);
 }
