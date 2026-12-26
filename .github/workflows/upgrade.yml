@@ -6,8 +6,9 @@ name: Upgrade smoke
 # then fast-forwards to this commit, and the old updater must build it
 # clean. Not required and not in the `ci` gate: it takes two release builds
 # per OS. Release layer: it runs on pull requests into staging or master
-# that change the build or the updater, and from Run workflow. After v0.3.0, add `from: v0.3.0` to the matrix and keep
-# v0.2.1 for as long as old-layout installs are supported.
+# that change the build or the updater, and from Run workflow. After
+# v0.3.0, add `from: v0.3.0` to the matrix and keep v0.2.1 for as long as
+# old-layout installs are supported.
 
 on:
   pull_request:
