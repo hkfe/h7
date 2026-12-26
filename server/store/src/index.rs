@@ -513,7 +513,7 @@ mod tests {
         // A row of a future version (seq 5) and a damaged row.
         let mut future = encode_row(&row("h7://o/n/thread/bad", 5));
         future[0] = 2;
-        let tx = ix.db.begin_write().unwrap();
+        let tx = ix.db.as_ref().unwrap().begin_write().unwrap();
         {
             let mut t = tx.open_table(THREADS).unwrap();
             t.insert("h7://o/n/thread/bad", future.as_slice()).unwrap();
