@@ -40,3 +40,4 @@ The `testkit` profile runs the `testkit`, `crash` and `chaos_*` test binaries (C
 - Temporary files left: a write was under way; check with `file_is_whole` mid-run and `home_is_sound` only after a start or a stop.
 
 Write the failing chaos test first, show it fails for the reported reason, then fix the code.
+For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.
