@@ -26,7 +26,9 @@ doc = """
 One user choice: effort, mode, model, permission mode, a setting or a plugin
 setting. Values are strings: for choice, a Choice.value; for toggle, "true" or
 "false"; for text, the text; for number, a decimal. `source` is "builtin",
-"plugin:<name>" or "provider:<id>". All wording comes from the server."""
+"plugin:<name>" or "provider:<id>". All wording comes from the server.
+Permission mode is a provider Option on Model.options, like effort and mode,
+and a thread's pick of it is kept in Selection.options."""
 
 [types.Option.fields]
 id = { n = 1, type = "string", doc = "Unique within its list; the key in Selection.options and in set." }
@@ -47,10 +49,10 @@ doc = "One command a person can run from a client."
 name = { n = 1, type = "string", doc = "What the person types, without the leading slash." }
 description = { n = 2, type = "string", doc = "One line on what it does." }
 args_hint = { n = 3, type = "string", doc = "A short hint for its arguments; may be empty." }
-source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<name>." }
+source = { n = 4, type = "string", doc = "Who offers it: builtin, plugin:<name> or skill:<provider> (any command a backend reports)." }
 
 [calls.select]
-doc = "Picks a thread's provider, model and model options. Omitted parts keep their current value."
+doc = "Picks a thread's provider, model and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again."
 args = { thread = { n = 1, type = "address" }, provider = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, options = { n = 4, type = "map<string, string>" } }
 requires = { tool = "catalog:select" }
 errors = ["h7/catalog_unknown_option", "h7/catalog_bad_value", "h7/catalog_disabled"]
@@ -85,6 +87,7 @@ The machine's catalog, at h7://<owner>/<node>/catalog/main. The server
 always writes a whole list (no partial merges)."""
 path = "catalog/{id}"
 visibility = "replicated"
+children = ["Provider"]
 
 [nodes.Catalog.props]
 commands = { n = 1, type = "list<Command>", visibility = "replicated", doc = "Every command, builtin, plugin and skill ones together." }
@@ -96,6 +99,7 @@ One provider, at h7://<owner>/<node>/catalog/main/provider/<id>. The server
 always writes a whole list (no partial merges)."""
 path = "provider/{id}"
 visibility = "replicated"
+children = ["Model"]
 
 [nodes.Provider.props]
 label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
@@ -107,21 +111,27 @@ order = { n = 4, type = "u32", visibility = "replicated", doc = "Display positio
 doc = """
 One model of a provider, at h7://<owner>/<node>/catalog/main/provider/<id>/model/<m>,
 filled from the real provider. The server always writes a whole list (no
-partial merges)."""
+partial merges). A model the provider hides is still written, with hidden set:
+clients leave it out of pickers but still show it when a thread has it."""
 path = "model/{id}"
 visibility = "replicated"
 
 [nodes.Model.props]
 label = { n = 1, type = "string", visibility = "replicated", doc = "What the person sees." }
 help = { n = 2, type = "string", visibility = "replicated", doc = "One line on the model; may be empty." }
-options = { n = 3, type = "list<Option>", visibility = "replicated", doc = "Its options, such as effort and mode." }
+options = { n = 3, type = "list<Option>", visibility = "replicated", doc = "Its options, such as effort, mode and permission mode. Option.value is unset here: a thread's current value lives only in Selection.options, and default is what applies when the thread sets none." }
 default = { n = 4, type = "bool", visibility = "replicated", doc = "Whether it is the provider's default model." }
 order = { n = 5, type = "u32", visibility = "replicated", doc = "Display position among the provider's models, lowest first." }
+hidden = { n = 6, type = "bool", visibility = "replicated", doc = "Whether the provider hides it from pickers." }
+images = { n = 7, type = "bool", visibility = "replicated", doc = "Whether it accepts images." }
+context_window = { n = 8, type = "u32?", visibility = "replicated", doc = "Its context window in tokens, when the provider says." }
 
 [nodes.Selection]
 doc = """
 A thread's current pick, at h7://<owner>/<node>/thread/<id>/selection/current.
-The server always writes a whole list (no partial merges)."""
+The server always writes a whole list (no partial merges). Its parent Thread
+node belongs to the thread service: thread.toml must list catalog.Selection in
+its children once cross-service children are supported."""
 path = "selection/{id}"
 visibility = "replicated"
 
