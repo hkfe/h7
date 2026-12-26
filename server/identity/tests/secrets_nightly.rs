@@ -177,7 +177,6 @@ fn capture_panic(f: impl FnOnce()) -> (String, String) {
 // ---------------------------------------------------------------------
 
 #[test]
-#[ignore = "nightly"]
 fn debug_of_key_types_never_shows_the_secret() {
     let c = key_canary();
     let home = tempfile::tempdir().unwrap();
@@ -217,7 +216,6 @@ fn write_key_file(store: &KeyStore, kind: KeyKind, name: &str, bytes: &[u8]) -> 
 }
 
 #[test]
-#[ignore = "nightly"]
 fn identity_errors_from_corrupt_key_files_are_clean() {
     let c = key_canary();
     let home = tempfile::tempdir().unwrap();
@@ -269,7 +267,6 @@ fn identity_errors_from_corrupt_key_files_are_clean() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn public_key_and_signature_errors_are_clean() {
     let c = key_canary();
     let kp = c.keypair(KeyKind::Node);
@@ -298,7 +295,6 @@ fn public_key_and_signature_errors_are_clean() {
 /// Every `LimitsError` from a real failing call. Limits hold no key
 /// material; the scan proves no error path reaches one.
 #[test]
-#[ignore = "nightly"]
 fn limits_errors_are_clean() {
     let c = key_canary();
     let good = || Limits {
@@ -346,7 +342,6 @@ fn limits_errors_are_clean() {
 // ---------------------------------------------------------------------
 
 #[test]
-#[ignore = "nightly"]
 fn panic_payloads_and_hook_output_are_clean() {
     let c = key_canary();
     let home = tempfile::tempdir().unwrap();
@@ -443,7 +438,6 @@ fn check_home(home: &Path, keys: &[(PathBuf, [u8; 32])], encodings: &[(String, S
 }
 
 #[test]
-#[ignore = "nightly"]
 fn keystore_files_hold_raw_seeds_only_and_no_leftovers() {
     let c = key_canary();
     let home = tempfile::tempdir().unwrap();
@@ -600,7 +594,6 @@ fn freed_copies(f: impl FnOnce(&[u8; 32])) -> usize {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn keys_are_zeroed_on_drop() {
     let hits = freed_copies(|seed| {
         let kp = Box::new(Keypair::from_seed(KeyKind::Node, seed));
@@ -621,7 +614,6 @@ fn keys_are_zeroed_on_drop() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn keystore_round_trips_are_zeroed() {
     let home = tempfile::tempdir().unwrap();
     let store = KeyStore::open(home.path());

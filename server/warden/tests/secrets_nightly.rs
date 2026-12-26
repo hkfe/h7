@@ -184,7 +184,6 @@ fn capture_panic(f: impl FnOnce()) -> (String, String) {
 // ---------------------------------------------------------------------
 
 #[test]
-#[ignore = "nightly"]
 fn debug_of_vault_and_values_never_shows_a_value() {
     let c = canary();
     let v = vault_with(&c);
@@ -256,7 +255,6 @@ const BAD_FILES: &[(&str, &str)] = &[
 ];
 
 #[test]
-#[ignore = "nightly"]
 fn every_load_error_is_clean() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
@@ -271,7 +269,6 @@ fn every_load_error_is_clean() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn a_value_outside_the_secrets_table_never_shows() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
@@ -287,7 +284,6 @@ fn a_value_outside_the_secrets_table_never_shows() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn not_utf8_too_large_and_not_a_file_errors_are_clean() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
@@ -314,7 +310,6 @@ fn not_utf8_too_large_and_not_a_file_errors_are_clean() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "nightly"]
 fn a_too_open_file_error_is_clean() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
@@ -337,7 +332,6 @@ fn a_too_open_file_error_is_clean() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn inject_and_name_errors_are_clean() {
     let c = canary();
     let v = vault_with(&c);
@@ -367,7 +361,6 @@ fn inject_and_name_errors_are_clean() {
 // ---------------------------------------------------------------------
 
 #[test]
-#[ignore = "nightly"]
 fn panic_payloads_and_hook_output_are_clean() {
     let dir = tempfile::tempdir().unwrap();
     let c = canary();
@@ -458,7 +451,6 @@ fn injected_command(c: &Canary) -> Command {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn redacted_command_is_clean_in_every_encoding_and_in_a_panic() {
     let c = canary();
     let cmd = injected_command(&c);
@@ -596,7 +588,6 @@ fn load_case(dir: &Path, file: &str, parts: &[&[u8]], mode: u32) -> Result<Vault
 /// Files that load or fail cleanly, each holding the planted value once.
 /// Every heap copy of it must be zeroed before it is freed.
 #[test]
-#[ignore = "nightly"]
 fn vault_load_leaves_no_unzeroed_copy() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -640,7 +631,6 @@ fn vault_load_leaves_no_unzeroed_copy() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn refused_files_are_never_read() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -683,7 +673,6 @@ fn refused_files_are_never_read() {
 }
 
 #[test]
-#[ignore = "nightly"]
 fn values_held_inserted_removed_and_injected_are_zeroed() {
     let hits = freed_copies(|p| {
         let mut v = Vault::new();
