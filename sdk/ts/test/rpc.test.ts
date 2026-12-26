@@ -3,8 +3,7 @@ import { expect, test } from "bun:test"
 
 import { Address } from "../src/address"
 import { CallSchema, EventSchema, ReplySchema, ServiceErrorSchema, StreamCloseSchema } from "../src/gen/pb/h7/svc/common_pb"
-// gateway.Busy { retry_after_ms = 1 } has the same bytes; switch to gateway_pb once Task 6 regenerates it.
-import { BusySchema } from "../src/gen/pb/h7/wire/v1/link_pb"
+import { BusySchema } from "../src/gen/pb/h7/svc/gateway_pb"
 import { type Envelope, envelope } from "../src/envelope"
 import { H7Error } from "../src/errors"
 import { MsgIdGen } from "../src/msgid"
