@@ -305,6 +305,46 @@ fn unknown_keys_are_refused() {
     );
 }
 
+/// Prose ends up in `//` and `--` comments and Markdown table rows, where a
+/// lone CR, U+2028 or U+2029 would end the line early: lowering makes every
+/// line break `\n`.
+#[test]
+fn prose_line_breaks_become_newlines() {
+    for sep in ["\\r", "\\r\\n", "\\u2028", "\\u2029"] {
+        let doc = format!("doc = \"a{sep}b\"");
+        let text = format!(
+            "[service]\nname = \"T\"\nkey = \"t\"\nversion = \"1.0.0\"\n{doc}\n\
+             [types.A]\n{doc}\n[types.A.fields]\nx = {{ n = 1, type = \"string\", {doc} }}\n\
+             [enums.E]\n{doc}\nvalues = {{ a = 1 }}\n\
+             [calls.c]\n{doc}\n\
+             [events.e]\n{doc}\nvisibility = \"replicated\"\n\
+             [remotes.r]\n{doc}\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\n\
+             [nodes.N]\n{doc}\npath = \"t/x\"\nvisibility = \"replicated\"\n\
+             [errors.gone]\n{doc}\nmessage = \"a{sep}b\"\nnext = \"a{sep}b\"\n"
+        );
+        let ir = ir::lower(&[load::parse_str("t.toml", &text).unwrap()]).unwrap();
+        let s = ir.service("t").unwrap();
+        let a = s.message("A").unwrap();
+        let gone = ir.error("h7/gone").unwrap();
+        let prose = [
+            ("service", &s.doc),
+            ("type", &a.doc),
+            ("field", &a.fields[0].doc),
+            ("enum", &s.enum_("E").unwrap().doc),
+            ("call", &s.calls[0].doc),
+            ("event", &s.events[0].doc),
+            ("remote", &s.remotes[0].doc),
+            ("node", &s.nodes[0].doc),
+            ("error doc", &gone.doc),
+            ("error message", &gone.message),
+            ("error next", &gone.next),
+        ];
+        for (what, text) in prose {
+            assert_eq!(text, "a\nb", "{what} doc written with {sep}");
+        }
+    }
+}
+
 #[test]
 fn formats_rust() {
     assert_eq!(format_rust("pub fn a(){}").unwrap(), "pub fn a() {}\n");

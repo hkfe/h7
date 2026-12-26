@@ -578,3 +578,126 @@ fn flat_luau_type_names_are_unique_across_services() {
     ]);
     has(&p, "types.X.fields", "Luau type `SampleItemX`");
 }
+
+#[test]
+fn rust_keywords_with_no_raw_form_are_refused() {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for kw in ["self", "super", "crate"] {
+        rows.push((format!("[calls.{kw}]\n"), format!("calls.{kw}")));
+        rows.push((
+            format!("[events.{kw}]\nvisibility = \"replicated\"\n"),
+            format!("events.{kw}"),
+        ));
+        rows.push((
+            format!("[remotes.{kw}]\nkind = \"function\"\nrate = \"1/s\"\n"),
+            format!("remotes.{kw}"),
+        ));
+    }
+    rows.push((
+        "[calls.get]\nerrors = [\"h7/self\"]\n[errors.self]\nmessage = \"m\"\nnext = \"n\"\n"
+            .into(),
+        "errors.self".into(),
+    ));
+    rows.push(("[types.Self]\n".into(), "types.Self".into()));
+    rows.push((
+        "[enums.Self]\nvalues = { a = 1 }\n".into(),
+        "enums.Self".into(),
+    ));
+    for (body, path) in rows {
+        has(&one(&body), &path, "Rust keyword");
+    }
+}
+
+#[test]
+fn enum_numbers_fit_in_int32() {
+    has(
+        &one("[enums.Phase]\nvalues = { a = 2147483648 }\n"),
+        "enums.Phase.values.a",
+        "above 2147483647",
+    );
+    assert_eq!(
+        one("[enums.Phase]\nvalues = { a = 2147483647 }\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn services_never_import_each_other_in_a_cycle() {
+    let p = problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                "[types.X.fields]\ny = { n = 1, type = \"b.Y?\" }\n",
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[types.Y.fields]\nz = { n = 1, type = \"list<c.Z>\" }\n",
+            ),
+        ),
+        (
+            "c.toml",
+            &svc(
+                "C",
+                "c",
+                "[types.Z.fields]\nx = { n = 1, type = \"map<string, a.X>\" }\n",
+            ),
+        ),
+    ]);
+    // Every edge on the cycle is reported, each in its own file.
+    for (file, path) in [
+        ("a.toml", "types.X.fields.y"),
+        ("b.toml", "types.Y.fields.z"),
+        ("c.toml", "types.Z.fields.x"),
+    ] {
+        assert!(
+            p.iter()
+                .any(|p| p.starts_with(&format!("{file}: {path}: ")) && p.contains("cannot cycle")),
+            "{file}: {path}: {p:#?}"
+        );
+    }
+    let one_way = problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                "[types.X.fields]\ny = { n = 1, type = \"b.Y?\" }\n",
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[types.Y.fields]\nz = { n = 1, type = \"string\" }\n",
+            ),
+        ),
+    ]);
+    assert_eq!(one_way, Vec::<String>::new());
+}
+
+#[test]
+fn a_map_of_enums_is_never_named_with_a_keyword() {
+    let holder = |name: &str, ty: &str| {
+        one(&format!(
+            "[enums.Phase]\nvalues = {{ a = 1 }}\n[types.Holder.fields]\n{name} = {{ n = 1, type = \"{ty}\" }}\n"
+        ))
+    };
+    for kw in ["type", "match", "async", "gen", "try", "ref"] {
+        has(
+            &holder(kw, "map<string, Phase>"),
+            &format!("types.Holder.fields.{kw}"),
+            "map of enums",
+        );
+    }
+    // Every other shape takes a keyword name.
+    for ty in ["Phase", "Phase?", "list<Phase>", "map<string, string>"] {
+        assert_eq!(holder("type", ty), Vec::<String>::new(), "{ty}");
+    }
+}

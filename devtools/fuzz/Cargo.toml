@@ -10,6 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+h7-services-gen = { path = "../../server/services/gen" }
 libfuzzer-sys = "0.4"
 # The trace_* targets include server/trace/tests/props/mod.rs, which
 # h7-trace's own tests (tests/fuzz_props.rs) share: these are its deps.
@@ -118,6 +119,27 @@ bench = false
 [[bin]]
 name = "trace_rotating_log_faults"
 path = "fuzz_targets/trace_rotating_log_faults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_grammar"
+path = "fuzz_targets/services_gen_grammar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_schema"
+path = "fuzz_targets/services_gen_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_lock"
+path = "fuzz_targets/services_gen_lock.rs"
 test = false
 doc = false
 bench = false

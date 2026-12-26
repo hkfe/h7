@@ -1356,6 +1356,7 @@ dependencies = [
  "heck",
  "miette",
  "prettyplease 0.2.37",
+ "proptest",
  "prost",
  "prost-build",
  "prost-types",

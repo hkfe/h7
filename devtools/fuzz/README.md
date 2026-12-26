@@ -50,3 +50,25 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## h7-services-gen
+
+`services_gen_grammar` (field types, rates, error-message placeholders),
+`services_gen_schema` (one schema file as TOML through lower, validate,
+lock and every emitter: a schema that validates must generate) and
+`services_gen_lock` (`fields.lock` text) call the generator directly and
+have no seeds in h7-fuzz-targets. Seed `services_gen_schema` with the
+sample schema:
+
+```
+mkdir -p /tmp/sg && cp server/services/gen/tests/fixtures/sample/*.toml /tmp/sg/
+cargo +nightly fuzz run services_gen_schema /tmp/sg --fuzz-dir devtools/fuzz
+```
+
+The same checks run as property tests in
+`server/services/gen/tests/gen_props.rs` (a few cases on every PR, the
+pipeline oracle only at night). These three targets are not in the
+`quality-nightly.yml` fuzz matrix yet; add them there to fuzz them every
+night. For a crash, fix the bug and add a test for the rule it broke
+(a row in `tests/validate.rs`, `tests/ir.rs` or `tests/lock.rs`), not a
+replay of the crashing input.
