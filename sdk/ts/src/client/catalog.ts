@@ -10,6 +10,7 @@ import { NODES } from "../gen/catalog.js"
 import type { Command } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Replica, ReplicaNode } from "../replica/replica.js"
 import { Signal } from "../signal.js"
+import { OptionKind } from "../gen/pb/h7/svc/catalog_pb.js"
 import { checkChoice, type DecodedOption, decodeCommands, decodeOptions } from "./option.js"
 import { bool, dict, num, str } from "./tolerant.js"
 import type { Warnings } from "./warnings.js"
@@ -55,6 +56,14 @@ export interface Selection {
   readonly provider: string
   readonly model: string
   /** Option id to value, as the server wrote it. */
+  readonly options: Readonly<Record<string, string>>
+}
+
+/** What a thread has now, as the server labels it (see `Catalog.selectionLabels`). */
+export interface SelectionLabels {
+  /** The current model's label, when the catalog lists that model. */
+  readonly model?: string
+  /** For each choice option of the current model: the label of the value in use. */
   readonly options: Readonly<Record<string, string>>
 }
 
@@ -179,6 +188,26 @@ export class Catalog {
       checkChoice(filled, this.warnings, address)
       return filled
     })
+  }
+
+  /**
+   * What the thread has now, in the server's words, for a status line: the
+   * current model's label, and for each choice option of that model the
+   * label of the value in use (the selection's, else the Option's default).
+   * Nothing is guessed: a model or value the catalog does not list has no label.
+   */
+  selectionLabels(thread: Where): SelectionLabels {
+    const sel = this.selection(thread)
+    if (!sel) return { options: {} }
+    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label
+    const options: Record<string, string> = {}
+    for (const o of this.effortOptions(thread)) {
+      if (o.kind !== OptionKind.CHOICE) continue
+      const value = o.value ?? o.default
+      const label = o.choices.find((c) => c.value === value)?.label
+      if (label !== undefined) options[o.id] = label
+    }
+    return { ...(model === undefined ? {} : { model }), options }
   }
 
   /** Commands in server order, optionally filtered by text (name or description, any case) and source (see CommandFilter). */

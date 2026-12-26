@@ -22,6 +22,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf"
 import { asH7, type H7Error } from "../errors.js"
 import type { CatalogClient } from "../gen/catalog.js"
 import type { SelectRequestSchema, SetRequestSchema } from "../gen/pb/h7/svc/catalog_pb.js"
+import type { ActionId } from "./actions.js"
 import type { Catalog, ModelEntry, Selection } from "./catalog.js"
 import { ChoiceList, type Choosable, type ListChoice } from "./form.js"
 import type { DecodedOption } from "./option.js"
@@ -31,6 +32,38 @@ export type PickTarget =
   | { readonly kind: "option"; readonly thread: string; readonly id: string }
   | { readonly kind: "setting"; readonly id: string }
   | { readonly kind: "model"; readonly thread: string }
+
+/**
+ * The thread option each shared pick action opens, by the option's catalog
+ * id. `effort` is the backends contract's EFFORT id
+ * (server/backends/contract/src/catalog.rs). `mode` is the id the ACP
+ * backend gives the permission mode in its legacy fallback; the backends
+ * contract has no MODE constant yet, and Claude and Codex send no mode
+ * option, so ui.pick_mode opens nothing there (OptionPick.open gives none).
+ * This is a map from action id to option id, not a list of choices.
+ *
+ * TODO(schema): this map is server knowledge written by hand. Move it into
+ * the schema (`option = "effort"` / `option = "mode"` on [actions.pick_effort]
+ * and [actions.pick_mode] in server/services/schema/ui.toml, generated into
+ * ACTIONS) so Rust, TS and Luau share one source, then read it from there.
+ */
+export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "ui.pick_effort": "effort", "ui.pick_mode": "mode" }
+
+/**
+ * What a shared pick action opens for `thread`, so every client opens the
+ * same picker for the same action: ui.pick_model the thread's model,
+ * ui.pick_effort and ui.pick_mode that option of the current model. Any
+ * other action opens no picker.
+ *
+ * A target does not mean the current model has that option. Clients open it
+ * with `OptionPick.open`, and hide or disable the action when that gives
+ * nothing (for example ui.pick_mode on a model with no mode option).
+ */
+export function pickTargetFor(action: ActionId, thread: string): PickTarget | undefined {
+  if (action === "ui.pick_model") return { kind: "model", thread }
+  const id = PICK_OPTIONS[action]
+  return id === undefined ? undefined : { kind: "option", thread, id }
+}
 
 /** The catalog call a pick means, as the generated CatalogClient takes it. */
 export type PickRequest =
