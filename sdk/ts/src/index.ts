@@ -1,4 +1,4 @@
-// @h7/sdk: the TypeScript client of H7 0.6.0.
+// @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
 export { type Clock, realClock, type Timer } from "./clock.js"
 export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
@@ -27,3 +27,6 @@ export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
 export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
+// Client parity: warnings and tolerant readers (the client decides how to show a warning).
+export * as read from "./client/tolerant.js"
+export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
