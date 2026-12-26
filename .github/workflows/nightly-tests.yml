@@ -171,7 +171,10 @@ jobs:
             "${run[@]}"
             exit
           fi
-          timeout -s INT 2m "${run[@]}"
+          # Actions runs bash with -e: keep going to read the status. The
+          # first failure stops the run, so a timeout (124) means none.
+          set +e
+          timeout -s INT 2m "${run[@]}" --fail-fast
           code=$?
           if [ "$code" -eq 124 ]; then
             echo "Smoke run: the 2 minute slice ended with no failure."
@@ -239,7 +242,8 @@ jobs:
         # libFuzzer prints a crashing input: its output goes to a file kept
         # with the input, and only the final stats reach the log.
         run: |
-          set -uo pipefail
+          # Not -e (Actions sets it): the status is read below.
+          set +e -uo pipefail
           mkdir -p "devtools/fuzz/corpus/$TARGET" "devtools/fuzz/artifacts/$TARGET"
           dirs=("devtools/fuzz/corpus/$TARGET")
           for extra in "devtools/fuzz/seeds/$TARGET" "devtools/fuzz/regressions/$TARGET"; do
