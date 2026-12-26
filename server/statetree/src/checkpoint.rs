@@ -262,21 +262,24 @@ async fn run_checkpointer(
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        // The stop wait drops its `Ref` (not `Send`) inside the block. An
+        // `Err` there means the sender is gone (the Checkpointer was dropped).
+        let stop = async {
+            let _ = stopped.wait_for(|s| *s).await;
+        };
         tokio::select! {
-            // `Err` means the sender is gone (the Checkpointer was dropped).
-            _ = stopped.wait_for(|s| *s) => return,
-            _ = tick.tick() => {
-                let now = (*changed.borrow(), rep.stats().applied);
-                if saved != Some(now) {
-                    match save_off_thread(&store, &rep).await {
-                        Ok(_) => saved = Some(now),
-                        // Keep going: the next tick tries again (review I7).
-                        Err(e) => rep.notices().notice(
-                            "h7/tree_bad_checkpoint",
-                            format!("the state tree checkpoint save failed: {e}"),
-                        ),
-                    }
-                }
+            () = stop => return,
+            _ = tick.tick() => {}
+        }
+        let now = (*changed.borrow(), rep.stats().applied);
+        if saved != Some(now) {
+            match save_off_thread(&store, &rep).await {
+                Ok(_) => saved = Some(now),
+                // Keep going: the next tick tries again (review I7).
+                Err(e) => rep.notices().notice(
+                    "h7/tree_bad_checkpoint",
+                    format!("the state tree checkpoint save failed: {e}"),
+                ),
             }
         }
     }
