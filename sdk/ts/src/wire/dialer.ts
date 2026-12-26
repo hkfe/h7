@@ -48,6 +48,21 @@ export const FATAL_CODES: ReadonlySet<string> = new Set([
   "h7/sdk_refused",
 ])
 
+/**
+ * What a client shows when the link ends for good: the error's message and,
+ * when not empty, its `next` on its own line, both as the SDK gives them. A
+ * next step the message already ends with (a version refusal's upgrade step
+ * is in its message, for clients that show only the message) is shown once.
+ * Undefined for a code not in FATAL_CODES, so the client shows its usual
+ * lost-connection text. Clients add no words of their own (design section 4).
+ */
+export function refusalText(error: Pick<H7Error, "code" | "message" | "next">): string | undefined {
+  if (!FATAL_CODES.has(error.code)) return undefined
+  const next = error.next.trim()
+  if (!next || error.message.trimEnd().endsWith(next)) return error.message
+  return `${error.message}\n${error.next}`
+}
+
 export class Dialer {
   readonly status = new Signal<LinkStatus>()
   /** Each new connection, after the handshake and before anything is resent. */

@@ -221,7 +221,11 @@ fn bad_turns_are_refused_with_a_code() {
     ];
     for (turn, message) in cases {
         let error = build(&turn).unwrap_err();
-        assert_eq!(error.code(), "h7/backend_api_request", "{message}");
+        assert_eq!(
+            h7_errors::Coded::code(&error).as_str(),
+            "h7/backend_api_request",
+            "{message}"
+        );
         assert_eq!(error.to_string(), message);
         // Only a schema error has a cause: the SDK's reason is kept as the
         // source, not flattened into the message.
@@ -289,7 +293,10 @@ fn empty_messages_and_empty_text_are_refused() {
         is_error: false,
     }])]);
     assert!(build(&quiet).is_ok());
-    assert_eq!(BuildError::EmptyMessage(0).code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::EmptyMessage(0)).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
@@ -329,4 +336,16 @@ fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
     );
     assert_eq!(blocks[1], server_call);
     assert_eq!(blocks[2]["text"], "Found it.");
+}
+
+#[test]
+fn a_build_error_is_coded() {
+    let e = BuildError::NoMessages;
+    assert_eq!(h7_errors::Coded::code(&e), codes::typed::API_REQUEST);
+    assert_eq!(h7_errors::Coded::code(&e).as_str(), codes::API_REQUEST);
+    let next = h7_errors::Registry::builtin()
+        .get(codes::typed::API_REQUEST)
+        .unwrap()
+        .next;
+    assert_eq!(h7_errors::Coded::next_step(&e).as_deref(), Some(next));
 }

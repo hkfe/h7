@@ -6,6 +6,7 @@ import type { SummaryUpdate } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { LogEntry } from "../gen/pb/log_entry_pb.js"
 import type { Mark, Replica } from "../replica/replica.js"
 import { Signal } from "../signal.js"
+import type { Warnings } from "./warnings.js"
 
 export interface LogBatchEvent {
   reset: boolean
@@ -34,6 +35,8 @@ export class TreeSub {
   constructor(
     readonly pattern: string,
     readonly replica: Replica,
+    /** What this sub's replica did not understand (an `unknown_node` per node type this client does not know). */
+    readonly warnings: Warnings,
     private readonly stop: () => void,
   ) {
     let settled = false
@@ -62,6 +65,8 @@ export class TreeSub {
 
 export class SummarySub {
   readonly changed = new Signal<SummaryUpdate>()
+  /** A refusal on the stream (not granted, too many subs), or its end with an error, with the server's code and message. The next attach opens it again. */
+  readonly failed = new Signal<H7Error>()
   /** @internal */ last: SummaryUpdate | undefined
   /** @internal */ closed = false
 
@@ -84,6 +89,8 @@ export class SummarySub {
 
 export class LogSub {
   readonly batches = new Signal<LogBatchEvent>()
+  /** A refusal on the stream (not granted, too many subs), or its end with an error, with the server's code and message. The next attach opens it again. */
+  readonly failed = new Signal<H7Error>()
   /** @internal */ headMark: Mark | undefined
   /** @internal */ isLive = false
   /** @internal */ closed = false

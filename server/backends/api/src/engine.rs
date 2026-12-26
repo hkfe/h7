@@ -696,7 +696,11 @@ impl ApiRun {
         let params = match build(&turn) {
             Ok(params) => params,
             Err(e) => {
-                self.emit(EventBody::error(e.code(), e.to_string())).await;
+                self.emit(EventBody::error(
+                    h7_errors::Coded::code(&e).as_str(),
+                    e.to_string(),
+                ))
+                .await;
                 return Err(TurnEnd::new(TurnStatus::Failed));
             }
         };

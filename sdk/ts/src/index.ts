@@ -23,12 +23,13 @@ export { Signal } from "./signal.js"
 export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
 export { dialWs, wsUrl } from "./wire/ws.js"
-export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus } from "./wire/dialer.js"
+export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus, refusalText } from "./wire/dialer.js"
 export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
 export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
-export { type ConnectOptions, H7Client, SDK_VERSION } from "./client/client.js"
+export type { LogEntry } from "./gen/pb/log_entry_pb.js"
+export { type ConnectOptions, H7Client, type PromptAnswer, SDK_VERSION } from "./client/client.js"
 export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
 export {
   ACTIONS,
@@ -79,3 +80,7 @@ export {
   saveSettings,
   selectOptions,
 } from "./client/form.js"
+// Client parity: one choice picker for a thread option, a setting or the model (keys and drawing stay in the client).
+export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget } from "./client/pick.js"
+// Prompts as Options, and answering them (client parity design section 3).
+export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"

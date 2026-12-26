@@ -102,3 +102,22 @@ cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-d
 
 A kernel crash reproducer goes in `regressions/kernel_<name>/`, which
 the fuzz job replays; the fix gets a test only for the rule it broke.
+
+## Wire targets
+
+The `wire_*` targets fuzz what h7-wire adds on top of the kernel's
+decoders: `wire_frame_codec` and `wire_frame_read` (framing against a
+prost reference), `wire_codec` and `wire_codec_struct` (the codec's error
+mapping, frame limits and control envelopes), and `wire_dump` and
+`wire_undump` (the `h7 wire dump` streams). Their checks live in
+[server/wire/fuzz/](../../server/wire/fuzz/). h7-wire's
+`tests/fuzz_frame_props.rs` and `tests/fuzz_codec_props.rs` run the same
+checks under proptest: a few cases in the PR gate, many in the nightly.
+The ignored tests in
+[h7-fuzz-targets/tests/seeds_wire.rs](../h7-fuzz-targets/tests/seeds_wire.rs)
+write a seed corpus for each target to `seeds/wire_<name>/`:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_wire -- --ignored
+cargo +nightly fuzz run wire_<name> devtools/fuzz/seeds/wire_<name> --fuzz-dir devtools/fuzz
+```
