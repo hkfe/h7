@@ -42,3 +42,12 @@ export class H7Error extends Error {
     return new H7Error(code, detail ? `${known.message}: ${detail}` : known.message, { next: known.next })
   }
 }
+
+/** Any thrown value as a coded error; a non-H7 value gets `fallback` and keeps its text as the cause. Internal, not exported from the package. */
+export function asH7(e: unknown, fallback: SdkCode = "h7/sdk_closed"): H7Error {
+  if (e instanceof H7Error) return e
+  const text = e instanceof Error ? `${e.name}: ${e.message}` : e === undefined ? "" : String(e)
+  const known = SDK_ERRORS[fallback]
+  const message = e instanceof Error ? `${known.message}: ${e.message}` : known.message
+  return new H7Error(fallback, message, { next: known.next, cause: text })
+}

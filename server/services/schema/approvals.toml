@@ -1,0 +1,56 @@
+#:schema ./schema.json
+# Approval rules (spec 16: the gate logic ports to the thread actor, which
+# reads rules_for). Rules are the log at svc/approvals: rule_added and
+# rule_removed; the current set is folded from it.
+[service]
+name = "Approvals"
+key = "approvals"
+version = "1.0.0"
+doc = "Rules that answer tool approvals."
+
+[types.Rule]
+doc = "A rule: decision is allow, deny or ask; pattern is matched against the tool's input by the gate; folder unset means everywhere."
+fields = { id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, pattern = { n = 3, type = "string" }, decision = { n = 4, type = "string" }, folder = { n = 5, type = "string?" }, created_ms = { n = 6, type = "time" }, by = { n = 7, type = "address" } }
+
+[calls.list_rules]
+doc = "Every rule, or those for one folder and the global ones."
+args = { folder = { n = 1, type = "string?" } }
+returns = { rules = { n = 1, type = "list<Rule>" } }
+requires = { tool = "approvals:read" }
+
+[calls.rules_for]
+doc = "The rules that apply in a folder, most specific folder first (the thread actor's gate)."
+args = { folder = { n = 1, type = "string" } }
+returns = { rules = { n = 1, type = "list<Rule>" } }
+requires = { tool = "approvals:read" }
+
+[calls.add_rule]
+doc = "Adds a rule."
+args = { tool = { n = 1, type = "string" }, pattern = { n = 2, type = "string" }, decision = { n = 3, type = "string" }, folder = { n = 4, type = "string?" } }
+returns = { rule = { n = 1, type = "Rule" } }
+requires = { tool = "approvals:write", isolation = "I0" }
+errors = ["h7/approvals_bad_rule"]
+
+[calls.remove_rule]
+doc = "Removes a rule."
+args = { id = { n = 1, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "approvals:write", isolation = "I0" }
+
+[events.rule_added]
+doc = "A rule was added."
+visibility = "replicated"
+log = true
+fields = { rule = { n = 1, type = "Rule" } }
+
+[events.rule_removed]
+doc = "A rule was removed."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" } }
+
+[errors.approvals_bad_rule]
+doc = "The rule is not valid."
+message = "that rule is not valid: {why}"
+next = "decision is allow, deny or ask; tool and pattern are not empty"
+fields = { why = { n = 1, type = "string" } }

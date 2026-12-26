@@ -3,10 +3,9 @@
 //!
 //! Nightly only (`#[ignore = "nightly"]`): each test writes
 //! `devtools/fuzz/seeds/<target>` and replays every input through the
-//! target. Run them with
-//! `cargo test -p h7-fuzz-targets --test seeds_backends -- --ignored`;
-//! the nightly fuzz job must do so before it fuzzes these targets, or
-//! they start from an empty seed folder.
+//! target. The nightly fuzz job runs them before it fuzzes, with
+//! `cargo test -p h7-fuzz-targets --tests -- --ignored`; run one file
+//! with `--test seeds_backends -- --ignored`.
 
 use std::fs;
 use std::io;
