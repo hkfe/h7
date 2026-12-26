@@ -11,6 +11,7 @@ publish = false
 bytes.workspace = true
 governor.workspace = true
 h7-kernel = { path = "../kernel" }
+h7-statetree = { path = "../statetree" }
 prost.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
