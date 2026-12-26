@@ -157,7 +157,11 @@ async fn repeated_escapes_hold_the_address() {
     let cold = fx.notices.of(codes::ACTOR_COLD);
     assert_eq!(cold.len(), 1, "one hold, one notice: {cold:?}");
     assert_eq!(cold[0].addr, t);
-    assert!(cold[0].detail.contains("failed more than 1 times"), "{}", cold[0].detail);
+    assert!(
+        cold[0].detail.contains("failed more than 1 times"),
+        "{}",
+        cold[0].detail
+    );
     assert!(cold[0].detail.contains("held for"), "{}", cold[0].detail);
     assert!(matches!(fx.kernel.presence(&t), Presence::Cold { .. }));
     let err = append(&fx.kernel, &t, "held").unwrap_err();
@@ -186,7 +190,11 @@ async fn an_escape_can_hold_until_revived() {
     assert!(fx.notices.wait_for(codes::ACTOR_COLD, 1).await);
     let cold = &fx.notices.of(codes::ACTOR_COLD)[0];
     assert_eq!(cold.addr, t);
-    assert!(cold.detail.contains("held until revived"), "{}", cold.detail);
+    assert!(
+        cold.detail.contains("held until revived"),
+        "{}",
+        cold.detail
+    );
     until("held", || {
         fx.kernel.presence(&t) == Presence::Cold { retry_after: None }
     })
