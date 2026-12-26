@@ -12,8 +12,8 @@ use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::Transport;
 use h7_wire::transport::pipe::PipeTransport;
 
-/// A fresh bare endpoint name: a named pipe on Windows, a socket in this
-/// user's private run dir on Unix (reclaimed when the listener drops).
+/// A fresh bare endpoint name: a socket in this user's private run dir
+/// (reclaimed when the listener drops).
 fn unique(tag: &str) -> String {
     static N: AtomicU32 = AtomicU32::new(0);
     format!(
@@ -73,6 +73,9 @@ async fn a_bare_name_lives_in_the_private_run_dir_whatever_the_cwd() {
     assert_eq!(meta.uid(), my_uid());
     let (dialed, accepted) = tokio::join!(t.dial(&name), listener.accept());
     let (mut d, mut a) = (dialed.unwrap(), accepted.unwrap());
+    // `remote` is the endpoint as given, on both ends (for logs).
+    assert_eq!(d.info.remote, format!("pipe:{name}"));
+    assert_eq!(a.info.remote, format!("pipe:{name}"));
     let e = env(b"by bare name".to_vec());
     d.tx.send(e.clone()).await.unwrap();
     assert_eq!(a.rx.recv().await.unwrap(), Some(e));

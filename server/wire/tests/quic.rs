@@ -1,3 +1,7 @@
+//! QUIC-only rules: TLS peer keys and channel binding, a shared listener,
+//! the close linger, coded dial errors and the stream window. What every
+//! QUIC conn does is the transport contract, in tests/transport_contract.rs.
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bytes::Bytes;
@@ -133,30 +137,6 @@ async fn a_dial_the_server_refuses_is_a_quic_error() {
     let err = t.dial(&addr.to_string()).await.err().unwrap();
     assert_eq!(err.code(), "h7/wire_quic", "{err:?}");
     drop(refuser.await.unwrap());
-}
-
-#[tokio::test]
-async fn a_peer_that_goes_away_ends_the_stream() {
-    let ka = Keypair::generate(KeyKind::Node).unwrap();
-    let kb = Keypair::generate(KeyKind::Node).unwrap();
-    let ta = QuicTransport::new(&ka, 1 << 20).unwrap();
-    let tb = QuicTransport::new(&kb, 1 << 20).unwrap();
-    let mut listener = tb.listen("127.0.0.1:0").await.unwrap();
-    let target = split_endpoint(&listener.local_endpoint())
-        .unwrap()
-        .1
-        .to_owned();
-    let dial = async {
-        let mut c = ta.dial(&target).await.unwrap();
-        c.tx.send(env(b"hello".to_vec())).await.unwrap();
-        c
-    };
-    let (d, accepted) = tokio::join!(dial, listener.accept());
-    let mut a = accepted.unwrap();
-    a.rx.recv().await.unwrap().unwrap();
-    // No close: the dialer just drops every handle (a crash looks the same).
-    drop(d);
-    assert_eq!(a.rx.recv().await.unwrap(), None);
 }
 
 #[tokio::test]

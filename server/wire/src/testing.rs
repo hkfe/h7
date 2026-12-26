@@ -73,15 +73,16 @@ impl Deliver for FakeMailbox {
 
 /// The transport contract: what every `Conn` promises, whichever transport
 /// made it. [`transport_contract!`] runs each behaviour as its own test
-/// against a [`TransportRig`]. A behaviour a rig cannot have (no frame
-/// limit, no transport to dial with) passes without checking anything.
+/// against a [`TransportRig`]. Behaviours come in groups, and a rig gets
+/// tests only for the groups it lists, so every generated test checks
+/// something and the list says what a rig is exempt from.
 pub mod contract {
     use std::future::Future;
 
     use bytes::Bytes;
     use h7_kernel::{Address, Envelope, Kind};
 
-    use crate::transport::{Conn, EnvelopeRx, EnvelopeTx, Transport, split_endpoint};
+    use crate::transport::{Conn, EnvelopeRx, EnvelopeTx, Listener, Transport, split_endpoint};
     use crate::{BoxFut, WireError};
 
     /// The frame limit rigs are built with unless a behaviour needs another.
@@ -92,10 +93,12 @@ pub mod contract {
     /// What a rig's transport does, where transports differ.
     #[derive(Clone, Copy, Debug)]
     pub struct Caps {
-        /// Frames over the rig's `max_frame` are refused (send and receive).
-        pub has_frame_limit: bool,
-        /// The code a dial to an endpoint nobody listens on fails with;
-        /// `None` for rigs without a transport.
+        /// The exact scheme of the rig's transport (`Transport::scheme`, the
+        /// `local_endpoint` prefix, `ConnInfo::transport`). Endpoints are
+        /// routed by it. Required by the `scheme` group.
+        pub scheme: Option<&'static str>,
+        /// The code a dial to an endpoint nobody listens on fails with.
+        /// Required by the `dial` group.
         pub dial_nothing_code: Option<&'static str>,
         /// `close` ends both directions (a WebSocket closing handshake);
         /// otherwise it is a half-close and the peer can still send back.
@@ -132,6 +135,25 @@ pub mod contract {
             self.fresh_endpoint()
         }
 
+        /// Dials `target` through `dial` while `listener` accepts, giving
+        /// `(dialed, accepted)`. A rig whose acceptor sees a conn only
+        /// after the dialer speaks (QUIC) overrides this to send a first
+        /// frame and take it off the accepted end.
+        fn pair_up<'a>(
+            &'a self,
+            dial: &'a dyn Transport,
+            target: &'a str,
+            listener: &'a mut dyn Listener,
+        ) -> BoxFut<'a, (Conn, Conn)> {
+            Box::pin(async move {
+                let (dialed, accepted) = tokio::join!(dial.dial(target), listener.accept());
+                match (dialed, accepted) {
+                    (Ok(d), Ok(a)) => (d, a),
+                    (d, a) => panic!("connect failed: dial {:?}, accept {:?}", d.err(), a.err()),
+                }
+            })
+        }
+
         /// A connected `(dialed, accepted)` pair: `dialer` dials a listener
         /// of `self`, so each end has its own rig's frame limit.
         fn connect<'a>(&'a self, dialer: &'a Self) -> BoxFut<'a, (Conn, Conn)> {
@@ -144,11 +166,7 @@ pub mod contract {
                     .expect("a rig without a transport overrides connect");
                 let mut listener = listen.listen(&self.fresh_endpoint()).await.unwrap();
                 let target = self.dial_target(&listener.local_endpoint());
-                let (dialed, accepted) = tokio::join!(dial.dial(&target), listener.accept());
-                match (dialed, accepted) {
-                    (Ok(d), Ok(a)) => (d, a),
-                    (d, a) => panic!("connect failed: dial {:?}, accept {:?}", d.err(), a.err()),
-                }
+                self.pair_up(dial, &target, listener.as_mut()).await
             })
         }
     }
@@ -163,10 +181,15 @@ pub mod contract {
             .block_on(f);
     }
 
-    fn env(payload: Vec<u8>) -> Envelope {
+    /// The envelope the suite sends: an event from `a` to `b`.
+    pub fn envelope(payload: Vec<u8>) -> Envelope {
         let a: Address = "h7://o/a/thread/1".parse().unwrap();
         let b: Address = "h7://o/b/thread/1".parse().unwrap();
         Envelope::new(Kind::Event, a, b, Bytes::from(payload))
+    }
+
+    fn env(payload: Vec<u8>) -> Envelope {
+        envelope(payload)
     }
 
     async fn connected<R: TransportRig>() -> (R, (Conn, Conn)) {
@@ -235,11 +258,11 @@ pub mod contract {
         assert_eq!(err.code(), "h7/wire_closed", "{err:?}");
     }
 
+    /// A second `close` is not an error.
     pub async fn closing_twice_is_fine<R: TransportRig>() {
-        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        let (_rig, (mut d, _a)) = connected::<R>().await;
         d.tx.close().await.unwrap();
         d.tx.close().await.unwrap();
-        assert_eq!(a.rx.recv().await.unwrap(), None);
     }
 
     pub async fn dropping_a_conn_ends_the_peers_recv<R: TransportRig>() {
@@ -283,13 +306,13 @@ pub mod contract {
     }
 
     pub async fn dialing_nothing_gives_the_transports_code<R: TransportRig>() {
-        let Some(code) = R::caps().dial_nothing_code else {
-            return;
-        };
+        let code = R::caps()
+            .dial_nothing_code
+            .expect("a rig in the dial group names its code");
         let rig = R::new(MAX_FRAME);
         let t = rig
             .transport()
-            .expect("a rig with a dial code has a transport");
+            .expect("a rig in the dial group has a transport");
         let err = t
             .dial(&rig.nothing_target())
             .await
@@ -312,9 +335,6 @@ pub mod contract {
     /// An envelope over the sender's own limit is refused on send, with
     /// both sizes, and the link stays usable.
     pub async fn an_oversized_frame_is_refused_on_send_and_the_link_lives_on<R: TransportRig>() {
-        if !R::caps().has_frame_limit {
-            return;
-        }
         let rig = R::new(SMALL_FRAME);
         let (mut d, mut a) = rig.connect(&rig).await;
         let payload = 4 * SMALL_FRAME;
@@ -326,9 +346,6 @@ pub mod contract {
     /// An envelope over the receiver's limit, from a sender with a larger
     /// one, fails the receiver's `recv` with both sizes.
     pub async fn an_oversized_frame_received_is_refused<R: TransportRig>() {
-        if !R::caps().has_frame_limit {
-            return;
-        }
         let (small, big) = (R::new(SMALL_FRAME), R::new(MAX_FRAME));
         let (mut d, mut a) = small.connect(&big).await;
         let payload = 4 * SMALL_FRAME;
@@ -339,57 +356,78 @@ pub mod contract {
         assert_too_large(&got.unwrap_err(), payload);
     }
 
-    /// `scheme()` is the prefix of `local_endpoint()` and the
-    /// `ConnInfo::transport` of both ends.
+    /// The rig's exact scheme is `scheme()`, the prefix of
+    /// `local_endpoint()` and the `ConnInfo::transport` of both ends.
     pub async fn the_scheme_names_endpoints_and_conns<R: TransportRig>() {
+        let scheme = R::caps()
+            .scheme
+            .expect("a rig in the scheme group names its scheme");
         let rig = R::new(MAX_FRAME);
-        let Some(t) = rig.transport() else {
-            return;
-        };
-        let scheme = t.scheme();
+        let t = rig
+            .transport()
+            .expect("a rig in the scheme group has a transport");
+        assert_eq!(t.scheme(), scheme);
         let mut listener = t.listen(&rig.fresh_endpoint()).await.unwrap();
         let local = listener.local_endpoint();
         assert_eq!(split_endpoint(&local).unwrap().0, scheme, "{local}");
         let target = rig.dial_target(&local);
-        let (d, a) = tokio::join!(t.dial(&target), listener.accept());
-        let (d, a) = (d.ok().unwrap(), a.unwrap());
+        let (d, a) = rig.pair_up(t, &target, listener.as_mut()).await;
         assert_eq!(d.info.transport, scheme);
         assert_eq!(a.info.transport, scheme);
     }
 }
 
-/// Generates the transport contract tests for a rig, in a module:
-/// `h7_wire::transport_contract!(pipe, PipeRig);` makes `pipe::round_trips_both_ways`
-/// and the rest. The rig type is named from inside the module (it does
-/// `use super::*`).
+/// Generates the transport contract tests for a rig, in a module, for the
+/// groups the rig has:
+/// `h7_wire::transport_contract!(pipe, PipeRig; dial, scheme, frame_limit);`
+/// makes `pipe::round_trips_both_ways` and the rest. The rig type is named
+/// from inside the module (it does `use super::*`).
+///
+/// Groups. The core behaviours are always generated. The others:
+/// - `dial`: dialing where nobody listens fails with `Caps::dial_nothing_code`.
+/// - `scheme`: `Caps::scheme` is the transport's scheme, its endpoints'
+///   prefix and its conns' `ConnInfo::transport`.
+/// - `frame_limit`: oversized frames are refused on send and on receive.
 #[macro_export]
 macro_rules! transport_contract {
-    ($module:ident, $rig:ty) => {
-        $crate::transport_contract!(@tests $module, $rig;
+    (@group core, $rig:ty) => {
+        $crate::transport_contract!(@tests $rig;
             round_trips_both_ways,
             a_peer_close_reads_as_the_end_and_stays_ended,
             send_after_own_close_is_closed,
             closing_twice_is_fine,
             dropping_a_conn_ends_the_peers_recv,
-            a_close_from_either_end_reads_as_the_end,
-            dialing_nothing_gives_the_transports_code,
-            an_oversized_frame_is_refused_on_send_and_the_link_lives_on,
-            an_oversized_frame_received_is_refused,
-            the_scheme_names_endpoints_and_conns
+            a_close_from_either_end_reads_as_the_end
         );
     };
-    (@tests $module:ident, $rig:ty; $($name:ident),*) => {
+    (@group dial, $rig:ty) => {
+        $crate::transport_contract!(@tests $rig; dialing_nothing_gives_the_transports_code);
+    };
+    (@group scheme, $rig:ty) => {
+        $crate::transport_contract!(@tests $rig; the_scheme_names_endpoints_and_conns);
+    };
+    (@group frame_limit, $rig:ty) => {
+        $crate::transport_contract!(@tests $rig;
+            an_oversized_frame_is_refused_on_send_and_the_link_lives_on,
+            an_oversized_frame_received_is_refused
+        );
+    };
+    (@tests $rig:ty; $($name:ident),*) => {
+        $(
+            #[test]
+            fn $name() {
+                $crate::testing::contract::block_on(
+                    $crate::testing::contract::$name::<$rig>(),
+                );
+            }
+        )*
+    };
+    ($module:ident, $rig:ty $(; $($group:ident),+)?) => {
         mod $module {
             #[allow(unused_imports)]
             use super::*;
-            $(
-                #[test]
-                fn $name() {
-                    $crate::testing::contract::block_on(
-                        $crate::testing::contract::$name::<$rig>(),
-                    );
-                }
-            )*
+            $crate::transport_contract!(@group core, $rig);
+            $($($crate::transport_contract!(@group $group, $rig);)+)?
         }
     };
 }

@@ -90,8 +90,10 @@ async fn a_silent_client_times_out_the_upgrade() {
     assert_timeout(&accepted.err().unwrap());
 }
 
-/// A listener whose accept loop is gone (its socket still open) completes
-/// the TCP connect from the backlog and never answers the upgrade.
+/// A listener whose accept loop is gone (its socket still open) never
+/// answers the upgrade, and the dial ends with its timeout. One deadline
+/// covers connect and upgrade, so under the paused clock it may fire
+/// before the TCP connect completes; without the deadline the dial hangs.
 #[tokio::test(start_paused = true)]
 async fn a_ws_dial_to_a_listener_that_never_upgrades_times_out() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

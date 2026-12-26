@@ -41,6 +41,7 @@ const READY_QUEUE: usize = 64;
 struct QuicTx {
     inner: Box<dyn EnvelopeTx>,
     connection: Connection,
+    linger: Duration,
 }
 
 impl EnvelopeTx for QuicTx {
@@ -51,7 +52,7 @@ impl EnvelopeTx for QuicTx {
     fn close(&mut self) -> BoxFut<'_, Result<(), WireError>> {
         Box::pin(async move {
             let r = self.inner.close().await;
-            let _ = tokio::time::timeout(CLOSE_LINGER, self.connection.closed()).await;
+            let _ = tokio::time::timeout(self.linger, self.connection.closed()).await;
             r
         })
     }
@@ -83,6 +84,7 @@ pub struct QuicTransport {
     max_frame: usize,
     setup_timeout: Duration,
     max_pending: usize,
+    close_linger: Duration,
     /// Client endpoints, one per address family (`true` = IPv6), made on
     /// first dial and reused for every later one.
     endpoints: Mutex<HashMap<bool, Endpoint>>,
@@ -102,6 +104,7 @@ impl QuicTransport {
             max_frame,
             setup_timeout: SETUP_TIMEOUT,
             max_pending: MAX_PENDING,
+            close_linger: CLOSE_LINGER,
             endpoints: Mutex::new(HashMap::new()),
         })
     }
@@ -127,6 +130,7 @@ fn conn_of(
     recv: RecvStream,
     endpoint: Endpoint,
     max_frame: usize,
+    linger: Duration,
 ) -> Conn {
     let info = ConnInfo {
         transport: "quic",
@@ -147,6 +151,7 @@ fn conn_of(
         tx: Box::new(QuicTx {
             inner: tx,
             connection: connection.clone(),
+            linger,
         }),
         rx,
         info,
@@ -200,7 +205,14 @@ impl Transport for QuicTransport {
                 .connect_with(self.client.clone(), addr, tls::SERVER_NAME)?
                 .await?;
             let (send, recv) = connection.open_bi().await?;
-            Ok(conn_of(connection, send, recv, endpoint, self.max_frame))
+            Ok(conn_of(
+                connection,
+                send,
+                recv,
+                endpoint,
+                self.max_frame,
+                self.close_linger,
+            ))
         })
     }
 
@@ -210,7 +222,7 @@ impl Transport for QuicTransport {
             let endpoint = Endpoint::server(self.server.clone(), parse(&at)?)?;
             let local = endpoint.local_addr()?;
             let (tx, ready) = mpsc::channel(READY_QUEUE);
-            let max_frame = self.max_frame;
+            let (max_frame, linger) = (self.max_frame, self.close_linger);
             let ep = endpoint.clone();
             let (limit, max_pending) = (self.setup_timeout, self.max_pending);
             let task = tokio::spawn(async move {
@@ -224,7 +236,7 @@ impl Transport for QuicTransport {
                                 incoming.refuse();
                                 continue;
                             }
-                            setups.spawn(setup(incoming, tx.clone(), ep.clone(), max_frame, limit));
+                            setups.spawn(setup(incoming, tx.clone(), ep.clone(), max_frame, limit, linger));
                         }
                         Some(_) = setups.join_next(), if !setups.is_empty() => {}
                     }
@@ -248,6 +260,7 @@ async fn setup(
     ep: Endpoint,
     max_frame: usize,
     limit: Duration,
+    linger: Duration,
 ) {
     let deadline = Instant::now() + limit;
     let connection = match timeout_at(deadline, incoming).await {
@@ -264,7 +277,7 @@ async fn setup(
     match timeout_at(deadline, connection.accept_bi()).await {
         Ok(Ok((send, recv))) => {
             let _ = tx
-                .send(conn_of(connection, send, recv, ep, max_frame))
+                .send(conn_of(connection, send, recv, ep, max_frame, linger))
                 .await;
         }
         Ok(Err(e)) => tracing::debug!(error = %e, "QUIC peer opened no stream"),
@@ -272,6 +285,17 @@ async fn setup(
             tracing::debug!("QUIC peer opened no stream in time");
             connection.close(0u32.into(), b"setup timeout");
         }
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl QuicTransport {
+    /// How long `close` waits for the peer to close (2 s by default). The
+    /// transport contract sets zero: it holds both conns to the end, so
+    /// nothing unsent is dropped, and no test waits on a real clock.
+    pub fn with_close_linger(mut self, linger: Duration) -> QuicTransport {
+        self.close_linger = linger;
+        self
     }
 }
 

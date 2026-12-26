@@ -91,7 +91,9 @@ async fn a_dial_on_a_full_backlog_fails_when_the_listener_drops() {
     let t2 = t.clone();
     let waiting = tokio::spawn(async move { t2.dial("full").await });
     // The test runtime has one thread: each yield lets the dial run until
-    // it waits for room in the backlog.
+    // it waits for room in the backlog. It parks within its first poll or
+    // two; 16 yields leave room to spare, and a dial that does not wait
+    // has finished by then.
     for _ in 0..16 {
         tokio::task::yield_now().await;
     }
