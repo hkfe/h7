@@ -11,6 +11,16 @@ one request line, the scheduler answers with event lines.
            {"event": "started", "slot": n}      (then the scheduler hangs up)
         or {"event": "error", "message": ...}
     {"op": "status"} -> one line with slots, queue, memory, disk, idle.
+    {"op": "clean", "slot": n} -> {"event": "clean", "slot": n, "state": ...}
+        cleans slot n's target dir: now when it is idle, else once its job
+        ends ("clean-pending"). A running job is never stopped.
+
+Slot cleaning: a slot whose target dir is over slot_target_max_gb (from
+the last size check), or that frees up while free disk is under the floor,
+or that an admin asked for, is put in the "cleaning" state before any job
+can take it. Its target dir is renamed into /srv/devbox/trash, which is
+instant, and the slot goes back to work; the trash is deleted by one
+low-priority background thread.
 
 Job output goes only to /srv/devbox/jobs/<id>/log, and the result to
 status.json beside it; `devbox-job` follows those files, so a dropped
@@ -18,16 +28,19 @@ connection never stops a job and `attach` reads the same stream.
 """
 
 import asyncio
+import collections
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import jobs as jobs_mod
-from .cleanup import drop_job_inputs, prune_jobs, run_cleanup
+from .cleanup import GB, dir_size_bytes, drop_job_inputs, move_target_aside, prune_jobs, remove_tree, run_cleanup
 from .config import Paths, load_config
 from .jobs import EXIT_DEVBOX, EXIT_TIMEOUT, JobRequest, ProcessRunner
 from .memory import free_disk_gb, free_memory_gb
@@ -36,7 +49,20 @@ from .slots import Slots
 
 TMP_CLEAN_SECS = 30 * 60  # the temp sweep runs at most this often
 ALARM_SECS = 60  # the emergency warning repeats at most this often
+CLEANINGS_KEPT = 50  # finished slot cleanings that status lists
 _OWN_UID = object()
+
+
+def _lower_priority():
+    """Runs once in the trash thread: the lowest CPU priority for that
+    thread only (Linux nices threads one by one). Disks on BFQ derive the
+    I/O priority from it too. Elsewhere it does nothing."""
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)
+    except (AttributeError, OSError):
+        pass
 
 
 def _due(last, every, now):
@@ -108,7 +134,17 @@ def _replace_dir(src, dst):
 
 class Scheduler:
     def __init__(
-        self, config, paths, runner, *, mem_reader, disk_reader, clock=None, base_env=None, uid=_OWN_UID
+        self,
+        config,
+        paths,
+        runner,
+        *,
+        mem_reader,
+        disk_reader,
+        clock=None,
+        base_env=None,
+        uid=_OWN_UID,
+        remover=None,
     ):
         self.config = config
         self.paths = paths
@@ -129,6 +165,15 @@ class Scheduler:
         self._last_size_check = None
         self._last_tmp_clean = None
         self._last_alarm = None
+        # Slot cleaning. remover(path, progress) deletes a trash dir and
+        # returns the bytes it freed.
+        self.remover = remover or remove_tree
+        self.target_sizes = {}  # slot -> bytes, from the last size check
+        self.cleanings = collections.deque(maxlen=CLEANINGS_KEPT)
+        self._slot_cleaning = {}  # slot -> {"reason", "since", "bytes"}
+        self._trash = {}  # trash dir -> {"slot", "since", "bytes", "progress"}
+        self._clean_tasks = set()
+        self._trash_pool = None
 
     # Lifecycle
 
@@ -167,6 +212,7 @@ class Scheduler:
             return None
         now = self.clock()
         self._last_maintenance = now
+        self._sweep_trash()
         return self._start_cleanup(
             size_check=_due(self._last_size_check, self.config.size_check_secs, now),
             tmp=_due(self._last_tmp_clean, TMP_CLEAN_SECS, now),
@@ -189,8 +235,10 @@ class Scheduler:
         if tmp or emergency:
             self._last_tmp_clean = now
         started = [j.started_at for j in self.jobs.values() if j.state == "running" and j.started_at]
+        low = self._projected_free_gb() < self.config.disk_floor_gb
         plan = dict(
             busy=self.slots.busy(),
+            cleaning=self.slots.cleaning(),
             emergency=emergency,
             size_check=size_check,
             tmp=tmp,
@@ -199,8 +247,142 @@ class Scheduler:
             keep=(self.paths.root, self.paths.run),
             busy_since=min(started) if started else None,
         )
-        self._cleanup_task = asyncio.get_running_loop().create_task(self._clean_disk(plan))
+        self._cleanup_task = asyncio.get_running_loop().create_task(self._clean_disk(plan, low))
         return self._cleanup_task
+
+    def _projected_free_gb(self):
+        """Free disk plus what trash deletes and slot cleanings in flight
+        will still free, as far as their sizes are known."""
+        coming = sum(max((t["bytes"] or 0) - t["progress"][0], 0) for t in self._trash.values())
+        coming += sum(c["bytes"] or 0 for c in self._slot_cleaning.values())
+        return self.disk_reader(self.paths.root) + coming / GB
+
+    # Slot cleaning
+
+    def request_clean(self, n):
+        """An admin asked to clean slot n. An idle slot is cleaned now; a
+        busy one is marked clean-pending and cleaned when its job ends.
+        Returns the slot's state."""
+        if type(n) is not int or not 0 <= n < self.config.slots:
+            raise ValueError(f"no slot {n!r}")
+        state = self.slots.state(n)
+        if state in ("busy", "clean-pending"):
+            self.slots.mark_pending(n, "requested")
+        elif state == "idle":
+            self._begin_slot_clean(n, "requested")
+        return self.slots.state(n)
+
+    def _clean_reason(self, n):
+        """Why slot n, just freed, is cleaned before its next job, or None."""
+        pending = self.slots.take_pending(n)
+        if pending:
+            return pending
+        if not os.path.lexists(self.paths.slot_target(n)):
+            return None
+        cap = self.config.slot_target_max_gb
+        if cap > 0 and (self.target_sizes.get(n) or 0) > cap * GB:
+            return "size cap"
+        if self._projected_free_gb() < self.config.disk_floor_gb:
+            return "low disk"
+        return None
+
+    def _begin_slot_clean(self, n, reason):
+        self.slots.begin_cleaning(n)
+        self._slot_cleaning[n] = {"reason": reason, "since": int(self.clock()), "bytes": self.target_sizes.get(n)}
+        try:
+            self._track(asyncio.get_running_loop().create_task(self._clean_slot(n, reason)))
+        except BaseException:
+            self._slot_cleaning.pop(n, None)
+            self.slots.end_cleaning(n)
+            raise
+
+    def _track(self, task):
+        self._clean_tasks.add(task)
+        task.add_done_callback(self._clean_tasks.discard)
+
+    async def _clean_slot(self, n, reason):
+        """Moves slot n's target dir into the trash, then gives the slot
+        back. The size, when not known from the size check, is measured
+        first, so status can show what is being freed."""
+        info = self._slot_cleaning[n]
+        aside = None
+        moved = False
+        try:
+            if info["bytes"] is None:
+                info["bytes"] = await asyncio.to_thread(dir_size_bytes, self.paths.slot_target(n))
+            aside = await asyncio.to_thread(move_target_aside, self.paths, n, self.clock())
+            moved = True
+        except Exception as e:  # noqa: BLE001 - the slot must come back whatever happens
+            print(f"devbox-scheduler: cleaning slot {n}: {e}", file=sys.stderr, flush=True)
+        finally:
+            self._slot_cleaning.pop(n, None)
+            self.slots.end_cleaning(n)
+        if moved:
+            self.target_sizes.pop(n, None)
+        size = info["bytes"] or 0
+        entry = {
+            "slot": n,
+            "start": info["since"],
+            "end": int(self.clock()),
+            "reason": reason,
+            "bytes": info["bytes"],
+            "freed_bytes": None if aside is not None else 0,
+        }
+        self.cleanings.append(entry)
+        if aside is not None:
+            print(
+                f"devbox-scheduler: slot {n} cleaned ({reason}): moved its target dir aside; "
+                f"deleting {size / GB:.1f} GB in the background",
+                file=sys.stderr,
+                flush=True,
+            )
+            self._delete_in_background(aside, n, info["bytes"], entry)
+        self.dispatch()
+
+    def _delete_in_background(self, path, slot, size, entry):
+        info = {"slot": slot, "since": int(self.clock()), "bytes": size, "progress": [0]}
+        self._trash[path] = info
+        self._track(asyncio.get_running_loop().create_task(self._delete_trash(path, info, entry)))
+
+    async def _delete_trash(self, path, info, entry):
+        loop = asyncio.get_running_loop()
+        if self._trash_pool is None:
+            self._trash_pool = ThreadPoolExecutor(1, "devbox-trash", initializer=_lower_priority)
+        try:
+            freed = await loop.run_in_executor(self._trash_pool, self.remover, path, info["progress"])
+        except Exception as e:  # noqa: BLE001 - the next maintenance tries again
+            freed = info["progress"][0]
+            print(f"devbox-scheduler: deleting {path}: {e}", file=sys.stderr, flush=True)
+        finally:
+            self._trash.pop(path, None)
+        if entry is None:
+            return
+        entry["freed_bytes"] = freed
+        self.last_cleanup = {
+            "at": int(self.clock()),
+            "removed": [f"slot {entry['slot']} target"],
+            "freed_gb": round(freed / GB, 1),
+            "reason": entry["reason"],
+        }
+        print(
+            f"devbox-scheduler: slot {entry['slot']} target deleted ({entry['reason']}): freed {freed / GB:.1f} GB",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _sweep_trash(self):
+        """Deletes trash a previous run left (a restart or a stopped VM)."""
+        try:
+            left = [p for p in self.paths.trash.iterdir() if p not in self._trash]
+        except OSError:
+            return
+        for path in left:
+            self._delete_in_background(path, None, None, None)
+
+    async def wait_for_trash(self):
+        """Waits until no slot cleaning or trash delete is in flight."""
+        while self._clean_tasks:
+            await asyncio.gather(*list(self._clean_tasks), return_exceptions=True)
 
     # Jobs
 
@@ -253,7 +435,7 @@ class Scheduler:
                 job.position = i + 1
                 job.events.put_nowait({"event": "queued", "position": i + 1})
 
-    async def _clean_disk(self, plan):
+    async def _clean_disk(self, plan, low=False):
         # No job starts while this runs, so the busy set cannot grow.
         report = None
         try:
@@ -273,31 +455,69 @@ class Scheduler:
         if report is not None:
             for job_id in report.pruned:
                 self.jobs.pop(job_id, None)
-            self._report(report, plan["emergency"])
+            pending = []
+            try:
+                pending = self._after_cleanup(report, low or plan["emergency"])
+            except Exception as e:  # noqa: BLE001 - jobs still start
+                print(f"devbox-scheduler: after cleanup: {e}", file=sys.stderr, flush=True)
+            self._report(report, plan["emergency"], low, pending)
         self.dispatch(cleaned=True)
 
-    def _report(self, report, emergency):
+    def _after_cleanup(self, report, low):
+        """Uses the size check on busy slots: one over the cap is cleaned
+        when its job ends (now, if it ended during the check). When the
+        disk is still low and nothing is being cleaned, the busy slot with
+        the largest target dir is marked too. Returns the slots marked."""
+        self.target_sizes.update(report.sizes)
+        marked = []
+        for n in report.oversized_busy:
+            state = self.slots.state(n)
+            if state == "idle":
+                self._begin_slot_clean(n, "size cap")
+            elif state in ("busy", "clean-pending"):
+                self.slots.mark_pending(n, "size cap")
+                marked.append(n)
+        if not low or self._projected_free_gb() >= self.config.disk_floor_gb:
+            return marked
+        busy = self.slots.busy()
+        if self.slots.cleaning() or any(self.slots.pending_reason(n) for n in busy):
+            return marked
+        sized = [(self.target_sizes.get(n) or 0, n) for n in busy]
+        sized = [(size, n) for size, n in sized if size > 0]
+        if sized:
+            _size, n = max(sized)
+            self.slots.mark_pending(n, "low disk")
+            marked.append(n)
+        return marked
+
+    def _report(self, report, emergency, low=False, pending=()):
         """One stderr line per cleanup that removed something, and a loud
-        one in an emergency."""
+        one in an emergency. A low-disk or emergency pass is recorded even
+        when it could free nothing, so status says so."""
         now = self.clock()
+        slot_removed = any(what.startswith("slot ") for what, _why in report.removed)
         if emergency and (report.removed or _due(self._last_alarm, ALARM_SECS, now)):
             self._last_alarm = now
+            idle = "" if slot_removed else "; no slot was idle with a target dir, so slots are cleaned as their jobs end"
             print(
                 f"devbox-scheduler: EMERGENCY: free disk {report.free_before:.1f} GB is under "
-                f"{self.config.disk_floor_gb / 3:.1f} GB; removing every idle target dir and old temp "
-                "entry; running jobs are left alone",
+                f"{self.config.disk_floor_gb / 3:.1f} GB; freed {report.freed_gb:.1f} GB from idle target "
+                f"dirs and old temp entries{idle}; running jobs are left alone",
                 file=sys.stderr,
                 flush=True,
             )
-        if not report.removed:
+        if not (report.removed or emergency or low):
             return
         removed = [what for what, _why in report.removed]
         self.last_cleanup = {
             "at": int(now),
             "removed": removed,
             "freed_gb": round(report.freed_gb, 1),
-            "reason": report.reason,
+            "reason": report.reason or ("emergency" if emergency else "low disk"),
+            "pending": sorted(pending),
         }
+        if not report.removed:
+            return
         print(
             f"devbox-scheduler: cleanup ({report.reason}): removed {', '.join(removed)}; "
             f"freed {report.freed_gb:.1f} GB; free disk {report.free_before:.1f} -> {report.free_after:.1f} GB",
@@ -447,6 +667,7 @@ class Scheduler:
             print(f"devbox-scheduler: finishing job {job.id}: {e}", file=sys.stderr)
         finally:
             self.slots.release(job.slot)
+            self._clean_if_needed(job.slot)
             job.events.put_nowait({"event": "done", "exit_code": code})
             job.done.set()
         try:
@@ -459,6 +680,16 @@ class Scheduler:
             self._update_idle()
         except OSError as e:
             print(f"devbox-scheduler: idle marker: {e}", file=sys.stderr)
+
+    def _clean_if_needed(self, n):
+        """Puts slot n, just freed, into cleaning when it needs it, before
+        dispatch can give it a job."""
+        try:
+            reason = self._clean_reason(n)
+            if reason:
+                self._begin_slot_clean(n, reason)
+        except Exception as e:  # noqa: BLE001 - the slot stays usable
+            print(f"devbox-scheduler: slot {n} clean check: {e}", file=sys.stderr, flush=True)
 
     # State on disk
 
@@ -494,7 +725,7 @@ class Scheduler:
         except (OSError, ValueError):
             pass
         return {
-            "slots": [{"slot": n, "job": running.get(n)} for n in range(self.config.slots)],
+            "slots": [self._slot_status(n, running.get(n)) for n in range(self.config.slots)],
             "queue": list(self.queue),
             "free_mem_gb": round(self.mem_reader(), 1),
             "mem_floor_gb": self.config.mem_floor_gb,
@@ -503,7 +734,27 @@ class Scheduler:
             "disk_target_gb": self.config.disk_target_gb,
             "last_cleanup": self.last_cleanup,
             "idle_seconds": idle_seconds,
+            "trash": [
+                {"slot": t["slot"], "since": t["since"], "bytes": t["bytes"], "freed_bytes": t["progress"][0]}
+                for t in self._trash.values()
+            ],
+            "cleanings": list(self.cleanings),
         }
+
+    def _slot_status(self, n, job):
+        """One slot's entry. "slot" and "job" are what old clients read;
+        "state" is idle, busy, clean-pending or cleaning."""
+        entry = {"slot": n, "job": job, "state": self.slots.state(n)}
+        cleaning = self._slot_cleaning.get(n)
+        if cleaning is not None:
+            entry["clean_reason"] = cleaning["reason"]
+            entry["cleaning_since"] = cleaning["since"]
+            entry["freeing_bytes"] = cleaning["bytes"]
+        elif self.slots.pending_reason(n) and entry["state"] == "clean-pending":
+            entry["clean_reason"] = self.slots.pending_reason(n)
+        if self.target_sizes.get(n) is not None:
+            entry["target_bytes"] = self.target_sizes[n]
+        return entry
 
 
 async def _send(writer, data):
@@ -522,6 +773,13 @@ async def handle(scheduler, reader, writer):
             return
         if op == "status":
             await _send(writer, scheduler.status())
+        elif op == "clean":
+            try:
+                state = scheduler.request_clean(request.get("slot"))
+            except ValueError as e:
+                await _send(writer, {"event": "error", "message": str(e)})
+                return
+            await _send(writer, {"event": "clean", "slot": request["slot"], "state": state})
         elif op == "run":
             try:
                 job = scheduler.submit(JobRequest.from_dict(request))
