@@ -119,7 +119,12 @@ mod tests {
                 long.as_str(),
                 true,
             ),
-            ("a one-letter hash", format!("{head}-h"), long.as_str(), true),
+            (
+                "a one-letter hash",
+                format!("{head}-h"),
+                long.as_str(),
+                true,
+            ),
             (
                 "a key of exactly the cut is not cut",
                 format!("{exact}-abc"),
@@ -127,9 +132,19 @@ mod tests {
                 false,
             ),
             ("but matches itself", exact.clone(), exact.as_str(), true),
-            ("no hash after the dash", format!("{head}-"), long.as_str(), false),
+            (
+                "no hash after the dash",
+                format!("{head}-"),
+                long.as_str(),
+                false,
+            ),
             ("no dash", format!("{head}xhash"), long.as_str(), false),
-            ("another start", format!("{other}-hash"), long.as_str(), false),
+            (
+                "another start",
+                format!("{other}-hash"),
+                long.as_str(),
+                false,
+            ),
             (
                 "cut one short",
                 format!("{}-1x", &long[..KEY_CUT - 1]),
