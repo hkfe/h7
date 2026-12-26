@@ -1,0 +1,131 @@
+// The option picker and the settings form: which step each key gives, and
+// which SDK call a save uses. Inputs are plain objects of the generated
+// catalog types. The list, form and pick rules themselves (filtering,
+// refusals, what a pick sends, rebuilding from a new list) are tested in
+// sdk/ts.
+
+import { describe, expect, test } from "bun:test"
+
+import { type DecodedOption, type ModelEntry, type Option, OptionKind, type PickSource, type Selection } from "@h7/client"
+import { catalog, type Transport } from "@h7/client/gen"
+
+import { char, ctrl, key, type Key } from "../src/input/key"
+import { OptionPicker, type OptionStep, SettingsForm } from "../src/state/options"
+
+const THREAD = "h7://o/n/thread/t1"
+
+const choice = (value: string, label = value) => ({ $typeName: "h7.svc.catalog.Choice" as const, value, label, help: "" })
+
+function option(o: Partial<Omit<Option, "kind">> & { id: string; kind?: OptionKind | "unknown" }): DecodedOption {
+  return { $typeName: "h7.svc.catalog.Option", label: o.id, help: "", kind: OptionKind.CHOICE, choices: [], enabled: true, source: "builtin", ...o }
+}
+
+function model(provider: string, id: string, more: Partial<ModelEntry> = {}): ModelEntry {
+  const address = `h7://o/n/catalog/main/provider/${provider}/model/${id}`
+  return { id, provider, address, label: id, help: "", default: false, order: 0, hidden: false, options: [], enabled: true, ...more }
+}
+
+const effort = option({ id: "effort", choices: [choice("a"), choice("b"), choice("c")], value: "b" })
+
+/** A catalog view whose thread options are `options`. */
+const source = (options: DecodedOption[]): PickSource => ({
+  effortOptions: () => options,
+  settings: () => [],
+  models: () => [],
+  selection: (): Selection | undefined => undefined,
+})
+
+/** Presses each key and gives the step of the last one. */
+const press = (target: { key(k: Key): OptionStep }, keys: Key[]): OptionStep => {
+  let step: OptionStep = { kind: "none" }
+  for (const k of keys) step = target.key(k)
+  return step
+}
+
+describe("option picker", () => {
+  test("enter gives the highlighted value as a pick", () => {
+    const models = [model("p1", "m1"), model("p2", "m1"), model("p2", "m2")]
+    const cases: { name: string; picker: OptionPicker; keys: Key[]; want: OptionStep }[] = [
+      { name: "thread option", picker: OptionPicker.forThreadOption(effort, THREAD), keys: [key("down"), key("enter")], want: { kind: "pick", value: "c" } },
+      { name: "filtered setting", picker: OptionPicker.forSetting(option({ id: "theme", choices: [choice("x"), choice("y")] })), keys: [char("y"), key("enter")], want: { kind: "pick", value: "y" } },
+      { name: "model", picker: OptionPicker.forModels(models, THREAD), keys: [key("down"), key("enter")], want: { kind: "pick", value: models[1]!.address } },
+      { name: "page up", picker: OptionPicker.forThreadOption(effort, THREAD), keys: [key("end"), key("pageup"), key("enter")], want: { kind: "pick", value: "a" } },
+    ]
+    for (const c of cases) expect([c.name, press(c.picker, c.keys)]).toEqual([c.name, c.want])
+  })
+
+  test("esc closes the picker", () => {
+    expect(OptionPicker.forThreadOption(effort, THREAD).key(key("escape"))).toEqual({ kind: "close" })
+  })
+
+  test("a refused pick is kept until the next key", () => {
+    const picker = OptionPicker.forThreadOption(option({ id: "mode", choices: [choice("a")], enabled: false, reason: "Busy" }), THREAD)
+    const step = picker.key(key("enter"))
+    expect([step, picker.refusal]).toEqual([{ kind: "refused", reason: "Busy" }, { kind: "refused", reason: "Busy" }])
+    picker.key(key("down"))
+    expect(picker.refusal).toBeUndefined()
+  })
+
+  test("after adopt, enter picks from the server's new list", () => {
+    const picker = OptionPicker.forThreadOption(effort, THREAD)
+    picker.key(key("down"))
+    expect(picker.adopt(source([option({ id: "effort", choices: [choice("a"), choice("b")], value: "b" })]))).toBe(true)
+    expect(picker.key(key("enter"))).toEqual({ kind: "pick", value: "a" })
+  })
+
+  test("adopt reports an option the server removed, so the picker closes", () => {
+    const picker = OptionPicker.forThreadOption(effort, THREAD)
+    expect(picker.adopt(source([]))).toBe(false)
+  })
+})
+
+describe("settings form", () => {
+  test("ctrl+s gives save only when something changed and no field is open", () => {
+    const fresh = () => new SettingsForm([option({ id: "name", kind: OptionKind.TEXT, value: "old" })])
+    const cases: { name: string; keys: Key[]; want: OptionStep }[] = [
+      { name: "nothing changed", keys: [ctrl("s")], want: { kind: "none" } },
+      { name: "field open", keys: [key("enter"), char("x"), ctrl("s")], want: { kind: "none" } },
+      { name: "field kept", keys: [key("enter"), char("x"), key("enter"), ctrl("s")], want: { kind: "save" } },
+    ]
+    for (const c of cases) expect([c.name, press(fresh(), c.keys)]).toEqual([c.name, c.want])
+  })
+
+  test("esc closes the form only when no field is open", () => {
+    const form = new SettingsForm([option({ id: "name", kind: OptionKind.TEXT, value: "old" })])
+    expect([press(form, [key("enter"), key("escape")]), form.form.editing]).toEqual([{ kind: "none" }, undefined])
+    expect(form.key(key("escape"))).toEqual({ kind: "close" })
+  })
+
+  test("a refused change is kept until the next key", () => {
+    const form = new SettingsForm([option({ id: "beta", kind: OptionKind.TOGGLE, enabled: false, reason: "Managed by the admin" })])
+    form.key(key("enter"))
+    expect(form.refusal).toEqual({ kind: "refused", reason: "Managed by the admin" })
+    form.key(key("down"))
+    expect(form.refusal).toBeUndefined()
+  })
+
+  test("save uses one select for a thread form and one set per change for settings", async () => {
+    const cases: { name: string; thread?: string; want: string[] }[] = [
+      { name: "thread form", thread: THREAD, want: ["select"] },
+      { name: "settings", want: ["set", "set"] },
+    ]
+    for (const c of cases) {
+      const methods: string[] = []
+      const transport: Transport = {
+        call: async (_service, method) => {
+          methods.push(method)
+          return new Uint8Array()
+        },
+        stream: async function* () {},
+        subscribe: () => () => {},
+        fire: () => {},
+        invoke: async () => new Uint8Array(),
+        listen: () => () => {},
+      }
+      const form = new SettingsForm([option({ id: "one", kind: OptionKind.TOGGLE, value: "false" }), option({ id: "two", kind: OptionKind.TOGGLE, value: "false" })], c.thread === undefined ? {} : { thread: c.thread })
+      press(form, [key("enter"), key("down"), key("enter")])
+      await form.save(new catalog.CatalogClient(transport))
+      expect([c.name, methods]).toEqual([c.name, c.want])
+    }
+  })
+})
