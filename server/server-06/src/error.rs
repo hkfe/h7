@@ -1,0 +1,75 @@
+//! The binary's own errors: each is coded (spec 10.2) and registered in
+//! `h7_errors::BUILTIN`; errors of the crates it wires keep their codes.
+
+use std::path::PathBuf;
+
+use h7_errors::{Code, Coded, H7Error};
+
+/// The binary's codes, each also in `h7_errors::BUILTIN`.
+pub mod codes {
+    use h7_errors::Code;
+    pub const SERVER_USAGE: Code = Code::new("h7/server_usage");
+    pub const SERVER_START: Code = Code::new("h7/server_start");
+    pub const SERVER_OLD_HOME: Code = Code::new("h7/server_old_home");
+    pub const PAIR_INVALID: Code = Code::new("h7/pair_invalid");
+    pub const SERVER_UNENCODABLE: Code = Code::new("h7/server_unencodable");
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ServerError {
+    #[error("{0}")]
+    Usage(String),
+    #[error("{} holds H7 0.5 data ({marker})", home.display())]
+    OldHome { home: PathBuf, marker: &'static str },
+    #[error("{0}")]
+    Pair(String),
+    #[error("{what} did not start")]
+    Start {
+        what: &'static str,
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
+    #[error(transparent)]
+    Coded(#[from] H7Error),
+}
+
+impl ServerError {
+    pub fn start(
+        what: &'static str,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> ServerError {
+        ServerError::Start {
+            what,
+            source: Box::new(source),
+        }
+    }
+}
+
+impl Coded for ServerError {
+    fn code(&self) -> Code {
+        match self {
+            ServerError::Usage(_) => codes::SERVER_USAGE,
+            ServerError::OldHome { .. } => codes::SERVER_OLD_HOME,
+            ServerError::Pair(_) => codes::PAIR_INVALID,
+            ServerError::Start { .. } => codes::SERVER_START,
+            ServerError::Coded(e) => e.code(),
+        }
+    }
+
+    fn next_step(&self) -> Option<String> {
+        match self {
+            ServerError::Usage(_) => Some("run h7-server-06 --help for the commands".into()),
+            ServerError::OldHome { .. } => Some(
+                "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 release"
+                    .into(),
+            ),
+            ServerError::Pair(_) => Some(
+                "h7-server-06 pair <name> <64-hex key> [--tools a,b|*] [--isolation I1]".into(),
+            ),
+            ServerError::Start { .. } => Some(
+                "read the cause; server.log in the home's logs folder has the details".into(),
+            ),
+            ServerError::Coded(e) => e.next_step().map(str::to_string),
+        }
+    }
+}

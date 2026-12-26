@@ -1,3 +1,7 @@
+//! QUIC-only rules: TLS peer keys and channel binding, a shared listener,
+//! the close linger, coded dial errors and the stream window. What every
+//! QUIC conn does is the transport contract, in tests/transport_contract.rs.
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use bytes::Bytes;
@@ -100,41 +104,39 @@ async fn the_last_frame_before_close_is_not_lost() {
     closer.await.unwrap();
 }
 
+/// Addresses that cannot work are refused with a code: not an address
+/// (listen and dial), and port 0, which quinn refuses before sending.
 #[tokio::test]
-async fn bad_listen_address_is_a_coded_error() {
+async fn bad_addresses_are_coded_errors() {
     let k = Keypair::generate(KeyKind::Node).unwrap();
     let t = QuicTransport::new(&k, 1 << 20).unwrap();
-    assert_eq!(
-        t.listen("not-an-address").await.err().unwrap().code(),
-        "h7/wire_endpoint"
-    );
+    let listen = t.listen("not-an-address").await.err().unwrap();
+    assert_eq!(listen.code(), "h7/wire_endpoint", "{listen:?}");
+    for (target, code) in [
+        ("not-an-address", "h7/wire_endpoint"),
+        ("127.0.0.1:0", "h7/wire_quic"),
+    ] {
+        let err = t.dial(target).await.err().expect(target);
+        assert_eq!(err.code(), code, "dial {target}: {err:?}");
+    }
 }
 
 #[tokio::test]
-async fn a_peer_that_goes_away_ends_the_stream() {
-    let ka = Keypair::generate(KeyKind::Node).unwrap();
-    let kb = Keypair::generate(KeyKind::Node).unwrap();
-    let ta = QuicTransport::new(&ka, 1 << 20).unwrap();
-    let tb = QuicTransport::new(&kb, 1 << 20).unwrap();
-    let mut listener = tb.listen("127.0.0.1:0").await.unwrap();
-    let target = split_endpoint(&listener.local_endpoint())
-        .unwrap()
-        .1
-        .to_owned();
-    let dial = async {
-        let mut c = ta.dial(&target).await.unwrap();
-        c.tx.send(env(b"hello".to_vec())).await.unwrap();
-        c
-    };
-    let (d, accepted) = tokio::join!(dial, listener.accept());
-    let mut a = accepted.unwrap();
-    a.rx.recv().await.unwrap().unwrap();
-    // No close: the dialer just drops every handle (a crash looks the same).
-    drop(d);
-    let next = tokio::time::timeout(std::time::Duration::from_secs(10), a.rx.recv())
-        .await
-        .expect("the stream ends");
-    assert_eq!(next.unwrap(), None);
+async fn a_dial_the_server_refuses_is_a_quic_error() {
+    let key = Keypair::generate(KeyKind::Node).unwrap();
+    let server = h7_wire::tls::server_config(&key).unwrap();
+    let ep = quinn::Endpoint::server(server, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let refuser = tokio::spawn(async move {
+        let incoming = ep.accept().await.expect("one connection attempt");
+        incoming.refuse();
+        ep
+    });
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let t = QuicTransport::new(&k, 1 << 20).unwrap();
+    let err = t.dial(&addr.to_string()).await.err().unwrap();
+    assert_eq!(err.code(), "h7/wire_quic", "{err:?}");
+    drop(refuser.await.unwrap());
 }
 
 #[tokio::test]
@@ -151,10 +153,7 @@ async fn a_frame_over_quinns_default_window_sends_before_the_peer_reads() {
     let mut d = ta.dial(&target).await.unwrap();
     // Nobody accepts or reads yet: a 3 MiB frame must still fit the window.
     let big = env(vec![7; 3 << 20]);
-    tokio::time::timeout(std::time::Duration::from_secs(10), d.tx.send(big.clone()))
-        .await
-        .expect("the whole frame fits the peer's stream window")
-        .unwrap();
+    d.tx.send(big.clone()).await.unwrap();
     let mut a = listener.accept().await.unwrap();
     assert_eq!(a.rx.recv().await.unwrap(), Some(big));
 }
