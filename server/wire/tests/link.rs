@@ -108,7 +108,7 @@ async fn busy_refusals_are_retried_and_order_holds() {
     let (b_conns, b_conns_rx) = mpsc::channel(2);
     let (a_submit, a_submit_rx) = mpsc::channel(64);
     let (_b_submit, b_submit_rx) = mpsc::channel(64);
-    let got = Collect::refusing_once(|e| seq_of(e) % 5 == 0);
+    let got = Collect::refusing_once(|e| seq_of(e).is_multiple_of(5));
     let a_task = side(
         a_conns_rx,
         a_submit_rx,
