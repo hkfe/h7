@@ -213,10 +213,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      # The seed tests are #[ignore = "nightly"]: they write
-      # devtools/fuzz/seeds/<target> from the owners' fixtures.
+      # The seed tests (tests/seeds*.rs) are #[ignore = "nightly"]: they
+      # write devtools/fuzz/seeds/<target> from the owners' fixtures.
       - name: Seeds
-        run: cargo +stable test --locked -p h7-fuzz-targets --test seeds -- --ignored
+        run: cargo +stable test --locked -p h7-fuzz-targets --tests -- --ignored
       # The prebuilt cargo-fuzz is a musl binary and builds for musl by
       # default, where the sanitizer cannot link: name the gnu target. The
       # build has no fuzz input in it, so its output stays in the log.

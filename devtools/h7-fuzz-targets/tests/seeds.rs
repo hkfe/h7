@@ -1,7 +1,7 @@
 //! Build the starting corpus from the same fixtures as the server tests.
 //!
 //! Nightly only: the fuzz suite of .github/workflows/nightly-tests.yml runs
-//! `cargo test -p h7-fuzz-targets --test seeds -- --ignored` before it
+//! `cargo test -p h7-fuzz-targets --tests -- --ignored` before it
 //! fuzzes, and the deep suite runs them with every other ignored test.
 
 use std::fs;
