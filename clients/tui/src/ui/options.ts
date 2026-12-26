@@ -1,7 +1,8 @@
 // The option picker and the settings form, drawn. `state/options` handles
 // their keys; the list and the form draft are @h7/client's. Every label,
 // help, reason, value and source is the server's, drawn as sent, in the
-// server's order. The only words written here are key hints.
+// server's order. The only words written here are key hints (a parity gap:
+// the action registry has no ids for the picker and form keys yet).
 //
 //   ╭─ Effort ─────────────────────────────────────── 3 ─╮
 //   │ ❯ High         Thinks longer                     ✓ │
@@ -78,14 +79,15 @@ function listBox(
   )
 }
 
-/** A picker's box, `columns` wide, showing at most `rows` choices; `refusal` is the last refused pick. */
-export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS, refusal?: Refusal): Line[] {
+/** A picker's box, `columns` wide, showing at most `rows` choices, with the picker's last refusal under them. */
+export function choiceBox(picker: OptionPicker, columns: number, rows = CHOICE_ROWS): Line[] {
+  const pick = picker.pick
   return listBox(
-    picker.list,
-    { title: picker.title, reason: picker.reason, current: picker.current, footer: "↑↓ select · enter choose · esc" },
+    pick.list,
+    { title: pick.title, reason: pick.reason, current: pick.current, footer: "↑↓ select · enter choose · esc" },
     columns,
     rows,
-    refusal,
+    picker.refusal,
   )
 }
 

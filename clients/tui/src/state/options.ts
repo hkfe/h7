@@ -1,29 +1,41 @@
 // Keys for the option picker and the settings form (client parity design
-// sections 1 to 3). Only key handling lives here: the list, the form draft,
-// the pick rules and the refusals are the SDK's (`ChoiceList`, `OptionForm`
-// from @h7/client), and every label, help and reason is the server's. A key
-// gives a step: nothing, close, a refusal with the server's reason, or the
-// catalog call the pick or the save means. The caller sends that call (for
-// the form: `saveSettings` or `selectOptions` from @h7/client, which send
-// exactly these calls and mark what the server took). `ui/options` draws.
+// sections 1 to 3). Only key handling lives here. The list, the form draft,
+// the pick rules, what a pick or a save sends and the refusals are the
+// SDK's (`OptionPick`, `OptionForm`, `saveSettings`, `selectOptions` from
+// @h7/client), and every label, help and reason is the server's. A key gives
+// a step: nothing, close, a refusal with the server's reason, a picked value
+// (send it with `OptionPicker.send`), or save (send it with
+// `SettingsForm.save`). `ui/options` draws.
 //
-// One picker serves the model, effort, mode and permission mode: a thread
-// option (an entry of `effortOptions(thread)`, whose value the SDK fills in
-// from the thread's selection) gives `catalog.select` with an options map,
-// a model gives `catalog.select` with the provider and model, and a setting
-// gives `catalog.set`. The empty string as a value means "clear": the server
-// puts the option back to its default (catalog schema). An emptied text or
-// number field in the form sends "" for that reason.
+// One picker serves the model, effort, mode, permission mode and any setting
+// of kind choice (the SDK's `OptionPick`). On any change the server writes
+// the whole list again: give the picker the catalog with `adopt`, and the
+// form the new options with `form.adopt`.
+//
+// Keys (local to this client; the registry has no action ids for them yet,
+// so they are a parity gap until the schema adds them):
+// - picker: up, down, page up, page down, home and end move; typing filters
+//   (home and end move the list, as the filter has no text cursor);
+//   backspace widens the filter; enter picks; esc closes.
+// - form: up, down and the page keys move; enter changes the selected option
+//   (or keeps what was typed or picked); esc drops an edit or closes;
+//   ctrl+r puts back the server's value; ctrl+s saves.
 
 import {
-  ChoiceList,
+  type ChangeResult,
   type DecodedOption,
   type FormOption,
   type ModelEntry,
-  type OptionChange,
   OptionForm,
+  OptionPick,
+  type PickCatalog,
+  type PickResult,
+  type PickSource,
+  type PickTarget,
   type Refusal,
   type Selection,
+  saveSettings,
+  selectOptions,
   type Warnings,
 } from "@h7/client"
 
@@ -32,16 +44,14 @@ import type { Key } from "../input/key"
 /** Rows a page key moves when the caller does not say. */
 export const PAGE_ROWS = 8
 
-/** A catalog call a key means: the request as the generated CatalogClient takes it. */
-export type CatalogCall =
-  | { method: "select"; request: { thread: string; provider?: string; model?: string; options?: Record<string, string> } }
-  | { method: "set"; request: { id: string; value: string } }
-
-/** What a key did. `send` carries the calls to make; a refusal has the server's reason, when it sent one. */
-export type OptionStep = { kind: "none" } | { kind: "close" } | { kind: "send"; calls: CatalogCall[] } | Refusal
+/** What a key did: nothing, close, a refusal (with the server's reason when it sent one), a picked value, or save. */
+export type OptionStep = { kind: "none" } | { kind: "close" } | { kind: "pick"; value: string } | { kind: "save" } | Refusal
 
 const NONE: OptionStep = { kind: "none" }
 const CLOSE: OptionStep = { kind: "close" }
+
+/** The catalog calls a save needs (the generated CatalogClient). */
+export type SaveCatalog = Parameters<typeof saveSettings>[1]
 
 /** Up, down and the page keys as a move; undefined for any other key. */
 function move(key: Key, page: number): number | undefined {
@@ -67,89 +77,83 @@ function move(key: Key, page: number): number | undefined {
 /** A typed character (no ctrl or alt), for a filter or a field. */
 const typed = (key: Key): string | undefined => (key.name === "char" && !key.ctrl && !key.alt ? key.char : undefined)
 
-/** One change as the call it goes out with: a setting is `set`, a thread option is part of one `select`. */
-function calls(changes: readonly OptionChange[], thread: string | undefined): CatalogCall[] {
-  if (changes.length === 0) return []
-  if (thread === undefined) return changes.map((c) => ({ method: "set", request: { id: c.id, value: c.value } }))
-  const options: Record<string, string> = {}
-  for (const c of changes) options[c.id] = c.value
-  return [{ method: "select", request: { thread, options } }]
-}
-
-/**
- * A choice picker: the SDK's ChoiceList plus what a pick sends. It is the
- * same for every choice the server describes; only the call differs.
- */
+/** A choice picker: the SDK's OptionPick plus its keys. */
 export class OptionPicker {
-  private constructor(
-    /** The list, its filter and its highlight (the SDK's). */
-    readonly list: ChoiceList,
-    /** The title the server gave (the Option's label); none for models. */
-    readonly title: string,
-    /** The server's reason when the whole option cannot be changed. */
-    readonly reason: string | undefined,
-    /** The value in use when the picker opened (the thread's, else the default), marked in the list. */
-    readonly current: string | undefined,
-    private readonly send: (value: string) => CatalogCall,
-    private readonly page: number,
+  /** The last refusal, with the server's reason when it sent one; cleared by the next key. */
+  refusal: Refusal | undefined
+
+  constructor(
+    private held: OptionPick,
+    private readonly page = PAGE_ROWS,
   ) {}
 
-  /**
-   * A thread option (effort, mode, permission mode or any other choice
-   * option of the thread's model), as `effortOptions(thread)` gives it:
-   * its value is the thread's current one, so the list starts there.
-   */
+  /** A thread option, as `effortOptions(thread)` gives it. */
   static forThreadOption(option: DecodedOption, thread: string, page = PAGE_ROWS): OptionPicker {
-    return new OptionPicker(new ChoiceList(option), option.label, option.enabled ? undefined : option.reason, option.value ?? option.default, (value) => ({
-      method: "select",
-      request: { thread, options: { [option.id]: value } },
-    }), page)
+    return new OptionPicker(OptionPick.forThreadOption(option, thread), page)
   }
 
   /** A setting of kind choice, as `settings()` gives it. */
   static forSetting(option: DecodedOption, page = PAGE_ROWS): OptionPicker {
-    return new OptionPicker(new ChoiceList(option), option.label, option.enabled ? undefined : option.reason, option.value ?? option.default, (value) => ({
-      method: "set",
-      request: { id: option.id, value },
-    }), page)
+    return new OptionPicker(OptionPick.forSetting(option), page)
+  }
+
+  /** The models (`models({ thread })`), starting on the selection's model. */
+  static forModels(models: readonly ModelEntry[], thread: string, selection?: Selection, page = PAGE_ROWS): OptionPicker {
+    return new OptionPicker(OptionPick.forModels(models, thread, selection), page)
+  }
+
+  /** A picker read from the catalog; nothing when the catalog has no such option. */
+  static open(catalog: PickSource, target: PickTarget, page = PAGE_ROWS): OptionPicker | undefined {
+    const pick = OptionPick.open(catalog, target)
+    return pick ? new OptionPicker(pick, page) : undefined
+  }
+
+  /** The SDK picker: its list, title, reason and the value in use. */
+  get pick(): OptionPick {
+    return this.held
   }
 
   /**
-   * The models (`models({ thread })`), starting on the thread's current one
-   * (`selection(thread)`). A model of a disabled provider is refused with
-   * the provider's reason. Each row is keyed by the model's address, so the
-   * same model id under two providers stays two rows.
+   * Takes the server's new whole list from the catalog. False when the
+   * option is gone: close the picker then.
    */
-  static forModels(models: readonly ModelEntry[], thread: string, selection?: Selection, page = PAGE_ROWS): OptionPicker {
-    const current = models.find((m) => m.provider === selection?.provider && m.id === selection?.model)
-    const rows = models.map((m) => ({ ...m, id: m.address }))
-    const list = ChoiceList.fromModels("model", rows, current?.address)
-    return new OptionPicker(list, "", undefined, current?.address, (address) => {
-      const m = models.find((x) => x.address === address)
-      return { method: "select", request: { thread, provider: m?.provider ?? "", model: m?.id ?? "" } }
-    }, page)
+  adopt(catalog: PickSource): boolean {
+    const next = this.held.rebuilt(catalog)
+    if (!next) return false
+    this.held = next
+    return true
   }
 
-  /** Moves, filters, picks or closes. Enter on a pick gives its call; the caller closes the picker after sending it. */
+  /** Sends a picked value (the SDK call); nothing when it is not a listed value. */
+  send(value: string, catalog: PickCatalog): Promise<PickResult | undefined> {
+    return this.held.send(value, catalog)
+  }
+
+  /** Moves, filters, picks or closes. Enter on a pick gives its value; the caller sends it and closes the picker. */
   key(key: Key): OptionStep {
+    this.refusal = undefined
+    const list = this.held.list
     const step = move(key, this.page)
     if (step !== undefined) {
-      this.list.moveBy(step)
+      list.moveBy(step)
       return NONE
     }
     if (key.name === "escape") return CLOSE
     if (key.name === "enter") {
-      const result = this.list.enter()
+      const result = list.enter()
       if (!result) return NONE
-      if (result.kind === "refused") return result
-      return { kind: "send", calls: [this.send(result.value)] }
+      if (result.kind === "refused") {
+        this.refusal = result
+        return result
+      }
+      return { kind: "pick", value: result.value }
     }
     if (key.name === "backspace") {
-      this.list.backspace()
+      list.backspace()
       return NONE
     }
     const c = typed(key)
-    if (c !== undefined) this.list.typeChar(c)
+    if (c !== undefined) list.typeChar(c)
     return NONE
   }
 }
@@ -163,10 +167,8 @@ export interface SettingsFormOptions {
 }
 
 /**
- * The generic settings form: the SDK's OptionForm plus its keys. Up and down
- * move, enter changes the selected option (or keeps what was typed or
- * picked), esc drops an edit or closes, ctrl+r puts back the server's value,
- * ctrl+s saves. An Option of an unknown kind is a read-only row.
+ * The generic settings form: the SDK's OptionForm plus its keys. An Option
+ * of an unknown kind is a read-only row.
  */
 export class SettingsForm {
   /** The form draft (the SDK's). Give it the server's next whole list with `form.adopt`. */
@@ -182,14 +184,20 @@ export class SettingsForm {
     this.page = opts.page ?? PAGE_ROWS
   }
 
+  /**
+   * Sends the changes with the SDK: `selectOptions` for a thread form,
+   * `saveSettings` for settings. Both mark what the server took, so the
+   * next `form.adopt` drops those edits.
+   */
+  save(catalog: SaveCatalog): Promise<ChangeResult[]> {
+    return this.thread === undefined ? saveSettings(this.form, catalog) : selectOptions(this.thread, this.form.changes(), catalog, this.form)
+  }
+
   key(key: Key): OptionStep {
     this.refusal = undefined
     const form = this.form
     const open = form.editing !== undefined || form.picking !== undefined
-    if (key.ctrl && key.name === "char" && key.char === "s" && !open) {
-      const out = calls(form.changes(), this.thread)
-      return out.length === 0 ? NONE : { kind: "send", calls: out }
-    }
+    if (key.ctrl && key.name === "char" && key.char === "s" && !open) return form.changes().length === 0 ? NONE : { kind: "save" }
     if (key.ctrl && key.name === "char" && key.char === "r" && !open) {
       form.reset()
       return NONE
@@ -219,4 +227,3 @@ export class SettingsForm {
     return NONE
   }
 }
-
