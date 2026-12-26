@@ -432,7 +432,6 @@ impl LogStore {
     /// is built in memory first. The caller must not append to the thread
     /// meanwhile; if an append raced in, the file is removed and `NotEmpty`
     /// returned.
-    #[allow(dead_code)] // used by import (Task 9)
     pub(crate) async fn write_new_log(
         &self,
         thread: &Address,
@@ -681,6 +680,11 @@ impl LogStore {
         dirty.remove(&id);
         threads.remove(&id);
         true
+    }
+
+    /// True while the thread is held in memory (not evicted, not yet loaded).
+    pub fn is_loaded(&self, thread: &Address) -> bool {
+        lock(&self.inner.threads).contains_key(&file_id(thread))
     }
 
     pub fn loaded_threads(&self) -> usize {
