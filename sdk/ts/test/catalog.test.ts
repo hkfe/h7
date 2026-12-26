@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 
-import { Catalog } from "../src/client/catalog"
+import { Catalog, type Where } from "../src/client/catalog"
 import { Warnings } from "../src/client/warnings"
 import { OptionKind } from "../src/gen/pb/h7/svc/catalog_pb"
 import {
   apply,
   CATALOG,
+  catalogOf,
   choiceOption,
   commandBytes,
   model,
@@ -183,7 +184,11 @@ test("commands keep server order and filter by text and source", () => {
     ["text in a description", { text: "prod" }, ["deploy"]],
     ["text in more than one command", { text: "the" }, ["review", "compact"]],
     ["source exactly", { source: "plugin:ship" }, ["deploy"]],
-    ["source is not a prefix match", { source: "plugin" }, []],
+    ["a category matches every source in it", { source: "plugin" }, ["deploy"]],
+    ["the skill category", { source: "skill" }, ["compact"]],
+    ["a category with no names matches itself", { source: "builtin" }, ["review"]],
+    ["a full source is not a prefix", { source: "plugin:sh" }, []],
+    ["a category matches whole words only", { source: "plug" }, []],
     ["text and source together", { text: "e", source: "builtin" }, ["review"]],
     ["empty text", { text: "" }, ["review", "deploy", "compact"]],
   ]
@@ -243,4 +248,65 @@ test("a whole-list rewrite replaces the list; nothing is merged", () => {
   expect(catalog.commands().map((c) => c.name)).toEqual(["c"])
   apply(replica, node(CATALOG, "Catalog", { settings: [optionBytes({ id: "x", kind: OptionKind.TEXT })] }))
   expect(catalog.settings().map((o) => o.id)).toEqual(["x"])
+})
+
+const DESK = "h7://you/desk"
+const DESK_THREAD = `${DESK}/thread/t9`
+
+/** Two machines' catalogs in one replica, each with its own provider, model, command and selection. */
+function twoMachines() {
+  const t = setup()
+  apply(t.replica, [
+    ...provider("lap", {}),
+    ...model("lap", "lm", { options: [choiceOption("effort", ["low"])] }),
+    ...selection("lap", "lm", { effort: "low" }),
+    set(CATALOG, "Catalog", "commands", [commandBytes({ name: "lapcmd" })]),
+    set(CATALOG, "Catalog", "settings", [optionBytes({ id: "lapset", kind: OptionKind.TEXT })]),
+    ...provider("dsk", {}, catalogOf(DESK)),
+    ...model("dsk", "dm", { options: [choiceOption("speed", ["fast"])] }, catalogOf(DESK)),
+    ...selection("dsk", "dm", { speed: "fast" }, DESK_THREAD),
+    set(catalogOf(DESK), "Catalog", "commands", [commandBytes({ name: "deskcmd" })]),
+    set(catalogOf(DESK), "Catalog", "settings", [optionBytes({ id: "deskset", kind: OptionKind.TEXT })]),
+  ])
+  return t
+}
+
+test("each selector reads the catalog of the machine it is given", () => {
+  const { catalog } = twoMachines()
+  const cases: [string, Where, string[]][] = [
+    ["providers", DESK_THREAD, ["dsk"]],
+    ["models", DESK_THREAD, ["dsk/dm"]],
+    ["effortOptions", DESK_THREAD, ["speed=fast"]],
+    ["commands", DESK_THREAD, ["deskcmd"]],
+    ["settings", DESK_THREAD, ["deskset"]],
+    ["providers", THREAD, ["lap"]],
+    ["models", THREAD, ["lap/lm"]],
+    ["effortOptions", THREAD, ["effort=low"]],
+    ["commands", NODE, ["lapcmd"]],
+    ["settings", NODE, ["lapset"]],
+  ]
+  const read = (selector: string, where: Where): string[] => {
+    switch (selector) {
+      case "providers":
+        return catalog.providers(where).map((p) => p.id)
+      case "models":
+        return catalog.models({ thread: where }).map((m) => `${m.provider}/${m.id}`)
+      case "effortOptions":
+        return catalog.effortOptions(where).map((o) => `${o.id}=${o.value}`)
+      case "commands":
+        return catalog.commands({ where }).map((c) => c.name)
+      default:
+        return catalog.settings(where).map((o) => o.id)
+    }
+  }
+  for (const [selector, where, want] of cases) expect(read(selector, where), `${selector} at ${where}`).toEqual(want)
+})
+
+test("with no address and more than one machine's catalog, selectors give nothing", () => {
+  const { catalog, warnings } = twoMachines()
+  expect(catalog.providers()).toEqual([])
+  expect(catalog.models()).toEqual([])
+  expect(catalog.commands()).toEqual([])
+  expect(catalog.settings()).toEqual([])
+  expect(warnings.current()).toEqual([])
 })

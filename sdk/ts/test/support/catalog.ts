@@ -14,8 +14,10 @@ export const NODE = "h7://you/laptop"
 export const CATALOG = `${NODE}/catalog/main`
 export const THREAD = `${NODE}/thread/t1`
 export const SELECTION = `${THREAD}/selection/current`
-export const providerAt = (p: string) => `${CATALOG}/provider/${p}`
-export const modelAt = (p: string, m: string) => `${providerAt(p)}/model/${m}`
+/** The catalog of another machine, for tests that hold more than one. */
+export const catalogOf = (node: string) => `${node}/catalog/main`
+export const providerAt = (p: string, at = CATALOG) => `${at}/provider/${p}`
+export const modelAt = (p: string, m: string, at = CATALOG) => `${providerAt(p, at)}/model/${m}`
 
 const types = generatedNodeTypes()
 
@@ -60,12 +62,12 @@ export function removed(address: string): Delta {
   return { removed: { node: address } }
 }
 
-export function provider(id: string, props: Record<string, Prop> = {}): Delta[] {
-  return node(providerAt(id), "Provider", { label: id, enabled: true, order: 0, ...props })
+export function provider(id: string, props: Record<string, Prop> = {}, at = CATALOG): Delta[] {
+  return node(providerAt(id, at), "Provider", { label: id, enabled: true, order: 0, ...props })
 }
 
-export function model(p: string, id: string, props: Record<string, Prop> = {}): Delta[] {
-  return node(modelAt(p, id), "Model", { label: id, help: "", options: [], default: false, order: 0, ...props })
+export function model(p: string, id: string, props: Record<string, Prop> = {}, at = CATALOG): Delta[] {
+  return node(modelAt(p, id, at), "Model", { label: id, help: "", options: [], default: false, order: 0, ...props })
 }
 
 export function selection(provider: string, model: string, options: Record<string, string> = {}, thread = THREAD): Delta[] {
