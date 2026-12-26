@@ -1028,6 +1028,43 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
               with an error result.",
     },
+    // Placement (Plan 9 Task 2, placement/src/error.rs codes).
+    ErrorSpec {
+        code: Code::new("h7/placement_unknown_node"),
+        title: "No such node",
+        next: "leave the node out to run at home, or start H7 on that node",
+        doc: "A thread was asked to run on a node that never advertised itself to this node.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_no_backend"),
+        title: "The node lacks the backend",
+        next: "install the backend on that node, or pick another node",
+        doc: "The named node advertised itself without the backend the thread needs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_stale"),
+        title: "The node is silent",
+        next: "check that node is up; it advertises every 10 s",
+        doc: "The named node's last advert is older than the stale limit (60 s by default).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_remote"),
+        title: "Remote threads are not built yet",
+        next: "leave the node out: 0.6.0 runs threads on the home node",
+        doc: "Placement found another node for the thread, but node links are parked in 0.6.0, so the thread system runs threads on the home node only.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_owner"),
+        title: "An advert of another owner",
+        next: "pair the node with this owner first",
+        doc: "A node advert named an owner other than this node's; it was ignored.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_bad_message"),
+        title: "The placement actor got a message it cannot read",
+        next: "the sender and this server disagree on the message; update the client",
+        doc: "A letter to placement/main carried a body that is not a placement message. It was answered with this code and dropped.",
+    },
     // The plugin runtime's codes (h7_plugins_runtime::error); h7/bad_argument
     // is above with the service runtime's.
     ErrorSpec {
