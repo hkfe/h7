@@ -220,7 +220,7 @@ class SafetyTest(unittest.TestCase):
 
     def ssh_rules(self):
         policy = read(TF_DIR / "tailscale.tf")
-        body = policy[policy.index("    ssh = [") : policy.index("    tests = [")]
+        body = policy[policy.index("    ssh = [") : policy.index("    tests =")]
         return re.findall(r"\{\s*(action[^{}]*?)\}", body)
 
     def test_only_the_owner_may_ssh_as_admin(self):
@@ -238,7 +238,7 @@ class SafetyTest(unittest.TestCase):
         self.assertRegex(users["admin"], r'action\s*=\s*"check"')
         self.assertRegex(users["admin"], r"src\s*=\s*\[var\.tailscale_admin_login\]")
         self.assertNotIn("tailscale_users", users["admin"])
-        self.assertNotIn("root", read(TF_DIR / "tailscale.tf").split("    ssh = [")[1].split("    tests = [")[0])
+        self.assertNotIn("root", read(TF_DIR / "tailscale.tf").split("    ssh = [")[1].split("    tests =")[0])
 
     def test_admin_login_is_a_public_default_not_a_secret(self):
         var = blocks(self.tf, "variable")["tailscale_admin_login"]
