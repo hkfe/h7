@@ -312,17 +312,17 @@ request_id = 1
 answers = "map<string, string>"
 request_id = "string"
 
-[messages."h7.svc.thread.AnswerReply".live]
+[messages."h7.svc.thread.AnswerQuestionReply".live]
 
-[messages."h7.svc.thread.AnswerReply".retired]
+[messages."h7.svc.thread.AnswerQuestionReply".retired]
 
-[messages."h7.svc.thread.AnswerRequest".live]
+[messages."h7.svc.thread.AnswerQuestionRequest".live]
 answers = 2
 request_id = 1
 
-[messages."h7.svc.thread.AnswerRequest".retired]
+[messages."h7.svc.thread.AnswerQuestionRequest".retired]
 
-[messages."h7.svc.thread.AnswerRequest".types]
+[messages."h7.svc.thread.AnswerQuestionRequest".types]
 answers = "map<string, string>"
 request_id = "string"
 

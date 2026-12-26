@@ -139,7 +139,7 @@ edited_json = { n = 3, type = "string?" }
 reason = { n = 4, type = "string?" }
 mode = { n = 5, type = "string?" }
 
-[calls.answer]
+[calls.answer_question]
 doc = "Answers questions the agent asked."
 args = { request_id = { n = 1, type = "string" }, answers = { n = 2, type = "map<string, string>" } }
 returns = {}

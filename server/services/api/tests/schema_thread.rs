@@ -78,6 +78,7 @@ fn thread_calls_carry_their_grant_facts() {
         ("interrupt", "thread:control"),
         ("rename", "thread:edit"),
         ("approve", "thread:approve"),
+        ("answer_question", "thread:approve"),
         ("fork", "thread:fork"),
         ("close", "thread:close"),
     ] {
