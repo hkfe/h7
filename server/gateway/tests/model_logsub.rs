@@ -34,7 +34,8 @@ use h7_gateway::logsub::{LogFilter, LogPage, LogSub, check_marks};
 use h7_kernel::{Address, Hash, LogEntry, entry_hash, genesis_hash};
 use h7_statetree::TreeError;
 use h7_statetree::image::Mark;
-use h7_statetree::source::{EntrySource, MemSource, Page};
+use h7_statetree::source::{EntrySource, Page};
+use h7_statetree::testing::{MemSource, fake_entry_source};
 use h7_statetree::traits::BoxFuture;
 use h7_test_support::cases;
 use proptest::prelude::*;
@@ -375,7 +376,7 @@ fn candidates(chain: &Chain, made: &HashSet<Mark>, other: &Address) -> Vec<(Addr
 }
 
 async fn run(ops: Vec<Op>, first_page: usize) {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t1 = a(T1);
     let t2 = a(T2);
     let mut chain = Chain::new(t1.clone());
@@ -519,7 +520,7 @@ impl EntrySource for AppendsDuringPoll {
 
 #[tokio::test]
 async fn a_log_append_during_a_poll_is_delivered() {
-    let mem = MemSource::new();
+    let mem = fake_entry_source();
     let t = a(T1);
     mem.append(&t, "a.x", "1", 1);
     mem.append(&t, "a.y", "2", 2);
@@ -574,7 +575,7 @@ async fn pause(how: Pauses, micros: u64) {
 }
 
 async fn concurrent_case(seed: u64, how: Pauses) {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t = a(T1);
     let writer = {
         let src = src.clone();
@@ -681,7 +682,7 @@ struct FakeLogStore {
 
 fn fake_log_store() -> FakeLogStore {
     FakeLogStore {
-        src: MemSource::new(),
+        src: fake_entry_source(),
         flushed: Mutex::new(HashMap::new()),
     }
 }

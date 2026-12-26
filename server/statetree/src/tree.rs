@@ -198,6 +198,21 @@ impl StateTree {
         value: Value,
         src: Option<Src>,
     ) -> Result<Option<Change>, TreeError> {
+        self.write(addr, prop, value, src, false)
+    }
+
+    /// `set`, except that `restore` keeps a null prop even when the node or
+    /// prop is not there yet. `from_image` uses it, so an image restores
+    /// exactly: null props and nodes left with only null props survive a
+    /// checkpoint, as they survive a rebuild from the log.
+    fn write(
+        &mut self,
+        addr: &Address,
+        prop: &str,
+        value: Value,
+        src: Option<Src>,
+        restore: bool,
+    ) -> Result<Option<Change>, TreeError> {
         let key = addr.to_string();
         let ty = match self.nodes.get(&key) {
             Some(n) => n.ty,
@@ -217,6 +232,16 @@ impl StateTree {
                 want: def.kind.name(),
                 got: value.kind_name(),
             });
+        }
+        // Null is absent: clearing a prop that is not there is a same-value
+        // set. It must not bump the version or create a node with only null
+        // props (a ghost every client would then see).
+        let had = self
+            .nodes
+            .get(&key)
+            .is_some_and(|n| n.props.contains_key(def.name));
+        if !had && value.is_null() && !restore {
+            return Ok(None);
         }
         let node = self.nodes.entry(key.clone()).or_insert_with(|| Node {
             addr: addr.clone(),
@@ -337,8 +362,10 @@ impl StateTree {
             if emptied.contains(&addr.to_string()) {
                 continue;
             }
-            // Clearing a prop removes it from the node and from `by_ver`
-            // (a Set to Null is a removal of that property).
+            // Clearing a prop sets it to Null, which is absent by rule. The
+            // node keeps the Null prop at a new version, so a scan sends the
+            // clear to clients and an image restores it; a node left with
+            // only Null props is removed below instead.
             let src = Some(Src {
                 thread: thread.clone(),
                 seq: 0,
@@ -653,7 +680,7 @@ impl StateTree {
             }
             for p in &node.props {
                 if tree
-                    .set(&node.addr, &p.name, p.value.clone(), p.src.clone())
+                    .write(&node.addr, &p.name, p.value.clone(), p.src.clone(), true)
                     .is_err()
                 {
                     skipped += 1;

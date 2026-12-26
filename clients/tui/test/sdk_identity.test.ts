@@ -23,7 +23,7 @@ import {
   readNode,
   UNBOUND,
 } from "../src/connection/sdk/identity"
-import { servicePorts } from "../src/connection/sdk/ports"
+import { portsOver } from "../src/connection/sdk/ports"
 import { connectOrStart, nothingListens, serverPath06 } from "../src/connection/start"
 import { stopAny } from "../src/connection/stop"
 import { freshAddress } from "./helpers"
@@ -133,8 +133,8 @@ test("a refusal on a retry after the start is kept as the cause", async () => {
   expect((e as Error).cause).toBe(refused)
 })
 
-test("until Task 12 binds them, the service ports say so instead of pretending", async () => {
-  const ports = servicePorts(undefined as never)
+test("a port with no 0.6 service (stop) says so instead of pretending", async () => {
+  const ports = portsOver(undefined as never)
   const e = await ports.stop().catch((x: unknown) => x)
   expect(e).toBeInstanceOf(ServerError)
   expect((e as ServerError).code).toBe("unavailable")
@@ -221,8 +221,8 @@ test("h7 stop over the SDK: only the link closing (or an answer) is a stop", asy
   expect(await run("ok")).toEqual({ code: 0, text: "" })
   expect((await run(toServerError(H7Error.sdk("h7/sdk_closed", "the link closed")))).code).toBe(0)
   expect((await run(toServerError(H7Error.sdk("h7/sdk_reconnected", "the link came back")))).code).toBe(0)
-  // The stub port (Task 12 not bound yet).
-  const unbound = await servicePorts(undefined as never).stop().catch((x: unknown) => x)
+  // The stop port: no 0.6 service stops the node yet.
+  const unbound = await portsOver(undefined as never).stop().catch((x: unknown) => x)
   const r = await run(unbound)
   expect(r.code).toBe(1)
   expect(r.text).toStartWith("h7: h7-server did not stop:")
