@@ -288,6 +288,11 @@ impl<'a> Tape<'a> {
         self.next() & 1 == 1
     }
 
+    /// True about one time in `n`.
+    fn one_in(&mut self, n: u8) -> bool {
+        self.next().is_multiple_of(n)
+    }
+
     fn below(&mut self, n: usize) -> usize {
         if n == 0 {
             0
@@ -307,12 +312,12 @@ impl<'a> Tape<'a> {
 /// An integer as TOML, sometimes with `_` between digit groups.
 fn int(n: u64, t: &mut Tape) -> String {
     let plain = n.to_string();
-    if plain.len() < 4 || t.next() % 4 != 0 {
+    if plain.len() < 4 || !t.one_in(4) {
         return plain;
     }
     let mut out = String::new();
     for (i, c) in plain.chars().enumerate() {
-        if i > 0 && (plain.len() - i) % 3 == 0 {
+        if i > 0 && (plain.len() - i).is_multiple_of(3) {
             out.push('_');
         }
         out.push(c);
@@ -351,8 +356,8 @@ fn push(out: &mut Vec<Line>, text: String, fault: bool, t: &mut Tape) {
         1 => out.push((comment(t), false)),
         _ => {}
     }
-    let indent = if t.next() % 7 == 0 { "  " } else { "" };
-    let tail = if !fault && t.next() % 6 == 0 {
+    let indent = if t.one_in(7) { "  " } else { "" };
+    let tail = if !fault && t.one_in(6) {
         format!("   {}", comment(t))
     } else {
         String::new()
@@ -436,7 +441,7 @@ fn render(m: &Model, inj: Option<&Injected>, tape: &[u8]) -> (String, Option<usi
     let rate_fault = want_fault(Place::Rate);
     let mut rate: Vec<(String, bool)> = Vec::new();
     let mut rate_subs: Vec<Vec<(String, bool)>> = Vec::new();
-    let rate_inline = !m.rate.is_empty() && rate_fault.is_none() && t.next() % 4 == 0;
+    let rate_inline = !m.rate.is_empty() && rate_fault.is_none() && t.one_in(4);
     if rate_inline {
         let parts: Vec<String> = m
             .rate
@@ -446,7 +451,7 @@ fn render(m: &Model, inj: Option<&Injected>, tape: &[u8]) -> (String, Option<usi
         lim.push((format!("rate = {{ {} }}", parts.join(", ")), false));
     } else {
         for (k, v) in &m.rate {
-            let as_sub = t.next() % 3 == 0;
+            let as_sub = t.one_in(3);
             match v {
                 RateVal::Table { per_minute, burst } if as_sub => {
                     let mut sub = vec![(format!("[limits.rate.\"{k}\"]"), false)];
@@ -483,14 +488,16 @@ fn render(m: &Model, inj: Option<&Injected>, tape: &[u8]) -> (String, Option<usi
     // Blocks: [limits] (with its rate parts), [isolation], extra tables.
     let mut blocks: Vec<Vec<(String, bool)>> = Vec::new();
     let mut b = Vec::new();
-    if !lim.is_empty() || t.next() % 3 == 0 {
+    // An empty header only in a clean file: it would clash with an
+    // injected `limits = 5`.
+    if !lim.is_empty() || (inj.is_none() && t.one_in(3)) {
         push(&mut b, "[limits]".to_string(), false, t);
         for (l, f) in lim {
             push(&mut b, l, f, t);
         }
     }
     // An empty [limits.rate] is valid, but would clash with `rate = ...`.
-    if !rate.is_empty() || (!rate_inline && inj.is_none() && t.next() % 5 == 0) {
+    if !rate.is_empty() || (!rate_inline && inj.is_none() && t.one_in(5)) {
         push(&mut b, "[limits.rate]".to_string(), false, t);
         for (l, f) in rate {
             push(&mut b, l, f, t);
@@ -503,7 +510,7 @@ fn render(m: &Model, inj: Option<&Injected>, tape: &[u8]) -> (String, Option<usi
     }
     blocks.push(b);
     let mut b = Vec::new();
-    if !iso.is_empty() || t.next() % 3 == 0 {
+    if !iso.is_empty() || (inj.is_none() && t.one_in(3)) {
         push(&mut b, "[isolation]".to_string(), false, t);
         for (l, f) in iso {
             push(&mut b, l, f, t);
@@ -536,7 +543,7 @@ fn render(m: &Model, inj: Option<&Injected>, tape: &[u8]) -> (String, Option<usi
 
     let lines: Vec<(String, bool)> = blocks.into_iter().flatten().collect();
     let fault_line = lines.iter().position(|(_, f)| *f).map(|i| i + 1);
-    let eol = if t.next() % 4 == 0 { "\r\n" } else { "\n" };
+    let eol = if t.one_in(4) { "\r\n" } else { "\n" };
     let mut text = lines
         .into_iter()
         .map(|(l, _)| l)
@@ -1424,7 +1431,7 @@ fn check_hot(ram: u64) -> Result<(), TestCaseError> {
         let bytes = no_panic("bytes", || l.hot_memory_bytes())?;
         // Saturates on absurd hosts (see `hot_memory_bytes_saturates`),
         // never wraps.
-        prop_assert_eq!(bytes, auto.checked_mul(1 << 20).unwrap_or(u64::MAX));
+        prop_assert_eq!(bytes, auto.saturating_mul(1 << 20));
         prop_assert!(bytes >= auto);
     }
     let mut numbers = vec![
@@ -1449,10 +1456,7 @@ fn check_hot(ram: u64) -> Result<(), TestCaseError> {
                 prop_assert!(ok, "{} MB accepted on a {} MB host", n, ram);
                 prop_assert_eq!(c.limits().hot_memory, HotMemory::Mb(n));
                 prop_assert_eq!(c.limits().hot_memory_mb, n);
-                prop_assert_eq!(
-                    c.limits().hot_memory_bytes(),
-                    n.checked_mul(1 << 20).unwrap_or(u64::MAX)
-                );
+                prop_assert_eq!(c.limits().hot_memory_bytes(), n.saturating_mul(1 << 20));
                 prop_assert_eq!(c.origin("limits.hot_memory_mb"), Source::Inline(P));
             }
             Err(ConfigError::Range {
