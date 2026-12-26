@@ -19,6 +19,7 @@ pub enum ParseError {
     /// A slash and nothing after it.
     NotACommand,
     /// A name that is not built in (without the slash, as typed).
+    // h7-lint: allow(plain-error) holds the typed name, not error text; it maps to h7/command_unknown
     Unknown(String),
     /// A built-in with the wrong words; the usage line to show.
     Usage(&'static str),
