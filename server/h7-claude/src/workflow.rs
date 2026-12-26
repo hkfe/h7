@@ -230,6 +230,9 @@ struct Agent {
     waits: Option<u32>,
     /// Its result, once it has one.
     result: Option<String>,
+    /// A look began with the result known: its last words, which may come
+    /// to its file after it, are read.
+    heard: bool,
     over: bool,
 }
 
@@ -259,6 +262,9 @@ impl Follower {
 
     /// Sends what is new in the files.
     fn look(&mut self) {
+        for agent in self.agents.values_mut() {
+            agent.heard = agent.result.is_some();
+        }
         while self.read() {}
     }
 
@@ -305,7 +311,10 @@ impl Follower {
                 }
             }
             // Its last words first.
-            if !longer && let Some(output) = agent.result.take() {
+            if !longer
+                && agent.heard
+                && let Some(output) = agent.result.take()
+            {
                 agent.over = true;
                 send(&self.events, &self.call, over(&id, output, false));
             }
@@ -328,6 +337,7 @@ impl Follower {
                         label: line["label"].as_str().unwrap_or_default().into(),
                         waits: Some(0),
                         result: None,
+                        heard: false,
                         over: false,
                     },
                 );
@@ -346,6 +356,8 @@ impl Follower {
 
     /// The workflow ended: what is left, and the end of the agents that have none.
     fn finish(&mut self, completed: bool) {
+        self.look();
+        // Those whose result came with that look.
         self.look();
         for (n, agent) in &self.agents {
             if agent.over || agent.waits.is_some() {
@@ -503,10 +515,10 @@ mod tests {
             "journal.jsonl",
             &json!({"type":"result","agentId":"a1","result":"fine"}),
         );
-        assert_eq!(
-            run.seen(),
-            ["w.a1: All good.", "w: w.a1 ended \"fine\" false"]
-        );
+        assert_eq!(run.seen(), ["w.a1: All good."]);
+        // Words that come to its file after its result does.
+        run.line("agent-a1.jsonl", &text("Bye."));
+        assert_eq!(run.seen(), ["w.a1: Bye.", "w: w.a1 ended \"fine\" false"]);
         run.line("agent-a1.jsonl", &text("late"));
         assert_eq!(run.seen(), Vec::<String>::new());
     }
@@ -528,8 +540,8 @@ mod tests {
             run.said(),
             [
                 "w: Agent w.a1 \"go\"",
-                "w: w.a1 ended \"\" false",
                 "w: Agent w.a2 \"go\"",
+                "w: w.a1 ended \"\" false",
                 "w: w.a2 ended \"ended with no result\" true"
             ]
         );
