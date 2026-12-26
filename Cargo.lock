@@ -1543,6 +1543,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "proptest",
  "quick_cache",
  "tempfile",
  "thiserror",
