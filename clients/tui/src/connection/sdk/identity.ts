@@ -1,0 +1,179 @@
+// Who this window is on H7 0.6.0 (Decision 11), and the first-run flow
+// that keeps 0.5's "open a window and it works": the endpoint from the home
+// alone, the client key made when missing and paired on the local node, and
+// node.toml read only once a server is up. Plan 11 owns pairing and the
+// server's files; if it picks others, this is the one file to change.
+
+import { spawn } from "node:child_process"
+import { readFile } from "node:fs/promises"
+import { join } from "node:path"
+
+import { Address, type DialFn, H7Client, H7Error, type Signer } from "@h7/sdk"
+import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/sdk/node"
+
+import { CLIENT_VERSION } from "../client"
+import { refusalText } from "../refused"
+import { connectOrStart, serverPath06, type Started, startDetached } from "../start"
+import { logDecoders } from "./decode"
+import { servicePorts } from "./ports"
+import { SdkServer } from "./server"
+import type { Decoders, Ports } from "./types"
+
+export { UNBOUND } from "./ports"
+/** About 10 minutes of redials at the 10 s backoff cap. */
+export const REDIALS = 60
+
+/**
+ * The refusals a running server gives a key it has not read: the wire's
+ * admission refusal (the handshake keeps h7/wire_* codes as they are), the
+ * SDK's generic refusal, and the gateway's attach refusal.
+ */
+const NOT_PAIRED: ReadonlySet<string> = new Set(["h7/wire_not_admitted", "h7/sdk_refused", "h7/client_unpaired"])
+
+export interface Identity {
+  home: string
+  node: Address
+  client: Address
+  name: string
+  endpoint: string
+  signer: Signer
+}
+
+type Pair = (name: string, keyHex: string) => Promise<void>
+
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
+
+export function nodeFile(home: string): string {
+  return join(home, "node.toml")
+}
+
+export function clientsFile(home: string): string {
+  return join(home, "clients.toml")
+}
+
+export function clientName(env: NodeJS.ProcessEnv = process.env): string {
+  return env.H7_CLIENT_NAME || "tui-1"
+}
+
+export function endpointFor(home: string, env: NodeJS.ProcessEnv = process.env): string {
+  return env.H7_ENDPOINT || defaultEndpoint(home)
+}
+
+/** A `key = "value"` line's value (the server writes node.toml and clients.toml so). */
+const field = (text: string, key: string) => new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, "m").exec(text)?.[1]
+
+/** The node's address from node.toml; an ENOENT error while no server has written it. */
+export async function readNode(home: string): Promise<Address> {
+  const path = nodeFile(home)
+  let text: string
+  try {
+    text = await readFile(path, "utf8")
+  } catch (e) {
+    throw Object.assign(new Error(`${path} is not there yet: no H7 0.6 server has started on this home`), {
+      code: (e as NodeJS.ErrnoException).code ?? "ENOENT",
+    })
+  }
+  const owner = field(text, "owner")
+  const name = field(text, "node")
+  const node = owner && name ? Address.tryParse(`h7://${owner}/${name}`) : undefined
+  if (!node?.isNode()) throw new Error(`${path} does not name an owner and a node`)
+  return node
+}
+
+/** node.toml first, so a home no server has used fails as "nothing listens" before the key is read. */
+export async function loadIdentity(home: string, env: NodeJS.ProcessEnv = process.env): Promise<Identity> {
+  const node = await readNode(home)
+  const name = clientName(env)
+  const signer = await loadClientSigner(home, name)
+  return { home, node, client: node.child("client", name), name, endpoint: endpointFor(home, env), signer }
+}
+
+/**
+ * Whether clients.toml has a `[[client]]` with this name and this key: the
+ * server admits a key at its name's address only, so the key alone (or in
+ * a comment) is not enough. A missing file pairs nothing.
+ */
+export async function isPaired(home: string, name: string, keyHex: string): Promise<boolean> {
+  const text = await readFile(clientsFile(home), "utf8").catch(() => "")
+  const key = keyHex.toLowerCase()
+  return text
+    .split(/^\s*\[\[client\]\]\s*$/m)
+    .slice(1)
+    .some((block) => field(block, "name") === name && field(block, "key")?.toLowerCase() === key)
+}
+
+/** Makes the window's key when missing, and pairs it when clients.toml does not list it. */
+export async function prepareClient(home: string, name: string, pair: Pair): Promise<{ signer: Signer; created: boolean; paired: boolean }> {
+  const { signer, created } = await ensureClientKey(home, name)
+  const key = hex(signer.publicKey)
+  if (await isPaired(home, name, key)) return { signer, created, paired: false }
+  await pair(name, key)
+  return { signer, created, paired: true }
+}
+
+/** `h7-server-06 pair <name> <key hex>` on this home, hidden, waited for. */
+export function pairLocal(home: string, name: string, keyHex: string, server: string = serverPath06()): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(server, ["pair", name, keyHex], {
+      env: { ...process.env, H7_HOME: home },
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    })
+    let said = ""
+    child.stderr?.on("data", (b: Buffer) => (said += b.toString()))
+    child.on("error", (e) => reject(new Error(`cannot run ${server} pair: ${e.message}`)))
+    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${server} pair ${name} failed (${code}): ${said.trim()}`))))
+  })
+}
+
+export async function connectSdk(
+  id: Identity,
+  opts: { dial?: DialFn; maxRedials?: number; ports?: (c: H7Client) => Ports; decoders?: Decoders } = {},
+): Promise<SdkServer> {
+  const client = await H7Client.connect({
+    endpoint: id.endpoint,
+    client: id.client,
+    signer: id.signer,
+    name: id.name,
+    clientVersion: CLIENT_VERSION,
+    // The SDK dials ws: by default; the local server listens on a pipe.
+    dial: opts.dial ?? dialEndpoint,
+    maxRedials: opts.maxRedials ?? REDIALS,
+  })
+  return new SdkServer(client, (opts.ports ?? servicePorts)(client), opts.decoders ?? logDecoders())
+}
+
+/** The window's whole first-run-safe connect: key, pairing, start, identity. */
+export async function openSdk(
+  home: string,
+  opts: { env?: NodeJS.ProcessEnv; log?: string; start?: (path: string) => Started | void; pair?: Pair; dial?: DialFn } = {},
+): Promise<SdkServer> {
+  const env = opts.env ?? process.env
+  const name = clientName(env)
+  const server = serverPath06(env)
+  const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server)))
+  const dial = opts.dial
+  try {
+    return await connectOrStart<SdkServer>({
+      address: endpointFor(home, env),
+      server,
+      start: opts.start ?? ((path) => startDetached(path, ["serve"])),
+      ...(opts.log ? { log: opts.log } : {}),
+      connect: async () => connectSdk(await loadIdentity(home, env), dial ? { dial } : {}),
+    })
+  } catch (e) {
+    // A refusal on a retry after the start comes as the cause of "could not reach".
+    const root = (e as Error).cause ?? e
+    const code = (root as { code?: unknown }).code
+    if (fresh.paired && typeof code === "string" && NOT_PAIRED.has(code)) {
+      throw new Error(
+        "this window's key was just paired, but the running h7-server-06 read its clients.toml before that: run h7 stop, then open the window again",
+        { cause: root },
+      )
+    }
+    // A refusal is shown as the SDK words it (client parity): no 0.5 advice, no fallback.
+    const text = root instanceof H7Error ? refusalText(root) : undefined
+    if (text !== undefined) throw new Error(text, { cause: root })
+    throw e
+  }
+}
