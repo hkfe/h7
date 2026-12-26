@@ -1,0 +1,541 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::error::Error as _;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use h7_backend_contract::{Backend, BackendManifest, ParserOptions, StreamParser};
+use h7_backend_runtime::hot::NoChildren;
+use h7_backend_runtime::mirror::kinds as m;
+use h7_backend_runtime::testing::{JsonCodec, MemStore};
+use h7_backend_runtime::{
+    BoxFuture, CliBackend, CliDriver, DriverError, Engine, EngineError, Input, NoTaint, RunEnd,
+    SessionEvent, SessionStart, TaintPolicy,
+};
+use h7_kernel::Address;
+use h7_threads::host::{ADOPT_SEND_TIMEOUT, BackendHost, CliFactory, EngineFactory};
+use h7_threads::kinds::backend;
+use h7_threads::pool::{PoolConfig, PoolKey, Prestarted, ProcessPool};
+use h7_threads::session::{HeatRequest, SessionHost};
+use h7_threads::{ThreadError, codes};
+use h7_warden::Vault;
+use tokio::sync::mpsc;
+
+fn manifest(model_live: bool) -> BackendManifest {
+    BackendManifest::parse(&format!(
+        "[backend]\nid = \"fake\"\nname = \"Fake\"\nkind = \"cli\"\nprotocol = \"fake-json\"\n\n[capabilities]\nresume = true\nmodel_live = {model_live}\n"
+    ))
+    .unwrap()
+}
+
+/// A CLI backend that takes its effort on every turn.
+fn per_turn_manifest() -> BackendManifest {
+    BackendManifest::parse(
+        "[backend]\nid = \"fake\"\nname = \"Fake\"\nkind = \"cli\"\nprotocol = \"fake-json\"\n\n[capabilities]\nresume = true\neffort = \"per-turn\"\n",
+    )
+    .unwrap()
+}
+
+/// An API backend: it runs no process, so it is never pooled.
+fn api_manifest() -> BackendManifest {
+    BackendManifest::parse(
+        "[backend]\nid = \"fake\"\nname = \"Fake\"\nkind = \"api\"\nprotocol = \"fake-json\"\n\n[capabilities]\nmodel_live = true\n\n[[models]]\nid = \"m1\"\nname = \"M1\"\ncontext = 1000\nmax_output = 100\n",
+    )
+    .unwrap()
+}
+
+/// How a fake process answers `send`.
+const ACCEPTS: u8 = 0;
+/// Every `send` fails, like a pooled CLI that refuses a setting.
+const REFUSES: u8 = 1;
+/// No `send` ever finishes, like a live but wedged process.
+const HANGS: u8 = 2;
+
+/// Records every input. Holds the sender of its event channel so the
+/// session's pump ends when the engine stops (dropping the sender), as a
+/// real process's reader does.
+struct FakeEngine {
+    inputs: Arc<Mutex<Vec<String>>>,
+    _events: Option<mpsc::Sender<SessionEvent>>,
+    answer: u8,
+}
+
+impl Engine for FakeEngine {
+    fn send(&self, input: Input) -> BoxFuture<'_, Result<(), EngineError>> {
+        match self.answer {
+            REFUSES => {
+                return Box::pin(async {
+                    Err(EngineError::Driver(DriverError::Unsupported("a setting")))
+                });
+            }
+            HANGS => return Box::pin(std::future::pending()),
+            _ => {}
+        }
+        let line = match input {
+            Input::User { text, .. } => format!("user:{text}"),
+            Input::SetModel { model } => format!("model:{model}"),
+            Input::SetMode { mode } => format!("mode:{mode}"),
+            Input::SetEffort { effort } => format!("effort:{effort}"),
+            other => format!("{other:?}"),
+        };
+        self.inputs.lock().unwrap().push(line);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn stop(self: Box<Self>, _grace: Duration) -> BoxFuture<'static, RunEnd> {
+        Box::pin(async { RunEnd::default() })
+    }
+}
+
+struct FakeFactory {
+    manifest: BackendManifest,
+    starts: AtomicUsize,
+    inputs: Arc<Mutex<Vec<String>>>,
+    /// When set, the next started process has already ended (its event
+    /// channel is closed), like a pooled CLI that died while idle.
+    dead_next: AtomicBool,
+    /// How the next started process answers `send` (`ACCEPTS` after it).
+    answer_next: AtomicU8,
+}
+
+impl FakeFactory {
+    fn new(model_live: bool) -> Arc<FakeFactory> {
+        FakeFactory::with_manifest(manifest(model_live))
+    }
+
+    fn with_manifest(manifest: BackendManifest) -> Arc<FakeFactory> {
+        Arc::new(FakeFactory {
+            manifest,
+            starts: AtomicUsize::new(0),
+            inputs: Arc::default(),
+            dead_next: AtomicBool::new(false),
+            answer_next: AtomicU8::new(ACCEPTS),
+        })
+    }
+}
+
+impl EngineFactory for FakeFactory {
+    fn manifest(&self) -> &BackendManifest {
+        &self.manifest
+    }
+
+    fn taint(&self) -> Arc<dyn TaintPolicy> {
+        Arc::new(NoTaint)
+    }
+
+    fn start(&self, _start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let inputs = self.inputs.clone();
+        let dead = self.dead_next.swap(false, Ordering::SeqCst);
+        let answer = self.answer_next.swap(ACCEPTS, Ordering::SeqCst);
+        Box::pin(async move {
+            let (tx, events) = mpsc::channel::<SessionEvent>(16);
+            Ok(Prestarted {
+                engine: Box::new(FakeEngine {
+                    inputs,
+                    _events: (!dead).then_some(tx),
+                    answer,
+                }),
+                events,
+                pid: Some(7),
+            })
+        })
+    }
+}
+
+fn thread() -> Address {
+    "h7://you/laptop/thread/1".parse().unwrap()
+}
+
+fn request(start: SessionStart, fresh: bool) -> (HeatRequest, mpsc::Receiver<SessionEvent>) {
+    let (tap, rx) = mpsc::channel(16);
+    (
+        HeatRequest {
+            thread: thread(),
+            start,
+            warm: None,
+            fresh,
+            children: Arc::new(NoChildren),
+            tap,
+        },
+        rx,
+    )
+}
+
+fn start(model: Option<&str>) -> SessionStart {
+    let mut s = SessionStart::new("fake", std::env::temp_dir());
+    s.model = model.map(str::to_owned);
+    s
+}
+
+#[tokio::test]
+async fn heat_runs_the_named_backend_and_records_inputs() {
+    let store = Arc::new(MemStore::default());
+    let factory = FakeFactory::new(false);
+    let host = BackendHost::new(store.clone(), Arc::new(JsonCodec)).with_backend(factory.clone());
+    assert_eq!(host.backends(), ["fake"]);
+    let (req, _tap) = request(start(None), true);
+    let hot = host.heat(req).await.unwrap();
+    assert_eq!(hot.pid(), Some(7));
+    hot.send(
+        Input::User {
+            text: "hi".into(),
+            images: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(factory.inputs.lock().unwrap().as_slice(), ["user:hi"]);
+    assert!(
+        store
+            .kinds(&thread())
+            .contains(&m::USER_MESSAGE.to_string())
+    );
+    hot.stop(Duration::from_millis(10)).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unknown_backend_fails_with_a_code() {
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec));
+    let (req, _tap) = request(start(None), true);
+    let Err(e) = host.heat(req).await else {
+        panic!("no backend")
+    };
+    assert_eq!(e.code(), codes::THREAD_SESSION_FAILED);
+}
+
+fn pooled(factory: &Arc<FakeFactory>) -> (BackendHost, Arc<ProcessPool>) {
+    let host = BackendHost::new(Arc::new(MemStore::default()), Arc::new(JsonCodec))
+        .with_backend(factory.clone());
+    let pool = Arc::new(ProcessPool::new(PoolConfig::default(), host.prestarter()));
+    (host.with_pool(pool.clone()), pool)
+}
+
+fn key() -> PoolKey {
+    PoolKey {
+        backend: "fake".into(),
+        cwd: std::env::temp_dir(),
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_start_takes_a_pooled_process_and_sets_its_model() {
+    let factory = FakeFactory::new(true);
+    let (host, pool) = pooled(&factory);
+    pool.want(&key());
+    pool.refill().await;
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 1);
+    let (req, _tap) = request(start(Some("opus")), true);
+    let _hot = host.heat(req).await.unwrap();
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        1,
+        "no second process"
+    );
+    assert_eq!(pool.stats().taken, 1);
+    assert_eq!(factory.inputs.lock().unwrap().as_slice(), ["model:opus"]);
+}
+
+#[tokio::test]
+async fn resumes_and_fixed_models_start_their_own_process() {
+    let factory = FakeFactory::new(false);
+    let (host, pool) = pooled(&factory);
+    pool.want(&key());
+    pool.refill().await;
+    let (req, _tap) = request(start(Some("opus")), true);
+    let _a = host.heat(req).await.unwrap();
+    let mut resumed = start(None);
+    resumed.resume = Some("s1".into());
+    let (req, _tap2) = request(resumed, false);
+    let _b = host.heat(req).await.unwrap();
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        3,
+        "the pooled process stays for a fresh start it can serve"
+    );
+    assert_eq!(pool.stats().taken, 0);
+}
+
+#[tokio::test]
+async fn a_start_with_an_effort_or_context_starts_its_own_process() {
+    let factory = FakeFactory::new(true);
+    let (host, pool) = pooled(&factory);
+    pool.want(&key());
+    pool.refill().await;
+    let mut effort = start(None);
+    effort.effort = Some("high".into());
+    let (req, _tap) = request(effort, true);
+    let _a = host.heat(req).await.unwrap();
+    let mut context = start(None);
+    context.context_tokens = 1000;
+    let (req, _tap2) = request(context, true);
+    let _b = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 0, "a pooled process has no effort set");
+    assert_eq!(factory.starts.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_dead_pooled_process_is_skipped() {
+    let factory = FakeFactory::new(true);
+    let (host, pool) = pooled(&factory);
+    factory.dead_next.store(true, Ordering::SeqCst);
+    pool.want(&key());
+    pool.refill().await;
+    let (req, _tap) = request(start(Some("opus")), true);
+    let hot = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 1);
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        2,
+        "the host starts its own process"
+    );
+    hot.send(
+        Input::User {
+            text: "hi".into(),
+            images: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let inputs = factory.inputs.lock().unwrap().clone();
+    assert_eq!(
+        inputs,
+        ["user:hi"],
+        "a model is set only on a pooled process"
+    );
+}
+
+/// A CLI backend whose driver always refuses: a start that reaches the
+/// driver has passed the version check.
+struct DriverlessCli(BackendManifest);
+
+impl Backend for DriverlessCli {
+    fn manifest(&self) -> &BackendManifest {
+        &self.0
+    }
+
+    fn parser(&self, _options: &ParserOptions) -> Option<Box<dyn StreamParser>> {
+        None
+    }
+}
+
+impl CliBackend for DriverlessCli {
+    fn driver(&self, _start: &SessionStart) -> Result<Box<dyn CliDriver>, DriverError> {
+        Err(DriverError::Unsupported("a driver"))
+    }
+}
+
+/// Not a real test: the "CLI" the detect tests run. This test binary,
+/// started with `HELPER_ARGS`, prints a version like a CLI does.
+#[test]
+#[ignore = "run by the detect tests as a fake CLI"]
+fn helper_prints_version() {
+    println!("fake 9.9.9");
+}
+
+const HELPER_ARGS: &str =
+    "[\"--exact\", \"helper_prints_version\", \"--nocapture\", \"--include-ignored\"]";
+
+/// A CLI factory whose installed program is `program` (missing unless a
+/// start names this test binary) and whose version check runs the helper.
+fn cli_factory(program: &str, min_version: Option<&str>) -> CliFactory {
+    let min = min_version
+        .map(|v| format!("min_version = \"{v}\"\n"))
+        .unwrap_or_default();
+    let manifest = BackendManifest::parse(&format!(
+        "[backend]\nid = \"missing\"\nname = \"Missing\"\nkind = \"cli\"\nprotocol = \"fake-json\"\n\n[install]\nprogram = \"{program}\"\nversion_args = {HELPER_ARGS}\nhint = \"install the fake CLI\"\n{min}"
+    ))
+    .unwrap();
+    CliFactory::new(Arc::new(DriverlessCli(manifest)), Arc::new(Vault::new()))
+}
+
+fn missing_program() -> String {
+    format!("h7-no-such-cli-{}", std::process::id())
+}
+
+/// The text of the error's whole source chain.
+fn chain(e: &ThreadError) -> String {
+    let mut text = e.to_string();
+    let mut next = e.source();
+    while let Some(s) = next {
+        text.push_str(": ");
+        text.push_str(&s.to_string());
+        next = s.source();
+    }
+    text
+}
+
+#[tokio::test]
+async fn a_missing_cli_is_checked_again_on_the_next_start() {
+    let factory = cli_factory(&missing_program(), None);
+    let missing = SessionStart::new("missing", std::env::temp_dir());
+    let Err(e) = factory.start(&missing).await else {
+        panic!("the CLI is not installed")
+    };
+    assert_eq!(e.code(), "h7/backend_spawn_failed");
+    assert!(chain(&e).contains("install the fake CLI"), "{}", chain(&e));
+
+    // The person installs the CLI: the next start checks again and passes.
+    let mut installed = missing.clone();
+    installed.program = Some(std::env::current_exe().unwrap());
+    let Err(e) = factory.start(&installed).await else {
+        panic!("the fake driver refuses")
+    };
+    assert_eq!(
+        e.code(),
+        "h7/backend_input_refused",
+        "detect passed, so the start reached the driver: {}",
+        chain(&e)
+    );
+
+    // A passed check is kept: the next start does not run it again.
+    let Err(e) = factory.start(&missing).await else {
+        panic!("the fake driver refuses")
+    };
+    assert_eq!(e.code(), "h7/backend_input_refused", "{}", chain(&e));
+}
+
+#[tokio::test]
+async fn a_too_old_cli_is_refused_with_its_install_hint() {
+    let factory = cli_factory(&missing_program(), Some("10.0.0"));
+    let mut start = SessionStart::new("missing", std::env::temp_dir());
+    start.program = Some(std::env::current_exe().unwrap());
+    let Err(e) = factory.start(&start).await else {
+        panic!("9.9.9 is older than 10.0.0")
+    };
+    assert_eq!(e.code(), "h7/backend_version");
+    let text = chain(&e);
+    assert!(text.contains("9.9.9"), "{text}");
+    assert!(text.contains("next: install the fake CLI"), "{text}");
+}
+
+#[tokio::test]
+async fn an_api_backend_never_uses_the_process_pool() {
+    let factory = FakeFactory::with_manifest(api_manifest());
+    let (host, pool) = pooled(&factory);
+    let (req, _tap) = request(start(Some("m1")), true);
+    let _hot = host.heat(req).await.unwrap();
+    let stats = pool.stats();
+    assert_eq!(stats.wanted, 0, "an API agent needs no process");
+    assert_eq!(stats.taken, 0);
+    // The pool cannot be made to start one either.
+    pool.want(&key());
+    let errors = pool.refill().await;
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code(), codes::THREAD_SESSION_FAILED);
+    assert_eq!(pool.stats().ready, 0);
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        1,
+        "only the thread's own start"
+    );
+}
+
+#[tokio::test]
+async fn a_pooled_process_that_refuses_a_setting_is_replaced() {
+    let factory = FakeFactory::new(true);
+    let (host, pool) = pooled(&factory);
+    factory.answer_next.store(REFUSES, Ordering::SeqCst);
+    pool.want(&key());
+    pool.refill().await;
+    let (req, _tap) = request(start(Some("opus")), true);
+    let hot = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 1);
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        2,
+        "the host starts its own process"
+    );
+    hot.send(
+        Input::User {
+            text: "hi".into(),
+            images: vec![],
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(factory.inputs.lock().unwrap().as_slice(), ["user:hi"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wedged_pooled_process_is_replaced_after_a_timeout() {
+    let factory = FakeFactory::new(true);
+    let (host, pool) = pooled(&factory);
+    factory.answer_next.store(HANGS, Ordering::SeqCst);
+    pool.want(&key());
+    pool.refill().await;
+    let began = tokio::time::Instant::now();
+    let (req, _tap) = request(start(Some("opus")), true);
+    let _hot = host.heat(req).await.unwrap();
+    assert!(began.elapsed() >= ADOPT_SEND_TIMEOUT);
+    assert_eq!(pool.stats().taken, 1);
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        2,
+        "the host starts its own process"
+    );
+}
+
+#[tokio::test]
+async fn a_per_turn_effort_is_sent_to_a_pooled_process() {
+    let factory = FakeFactory::with_manifest(per_turn_manifest());
+    let (host, pool) = pooled(&factory);
+    pool.want(&key());
+    pool.refill().await;
+    let mut s = start(None);
+    s.effort = Some("high".into());
+    let (req, _tap) = request(s, true);
+    let _hot = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().taken, 1);
+    assert_eq!(
+        factory.starts.load(Ordering::SeqCst),
+        1,
+        "no second process"
+    );
+    assert_eq!(factory.inputs.lock().unwrap().as_slice(), ["effort:high"]);
+}
+
+#[tokio::test]
+async fn fresh_starts_ask_the_pool_for_their_folder_and_resumes_do_not() {
+    let factory = FakeFactory::new(false);
+    let (host, pool) = pooled(&factory);
+    let mut resumed = start(None);
+    resumed.resume = Some("s1".into());
+    let (req, _tap) = request(resumed, false);
+    let _a = host.heat(req).await.unwrap();
+    assert_eq!(
+        pool.stats().wanted,
+        0,
+        "a resume cannot use a pooled process"
+    );
+    let (req, _tap2) = request(start(None), true);
+    let _b = host.heat(req).await.unwrap();
+    assert_eq!(pool.stats().wanted, 1);
+}
+
+#[test]
+fn the_thread_reads_the_kinds_plan_6b_writes() {
+    let theirs = [
+        m::SESSION_STARTED,
+        m::TURN_STARTED,
+        m::TURN_ENDED,
+        m::USAGE,
+        m::APPROVAL_NEEDED,
+        m::QUESTION,
+        m::APPROVAL_CANCELLED,
+        m::APPROVAL,
+        m::ANSWER,
+        m::MODEL_CHANGED,
+        m::AGENT_STARTED,
+        m::AGENT_REOPENED,
+        m::AGENT_ENDED,
+        m::AGENT_PROGRESS,
+        m::AGENT_USAGE,
+        m::USER_MESSAGE,
+    ];
+    assert_eq!(backend::ALL, theirs);
+}
