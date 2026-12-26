@@ -146,7 +146,6 @@ fn planted_codes_are_found_in_every_core_file() {
     let known_line = format!("const ZZ_PLANTED: Code = Code::new(\"{known}\");");
     let mut files = core_files();
     files.sort();
-    files.truncate(200);
     assert!(files.len() >= 20, "too few core files: {}", files.len());
     let mut failures = String::new();
     let mut planted = 0;

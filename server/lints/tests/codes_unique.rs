@@ -13,9 +13,15 @@
 //!   generator emits from the schema (`h7_services_api::error_specs`).
 //! - The codes the generated runtime raises itself (gen's
 //!   `ir::BUILTIN_ERRORS`) are in `BUILTIN`.
+//! - Every defined code is in that registry. Most core codes are `&str`
+//!   consts that nothing parses, so a definition is read for any
+//!   one-segment `"h7/..."` text: a code with a `-` or an upper-case
+//!   letter (which `Code::parse` refuses and the registry cannot hold) is
+//!   reported, so two codes cannot differ only by case or `-`.
 //!
-//! Codes are lower-case snake_case (`Code::parse`), so two codes cannot
-//! differ only by case or `-`.
+//! The rule stops named duplicates only: a crate that writes another
+//! crate's code inline (`"h7/config_invalid"` in a `match` or a `code()`
+//! body) uses that code, it does not define it.
 
 mod support;
 
@@ -37,9 +43,10 @@ static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// A string that is a whole code, read from the original text.
-static CODE_TEXT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"^"(h7/[a-z][a-z0-9_]*)""#).unwrap());
+/// A string that is one `h7/` segment, read from the original text. It
+/// is wider than a valid code on purpose: a `-` or an upper-case letter is
+/// still a definition, and [`unregistered_definitions`] reports it.
+static CODE_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^"(h7/[^"/\s]+)""#).unwrap());
 
 /// The codes `text` defines, as (line of the item, code).
 fn definitions(text: &str) -> Vec<(usize, String)> {
@@ -56,6 +63,15 @@ fn definitions(text: &str) -> Vec<(usize, String)> {
             let line = starts.partition_point(|&s| s <= m.start());
             Some((line, literal[1].to_string()))
         })
+        .collect()
+}
+
+/// The definitions in `text` the registry does not hold, as (line, code):
+/// a code no `ErrorSpec` registers, or a text `Code::parse` refuses.
+fn unregistered_definitions(text: &str, registry: &Registry) -> Vec<(usize, String)> {
+    definitions(text)
+        .into_iter()
+        .filter(|(_, code)| registry.by_text(code).is_none())
         .collect()
 }
 
@@ -150,6 +166,16 @@ const DEFINITION_CASES: &[support::Case] = &[
         "#[cfg(test)]\nmod tests {\n    const X: &str = \"h7/a_one\";\n}\nconst Y: &str = \"h7/b_two\";\n",
         &[(5, "h7/b_two")],
     ),
+    (
+        "a code with a dash or an upper-case letter is still a definition",
+        "pub const EXITED: &str = \"h7/backend-exited\";\npub const LOUD: &str = \"h7/Backend_exited\";\n",
+        &[(1, "h7/backend-exited"), (2, "h7/Backend_exited")],
+    ),
+    (
+        "a path or a message is not a definition",
+        "const P: &str = \"h7/wire/v1\";\nconst M: &str = \"h7/a_one: why\";\n",
+        &[],
+    ),
 ];
 
 #[test]
@@ -163,6 +189,48 @@ fn definitions_are_found_and_uses_are_not() {
         }
     }
     assert!(wrong.is_empty(), "{wrong}");
+}
+
+#[test]
+fn every_code_the_core_defines_is_in_the_registry() {
+    let registry = support::installed_registry();
+    let mut report = String::new();
+    for file in core_files() {
+        let text = std::fs::read_to_string(&file).unwrap();
+        for (line, code) in unregistered_definitions(&text, &registry) {
+            report.push_str(&format!("{}:{line}: {code}\n", file.display()));
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "codes defined in the core but not in the registry (a code is h7/ then lower-case \
+         snake_case; register it in h7_errors::BUILTIN or the schema):\n{report}"
+    );
+}
+
+#[test]
+fn a_definition_the_registry_does_not_hold_is_reported() {
+    let registry = support::installed_registry();
+    let known = BUILTIN[0].code.as_str();
+    // (text, the definitions reported as (line, code)).
+    let cases: [(String, Vec<(usize, String)>); 4] = [
+        (format!("pub const K: &str = \"{known}\";\n"), vec![]),
+        (
+            "pub const E: &str = \"h7/backend-exited\";\n".to_string(),
+            vec![(1, "h7/backend-exited".to_string())],
+        ),
+        (
+            "pub const U: &str = \"h7/Backend_exited\";\n".to_string(),
+            vec![(1, "h7/Backend_exited".to_string())],
+        ),
+        (
+            "pub const N: &str = \"h7/zz_never_registered\";\n".to_string(),
+            vec![(1, "h7/zz_never_registered".to_string())],
+        ),
+    ];
+    for (text, want) in &cases {
+        assert_eq!(&unregistered_definitions(text, &registry), want, "{text}");
+    }
 }
 
 #[test]
