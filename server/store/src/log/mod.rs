@@ -683,6 +683,11 @@ impl LogStore {
         true
     }
 
+    /// True while the thread is held in memory (not evicted, not yet loaded).
+    pub fn is_loaded(&self, thread: &Address) -> bool {
+        lock(&self.inner.threads).contains_key(&file_id(thread))
+    }
+
     pub fn loaded_threads(&self) -> usize {
         lock(&self.inner.threads).len()
     }
