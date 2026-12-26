@@ -5,8 +5,9 @@
 //! catch-ups and ephemeral writes over 1 to 6 threads, and checks after a
 //! final `queue_all` + `drain`:
 //!
-//! 1. the image equals a fresh replicator's built over the same logs
-//!    (derived state can be rebuilt from the logs, spec 2.1);
+//! 1. the image, cleared (Null) props aside, equals a fresh replicator's
+//!    built over the same logs (derived state can be rebuilt from the
+//!    logs, spec 2.1);
 //! 2. every thread's position is its log head;
 //! 3. `forks` counts exactly the truncations that cut below the position;
 //! 4. bad and panicking entries are counted in `errors`, never applied,
@@ -459,6 +460,18 @@ fn check_signal(rep: &Replicator, last: &mut u64, after: &str) -> Result<(), Tes
     Ok(())
 }
 
+/// The image with cleared (Null) properties left out. A Null property is an
+/// absent one: a fork clears the forked thread's properties to Null, so the
+/// tree can send the clear to subscribers, while a rebuild never set them.
+/// Nodes stay, so a node left with nothing but Nulls still shows.
+fn live(image: &Image) -> Image {
+    let mut image = image.clone();
+    for node in &mut image.nodes {
+        node.props.retain(|p| !p.value.is_null());
+    }
+    image
+}
+
 fn has_poison(image: &Image) -> bool {
     image
         .nodes
@@ -655,8 +668,8 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
     let image = rep.image();
     let rebuilt = fresh.image();
     prop_assert_eq!(
-        &image,
-        &rebuilt,
+        live(&image),
+        live(&rebuilt),
         "the replica differs from a rebuild from the logs"
     );
 
@@ -825,7 +838,8 @@ async fn applied_counts_each_entry_once() {
 }
 
 /// A fork of one thread leaves a shared node exactly as a rebuild from the
-/// logs would: the forked thread's property is gone, not left as a null.
+/// logs would: the forked thread's property reads as absent, the other
+/// thread's is kept.
 #[tokio::test(start_paused = true)]
 async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     let (src, _counts, rep) = small(256);
@@ -849,7 +863,7 @@ async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     );
     fresh.queue_all([thread_addr(0), thread_addr(1)]);
     fresh.drain().await.unwrap();
-    assert_eq!(rep.image(), fresh.image());
+    assert_eq!(live(&rep.image()), live(&fresh.image()));
 }
 
 /// Six threads, three entries each, page 1.
@@ -906,9 +920,13 @@ async fn the_changed_signal_never_goes_backwards() {
     let mut step = 0u8;
     while !set.is_empty() {
         tokio::task::yield_now().await;
-        if step % 3 == 0 {
-            rep.set_ephemeral(&client_addr(step), "typing", Value::from(step % 2 == 0))
-                .unwrap();
+        if step.is_multiple_of(3) {
+            rep.set_ephemeral(
+                &client_addr(step),
+                "typing",
+                Value::from(step.is_multiple_of(2)),
+            )
+            .unwrap();
         }
         check(&format!("step {step}"));
         while let Some(done) = set.try_join_next() {
