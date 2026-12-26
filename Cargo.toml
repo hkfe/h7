@@ -15,16 +15,19 @@ members = [
     "server/gateway",
     "server/identity",
     "server/kernel",
+    "server/lints",
     "server/services/api",
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
+    "server/server-06",
     "server/statetree",
     "server/store",
     "server/test-support",
     "server/trace",
     "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
+    "tests/e2e-06",
 ]
 exclude = ["devtools/fuzz", "spike"]
 resolver = "3"
@@ -48,10 +51,15 @@ bytes = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+futures = "0.3"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 governor = "0.10"
+# The L0 foundation crates (plan 11a Decision 9), for crates whose layering
+# test refuses `path =` lines.
+h7-config = { path = "server/config" }
+h7-errors = { path = "server/errors" }
 h7-test-support = { path = "server/test-support" }
 heck = "0.5"
 hex = "0.4"
@@ -73,6 +81,7 @@ protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redb = "5"
+regex = "1"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
 semver = "1"
@@ -96,6 +105,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "regist
 unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
+walkdir = "2"
 
 [workspace.lints.clippy]
 unwrap_used = "warn"
