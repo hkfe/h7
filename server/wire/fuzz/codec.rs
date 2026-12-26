@@ -486,6 +486,7 @@ impl Write for Limited {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let room = self.limit - self.buf.len();
         if room == 0 && !data.is_empty() {
+            // h7-lint: allow(plain-error) a fake failing writer: Write must return io::Error
             return Err(io::Error::other("disk full"));
         }
         let n = data.len().min(room);
