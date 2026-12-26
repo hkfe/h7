@@ -32,7 +32,7 @@ mod synthetic;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use h7_backend_claude::{EFFORTS, Parser, QUESTION_TOOL};
+use h7_backend_claude::{Parser, QUESTION_TOOL};
 use h7_backend_contract::{EventBody, LineBuffer, Lines, StreamParser, bodies};
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -521,8 +521,8 @@ fn a_line_over_the_default_limit_is_one_warning() {
 fn the_constants_are_0_5s() {
     assert_eq!(QUESTION_TOOL, h7_backend::QUESTION_TOOL);
     assert_eq!(QUESTION_TOOL, h7_claude::QUESTION_TOOL);
-    // 0.5 kept these private: `server/h7-claude/src/backend.rs`, `EFFORTS`.
-    assert_eq!(EFFORTS, ["low", "medium", "high", "xhigh", "max"]);
+    // 0.5's private `EFFORTS` fallback is gone in 0.6 (a model's efforts
+    // come only from its `supportedEffortLevels`), so it is not compared.
 }
 
 /// Allowlisted `models_offered`: only the 0.6 parser can `initialize`
@@ -552,7 +552,12 @@ fn the_initialize_answer_offers_its_models() {
     let mut parser = Parser::new();
     let _ = parser.initialize(&[]);
     let events = bodies(parser.line(&line));
-    let [EventBody::ModelsOffered { models }] = &events[..] else {
+    // The whole model list (the answer holds no commands, so no
+    // `CommandsOffered`).
+    let Some(models) = events.iter().find_map(|e| match e {
+        EventBody::ModelsOffered { models } => Some(models),
+        _ => None,
+    }) else {
         panic!("{events:?}");
     };
     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
