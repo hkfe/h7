@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test"
 
-import { FATAL_CODES, H7Error } from "@h7/sdk"
+import { FATAL_CODES, H7Error } from "@h7/client"
 
 import { refusalText } from "../src/connection/refused"
 

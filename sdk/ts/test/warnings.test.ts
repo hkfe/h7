@@ -41,3 +41,25 @@ test("reset lets a warning that already fired fire again", () => {
   w.warn(knob)
   expect(got).toEqual([knob, knob])
 })
+
+test("a warning raised before anyone connects reaches a later subscriber once", () => {
+  const w = new Warnings()
+  w.warn(knob)
+  const late: ClientWarning[] = []
+  w.connect((x) => late.push(x))
+  const next: ClientWarning = { kind: "unknown_node", address: "catalog/providers/x", detail: "gauge" }
+  w.warn(knob)
+  w.warn(next)
+  expect(late).toEqual([knob, next])
+  expect(w.current()).toEqual([knob, next])
+})
+
+test("reset clears the warnings kept for later subscribers", () => {
+  const w = new Warnings()
+  w.warn(knob)
+  w.reset()
+  const late: ClientWarning[] = []
+  w.connect((x) => late.push(x))
+  expect(late).toEqual([])
+  expect(w.current()).toEqual([])
+})

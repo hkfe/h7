@@ -26,5 +26,5 @@ export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
 // Client parity: warnings and tolerant readers (the client decides how to show a warning).
-export { bool, type Dict, dict, field, list, num, str } from "./client/tolerant.js"
+export * as read from "./client/tolerant.js"
 export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
