@@ -279,9 +279,14 @@ fn pool(kind: ValueKind) -> Vec<Value> {
     }
 }
 
-/// Equality by encoding (see the module docs).
+/// Equality by encoding (see the module docs). Floats use their bits, so
+/// two NaNs with different bits are different values. The pool holds only
+/// flat values, so nested floats need no special case.
 fn canon(v: &Value) -> String {
-    format!("{v:?}")
+    match v {
+        Value::F64(x) => format!("F64({:#018x})", x.to_bits()),
+        _ => format!("{v:?}"),
+    }
 }
 
 fn mark(seq: u64, hash: u8) -> Mark {
@@ -383,17 +388,6 @@ fn row(c: &Change) -> Option<Row> {
         } => Some((addr.to_string(), *prop, canon(value), *ver, src.clone())),
         Change::Removed { .. } => None,
     }
-}
-
-/// Non-null `Set` rows, sorted by `(addr, prop)`.
-fn rows(changes: &[Change]) -> Vec<Row> {
-    let mut out: Vec<Row> = changes
-        .iter()
-        .filter_map(row)
-        .filter(|r| r.2 != canon(&Value::Null))
-        .collect();
-    out.sort_by(|x, y| (&x.0, x.1).cmp(&(&y.0, y.1)));
-    out
 }
 
 /// Every `Set` row, nulls included, sorted by `(addr, prop)`.
@@ -877,7 +871,7 @@ fn check_image(tree: &StateTree) {
     assert_eq!(skipped, 0);
     let all = pat(ALL);
     let derived = |changes: Vec<Change>| -> Vec<(String, &'static str, String, Option<Src>)> {
-        rows(&changes)
+        all_rows(&changes)
             .into_iter()
             .filter(|r| type_named(&tree_type(&r.0)).lifetime == Lifetime::Derived)
             .map(|(a, p, v, _, s)| (a, p, v, s))
@@ -890,6 +884,20 @@ fn check_image(tree: &StateTree) {
             "from_image(image()) differs in {view:?} view"
         );
     }
+    let derived_nodes = |t: &StateTree| -> BTreeSet<String> {
+        let mut nodes = BTreeSet::new();
+        t.visit(&all, View::Server, &mut |n| {
+            if n.ty.lifetime == Lifetime::Derived {
+                nodes.insert(n.addr.to_string());
+            }
+        });
+        nodes
+    };
+    assert_eq!(
+        derived_nodes(&back),
+        derived_nodes(tree),
+        "from_image(image()) changed the node set"
+    );
     no_leak(
         &back.subtree(&all, View::Client),
         "subtree after from_image",

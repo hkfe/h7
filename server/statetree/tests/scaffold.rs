@@ -234,7 +234,11 @@ fn node_types_are_found_by_the_last_kind_of_an_address() {
     ] {
         assert_eq!(t.for_addr(&a(addr)).map(|ty| ty.name), want, "{addr}");
     }
+}
 
+#[test]
+fn lookups_by_kind_name_and_prop_are_exact() {
+    let t = types();
     // Lookups by kind, by name and of props agree, for every type.
     assert_eq!(t.iter().count(), 4);
     for ty in t.iter() {
@@ -251,8 +255,10 @@ fn node_types_are_found_by_the_last_kind_of_an_address() {
     assert!(t.for_name("thread").is_none());
     assert!(t.for_kind("").is_none());
     assert!(t.for_kind("thread").unwrap().prop("nope").is_none());
+}
 
-    // An empty schema knows no type.
+#[test]
+fn an_empty_schema_knows_no_type() {
     for empty in [NodeTypes::new(&[]).unwrap(), NodeTypes::default()] {
         assert_eq!(empty.iter().count(), 0);
         assert!(empty.for_kind("thread").is_none());

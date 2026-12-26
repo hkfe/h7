@@ -195,6 +195,21 @@ impl StateTree {
         value: Value,
         src: Option<Src>,
     ) -> Result<Option<Change>, TreeError> {
+        self.write(addr, prop, value, src, false)
+    }
+
+    /// `set`, except that `restore` keeps a null prop even when the node or
+    /// prop is not there yet. `from_image` uses it, so an image restores
+    /// exactly: null props and nodes left with only null props survive a
+    /// checkpoint, as they survive a rebuild from the log.
+    fn write(
+        &mut self,
+        addr: &Address,
+        prop: &str,
+        value: Value,
+        src: Option<Src>,
+        restore: bool,
+    ) -> Result<Option<Change>, TreeError> {
         let key = addr.to_string();
         let ty = match self.nodes.get(&key) {
             Some(n) => n.ty,
@@ -222,7 +237,7 @@ impl StateTree {
             .nodes
             .get(&key)
             .is_some_and(|n| n.props.contains_key(def.name));
-        if !had && value.is_null() {
+        if !had && value.is_null() && !restore {
             return Ok(None);
         }
         let node = self.nodes.entry(key.clone()).or_insert_with(|| Node {
@@ -647,7 +662,7 @@ impl StateTree {
             }
             for p in &node.props {
                 if tree
-                    .set(&node.addr, &p.name, p.value.clone(), p.src.clone())
+                    .write(&node.addr, &p.name, p.value.clone(), p.src.clone(), true)
                     .is_err()
                 {
                     skipped += 1;

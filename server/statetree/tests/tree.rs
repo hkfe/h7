@@ -388,6 +388,27 @@ fn images_round_trip_without_ephemeral_nodes() {
 }
 
 #[test]
+fn an_image_restores_null_props_and_all_null_nodes() {
+    let mut t = StateTree::new(types());
+    // T1: every prop cleared, so the node holds only null props.
+    t.set(&a(T1), "status", "running".into(), src(T1, 1))
+        .unwrap();
+    t.set(&a(T1), "status", Value::Null, src(T1, 2)).unwrap();
+    // T2: a null prop that sorts before the node's first non-null prop.
+    t.set(&a(T2), "status", "idle".into(), src(T2, 1)).unwrap();
+    t.set(&a(T2), "status", Value::Null, src(T2, 2)).unwrap();
+    t.set(&a(T2), "title", "kept".into(), src(T2, 3)).unwrap();
+    let img = t.image(1);
+    let (back, skipped) = StateTree::from_image(types(), &img, DEFAULT_TOMBSTONES);
+    assert_eq!(skipped, 0);
+    assert!(back.exists(&a(T1)), "an all-null node survives an image");
+    assert_eq!(back.get(&a(T1), "status"), Some(&Value::Null));
+    assert_eq!(back.get(&a(T2), "status"), Some(&Value::Null));
+    assert_eq!(back.get(&a(T2), "title"), Some(&Value::from("kept")));
+    assert_eq!(back.image(1).nodes, img.nodes, "the image restores exactly");
+}
+
+#[test]
 fn drop_thread_never_leaves_an_all_null_node() {
     // (case, sets as (prop, value, setting thread), drops as (thread, node
     // left after it)). Every drop here changes exactly one thing.
@@ -449,7 +470,7 @@ fn zero_max_scan_still_makes_progress() {
 }
 
 #[test]
-fn drop_thread_removes_in_key_order_every_run() {
+fn drop_thread_removes_in_key_order() {
     let mut t = StateTree::new(types());
     for i in [7u64, 3, 12, 1, 9, 30, 4, 22, 15, 2, 18, 11] {
         t.set(
