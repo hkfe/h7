@@ -38,7 +38,13 @@ const RETRY_AFTER: Duration = Duration::from_millis(10);
 
 impl Collect {
     fn build(cap: usize, refuse_once: Option<RefusePred>, refuse_all: bool) -> Arc<Collect> {
-        Arc::new(Collect { inner: Mutex::default(), notify: Notify::new(), cap, refuse_once, refuse_all })
+        Arc::new(Collect {
+            inner: Mutex::default(),
+            notify: Notify::new(),
+            cap,
+            refuse_once,
+            refuse_all,
+        })
     }
 
     pub fn new() -> Arc<Collect> {
@@ -91,7 +97,10 @@ impl Collect {
                 return Ok(self.snapshot());
             }
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return Err(WireError::Timeout { after: within, during: "waiting for deliveries" });
+                return Err(WireError::Timeout {
+                    after: within,
+                    during: "waiting for deliveries",
+                });
             }
         }
     }
@@ -102,10 +111,14 @@ impl Deliver for Collect {
         let mut inner = self.lock();
         let refuse = self.refuse_all
             || inner.got.len() >= self.cap
-            || (self.refuse_once.as_ref().is_some_and(|p| p(&env)) && inner.refused_ids.insert(env.id));
+            || (self.refuse_once.as_ref().is_some_and(|p| p(&env))
+                && inner.refused_ids.insert(env.id));
         if refuse {
             inner.refusals += 1;
-            return Err(Refused { env, retry_after: RETRY_AFTER });
+            return Err(Refused {
+                env,
+                retry_after: RETRY_AFTER,
+            });
         }
         inner.got.push(env);
         drop(inner);
@@ -115,7 +128,12 @@ impl Deliver for Collect {
 }
 
 pub fn numbered(from: &Address, to: &Address, seq: u32) -> Envelope {
-    Envelope::new(Kind::Event, from.clone(), to.clone(), Bytes::copy_from_slice(&seq.to_be_bytes()))
+    Envelope::new(
+        Kind::Event,
+        from.clone(),
+        to.clone(),
+        Bytes::copy_from_slice(&seq.to_be_bytes()),
+    )
 }
 
 pub fn seq_of(env: &Envelope) -> u32 {
@@ -131,7 +149,13 @@ pub fn check_lanes(got: &[Envelope]) -> usize {
     for env in got {
         assert!(ids.insert(env.id), "duplicate delivery of {}", env.id);
         let want = next.entry((env.from.clone(), env.to.clone())).or_insert(0);
-        assert_eq!(seq_of(env), *want, "lane {} -> {} out of order", env.from, env.to);
+        assert_eq!(
+            seq_of(env),
+            *want,
+            "lane {} -> {} out of order",
+            env.from,
+            env.to
+        );
         *want += 1;
     }
     got.len()
@@ -142,12 +166,17 @@ pub fn node_peer(addr: &Address) -> Peer {
         kind: PeerKind::Node,
         addr: addr.clone(),
         node: addr.node_address(),
-        key: Keypair::generate(KeyKind::Node).expect("a test key").public(),
+        key: Keypair::generate(KeyKind::Node)
+            .expect("a test key")
+            .public(),
         ver: PROTOWIRE_VERSION,
         features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
     }
 }
 
 pub fn node_ctx(local: &str, peer: &str) -> LinkCtx {
-    LinkCtx::new(local.parse().expect("a test address"), node_peer(&peer.parse().expect("a test address")))
+    LinkCtx::new(
+        local.parse().expect("a test address"),
+        node_peer(&peer.parse().expect("a test address")),
+    )
 }

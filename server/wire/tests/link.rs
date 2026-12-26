@@ -7,7 +7,9 @@ use bytes::Bytes;
 use h7_kernel::{Address, Envelope, Grant};
 use h7_wire::codec::ack_for;
 use h7_wire::inbox::Deliver;
-use h7_wire::link::{GRANT_REF_FEATURE, GRANT_REF_MAX_TOKEN, LinkCtx, LinkEnd, LinkState, run_link};
+use h7_wire::link::{
+    GRANT_REF_FEATURE, GRANT_REF_MAX_TOKEN, LinkCtx, LinkEnd, LinkState, run_link,
+};
 use h7_wire::testing::{Collect, check_lanes, node_ctx, numbered, seq_of};
 use h7_wire::{Conn, WireConfig};
 use tokio::sync::mpsc;
@@ -18,7 +20,10 @@ fn a(s: &str) -> Address {
 }
 
 fn cfg() -> WireConfig {
-    WireConfig { lane_window: 8, ..WireConfig::default() }
+    WireConfig {
+        lane_window: 8,
+        ..WireConfig::default()
+    }
 }
 
 /// One side of a link: runs each connection it is handed; a newer
@@ -50,7 +55,9 @@ fn side(
 }
 
 fn lanes() -> Vec<(Address, Address)> {
-    (1..=3).map(|i| (a(&format!("h7://o/a/thread/{i}")), a("h7://o/b/svc/files"))).collect()
+    (1..=3)
+        .map(|i| (a(&format!("h7://o/a/thread/{i}")), a("h7://o/b/svc/files")))
+        .collect()
 }
 
 async fn submit_all(tx: &mpsc::Sender<Envelope>, per_lane: u32) {
@@ -69,8 +76,18 @@ async fn delivers_every_envelope_in_order_per_lane() {
     let (a_submit, a_submit_rx) = mpsc::channel(64);
     let (_b_submit, b_submit_rx) = mpsc::channel(64);
     let got = Collect::new();
-    let a_task = side(a_conns_rx, a_submit_rx, Collect::new(), node_ctx("h7://o/a", "h7://o/b"));
-    let b_task = side(b_conns_rx, b_submit_rx, got.clone(), node_ctx("h7://o/b", "h7://o/a"));
+    let a_task = side(
+        a_conns_rx,
+        a_submit_rx,
+        Collect::new(),
+        node_ctx("h7://o/a", "h7://o/b"),
+    );
+    let b_task = side(
+        b_conns_rx,
+        b_submit_rx,
+        got.clone(),
+        node_ctx("h7://o/b", "h7://o/a"),
+    );
     a_conns.send(ca).await.unwrap();
     b_conns.send(cb).await.unwrap();
     submit_all(&a_submit, 200).await;
@@ -92,8 +109,18 @@ async fn busy_refusals_are_retried_and_order_holds() {
     let (a_submit, a_submit_rx) = mpsc::channel(64);
     let (_b_submit, b_submit_rx) = mpsc::channel(64);
     let got = Collect::refusing_once(|e| seq_of(e) % 5 == 0);
-    let a_task = side(a_conns_rx, a_submit_rx, Collect::new(), node_ctx("h7://o/a", "h7://o/b"));
-    let _b_task = side(b_conns_rx, b_submit_rx, got.clone(), node_ctx("h7://o/b", "h7://o/a"));
+    let a_task = side(
+        a_conns_rx,
+        a_submit_rx,
+        Collect::new(),
+        node_ctx("h7://o/a", "h7://o/b"),
+    );
+    let _b_task = side(
+        b_conns_rx,
+        b_submit_rx,
+        got.clone(),
+        node_ctx("h7://o/b", "h7://o/a"),
+    );
     a_conns.send(ca).await.unwrap();
     b_conns.send(cb).await.unwrap();
     submit_all(&a_submit, 100).await;
@@ -101,7 +128,10 @@ async fn busy_refusals_are_retried_and_order_holds() {
     let (_, end) = a_task.await.unwrap();
     assert!(matches!(end, Some(LinkEnd::Drained)));
     assert_eq!(check_lanes(&got.snapshot()), 300);
-    assert!(got.refusals() >= 60, "every fifth envelope was refused once");
+    assert!(
+        got.refusals() >= 60,
+        "every fifth envelope was refused once"
+    );
 }
 
 #[tokio::test]
@@ -111,8 +141,18 @@ async fn a_new_connection_resends_unacked_without_duplicates() {
     let (a_submit, a_submit_rx) = mpsc::channel(64);
     let (_b_submit, b_submit_rx) = mpsc::channel(64);
     let got = Collect::new();
-    let a_task = side(a_conns_rx, a_submit_rx, Collect::new(), node_ctx("h7://o/a", "h7://o/b"));
-    let _b_task = side(b_conns_rx, b_submit_rx, got.clone(), node_ctx("h7://o/b", "h7://o/a"));
+    let a_task = side(
+        a_conns_rx,
+        a_submit_rx,
+        Collect::new(),
+        node_ctx("h7://o/a", "h7://o/b"),
+    );
+    let _b_task = side(
+        b_conns_rx,
+        b_submit_rx,
+        got.clone(),
+        node_ctx("h7://o/b", "h7://o/a"),
+    );
     let (ca, cb) = Conn::pair(64);
     a_conns.send(ca).await.unwrap();
     b_conns.send(cb).await.unwrap();
@@ -129,7 +169,11 @@ async fn a_new_connection_resends_unacked_without_duplicates() {
     feeder.await.unwrap();
     let (_, end) = a_task.await.unwrap();
     assert!(matches!(end, Some(LinkEnd::Drained)));
-    assert_eq!(check_lanes(&got.snapshot()), 900, "no loss, no duplicate delivered");
+    assert_eq!(
+        check_lanes(&got.snapshot()),
+        900,
+        "no loss, no duplicate delivered"
+    );
 }
 
 #[tokio::test]
@@ -146,7 +190,11 @@ async fn a_closed_peer_ends_the_link() {
 
 /// Drives `run_link` for local `b` (peer `a`) against a raw peer end that
 /// writes `sends` and never reads; returns how the link ended and what was delivered.
-async fn against_raw_peer(c: WireConfig, deliver: Arc<Collect>, sends: Vec<Envelope>) -> (LinkEnd, Vec<Envelope>) {
+async fn against_raw_peer(
+    c: WireConfig,
+    deliver: Arc<Collect>,
+    sends: Vec<Envelope>,
+) -> (LinkEnd, Vec<Envelope>) {
     against_raw_peer_with(node_ctx("h7://o/b", "h7://o/a"), c, deliver, sends).await
 }
 
@@ -165,7 +213,10 @@ async fn against_raw_peer_with(
         }
         ca
     };
-    let (end, _ca) = tokio::join!(run_link(&mut cb, &mut state, &mut submit, &*deliver, &c, &ctx), peer);
+    let (end, _ca) = tokio::join!(
+        run_link(&mut cb, &mut state, &mut submit, &*deliver, &c, &ctx),
+        peer
+    );
     (end, deliver.snapshot())
 }
 
@@ -176,7 +227,10 @@ async fn an_envelope_the_peer_does_not_speak_for_ends_the_link() {
     let to_handshake = numbered(&a("h7://o/a/thread/1"), &a("h7://_/_/wire/handshake"), 0);
     for bad in [forged_from, wrong_to, to_handshake] {
         let (end, got) = against_raw_peer(cfg(), Collect::new(), vec![bad]).await;
-        assert!(matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_spoofed"), "{end:?}");
+        assert!(
+            matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_spoofed"),
+            "{end:?}"
+        );
         assert!(got.is_empty(), "nothing forged is delivered");
     }
 }
@@ -192,8 +246,13 @@ async fn an_envelope_of_another_version_ends_the_link() {
 
 #[tokio::test]
 async fn a_peer_that_ignores_busy_is_cut_off() {
-    let c = WireConfig { peer_window_limit: 4, ..cfg() };
-    let sends = (0..10).map(|n| numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/svc/files"), n)).collect();
+    let c = WireConfig {
+        peer_window_limit: 4,
+        ..cfg()
+    };
+    let sends = (0..10)
+        .map(|n| numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/svc/files"), n))
+        .collect();
     let (end, _) = against_raw_peer(c, Collect::refusing_all(), sends).await;
     assert!(matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_credit_exceeded"));
 }
@@ -210,7 +269,10 @@ async fn references_expand_to_tokens_and_unknown_ones_end_the_link() {
     let (end, got) = against_raw_peer(cfg(), Collect::new(), sends).await;
     assert!(matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"));
     assert_eq!(got.len(), 2);
-    assert!(got.iter().all(|e| e.grant == token), "the router only ever sees tokens");
+    assert!(
+        got.iter().all(|e| e.grant == token),
+        "the router only ever sees tokens"
+    );
 }
 
 #[tokio::test]
@@ -218,6 +280,7 @@ async fn grant_tokens_cross_once_per_connection_and_again_after_a_reconnect() {
     let c = cfg();
     let ctx = node_ctx("h7://o/a", "h7://o/b");
     let mut state = LinkState::new(&c);
+    let sink = Collect::new();
     let (submit_tx, mut submit) = mpsc::channel(8);
     let token = Grant::Token(Bytes::from_static(b"biscuit"));
     let (from, to) = (a("h7://o/a/thread/1"), a("h7://o/b/svc/files"));
@@ -239,7 +302,10 @@ async fn grant_tokens_cross_once_per_connection_and_again_after_a_reconnect() {
         cb.tx.close().await.unwrap();
         cb
     };
-    let (end, _cb) = tokio::join!(run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx), peer);
+    let (end, _cb) = tokio::join!(
+        run_link(&mut ca, &mut state, &mut submit, &*sink, &c, &ctx),
+        peer
+    );
     assert!(matches!(end, LinkEnd::PeerClosed), "{end:?}");
     assert_eq!(state.outbox.pending(), 1, "e2 was never acked");
 
@@ -252,7 +318,10 @@ async fn grant_tokens_cross_once_per_connection_and_again_after_a_reconnect() {
         cb2.tx.send(ack_for(&w)).await.unwrap();
         cb2
     };
-    let (end, _cb2) = tokio::join!(run_link(&mut ca2, &mut state, &mut submit, &*Collect::new(), &c, &ctx), peer);
+    let (end, _cb2) = tokio::join!(
+        run_link(&mut ca2, &mut state, &mut submit, &*sink, &c, &ctx),
+        peer
+    );
     assert!(matches!(end, LinkEnd::Drained), "{end:?}");
 }
 
@@ -267,8 +336,15 @@ async fn a_reference_from_a_peer_without_grant_refs_ends_the_link() {
         numbered(&from, &to, 1).with_grant(Grant::Ref(0)),
     ];
     let (end, got) = against_raw_peer_with(ctx, cfg(), Collect::new(), sends).await;
-    assert!(matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"), "{end:?}");
-    assert_eq!(got.len(), 1, "only the envelope before the reference is delivered");
+    assert!(
+        matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"),
+        "{end:?}"
+    );
+    assert_eq!(
+        got.len(),
+        1,
+        "only the envelope before the reference is delivered"
+    );
 }
 
 #[tokio::test]
@@ -277,11 +353,15 @@ async fn a_peer_without_grant_refs_gets_whole_tokens() {
     let mut ctx = node_ctx("h7://o/a", "h7://o/b");
     ctx.peer.features.remove(GRANT_REF_FEATURE);
     let mut state = LinkState::new(&c);
+    let sink = Collect::new();
     let (submit_tx, mut submit) = mpsc::channel(8);
     let token = Grant::Token(Bytes::from_static(b"biscuit"));
     let (from, to) = (a("h7://o/a/thread/1"), a("h7://o/b/svc/files"));
     for seq in 0..2 {
-        submit_tx.send(numbered(&from, &to, seq).with_grant(token.clone())).await.unwrap();
+        submit_tx
+            .send(numbered(&from, &to, seq).with_grant(token.clone()))
+            .await
+            .unwrap();
     }
     drop(submit_tx);
     let (mut ca, mut cb) = Conn::pair(8);
@@ -293,7 +373,10 @@ async fn a_peer_without_grant_refs_gets_whole_tokens() {
         }
         cb
     };
-    let (end, _cb) = tokio::join!(run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx), peer);
+    let (end, _cb) = tokio::join!(
+        run_link(&mut ca, &mut state, &mut submit, &*sink, &c, &ctx),
+        peer
+    );
     assert!(matches!(end, LinkEnd::Drained), "{end:?}");
 }
 
@@ -302,13 +385,17 @@ async fn large_tokens_always_travel_whole() {
     let c = cfg();
     let ctx = node_ctx("h7://o/a", "h7://o/b");
     let mut state = LinkState::new(&c);
+    let sink = Collect::new();
     let (submit_tx, mut submit) = mpsc::channel(8);
     let big = Grant::Token(Bytes::from(vec![7u8; GRANT_REF_MAX_TOKEN + 1]));
     let small = Grant::Token(Bytes::from_static(b"biscuit"));
     let (from, to) = (a("h7://o/a/thread/1"), a("h7://o/b/svc/files"));
     let grants = [big.clone(), big.clone(), small.clone(), small];
     for (seq, g) in (0..).zip(grants) {
-        submit_tx.send(numbered(&from, &to, seq).with_grant(g)).await.unwrap();
+        submit_tx
+            .send(numbered(&from, &to, seq).with_grant(g))
+            .await
+            .unwrap();
     }
     drop(submit_tx);
     let (mut ca, mut cb) = Conn::pair(8);
@@ -321,7 +408,10 @@ async fn large_tokens_always_travel_whole() {
         }
         (seen, cb)
     };
-    let (end, (seen, _cb)) = tokio::join!(run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx), peer);
+    let (end, (seen, _cb)) = tokio::join!(
+        run_link(&mut ca, &mut state, &mut submit, &*sink, &c, &ctx),
+        peer
+    );
     assert!(matches!(end, LinkEnd::Drained), "{end:?}");
     // The big token takes no index, so the small one is reference 0.
     assert_eq!(seen[0], big);
@@ -342,7 +432,10 @@ async fn the_reader_never_indexes_large_tokens() {
         numbered(&from, &to, 3).with_grant(Grant::Ref(1)),
     ];
     let (end, got) = against_raw_peer(cfg(), Collect::new(), sends).await;
-    assert!(matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"), "{end:?}");
+    assert!(
+        matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"),
+        "{end:?}"
+    );
     assert_eq!(got.len(), 3);
     assert_eq!(got[2].grant, small, "reference 0 is the first small token");
 }
