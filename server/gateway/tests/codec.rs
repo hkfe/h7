@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_gateway::codec::{
-    GatewayClassify, Inbound, Open, batch_to_pb, busy_of, close, decode_call, decode_open,
-    decode_remote_event, encode, failure, item, log_to_pb, mark_from_pb, mark_to_pb, pb,
-    remote_event, reply, server_only_kinds, service_error, summary_to_pb,
+    GatewayClassify, Inbound, MAX_OPEN_MARKS, Open, batch_to_pb, busy_of, close, decode_call,
+    decode_open, decode_remote_event, encode, failure, item, log_to_pb, mark_from_pb, mark_to_pb,
+    pb, remote_event, reply, server_only_kinds, service_error, summary_to_pb,
 };
 use h7_gateway::kinds::node_types;
 use h7_gateway::logsub::LogPage;
@@ -216,11 +216,37 @@ fn bad_opens_are_bad_requests() {
         },
     );
     let unknown = method("nope", g::AttachRequest::default());
+    let mark = g::Mark {
+        thread: "h7://you/laptop/thread/1".into(),
+        seq: 1,
+        hash: vec![0; 32],
+    };
+    let too_many_marks = method(
+        "tree",
+        g::TreeRequest {
+            pattern: "thread/1/**".into(),
+            marks: vec![mark.clone(); MAX_OPEN_MARKS + 1],
+            ..Default::default()
+        },
+    );
+    let most_marks = method(
+        "tree",
+        g::TreeRequest {
+            pattern: "thread/1/**".into(),
+            marks: vec![mark; MAX_OPEN_MARKS],
+            ..Default::default()
+        },
+    );
+    assert!(matches!(
+        decode_open(&most_marks, &me, &cfg()).unwrap(),
+        Open::Tree(t) if t.marks.len() == MAX_OPEN_MARKS
+    ));
     let a_remote = remote_call("presence", vec![]);
     for b in [
         bad_hash,
         other_thread,
         unknown,
+        too_many_marks,
         a_remote,
         Bytes::from_static(&[0xff, 0xff, 0xff]),
     ] {
@@ -367,6 +393,14 @@ fn every_code_a_client_can_see_is_declared_or_built_in() {
         GatewayError::PromptAnswered,
         GatewayError::PromptExpired,
         GatewayError::PromptUnknown("x".into()),
+        // Decode failures, warden refusals with no code to forward and
+        // broken sessions all reach clients too (review I1).
+        GatewayError::BadRequest("x".into()),
+        GatewayError::Refused {
+            code: GatewayError::CODES[14],
+            message: "x".into(),
+        },
+        GatewayError::SessionFailed("x".into()),
     ];
     for e in sent {
         assert!(
@@ -395,6 +429,36 @@ fn calls_and_opens_to_the_gateway_are_tool_use() {
         method("tree", g::TreeRequest::default()),
     );
     assert!(matches!(cl.action(&tree), Action::Tool { name, .. } if name == "gateway:read"));
+    // An address within the gateway is the gateway too: the gateway
+    // delivers it, so it must not skip the tool check (review C1).
+    let below = "h7://you/laptop/gateway/main/session/x";
+    let tree_below = env(
+        Kind::StreamOpen,
+        below,
+        method("tree", g::TreeRequest::default()),
+    );
+    assert!(matches!(cl.action(&tree_below), Action::Tool { name, .. } if name == "gateway:read"));
+    let attach_below = env(
+        Kind::StreamOpen,
+        below,
+        method("attach", g::AttachRequest::default()),
+    );
+    assert!(
+        matches!(cl.action(&attach_below), Action::Tool { name, .. } if name == "gateway:attach")
+    );
+    let answer_below = env(Kind::Call, below, remote_call("answer_prompt", vec![]));
+    assert!(
+        matches!(cl.action(&answer_below), Action::Tool { name, .. } if name == "prompt:answer")
+    );
+    // Another node's gateway is not this one.
+    assert!(matches!(
+        cl.action(&env(
+            Kind::StreamOpen,
+            "h7://you/desk/gateway/main",
+            method("tree", g::TreeRequest::default())
+        )),
+        Action::Call
+    ));
     assert!(matches!(
         cl.action(&env(
             Kind::Call,

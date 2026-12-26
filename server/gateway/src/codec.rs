@@ -32,6 +32,7 @@ use crate::GatewayError;
 use crate::config::GatewayConfig;
 use crate::kinds::value_to_pb;
 use crate::logsub::LogPage;
+use crate::remotes::remote_id;
 use crate::treesub::{TreeBatch, TreeOpen};
 
 use pb::common as c;
@@ -41,6 +42,11 @@ use pb::gateway as g;
 pub fn encode<M: Message>(m: &M) -> Bytes {
     Bytes::from(m.encode_to_vec())
 }
+
+/// Most marks one `tree` open may carry. A resume names one mark per
+/// thread it saw, so this is far above any real client; it only bounds
+/// what a single open can make the gateway decode and hold.
+pub const MAX_OPEN_MARKS: usize = 4096;
 
 fn bad(e: impl std::fmt::Display) -> GatewayError {
     GatewayError::BadRequest(e.to_string())
@@ -75,10 +81,7 @@ pub fn change_to_pb(change: &Change, types: &NodeTypes) -> g::Delta {
             set: Some(g::PropDelta {
                 node: addr.to_string(),
                 node_type: (*ty).to_owned(),
-                prop: types
-                    .for_name(ty)
-                    .and_then(|t| t.prop(prop))
-                    .map_or(0, |p| p.n),
+                prop: prop_number(types, ty, prop),
                 value: (!matches!(value, Value::Null)).then(|| value_to_pb(value)),
                 src_thread: src.as_ref().map(|s| s.thread.to_string()),
                 src_seq: src.as_ref().map_or(0, |s| s.seq),
@@ -92,6 +95,23 @@ pub fn change_to_pb(change: &Change, types: &NodeTypes) -> g::Delta {
                 node_type: (*ty).to_owned(),
             }),
         },
+    }
+}
+
+/// The schema field number of `ty.prop`. Treesub only emits schema
+/// props, so a miss means the schema and the tree drifted apart: say so
+/// in the trace rather than send field 0 without a word.
+fn prop_number(types: &NodeTypes, ty: &str, prop: &str) -> u32 {
+    match types.for_name(ty).and_then(|t| t.prop(prop)) {
+        Some(p) => p.n,
+        None => {
+            tracing::warn!(
+                node_type = ty,
+                prop,
+                "tree prop is not in the schema; sent as field 0"
+            );
+            0
+        }
     }
 }
 
@@ -220,6 +240,12 @@ pub fn decode_open(
         "attach" => Ok(Open::Attach(g::AttachRequest::decode(args).map_err(bad)?)),
         "tree" => {
             let t = g::TreeRequest::decode(args).map_err(bad)?;
+            if t.marks.len() > MAX_OPEN_MARKS {
+                return Err(GatewayError::BadRequest(format!(
+                    "a tree open carries at most {MAX_OPEN_MARKS} marks, not {}",
+                    t.marks.len()
+                )));
+            }
             let pattern = AddrPattern::parse(&t.pattern, client).map_err(bad)?;
             let marks = t
                 .marks
@@ -317,10 +343,7 @@ pub fn decode_remote_event(payload: &[u8]) -> Result<(&'static RemoteInfo, Bytes
 /// A server-to-client remote, its name qualified.
 pub fn remote_event(info: &RemoteInfo, body: Vec<u8>) -> c::Event {
     c::Event {
-        name: Some(c::event::Name::Remote(format!(
-            "{}.{}",
-            info.service, info.remote
-        ))),
+        name: Some(c::event::Name::Remote(remote_id(info))),
         body,
     }
 }
@@ -336,6 +359,15 @@ pub fn server_only_kinds() -> Vec<&'static str> {
 }
 
 /// Tells the Warden which tool a call or stream open to the gateway uses.
+///
+/// "To the gateway" means any address within it, the same test
+/// `Gateway::deliver` uses, so a sub-address cannot skip the tool check.
+///
+/// The Warden classifies only first envelopes. Remote events a client
+/// fires on the attach stream (`stream_chunk`, for example
+/// `gateway.presence` with `requires.tool = "gateway:presence"`) are never
+/// seen here: the session must check each remote's `requires.tool`
+/// against the attach grant itself (Plan 8 decision 10).
 pub struct GatewayClassify {
     gateway: Address,
 }
@@ -351,7 +383,7 @@ impl Classify<Bytes> for GatewayClassify {
     /// method's `requires.tool`. Anything else, or a payload that names
     /// nothing known, is a plain call: the session refuses it with a code.
     fn action(&self, env: &Envelope<Bytes>) -> Action {
-        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) || env.to != self.gateway {
+        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) || !env.to.is_within(&self.gateway) {
             return Action::Call;
         }
         let tool = match decode_call(&env.payload) {

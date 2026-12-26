@@ -145,6 +145,21 @@ doc = "No open prompt at that address."
 message = "no open prompt there"
 next = "nothing to do: the prompt is closed for every client"
 
+[errors.gateway_bad_request]
+doc = "A request could not be decoded or is not valid here."
+message = "the server does not understand this request"
+next = "update the client: it sent something this server does not understand"
+
+[errors.gateway_refused]
+doc = "The warden refused it, with no warden code to forward."
+message = "the warden refused it"
+next = "see the warden's code for what the grant lacks"
+
+[errors.gateway_session_failed]
+doc = "A client session broke."
+message = "a session failed"
+next = "the client reconnects and resumes; send server.log if it repeats"
+
 [remotes.answer_prompt]
 doc = "A person answers a prompt. The first answer wins."
 kind = "function"

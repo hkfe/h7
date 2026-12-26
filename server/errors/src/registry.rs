@@ -948,14 +948,9 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "H7 refuses a vault other users can read.",
     },
     // Gateway codes that never leave the server (gateway/src/error.rs CODES;
-    // h7/busy is above). The client-visible gateway and prompt codes are
-    // declared in server/services/schema/gateway.toml.
-    ErrorSpec {
-        code: Code::new("h7/gateway_bad_request"),
-        title: "The client sent something the server does not understand",
-        next: "update the client: it sent something this server does not understand",
-        doc: "A request could not be decoded or is not valid here.",
-    },
+    // h7/busy is above). The client-visible gateway and prompt codes
+    // (bad_request, refused and session_failed among them) are declared in
+    // server/services/schema/gateway.toml.
     ErrorSpec {
         code: Code::new("h7/gateway_client_gone"),
         title: "The client is not connected",
@@ -967,18 +962,6 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "The gateway could not make a client grant",
         next: "the gateway could not mint the client grant; check server.log",
         doc: "Minting the grant for a client failed.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_refused"),
-        title: "The warden refused it",
-        next: "see the warden's code for what the grant lacks",
-        doc: "A refusal with no warden code to forward.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_session_failed"),
-        title: "A client session failed",
-        next: "the client reconnects and resumes; send server.log if it repeats",
-        doc: "A client session broke.",
     },
     // The kernel's actor notices (h7_kernel::notice::codes; the next
     // steps are copied from h7_kernel::notice::next_step, Plan 1B Task 2).
