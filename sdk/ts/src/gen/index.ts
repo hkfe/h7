@@ -7,6 +7,7 @@ export * as activity from "./activity.js";
 export * as approvals from "./approvals.js";
 export * as backends from "./backends.js";
 export * as catalog from "./catalog.js";
+export * as commands from "./commands.js";
 export * as config from "./config.js";
 export * as exec from "./exec.js";
 export * as files from "./files.js";
