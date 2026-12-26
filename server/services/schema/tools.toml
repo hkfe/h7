@@ -1,0 +1,73 @@
+#:schema ./schema.json
+# Tools plugins give agents (0.5 Tools). Registrations are the log at
+# svc/tools; invoking one runs it in its owner through Plan 10's runner.
+[service]
+name = "Tools"
+key = "tools"
+version = "1.0.0"
+doc = "Tools that plugins offer to agents."
+
+[types.ToolInfo]
+doc = "A registered tool and the actor that runs it."
+fields = { name = { n = 1, type = "string" }, description = { n = 2, type = "string" }, input_schema_json = { n = 3, type = "string" }, owner = { n = 4, type = "address" } }
+
+[calls.list]
+doc = "Every registered tool."
+returns = { tools = { n = 1, type = "list<ToolInfo>" } }
+requires = { tool = "tools:read" }
+
+[calls.register]
+doc = "Registers a tool owned by the caller (registering the same tool again changes nothing)."
+args = { name = { n = 1, type = "string" }, description = { n = 2, type = "string" }, input_schema_json = { n = 3, type = "string" } }
+returns = { registered = { n = 1, type = "bool" } }
+requires = { tool = "tools:register" }
+errors = ["h7/tools_bad_tool", "h7/tools_taken"]
+
+[calls.unregister]
+doc = "Removes a tool the caller owns."
+args = { name = { n = 1, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "tools:register" }
+
+[calls.invoke]
+doc = "Runs a tool with JSON input."
+args = { name = { n = 1, type = "string" }, input_json = { n = 2, type = "string" }, thread = { n = 3, type = "address?" } }
+returns = { output = { n = 1, type = "string" }, is_error = { n = 2, type = "bool" } }
+requires = { tool = "tools:invoke" }
+errors = ["h7/tools_unknown", "h7/tools_failed"]
+
+[events.tool_registered]
+doc = "A tool was registered."
+visibility = "replicated"
+log = true
+fields = { tool = { n = 1, type = "ToolInfo" } }
+
+[events.tool_unregistered]
+doc = "A tool was removed."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, owner = { n = 2, type = "address" } }
+
+[errors.tools_bad_tool]
+doc = "The tool is not valid."
+message = "that tool is not valid: {why}"
+next = "name it with a-z, 0-9, _ and -, and give a JSON object schema"
+fields = { why = { n = 1, type = "string" } }
+
+[errors.tools_taken]
+doc = "Another actor owns a tool with this name."
+message = "{owner} already has a tool called {name}"
+next = "pick another name"
+fields = { name = { n = 1, type = "string" }, owner = { n = 2, type = "string" } }
+
+[errors.tools_unknown]
+doc = "No tool has this name."
+message = "no tool {name}"
+next = "list tools with tools.list"
+fields = { name = { n = 1, type = "string" } }
+
+[errors.tools_failed]
+doc = "The tool's owner could not run it."
+message = "{name} failed: {why}"
+next = "see the owner's log"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }

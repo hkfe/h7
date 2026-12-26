@@ -1,0 +1,49 @@
+#:schema ./schema.json
+[service]
+name = "Plugin"
+key = "plugin"
+version = "1.0.0"
+doc = """What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>.
+Clients run commands, keys and view actions through it; plugins call each other's exports through it.
+Plugins never get this service from h7:GetService."""
+
+[calls.command]
+doc = "Runs one of the plugin's commands."
+args = { name = { n = 1, type = "string" }, args = { n = 2, type = "string" }, thread = { n = 3, type = "address?" } }
+returns = { ran = { n = 1, type = "bool" } }
+requires = { tool = "plugin:command" }
+errors = ["h7/plugin_stopped"]
+
+[calls.key]
+doc = "Runs one of the plugin's key actions."
+args = { action = { n = 1, type = "string" }, thread = { n = 2, type = "address?" } }
+returns = { ran = { n = 1, type = "bool" } }
+requires = { tool = "plugin:key" }
+errors = ["h7/plugin_stopped"]
+
+[calls.action]
+doc = "A person used a node of one of the plugin's views: runs its handler."
+args = { surface = { n = 1, type = "string" }, path = { n = 2, type = "string", doc = "Dotted child indices; empty for the root." }, kind = { n = 3, type = "string", doc = "activate, submit, change or set." }, value = { n = 4, type = "string", doc = "JSON text." } }
+returns = {}
+requires = { tool = "plugin:action" }
+errors = ["h7/plugin_stopped"]
+
+[calls.invoke]
+doc = "Calls one of the plugin's exported functions."
+args = { function = { n = 1, type = "string" }, args = { n = 2, type = "string", doc = "A JSON array." }, depth = { n = 3, type = "u32" } }
+returns = { result = { n = 1, type = "string", doc = "JSON text." } }
+requires = { tool = "plugin:invoke" }
+errors = ["h7/plugin_stopped"]
+
+[calls.exports]
+doc = "The plugin's exports: its version, function names and plain data."
+args = {}
+returns = { version = { n = 1, type = "string" }, functions = { n = 2, type = "list<string>" }, data = { n = 3, type = "string", doc = "JSON text." } }
+requires = { tool = "plugin:exports" }
+errors = ["h7/plugin_stopped"]
+
+[errors.plugin_stopped]
+doc = "The plugin is stopped and waits for its restart."
+message = "{name} is stopped"
+next = "it restarts by itself, or /plugin reload revives it now"
+fields = { name = { n = 1, type = "string" } }

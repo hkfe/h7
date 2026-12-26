@@ -1,4 +1,5 @@
-//! Markdown docs: an index, one page per service, every error and every
+//! Markdown docs: an index, one page per service (its calls, events,
+//! remotes, nodes, actions, types and errors), every error and every
 //! permission. Generated from the same IR as the code, so they cannot drift.
 
 use std::collections::BTreeMap;
@@ -269,6 +270,13 @@ fn service(ir: &Ir, s: &Service) -> String {
         for n in &s.nodes {
             doc_section(&mut o, &n.name, &n.doc);
         }
+    }
+    if !s.actions.is_empty() {
+        o.push_str("## Actions\n\nClient actions that keys bind to. Each client keeps its own keys; the ids are shared.\n\n| Action | Label | What it does |\n|---|---|---|\n");
+        for a in &s.actions {
+            let _ = writeln!(o, "| `{}` | {} | {} |", a.id, cell(&a.label), cell(&a.doc));
+        }
+        o.push('\n');
     }
     let types: Vec<&Message> = s
         .messages

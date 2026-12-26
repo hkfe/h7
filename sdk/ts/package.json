@@ -1,5 +1,5 @@
 {
-  "name": "@h7/sdk",
+  "name": "@h7/client",
   "version": "0.6.0-dev",
   "private": true,
   "type": "module",

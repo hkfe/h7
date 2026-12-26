@@ -4,6 +4,7 @@
 //! `backend.toml` declares it to the contract ([`AcpBackend`]).
 
 mod backend;
+mod catalog;
 pub mod map;
 mod parse;
 
