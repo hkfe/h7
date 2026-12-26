@@ -506,7 +506,7 @@ pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
         policy,
         grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
     };
-    let host = PluginHost::start(Arc::clone(&kernel), cfg).await.unwrap();
+    let host = PluginHost::start(&kernel, cfg).await.unwrap();
     Host {
         kernel,
         host,
@@ -523,16 +523,27 @@ pub fn call_later(
     to: &str,
     call: Call,
 ) -> tokio::task::JoinHandle<h7_services_api::pb::common::Reply> {
-    use h7_services_api::pb::common::Reply;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static N: AtomicUsize = AtomicUsize::new(0);
-    let me: Address = format!(
+    let me = format!(
         "h7://you/laptop/client/test-{}",
         N.fetch_add(1, Ordering::SeqCst)
-    )
-    .parse()
-    .unwrap();
+    );
+    call_from_later(kernel, &me, to, call)
+}
+
+/// Sends `call` from `me` (a route is registered there: use each address
+/// once per kernel) and returns a handle to its reply.
+pub fn call_from_later(
+    kernel: &Kernel,
+    me: &str,
+    to: &str,
+    call: Call,
+) -> tokio::task::JoinHandle<h7_services_api::pb::common::Reply> {
+    use h7_services_api::pb::common::Reply;
+
+    let me: Address = me.parse().unwrap();
     let (tx, rx) = tokio::sync::oneshot::channel();
     let slot = Arc::new(Mutex::new(Some(tx)));
     let f: Handler = Arc::new(move |_, letter| {
@@ -566,4 +577,13 @@ pub fn call_later(
 
 pub async fn call(kernel: &Kernel, to: &str, call: Call) -> h7_services_api::pb::common::Reply {
     call_later(kernel, to, call).await.unwrap()
+}
+
+pub async fn call_from(
+    kernel: &Kernel,
+    me: &str,
+    to: &str,
+    call: Call,
+) -> h7_services_api::pb::common::Reply {
+    call_from_later(kernel, me, to, call).await.unwrap()
 }

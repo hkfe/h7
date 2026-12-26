@@ -8,7 +8,15 @@
 //! `reload`, `install`, `update` and `remove` wait on a park, a start or a
 //! person, so they run on their own tasks and answer with `follow`:
 //! `svc/plugins` keeps taking letters meanwhile (the `reply` an install
-//! waits on among them).
+//! waits on among them). At most `MANAGE_SLOTS` such tasks run at once;
+//! one more is answered `h7/busy`. The host's `manage` lock orders the
+//! changes they make.
+//!
+//! `reply` is Plan 8's `prompt.reply`, sent by the gateway's prompt desk
+//! with the desk's own grant (`prompt:reply`). `plugins.toml` declares it
+//! as `[calls.reply]` so the Warden can check it (Task 9); here a plugin
+//! sender is refused, and `by` is taken from the body only when the desk
+//! sends it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -35,15 +43,16 @@ use tokio::sync::oneshot;
 
 use crate::actor::Appended;
 use crate::consent::{Ask, CHOICES, Consent};
-use crate::host::{Asks, HostState, PluginHost, lock};
+use crate::host::{Asks, HostState, MANAGE_SLOTS, PluginHost, lock};
 use crate::packages::install::InstallError;
 
 /// How long an install waits for a person (spec 9.3: a timeout, never a
 /// server blocked on a client).
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
 
-/// The tries a reply from a task gets while the caller is busy.
-const REPLY_TRIES: u32 = 3;
+/// How long a reply from a task waits out a busy caller: an install
+/// answer can follow minutes of consent, so it is not dropped lightly.
+const REPLY_PATIENCE: Duration = Duration::from_secs(30);
 /// The shortest wait before a reply is sent again.
 const MIN_RETRY: Duration = Duration::from_millis(10);
 
@@ -139,14 +148,21 @@ fn resolve_event(value: &str) -> Option<(&'static str, &'static str)> {
 }
 
 /// Answers `cause` from `to` off the actor's task, waiting out a busy
-/// caller a few times.
+/// caller for up to [`REPLY_PATIENCE`].
 async fn answer(ctx: &Ctx, to: Address, cause: MsgId, result: Result<Vec<u8>, ServiceError>) {
     let body = rt::reply(result).encode_to_vec();
-    for _ in 0..REPLY_TRIES {
+    let deadline = tokio::time::Instant::now() + REPLY_PATIENCE;
+    loop {
         match ctx.follow(to.clone(), Kind::Reply, cause, Body::wire(body.clone())) {
             Ok(_) => return,
             Err(e) => match e.retry_after() {
-                Some(d) => tokio::time::sleep(d.max(MIN_RETRY)).await,
+                Some(d) if tokio::time::Instant::now() < deadline => {
+                    tokio::time::sleep(d.max(MIN_RETRY)).await;
+                }
+                Some(_) => {
+                    tracing::warn!(to = %to, "a plugins reply was not delivered: the caller stayed busy");
+                    return;
+                }
                 None => {
                     tracing::warn!(to = %to, error = %e, "a plugins reply was not delivered");
                     return;
@@ -154,7 +170,30 @@ async fn answer(ctx: &Ctx, to: Address, cause: MsgId, result: Result<Vec<u8>, Se
             },
         }
     }
-    tracing::warn!(to = %to, "a plugins reply was not delivered: the caller stayed busy");
+}
+
+/// The answer to a manage call while [`MANAGE_SLOTS`] are in flight.
+fn busy() -> ServiceError {
+    ServiceError::new(
+        "h7/busy",
+        format!("{MANAGE_SLOTS} plugin changes are already running"),
+        "try again in a few seconds",
+    )
+}
+
+/// Whether `from` is the gateway's prompt desk on this node (Plan 8
+/// decision 11: `h7://<owner>/<node>/gateway/..`).
+fn is_desk(node: &Address, from: &Address) -> bool {
+    from.node_address() == *node
+        && from
+            .pairs()
+            .next()
+            .is_some_and(|(kind, _)| kind == "gateway")
+}
+
+/// Whether `from` is a plugin, or an actor below one.
+fn is_plugin(from: &Address) -> bool {
+    from.pairs().any(|(kind, _)| kind == "plugin")
 }
 
 impl PluginsServiceActor {
@@ -185,6 +224,9 @@ impl PluginsServiceActor {
     /// `event:` triggers name.
     fn subscribe_triggers(&mut self, ctx: &Ctx) {
         let st = Arc::clone(&self.state);
+        // At the host's first start, `PluginHost::start` starts the eager
+        // set after this; on a later `svc/plugins` restart nobody would.
+        let wake = st.is_ready();
         let mut groups: BTreeMap<(&'static str, &'static str), BTreeSet<String>> = BTreeMap::new();
         for (plugin, value) in st.event_triggers() {
             match resolve_event(&value) {
@@ -195,13 +237,13 @@ impl PluginsServiceActor {
                     let why = format!(
                         "{UNKNOWN_EVENT}: event:{value} is not a 0.6 event; it loads at start"
                     );
-                    self.eager_instead(&BTreeSet::from([plugin]), &why, false);
+                    self.eager_instead(&BTreeSet::from([plugin]), &why, wake);
                 }
             }
         }
         for ((key, event), plugins) in groups {
             let Ok(service) = st.node.child("svc", key) else {
-                self.eager_instead(&plugins, "event trigger: no service address", false);
+                self.eager_instead(&plugins, "event trigger: no service address", wake);
                 continue;
             };
             let call = Call {
@@ -238,7 +280,7 @@ impl PluginsServiceActor {
                     let why = format!(
                         "event:{key}.{event}: the subscription failed ({e}); it loads at start"
                     );
-                    self.eager_instead(&plugins, &why, false);
+                    self.eager_instead(&plugins, &why, wake);
                 }
             }
         }
@@ -287,6 +329,11 @@ impl PluginsServiceActor {
     /// subscribes itself once it runs.
     fn on_event(&mut self, ctx: &Ctx, letter: &Letter) {
         let Some(open) = letter.cause else { return };
+        // Only the service we subscribed to fires the trigger.
+        match self.opens.get(&open) {
+            Some(w) if w.service == letter.from => {}
+            _ => return,
+        }
         let Some(w) = self.opens.remove(&open) else {
             return;
         };
@@ -327,16 +374,26 @@ impl PluginsServiceActor {
     }
 
     /// The prompt desk's answer (Plan 8 decision 11): the first one
-    /// settles the install; later ones are ignored.
+    /// settles the install; later ones are ignored. A plugin never
+    /// answers consent; `by` is the desk's word only when the desk sends
+    /// it, else the sender is recorded.
     async fn on_reply(
         &self,
         ctx: &Ctx,
+        from: &Address,
         args: &[u8],
-    ) -> Result<Result<Vec<u8>, ServiceError>, ActorFault> {
-        let req: ReplyRequest = match decode(args) {
-            Ok(r) => r,
-            Err(e) => return Ok(Err(e)),
-        };
+    ) -> Result<Vec<u8>, ServiceError> {
+        if is_plugin(from) {
+            return Err(ServiceError::new(
+                "h7/denied",
+                "a plugin cannot answer an install prompt",
+                "answer the prompt in an H7 client",
+            ));
+        }
+        let mut req: ReplyRequest = decode(args)?;
+        if !is_desk(&self.state.node, from) {
+            req.by = Some(from.to_string());
+        }
         // The desk sends the prompt node's address; a bare id works too.
         let key = req
             .prompt
@@ -345,7 +402,7 @@ impl PluginsServiceActor {
             .and_then(|a| a.id().map(String::from))
             .unwrap_or_else(|| req.prompt.clone());
         let Some(tx) = lock(&self.state.asks).remove(&key) else {
-            return Ok(Ok(Vec::new()));
+            return Ok(Vec::new());
         };
         let yes = !req.timed_out && req.answer.as_deref() == Some(CHOICES[0]);
         let closed = PromptClosedEvent {
@@ -364,14 +421,17 @@ impl PluginsServiceActor {
             "tree.prompt_closed",
             closed.encode_to_vec(),
         );
-        let appended = ctx.append(&e).await;
-        if appended.is_ok() {
-            (self.state.appended)(ctx.addr());
+        // The closed entry lands before the install goes on. A store
+        // fault still settles the ask and answers the desk: a desk left
+        // without an answer would retry a prompt that is already settled.
+        match ctx.append(&e).await {
+            Ok(_) => (self.state.appended)(ctx.addr()),
+            Err(err) => {
+                tracing::warn!(error = %err, "tree.prompt_closed was not appended");
+            }
         }
-        // The closed entry lands before the install goes on.
         let _ = tx.send(yes);
-        appended?;
-        Ok(Ok(Vec::new()))
+        Ok(Vec::new())
     }
 
     async fn on_call(&mut self, ctx: &Ctx, letter: Letter) -> Result<(), ActorFault> {
@@ -411,11 +471,11 @@ impl PluginsServiceActor {
                     })
                     .map_err(|e| coded(&e))
             })),
-            "reply" => Some(self.on_reply(ctx, &args).await?),
-            "reload" | "install" | "update" | "remove" => {
-                self.spawn_call(ctx, &letter, method.as_str(), args);
-                None
-            }
+            "reply" => Some(self.on_reply(ctx, &letter.from, &args).await),
+            "reload" | "install" | "update" | "remove" => self
+                .spawn_call(ctx, &letter, method.as_str(), args)
+                .err()
+                .map(Err),
             other => Some(Err(ServiceError::unknown_method("plugins", other))),
         };
         if let Some(result) = now {
@@ -424,13 +484,25 @@ impl PluginsServiceActor {
         Ok(())
     }
 
-    /// `reload`, `install`, `update` and `remove` on their own task.
-    fn spawn_call(&self, ctx: &Ctx, letter: &Letter, method: &str, args: Vec<u8>) {
+    /// `reload`, `install`, `update` and `remove` on their own task, at
+    /// most [`MANAGE_SLOTS`] at once; one more is `h7/busy`. The host's
+    /// `manage` lock orders what they change.
+    fn spawn_call(
+        &self,
+        ctx: &Ctx,
+        letter: &Letter,
+        method: &str,
+        args: Vec<u8>,
+    ) -> Result<(), ServiceError> {
+        let permit = Arc::clone(&self.state.slots)
+            .try_acquire_owned()
+            .map_err(|_| busy())?;
         let (ctx, from, id) = (ctx.clone(), letter.from.clone(), letter.id);
         let host = self.host();
         let state = Arc::clone(&self.state);
         let method = method.to_string();
         tokio::spawn(async move {
+            let _permit = permit;
             let result = match method.as_str() {
                 "reload" => reload(&host, &args).await,
                 "install" => install(&ctx, &state, &host, &args).await,
@@ -439,6 +511,7 @@ impl PluginsServiceActor {
             };
             answer(&ctx, from, id, result).await;
         });
+        Ok(())
     }
 }
 

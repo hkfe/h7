@@ -159,3 +159,37 @@ async fn the_restarter_wakes_an_eager_plugin_after_its_hold() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plugin_its_set_refuses_is_listed_broken_with_dep_missing() {
+    // user needs lib ^1, and lib is not there: check_set refuses it.
+    let h = start_host(&["user"], RestartPolicy::plugin()).await;
+    let user = h
+        .host
+        .list()
+        .into_iter()
+        .find(|p| p.name == "user")
+        .unwrap();
+    assert_eq!(
+        (user.status.as_str(), user.code.as_str()),
+        ("broken", "h7/dep_missing")
+    );
+    assert!(h.store.last(&addr("user"), "plugins.started").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn log_on_a_held_eager_plugin_lets_the_restarter_start_it_again() {
+    // Review M11: the restarter's Parked-plus-halted rule. The 30 s hold
+    // is far off; only the revive from log lets it start before that.
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    held(&h, "crash").await;
+    h.host.log("crash").unwrap();
+    until("a second stop, no reload", || {
+        (stops(&h, "crash") == 2).then_some(())
+    })
+    .await;
+}

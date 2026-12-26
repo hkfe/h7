@@ -6,9 +6,24 @@
 //! held for map edits only, never across an `.await`, as `Books` does.
 //! The host keeps the kernel weakly: `svc/plugins` lives in the kernel's
 //! routes and holds the host, so a strong handle would be a cycle.
+//!
+//! `reload`, `adopt` and `forget` change the specs and park or start
+//! plugins, so they take the `manage` lock (a `tokio` mutex) for their
+//! whole run: a reload never puts back a plugin a remove is taking out.
+//! Install and update take it only inside `adopt`, never across the
+//! consent prompt.
+//!
+//! The host reads `<home>/plugins` and `lock.json` without the plugins
+//! lock (`plugins_lock::try_hold`, Task 15). It reads them at start, and
+//! after its own installer has returned (so this process holds no swap
+//! in flight). An `h7 plugin` command in another process swaps a folder
+//! with one atomic rename, so a read sees the old build or the new one,
+//! never half of each; a lock that is busy for minutes (an install that
+//! asks) would only delay a `/plugin reload` for nothing.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
@@ -26,7 +41,7 @@ use h7_plugins_runtime::rt::{About, Budgets, Pool};
 use h7_services_api::pb::plugins::PluginInfo;
 use h7_services_host::subscribe::Subscriptions;
 use semver::Version;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 
 use crate::actor::{
     Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
@@ -57,6 +72,9 @@ const WAKE_SLACK: Duration = Duration::from_millis(50);
 /// How long reload and log wait for a dying incarnation to go.
 const LET_GO: Duration = Duration::from_secs(1);
 const LET_GO_POLL: Duration = Duration::from_millis(10);
+/// The `reload`, `install`, `update` and `remove` calls in flight at once
+/// (spec 2.2, bounded mailboxes). One more is answered `h7/busy`.
+pub const MANAGE_SLOTS: usize = 64;
 
 /// What the server binary gives the host (Plan 11).
 pub struct PluginHostConfig {
@@ -169,6 +187,13 @@ pub(crate) struct HostState {
     pub asks: Asks,
     /// The restarter's pending wakes: one per plugin.
     pub waking: Mutex<HashSet<String>>,
+    /// Held by `reload`, `adopt` and `forget` for their whole run.
+    pub manage: tokio::sync::Mutex<()>,
+    /// One permit per manage call in flight (`MANAGE_SLOTS`).
+    pub slots: Arc<Semaphore>,
+    /// Set once `PluginHost::start` has started the eager plugins: a
+    /// plugin made eager after that is started by whoever made it eager.
+    pub ready: AtomicBool,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -218,6 +243,11 @@ impl HostState {
 
     pub fn is_eager(&self, name: &str) -> bool {
         read(&self.eager).contains(name)
+    }
+
+    /// Whether `PluginHost::start` has finished starting the eager set.
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
     }
 
     /// Makes `name` eager for good (until the host starts again).
@@ -299,8 +329,12 @@ impl PluginHost {
     /// Reads every plugin, registers `plugin/*` and `svc/plugins`, starts
     /// `svc/plugins` (it opens the event-trigger subscriptions) and then
     /// every eager plugin, dependencies first, and starts the restarter.
+    /// One plugin that the kernel cannot start is logged and skipped; only
+    /// a stopped kernel ends the start.
+    ///
+    /// The host keeps `kernel` weakly: the caller keeps its own `Arc`.
     pub async fn start(
-        kernel: Arc<Kernel>,
+        kernel: &Arc<Kernel>,
         cfg: PluginHostConfig,
     ) -> Result<PluginHost, HostError> {
         let svc = cfg.node.child("svc", "plugins")?;
@@ -332,7 +366,7 @@ impl PluginHost {
                 .await
                 .map_err(std::io::Error::other)?;
         let state = Arc::new(HostState {
-            kernel: Arc::downgrade(&kernel),
+            kernel: Arc::downgrade(kernel),
             node: cfg.node.clone(),
             svc: svc.clone(),
             shared: Arc::clone(&shared),
@@ -348,6 +382,9 @@ impl PluginHost {
             subs: cfg.subs,
             asks: Arc::default(),
             waking: Mutex::default(),
+            manage: tokio::sync::Mutex::new(()),
+            slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
+            ready: AtomicBool::new(false),
         });
         state.recompute_eager();
         kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
@@ -358,10 +395,19 @@ impl PluginHost {
         kernel.ensure(&svc).await.map_err(HostError::Kernel)?;
         // svc/plugins's start may have made some lazy plugins eager.
         state.recompute_eager();
-        drop(kernel);
+        // From here, a plugin made eager late (a later `svc/plugins` start
+        // whose trigger fails) is started where it is made eager.
+        state.ready.store(true, Ordering::Release);
         let host = PluginHost(state);
         for name in host.0.eager_in_order() {
-            host.ensure_plugin(&name).await?;
+            match host.ensure_plugin(&name).await {
+                Ok(()) => {}
+                Err(HostError::Kernel(KernelError::Stopped)) => {
+                    return Err(HostError::Kernel(KernelError::Stopped));
+                }
+                // One plugin's Spawn, NoRoute or Park error stops only it.
+                Err(e) => tracing::warn!(plugin = %name, error = %e, "starting a plugin failed"),
+            }
         }
         tokio::spawn(restarter(Arc::downgrade(&host.0)));
         Ok(host)
@@ -395,6 +441,7 @@ impl PluginHost {
     /// it is eager. A lazy plugin starts on its next letter.
     pub async fn reload(&self, name: &str) -> Result<(), HostError> {
         let s = &self.0;
+        let _manage = s.manage.lock().await;
         let (dir, origin, tier) = s
             .source_of(name)
             .ok_or_else(|| HostError::Unknown(name.to_string()))?;
@@ -443,9 +490,13 @@ impl PluginHost {
             }
             Presence::Live if books.with(name, |b| b.halted()) => {
                 // The dying incarnation is still in the kernel's directory:
-                // finish the revive off the caller.
+                // finish the revive off the caller. Outside a runtime it
+                // cannot be finished here; its hold then ends on its own.
+                let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                    return Ok(lines);
+                };
                 let (weak, name) = (Arc::downgrade(&kernel), name.to_string());
-                tokio::spawn(async move {
+                rt.spawn(async move {
                     let Some(kernel) = weak.upgrade() else { return };
                     let_go(&kernel, &addr, true).await;
                     if matches!(kernel.presence(&addr), Presence::Cold { .. }) {
@@ -481,6 +532,7 @@ impl PluginHost {
     /// stays in front.
     pub(crate) async fn adopt(&self, names: &[String]) {
         let s = &self.0;
+        let _manage = s.manage.lock().await;
         let tiers = tiers_of(&s.home);
         for name in names {
             if s.spec(name).is_some_and(|spec| spec.origin == Origin::Dev) {
@@ -521,8 +573,11 @@ impl PluginHost {
 
     /// Removes an installed plugin: out of the specs, parked, then its
     /// folder and lock entry go. If the remove fails, it is put back.
+    /// A dev plugin of the same name (it shadows the installed one) is
+    /// never parked, and keeps running.
     pub(crate) async fn forget(&self, name: &str) -> Result<(), InstallError> {
         let s = &self.0;
+        let _manage = s.manage.lock().await;
         let registry = |o: Origin| o == Origin::Registry;
         let spec = {
             let mut specs = write(&s.shared.specs);
@@ -538,9 +593,13 @@ impl PluginHost {
                 _ => None,
             }
         };
+        // Only an installed plugin that runs here is parked: not a dev
+        // plugin that shadows it, not a name nobody knows.
+        let parks = spec.is_some() || broken.is_some();
         let kernel = s.kernel.upgrade();
         let addr = s.plugin_addr(name).ok();
-        if let (Some(kernel), Some(addr)) = (&kernel, &addr)
+        if parks
+            && let (Some(kernel), Some(addr)) = (&kernel, &addr)
             && let Err(e) = kernel.park(addr).await
         {
             tracing::warn!(plugin = %name, error = %e, "parking a removed plugin failed");
@@ -568,6 +627,9 @@ impl PluginHost {
                 tracing::warn!(plugin = %name, error = %err, "restarting a plugin failed");
             }
             return Err(e);
+        }
+        if !parks {
+            return Ok(());
         }
         if let (Some(kernel), Some(addr)) = (&kernel, &addr) {
             kernel.revive(addr);
