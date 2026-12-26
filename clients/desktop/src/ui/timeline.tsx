@@ -3,7 +3,7 @@
 // rows, their names and their keys, as for its table; here is what stands
 // right of a name, and the line of time over the rows and through them.
 
-import { Index, Show } from "solid-js"
+import { type Accessor, Index, Show } from "solid-js"
 
 import type { Break, Timeline, TimeRow } from "../state/timeline"
 import { count } from "../view/words"
@@ -43,8 +43,8 @@ export function rowWords(row: TimeRow, from: number): string {
   ].join(", ")
 }
 
-/** The bar and how long; `note`: what it does or came to. */
-export function TimeCells(props: { row: TimeRow; note: string }) {
+/** The bar and how long; `note`: what it does or came to, `breaks`: the line's, each there to point at in every row. */
+export function TimeCells(props: { row: TimeRow; note: string; breaks: readonly Break[] }) {
   const tokens = () => props.row.agent.tokens + (props.row.under?.tokens ?? 0)
   const title = () => [props.note, ...hiddenWords(props.row), tokens() > 0 && `${amount(tokens())} tokens`, props.row.gap !== undefined && `Began after ${gapWords(props.row.gap)}`].filter(Boolean).join("\n")
   /** One that a closed row hides waits. */
@@ -54,6 +54,8 @@ export function TimeCells(props: { row: TimeRow; note: string }) {
       <span role="gridcell" class="time-bar" data-running={props.row.bar.running ? "" : undefined} data-under={props.row.under ? "" : undefined} data-waits={waits() ? "" : undefined} title={title()}>
         {/* The least a bar is wide must not take it over the end. */}
         <i style={{ left: `min(${props.row.bar.left}%, 100% - 3px)`, width: `${props.row.bar.width}%` }} />
+        {/* In the row, not over it: a press is still the row's. */}
+        <Index each={props.breaks}>{(one) => <span class="time-gap" style={placeOf(one)} title={gapWords(one().ms)} />}</Index>
       </span>
       <span role="gridcell" class="agents-time" data-long={props.row.longest || props.row.under ? "" : undefined} title={title()}>
         {span(props.row.bar.ms)}
@@ -62,9 +64,11 @@ export function TimeCells(props: { row: TimeRow; note: string }) {
   )
 }
 
+const placeOf = (one: Accessor<Break>) => ({ left: `${one().at}%`, width: `${one().width}%` })
+
 /** By their place, not by what they are: all are new each second, and their elements stay. */
 const Breaks = (props: { of: readonly Break[]; titled?: boolean }) => (
-  <Index each={props.of}>{(one) => <i class="time-break" style={{ left: `${one().at}%`, width: `${one().width}%` }} title={props.titled ? gapWords(one().ms) : undefined} />}</Index>
+  <Index each={props.of}>{(one) => <i class="time-break" style={placeOf(one)} title={props.titled ? gapWords(one().ms) : undefined} />}</Index>
 )
 
 /** Over the rows, and there while they scroll. The rows say when each began themselves. */

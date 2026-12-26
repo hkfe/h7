@@ -211,7 +211,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
             </>
           }
         >
-          <TimeCells row={line() as TimeRow} note={note()} />
+          <TimeCells row={line() as TimeRow} note={note()} breaks={timed()?.breaks ?? []} />
         </Show>
       </div>
     )

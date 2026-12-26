@@ -1,6 +1,6 @@
 /* The agents' page as a timeline (timeline.tsx); what it shares with the table is in swarm.css. The class names:
    .agents-table[data-view="time"] > .time-head > .time-axis(span[data-beside] .time-end[data-live] .time-break)
-     .agents-rows > .agents-all > .time-lines(i .time-end[data-live] .time-break), .agents-row[data-mark] > .agents-name .time-bar[data-running][data-under][data-waits](i) .agents-time[data-long] */
+     .agents-rows > .agents-all > .time-lines(i .time-end[data-live] .time-break), .agents-row[data-mark] > .agents-name .time-bar[data-running][data-under][data-waits](i .time-gap) .agents-time[data-long] */
 
 .agents-table[data-view="time"] :is(.agents-columns, .agents-row),
 .time-lines {
@@ -109,6 +109,12 @@
   position: relative;
   z-index: 1;
   align-self: stretch;
+}
+
+.time-gap {
+  position: absolute;
+  top: 0;
+  bottom: 0;
 }
 
 .time-bar > i {

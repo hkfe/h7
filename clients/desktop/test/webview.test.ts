@@ -663,6 +663,20 @@ if (process.platform === "darwin") {
       view = undefined
     }, 60_000)
 
+    test("a cut gap says its length in every row too, and a press on it is the row's", async () => {
+      const { get, until } = await timed(1200, [[300 * M, 290 * M], [95 * M, 88 * M], [8 * M]])
+      const at = (row: number, gap: number) => `(() => {
+        const r = document.querySelectorAll(".agents-row")[${row}].querySelectorAll(".time-gap")[${gap}].getBoundingClientRect()
+        return document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+      })()`
+      for (const row of [0, 1, 2]) {
+        expect([await get(`${at(row, 0)}.title`), await get(`${at(row, 1)}.title`)]).toEqual(["3h 15m in which no agent ran", "1h 20m in which no agent ran"])
+      }
+      await get(`press(${at(1, 0)})`)
+      await until(`!$(".agents-page")`)
+      expect(await get(`document.body.textContent.includes("agent 1")`)).toBe(true)
+    })
+
     test("a closed swarm's bar has the look of what is in it: at work though its first is done, and marked while one waits", async () => {
       const { get } = await timed(1200, [[9 * M, 8 * M], [8 * M, undefined, { parent: "x0" }], [7 * M, undefined, { parent: "x0", state: "waiting" }]])
       const look = () => get(`(() => {
