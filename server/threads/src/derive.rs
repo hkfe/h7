@@ -1,1 +1,274 @@
-//! Filled by Plan 9 Task 10.
+//! Derivers for thread, agent, workflow and limits nodes (Plan 8: Plan 9
+//! registers derivers for its log kinds). Pure functions of one entry: they
+//! read only the entry, never the clock or the tree.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use h7_backend_contract::{SubagentStatus, TurnStatus};
+use h7_kernel::{Address, LogEntry};
+use h7_services_api::pb;
+use h7_statetree::Value;
+use h7_statetree::derive::{DeriveError, Deriver, Tx};
+use prost::Message;
+
+use crate::facts::{Fact, RecordFacts};
+use crate::kinds::{backend, limits, thread};
+use crate::msg::ThreadKind;
+
+/// The rules number of both derivers; bump it when what they derive changes.
+pub const RULES: u32 = 1;
+
+/// The kinds the thread deriver handles: every `thread.*` kind plus the
+/// backend record kinds the thread, agent and workflow nodes show.
+pub const THREAD_KINDS: [&str; 21] = [
+    thread::CREATED,
+    thread::TITLED,
+    thread::TIER,
+    thread::RULE_ADDED,
+    thread::CHILD_SPAWNED,
+    thread::CHILD_DONE,
+    thread::IMAGES,
+    backend::SESSION_STARTED,
+    backend::TURN_STARTED,
+    backend::TURN_ENDED,
+    backend::APPROVAL_NEEDED,
+    backend::QUESTION,
+    backend::APPROVAL_CANCELLED,
+    backend::APPROVAL,
+    backend::ANSWER,
+    backend::MODEL_CHANGED,
+    backend::AGENT_STARTED,
+    backend::AGENT_REOPENED,
+    backend::AGENT_ENDED,
+    backend::AGENT_PROGRESS,
+    backend::AGENT_USAGE,
+];
+
+const LIMITS_KINDS: [&str; 1] = [limits::CHANGED];
+
+fn bad(kind: &str, e: impl std::fmt::Display) -> DeriveError {
+    DeriveError::Payload {
+        kind: kind.to_owned(),
+        why: e.to_string(),
+    }
+}
+
+/// `tree.toml`: a Thread shows `title`, an Agent or Workflow `name`.
+fn name_prop(addr: &Address) -> &'static str {
+    match ThreadKind::of(addr) {
+        Some(ThreadKind::Thread) | None => "title",
+        Some(ThreadKind::Agent | ThreadKind::Workflow) => "name",
+    }
+}
+
+/// A Workflow node has no `model` property.
+fn has_model(addr: &Address) -> bool {
+    ThreadKind::of(addr) != Some(ThreadKind::Workflow)
+}
+
+fn parse_addr(kind: &str, text: &str) -> Result<Address, DeriveError> {
+    text.parse::<Address>().map_err(|e| bad(kind, e))
+}
+
+fn agent_status(s: SubagentStatus) -> &'static str {
+    match s {
+        SubagentStatus::Completed => "done",
+        SubagentStatus::Failed => "failed",
+        SubagentStatus::Stopped | SubagentStatus::Interrupted => "stopped",
+    }
+}
+
+/// Sets the node at the log's own address (a Thread, Agent or Workflow by
+/// its last address kind), and the `name` and `status` of children the log
+/// names, so a queued or cold child still shows.
+pub struct ThreadDeriver {
+    facts: Arc<dyn RecordFacts>,
+}
+
+impl ThreadDeriver {
+    pub fn new(facts: Arc<dyn RecordFacts>) -> ThreadDeriver {
+        ThreadDeriver { facts }
+    }
+
+    fn fact(me: &Address, is_thread: bool, entry: &LogEntry, fact: Fact, tx: &mut Tx<'_>) {
+        if is_thread {
+            tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+        }
+        match fact {
+            Fact::SessionStarted { session_id, model } => {
+                if is_thread {
+                    tx.set(me, "session_id", session_id);
+                }
+                if !model.is_empty() && has_model(me) {
+                    tx.set(me, "model", model);
+                }
+            }
+            Fact::TurnStarted | Fact::Resumed => tx.set(me, "status", "running"),
+            Fact::TurnEnded { status, tokens, .. } => {
+                let status = if status == TurnStatus::Failed {
+                    "failed"
+                } else {
+                    "idle"
+                };
+                tx.set(me, "status", status);
+                // Every kind shows tokens (spec 7.2 "live status, tokens and
+                // phase"); a workflow's turns are its agents' work.
+                tx.add(me, "tokens", i64::try_from(tokens).unwrap_or(i64::MAX));
+            }
+            Fact::Usage { .. } => {}
+            Fact::Waiting => tx.set(me, "status", "waiting"),
+            Fact::ModelChanged { model } => {
+                if has_model(me) {
+                    tx.set(me, "model", model);
+                }
+            }
+            Fact::AgentStarted {
+                child,
+                parent,
+                description,
+                ..
+            } => {
+                if child == *me {
+                    tx.set(me, "status", "running");
+                    tx.set(me, name_prop(me), description);
+                } else if parent == *me {
+                    tx.set(&child, name_prop(&child), description);
+                    tx.set(&child, "status", "running");
+                }
+            }
+            Fact::AgentReopened { child } => tx.set(&child, "status", "running"),
+            Fact::AgentEnded { child, status } => tx.set(&child, "status", agent_status(status)),
+            Fact::AgentProgress { summary } => {
+                if ThreadKind::of(me) == Some(ThreadKind::Workflow) {
+                    tx.set(me, "phase", summary);
+                }
+            }
+            Fact::AgentUsage { total_tokens } => {
+                // A mirrored child's total is the CLI's running count for the
+                // whole child, its agents included, so it replaces the sum.
+                tx.set(me, "tokens", Value::U64(total_tokens));
+            }
+        }
+    }
+}
+
+impl Deriver for ThreadDeriver {
+    fn kinds(&self) -> &'static [&'static str] {
+        &THREAD_KINDS
+    }
+
+    fn rules(&self) -> u32 {
+        RULES
+    }
+
+    fn name(&self) -> &'static str {
+        "h7-threads.thread"
+    }
+
+    fn derive(&self, me: &Address, entry: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        let kind = entry.kind.as_str();
+        let is_thread = ThreadKind::of(me) == Some(ThreadKind::Thread);
+        let bytes = entry.payload.as_ref();
+        match kind {
+            thread::CREATED => {
+                let e = pb::thread::CreatedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                if let Some(title) = e.title {
+                    tx.set(me, name_prop(me), title);
+                }
+                tx.set(me, "status", "idle");
+                tx.set(me, "tier", "warm");
+                if is_thread {
+                    tx.set(me, "backend", e.backend);
+                    tx.set(me, "updated_ms", Value::Time(entry.time_ms));
+                }
+                if let Some(model) = e.model.filter(|_| has_model(me)) {
+                    tx.set(me, "model", model);
+                }
+            }
+            thread::TITLED => {
+                let e = pb::thread::TitledEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                tx.set(me, name_prop(me), e.title);
+            }
+            thread::TIER => {
+                let e = pb::thread::TierEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                tx.set(me, "tier", e.tier);
+            }
+            thread::CHILD_SPAWNED => {
+                let e = pb::thread::ChildSpawnedEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let child = parse_addr(kind, &e.child)?;
+                tx.set(&child, name_prop(&child), e.title);
+                let status = if e.queued { "queued" } else { "starting" };
+                tx.set(&child, "status", status);
+            }
+            thread::CHILD_DONE => {
+                let e = pb::thread::ChildDoneEvent::decode(bytes).map_err(|e| bad(kind, e))?;
+                let child = parse_addr(kind, &e.child)?;
+                tx.set(&child, "status", e.status);
+            }
+            thread::RULE_ADDED | thread::IMAGES => {}
+            _ => {
+                // Backend records the facts seam cannot read carry nothing
+                // for the tree; they never fail the deriver.
+                if let Some(fact) = self.facts.facts(kind, bytes) {
+                    ThreadDeriver::fact(me, is_thread, entry, fact, tx);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Sets the Limits node (`limits/{id}`) from the limits keeper's
+/// `limits.changed` entries.
+pub struct LimitsDeriver;
+
+impl Deriver for LimitsDeriver {
+    fn kinds(&self) -> &'static [&'static str] {
+        &LIMITS_KINDS
+    }
+
+    fn rules(&self) -> u32 {
+        RULES
+    }
+
+    fn name(&self) -> &'static str {
+        "h7-threads.limits"
+    }
+
+    fn derive(&self, me: &Address, entry: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        let e = pb::limits::ChangedEvent::decode(entry.payload.as_ref())
+            .map_err(|e| bad(&entry.kind, e))?;
+        tx.set(me, "hot", Value::U64(u64::from(e.hot)));
+        tx.set(me, "warm", Value::U64(u64::from(e.warm)));
+        tx.set(me, "parked", Value::U64(u64::from(e.parked)));
+        tx.set(me, "hot_mb", Value::U64(e.hot_mb));
+        tx.set(me, "budget_mb", Value::U64(e.budget_mb));
+        let total: u64 = e.rate.iter().map(|r| u64::from(r.waiting)).sum();
+        tx.set(me, "rate_waiting", Value::U64(total));
+        let rate: BTreeMap<String, Value> = e
+            .rate
+            .into_iter()
+            .map(|r| (r.key, Value::U64(u64::from(r.waiting))))
+            .collect();
+        tx.set(me, "rate", Value::Map(rate));
+        tx.set(
+            me,
+            "spawns_waiting",
+            Value::U64(u64::from(e.spawns_waiting)),
+        );
+        tx.set(
+            me,
+            "helpers_waiting",
+            Value::U64(u64::from(e.helpers_waiting)),
+        );
+        tx.set(me, "updated_ms", Value::Time(e.at_ms));
+        Ok(())
+    }
+}
+
+/// The derivers to register with the replicator, in this order (the order
+/// is part of `Derivers::rules`).
+pub fn derivers(facts: Arc<dyn RecordFacts>) -> Vec<Arc<dyn Deriver>> {
+    vec![Arc::new(ThreadDeriver::new(facts)), Arc::new(LimitsDeriver)]
+}

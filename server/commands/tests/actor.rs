@@ -91,6 +91,7 @@ fn one_plugin() -> Body {
     Body::wire(
         Reply {
             result: Some(ReplyResult::Ok(list.encode_to_vec())),
+            taint: 0,
         }
         .encode_to_vec(),
     )
