@@ -1,0 +1,215 @@
+//! The gateway's test wiring: a warden, a replicator over a MemSource, a
+//! WireNode on one transport and a Gateway, as Plan 8 Task 18 wires them.
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use h7_gateway::admit::{ClientAdmission, Paired};
+use h7_gateway::codec::{self, GatewayClassify, encode};
+use h7_gateway::gateway::{Gateway, GatewayDeps};
+use h7_gateway::grants::{ClientGrants, gateway_limits};
+use h7_gateway::kinds::{TreeKinds, node_types};
+use h7_gateway::link::{ClientLink, LinkError, ServerLink};
+use h7_gateway::remotes::RemoteServices;
+use h7_gateway::{GatewayConfig, GatewayError};
+use h7_identity::{KeyKind, Keypair, Level, Tools};
+use h7_kernel::{Address, Envelope, Kind, LogEntry};
+use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx, child};
+use h7_statetree::replicator::{Replicator, ReplicatorConfig, TracingNotices};
+use h7_statetree::source::MemSource;
+use h7_warden::{Origin, Warden};
+use h7_wire::inbox::{Deliver, Refused};
+use h7_wire::{NodeConfig, Peer, Transport, WireError, WireNode};
+
+#[path = "../warden_support/mod.rs"]
+mod warden_support;
+pub use warden_support::*;
+
+pub const NODE: &str = "h7://you/desk";
+pub const ME: &str = "h7://you/desk/client/tui-1";
+pub const T1: &str = "h7://you/desk/thread/1";
+
+/// The client's key seed. Not `[7; 32]`: `warden()` makes the node key from
+/// that seed, and the same ed25519 key would make the issuer and the client
+/// one key.
+pub const CLIENT_SEED: [u8; 32] = [9; 32];
+
+/// agent: payload is an agent id. usage: 8 bytes LE tokens (as Plan 8 Task 18).
+/// Prompts open from real `tree.prompt_open` entries (TreeKinds), so the
+/// gateway's prompt desk sees a status and a deadline.
+pub struct Swarm;
+impl Deriver for Swarm {
+    fn kinds(&self) -> &'static [&'static str] {
+        &["agent", "usage"]
+    }
+    fn rules(&self) -> u32 {
+        1
+    }
+    fn derive(&self, t: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        if e.kind == "agent" {
+            tx.set(&child(t, "agent", &String::from_utf8_lossy(&e.payload))?, "status", "running");
+        } else {
+            let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload { kind: e.kind.clone(), why: "8".into() })?;
+            tx.add(t, "tokens", i64::from_le_bytes(n));
+        }
+        Ok(())
+    }
+}
+
+pub struct ToGateway {
+    pub gw: OnceLock<(Gateway, GatewayClassify)>,
+    pub warden: Arc<Warden>,
+    pub grants: Arc<ClientGrants>,
+    pub clients: Arc<ToClients>,
+}
+
+impl ToGateway {
+    fn refuse(&self, env: &Envelope, err: &GatewayError) {
+        let (kind, payload) = match env.kind {
+            Kind::Call => (Kind::Reply, encode(&codec::reply(Err(err)))),
+            Kind::StreamOpen => (Kind::StreamClose, encode(&codec::close(Some(err)))),
+            _ => return,
+        };
+        let answer = Envelope::new(kind, env.to.clone(), env.from.clone(), payload).caused_by(env.id);
+        let _ = self.clients.send(answer);
+    }
+}
+
+impl Deliver for ToGateway {
+    fn try_deliver(&self, env: Envelope) -> Result<(), Refused> {
+        let Some((gw, classify)) = self.gw.get() else {
+            return Err(Refused { env, retry_after: Duration::from_millis(5) });
+        };
+        let keep = env.clone();
+        let stamped = match self.grants.stamp(env, NOW_MS) {
+            Ok(e) => e,
+            Err(e) => {
+                self.refuse(&keep, &e);
+                return Ok(());
+            }
+        };
+        let checked = match self.warden.check_envelope(stamped, Origin::Local, classify, NOW_MS) {
+            Ok(c) => c,
+            Err(r) => {
+                self.refuse(&keep, &GatewayError::Refused { code: r.code(), message: r.to_string() });
+                return Ok(());
+            }
+        };
+        match gw.deliver(checked) {
+            Err(GatewayError::Busy { retry_after }) => Err(Refused { env: keep, retry_after }),
+            Err(e) => {
+                self.refuse(&keep, &e);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+}
+
+pub struct ToClients {
+    pub node: OnceLock<WireNode>,
+    pub sends: AtomicU64,
+}
+
+impl ClientLink for ToClients {
+    fn send(&self, env: Envelope) -> Result<(), LinkError> {
+        self.sends.fetch_add(1, Ordering::Relaxed);
+        let Some(node) = self.node.get() else { return Err(LinkError::Down) };
+        node.send(env).map_err(|e| match e {
+            WireError::Busy { retry_after } => LinkError::Busy(retry_after),
+            WireError::NoRoute { .. } => LinkError::Busy(Duration::from_millis(5)),
+            _ => LinkError::Down,
+        })
+    }
+}
+
+/// The server side of the gateway: keeps what the gateway sends it (the
+/// prompt desk's `prompt.reply` calls among them).
+#[derive(Default)]
+pub struct NoServer(pub Mutex<Vec<Envelope>>);
+impl ServerLink for NoServer {
+    fn send(&self, env: Envelope) -> Result<(), LinkError> {
+        self.0.lock().unwrap().push(env);
+        Ok(())
+    }
+}
+
+impl NoServer {
+    /// The calls sent to `to`.
+    pub fn calls_to(&self, to: &Address) -> usize {
+        self.0.lock().unwrap().iter().filter(|e| e.kind == Kind::Call && &e.to == to).count()
+    }
+}
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+}
+
+/// A served gateway: what a client test needs to drive it.
+pub struct Served {
+    pub endpoint: String,
+    pub home: tempfile::TempDir,
+    /// Keeps the Warden's keyring (its temp home) alive.
+    pub w: W,
+    pub log: Arc<MemSource>,
+    pub rep: Replicator,
+    pub clients: Arc<ToClients>,
+    pub server: Arc<NoServer>,
+}
+
+/// Wires warden, replicator, WireNode (on `transport`, listening at `listen`)
+/// and Gateway; writes the client seed to <home>/identity/client/tui-1.key.
+pub async fn serve(transport: Arc<dyn Transport>, listen: &str) -> Served {
+    let w = warden();
+    let log = MemSource::new();
+    let mut d = Derivers::new();
+    d.add(Arc::new(TreeKinds));
+    d.add(Arc::new(Swarm));
+    let rep = Replicator::new(node_types().unwrap(), d, log.clone(), ReplicatorConfig::default());
+    rep.spawn();
+
+    // The TS client reads this seed from <home>/identity/client/tui-1.key (Plan 4 decision 10).
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("identity/client")).unwrap();
+    std::fs::write(home.path().join("identity/client/tui-1.key"), CLIENT_SEED).unwrap();
+    let client_key = Keypair::from_seed(KeyKind::Client, &CLIENT_SEED);
+
+    let paired = Paired { name: "tui-1".into(), key: client_key.public(), tools: Tools::All, isolation: Level::I1 };
+    let admission = Arc::new(ClientAdmission::new(vec![paired], vec![]));
+    let grants = Arc::new(grants(&w, Tools::All));
+    admission.install_templates(&grants, OWNER, &a(NODE));
+    let to_clients = Arc::new(ToClients { node: OnceLock::new(), sends: AtomicU64::new(0) });
+    let to_gw = Arc::new(ToGateway { gw: OnceLock::new(), warden: w.warden.clone(), grants: grants.clone(), clients: to_clients.clone() });
+    let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
+    let adm = admission.clone();
+    let node = WireNode::new(NodeConfig::new(a(NODE), key, Arc::new(move |p: &Peer| adm.admit(&p.addr, &p.key))), to_gw.clone());
+    node.add_transport(transport);
+    let endpoint = node.listen(listen).await.unwrap();
+    let _ = to_clients.node.set(node);
+    let server = Arc::new(NoServer::default());
+    let gw = Gateway::new(GatewayDeps {
+        config: GatewayConfig::new(&a(NODE)).unwrap(),
+        replicator: rep.clone(),
+        source: log.clone(),
+        warden: w.warden.clone(),
+        clients: to_clients.clone(),
+        server: server.clone(),
+        grants,
+        own_grant: Arc::new(ClientGrants::new(w.node_key.clone(), gateway_limits(OWNER), Duration::from_secs(3600))),
+        services: RemoteServices::new(),
+        notices: Arc::new(TracingNotices),
+        clock: Arc::new(|| NOW_MS),
+    })
+    .unwrap();
+    gw.spawn();
+    let _ = to_gw.gw.set((gw.clone(), gw.classify()));
+    Served { endpoint, home, w, log, rep, clients: to_clients, server }
+}
+
+/// `sdk/ts`, where the TS side runs.
+pub fn sdk_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../sdk/ts")
+}

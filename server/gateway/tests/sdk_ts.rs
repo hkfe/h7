@@ -1,0 +1,85 @@
+//! The TS SDK against the real gateway (Plan 12 Task 10). Each test serves a
+//! gateway and runs `sdk/ts/e2e/gateway.e2e.ts` against it, one line per step
+//! on stdin and stdout. Both need Bun: run `sdk/ts/scripts/e2e.sh`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod gateway_support;
+
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use h7_wire::Transport;
+use h7_wire::transport::pipe::PipeTransport;
+use h7_wire::transport::ws::WsTransport;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+
+use gateway_support::*;
+
+/// Serves a gateway on `transport`, runs e2e/gateway.e2e.ts against it, and
+/// answers its APPEND lines until it says PASS or FAIL.
+async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
+    let s = serve(transport, listen).await;
+    let bun = std::env::var("H7_SDK_BUN").unwrap_or_else(|_| "bun".into());
+    let mut child = Command::new(bun)
+        .arg("e2e/gateway.e2e.ts")
+        .current_dir(sdk_dir())
+        .env("H7_E2E_ENDPOINT", &s.endpoint)
+        .env("H7_E2E_HOME", s.home.path())
+        .env("H7_E2E_CLIENT", ME)
+        .env("H7_E2E_THREAD", T1)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("H7_SDK_BUN or bun on PATH");
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap()).lines();
+    let t1 = a(T1);
+    let verdict = tokio::time::timeout(Duration::from_secs(180), async {
+        while let Some(line) = out.next_line().await.unwrap() {
+            eprintln!("ts: {line}");
+            if let Some(rest) = line.strip_prefix("APPEND ") {
+                let (kind, hex) = rest.split_once(' ').unwrap();
+                s.log.append(&t1, kind, unhex(hex), NOW_MS);
+                s.rep.appended(&t1);
+                stdin.write_all(b"OK\n").await.unwrap();
+            } else if line == "PASS" || line.starts_with("FAIL") {
+                return line;
+            }
+        }
+        "FAIL the TS side exited without a verdict".to_string()
+    })
+    .await
+    .expect("the TS side timed out");
+    assert_eq!(verdict, "PASS");
+    assert!(child.wait().await.unwrap().success());
+    assert!(s.clients.sends.load(Ordering::Relaxed) > 0);
+    // The prompt desk passed the winning answers on to the thread's owner.
+    assert!(s.server.calls_to(&t1) >= 1, "no prompt.reply reached the thread");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Bun: run sdk/ts/scripts/e2e.sh"]
+async fn the_ts_sdk_over_websocket() {
+    run_ts(Arc::new(WsTransport::new(16 << 20)), "ws:127.0.0.1:0").await;
+}
+
+/// The TUI's default transport: LEB128 frames over Plan 3's interprocess
+/// listener (a Unix socket on Linux, a named pipe on Windows).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs Bun: run sdk/ts/scripts/e2e.sh"]
+async fn the_ts_sdk_over_the_local_pipe() {
+    let dir = tempfile::tempdir().unwrap();
+    let listen = if cfg!(windows) {
+        // Named pipes are global: a unique name keeps parallel runs apart.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        format!("pipe:h7-e2e-{}-{nanos}", std::process::id())
+    } else {
+        format!("pipe:{}", dir.path().join("h7.sock").display())
+    };
+    run_ts(Arc::new(PipeTransport::new(16 << 20)), &listen).await;
+}
