@@ -1,7 +1,7 @@
 // @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
 export { type Clock, realClock, type Timer } from "./clock.js"
-export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
+export { H7Error, SDK_ERRORS, type SdkCode, serverText } from "./errors.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
   ackFor,
@@ -58,6 +58,7 @@ export {
   type ModelEntry,
   type ProviderEntry,
   type Selection,
+  type SelectionLabels,
   type Where,
 } from "./client/catalog.js"
 export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
@@ -81,6 +82,6 @@ export {
   selectOptions,
 } from "./client/form.js"
 // Client parity: one choice picker for a thread option, a setting or the model (keys and drawing stay in the client).
-export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget } from "./client/pick.js"
+export { OptionPick, type PickCatalog, type PickRequest, type PickResult, type PickSource, type PickTarget, PICK_OPTIONS, pickTargetFor } from "./client/pick.js"
 // Prompts as Options, and answering them (client parity design section 3).
 export { type AnswerResult, answerPrompt, openPrompts, PROMPT_OPEN, type PromptState, promptView } from "./client/prompt.js"
