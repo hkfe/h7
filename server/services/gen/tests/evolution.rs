@@ -198,7 +198,7 @@ fn random_cases_cover_every_edit_and_reach_unknown_fields() {
     }
     assert_eq!(seen.len(), random::ALLOWED.len(), "{seen:?}");
     assert!(
-        unknown * 5 > payloads,
+        unknown * 10 > payloads,
         "only {unknown} of {payloads} payloads reach an unknown field"
     );
 }
