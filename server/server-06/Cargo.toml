@@ -22,6 +22,9 @@ h7-errors = { path = "../errors" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
 h7-trace = { path = "../trace" }
+# Not used by `wire dump`; the 0.6 server wires the Warden (Plan 11b Task 10),
+# and the I6 import rule wants it beside h7-wire.
+h7-warden = { path = "../warden" }
 h7-wire = { path = "../wire" }
 hex.workspace = true
 prost.workspace = true
