@@ -62,6 +62,16 @@
 //! `thread/resume` (`params.threadId`: the chat it resumed) follows, and
 //! `turn/start` has the whole text the agent was sent, handoff included, in
 //! `params.input[0].text`, and its chat in `params.threadId`.
+//! With `fake-claude.log-env` in the folder (variable names, one a line),
+//! as for the fake Claude, the first line of each process is
+//! `{"env": {name: value or null}}`: the environment it was started in.
+//!
+//! **Approvals.** The answer to request 900 takes effect as in Codex: the
+//! item it asked about completes before the turn does. An accepted command
+//! completes with the output `test`; an accepted patch writes each `add`
+//! (its `diff` as the file's text) and completes, or fails if a file cannot
+//! be written. A declined or cancelled one ends as `declined` and changes
+//! nothing.
 //! `fake-codex.home` has the `CODEX_HOME` of the last process.
 //!
 //! **Models.** `model/list` answers with `fake-codex.models.json` in the
@@ -186,6 +196,64 @@ fn emit(message: Value) -> io::Result<()> {
     let mut output = io::stdout().lock();
     writeln!(output, "{message}")?;
     output.flush()
+}
+
+/// What a turn waits to have approved.
+enum Asked {
+    Command,
+    /// The paths of a patch and the text each gets.
+    Patch(Vec<(String, String)>),
+}
+
+/// Whether the answer to an approval accepts it: `accept`,
+/// `acceptForSession`, or an accept that amends the policy.
+fn accepts(answer: &Value) -> bool {
+    match &answer["result"]["decision"] {
+        Value::String(decision) => decision.starts_with("accept"),
+        Value::Object(decision) => decision.keys().any(|key| key.starts_with("accept")),
+        _ => false,
+    }
+}
+
+/// The item `asked` is about, completed as `answer` decided.
+fn answered(turn: &Turn, asked: &Asked, answer: &Value) -> io::Result<()> {
+    let accepted = accepts(answer);
+    let item = match asked {
+        Asked::Command if accepted => json!({"id":"command", "type":"commandExecution",
+            "command":"echo test", "cwd":".", "status":"completed",
+            "aggregatedOutput":"test\n", "exitCode":0}),
+        Asked::Command => json!({"id":"command", "type":"commandExecution",
+            "command":"echo test", "cwd":".", "status":"declined"}),
+        Asked::Patch(files) => {
+            let status = if !accepted {
+                "declined"
+            } else if files
+                .iter()
+                .all(|(path, text)| std::fs::write(path, text).is_ok())
+            {
+                "completed"
+            } else {
+                "failed"
+            };
+            let changes: Vec<Value> = (files.iter())
+                .map(|(path, text)| json!({"path":path, "kind":{"type":"add"}, "diff":text}))
+                .collect();
+            json!({"id":"patch", "type":"fileChange", "status":status, "changes":changes})
+        }
+    };
+    turn.tell("item/completed", json!({"item":item}))
+}
+
+/// `{"env": {...}}` of the variables `fake-claude.log-env` names, if it
+/// is there.
+fn env_record() -> Option<String> {
+    let names = std::fs::read_to_string("fake-claude.log-env").ok()?;
+    let env: serde_json::Map<String, Value> = (names.lines())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| (name.to_string(), json!(std::env::var(name).ok())))
+        .collect();
+    Some(json!({ "env": env }).to_string())
 }
 
 /// A turn that has started, and the thread it is in.
@@ -332,9 +400,12 @@ pub fn run() -> io::Result<()> {
         .create(true)
         .append(true)
         .open("fake-codex.log")?;
+    if let Some(env) = env_record() {
+        folder::log_line(&mut log, &env)?;
+    }
     let mut turns = 0;
-    // The turn that waits for an approval.
-    let mut pending: Option<Turn> = None;
+    // The turn that waits for an approval, and what it asked.
+    let mut pending: Option<(Turn, Asked)> = None;
     for line in io::stdin().lock().lines() {
         let line = line?;
         folder::log_line(&mut log, &line)?;
@@ -380,12 +451,17 @@ pub fn run() -> io::Result<()> {
                         "item/commandExecution/requestApproval",
                         json!({"itemId":"command", "command":"echo test", "cwd":"."}),
                     )?;
-                    pending = Some(turn);
+                    pending = Some((turn, Asked::Command));
                 } else if let Some(paths) = text.strip_prefix("patch:") {
                     // A file change of those paths that asks to be approved.
                     let paths: Vec<String> = serde_json::from_str(paths)?;
-                    let changes: Vec<Value> = (paths.iter())
-                        .map(|path| json!({"path":path, "kind":{"type":"add"}, "diff":"new\n"}))
+                    let files: Vec<(String, String)> = (paths.into_iter())
+                        .map(|path| (path, "new\n".into()))
+                        .collect();
+                    let changes: Vec<Value> = (files.iter())
+                        .map(
+                            |(path, text)| json!({"path":path, "kind":{"type":"add"}, "diff":text}),
+                        )
                         .collect();
                     turn.tell(
                         "item/started",
@@ -393,19 +469,20 @@ pub fn run() -> io::Result<()> {
                                        "status":"inProgress", "changes":changes}}),
                     )?;
                     turn.ask("item/fileChange/requestApproval", json!({"itemId":"patch"}))?;
-                    pending = Some(turn);
+                    pending = Some((turn, Asked::Patch(files)));
                 } else {
                     turn.completed(&format!("Codex echo: {text}"))?;
                 }
             }
             None if id == 900 => {
-                if let Some(turn) = pending.take() {
+                if let Some((turn, asked)) = pending.take() {
+                    answered(&turn, &asked, &message)?;
                     turn.completed("Approval answered")?;
                 }
             }
             Some("turn/interrupt") => {
                 emit(json!({"id":id, "result":{}}))?;
-                if let Some(turn) = pending.take() {
+                if let Some((turn, _)) = pending.take() {
                     turn.completed("Interrupted")?;
                 }
             }
