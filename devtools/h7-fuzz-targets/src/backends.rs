@@ -1,4 +1,5 @@
-//! Targets for the 0.6 backend line parsers: every stream goes through
+//! Targets for the 0.6 backend line parsers (Codex, ACP and Claude Code's
+//! stream-json): every stream goes through
 //! the parser's [`StreamParser`] whole and split another way, and the
 //! events must not depend on the split and must keep the contract's
 //! promises (turns, subagents, coded notices, one warning per bad line).
@@ -12,11 +13,15 @@
 use std::collections::HashSet;
 
 use h7_backend_acp::AcpParser;
+use h7_backend_claude::wire::HookEvent;
 use h7_backend_codex::CodexParser;
+use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::rpc::{self, RpcId, RpcMessage, RpcResponse};
 use h7_backend_contract::{
     BackendEvent, EventBody, Level, Line, LineBuffer, LineHandler, Lines, StreamParser, codes,
 };
+
+use serde_json::Value;
 
 use crate::contract::{check_turns, model_lines};
 
@@ -266,13 +271,54 @@ pub fn check_replies(replies: &[String]) {
     }
 }
 
+/// Every line Claude Code's parser writes itself answers a control
+/// request of the CLI: a `control_response` that names the request.
+pub fn check_control_replies(replies: &[String]) {
+    for reply in replies {
+        let value: Value = match serde_json::from_str(reply) {
+            Ok(value) => value,
+            Err(e) => panic!("not JSON ({e}): {reply}"),
+        };
+        assert_eq!(value["type"], "control_response", "not a reply: {reply}");
+        assert!(
+            matches!(
+                value["response"]["subtype"].as_str(),
+                Some("success" | "error")
+            ),
+            "no subtype: {reply}"
+        );
+        assert!(
+            value["response"]["request_id"].is_string(),
+            "no request id: {reply}"
+        );
+    }
+}
+
+/// Claude Code's parser's verdict on a line: blank lines are skipped,
+/// anything else must be JSON once the surrogate repair has run.
+pub fn not_json(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && serde_json::from_str::<Value>(&lenient(line)).is_err()
+}
+
 /// Runs `stream` whole and split, with fresh parsers from `make`, and
-/// checks both runs.
+/// checks both runs; the lines the parser writes are JSON-RPC.
 pub fn check_stream<H: LineHandler>(
     input: &Input<'_>,
     make: impl Fn() -> H,
     mirrors_agents: bool,
     rejects: impl Fn(&str) -> bool,
+) -> Run {
+    check_stream_with(input, make, mirrors_agents, rejects, check_replies)
+}
+
+/// [`check_stream`] with the check of the lines the parser writes.
+pub fn check_stream_with<H: LineHandler>(
+    input: &Input<'_>,
+    make: impl Fn() -> H,
+    mirrors_agents: bool,
+    rejects: impl Fn(&str) -> bool,
+    check_written: fn(&[String]),
 ) -> Run {
     let bytes = input.bytes();
     let max = input.max_line();
@@ -285,7 +331,7 @@ pub fn check_stream<H: LineHandler>(
         input.split, input.seed
     );
     check_events(&whole.events, mirrors_agents);
-    check_replies(&whole.replies);
+    check_written(&whole.replies);
     let warned = whole
         .events
         .iter()
@@ -330,4 +376,28 @@ pub fn acp_lines(data: &[u8]) {
         parser
     };
     check_stream(&input, make, true, not_json_rpc);
+}
+
+/// Claude Code 0.6 (`h7_backend_claude::Parser`): a fresh session or one
+/// resumed with a context, and with or without the control protocol
+/// started (`initialize` sent, every hook registered). The clock is
+/// fixed, so the usage limit events do not depend on when a run happens.
+pub fn claude06_lines(data: &[u8]) {
+    let Some(input) = Input::read(data) else {
+        return;
+    };
+    let options = input.options();
+    let make = || {
+        let mut parser = if options & 1 == 1 {
+            h7_backend_claude::Parser::with_context(1000)
+        } else {
+            h7_backend_claude::Parser::new()
+        };
+        parser.set_clock(1_767_225_600_000);
+        if options & 2 == 2 {
+            let _ = parser.initialize(HookEvent::ALL);
+        }
+        parser
+    };
+    check_stream_with(&input, make, true, not_json, check_control_replies);
 }

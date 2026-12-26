@@ -234,7 +234,9 @@ fn frame_05(bytes: &[u8]) -> Vec<Incoming> {
     messages
 }
 
-/// 0.5: the reader, then `CodexDriver::incoming` with its thread known.
+/// 0.5: the reader, then `CodexDriver::incoming` with its thread known,
+/// except that a `serverRequest/resolved` of another thread goes through
+/// (entry `resolved-request-of-another-thread`).
 struct Old05 {
     mapper: h7_codex::Mapper,
 }
@@ -249,7 +251,10 @@ impl Old05 {
                     if let Some(thread) = params["threadId"].as_str()
                         && thread != THREAD
                     {
-                        continue;
+                        if method != "serverRequest/resolved" {
+                            continue;
+                        }
+                        normalize::allow("resolved-request-of-another-thread");
                     }
                     events.extend(self.mapper.notification(&method, &params));
                 }
@@ -670,4 +675,24 @@ proptest! {
         prop_assert!(report.diverged.is_empty(), "{:#?}", report.diverged);
         prop_assert_eq!(rechunk(&ops, context, &chunks), report.events);
     }
+}
+
+// TEMP (CI check, removed before merge): the nightly's minimal input.
+#[test]
+fn temp_resolved_of_another_thread_matches() {
+    let ops = vec![
+        Op::Line(
+            br#"{"id":7,"method":"item/tool/requestUserInput","params":{}}
+"#
+            .to_vec(),
+        ),
+        Op::Line(
+            br#"{"method":"serverRequest/resolved","params":{"requestId":7,"threadId":"other"}}
+"#
+            .to_vec(),
+        ),
+    ];
+    let report = run(&ops, 0);
+    assert!(report.diverged.is_empty(), "{:#?}", report.diverged);
+    assert!(normalize::uses().contains_key("resolved-request-of-another-thread"));
 }
