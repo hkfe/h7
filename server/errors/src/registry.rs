@@ -1133,6 +1133,18 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "h7:GetService names a service the plugin's manifest does not list.",
     },
     ErrorSpec {
+        code: Code::new("h7/service_unknown"),
+        title: "A plugin declares a service this H7 does not have",
+        next: "remove it from [services] in plugin.toml, or update H7",
+        doc: "A key under [services] in plugin.toml names no service in this H7's schema.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_version"),
+        title: "A plugin asks for a service version this H7 does not have",
+        next: "change the range in plugin.toml, or update H7",
+        doc: "The version range under [services] does not match the version of that service this H7 serves.",
+    },
+    ErrorSpec {
         code: Code::new("h7/stream_overrun"),
         title: "A plugin did not keep up with a stream",
         next: "read the stream with Next in a loop while it is open",

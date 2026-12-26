@@ -485,10 +485,16 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         let p = path!["services", key];
         let Some(def) = services::by_key(key) else {
-            let hint = crate::manifest::did_you_mean(key, &keys)
-                .map(|k| format!("; did you mean {k}?"))
-                .unwrap_or_default();
-            ck.bad(p, format!("{key:?} is not a service{hint}"));
+            if schema_key(key) {
+                // A 0.6 schema key: only a range and why; the host checks it
+                // against the schema at start (catalog::uses).
+                schema_only(ck, key, v, &p, m);
+            } else {
+                let hint = crate::manifest::did_you_mean(key, &keys)
+                    .map(|k| format!("; did you mean {k}?"))
+                    .unwrap_or_default();
+                ck.bad(p, format!("{key:?} is not a service{hint}"));
+            }
             continue;
         };
         let (range, range_path, table) = match v {
@@ -536,17 +542,7 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
                     }
                 }
             }
-            svc.why = ck.string(d, &p, "why");
-            if let Some(why) = &svc.why {
-                if why.trim().is_empty() {
-                    ck.bad(path_of(&p, "why"), "why is empty: say why, or leave it out");
-                } else if why.chars().count() > WHY_MAX {
-                    ck.bad(
-                        path_of(&p, "why"),
-                        format!("why is at most {WHY_MAX} characters"),
-                    );
-                }
-            }
+            svc.why = why(ck, d, &p);
             for (param, kind, _) in def.params {
                 if !d.contains_key(*param) {
                     continue;
@@ -593,6 +589,62 @@ fn services_table(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
         }
         m.services.insert(key.clone(), svc);
     }
+}
+
+/// A key the 0.5 vocabulary does not know but a 0.6 schema may: non-empty,
+/// lowercase letters, digits and `_`.
+fn schema_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// `[services] <key>` for a 0.6-only key: a range, or `{ version, why }`.
+fn schema_only(ck: &mut Ck<'_>, key: &str, v: &Value, p: &[String], m: &mut Manifest) {
+    let (range, range_path, why_text) = match v {
+        Value::String(s) => (Some(s.clone()), p.to_vec(), None),
+        Value::Table(d) => {
+            ck.only(d, p, &["version", "why"]);
+            (
+                ck.required_string(d, p, "version"),
+                path_of(p, "version"),
+                why(ck, d, p),
+            )
+        }
+        _ => {
+            ck.bad(
+                p.to_vec(),
+                "a service is a version range such as \"^2.0\", or { version = \"^2.0\", ... }",
+            );
+            return;
+        }
+    };
+    let svc = Service {
+        req: range
+            .and_then(|r| ck.req(&r, range_path))
+            .unwrap_or(semver::VersionReq::STAR),
+        scopes: Vec::new(),
+        params: BTreeMap::new(),
+        why: why_text,
+    };
+    m.services.insert(key.to_string(), svc);
+}
+
+/// The optional `why`, refused when empty or longer than [`WHY_MAX`].
+fn why(ck: &mut Ck<'_>, d: &Table, p: &[String]) -> Option<String> {
+    let why = ck.string(d, p, "why");
+    if let Some(text) = &why {
+        if text.trim().is_empty() {
+            ck.bad(path_of(p, "why"), "why is empty: say why, or leave it out");
+        } else if text.chars().count() > WHY_MAX {
+            ck.bad(
+                path_of(p, "why"),
+                format!("why is at most {WHY_MAX} characters"),
+            );
+        }
+    }
+    why
 }
 
 /// A parameter's items, checked and normalized (no duplicates).
