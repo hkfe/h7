@@ -104,7 +104,7 @@ async fn the_quic_transport_meets_the_contract() {
 | Fake | Owning crate | State |
 | --- | --- | --- |
 | `MemTransport` | h7-wire | exists, feature `testing` |
-| `fake_transport()` | h7-wire | exists, feature `testing`; `tests/conformance.rs` runs one suite over it, pipe, ws and quic |
+| `fake_transport()` | h7-wire | exists, feature `testing`; `tests/transport_contract.rs` runs the transport contract over it and every real transport, `tests/conformance.rs` runs the link suite over it, pipe, ws and quic |
 | `fake_log_store()` | h7-store | missing |
 | `fake_blob_store()` | h7-store | missing |
 | `fake_backend()` | the backend contract crate | missing; a scripted agent in process |
