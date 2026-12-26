@@ -15,6 +15,8 @@ use crate::kernel::Hash;
 const THREADS: TableDefinition<&str, &[u8]> = TableDefinition::new("threads");
 const SNAPSHOTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("snapshots");
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
+/// `state` key of the store's clean-shutdown marker (reserved: `h7-store/`).
+const CLEAN_KEY: &str = "h7-store/clean-shutdown";
 /// Format version, the first byte of every value.
 const VALUE_VERSION: u8 = 1;
 /// `[version][head_seq u64 LE][head_hash 32][updated_ms u64 LE]`.
@@ -53,6 +55,23 @@ fn body<'a>(what: &str, b: &'a [u8]) -> Result<&'a [u8], StoreError> {
         Some((&VALUE_VERSION, rest)) => Ok(rest),
         _ => Err(ix(format!("{what}: unknown row version"))),
     }
+}
+
+/// Runs one index call, turning a redb panic into an `Index` error. redb
+/// panics on some damaged files instead of returning an error (a garbage
+/// range in index.redb panics inside `Database::create`); the index is
+/// derived from the logs, so a damaged one is reported with
+/// `h7/store_index` (next step: delete it and restart), never a panic that
+/// takes the server down.
+fn guarded<T>(f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let why = p
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        Err(ix(format!("index.redb is damaged (redb panicked: {why})")))
+    })
 }
 
 fn versioned(parts: &[&[u8]]) -> Vec<u8> {
@@ -113,28 +132,30 @@ impl Index {
     /// Only one `Index` may hold a file at a time; a second open is an
     /// `Index` error.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let new_file = !path.exists();
-        let db = Database::create(path).map_err(ix)?;
-        let tx = db.begin_write().map_err(ix)?;
-        {
-            tx.open_table(THREADS).map_err(ix)?;
-            tx.open_table(SNAPSHOTS).map_err(ix)?;
-            tx.open_table(STATE).map_err(ix)?;
-        }
-        tx.commit().map_err(ix)?;
-        let no_heads = db
-            .begin_read()
-            .map_err(ix)?
-            .open_table(THREADS)
-            .map_err(ix)?
-            .is_empty()
-            .map_err(ix)?;
-        Ok(Self {
-            db,
-            created: new_file || no_heads,
+        guarded(|| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let new_file = !path.exists();
+            let db = Database::create(path).map_err(ix)?;
+            let tx = db.begin_write().map_err(ix)?;
+            {
+                tx.open_table(THREADS).map_err(ix)?;
+                tx.open_table(SNAPSHOTS).map_err(ix)?;
+                tx.open_table(STATE).map_err(ix)?;
+            }
+            tx.commit().map_err(ix)?;
+            let no_heads = db
+                .begin_read()
+                .map_err(ix)?
+                .open_table(THREADS)
+                .map_err(ix)?
+                .is_empty()
+                .map_err(ix)?;
+            Ok(Self {
+                db,
+                created: new_file || no_heads,
+            })
         })
     }
 
@@ -149,35 +170,79 @@ impl Index {
     /// the logs, so a stored row this version cannot read (another version
     /// byte or a damaged value) is overwritten rather than failing the batch.
     pub fn set_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let tx = self.db.begin_write().map_err(ix)?;
-        {
-            let mut t = tx.open_table(THREADS).map_err(ix)?;
-            for r in rows {
-                let newer_known = match t.get(r.address.as_str()).map_err(ix)? {
-                    Some(v) => decode_row(&r.address, v.value())
-                        .is_ok_and(|known| known.head_seq > r.head_seq),
-                    None => false,
-                };
-                if !newer_known {
-                    t.insert(r.address.as_str(), encode_row(r).as_slice())
-                        .map_err(ix)?;
+        guarded(|| {
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let tx = self.db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(THREADS).map_err(ix)?;
+                for r in rows {
+                    let newer_known = match t.get(r.address.as_str()).map_err(ix)? {
+                        Some(v) => decode_row(&r.address, v.value())
+                            .is_ok_and(|known| known.head_seq > r.head_seq),
+                        None => false,
+                    };
+                    if !newer_known {
+                        t.insert(r.address.as_str(), encode_row(r).as_slice())
+                            .map_err(ix)?;
+                    }
                 }
             }
-        }
-        tx.commit().map_err(ix)
+            tx.commit().map_err(ix)
+        })
+    }
+
+    /// [`Self::set_heads`] for a rebuild from the logs: a row whose stored
+    /// head is already at or past the given seq is left alone, so a rebuild
+    /// that finds nothing new keeps every `updated_ms`. A stored row this
+    /// version cannot read is overwritten.
+    pub fn refill_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
+        guarded(|| {
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let tx = self.db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(THREADS).map_err(ix)?;
+                for r in rows {
+                    let known = match t.get(r.address.as_str()).map_err(ix)? {
+                        Some(v) => decode_row(&r.address, v.value())
+                            .is_ok_and(|known| known.head_seq >= r.head_seq),
+                        None => false,
+                    };
+                    if !known {
+                        t.insert(r.address.as_str(), encode_row(r).as_slice())
+                            .map_err(ix)?;
+                    }
+                }
+            }
+            tx.commit().map_err(ix)
+        })
+    }
+
+    /// True when the last run ended with a clean `Store::close` (every head
+    /// written, no index error). A missing or unreadable marker is false.
+    pub fn clean_shutdown(&self) -> bool {
+        matches!(self.state(CLEAN_KEY), Ok(Some(v)) if v == [1])
+    }
+
+    /// Records whether the index is known to match the logs at shutdown.
+    /// The store clears it at open and sets it at a clean close.
+    pub fn set_clean_shutdown(&self, clean: bool) -> Result<(), StoreError> {
+        guarded(|| self.put_state(CLEAN_KEY, &[u8::from(clean)]))
     }
 
     /// The recorded head of one thread.
     pub fn thread(&self, address: &str) -> Result<Option<ThreadRow>, StoreError> {
-        let tx = self.db.begin_read().map_err(ix)?;
-        let t = tx.open_table(THREADS).map_err(ix)?;
-        match t.get(address).map_err(ix)? {
-            Some(v) => Ok(Some(decode_row(address, v.value())?)),
-            None => Ok(None),
-        }
+        guarded(|| {
+            let tx = self.db.begin_read().map_err(ix)?;
+            let t = tx.open_table(THREADS).map_err(ix)?;
+            match t.get(address).map_err(ix)? {
+                Some(v) => Ok(Some(decode_row(address, v.value())?)),
+                None => Ok(None),
+            }
+        })
     }
 
     /// The row of `prefix` itself and the rows below it (`prefix/...`), in
@@ -186,32 +251,34 @@ impl Index {
     /// for `thread/1`) are not listed. Pass a prefix ending in `/` (such as
     /// `h7://org/`) to list a whole tree; `""` lists nothing.
     pub fn threads_under(&self, prefix: &str, limit: usize) -> Result<Vec<ThreadRow>, StoreError> {
-        let mut out = Vec::new();
-        if limit == 0 {
-            return Ok(out);
-        }
-        let tx = self.db.begin_read().map_err(ix)?;
-        let t = tx.open_table(THREADS).map_err(ix)?;
-        let sub = if prefix.ends_with('/') {
-            prefix.to_string()
-        } else {
-            if let Some(v) = t.get(prefix).map_err(ix)? {
-                out.push(decode_row(prefix, v.value())?);
+        guarded(|| {
+            let mut out = Vec::new();
+            if limit == 0 {
+                return Ok(out);
             }
-            format!("{prefix}/")
-        };
-        for item in t.range(sub.as_str()..).map_err(ix)? {
-            if out.len() >= limit {
-                break;
+            let tx = self.db.begin_read().map_err(ix)?;
+            let t = tx.open_table(THREADS).map_err(ix)?;
+            let sub = if prefix.ends_with('/') {
+                prefix.to_string()
+            } else {
+                if let Some(v) = t.get(prefix).map_err(ix)? {
+                    out.push(decode_row(prefix, v.value())?);
+                }
+                format!("{prefix}/")
+            };
+            for item in t.range(sub.as_str()..).map_err(ix)? {
+                if out.len() >= limit {
+                    break;
+                }
+                let (k, v) = item.map_err(ix)?;
+                let key = k.value();
+                if !key.starts_with(&sub) {
+                    break;
+                }
+                out.push(decode_row(key, v.value())?);
             }
-            let (k, v) = item.map_err(ix)?;
-            let key = k.value();
-            if !key.starts_with(&sub) {
-                break;
-            }
-            out.push(decode_row(key, v.value())?);
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     /// Stores a snapshot and keeps only the newest `keep` (at least 1) for
@@ -222,82 +289,133 @@ impl Index {
         snap: &Snapshot,
         keep: usize,
     ) -> Result<(), StoreError> {
-        let value = versioned(&[snap.hash.as_bytes(), &snap.state]);
-        let tx = self.db.begin_write().map_err(ix)?;
-        {
-            let mut t = tx.open_table(SNAPSHOTS).map_err(ix)?;
-            t.insert((address, snap.seq), value.as_slice())
-                .map_err(ix)?;
-            let mut seqs = Vec::new();
-            for item in t.range((address, 0u64)..=(address, u64::MAX)).map_err(ix)? {
-                let (k, _) = item.map_err(ix)?;
-                seqs.push(k.value().1);
-            }
-            let keep = keep.max(1);
-            if seqs.len() > keep {
-                for seq in &seqs[..seqs.len() - keep] {
-                    t.remove((address, *seq)).map_err(ix)?;
+        guarded(|| {
+            let value = versioned(&[snap.hash.as_bytes(), &snap.state]);
+            let tx = self.db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(SNAPSHOTS).map_err(ix)?;
+                t.insert((address, snap.seq), value.as_slice())
+                    .map_err(ix)?;
+                let mut seqs = Vec::new();
+                for item in t.range((address, 0u64)..=(address, u64::MAX)).map_err(ix)? {
+                    let (k, _) = item.map_err(ix)?;
+                    seqs.push(k.value().1);
+                }
+                let keep = keep.max(1);
+                if seqs.len() > keep {
+                    for seq in &seqs[..seqs.len() - keep] {
+                        t.remove((address, *seq)).map_err(ix)?;
+                    }
                 }
             }
-        }
-        tx.commit().map_err(ix)
+            tx.commit().map_err(ix)
+        })
     }
 
     /// The thread's newest kept snapshot.
     pub fn latest_snapshot(&self, address: &str) -> Result<Option<Snapshot>, StoreError> {
-        let tx = self.db.begin_read().map_err(ix)?;
-        let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
-        let last = t
-            .range((address, 0u64)..=(address, u64::MAX))
-            .map_err(ix)?
-            .next_back();
-        match last {
-            None => Ok(None),
-            Some(item) => {
-                let (k, v) = item.map_err(ix)?;
-                Ok(Some(decode_snapshot(k.value().1, v.value())?))
+        guarded(|| {
+            let tx = self.db.begin_read().map_err(ix)?;
+            let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
+            let last = t
+                .range((address, 0u64)..=(address, u64::MAX))
+                .map_err(ix)?
+                .next_back();
+            match last {
+                None => Ok(None),
+                Some(item) => {
+                    let (k, v) = item.map_err(ix)?;
+                    Ok(Some(decode_snapshot(k.value().1, v.value())?))
+                }
             }
-        }
+        })
     }
 
     /// The seqs of the thread's kept snapshots, oldest first.
     pub fn snapshot_seqs(&self, address: &str) -> Result<Vec<u64>, StoreError> {
-        let tx = self.db.begin_read().map_err(ix)?;
-        let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
-        let mut seqs = Vec::new();
-        for item in t.range((address, 0u64)..=(address, u64::MAX)).map_err(ix)? {
-            seqs.push(item.map_err(ix)?.0.value().1);
-        }
-        Ok(seqs)
+        guarded(|| {
+            let tx = self.db.begin_read().map_err(ix)?;
+            let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
+            let mut seqs = Vec::new();
+            for item in t.range((address, 0u64)..=(address, u64::MAX)).map_err(ix)? {
+                seqs.push(item.map_err(ix)?.0.value().1);
+            }
+            Ok(seqs)
+        })
     }
 
     /// Stores an opaque state checkpoint. The state tree is derived from many
     /// logs (spec 9.2), so Plan 8 encodes its own `(thread, seq, hash)`
     /// positions inside the bytes to detect a stale checkpoint.
     pub fn put_state(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        let value = versioned(&[bytes]);
-        let tx = self.db.begin_write().map_err(ix)?;
-        {
-            let mut t = tx.open_table(STATE).map_err(ix)?;
-            t.insert(key, value.as_slice()).map_err(ix)?;
-        }
-        tx.commit().map_err(ix)
+        guarded(|| {
+            let value = versioned(&[bytes]);
+            let tx = self.db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(STATE).map_err(ix)?;
+                t.insert(key, value.as_slice()).map_err(ix)?;
+            }
+            tx.commit().map_err(ix)
+        })
     }
 
     /// A state checkpoint stored by `put_state`.
     pub fn state(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        let tx = self.db.begin_read().map_err(ix)?;
-        let t = tx.open_table(STATE).map_err(ix)?;
-        match t.get(key).map_err(ix)? {
-            Some(v) => Ok(Some(body(key, v.value())?.to_vec())),
-            None => Ok(None),
+        guarded(|| {
+            let tx = self.db.begin_read().map_err(ix)?;
+            let t = tx.open_table(STATE).map_err(ix)?;
+            match t.get(key).map_err(ix)? {
+                Some(v) => Ok(Some(body(key, v.value())?.to_vec())),
+                None => Ok(None),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+impl Index {
+    /// Writes raw bytes as a thread row (tests of damaged rows).
+    pub(crate) fn put_raw_thread(&self, address: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let tx = self.db.begin_write().map_err(ix)?;
+        {
+            let mut t = tx.open_table(THREADS).map_err(ix)?;
+            t.insert(address, bytes).map_err(ix)?;
         }
+        tx.commit().map_err(ix)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refill_keeps_rows_at_or_past_the_seq_and_the_marker_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.redb")).unwrap();
+        let row = |seq: u64, at: u64| ThreadRow {
+            address: "h7://o/n/thread/1".into(),
+            head_seq: seq,
+            head_hash: Hash([seq as u8; 32]),
+            updated_ms: at,
+        };
+        ix.set_heads(&[row(2, 10)]).unwrap();
+        ix.refill_heads(&[row(2, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(2, 10)));
+        ix.refill_heads(&[row(1, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(2, 10)));
+        ix.refill_heads(&[row(3, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(3, 99)));
+        ix.put_raw_thread("h7://o/n/thread/1", &[9]).unwrap();
+        ix.refill_heads(&[row(1, 5)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(1, 5)));
+
+        assert!(!ix.clean_shutdown());
+        ix.set_clean_shutdown(true).unwrap();
+        assert!(ix.clean_shutdown());
+        ix.set_clean_shutdown(false).unwrap();
+        assert!(!ix.clean_shutdown());
+    }
 
     #[test]
     fn rows_of_another_version_or_length_are_refused() {
