@@ -432,7 +432,6 @@ impl LogStore {
     /// is built in memory first. The caller must not append to the thread
     /// meanwhile; if an append raced in, the file is removed and `NotEmpty`
     /// returned.
-    #[allow(dead_code)] // used by import (Task 9)
     pub(crate) async fn write_new_log(
         &self,
         thread: &Address,
