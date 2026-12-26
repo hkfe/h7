@@ -398,6 +398,151 @@ async fn fetch_takes_only_a_named_remote() {
     .await
     .unwrap();
     assert!(all.fetched);
+
+    // A remote the repository names is fetched.
+    let up = env.dir.path().join("up");
+    git_here(&up, &["init", "-q", "-b", "main"]);
+    git_here(&up, &["commit", "-q", "--allow-empty", "-m", "up"]);
+    let up_url = up.to_string_lossy().replace('\\', "/");
+    git_here(&env.root(), &["remote", "add", "up", &up_url]);
+    let named: g::FetchReply = call(
+        &svc,
+        &ctx,
+        "fetch",
+        g::FetchRequest {
+            folder: ".".into(),
+            remote: Some("up".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(named.fetched);
+    git_here(
+        &env.root(),
+        &["rev-parse", "--verify", "--quiet", "refs/remotes/up/main"],
+    );
+}
+
+/// `path` as a POSIX shell word, for hook and filter commands (git runs
+/// them with `sh`, Git for Windows' too).
+fn sh_path(path: &Path) -> String {
+    format!("'{}'", path.to_string_lossy().replace('\\', "/"))
+}
+
+/// A marker-writing hook named `name` in `root`'s own hooks folder.
+fn hook(root: &Path, name: &str, marker: &Path) {
+    let file = root.join(".git").join("hooks").join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, format!("#!/bin/sh\ntouch {}\n", sh_path(marker))).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn no_hook_runs() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    repo(&env, true);
+    let marker = env.dir.path().join("hook-ran");
+    for name in ["post-checkout", "reference-transaction", "pre-auto-gc"] {
+        hook(&env.root(), name, &marker);
+    }
+    // The hook works when git is run plainly, so its absence below means
+    // the service turned it off.
+    git_here(&env.root(), &["branch", "probe"]);
+    assert!(marker.exists(), "the test hook did not run under plain git");
+    std::fs::remove_file(&marker).unwrap();
+
+    let svc = Git;
+    let ctx = env.i0(&["git:read", "git:write"]);
+    let add = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "feat".into(),
+        path: "wt".into(),
+        from: None,
+    };
+    call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", add)
+        .await
+        .unwrap();
+    let remove = g::RemoveWorktreeRequest {
+        folder: ".".into(),
+        path: "wt".into(),
+    };
+    call::<g::RemoveWorktreeReply>(&svc, &ctx, "remove_worktree", remove)
+        .await
+        .unwrap();
+    let delete = g::DeleteBranchRequest {
+        folder: ".".into(),
+        branch: "feat".into(),
+        force: true,
+    };
+    let deleted: g::DeleteBranchReply = call(&svc, &ctx, "delete_branch", delete).await.unwrap();
+    assert!(deleted.deleted);
+    assert!(!marker.exists(), "a repository hook ran");
+}
+
+/// The I1 attack: no `.git` part anywhere, only plain files an I1 caller
+/// may write. `sub` is laid out as a bare repository whose config points
+/// its work tree at `wt` and sets a clean filter; `status` in `sub` would
+/// refresh the index and run the filter. git must refuse `sub` instead.
+#[tokio::test]
+async fn a_bare_repository_laid_out_by_the_caller_runs_nothing() {
+    if !have_git() {
+        return;
+    }
+    let env = TestEnv::new();
+    let root = env.root();
+    let marker = env.dir.path().join("filter-ran");
+    let git_dir = |args: &[&str]| {
+        let mut all = vec!["--git-dir=sub", "--work-tree=wt"];
+        all.extend_from_slice(args);
+        git_here(&root, &all);
+    };
+    git_here(&root, &["init", "-q", "--bare", "sub"]);
+    std::fs::create_dir_all(root.join("wt")).unwrap();
+    std::fs::write(root.join("wt").join("a.txt"), "one").unwrap();
+    std::fs::write(root.join("wt").join(".gitattributes"), "* filter=x\n").unwrap();
+    git_dir(&["add", "a.txt", ".gitattributes"]);
+    git_dir(&["config", "core.bare", "false"]);
+    git_dir(&["config", "core.worktree", "../wt"]);
+    git_dir(&[
+        "config",
+        "filter.x.clean",
+        &format!("touch {} && cat", sh_path(&marker)),
+    ]);
+    std::fs::write(root.join("wt").join("a.txt"), "two").unwrap();
+    assert!(!marker.exists());
+
+    let svc = Git;
+    let ctx = env.i1(&["git:read"]);
+    let r: g::StatusReply = call(
+        &svc,
+        &ctx,
+        "status",
+        g::StatusRequest {
+            folder: "sub".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r.status.is_none(), "{r:?}");
+    let err = call::<g::WorktreesReply>(
+        &svc,
+        &ctx,
+        "worktrees",
+        g::WorktreesRequest {
+            folder: "sub".into(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "h7/git_not_repo");
+    assert!(!marker.exists(), "the caller's filter driver ran");
 }
 
 #[test]

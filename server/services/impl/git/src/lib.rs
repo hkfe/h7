@@ -2,11 +2,15 @@
 //! (spec 8: at I1 the folder jail), never in a console window, with no
 //! prompt, hook or fsmonitor. Services hold no state (Plan 7 decision 7):
 //! each `watch` polls on its own.
+//!
+//! Needs git 2.38 or newer (`safe.bareRepository`); older git is refused
+//! as `git_missing`.
 
 mod parse;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures_util::stream;
@@ -17,23 +21,41 @@ use h7_services_api::rt;
 use h7_services_host::{CallCtx, Hosted, bad_argument};
 use h7_warden::{PathAccess, Paths};
 use prost::Message;
+use tokio::io::{AsyncRead, AsyncReadExt};
 
 pub use parse::{parse_status, parse_worktrees};
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const WATCH_DEFAULT_MS: u32 = 2000;
 const WATCH_MIN_MS: u32 = 250;
+/// The most stdout a call keeps: a `status` of a tree with a huge
+/// untracked set, polled by `watch`, must not hold unbounded memory.
+const STDOUT_MAX: u64 = 16 << 20;
+const STDERR_MAX: u64 = 64 << 10;
+/// The first git with `safe.bareRepository`, which `run` relies on.
+const MIN_GIT: (u32, u32) = (2, 38);
 
-/// Variables that would point every call at one repository (a server
-/// started from a git hook, or with them exported).
-const REPO_ENV: [&str; 6] = [
+/// Variables that would point every call at one repository, object store
+/// or config (a server started from a git hook, or with them exported).
+/// `GIT_CEILING_DIRECTORIES` stays: it only narrows discovery.
+const REPO_ENV: [&str; 11] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
     "GIT_NAMESPACE",
+    "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
 ];
+
+/// Whether the installed git is new enough, once known (`Err` is the
+/// hint). A git that cannot start is not remembered: it may be installed
+/// later.
+static GIT_NEW_ENOUGH: OnceLock<Result<(), String>> = OnceLock::new();
 
 /// A hooks folder with no hooks in it.
 #[cfg(windows)]
@@ -125,8 +147,58 @@ fn failed(args: &[&str], stderr: &str) -> GitError {
     }
 }
 
+/// A folder in no repository, or one git refuses to use as a bare
+/// repository found by discovery (`safe.bareRepository=explicit`): both
+/// are "not a repository" to callers.
 fn not_a_repo(stderr: &str) -> bool {
-    stderr.contains("not a git repository")
+    stderr.contains("not a git repository") || stderr.contains("cannot use bare repository")
+}
+
+/// `(major, minor)` from `git version` output (`git version 2.45.1.windows.1`).
+fn parse_version(text: &str) -> Option<(u32, u32)> {
+    let mut parts = text.trim().strip_prefix("git version ")?.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// `git_missing` unless the installed git has `safe.bareRepository`.
+async fn new_enough() -> Result<(), GitError> {
+    let known = match GIT_NEW_ENOUGH.get() {
+        Some(known) => known.clone(),
+        None => {
+            let out = spawn(None, &["version"]).await?;
+            let known = match parse_version(&out.stdout) {
+                Some(found) if out.ok && found >= MIN_GIT => Ok(()),
+                _ => Err(format!(
+                    "git {}.{} or newer is needed (found {:?})",
+                    MIN_GIT.0,
+                    MIN_GIT.1,
+                    out.stdout.trim()
+                )),
+            };
+            let _ = GIT_NEW_ENOUGH.set(known.clone());
+            known
+        }
+    };
+    known.map_err(|hint| GitError::GitMissing { hint })
+}
+
+/// Up to `max` bytes of `pipe`; more is an error, and the caller drops
+/// (so kills) the child rather than wait for it.
+async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, max: u64) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    if let Some(pipe) = pipe {
+        pipe.take(max + 1)
+            .read_to_end(&mut buf)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    if buf.len() as u64 > max {
+        Err(format!("output over {max} bytes"))
+    } else {
+        Ok(buf)
+    }
 }
 
 /// Runs git in `dir`. No hook, fsmonitor or `ext::` transport runs,
@@ -136,46 +208,77 @@ fn not_a_repo(stderr: &str) -> bool {
 /// messages are in English, which the not-a-repository and not-found
 /// checks read. Calls that run filter drivers or credential helpers
 /// (`add_worktree`, `fetch`) are I0 in the schema; the host enforces it.
+///
+/// At I1 the caller can write any file outside a `.git` folder
+/// (`files.write` refuses `.git` parts), so it cannot author a normal
+/// repository's config. It could still lay out a bare repository
+/// (`HEAD`, `objects/`, `refs/`, `config`) under any other name, whose
+/// config sets filter drivers or `core.worktree`; git would find it by
+/// discovery and run them. `safe.bareRepository=explicit` (command-line
+/// config, which the repository cannot undo) makes git refuse a bare
+/// repository it was not pointed at; worktrees and submodules, found
+/// through a `.git` file, still work.
 async fn run(dir: &Path, args: &[&str]) -> Result<Output, GitError> {
+    new_enough().await?;
+    spawn(Some(dir), args).await
+}
+
+async fn spawn(dir: Option<&Path>, args: &[&str]) -> Result<Output, GitError> {
     let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("-C")
-        .arg(plain(dir))
-        .args([
-            "-c",
-            &format!("core.hooksPath={NO_HOOKS}"),
-            "-c",
-            "core.fsmonitor=false",
-            "-c",
-            "protocol.ext.allow=never",
-        ])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .env("LC_ALL", "C")
-        .env_remove("LANGUAGE")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    if let Some(dir) = dir {
+        cmd.arg("-C").arg(plain(dir));
+    }
+    cmd.args([
+        "-c",
+        &format!("core.hooksPath={NO_HOOKS}"),
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "safe.bareRepository=explicit",
+    ])
+    .args(args)
+    .env("GIT_TERMINAL_PROMPT", "0")
+    .env("GCM_INTERACTIVE", "never")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .env("LC_ALL", "C")
+    .env_remove("LANGUAGE")
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
     for var in REPO_ENV {
         cmd.env_remove(var);
     }
     #[cfg(windows)]
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     // A program that cannot start is taken as git missing.
-    let child = cmd.spawn().map_err(|e| GitError::GitMissing {
+    let mut child = cmd.spawn().map_err(|e| GitError::GitMissing {
         hint: e.to_string(),
     })?;
-    // On a timeout the child is dropped, and `kill_on_drop` ends it.
-    let out = tokio::time::timeout(TIMEOUT, child.wait_with_output())
+    // On a timeout or too much output the child is dropped, and
+    // `kill_on_drop` ends it.
+    let timed_out = || failed(args, &format!("timed out after {} s", TIMEOUT.as_secs()));
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let read = async {
+        tokio::try_join!(
+            read_capped(stdout, STDOUT_MAX),
+            read_capped(stderr, STDERR_MAX)
+        )
+    };
+    let (stdout, stderr) = tokio::time::timeout(TIMEOUT, read)
         .await
-        .map_err(|_| failed(args, &format!("timed out after {} s", TIMEOUT.as_secs())))?
+        .map_err(|_| timed_out())?
+        .map_err(|e| failed(args, &e))?;
+    let status = tokio::time::timeout(TIMEOUT, child.wait())
+        .await
+        .map_err(|_| timed_out())?
         .map_err(|e| failed(args, &e.to_string()))?;
     Ok(Output {
-        ok: out.status.success(),
-        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ok: status.success(),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
     })
 }
 
@@ -562,6 +665,39 @@ mod tests {
             );
         }
         assert_eq!(plain(Path::new("rel/x")), PathBuf::from("rel/x"));
+    }
+
+    #[test]
+    fn git_versions_are_read() {
+        assert_eq!(
+            parse_version("git version 2.45.1.windows.1\n"),
+            Some((2, 45))
+        );
+        assert_eq!(parse_version("git version 2.38.0"), Some((2, 38)));
+        assert!(parse_version("git version 2.37.9").is_some_and(|v| v < MIN_GIT));
+        assert!(parse_version("git version 2.38.0").is_some_and(|v| v >= MIN_GIT));
+        assert!(parse_version("git version 10.0").is_some_and(|v| v >= MIN_GIT));
+        assert_eq!(parse_version("hub version 2.40"), None);
+        assert_eq!(parse_version(""), None);
+    }
+
+    #[test]
+    fn refused_bare_repositories_are_not_repositories() {
+        assert!(not_a_repo(
+            "fatal: cannot use bare repository '/w/sub' (safe.bareRepository is 'explicit')"
+        ));
+        assert!(not_a_repo(
+            "fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(!not_a_repo("fatal: bad revision 'x'"));
+    }
+
+    #[tokio::test]
+    async fn output_past_the_cap_is_an_error() {
+        let small: &[u8] = b"abc";
+        assert_eq!(read_capped(Some(small), 3).await.unwrap(), b"abc");
+        assert!(read_capped(Some(small), 2).await.is_err());
+        assert!(read_capped(None::<&[u8]>, 0).await.unwrap().is_empty());
     }
 
     #[test]
