@@ -183,6 +183,51 @@ test("a command that is refused, by the page or by the core, never goes to Claud
   expect(w.sends()).toEqual([])
 })
 
+test("/mode sets the mode the way the button does, and never bypass", async () => {
+  const w = await window()
+  await w.enter("/mode plan")
+  await waitFor(() => w.mock.record("t1").mode === "plan", "the mode")
+  expect(w.mock.requests("command.run")).toEqual([])
+  let asked = 0
+  w.app.modeAsked.on(() => asked++)
+  await w.enter("/mode")
+  await waitFor(() => asked === 1, "the list")
+  await w.enter("/mode bypassPermissions")
+  await waitFor(() => w.box() === "/mode bypassPermissions", "the words back")
+  expect(w.said()).toContain("never turns approvals off")
+  expect(w.mock.record("t1").mode).toBe("plan")
+  expect(w.sends()).toEqual([])
+})
+
+test("a command of the user's own plugin runs after one yes, and never goes to Claude as words", async () => {
+  const w = await window()
+  const ran: string[] = []
+  const asked: string[] = []
+  let answer: "yes" | "no" = "no"
+  w.mock.commands = [...w.mock.commands, { name: "note", description: "", source: "script", detail: "notes/src/init.luau", runs: true }]
+  w.mock.onOwn = (plugin, name, args) => (ran.push(`${plugin} ${name} ${args}`), true)
+  w.mock.confirm = (dialog) => (asked.push(dialog.text), answer)
+  w.app.commands.clear()
+  await w.enter("/note one")
+  await waitFor(() => w.box() === "/note one", "the words back")
+  expect(ran).toEqual([])
+  answer = "yes"
+  await w.enter("/note one")
+  await waitFor(() => ran.length === 1, "the command")
+  await w.enter("/note two")
+  await waitFor(() => ran.length === 2, "the next one")
+  expect(ran).toEqual(["notes note one", "notes note two"])
+  expect(asked.length).toBe(2)
+  expect(asked[0]).toContain("notes")
+  // Turned off since it was listed.
+  w.mock.off.add("note")
+  w.mock.onOwn = () => false
+  await w.enter("/note three")
+  await waitFor(() => w.box() === "/note three", "the words back")
+  expect(w.said()).toContain("notes has no /note any more")
+  expect(w.sends()).toEqual([])
+})
+
 test("a command goes by its own thread's list when the user has moved on", async () => {
   const w = await window()
   w.mock.slow.set("commands.list", 20)

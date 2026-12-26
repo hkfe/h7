@@ -648,7 +648,7 @@ fn no_way_round_the_rules_of_what_is_written() {
             Forbidden,
         ),
         (
-            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"plug\u0069n","args":""}"#,
+            r#"{"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"m\u006fde","args":""}"#,
             Forbidden,
         ),
         (
@@ -1040,6 +1040,109 @@ fn requests_without_an_answer_are_bounded() {
     }
     gate.heard(&json!({"type":"ok","id":0,"result":{}}), Instant::now());
     passed(&gate, &list(MAX_WAITING));
+}
+
+/// A gate that heard thread `s` open in `/a` and what each command is of.
+fn with_commands(picked: &Arc<Picked>) -> Gate {
+    let mut gate = Gate::new(picked.clone());
+    picked.add("/a".into());
+    let open = json!({"id":1,"type":"session.open","cwd":"/a"});
+    gate.sent(&passed(&gate, &open));
+    let session = json!({"session_id":"s","cwd":"/a","title":"Fix it"});
+    let opened = json!({"type":"ok","id":1,"result":{"session":session}});
+    gate.heard(&opened, Instant::now());
+    let list = json!({"id":2,"type":"commands.list","cwd":"/a"});
+    gate.sent(&passed(&gate, &list));
+    let of = |name: &str, plugin: &str| json!({"name":name,"description":"","source":"script","detail":format!("{plugin}/src/init.luau"),"runs":true});
+    let commands = json!([
+        of("note", "notes"),
+        of("deploy", "deploy"),
+        of("pin", "chats"),
+        of("saver", "saver"),
+        of("wt", "trees")
+    ]);
+    let listed = json!({"type":"ok","id":2,"result":{"commands":commands}});
+    gate.heard(&listed, Instant::now());
+    gate
+}
+
+fn runs(name: &str, args: &str) -> Value {
+    json!({"id":9,"type":"command.run","session_id":"s","cwd":"/a","name":name,"args":args})
+}
+
+fn asks(gate: &Gate, request: &Value) -> (Request, Question) {
+    match gate.check(&request.to_string(), Reach::Page, Instant::now()) {
+        Verdict::Confirm { request, question } => (request, question),
+        other => panic!("{request}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_plugin_of_the_user_s_own_is_used_after_one_yes_to_it() {
+    let picked = Arc::new(Picked::default());
+    let mut gate = with_commands(&picked);
+    let now = Instant::now();
+    let mount = |name: &str| {
+        json!({"type":"view.mount","view":format!("{name}/list#w3#float"),"window":3,"rev":1,
+               "surface":{"kind":"float","focus":true,"keys":["x"]},
+               "tree":{"t":"Text","p":{"text":"hello"}}})
+    };
+    gate.heard(&mount("notes"), now);
+    gate.heard(&mount("deploy"), now);
+    let press = |name: &str, key: &str| {
+        json!({"id":9,"type":"view.event","view":format!("{name}/list#w3#float"),"node":[],
+               "event":"key","value":key,"rev":1})
+    };
+    // Closing needs none, and what it does not take is not asked about.
+    passed(&gate, &press("notes", "esc"));
+    assert!(forbidden_as(&gate, &press("notes", "y"), 9));
+
+    let (request, question) = asks(&gate, &runs("note", "one\ntwo"));
+    assert!(question.text.contains("│ notes"), "{}", question.text);
+    assert!(question.text.contains("/note"), "{}", question.text);
+    // Without the yes it asks again; the yes is for all that is the plugin's.
+    asks(&gate, &press("notes", "x"));
+    gate.confirmed(&request, &question, Reach::Page, now)
+        .unwrap();
+    passed(&gate, &runs("note", "three"));
+    passed(&gate, &press("notes", "x"));
+    let (_, other) = asks(&gate, &runs("deploy", ""));
+    assert_ne!(other.about, question.about);
+    asks(&gate, &press("deploy", "x"));
+    // It outlives the link.
+    passed(&with_commands(&picked), &runs("note", ""));
+    asks(&with_commands(&Arc::default()), &runs("note", ""));
+}
+
+#[test]
+fn a_command_of_a_plugin_is_asked_about_or_refused_by_whose_it_is() {
+    let mut gate = with_commands(&Arc::default());
+    // H7's own go by the table, and one that is not in it does not pass.
+    passed(&gate, &runs("pin", ""));
+    for (name, args) in [
+        ("saver", ""),
+        ("no-such", ""),
+        ("mode", "bypassPermissions"),
+        ("plugin", "install x"),
+        ("note", "a\u{1b}[2J"),
+    ] {
+        assert!(forbidden_as(&gate, &runs(name, args), 9));
+    }
+    // One that took over a name of H7's is no longer what the table read.
+    let (_, question) = asks(&gate, &runs("wt", ""));
+    assert!(question.text.contains("│ trees"), "{}", question.text);
+    // In no other thread or folder.
+    let mut away = runs("note", "");
+    away["session_id"] = json!("other");
+    assert!(forbidden_as(&gate, &away, 9));
+    // Gone from the list while the dialog was up: the yes is for nothing.
+    let (request, question) = asks(&gate, &runs("note", ""));
+    let list = json!({"id":3,"type":"commands.list","cwd":"/a"});
+    gate.sent(&passed(&gate, &list));
+    let none = json!({"type":"ok","id":3,"result":{"commands":[]}});
+    gate.heard(&none, Instant::now());
+    let still = gate.confirmed(&request, &question, Reach::Page, Instant::now());
+    assert!(still.is_err());
 }
 
 /// The server asks by itself only on the way to another folder: about the

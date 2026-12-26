@@ -295,6 +295,14 @@ export class Dialogs {
   }
 }
 
+/** Asked before the page first uses `plugin`, one of the user's own (`gate/plugins.rs`). */
+export const pluginDialog = (plugin: string, wants: string): Dialog => ({
+  title: "Use a plugin that is not H7's own?",
+  text: `│ ${plugin}\n\n${wants}\n\nFrom this window it can then do all that it was allowed when it was installed, in every thread. That may be to run programs, to change files, or to turn approvals off. You are asked this once for this plugin, until H7 is closed.`,
+  yes: "Use it",
+  about: `plugin ${plugin}`,
+})
+
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
 
 const fields = (input: unknown): string =>

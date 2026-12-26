@@ -13,8 +13,9 @@ import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
 import type { ApproveScope, Attachment, BackendTag, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
-import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
+import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, pluginDialog, type Refused, trustPick } from "./mock_gate"
 import { type Mount, PluginViews, type Tree, TREES, wtRule } from "./mock_views"
+import { ownOf, ownView } from "../src/state/plugins"
 import { withView } from "./tool_view"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -282,6 +283,10 @@ export class MockServer {
   private readonly dialogs: Dialogs
   /** The threads in bypass mode that the user said may be written to. */
   private readonly bypass = new Set<string>()
+  /** The plugins of the user's own that they said yes to. */
+  private readonly used = new Set<string>()
+  /** What a command of the user's own plugin does, once the core let it through; false for what H7's of that name does. */
+  onOwn: (plugin: string, name: string, args: string) => boolean = () => false
   /** The open questions whether to trust a folder, by their id. */
   private readonly picks = new Map<string, string>()
   private readonly threads = new Map<string, Thread>()
@@ -537,6 +542,16 @@ export class MockServer {
   /** A plugin opens a view in the windows on `id`: one this window may not know. */
   openView(id: string, name: string, surface: ViewSurface, tree: ViewNode) {
     for (const c of this.on(id)) this.mountView(c, `${name}#w${c.id}#float`, surface, tree)
+  }
+
+  /** The plugin of a view `openView` opened draws it anew. */
+  drawView(id: string, name: string, tree: ViewNode) {
+    for (const c of this.on(id)) this.redraw(c, `${name}#w${c.id}#float`, tree)
+  }
+
+  /** A plugin puts `text` in the box of the windows on `id` (`Window:Compose`). */
+  compose(id: string, text: string) {
+    for (const c of this.on(id)) this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, session_id: id, piece: { kind: "action", name: "compose", arg: text } })
   }
 
   /** The views of plugins a window has open, by id up to `#w`: floats, splits and screens. */
@@ -1049,6 +1064,8 @@ export class MockServer {
     if (!this.commands.some((one) => one.name === m.name && (one.source === "h7" || one.source === "script"))) return false
     const thread = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     const args = m.args.trim()
+    const own = this.ownCommand(m.name)
+    if (own !== undefined && this.onOwn(own, m.name, args)) return true
     if (c.plugins.command(m.name, args, thread?.info)) return true
     const act = (name: "toast" | "open_session" | "resume", arg?: string) =>
       this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, ...(thread ? { session_id: thread.info.session_id } : {}), piece: { kind: "action", name, ...(arg !== undefined ? { arg } : {}) } })
@@ -1069,6 +1086,7 @@ export class MockServer {
       } else this.play(thread.info.session_id, { kind: "status", model: args.split(" ")[0], mode: thread.info.mode, busy: thread.info.busy })
     } else if (m.name === "tag") act("toast", args === "" ? "no tags" : args.startsWith("-") ? `untagged ${args.slice(1)}` : `tagged ${args}`)
     else if (m.name === "group") act("toast", args === "" ? "grouped by default" : `grouped ${args}`)
+    else if (m.name === "plugin" || m.name === "plugins" || m.name === "dispatch") act("toast", `the mock server has no /${m.name}`)
     else if (!thread.info.chat_id) act("toast", "send a message first: the chat has no id yet")
     else if (m.name === "fork") {
       const { cwd, model, title } = thread.info
@@ -1135,9 +1153,35 @@ export class MockServer {
     }
     const titled = (id: string) => ({ id, title: this.threads.get(id)?.info.title || "a thread without a title", folder: c.sessions.get(id) ?? "" })
     if (m.type === "command.run" && m.name === "wt") return wtRule(m.args.trim(), m.session_id === undefined ? undefined : titled(m.session_id))
-    if (m.type === "view.event") return this.viewRule(c, m)
+    if (m.type === "command.run") {
+      const own = this.ownCommand(m.name)
+      if (own !== undefined) return this.uses(own, `It is to run its command /${m.name}.`, agreed)
+      if (m.name === "dispatch" && !["", "status", "clean"].includes(m.args.trim())) {
+        const { title, folder } = titled(m.session_id!)
+        return { title: "Report a problem with H7?", text: `In the thread\n│ ${title}\nin the folder\n│ ${folder}\n\nYour report:\n│ ${m.args.trim()}`, yes: "Go on", about: `dispatch ${m.session_id} ${m.args.trim()}` }
+      }
+    }
+    if (m.type === "view.event") {
+      const own = ownView(m.view)
+      const no = this.viewRule(c, m)
+      const closes = m.event === "key" && m.node.length === 0 && m.value === "esc"
+      return no ?? (own !== undefined && !closes && c.views.get(m.view)?.surface.kind !== "decoration" ? this.uses(own, "It is to get what is typed and pressed in what it shows.", agreed) : undefined)
+    }
     if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
     return undefined
+  }
+
+  /** The user's own plugin that has `/name`, by the list of commands. */
+  private ownCommand(name: string): string | undefined {
+    const command = this.commands.find((one) => one.runs && one.source === "script" && one.name === name)
+    return command && ownOf(command)
+  }
+
+  /** Asks once for each plugin of the user's own. */
+  private uses(plugin: string, wants: string, agreed: string | undefined): Dialog | undefined {
+    const dialog = pluginDialog(plugin, wants)
+    if (agreed === dialog.about) this.used.add(plugin)
+    return this.used.has(plugin) ? undefined : dialog
   }
 
   /** What the page was told of: why `m` does not pass, if it does not. */
@@ -1164,7 +1208,7 @@ export class MockServer {
     }
     if (m.type === "ui.load" && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     if (m.type === "command.run") {
-      const why = notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined)
+      const why = this.ownCommand(m.name) !== undefined ? undefined : (notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined))
       if (why !== undefined) return no(why)
     }
     if (m.type === "session.send") {
@@ -1194,6 +1238,7 @@ export class MockServer {
     }
     if (m.event === "key" && m.node.length === 0 && m.value === "esc") return undefined
     if (m.view === pickView(c)) return choosesModel(c, m) ? undefined : no("only Esc, or a choice in the list of models")
+    if (ownView(m.view) !== undefined && (shown.surface.kind === "float" || shown.surface.kind === "screen")) return m.event !== "key" || m.node.length > 0 || shown.surface.keys?.includes(String(m.value)) ? undefined : no("the plugin does not take this key")
     const { title = "", cwd = "" } = c.on === undefined ? {} : (this.threads.get(c.on)?.info ?? {})
     return c.plugins.rule(shown, m, { title, folder: cwd })
   }
@@ -1434,6 +1479,12 @@ function notRun(name: string, given: string): string | undefined {
     // It has a rule of its own (`wtRule`): some of it is asked first.
     case "wt":
       return undefined
+    // So has this one.
+    case "dispatch":
+    case "plugins":
+      return undefined
+    case "plugin":
+      return /^(|help|list|info \w[\w.-]*|search( \w[\w.-]*)*)$/.test(args) ? undefined : "plugins are installed, changed and set up in the terminal window only"
     case "backend":
       return args === "" ? undefined : "/backend takes nothing after it here: choose in its list"
     case "usage":

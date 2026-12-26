@@ -1,0 +1,21 @@
+schema = 3
+name = "notes"
+version = "0.5.0"
+description = "Test only: a plugin of the user's own, with a command that opens a float and one that opens a screen"
+authors = ["h7"]
+
+[h7]
+min = "0.5.0"
+
+[services]
+ui = "^2.0"
+input = "^2.0"
+
+[load]
+eager = true
+
+[commands.notes]
+description = "List the notes in a float"
+
+[commands.note]
+description = "Write a note on a screen"

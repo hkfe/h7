@@ -25,6 +25,7 @@ use crate::dialogs::Question;
 
 mod asks;
 mod floats;
+mod plugins;
 mod settings;
 mod text;
 mod threads;
@@ -99,6 +100,8 @@ enum Asked {
     /// Leaves this thread.
     Detach(String),
     Agent,
+    /// The list of commands.
+    Commands,
     /// What the server says of a folder: also whether to trust it.
     Load,
     /// Chooses `id` in the list of agents, float `view` as opened then.
@@ -148,6 +151,8 @@ pub struct Picked {
     folders: Mutex<HashSet<String>>,
     /// The threads in bypass mode that the page may write to, by id.
     bypass: Mutex<HashSet<String>>,
+    /// The plugins of the user's own that the page may use, by name.
+    plugins: Mutex<HashSet<String>>,
 }
 
 impl Picked {
@@ -157,6 +162,10 @@ impl Picked {
 
     fn bypass(&self) -> MutexGuard<'_, HashSet<String>> {
         self.bypass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn plugins(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.plugins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn add(&self, folder: String) {
@@ -188,6 +197,8 @@ pub struct Gate {
     threads: threads::Threads,
     asks: asks::Asks,
     floats: floats::Floats,
+    commands: plugins::Commands,
+    picked: std::sync::Arc<Picked>,
     /// The connection's number in the server, which is the window's.
     window: Option<u64>,
     /// The requests without an answer yet, by id.
@@ -197,9 +208,11 @@ pub struct Gate {
 impl Gate {
     pub fn new(picked: std::sync::Arc<Picked>) -> Gate {
         Gate {
-            threads: threads::Threads::new(picked),
+            threads: threads::Threads::new(picked.clone()),
             asks: asks::Asks::default(),
             floats: floats::Floats::default(),
+            commands: plugins::Commands::default(),
+            picked,
             window: None,
             waiting: HashMap::new(),
         }
@@ -217,6 +230,7 @@ impl Gate {
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
         self.floats.heard(message, answers.as_ref());
+        self.commands.heard(message, answers.as_ref());
     }
 
     /// Whether a new thread may use `folder` on this link.
@@ -277,6 +291,7 @@ impl Gate {
             ClientMessage::SessionOpen { .. } => Asked::Open,
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
+            ClientMessage::CommandsList { .. } => Asked::Commands,
             ClientMessage::UiLoad { .. } => Asked::Load,
             ClientMessage::ViewEvent {
                 view,
@@ -344,6 +359,9 @@ impl Gate {
                 {
                     self.threads.may_write(session_id);
                 }
+                if let Some(plugin) = self.own_plugin(&message) {
+                    self.picked.plugins().insert(plugin.to_owned());
+                }
                 Ok(())
             }
             Ok(Some(_)) => Err((
@@ -352,6 +370,24 @@ impl Gate {
             )),
             Err(Refusal { code, why }) => Err((code, why)),
         }
+    }
+
+    /// The plugin of the user's own that `request` uses.
+    fn own_plugin(&self, request: &ClientMessage) -> Option<&str> {
+        match request {
+            ClientMessage::CommandRun { name, .. } => self.commands.own(name),
+            ClientMessage::ViewEvent { view, .. } => self.floats.own(view),
+            _ => None,
+        }
+    }
+
+    /// Passes a use of `plugin`, one of the user's own, once they said yes
+    /// to it; `wants` is what the page uses it for.
+    fn uses(&self, plugin: &str, wants: &str) -> Ruling {
+        if self.picked.plugins().contains(plugin) {
+            return Ok(None);
+        }
+        plugins::question(plugin, wants)
     }
 
     /// Whether a `/backend` has no answer yet.
@@ -571,6 +607,12 @@ impl Gate {
             } => {
                 on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
+                // One that took over a name of H7's is the user's own too.
+                if let Some(plugin) = self.commands.own(name) {
+                    plugins::arguments(args)?;
+                    let name = text::inline(name, text::FOLDER);
+                    return self.uses(plugin, &format!("It is to run its command /{name}."));
+                }
                 // Two at once, and nobody could say whose list is up.
                 if name == settings::BACKEND && self.backend_waits() {
                     return Err(Refusal::forbidden("the last /backend has no answer yet"));
@@ -595,8 +637,14 @@ impl Gate {
                     kind: *event,
                     value: value.as_ref(),
                 };
-                self.floats
-                    .event(view, &event, threads, self.choice_waits(view))
+                let ruling = (self.floats).event(view, &event, threads, self.choice_waits(view))?;
+                match self.floats.own(view) {
+                    Some(plugin) if !event.closes() => self.uses(
+                        plugin,
+                        "It is to get what is typed and pressed in what it shows.",
+                    ),
+                    _ => Ok(ruling),
+                }
             }
             // Never: they stop the server, watch other clients, drive the
             // plugins, or have had no review of their own.

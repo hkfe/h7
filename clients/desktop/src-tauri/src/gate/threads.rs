@@ -162,6 +162,7 @@ impl Threads {
                 | Asked::Close { .. }
                 | Asked::Backend { .. },
             )
+            | Some(Asked::Commands)
             | None => {}
         }
     }

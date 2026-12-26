@@ -9,6 +9,7 @@ import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
 import { Asks } from "./asks"
+import { isEmpty } from "./attachments"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
 import { Folders } from "./folders"
@@ -59,6 +60,8 @@ export class App {
   pickChat: (() => void) | undefined
   /** A thread a plugin asked to show before the server listed it (`/fork`). */
   private wanted: string | undefined
+  /** `/mode` alone: the list of modes at the foot opens. */
+  readonly modeAsked = new Watch()
   /** What the window says for a moment. */
   readonly tells = new Tells()
   /** The list of models and efforts, while it is open. */
@@ -253,7 +256,15 @@ export class App {
         return this.pickChat?.()
       case "open_session":
         return void (arg && this.openThread(arg))
-      // `compose`, `open_chat` and `open_agent` are asked for only by plugins' views that do not show here; `help` and `quit` are the terminal's.
+      case "compose": {
+        // What the user writes by now is not replaced.
+        const text = arg?.trim() ?? ""
+        if (text === "") return
+        if (isEmpty(this.composer.draft) && !this.composer.editing) this.composer.put({ text, chips: [] })
+        else this.tells.tell("A plugin's text did not go into the box, as something is written there", "warn")
+        return
+      }
+      // `open_chat` and `open_agent` are asked for only by plugins' views that do not show here; `help` and `quit` are the terminal's.
     }
   }
 
