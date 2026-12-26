@@ -9,6 +9,8 @@ pub mod lenient;
 mod lines;
 mod parser;
 pub mod rpc;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use agents::{AgentTree, SpawnRequest};
 pub use event::*;
