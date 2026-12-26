@@ -82,7 +82,10 @@ pub struct SearchSink {
 
 impl SearchSink {
     pub fn new(store: Arc<Store>) -> Arc<SearchSink> {
-        Arc::new(SearchSink { store, pending: AtomicBool::new(false) })
+        Arc::new(SearchSink {
+            store,
+            pending: AtomicBool::new(false),
+        })
     }
 }
 
@@ -156,7 +159,9 @@ impl Search {
 }
 
 fn failed(why: impl ToString) -> SearchError {
-    SearchError::SearchFailed { why: why.to_string() }
+    SearchError::SearchFailed {
+        why: why.to_string(),
+    }
 }
 
 /// `thread` parsed, and on the caller's node.
@@ -165,7 +170,9 @@ fn own(ctx: &CallCtx, thread: &str) -> Result<Address, SearchError> {
         .parse()
         .map_err(|_| SearchError::Other(bad_argument(format!("{thread} is not an address"))))?;
     if !addr.is_within(&ctx.node()) {
-        return Err(SearchError::Other(denied(format!("{addr} is not on this node"))));
+        return Err(SearchError::Other(denied(format!(
+            "{addr} is not on this node"
+        ))));
     }
     Ok(addr)
 }
@@ -182,7 +189,12 @@ impl SearchService<CallCtx> for Search {
     ) -> rt::BoxFuture<'a, Result<s::QueryReply, SearchError>> {
         Box::pin(async move {
             // The store filters by the thread term, so query text cannot widen it.
-            let thread = req.thread.as_deref().map(|t| own(ctx, t)).transpose()?.map(|a| a.to_string());
+            let thread = req
+                .thread
+                .as_deref()
+                .map(|thread| own(ctx, thread))
+                .transpose()?
+                .map(|a| a.to_string());
             let limit = match req.limit.unwrap_or(0) {
                 0 => DEFAULT_LIMIT,
                 n => n.min(MAX_LIMIT),
@@ -190,15 +202,26 @@ impl SearchService<CallCtx> for Search {
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
             let store = Arc::clone(&self.store);
             let text = req.text;
-            let hits = tokio::task::spawn_blocking(move || store.search().search(&text, thread.as_deref(), limit))
-                .await
-                .map_err(failed)?
-                .map_err(failed)?;
+            let hits = tokio::task::spawn_blocking(move || {
+                store.search().search(&text, thread.as_deref(), limit)
+            })
+            .await
+            .map_err(failed)?
+            .map_err(failed)?;
             let node = ctx.node();
             let hits = hits
                 .into_iter()
-                .filter(|h| h.thread.parse::<Address>().is_ok_and(|a| a.is_within(&node)))
-                .map(|h| s::Hit { thread: h.thread, seq: h.seq, kind: h.kind, score: f64::from(h.score) })
+                .filter(|h| {
+                    h.thread
+                        .parse::<Address>()
+                        .is_ok_and(|a| a.is_within(&node))
+                })
+                .map(|h| s::Hit {
+                    thread: h.thread,
+                    seq: h.seq,
+                    kind: h.kind,
+                    score: f64::from(h.score),
+                })
                 .collect();
             Ok(s::QueryReply { hits })
         })
@@ -211,10 +234,12 @@ impl SearchService<CallCtx> for Search {
     ) -> rt::BoxFuture<'a, Result<s::ReindexReply, SearchError>> {
         Box::pin(async move {
             let threads: Vec<Address> = match req.thread.as_deref() {
-                Some(t) => {
-                    let addr = own(ctx, t)?;
+                Some(thread) => {
+                    let addr = own(ctx, thread)?;
                     if !is_thread(&addr) {
-                        return Err(SearchError::Other(bad_argument(format!("{addr} is not a thread"))));
+                        return Err(SearchError::Other(bad_argument(format!(
+                            "{addr} is not a thread"
+                        ))));
                     }
                     vec![addr]
                 }
@@ -233,7 +258,9 @@ impl SearchService<CallCtx> for Search {
             for thread in &threads {
                 self.follower.reset(thread).await.map_err(failed)?;
             }
-            Ok(s::ReindexReply { threads: u32::try_from(threads.len()).unwrap_or(u32::MAX) })
+            Ok(s::ReindexReply {
+                threads: u32::try_from(threads.len()).unwrap_or(u32::MAX),
+            })
         })
     }
 }
