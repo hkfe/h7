@@ -180,6 +180,7 @@ fn an_invalid_mark_resets_its_thread() {
     };
     let mut sub = TreeSub::open(&tree, 1, open, &|_, _| false);
     let b = drain(&mut sub, &tree, 100).pop().unwrap();
+    assert!(!b.full && b.reset_ephemeral && b.live);
     assert_eq!(b.resets, vec![a(T1)]);
     assert_eq!(props(&b).len(), 4);
 }
@@ -239,7 +240,11 @@ fn forgotten_removals_turn_a_resume_into_a_full_resend() {
         resume: true,
     };
     let mut sub = TreeSub::open(&tree, 1, open, &|_, _| true);
-    assert!(drain(&mut sub, &tree, 100)[0].full);
+    let batches = drain(&mut sub, &tree, 100);
+    assert!(batches[0].full);
+    assert!(batches.last().unwrap().live);
+    let total: usize = batches.iter().map(|b| props(b).len()).sum();
+    assert_eq!(total, 1, "only agent/3 is left, sent in full");
 }
 
 #[test]
@@ -261,4 +266,136 @@ fn a_live_subscription_starts_over_when_removals_are_forgotten() {
         props(b.last().unwrap()),
         vec![(T1.into(), "status", Value::from("running"))]
     );
+}
+
+const T2: &str = "h7://you/laptop/thread/2";
+const OUTSIDE: &str = "h7://you/laptop/thread/99";
+
+#[test]
+fn resume_marks_never_name_threads_outside_the_pattern() {
+    let mut tree = resumable_tree();
+    tree.set_position(&a(OUTSIDE), mark(5));
+    let open = TreeOpen {
+        pattern: pat("h7://you/laptop/client/**"),
+        rules: 1,
+        // A mark valid for any thread (genesis-like) and an invalid one.
+        marks: vec![(a(T1), mark(0)), (a(OUTSIDE), mark(9))],
+        resume: true,
+    };
+    let mut sub = TreeSub::open(&tree, 1, open, &|t, _| *t == a(T1));
+    let batches = drain(&mut sub, &tree, 100);
+    let last = batches.last().unwrap();
+    assert!(last.live && !last.full);
+    assert_eq!(last.resets, vec![a(OUTSIDE)]);
+    assert!(
+        batches.iter().all(|b| b.marks.is_empty()),
+        "no log head of a thread that sent nothing under the pattern"
+    );
+}
+
+#[test]
+fn an_invalid_mark_resends_its_threads_tombstones() {
+    let mut tree = resumable_tree();
+    tree.remove(&a(&format!("{T1}/agent/7")), src(T2, 1));
+    tree.set_position(&a(T2), mark(1));
+    let open = TreeOpen {
+        pattern: pat("h7://you/laptop/**"),
+        rules: 1,
+        marks: vec![(a(T1), mark(3)), (a(T2), mark(9))],
+        resume: true,
+    };
+    let mut sub = TreeSub::open(&tree, 1, open, &|t, _| *t == a(T1));
+    let b = drain(&mut sub, &tree, 100).pop().unwrap();
+    assert!(!b.full && b.reset_ephemeral && b.live);
+    assert_eq!(b.resets, vec![a(T2)]);
+    let removed: Vec<&Address> = b
+        .changes
+        .iter()
+        .filter(|c| matches!(c, Change::Removed { .. }))
+        .map(Change::addr)
+        .collect();
+    assert_eq!(removed, vec![&a(&format!("{T1}/agent/7"))]);
+}
+
+#[test]
+fn a_live_batch_follows_a_long_run_of_slots_outside_the_pattern() {
+    let mut tree = StateTree::new(types());
+    let mut sub = TreeSub::open(&tree, 1, fresh("h7://you/laptop/client/**"), &|_, _| true);
+    drain(&mut sub, &tree, 1);
+    // Far more than 16 scans of 4 slots each (page 1).
+    for i in 0..200u64 {
+        let th = format!("h7://you/laptop/thread/{i}");
+        tree.set(&a(&th), "status", "running".into(), src(&th, 1))
+            .unwrap();
+    }
+    tree.set(
+        &a("h7://you/laptop/client/tui-1"),
+        "typing",
+        true.into(),
+        None,
+    )
+    .unwrap();
+    let b = sub.next_batch(&tree, 1).unwrap();
+    assert!(b.live && !b.full);
+    assert_eq!(
+        props(&b),
+        vec![(
+            "h7://you/laptop/client/tui-1".into(),
+            "typing",
+            Value::Bool(true)
+        )]
+    );
+    assert_eq!(sub.next_batch(&tree, 1), None);
+}
+
+#[test]
+fn a_resume_over_an_unchanged_subtree_skips_empty_pages() {
+    let mut tree = StateTree::new(types());
+    for i in 1..=50u64 {
+        let ag = format!("{T1}/agent/{i}");
+        tree.set(&a(&ag), "status", "running".into(), src(T1, i))
+            .unwrap();
+    }
+    tree.set_position(&a(T1), mark(50));
+    let open = TreeOpen {
+        pattern: pat("h7://you/laptop/**"),
+        rules: 1,
+        marks: vec![(a(T1), mark(50))],
+        resume: true,
+    };
+    let mut sub = TreeSub::open(&tree, 1, open, &|_, _| true);
+    let batches = drain(&mut sub, &tree, 2);
+    assert!(batches[0].reset_ephemeral && !batches[0].full);
+    assert!(
+        batches.len() <= 2,
+        "50 unchanged nodes in pages of 2 took {} batches",
+        batches.len()
+    );
+    assert!(batches.iter().all(|b| b.changes.is_empty()));
+    assert!(batches.last().unwrap().live);
+}
+
+#[test]
+fn a_fresh_subscription_starts_over_when_removals_are_forgotten_while_paging() {
+    let mut tree = StateTree::with_tombstones(types(), 1);
+    for i in 0..5u64 {
+        let th = format!("h7://you/laptop/thread/{i}");
+        tree.set(&a(&th), "status", "running".into(), src(&th, 1))
+            .unwrap();
+    }
+    let mut sub = TreeSub::open(&tree, 1, fresh("h7://you/laptop/thread/*"), &|_, _| true);
+    let first = sub.next_batch(&tree, 2).unwrap();
+    assert!(first.full && !first.live);
+    for i in 0..2u64 {
+        let th = format!("h7://you/laptop/thread/{i}");
+        tree.remove(&a(&th), src(&th, 2));
+    }
+    let rest = drain(&mut sub, &tree, 2);
+    let restart = rest
+        .iter()
+        .position(|b| b.full)
+        .expect("the subscription starts over");
+    assert!(rest.last().unwrap().live);
+    let total: usize = rest[restart..].iter().map(|b| props(b).len()).sum();
+    assert_eq!(total, 3, "the three nodes left, sent again in full");
 }

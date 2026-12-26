@@ -80,6 +80,10 @@ pub struct TreeSub {
 /// How many scans of `4 * page` version slots one live batch may take.
 const LIVE_SCANS: usize = 16;
 
+/// How many pages of nodes one initial batch may walk while every page
+/// comes out empty (a resume over an unchanged subtree).
+const EMPTY_PAGES: usize = 16;
+
 impl TreeSub {
     /// Opens a subscription. `rules` is the tree's current rules version;
     /// `valid(thread, mark)` says whether the client's mark is on the
@@ -116,8 +120,10 @@ impl TreeSub {
                     resume = false;
                     break;
                 }
+                // Not `touched`: a thread gets a mark only when it sourced
+                // something sent under the pattern, so marks never leak the
+                // log head of a thread outside it.
                 sub.keep_after.insert(t.clone(), m.seq);
-                sub.touched.insert(t.clone());
             }
         }
         if resume {
@@ -127,9 +133,6 @@ impl TreeSub {
             };
             let mut resets: Vec<Address> = sub.resend.iter().cloned().collect();
             resets.sort();
-            // A reset thread gets a fresh mark even if it sources nothing
-            // visible any more, so the client stops sending the invalid one.
-            sub.touched.extend(resets.iter().cloned());
             header.resets = resets;
             let mut kept: Vec<(&Address, &u64)> = sub.keep_after.iter().collect();
             kept.sort();
@@ -139,9 +142,9 @@ impl TreeSub {
                     .extend(tree.tombstones_since(&sub.pattern, View::Client, t, *seq));
             }
             // Removals driven by a thread the client holds no valid mark
-            // for: resend every kept tombstone of such a thread, like its
-            // properties.
-            let marked = |t: &Address| sub.keep_after.contains_key(t) || sub.resend.contains(t);
+            // for (no mark, or a reset one): resend every kept tombstone of
+            // such a thread, like its properties.
+            let marked = |t: &Address| sub.keep_after.contains_key(t);
             header
                 .changes
                 .extend(tree.tombstones_where(&sub.pattern, View::Client, &|t| !marked(t)));
@@ -220,7 +223,7 @@ impl TreeSub {
     pub fn next_batch(&mut self, tree: &StateTree, page: usize) -> Option<TreeBatch> {
         match &self.phase {
             Phase::Initial { from } => {
-                let from = from.clone();
+                let mut from = from.clone();
                 let (keep_after, resend, resume) = (&self.keep_after, &self.resend, self.resume);
                 let mut keep = |c: &Change| match c.src() {
                     None => true,
@@ -228,13 +231,30 @@ impl TreeSub {
                     Some(s) if resend.contains(&s.thread) => true,
                     Some(s) => keep_after.get(&s.thread).is_none_or(|seq| s.seq > *seq),
                 };
-                let pg = tree.subtree_page(
+                // Walk on past pages that `keep` empties, so a resume over a
+                // large unchanged subtree does not send one empty batch per
+                // page; a page with changes ends the walk, so a batch still
+                // holds at most one page of nodes.
+                let mut pg = tree.subtree_page(
                     &self.pattern,
                     View::Client,
                     from.as_deref(),
                     page,
                     &mut keep,
                 );
+                for _ in 1..EMPTY_PAGES {
+                    if !pg.changes.is_empty() || pg.next.is_none() {
+                        break;
+                    }
+                    from = pg.next.take();
+                    pg = tree.subtree_page(
+                        &self.pattern,
+                        View::Client,
+                        from.as_deref(),
+                        page,
+                        &mut keep,
+                    );
+                }
                 let mut batch = self.pending.take().unwrap_or_default();
                 batch.changes.extend(pg.changes);
                 match pg.next {
@@ -261,7 +281,11 @@ impl TreeSub {
             }
             Phase::Live => {
                 // Keep scanning past slots outside the pattern, so `None`
-                // always means the tree's current version is reached.
+                // always means the tree's current version is reached. This
+                // has no fixed per-call bound: one call may walk every slot
+                // changed since the watermark (each `scan_live` advances it
+                // by at least one slot, so it ends). Accepted for 0.6.0; the
+                // read guard is held for that walk.
                 let (changes, live) = loop {
                     match self.scan_live(tree, page) {
                         Ok((changes, live)) if live || !changes.is_empty() => {
