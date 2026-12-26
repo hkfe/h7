@@ -1,6 +1,6 @@
 // The time source of the SDK's timers: the dialer's backoff, the link's
 // ack timeout, the handshake timeout and the rpc's busy and limit waits.
-// realClock is the platform's; tests pass fakeClock() (@h7/sdk/testing),
+// realClock is the platform's; tests pass fakeClock() (@h7/client/testing),
 // which moves only when told to.
 
 export interface Timer {
