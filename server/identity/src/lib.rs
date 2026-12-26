@@ -2,6 +2,7 @@
 //! `<H7_HOME>/identity`, the keyring of known public keys, and Biscuit
 //! grants.
 
+mod coded;
 mod error;
 mod grant;
 mod keyring;
@@ -9,6 +10,7 @@ mod keys;
 mod limits;
 mod store;
 
+pub use coded::CODES;
 pub use error::IdentityError;
 pub use grant::{
     CONTEXT_PREFIX, GrantError, GrantId, GrantLevel, GrantToken, MAX_BLOCKS, MAX_GRANT_BYTES,

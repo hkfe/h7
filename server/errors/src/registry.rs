@@ -415,6 +415,19 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The folder jail (isolation I1) refuses any path outside the grant's workspace.",
     },
     ErrorSpec {
+        code: Code::new("h7/jail_root"),
+        title: "The workspace folder does not exist",
+        next: "use a path inside the workspace",
+        doc: "The folder jail (isolation I1) needs the workspace root to be an existing folder.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/jail_bad_path"),
+        title: "A path the folder jail cannot use",
+        next: "use a path inside the workspace",
+        doc: "The folder jail (isolation I1) refuses a path it cannot resolve, such as one with \
+              a NUL byte.",
+    },
+    ErrorSpec {
         code: Code::new("h7/read_only"),
         title: "A path is read-only under this grant",
         next: "ask for a grant without read-only",
@@ -865,6 +878,33 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A grant value is too large",
         next: "use a value at most i64::MAX",
         doc: "Grant counters and times are stored as signed 64-bit numbers.",
+    },
+    // Grants (Plan 4, identity/src/grant.rs).
+    ErrorSpec {
+        code: Code::new("h7/grant_unknown_version"),
+        title: "A grant in a format this H7 does not know",
+        next: "ask the owner for a new grant (or update H7 for a newer grant format)",
+        doc: "Each grant block names the format it is written in; this one is newer or other \
+              than any this H7 reads.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_widens"),
+        title: "An attenuation tries to widen the grant",
+        next: "attenuate from the parent's limits",
+        doc: "An attenuated grant may only narrow its parent's limits, never add to them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_owner_changed"),
+        title: "An attenuation changes the grant's owner",
+        next: "use a grant from the receiver's owner",
+        doc: "Every block of a grant names the same owner as the first.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_too_large"),
+        title: "The grant is too large",
+        next: "ask for a grant with fewer attenuation blocks",
+        doc: "Grants have a size and block count limit, so a peer cannot send an unbounded \
+              token.",
     },
     // Vault (Plan 4, warden/src/vault.rs).
     ErrorSpec {

@@ -1647,6 +1647,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "h7-config",
+ "h7-errors",
  "h7-kernel",
  "proptest",
  "serde",
@@ -1933,6 +1934,7 @@ name = "h7-warden"
 version = "0.5.0"
 dependencies = [
  "criterion",
+ "h7-errors",
  "lru",
  "tempfile",
  "thiserror",

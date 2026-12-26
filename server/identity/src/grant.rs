@@ -83,26 +83,58 @@ impl fmt::Debug for GrantToken {
     }
 }
 
+/// Why a grant is refused. Messages carry no code; `code()` returns it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GrantError {
-    #[error("h7/grant_invalid: {0}")]
+    #[error("the grant is not valid: {0}")]
     Invalid(String),
-    #[error(
-        "h7/grant_unknown_version: a block is written in grant format {0:?}, which this H7 does not know"
-    )]
+    #[error("a block is written in grant format {0:?}, which this H7 does not know")]
     UnknownVersion(String),
-    #[error("h7/grant_untrusted: the issuer key is not trusted here")]
+    #[error("the issuer key is not trusted here")]
     Untrusted,
-    #[error("h7/grant_expired: the grant has expired")]
+    #[error("the grant has expired")]
     Expired,
-    #[error("h7/grant_widens: an attenuation may only narrow")]
+    #[error("an attenuation may only narrow")]
     Widens,
-    #[error("h7/grant_owner_changed: a grant's owner never changes")]
+    #[error("a grant's owner never changes")]
     OwnerChanged,
-    #[error("{0}")]
+    /// Transparent: the limits error is the whole message and keeps its own
+    /// code, so an `H7Error` shows it once.
+    #[error(transparent)]
     BadLimits(#[from] LimitsError),
-    #[error("h7/grant_too_large: over {MAX_GRANT_BYTES} bytes or {MAX_BLOCKS} blocks")]
+    #[error("over {MAX_GRANT_BYTES} bytes or {MAX_BLOCKS} blocks")]
     TooLarge,
+}
+
+impl GrantError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            GrantError::Invalid(_) => "h7/grant_invalid",
+            GrantError::UnknownVersion(_) => "h7/grant_unknown_version",
+            GrantError::Untrusted => "h7/grant_untrusted",
+            GrantError::Expired => "h7/grant_expired",
+            GrantError::Widens => "h7/grant_widens",
+            GrantError::OwnerChanged => "h7/grant_owner_changed",
+            GrantError::BadLimits(inner) => inner.code(),
+            GrantError::TooLarge => "h7/grant_too_large",
+        }
+    }
+
+    /// The same wording as the matching `h7_warden::Refusal` where there is
+    /// one (identity cannot depend on the Warden, so the text is repeated).
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            GrantError::Invalid(_) | GrantError::UnknownVersion(_) => {
+                "ask the owner for a new grant (or update H7 for a newer grant format)"
+            }
+            GrantError::Untrusted => "trust the issuing node's key, or ask this node for a grant",
+            GrantError::Expired => "ask the parent thread or the owner for a fresh grant",
+            GrantError::Widens => "attenuate from the parent's limits",
+            GrantError::OwnerChanged => "use a grant from the receiver's owner",
+            GrantError::BadLimits(inner) => inner.next_step(),
+            GrantError::TooLarge => "ask for a grant with fewer attenuation blocks",
+        }
+    }
 }
 
 /// Node keys whose grants this node accepts, by Biscuit root key id.

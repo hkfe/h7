@@ -366,18 +366,43 @@ fn check_private(file: &File, shown: &str) -> Result<usize, VaultError> {
     Ok(usize::try_from(meta.len()).unwrap_or(usize::MAX))
 }
 
+/// Why the vault refused. Messages carry no code; `code()` returns it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
-    #[error("h7/vault_bad_name: {0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
+    #[error("{0:?} must be 1 to 64 of A-Z a-z 0-9 _ - .")]
     BadName(String),
-    #[error("h7/vault_bad_env_key: {0:?}")]
+    #[error("{0:?} is not a valid environment variable name")]
     BadEnvKey(String),
-    #[error("h7/vault_missing: no secret named {0}")]
+    #[error("no secret named {0}")]
     Missing(String),
-    #[error("h7/vault_io: {0}")]
+    #[error("{0}")]
     Io(String),
-    #[error("h7/vault_parse: {0}")]
+    #[error("{0}")]
     Parse(String),
-    #[error("h7/vault_too_open: {0} can be read by other users; chmod 600 it")]
+    #[error("{0} can be read by other users; chmod 600 it")]
     TooOpen(String),
+}
+
+impl VaultError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "h7/vault_bad_name",
+            VaultError::BadEnvKey(_) => "h7/vault_bad_env_key",
+            VaultError::Missing(_) => "h7/vault_missing",
+            VaultError::Io(_) => "h7/vault_io",
+            VaultError::Parse(_) => "h7/vault_parse",
+            VaultError::TooOpen(_) => "h7/vault_too_open",
+        }
+    }
+
+    pub fn next_step(&self) -> &'static str {
+        match self {
+            VaultError::BadName(_) => "use 1 to 64 of A-Z a-z 0-9 _ - . in the secret name",
+            VaultError::BadEnvKey(_) => "use a valid environment variable name",
+            VaultError::Missing(_) => "add the secret to the vault file",
+            VaultError::Io(_) => "check that H7_HOME is writable",
+            VaultError::Parse(_) => "fix the vault file at the line named",
+            VaultError::TooOpen(_) => "chmod 600 the vault file",
+        }
+    }
 }

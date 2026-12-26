@@ -12,6 +12,7 @@ blake3.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 h7-config = { path = "../config" }
+h7-errors.workspace = true
 h7-kernel = { path = "../kernel" }
 serde.workspace = true
 serde_json.workspace = true
