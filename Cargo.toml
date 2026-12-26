@@ -29,6 +29,7 @@ members = [
     "server/statetree",
     "server/store",
     "server/test-support",
+    "server/threads",
     "server/trace",
     "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",

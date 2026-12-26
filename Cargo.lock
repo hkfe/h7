@@ -2112,6 +2112,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-threads"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "dashmap",
+ "h7-backend-contract",
+ "h7-backend-runtime",
+ "h7-config",
+ "h7-errors",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-statetree",
+ "h7-store",
+ "h7-warden",
+ "proptest",
+ "prost",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "h7-trace"
 version = "0.5.0"
 dependencies = [
