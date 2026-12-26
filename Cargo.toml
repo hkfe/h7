@@ -83,6 +83,8 @@ quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 redb = "5"
 regex = "1"
+# HTTP/1.1 with rustls on ring (no native-tls, no system proxy lookup).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
 schemars = "1"
 semver = "1"
@@ -104,6 +106,7 @@ tracing-log = "0.2"
 tracing-opentelemetry = { version = "0.32", default-features = false }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "registry"] }
 unicode-segmentation = "1.12"
+url = "2"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
 walkdir = "2"
