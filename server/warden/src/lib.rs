@@ -18,4 +18,6 @@ pub use cache::SenderCache;
 pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
-pub use vault::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
+pub use vault::{
+    MAX_VAULT_BYTES, RedactedCommand, SecretName, SecretSink, SecretValue, Vault, VaultError,
+};
