@@ -254,7 +254,7 @@ slice, and a suite that runs out of time is red:
 | Suite | What it runs | Slice |
 |---|---|---|
 | `ignores` | `.github/scripts/check_ignores.py`: every `#[ignore]` reads `#[ignore = "nightly"]` | 5 min |
-| `deep` | `cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly` with `PROPTEST_CASES=20000`: every heavy test marked `#[ignore = "nightly"]`, and every property test at depth. Split in hash partitions (`--partition hash:k/n`), one job each | 120 min a partition |
+| `deep` | `cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly` with `PROPTEST_CASES=20000`: every heavy test marked `#[ignore = "nightly"]`, and every property test at depth, and the end-to-end tests of the TS SDK against the real gateway (Bun from `sdk/ts`'s `npm ci`, in `H7_SDK_BUN`). Split in hash partitions (`--partition hash:k/n`), one job each | 120 min a partition |
 | `fuzz` | 6 cargo-fuzz targets a night, rotating by the days since 2026-01-01 (devtools/fuzz/README.md) | 15 min a target |
 
 `.github/scripts/nightly_plan.py` prints the night's plan (fuzz
