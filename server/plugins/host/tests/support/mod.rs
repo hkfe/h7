@@ -131,8 +131,7 @@ impl Gate<Body> for ToolGate {
         env: Envelope<Body>,
         _: Option<(u64, [u8; 32])>,
     ) -> Result<Envelope<Body>, (&'static str, String)> {
-        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) || env.from.kind() == Some("client")
-        {
+        if !matches!(env.kind, Kind::Call | Kind::StreamOpen) || env.from.kind() == Some("client") {
             return Ok(env);
         }
         let Body::Wire(bytes) = &env.payload else {
@@ -241,10 +240,9 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
     let notices = Arc::new(Notices::default());
     let books = Books::default();
     let plugin_notices = PluginNotices::new(notices.clone(), books.clone());
-    let kernel = Kernel::start(
-        KernelConfig::new(store.clone(), gate).with_notices(plugin_notices.clone()),
-    )
-    .unwrap();
+    let kernel =
+        Kernel::start(KernelConfig::new(store.clone(), gate).with_notices(plugin_notices.clone()))
+            .unwrap();
     plugin_notices.attach(kernel.clone());
     let mut specs = BTreeMap::new();
     for n in names {

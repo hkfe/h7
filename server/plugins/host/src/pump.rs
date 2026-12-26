@@ -1,0 +1,349 @@
+//! One tokio task per incarnation: drains the VM's outbox into envelopes.
+//! It never appends. Views go back to the actor through a queue and a
+//! `Wake::Views` letter; timers are incarnation timer letters.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use h7_kernel::error::SendError;
+use h7_kernel::{Address, Body, Ctx, Envelope, Kind, Letter, MsgId};
+use h7_plugins_runtime::error::UNAVAILABLE;
+use h7_plugins_runtime::future::Failure;
+use h7_plugins_runtime::outbox::{CallId, Outgoing};
+use h7_plugins_runtime::rt::{Entry, VmHandle};
+use h7_plugins_runtime::{bridge, exports};
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::plugin::{InvokeReply, InvokeRequest};
+use h7_services_api::rt::{self, ServiceError};
+use prost::Message;
+use tokio::sync::mpsc;
+
+use crate::actor::{Stamped, ViewOut, Wake};
+use crate::books::Books;
+
+/// What each letter the plugin sent waits for, by the letter's id.
+pub(crate) type Pending = Arc<Mutex<HashMap<MsgId, Waiting>>>;
+/// The incoming `plugin.invoke` calls this plugin serves: (caller, call id).
+pub(crate) type Answers = Arc<Mutex<HashMap<CallId, (Address, MsgId)>>>;
+/// Views the pump handed over and the actor has not appended yet.
+pub(crate) type Views = Arc<Mutex<VecDeque<ViewOut>>>;
+
+#[derive(Debug, Clone)]
+pub(crate) enum Waiting {
+    Call(CallId),
+    Stream {
+        id: CallId,
+        to: Address,
+    },
+    Invoke(CallId),
+    Events {
+        service: &'static str,
+        event: &'static str,
+    },
+}
+
+pub(crate) struct PumpParts {
+    pub ctx: Ctx,
+    pub rx: mpsc::Receiver<Outgoing>,
+    pub pending: Pending,
+    pub answers: Answers,
+    pub views: Views,
+    pub vm: VmHandle,
+    pub books: Books,
+    pub name: String,
+    /// The incarnation's stamp: wake letters carry it (design D4).
+    pub inc: u64,
+}
+
+/// Aborts its task on drop.
+pub(crate) struct Pump(tokio::task::JoinHandle<()>);
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Pump {
+    pub(crate) fn start(mut p: PumpParts) -> Pump {
+        Pump(tokio::spawn(async move {
+            while let Some(out) = p.rx.recv().await {
+                p.one(out).await;
+            }
+        }))
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The service actor for a schema service key: `<node>/svc/<key>`.
+pub(crate) fn svc_addr(ctx: &Ctx, key: &str) -> Option<Address> {
+    ctx.addr().node_address().child("svc", key).ok()
+}
+
+/// Another plugin's actor: `<node>/plugin/<name>`.
+pub(crate) fn plugin_addr(ctx: &Ctx, name: &str) -> Option<Address> {
+    ctx.addr().node_address().child("plugin", name).ok()
+}
+
+/// The code a failed send reports (spec 10.2): the gate's own, else
+/// `h7/unavailable`.
+pub(crate) fn code_of(e: &SendError) -> &'static str {
+    match e {
+        SendError::Refused { code, .. } => *code,
+        _ => UNAVAILABLE.as_str(),
+    }
+}
+
+fn call_body(method: &str, args: Vec<u8>) -> Body {
+    Body::wire(
+        Call {
+            target: Some(Target::Method(method.into())),
+            args,
+        }
+        .encode_to_vec(),
+    )
+}
+
+/// A letter from the plugin. `call` and `stream_open` carry its grant (the
+/// shared one, so a renewed grant applies at once).
+pub(crate) fn letter(
+    ctx: &Ctx,
+    kind: Kind,
+    to: Address,
+    body: Body,
+    cause: Option<MsgId>,
+) -> Letter {
+    let mut letter = Envelope::new(kind, ctx.addr().clone(), to, body);
+    if matches!(kind, Kind::Call | Kind::StreamOpen) {
+        letter = letter.with_grant(ctx.grant());
+    }
+    if let Some(c) = cause {
+        letter = letter.caused_by(c);
+    }
+    letter
+}
+
+/// Sends `letter`, waiting out `Busy` (spec 10.1: waiting replaces
+/// refusing) up to `tries` times (`None`: no limit).
+pub(crate) async fn send_waiting(
+    ctx: &Ctx,
+    mut letter: Letter,
+    tries: Option<u32>,
+) -> Result<MsgId, SendError> {
+    let mut left = tries;
+    loop {
+        match ctx.send_letter(letter) {
+            Err(SendError::Busy {
+                retry_after,
+                letter: back,
+            }) if left != Some(0) => {
+                left = left.map(|n| n.saturating_sub(1));
+                tokio::time::sleep(retry_after).await;
+                letter = *back;
+            }
+            other => return other,
+        }
+    }
+}
+
+impl PumpParts {
+    /// Sends, with `waiting` recorded under the letter's id before the
+    /// first try, so a fast reply always finds it (no lock is held across
+    /// the send). A send that fails for good forgets it again.
+    async fn send(&self, letter: Letter, waiting: Option<Waiting>) -> Result<MsgId, SendError> {
+        let id = letter.id;
+        if let Some(w) = waiting {
+            lock(&self.pending).insert(id, w);
+        }
+        let sent = send_waiting(&self.ctx, letter, None).await;
+        if sent.is_err() {
+            lock(&self.pending).remove(&id);
+        }
+        sent
+    }
+
+    fn wake(&self, wake: Wake, after: Duration) {
+        let _ = self.ctx.timer_after(
+            after,
+            Body::local(Stamped {
+                inc: self.inc,
+                wake,
+            }),
+        );
+    }
+
+    /// A call that never left settles the VM's Future with its code.
+    fn failed(&self, id: CallId, code: &str, message: String) {
+        let err = ServiceError::new(code, message, "the plugin's log has the call that failed");
+        let bytes = rt::reply(Err(err)).encode_to_vec();
+        self.vm.post(move |vm| {
+            if let Some(vm) = vm {
+                let _ = vm.run(Entry::Event, |lua| bridge::reply(lua, id, &bytes));
+            }
+        });
+    }
+
+    fn no_route(&self, what: &str) -> String {
+        format!("{} cannot address {what}", self.name)
+    }
+
+    async fn one(&mut self, out: Outgoing) {
+        match out {
+            Outgoing::Call {
+                id,
+                service,
+                method,
+                request,
+            } => {
+                let Some(to) = svc_addr(&self.ctx, service) else {
+                    return self.failed(id, UNAVAILABLE.as_str(), self.no_route(service));
+                };
+                let l = letter(&self.ctx, Kind::Call, to, call_body(method, request), None);
+                if let Err(e) = self.send(l, Some(Waiting::Call(id))).await {
+                    self.failed(id, code_of(&e), e.to_string());
+                }
+            }
+            Outgoing::Open {
+                id,
+                service,
+                method,
+                request,
+            } => {
+                let Some(to) = svc_addr(&self.ctx, service) else {
+                    return self.failed(id, UNAVAILABLE.as_str(), self.no_route(service));
+                };
+                let l = letter(
+                    &self.ctx,
+                    Kind::StreamOpen,
+                    to.clone(),
+                    call_body(method, request),
+                    None,
+                );
+                if let Err(e) = self.send(l, Some(Waiting::Stream { id, to })).await {
+                    self.failed(id, code_of(&e), e.to_string());
+                }
+            }
+            Outgoing::Close { id } => {
+                let open = {
+                    let mut pending = lock(&self.pending);
+                    let m = pending.iter().find_map(|(m, w)| {
+                        matches!(w, Waiting::Stream { id: s, .. } if *s == id).then_some(*m)
+                    });
+                    m.and_then(|m| match pending.remove(&m) {
+                        Some(Waiting::Stream { to, .. }) => Some((m, to)),
+                        _ => None,
+                    })
+                };
+                if let Some((m, to)) = open {
+                    let l = letter(&self.ctx, Kind::Cancel, to, Body::wire(Vec::new()), Some(m));
+                    let _ = send_waiting(&self.ctx, l, None).await;
+                }
+            }
+            Outgoing::Subscribe { service, event } => {
+                let body = call_body("subscribe", event.as_bytes().to_vec());
+                let why = match svc_addr(&self.ctx, service) {
+                    Some(to) => {
+                        let l = letter(&self.ctx, Kind::StreamOpen, to, body, None);
+                        match self.send(l, Some(Waiting::Events { service, event })).await {
+                            Ok(_) => return,
+                            Err(e) => format!("{}: {e}", code_of(&e)),
+                        }
+                    }
+                    None => self.no_route(service),
+                };
+                self.books.with(&self.name, |b| {
+                    b.write(
+                        h7_plugins_runtime::faults::Level::Warn,
+                        &format!("could not subscribe to {service}.{event}: {why}"),
+                    )
+                });
+            }
+            Outgoing::Invoke {
+                id,
+                plugin,
+                function,
+                args,
+                depth,
+            } => {
+                let body = call_body(
+                    "invoke",
+                    InvokeRequest {
+                        function,
+                        args,
+                        depth,
+                    }
+                    .encode_to_vec(),
+                );
+                let (code, message) = match plugin_addr(&self.ctx, &plugin) {
+                    Some(to) => {
+                        let l = letter(&self.ctx, Kind::Call, to, body, None);
+                        match self.send(l, Some(Waiting::Invoke(id))).await {
+                            Ok(_) => return,
+                            Err(e) => (code_of(&e), e.to_string()),
+                        }
+                    }
+                    None => (UNAVAILABLE.as_str(), self.no_route(&plugin)),
+                };
+                let f = Failure {
+                    code: code.to_string(),
+                    message,
+                    next: String::new(),
+                };
+                self.vm.post(move |vm| {
+                    if let Some(vm) = vm {
+                        let _ = vm.run(Entry::Event, |lua| exports::answered(lua, id, Err(f)));
+                    }
+                });
+            }
+            // Only Task 16's dependency check asks for exports.
+            Outgoing::Exports { .. } => {}
+            Outgoing::Timer { id, after } => self.wake(Wake::Timer(id), after),
+            Outgoing::View {
+                surface,
+                title,
+                place,
+                order,
+                tree,
+            } => {
+                // One queue keeps the views in order; a newer view of a
+                // surface replaces the queued one in place (design D3).
+                let v = ViewOut {
+                    surface,
+                    title,
+                    place,
+                    order,
+                    tree,
+                };
+                {
+                    let mut views = lock(&self.views);
+                    match views.iter_mut().find(|q| q.surface == v.surface) {
+                        Some(q) => *q = v,
+                        None => views.push_back(v),
+                    }
+                }
+                self.wake(Wake::Views, Duration::ZERO);
+            }
+            Outgoing::Answer { id, result } => {
+                let Some((from, cause)) = lock(&self.answers).remove(&id) else {
+                    return;
+                };
+                let reply = match result {
+                    Ok(json) => rt::reply(Ok(InvokeReply { result: json }.encode_to_vec())),
+                    Err(e) => rt::reply(Err(ServiceError::new(&e.code, e.message, e.next))),
+                };
+                let l = letter(
+                    &self.ctx,
+                    Kind::Reply,
+                    from,
+                    Body::wire(reply.encode_to_vec()),
+                    Some(cause),
+                );
+                let _ = send_waiting(&self.ctx, l, None).await;
+            }
+        }
+    }
+}

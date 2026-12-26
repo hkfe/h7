@@ -172,7 +172,10 @@ async fn no_view_entry_lands_after_plugins_stopped() {
     // stops appending when it stops (review I2).
     let fx = start(&["flicker"]);
     fx.kernel.ensure(&addr("flicker")).await.unwrap();
-    until("a view", || fx.store.last(&addr("flicker"), "tree.view_set")).await;
+    until("a view", || {
+        fx.store.last(&addr("flicker"), "tree.view_set")
+    })
+    .await;
     for _ in 0..3 {
         fx.kernel
             .router()
@@ -229,10 +232,7 @@ async fn exports_between_plugins_pass_a_real_tool_check_and_wake_a_lazy_library(
     );
     fx.kernel.ensure(&addr("user")).await.unwrap();
     until("user's view", || view_text(&fx, "user")).await;
-    fx.kernel
-        .router()
-        .send(command("user", "ask", ""))
-        .unwrap();
+    fx.kernel.router().send(command("user", "ask", "")).unwrap();
     until("the export's answer in user's view", || {
         view_text(&fx, "user").filter(|t| t == "hi bob")
     })
