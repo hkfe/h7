@@ -122,19 +122,47 @@ LOCK_DIR_RUST = (
 LOCK_DIR = 'echo "H7_LOCK_DIR=$RUNNER_TEMP/h7-locks-backstop" >> "$GITHUB_ENV"'
 
 AFFECTED = """set -euo pipefail
-if [ "$FULL" = true ] || [ "$RUST" != true ]; then
-  packages=all
-else
+touch "$RUNNER_TEMP/files"
+if [ "$EVENT" = pull_request ]; then
   cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
   packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
-  # Rust runs but no crate is affected (a CI file changed): test all.
-  if [ -z "$packages" ]; then packages=all; fi
+  mkdir -p "$RUNNER_TEMP/base"
+  git show HEAD^1:Cargo.toml > "$RUNNER_TEMP/base/Cargo.toml"
+  git show HEAD^1:Cargo.lock > "$RUNNER_TEMP/base/Cargo.lock"
+  legacy="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files" \\
+    --touches h7-server,fake-claude,h7-qa,h7-snap --base "$RUNNER_TEMP/base")"
+else
+  packages=all
+  legacy=true
 fi
+echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
+echo "legacy=$legacy" | tee -a "$GITHUB_OUTPUT\""""
+
+RUST_PACKAGES = """set -euo pipefail
+packages="$AFFECTED"
+if [ "$FULL" = true ] || [ "$RUST" != true ] || [ -z "$packages" ]; then packages=all; fi
 echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
 echo "Rust packages to test: \\`$packages\\`" >> "$GITHUB_STEP_SUMMARY\""""
 
+CLIPPY = """if [ "$OS" = ubuntu-latest ] || [ "$PACKAGES" = all ]; then
+  cargo clippy --locked --workspace --all-targets -- -D warnings
+else
+  read -ra pkgs <<< "$PACKAGES"
+  args=()
+  for pkg in "${pkgs[@]}"; do args+=(-p "$pkg"); done
+  cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
+fi"""
+
 PACKAGES = """read -ra pkgs <<< "$PACKAGES"
-if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+# The release layer's packages (tests/e2e-06) never run here:
+# affected.py leaves them out of a package list, and `all` excludes them.
+if [ "$PACKAGES" = all ]; then
+  if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+  args="--workspace"
+  for pkg in $("$py" .github/scripts/affected.py --release-only); do args="$args --exclude $pkg"; done
+else
+  args="$(printf -- '-p %s ' "${pkgs[@]}")"
+fi
 if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
   args="$args --features h7-server/testkit"
 fi
@@ -214,19 +242,29 @@ JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
         Step("Dependency rules", "python3 scripts/check-deps.py"),
+        Step("Workflow lint", "python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml"),
+    ]),
+    # The layer-1 testing rules: every pull request runs them.
+    Job("test-rules", None, "test-rules", [
+        Step("test-rules", "python3 devtools/test-rules/check.py"),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
-        Step("clippy", "cargo clippy --locked --workspace --all-targets -- -D warnings"),
+        Step("clippy", CLIPPY, env={"OS": "ubuntu-latest"}),
         Step("clippy without discord", "cargo clippy --locked -p h7-server --no-default-features -- -D warnings"),
     ]),
     Job("rust-test", "rust", "rust", [
         Step("Lock dir backstop", LOCK_DIR_RUST),
         # From the `changes` job: the packages to test.
         Step("Affected Rust packages", AFFECTED, ci_job="changes",
-             then='echo "PACKAGES=$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"'),
+             env={"EVENT": '$([ "$FULL" = true ] && echo workflow_dispatch || echo pull_request)'}),
+        Step("Rust packages", RUST_PACKAGES, ci_job="changes",
+             env={"AFFECTED": '$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)'},
+             then='echo "PACKAGES=$(sed -n "s/^packages=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"\n'
+                  'echo "LEGACY=$(sed -n "s/^legacy=//p" "$GITHUB_OUTPUT" | tail -n 1)" >> "$GITHUB_ENV"'),
         Step("Packages", PACKAGES),
-        Step("build", "cargo build --locked -p fake-claude -p h7-server", when='[ "$PACKAGES" != all ]'),
+        Step("build", "cargo build --locked -p fake-claude -p h7-server",
+             when='[ "$PACKAGES" != all ] && [ "$LEGACY" = true ]'),
         Step("Unit tests", UNIT),
         Step("Integration tests", INTEGRATION, run=INTEGRATION_BOX, why=INTEGRATION_WHY, always=True),
     ], setup=NEXTEST_SETUP, env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}),
@@ -265,11 +303,12 @@ JOBS = [
         Step("Goldens", 'node_modules/.bin/bun snap/golden.ts --repeat 2 --out "$RUNNER_TEMP/golden-snap"',
              cwd="clients/tui", env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}, always=True),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
-    # CI runs the first four on the oldest Python (3.10 on Linux, 3.9 on
+    # CI runs the first five on the oldest Python (3.10 on Linux, 3.9 on
     # Windows); the box has 3.12, so those versions stay CI's to check.
     Job("python", "python", "python", [
         Step("h7up", "python -m unittest discover -s tools/h7up -t tools -v"),
         Step("drift", 'python -m unittest discover -s devtools/drift -p "test_*.py" -v'),
+        Step("test-rules", 'python -m unittest discover -s devtools/test-rules -p "test_*.py" -v'),
         Step("The docs generator on the oldest Python", "python -m unittest discover -s devtools/docs -t devtools/docs -v"),
         Step("The plugin handler on the oldest Python, without tomllib",
              'python -m unittest discover -s tools/h7pkg -t tools -p "test_oldest.py" -v'),
@@ -324,7 +363,7 @@ KILL_WHY = "it kills by name, which on the shared box would stop other slots' se
 SKIPPED = {
     "changes": [
         ("set -euo pipefail\n# A rename counts for both paths.", "devbox ci lists the changed files with git"),
-        ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\"", "devbox ci plans with changes.py itself"),
+        ("set -euo pipefail\ntouch \"$RUNNER_TEMP/files\" \"$RUNNER_TEMP/labels\"", "devbox ci plans with changes.py itself"),
     ],
     "rust": [
         ("cargo build --locked -p h7-server -p fake-claude\ncargo build --locked -p h7-server -p fake-claude -p h7-qa",
@@ -356,16 +395,16 @@ SKIPPED = {
 NOT_RUN = [
     ("rust, qa, snap (windows, macos)", "the box is Linux"),
     ("tui, e2e, python (windows)", "the box is Linux"),
-    ("python on its oldest versions", "CI's first four python steps use 3.10 (3.9 on Windows); the box has 3.12"),
+    ("python on its oldest versions", "CI's first five python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),
     ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
-    ("perf", "release-build time budgets, measured on CI's runners"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
     ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
+    ("sdk", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "perf", "plugins"}
+NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins", "sdk"}
 
 
 # ---------------------------------------------------------------- ci.yml
