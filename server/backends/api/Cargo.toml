@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 anthropic.workspace = true
+h7-backend-contract = { path = "../contract" }
 serde_json.workspace = true
 thiserror.workspace = true
 
