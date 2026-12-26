@@ -7,17 +7,32 @@ Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 From the repo root, replace `<target>` in both places with `claude_lines`,
 `lenient_json`, `rules`, `scrub` or one of the h7-backend-contract
 targets: `contract_lines`, `contract_lenient`, `contract_rpc`,
-`contract_event_json`, `contract_agents` and `contract_parser`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
+`contract_event_json`, `contract_agents` and `contract_parser`; or a
+0.6 backend line parser: `codex_lines` and `acp_lines`. The [`--fuzz-dir` option](https://github.com/rust-fuzz/cargo-fuzz/blob/main/src/options/run.rs)
 points at the separate workspace under `devtools/`.
 
 ```
 cargo test -p h7-fuzz-targets --test seeds
+cargo test -p h7-fuzz-targets --test seeds_backends -- --include-ignored
 cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> --fuzz-dir devtools/fuzz
 ```
 
 A prebuilt cargo-fuzz (for example from `taiki-e/install-action`) is a
 musl binary and builds for musl by default, where the sanitizer cannot
 link: add `--target x86_64-unknown-linux-gnu`, as the nightly does.
+
+The backend targets read three header bytes before the stream: how to
+split it (whole, fixed pieces, single bytes, around newlines, random
+pieces), the piece size or seed, and the setup (line limit, an
+oversized first line, parser options). Each checks that the events do
+not depend on the split, that turns start and end in pairs, that
+subagent events follow their spawn, that every warning or error has a
+`h7_backend_contract::codes` code and that each bad or oversized line
+gives exactly one `h7/backend_bad_line` warning.
+Their seeds (`tests/seeds_backends.rs`) are `#[ignore = "nightly"]`:
+the backends' own tests cover the same streams in the PR gate, so only
+the nightly fuzz job, or a local run with `--include-ignored`, writes
+them.
 
 The `trace_*` targets (`trace_tree_root`, `trace_cause_spans`,
 `trace_rotating_log`, `trace_rotating_log_faults`) include
@@ -50,3 +65,25 @@ repository can download it). Download it, triage it as above, and never
 paste it into an issue. A red night on the default branch opens or
 updates the issue "Nightly quality broken" (label `nightly`); a night
 where the fuzzers and the property tests all ran green closes it.
+
+## Kernel targets
+
+The `kernel_*` targets fuzz every h7-kernel decoder, parser and
+validator: `kernel_envelope_proto`, `kernel_log_entry_proto`,
+`kernel_envelope_json`, `kernel_log_entry_json`, `kernel_address_text`,
+`kernel_pattern_text`, `kernel_workspace_text`, `kernel_id_text` and
+`kernel_msgid_gen`. Their checks live in
+[server/kernel/fuzz/checks.rs](../../server/kernel/fuzz/checks.rs). The
+kernel's `tests/hostile_input_props.rs` runs the same checks under
+proptest: a few cases in the PR gate, many in the nightly. Fuzzing itself
+is nightly only. The ignored tests in
+[h7-fuzz-targets/tests/seeds_kernel.rs](../h7-fuzz-targets/tests/seeds_kernel.rs)
+write a seed corpus for each target to `seeds/kernel_<name>/`:
+
+```
+cargo test -p h7-fuzz-targets --test seeds_kernel -- --ignored
+cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-dir devtools/fuzz
+```
+
+A kernel crash reproducer goes in `regressions/kernel_<name>/`, which
+the fuzz job replays; the fix gets a test only for the rule it broke.

@@ -39,6 +39,16 @@ pub enum StoreError {
     Io(#[from] std::io::Error),
 }
 
+/// A file-system step that cannot go on, carried inside an `io::Error` by
+/// the low-level helpers that return `io::Result`.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FsError {
+    #[error("blob path {} has no folder", path.display())]
+    NoFolder { path: PathBuf },
+    #[error("{} is {len} bytes, expected at least {start}", path.display())]
+    ShortFile { path: PathBuf, len: u64, start: u64 },
+}
+
 impl StoreError {
     /// Stable code, `h7/store_*`.
     pub fn code(&self) -> &'static str {
