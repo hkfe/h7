@@ -36,6 +36,7 @@
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -272,11 +273,18 @@ enum Act {
     Pass,
     /// Forward `at` bytes, then end this direction (the reader sees end of
     /// file). Later bytes are read and dropped; the other direction goes on.
-    Eof { at: usize },
+    Eof {
+        at: usize,
+    },
     /// Forward `at` bytes, then close both sockets of the connection.
-    Kill { at: usize },
+    Kill {
+        at: usize,
+    },
     /// Forward `at` bytes, wait `pause`, then go on.
-    Stall { at: usize, pause: Duration },
+    Stall {
+        at: usize,
+        pause: Duration,
+    },
     /// Forward every byte as its own write.
     Bytewise,
 }
@@ -362,8 +370,12 @@ impl Back {
 /// takes the next queued `Plan` (or passes bytes through untouched).
 struct Proxy {
     plans: Arc<Mutex<VecDeque<Plan>>>,
+    /// The controller of the latest `Plan::Chaos` connection (its event log).
+    chaos: CtlSlot,
     task: tokio::task::JoinHandle<()>,
 }
+
+type CtlSlot = Arc<Mutex<Option<ChaosCtl>>>;
 
 impl Drop for Proxy {
     fn drop(&mut self) {
@@ -376,8 +388,16 @@ impl Drop for Proxy {
 impl Proxy {
     fn start(front: Front, back: Back, http: bool) -> Proxy {
         let plans = Arc::new(Mutex::new(VecDeque::new()));
-        let task = tokio::spawn(serve(front, back, http, plans.clone()));
-        Proxy { plans, task }
+        let chaos = CtlSlot::default();
+        let task = tokio::spawn(serve(front, back, http, plans.clone(), chaos.clone()));
+        Proxy { plans, chaos, task }
+    }
+
+    fn last_chaos(&self) -> Option<ChaosCtl> {
+        self.chaos
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn next(&self, plan: Plan) {
@@ -388,7 +408,13 @@ impl Proxy {
     }
 }
 
-async fn serve(front: Front, back: Back, http: bool, plans: Arc<Mutex<VecDeque<Plan>>>) {
+async fn serve(
+    front: Front,
+    back: Back,
+    http: bool,
+    plans: Arc<Mutex<VecDeque<Plan>>>,
+    chaos: CtlSlot,
+) {
     let mut conns = JoinSet::new();
     loop {
         tokio::select! {
@@ -399,14 +425,14 @@ async fn serve(front: Front, back: Back, http: bool, plans: Arc<Mutex<VecDeque<P
                     .unwrap_or_else(PoisonError::into_inner)
                     .pop_front()
                     .unwrap_or(CLEAN);
-                conns.spawn(handle(client, plan, back.clone(), http));
+                conns.spawn(handle(client, plan, back.clone(), http, chaos.clone()));
             }
             Some(_) = conns.join_next(), if !conns.is_empty() => {}
         }
     }
 }
 
-async fn handle(client: (Rd, Wr), plan: Plan, back: Back, http: bool) {
+async fn handle(client: (Rd, Wr), plan: Plan, back: Back, http: bool, chaos: CtlSlot) {
     let (mut cr, cw) = client;
     match plan {
         Plan::DieMidAccept { read } => {
@@ -435,6 +461,7 @@ async fn handle(client: (Rd, Wr), plan: Plan, back: Back, http: bool) {
                 return;
             };
             let ctl = ChaosCtl::new(seed);
+            *chaos.lock().unwrap_or_else(PoisonError::into_inner) = Some(ctl.clone());
             let chaos = ChaosIo::new(tokio::io::join(cr, cw), byte_faults(), Rng::new(seed), &ctl);
             let (cr, cw) = tokio::io::split(chaos);
             let (kill, _) = watch::channel(false);
@@ -532,8 +559,7 @@ async fn apply(
         Act::Pass => return w.write_all(data).await.is_ok(),
         Act::Bytewise => {
             for b in data {
-                if w.write_all(std::slice::from_ref(b)).await.is_err() || w.flush().await.is_err()
-                {
+                if w.write_all(std::slice::from_ref(b)).await.is_err() || w.flush().await.is_err() {
                     return false;
                 }
             }
@@ -640,7 +666,10 @@ impl Rig {
 
     /// Dials through the proxy with `plan` for this connection. The accept
     /// side runs only when the plan reaches the real listener.
-    async fn open(&mut self, plan: Plan) -> (Result<Conn, WireError>, Option<Result<Conn, WireError>>) {
+    async fn open(
+        &mut self,
+        plan: Plan,
+    ) -> (Result<Conn, WireError>, Option<Result<Conn, WireError>>) {
         self.proxy.next(plan);
         if plan.reaches_listener() {
             let listener = self.listener.as_mut().expect("the rig has a listener");
@@ -733,7 +762,14 @@ async fn cut(rig: &mut Rig, dir: Dir, sizes: &[usize], act: Act, want: Want) -> 
 
 /// Sends `sizes` one way, stalled by `pause` at byte `at`, read with a
 /// `patience` timeout per recv: all must arrive, whole and in order.
-async fn stall(rig: &mut Rig, dir: Dir, sizes: &[usize], at: usize, pause: Duration, patience: Duration) -> usize {
+async fn stall(
+    rig: &mut Rig,
+    dir: Dir,
+    sizes: &[usize],
+    at: usize,
+    pause: Duration,
+    patience: Duration,
+) -> usize {
     let (d, a) = rig.pair(through(dir, Act::Stall { at, pause })).await;
     let (mut s, mut r) = sender_reader(dir, d, a);
     let envs = batch(sizes);
@@ -765,7 +801,10 @@ async fn dial_dies(rig: &mut Rig, plan: Plan) {
             coded(&e);
         }
         Ok(mut c) => {
-            assert!(is_pipe(rig.via), "a ws dial must not survive a dead upgrade");
+            assert!(
+                is_pipe(rig.via),
+                "a ws dial must not survive a dead upgrade"
+            );
             let _ = send_until_error(&mut c.tx, &batch(&[16])).await;
             let (got, _end) = read_to_end(&mut c.rx, &[]).await;
             assert_eq!(got, 0);
@@ -773,11 +812,51 @@ async fn dial_dies(rig: &mut Rig, plan: Plan) {
     }
 }
 
+/// Reads until the end like `read_to_end`, counting into `got` as it goes.
+async fn read_counting(rx: &mut Box<dyn EnvelopeRx>, want: &[Envelope], got: &AtomicUsize) -> End {
+    loop {
+        let i = got.load(Ordering::Relaxed);
+        match rx.recv().await {
+            Ok(Some(e)) => {
+                assert!(
+                    i < want.len(),
+                    "an extra envelope arrived after all {}",
+                    want.len()
+                );
+                assert!(same(&e, &want[i]), "envelope {i} is wrong");
+                got.store(i + 1, Ordering::Relaxed);
+            }
+            Ok(None) => return End::Clean,
+            Err(e) => return End::Failed(coded(&e)),
+        }
+    }
+}
+
+/// Sends like `send_until_error`, counting into `sent`, then closes.
+async fn send_counting(tx: &mut Box<dyn EnvelopeTx>, envs: &[Envelope], sent: &AtomicUsize) {
+    for e in envs {
+        if let Err(err) = tx.send(e.clone()).await {
+            coded(&err);
+            break;
+        }
+        sent.fetch_add(1, Ordering::Relaxed);
+    }
+    sent.fetch_add(1000, Ordering::Relaxed);
+    if let Err(e) = tx.close().await {
+        coded(&e);
+    }
+    sent.fetch_add(1000, Ordering::Relaxed);
+}
+
 /// `ChaosIo` on the dialer's socket: both ways, every envelope that
 /// arrives is the next one sent, whole; then the stream ends cleanly or
 /// with a coded error.
 async fn byte_chaos(rig: &mut Rig, seed: u64, sizes: &[usize]) {
-    let (d, a) = rig.open(Plan::Chaos { seed }).await;
+    let opened = tokio::time::timeout(WATCHDOG, rig.open(Plan::Chaos { seed })).await;
+    let Ok((d, a)) = opened else {
+        let report = rig.proxy.last_chaos().map(|c| c.report("open stuck"));
+        panic!("byte chaos: dial and accept still running after {WATCHDOG:?}\n{report:?}");
+    };
     let (d, a) = match (d, a) {
         (Ok(d), Some(Ok(a))) => (d, a),
         (d, a) => {
@@ -805,23 +884,30 @@ async fn byte_chaos(rig: &mut Rig, seed: u64, sizes: &[usize]) {
         guard: _a_guard,
         ..
     } = a;
-    let ((), (up_got, _), (), (down_got, _)) = tokio::join!(
-        async {
-            send_until_error(&mut d_tx, &up).await;
-            if let Err(e) = d_tx.close().await {
-                coded(&e);
-            }
-        },
-        read_to_end(&mut a_rx, &up),
-        async {
-            send_until_error(&mut a_tx, &down).await;
-            if let Err(e) = a_tx.close().await {
-                coded(&e);
-            }
-        },
-        read_to_end(&mut d_rx, &down),
-    );
-    assert!(up_got <= up.len() && down_got <= down.len());
+    // Progress, for the report when something hangs: sent counts gain
+    // 1000 when sending stopped and 1000 more when the close returned.
+    let counts: [AtomicUsize; 4] = Default::default();
+    let [up_sent, up_got, down_sent, down_got] = &counts;
+    let work = async {
+        tokio::join!(
+            send_counting(&mut d_tx, &up, up_sent),
+            read_counting(&mut a_rx, &up, up_got),
+            send_counting(&mut a_tx, &down, down_sent),
+            read_counting(&mut d_rx, &down, down_got),
+        )
+    };
+    if tokio::time::timeout(WATCHDOG, work).await.is_err() {
+        let report = rig.proxy.last_chaos().map(|c| c.report("exchange stuck"));
+        panic!(
+            "byte chaos stuck: up sent {} got {}, down sent {} got {} (of {})\n{}",
+            up_sent.load(Ordering::Relaxed),
+            up_got.load(Ordering::Relaxed),
+            down_sent.load(Ordering::Relaxed),
+            down_got.load(Ordering::Relaxed),
+            sizes.len(),
+            report.unwrap_or_default()
+        );
+    }
 }
 
 /// The real listener goes away while a dial waits in its backlog (never
@@ -847,7 +933,11 @@ async fn listener_dies_with_a_dial_queued(rig: &mut Rig) {
 /// Offsets inside the last frame of `ends`: (its first byte, its end).
 fn last_frame(ends: &[usize]) -> (usize, usize) {
     let end = *ends.last().unwrap();
-    let start = if ends.len() > 1 { ends[ends.len() - 2] } else { 0 };
+    let start = if ends.len() > 1 {
+        ends[ends.len() - 2]
+    } else {
+        0
+    };
     (start, end)
 }
 
@@ -892,7 +982,14 @@ async fn truncated_inside_the_length_prefix_then_eof() {
                 }
             }
             // Before the very first byte of a frame: a clean end.
-            cut(rig, dir, &[40], Act::Eof { at: 0 }, Want::ExactlyThenClean(0)).await;
+            cut(
+                rig,
+                dir,
+                &[40],
+                Act::Eof { at: 0 },
+                Want::ExactlyThenClean(0),
+            )
+            .await;
         })
     })
     .await;
@@ -909,7 +1006,16 @@ async fn truncated_inside_a_body_then_eof() {
                 cut(rig, dir, &sizes, Act::Eof { at }, Want::Exactly(2)).await;
             }
             // Inside the middle frame: only the first arrives.
-            cut(rig, dir, &sizes, Act::Eof { at: ends[0] + 35_000 }, Want::Exactly(1)).await;
+            cut(
+                rig,
+                dir,
+                &sizes,
+                Act::Eof {
+                    at: ends[0] + 35_000,
+                },
+                Want::Exactly(1),
+            )
+            .await;
         })
     })
     .await;
@@ -921,7 +1027,14 @@ async fn a_half_close_at_a_frame_boundary_reads_as_the_end_and_the_other_way_liv
         Box::pin(async move {
             let sizes = [40, 3000, 100];
             let ends = frame_ends(rig.via, dir, &batch(&sizes));
-            let (mut s, mut r) = cut(rig, dir, &sizes, Act::Eof { at: ends[1] }, Want::ExactlyThenClean(2)).await;
+            let (mut s, mut r) = cut(
+                rig,
+                dir,
+                &sizes,
+                Act::Eof { at: ends[1] },
+                Want::ExactlyThenClean(2),
+            )
+            .await;
             // The reverse direction is untouched. A Unix socket half-closes,
             // so the reader can still talk. WebSocket has no half-close: an
             // end of stream without a Close frame ends the whole socket for
@@ -1000,7 +1113,15 @@ async fn a_dial_to_a_listener_that_dies_mid_accept() {
                     (Act::Pass, Act::Kill { at: 60 }),
                     (Act::Eof { at: 30 }, Act::Pass),
                 ] {
-                    dial_dies(rig, Plan::Through { up, down, raw: true }).await;
+                    dial_dies(
+                        rig,
+                        Plan::Through {
+                            up,
+                            down,
+                            raw: true,
+                        },
+                    )
+                    .await;
                     rig.clean_exchange(10).await;
                 }
             }
@@ -1042,8 +1163,9 @@ async fn seeded_byte_chaos_between_real_transports() {
                 .collect();
             let what = format!("seed {seed} {via:?} connection {i} (seed {conn_seed}) {sizes:?}");
             let _trail = Trail(what.clone());
-            watchdog(&what, byte_chaos(&mut rig, conn_seed, &sizes)).await;
-            watchdog(&what, rig.clean_exchange(if i % 10 == 0 { 1000 } else { 50 })).await;
+            byte_chaos(&mut rig, conn_seed, &sizes).await;
+            let n = if i % 10 == 0 { 1000 } else { 50 };
+            watchdog(&format!("{what}: clean exchange"), rig.clean_exchange(n)).await;
         }
     }
 }
@@ -1141,31 +1263,46 @@ impl Quic {
     }
 }
 
+/// How long a QUIC end may take to notice that its peer died. A dying
+/// end sends one CONNECTION_CLOSE, which can be lost (behind an 8 MiB
+/// burst on loopback); then only the 30 s idle timeout (`tls::transport`)
+/// ends the connection, as for a peer whose process was killed.
+const QUIC_DEAD_PEER: Duration = Duration::from_secs(40);
+
 /// One end dies (every handle dropped) right after the first envelope,
 /// while an 8 MiB frame is on its way: the reader gets a whole prefix and
-/// then the end; the sender stops with a code at worst.
-async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) {
-    let (d, a) = q.pair().await;
+/// then the end; the sender stops with a code at worst. Returns how long
+/// the surviving end took to finish.
+async fn quic_kill(q: &mut Quic, dir: Dir, kill_sender: bool) -> Duration {
+    let (d, a) = watchdog("quic pair", q.pair()).await;
     let (mut s, mut r) = sender_reader(dir, d, a);
     let envs = batch(&[1000, BIG, 50]);
+    let what = format!("quic kill {dir:?} sender={kill_sender}");
+    let started;
     if kill_sender {
         let to_send = envs.clone();
         let sender = tokio::spawn(async move {
             send_until_error(&mut s.tx, &to_send).await;
             std::future::pending::<()>().await;
         });
-        read_all(&mut r.rx, &envs[..1]).await;
+        watchdog(&what, read_all(&mut r.rx, &envs[..1])).await;
         sender.abort();
-        let (got, _end) = read_to_end(&mut r.rx, &envs[1..]).await;
+        started = Instant::now();
+        let ended = tokio::time::timeout(QUIC_DEAD_PEER, read_to_end(&mut r.rx, &envs[1..])).await;
+        let (got, _end) = ended.unwrap_or_else(|_| panic!("{what}: the reader never saw the end"));
         assert!(got <= 2);
     } else {
         let reader = tokio::spawn(async move {
             read_all(&mut r.rx, &envs[..1]).await;
             drop(r);
         });
-        send_until_error(&mut s.tx, &batch(&[1000, BIG, 50, BIG])).await;
-        reader.await.unwrap();
+        watchdog(&what, reader).await.unwrap();
+        started = Instant::now();
+        let more = batch(&[1000, BIG, 50, BIG]);
+        let sent = tokio::time::timeout(QUIC_DEAD_PEER, send_until_error(&mut s.tx, &more)).await;
+        sent.unwrap_or_else(|_| panic!("{what}: the sender never stopped"));
     }
+    started.elapsed()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1174,8 +1311,9 @@ async fn quic_an_end_killed_during_an_8_mib_frame() {
     for dir in [Dir::Up, Dir::Down] {
         for kill_sender in [true, false] {
             let what = format!("quic kill {dir:?} sender={kill_sender}");
-            watchdog(&what, quic_kill(&mut q, dir, kill_sender)).await;
-            watchdog(&what, q.clean_exchange(1000)).await;
+            let took = quic_kill(&mut q, dir, kill_sender).await;
+            eprintln!("{what}: the other end finished {took:?} after the kill");
+            watchdog(&format!("{what}: clean exchange"), q.clean_exchange(1000)).await;
         }
     }
 }
@@ -1343,19 +1481,35 @@ fn random_size(rng: &mut Rng) -> usize {
 /// One random fault.
 #[derive(Debug)]
 enum Pick {
-    Truncate { at: usize },
+    Truncate {
+        at: usize,
+    },
     HalfClose,
-    Kill { at: usize },
-    Stall { at: usize, pause: Duration, patience: Duration },
-    Bytewise { sizes: Vec<usize> },
+    Kill {
+        at: usize,
+    },
+    Stall {
+        at: usize,
+        pause: Duration,
+        patience: Duration,
+    },
+    Bytewise {
+        sizes: Vec<usize>,
+    },
     DiesMidAccept(Plan),
     ListenerDies,
-    ByteChaos { seed: u64 },
+    ByteChaos {
+        seed: u64,
+    },
 }
 
 /// One random fault on `rig`, then a clean exchange on a new dial.
 async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
-    let dir = if below(rng, 2) == 0 { Dir::Up } else { Dir::Down };
+    let dir = if below(rng, 2) == 0 {
+        Dir::Up
+    } else {
+        Dir::Down
+    };
     let n = between(rng, 1, 5);
     let sizes: Vec<usize> = (0..n).map(|_| random_size(rng)).collect();
     let ends = frame_ends(rig.via, dir, &batch(&sizes));
@@ -1375,7 +1529,9 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
             patience: Duration::from_millis(between(rng, 10, 300) as u64),
         },
         65..72 => Pick::Bytewise {
-            sizes: (0..between(rng, 1, 8)).map(|_| between(rng, 1, 4096)).collect(),
+            sizes: (0..between(rng, 1, 8))
+                .map(|_| between(rng, 1, 4096))
+                .collect(),
         },
         72..88 => Pick::ByteChaos {
             seed: rng.next_u64(),
@@ -1474,14 +1630,22 @@ async fn random_faults_soak() {
         let mut q = Quic::new().await;
         let mut i = 0;
         while Instant::now() < deadline {
-            let dir = if below(&mut rng, 2) == 0 { Dir::Up } else { Dir::Down };
+            let dir = if below(&mut rng, 2) == 0 {
+                Dir::Up
+            } else {
+                Dir::Down
+            };
             let pick = below(&mut rng, 3);
             let what = format!("seed {seed} quic iteration {i}: {dir:?} pick {pick}");
             let _trail = Trail(what.clone());
             let fut = async {
                 match pick {
-                    0 => quic_kill(&mut q, dir, true).await,
-                    1 => quic_kill(&mut q, dir, false).await,
+                    0 => {
+                        quic_kill(&mut q, dir, true).await;
+                    }
+                    1 => {
+                        quic_kill(&mut q, dir, false).await;
+                    }
                     _ => {
                         let mut d = q.dialer.dial(&q.target).await.unwrap();
                         drop(q.listener.take());
@@ -1493,7 +1657,10 @@ async fn random_faults_soak() {
                 }
                 q.clean_exchange(if i % 25 == 0 { 1000 } else { 100 }).await;
             };
-            if tokio::time::timeout(WATCHDOG * 3, fut).await.is_err() {
+            if tokio::time::timeout(QUIC_DEAD_PEER + WATCHDOG * 2, fut)
+                .await
+                .is_err()
+            {
                 panic!("{what}: hung");
             }
             i += 1;
