@@ -379,6 +379,8 @@ NO_JOB = [
     "devtools/bench/*",
     # Bench baselines: the nightly benches compare against them (layer 2).
     "bench/*",
+    # ASan/TSan suppressions and runner: nightly-deep.yml runs them.
+    "devtools/sanitizers/*",
     *SPIKE,
     *RELEASE_LAYER,
 ]
