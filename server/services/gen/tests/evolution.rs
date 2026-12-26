@@ -177,6 +177,32 @@ fn random_case(seed: u64) -> Result<(), String> {
     Ok(())
 }
 
+/// The random cases are not vacuous: every edit kind shows up, and a fair
+/// share of new-writer payloads reach the old reader as unknown fields.
+#[test]
+fn random_cases_cover_every_edit_and_reach_unknown_fields() {
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut payloads, mut unknown) = (0, 0);
+    for seed in 0..300 {
+        let mut rng = Rng::new(seed);
+        let (s1, s2, edits) = random::evolution(&mut rng, random::ALLOWED);
+        seen.extend(edits.iter().map(|e| format!("{e:?}")));
+        let (v1, v2) = evolve(&s1.files("1.0.0"), &s2.files("1.1.0")).unwrap();
+        for name in s1.messages() {
+            let w = random_message(&mut rng, &v2.message(&name), 0);
+            let r =
+                DynamicMessage::decode(v1.message(&name), w.encode_to_vec().as_slice()).unwrap();
+            payloads += 1;
+            unknown += usize::from(has_unknown(&r));
+        }
+    }
+    assert_eq!(seen.len(), random::ALLOWED.len(), "{seen:?}");
+    assert!(
+        unknown * 5 > payloads,
+        "only {unknown} of {payloads} payloads reach an unknown field"
+    );
+}
+
 #[test]
 fn new_fields_read_as_null_empty_list_or_empty_map() {
     let (v1, v2) = hand();
@@ -328,8 +354,8 @@ fn negative_zero_in_a_plain_double_is_dropped_by_rust_re_encoders() {
 #[test]
 fn generated_types_are_current() {
     let (v1, v2) = hand();
-    common::golden("evolution/gen/v1.rs", &prost_source(&v1, "v1"));
-    common::golden("evolution/gen/v2.rs", &prost_source(&v2, "v2"));
+    common::golden("evolution/gen/v1.rs", &prost_source(v1, "v1"));
+    common::golden("evolution/gen/v2.rs", &prost_source(v2, "v2"));
 }
 
 /// Finding: prost generated types drop unknown fields. An old reader built on
