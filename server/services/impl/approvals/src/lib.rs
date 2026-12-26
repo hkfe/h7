@@ -1,7 +1,7 @@
 //! The approvals service: approval rules as a log at the service's own
 //! address, folded when read. The gate that applies them is Plan 9's.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use h7_kernel::MsgId;
@@ -14,6 +14,7 @@ use h7_services_host::{CallCtx, Hosted};
 use h7_store::Store;
 use h7_store::frame::StoredEntry;
 use prost::Message;
+use tokio::sync::Mutex;
 
 const ADDED: &str = "approvals.rule_added";
 const REMOVED: &str = "approvals.rule_removed";
@@ -24,18 +25,28 @@ const FOLDED: &str = "approvals/rules";
 /// `ctx.service()` is the state.
 pub struct Approvals {
     store: Arc<Store>,
+    /// Held across the read and the append of `add_rule` and `remove_rule`,
+    /// so two calls at once cannot both miss the dedupe (two equal rules) or
+    /// both see a rule present (two `removed: true` for one rule).
+    writes: Mutex<()>,
 }
 
 impl Approvals {
     pub fn new(store: Arc<Store>) -> Approvals {
-        Approvals { store }
+        Approvals {
+            store,
+            writes: Mutex::new(()),
+        }
     }
 
     /// Folded onto the value kept in redb, so Plan 9's gate (which reads
     /// `rules_for` before every approval) costs only the new entries, however
     /// long the log has grown.
     async fn rules(&self, ctx: &CallCtx) -> Result<Vec<a::Rule>, ApprovalsError> {
-        Ok(folded(&self.store, ctx.service(), FOLDED, apply).await.map_err(ApprovalsError::Other)?.rules)
+        Ok(folded(&self.store, ctx.service(), FOLDED, apply)
+            .await
+            .map_err(ApprovalsError::Other)?
+            .rules)
     }
 }
 
@@ -54,7 +65,10 @@ pub fn apply(state: &mut a::ListRulesReply, e: &StoredEntry) {
     let rules = &mut state.rules;
     match e.entry.kind.as_str() {
         ADDED => {
-            if let Some(rule) = a::RuleAddedEvent::decode(e.entry.payload.as_ref()).ok().and_then(|ev| ev.rule) {
+            if let Some(rule) = a::RuleAddedEvent::decode(e.entry.payload.as_ref())
+                .ok()
+                .and_then(|ev| ev.rule)
+            {
                 rules.push(rule);
             }
         }
@@ -69,18 +83,53 @@ pub fn apply(state: &mut a::ListRulesReply, e: &StoredEntry) {
 
 /// True when the rule is global, or `folder` is the rule's folder or below
 /// it (whole path parts are compared, so `/a/proj` does not cover `/a/project`).
+///
+/// Both sides are compared tidied (see [`tidy`]) and, on Windows, where
+/// paths ignore case, lowercased: a rule for `C:\Proj` covers `c:\proj\src`.
 pub fn applies(rule: &a::Rule, folder: &Path) -> bool {
-    rule.folder.as_deref().is_none_or(|f| folder.starts_with(f))
+    rule.folder
+        .as_deref()
+        .is_none_or(|f| compared(folder).starts_with(compared(Path::new(f))))
+}
+
+/// A folder in the form rules keep it: its parts joined again, so a trailing
+/// separator or a `.` part does not make it a different folder.
+pub fn tidy(folder: &Path) -> PathBuf {
+    folder.components().collect()
+}
+
+/// The form folders are compared in: tidied, and lowercased on Windows.
+fn compared(folder: &Path) -> PathBuf {
+    let t = tidy(folder);
+    if cfg!(windows) {
+        PathBuf::from(t.to_string_lossy().to_lowercase())
+    } else {
+        t
+    }
+}
+
+/// True when two rule folders name the same folder (both global, or equal
+/// once compared as [`applies`] does).
+fn same_folder(x: Option<&str>, y: Option<&str>) -> bool {
+    match (x, y) {
+        (None, None) => true,
+        (Some(x), Some(y)) => compared(Path::new(x)) == compared(Path::new(y)),
+        _ => false,
+    }
 }
 
 /// How specific a rule is: 0 for a global rule, else one more than the
 /// number of parts in its folder.
 fn depth(rule: &a::Rule) -> usize {
-    rule.folder.as_deref().map_or(0, |f| Path::new(f).components().count() + 1)
+    rule.folder
+        .as_deref()
+        .map_or(0, |f| Path::new(f).components().count() + 1)
 }
 
 fn bad(why: &str) -> ApprovalsError {
-    ApprovalsError::ApprovalsBadRule { why: why.to_owned() }
+    ApprovalsError::ApprovalsBadRule {
+        why: why.to_owned(),
+    }
 }
 
 fn check(req: &a::AddRuleRequest) -> Result<(), ApprovalsError> {
@@ -103,7 +152,11 @@ fn check(req: &a::AddRuleRequest) -> Result<(), ApprovalsError> {
 }
 
 impl ApprovalsService<CallCtx> for Approvals {
-    fn list_rules<'a>(&'a self, ctx: &'a CallCtx, req: a::ListRulesRequest) -> rt::BoxFuture<'a, Result<a::ListRulesReply, ApprovalsError>> {
+    fn list_rules<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: a::ListRulesRequest,
+    ) -> rt::BoxFuture<'a, Result<a::ListRulesReply, ApprovalsError>> {
         Box::pin(async move {
             let mut rules = self.rules(ctx).await?;
             if let Some(folder) = req.folder.as_deref() {
@@ -113,10 +166,19 @@ impl ApprovalsService<CallCtx> for Approvals {
         })
     }
 
-    fn rules_for<'a>(&'a self, ctx: &'a CallCtx, req: a::RulesForRequest) -> rt::BoxFuture<'a, Result<a::RulesForReply, ApprovalsError>> {
+    fn rules_for<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: a::RulesForRequest,
+    ) -> rt::BoxFuture<'a, Result<a::RulesForReply, ApprovalsError>> {
         Box::pin(async move {
             let folder = Path::new(&req.folder);
-            let mut rules: Vec<a::Rule> = self.rules(ctx).await?.into_iter().filter(|r| applies(r, folder)).collect();
+            let mut rules: Vec<a::Rule> = self
+                .rules(ctx)
+                .await?
+                .into_iter()
+                .filter(|r| applies(r, folder))
+                .collect();
             // Newest first among rules of one depth, then most specific folder
             // first and global rules last (the sort is stable).
             rules.reverse();
@@ -125,27 +187,76 @@ impl ApprovalsService<CallCtx> for Approvals {
         })
     }
 
-    fn add_rule<'a>(&'a self, ctx: &'a CallCtx, req: a::AddRuleRequest) -> rt::BoxFuture<'a, Result<a::AddRuleReply, ApprovalsError>> {
+    fn add_rule<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: a::AddRuleRequest,
+    ) -> rt::BoxFuture<'a, Result<a::AddRuleReply, ApprovalsError>> {
         Box::pin(async move {
             check(&req)?;
+            let folder = req
+                .folder
+                .as_deref()
+                .map(|f| tidy(Path::new(f)).to_string_lossy().into_owned());
+            let _write = self.writes.lock().await;
             // A repeat ("don't ask again" twice) returns the rule already kept
             // and does not grow the log.
             let kept = self.rules(ctx).await?;
-            if let Some(rule) = kept.into_iter().find(|r| r.tool == req.tool && r.pattern == req.pattern && r.decision == req.decision && r.folder == req.folder) {
+            if let Some(rule) = kept.into_iter().find(|r| {
+                r.tool == req.tool
+                    && r.pattern == req.pattern
+                    && r.decision == req.decision
+                    && same_folder(r.folder.as_deref(), folder.as_deref())
+            }) {
                 return Ok(a::AddRuleReply { rule: Some(rule) });
             }
-            let rule = a::Rule { id: MsgId::generate().to_string(), tool: req.tool, pattern: req.pattern, decision: req.decision, folder: req.folder, created_ms: ctx.now_ms(), by: ctx.caller().to_string() };
-            append_event(&self.store, ctx.service(), ctx.caller(), ADDED, &a::RuleAddedEvent { rule: Some(rule.clone()) }, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(ApprovalsError::Other)?;
+            let rule = a::Rule {
+                id: MsgId::generate().to_string(),
+                tool: req.tool,
+                pattern: req.pattern,
+                decision: req.decision,
+                folder,
+                created_ms: ctx.now_ms(),
+                by: ctx.caller().to_string(),
+            };
+            append_event(
+                &self.store,
+                ctx.service(),
+                ctx.caller(),
+                ADDED,
+                &a::RuleAddedEvent {
+                    rule: Some(rule.clone()),
+                },
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(ApprovalsError::Other)?;
             Ok(a::AddRuleReply { rule: Some(rule) })
         })
     }
 
-    fn remove_rule<'a>(&'a self, ctx: &'a CallCtx, req: a::RemoveRuleRequest) -> rt::BoxFuture<'a, Result<a::RemoveRuleReply, ApprovalsError>> {
+    fn remove_rule<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: a::RemoveRuleRequest,
+    ) -> rt::BoxFuture<'a, Result<a::RemoveRuleReply, ApprovalsError>> {
         Box::pin(async move {
+            let _write = self.writes.lock().await;
             if !self.rules(ctx).await?.iter().any(|r| r.id == req.id) {
                 return Ok(a::RemoveRuleReply { removed: false });
             }
-            append_event(&self.store, ctx.service(), ctx.caller(), REMOVED, &a::RuleRemovedEvent { id: req.id }, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(ApprovalsError::Other)?;
+            append_event(
+                &self.store,
+                ctx.service(),
+                ctx.caller(),
+                REMOVED,
+                &a::RuleRemovedEvent { id: req.id },
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(ApprovalsError::Other)?;
             Ok(a::RemoveRuleReply { removed: true })
         })
     }
@@ -156,7 +267,12 @@ impl Hosted for Approvals {
         "approvals"
     }
 
-    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         approvals::dispatch(self, ctx, method, args)
     }
 }

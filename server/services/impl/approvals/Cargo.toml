@@ -13,8 +13,10 @@ h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }
 h7-store = { path = "../../../store" }
 prost.workspace = true
+tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
+futures-util.workspace = true
 h7-identity = { path = "../../../identity" }
 h7-services-host = { path = "../../host", features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
