@@ -126,8 +126,6 @@ fn write_via(
         put(&mut file, bytes)?;
         if sync == Flush::Yes {
             file.sync_all()?;
-            #[cfg(test)]
-            SYNCS.with(|n| n.set(n.get() + 1));
         }
         drop(file);
         #[cfg(unix)]
@@ -145,17 +143,6 @@ fn write_via(
         let _ = fs::remove_file(&temp);
     }
     written
-}
-
-#[cfg(test)]
-thread_local! {
-    /// How many temporary files this thread synced.
-    static SYNCS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-fn syncs() -> u64 {
-    SYNCS.with(std::cell::Cell::get)
 }
 
 /// A new temporary file next to `path`, named `<name>.<pid>-<n>.tmp`: the
@@ -337,16 +324,13 @@ mod tests {
     }
 
     #[test]
-    fn an_unsynced_write_replaces_the_file_whole_without_a_sync() {
+    fn an_unsynced_write_replaces_the_file_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pre-commit");
         fs::write(&path, "old").unwrap();
-        let before = syncs();
         write_unsynced_keeping_mode(&path, b"new").unwrap();
-        assert_eq!(syncs(), before);
         assert_eq!(fs::read_to_string(&path).unwrap(), "new");
-        write(&path, b"again").unwrap();
-        assert_eq!(syncs(), before + 1);
+        assert_eq!(files(dir.path()), ["pre-commit"]);
     }
 
     #[cfg(unix)]

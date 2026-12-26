@@ -195,3 +195,107 @@ fn a_second_open_of_the_same_file_is_an_index_error() {
     let err = Index::open(&path).err().unwrap();
     assert_eq!(err.code(), "h7/store_index");
 }
+
+/// Every read and write the store makes on an index, on a possibly damaged
+/// file: each one is `Ok` or an `Index` error.
+fn use_index(path: &std::path::Path) -> Result<(), h7_store::StoreError> {
+    let ix = Index::open(path)?;
+    for i in 0..4 {
+        let a = format!("h7://o/n/thread/{i}");
+        ix.thread(&a)?;
+        ix.latest_snapshot(&a)?;
+        ix.snapshot_seqs(&a)?;
+    }
+    ix.threads_under("h7://o/n/", 100)?;
+    ix.state("tree/root")?;
+    ix.set_heads(&[row("h7://o/n/thread/0", 1_000)])?;
+    let snap = Snapshot {
+        seq: 1_000,
+        hash: Hash([7; 32]),
+        state: vec![1; 100],
+    };
+    ix.put_snapshot("h7://o/n/thread/0", &snap, 2)?;
+    ix.put_state("tree/root", b"again")
+}
+
+/// The index is derived from the logs. A damaged `index.redb` (cut short,
+/// or a range overwritten) opens, or every call on it is `Ok` or
+/// `h7/store_index`, whose next step is to delete it; it never panics, and
+/// deleting it gives a fresh index that asks for a rebuild.
+#[test]
+fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let good_path = dir.path().join("good.redb");
+    {
+        let ix = Index::open(&good_path).unwrap();
+        let rows: Vec<ThreadRow> = (0..200)
+            .map(|i| row(&format!("h7://o/n/thread/{i}"), i + 1))
+            .collect();
+        ix.set_heads(&rows).unwrap();
+        for i in 0..4 {
+            for seq in 1..=4u64 {
+                let snap = Snapshot {
+                    seq,
+                    hash: Hash([seq as u8; 32]),
+                    state: vec![i as u8; 2_000],
+                };
+                ix.put_snapshot(&format!("h7://o/n/thread/{i}"), &snap, 2)
+                    .unwrap();
+            }
+        }
+        ix.put_state("tree/root", b"tree bytes").unwrap();
+    }
+    let good = std::fs::read(&good_path).unwrap();
+    let len = good.len();
+    assert!(len > 16 << 10, "index.redb is {len} bytes");
+    enum Damage {
+        Cut(usize),
+        Garbage(std::ops::Range<usize>),
+    }
+    let rows = [
+        Damage::Cut(0),
+        Damage::Cut(1),
+        Damage::Cut(16),
+        Damage::Cut(512),
+        Damage::Cut(4096),
+        Damage::Cut(len / 2),
+        Damage::Cut(len - 1),
+        Damage::Garbage(0..8),
+        Damage::Garbage(0..512),
+        Damage::Garbage(64..128),
+        Damage::Garbage(512..4096),
+        Damage::Garbage(4096..8192),
+        Damage::Garbage(len / 2..len / 2 + 4096),
+        Damage::Garbage(len - 4096..len),
+    ];
+    let path = dir.path().join("index.redb");
+    for damage in rows {
+        let mut bytes = good.clone();
+        let what = match damage {
+            Damage::Cut(n) => {
+                bytes.truncate(n);
+                format!("cut to {n} of {len} bytes")
+            }
+            Damage::Garbage(r) => {
+                let what = format!("garbage over bytes {r:?} of {len}");
+                for (i, b) in bytes[r].iter_mut().enumerate() {
+                    *b = (i as u8).wrapping_mul(151).wrapping_add(0x5A);
+                }
+                what
+            }
+        };
+        std::fs::write(&path, &bytes).unwrap();
+        match std::panic::catch_unwind(|| use_index(&path)) {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => assert_eq!(e.code(), "h7/store_index", "{what}: {e}"),
+            Err(_) => panic!("{what}: the index panicked"),
+        }
+        std::fs::remove_file(&path).unwrap();
+        let fresh = Index::open(&path).unwrap();
+        assert!(
+            fresh.was_created(),
+            "{what}: a fresh index asks for a rebuild"
+        );
+        assert!(fresh.thread("h7://o/n/thread/1").unwrap().is_none());
+    }
+}
