@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::catalog::{ProviderCommand, ProviderModel};
+
 /// The backend's own id of a subagent (the id of the call that started
 /// it, a child session id), as its backend crate chooses. Plan 6B maps it
 /// to a child thread address.
@@ -179,10 +181,18 @@ pub enum EventBody {
     ModeChanged {
         mode: String,
     },
-    /// The models the backend says it offers (for example in its startup
-    /// answer).
+    /// The models the provider offers, from the provider itself (for
+    /// example its startup answer or a model list call), after
+    /// [`crate::catalog::tidy`]. Always the WHOLE current list: receivers
+    /// replace what they had with it, never merge.
     ModelsOffered {
-        models: Vec<ModelInfo>,
+        models: Vec<ProviderModel>,
+    },
+    /// The commands the provider offers for this session. Always the
+    /// WHOLE current list: receivers replace what they had with it, never
+    /// merge.
+    CommandsOffered {
+        commands: Vec<ProviderCommand>,
     },
     /// The chat's goal changed: `state` is `set`, `unmet`, `met` or `cleared`.
     Goal {
@@ -369,18 +379,6 @@ pub struct Question {
 pub struct QuestionOption {
     pub label: String,
     pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ModelInfo {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub efforts: Vec<String>,
-    pub default_effort: Option<String>,
-    pub images: bool,
-    /// Offered only by its id, not in pickers.
-    pub hidden: bool,
 }
 
 /// How the user answered an approval.
