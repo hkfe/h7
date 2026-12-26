@@ -183,11 +183,11 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The schema declares the service, but this H7 build does not serve it yet.",
     },
     ErrorSpec {
-        code: Code::new("h7/busy"),
+        code: Code::new("h7/stream_overrun"),
         title: "A plugin did not keep up with a stream",
         next: "read the stream with Next in a loop while it is open",
         doc: "A stream held 256 unread items, so H7 closed it rather than drop one; Next then \
-              returns the h7/busy error after the queued items.",
+              returns the h7/stream_overrun error after the queued items.",
     },
 ];
 

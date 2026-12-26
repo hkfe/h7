@@ -4,8 +4,8 @@
 //! own file so the `Fault` and error unit tests do not wait on the registry.
 
 use h7_plugins_runtime::error::{
-    BAD_ARGUMENT, BUSY, CALL_FAILED, CANCELLED, DEP_MISSING, EXPORT_CYCLE, INTERNAL, LAZY_LASTING,
-    NOT_ASYNC, PLUGIN_ERROR, PLUGIN_FLOOD, SERVICE_UNDECLARED, UNAVAILABLE,
+    BAD_ARGUMENT, CALL_FAILED, CANCELLED, DEP_MISSING, EXPORT_CYCLE, INTERNAL, LAZY_LASTING,
+    NOT_ASYNC, PLUGIN_ERROR, PLUGIN_FLOOD, SERVICE_UNDECLARED, STREAM_OVERRUN, UNAVAILABLE,
 };
 
 #[test]
@@ -13,7 +13,6 @@ fn every_runtime_code_is_registered() {
     let reg = h7_errors::Registry::builtin();
     for code in [
         BAD_ARGUMENT,
-        BUSY,
         CALL_FAILED,
         CANCELLED,
         DEP_MISSING,
@@ -24,6 +23,7 @@ fn every_runtime_code_is_registered() {
         PLUGIN_ERROR,
         PLUGIN_FLOOD,
         SERVICE_UNDECLARED,
+        STREAM_OVERRUN,
         UNAVAILABLE,
     ] {
         assert!(

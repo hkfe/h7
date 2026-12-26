@@ -7,9 +7,6 @@ use h7_errors::Code;
 
 /// A wrong argument: a missing field, a word not in a union.
 pub const BAD_ARGUMENT: Code = Code::new("h7/bad_argument");
-/// A plugin did not read a stream, which was closed rather than drop an
-/// item.
-pub const BUSY: Code = Code::new("h7/busy");
 /// A call to another plugin's export raised an error or ran too long.
 pub const CALL_FAILED: Code = Code::new("h7/call_failed");
 /// The plugin gave up on a Future (`Future:Cancel()`).
@@ -29,6 +26,9 @@ pub const PLUGIN_ERROR: Code = Code::new("h7/plugin_error");
 /// The plugin has more requests waiting than any real load makes; it is
 /// asking in a loop. Not `h7/busy`, which means "wait and retry" elsewhere.
 pub const PLUGIN_FLOOD: Code = Code::new("h7/plugin_flood");
+/// A plugin did not read a stream, which was closed rather than drop an
+/// item. Not `h7/busy`, which means "wait and retry": nothing is retried.
+pub const STREAM_OVERRUN: Code = Code::new("h7/stream_overrun");
 /// `GetService` names a service the manifest did not declare.
 pub const SERVICE_UNDECLARED: Code = Code::new("h7/service_undeclared");
 /// The service exists but this build has no host for it.
