@@ -7,8 +7,8 @@ use bytes::Bytes;
 use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::handshake::{
-    FEATURES, HANDSHAKE_ADDR, LocalHello, Peer, PeerKind, accept_handshake, check_features,
-    dial_handshake, pick_version,
+    FEATURES, HANDSHAKE_ADDR, LocalHello, MAX_VER, MIN_VER, Peer, PeerKind, accept_handshake,
+    check_features, client_version, dial_handshake, pick_version,
 };
 use h7_wire::pb::{self, handshake_msg::Msg};
 use h7_wire::{Conn, Side, WireError};
@@ -606,4 +606,140 @@ async fn an_undecodable_first_message_is_refused_with_a_code() {
     let (reply, pa) = first_message(env).await;
     assert_eq!(pa.unwrap_err().code(), "h7/wire_bad_frame");
     assert_eq!(refusal_code(&reply), "h7/wire_bad_frame");
+}
+
+const UPGRADE_CLIENT: &str = "upgrade this client to the server's H7 version";
+const UPGRADE_SERVER: &str = "upgrade the H7 server to this client's version";
+
+#[test]
+fn a_client_must_speak_the_servers_newest_version() {
+    // (server range, client range, the version, or the code and next step)
+    type Want = Result<u32, (&'static str, &'static str)>;
+    type Case = ((u32, u32), (u32, u32), Want);
+    let cases: &[Case] = &[
+        ((2, 2), (2, 2), Ok(2)),
+        ((1, 3), (2, 3), Ok(3)),
+        ((1, 3), (3, 3), Ok(3)),
+        ((2, 2), (1, 1), Err(("h7/wire_version", UPGRADE_CLIENT))),
+        ((1, 3), (1, 2), Err(("h7/wire_version", UPGRADE_CLIENT))),
+        ((1, 1), (2, 2), Err(("h7/wire_version", UPGRADE_SERVER))),
+        ((2, 2), (1, 3), Err(("h7/wire_version", UPGRADE_SERVER))),
+        // A range with min above max names no version: a bad hello.
+        (
+            (3, 3),
+            (4, 3),
+            Err((
+                "h7/wire_handshake",
+                "the peer broke the handshake; update it",
+            )),
+        ),
+    ];
+    for &(server, client, want) in cases {
+        let got = client_version(server, client);
+        match (got, want) {
+            (Ok(v), Ok(w)) => assert_eq!(v, w, "server {server:?} client {client:?}"),
+            (Err(e), Err((code, next))) => {
+                assert_eq!(e.code(), code, "server {server:?} client {client:?}");
+                assert_eq!(e.next_step(), next, "server {server:?} client {client:?}");
+            }
+            (got, want) => panic!("server {server:?} client {client:?}: {got:?}, wanted {want:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_client_version_error_names_both_versions() {
+    let msg = client_version((7, 7), (5, 5)).unwrap_err().to_string();
+    assert!(msg.contains('7') && msg.contains('5'), "{msg}");
+}
+
+fn client(id: &str) -> LocalHello {
+    LocalHello::client(
+        a(&format!("h7://o/desk/client/{id}")),
+        Arc::new(Keypair::generate(KeyKind::Client).unwrap()),
+    )
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_newer_client_is_refused_and_shown_the_servers_message() {
+    let mut c = client("tui-1");
+    c.versions = (MIN_VER, MAX_VER + 1);
+    let (pd, pa) = run(&c, &local("h7://o/desk"), true).await;
+    let (ed, ea) = (pd.unwrap_err(), pa.unwrap_err());
+    for e in [&ed, &ea] {
+        assert_eq!(e.code(), "h7/wire_version");
+        assert_eq!(e.next_step(), UPGRADE_SERVER);
+    }
+    // The client shows the server's own sentence, not one it built.
+    assert!(matches!(
+        &ed,
+        WireError::Version {
+            client: Some(Side::Local),
+            said: Some(_),
+            ..
+        }
+    ));
+    assert_eq!(ed.to_string(), ea.to_string());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_version_refusal_message_is_shown_as_it_came() {
+    let (mut cd, mut ca) = Conn::pair(8);
+    let fake = async {
+        let Msg::Hello(_) = decode(&ca.rx.recv().await.unwrap().unwrap()) else {
+            panic!("hello")
+        };
+        let refusal = pb::Refusal {
+            code: "h7/wire_version".into(),
+            detail: "ours=9-9;theirs=1-1".into(),
+            message: "a newer server wrote this".into(),
+            ..Default::default()
+        };
+        ca.tx
+            .send(raw(Msg::Refusal(refusal), "h7://o/desk"))
+            .await
+            .unwrap();
+    };
+    let c = client("tui-1");
+    let (pd, ()) = tokio::join!(dial_handshake(&mut cd, &c, T), fake);
+    let e = pd.unwrap_err();
+    assert_eq!(e.code(), "h7/wire_version");
+    assert_eq!(e.to_string(), "a newer server wrote this");
+    assert_eq!(e.next_step(), UPGRADE_CLIENT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_refuses_a_server_that_picks_an_older_version() {
+    let mut c = client("tui-1");
+    c.versions = (MIN_VER, MAX_VER + 1);
+    let k = Keypair::generate(KeyKind::Node).unwrap();
+    let welcome = pb::Welcome {
+        ver: MAX_VER,
+        ..hand_welcome(&k, "h7://o/desk")
+    };
+    let (pd, sent) = against_fake_acceptor(&c, welcome, "h7://o/desk").await;
+    let e = pd.unwrap_err();
+    assert_eq!(e.code(), "h7/wire_version");
+    assert_eq!(e.next_step(), UPGRADE_SERVER);
+    assert_eq!(refusal_code(&sent), "h7/wire_version");
+}
+
+#[tokio::test(start_paused = true)]
+async fn nodes_with_different_ranges_link_on_the_highest_shared_version() {
+    let mut d = local("h7://o/laptop");
+    d.versions = (MIN_VER, MAX_VER + 1);
+    let (pd, pa) = run(&d, &local("h7://o/desk"), true).await;
+    assert_eq!(pd.unwrap().ver, MAX_VER);
+    assert_eq!(pa.unwrap().ver, MAX_VER);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_sees_every_feature_the_server_lists() {
+    let mut acc = local("h7://o/desk");
+    acc.features.push("thread.v1".into());
+    let (pd, pa) = run(&client("tui-1"), &acc, true).await;
+    pa.unwrap();
+    let server = pd.unwrap();
+    assert!(server.offered.contains("thread.v1"));
+    assert!(!server.features.contains("thread.v1"));
 }
