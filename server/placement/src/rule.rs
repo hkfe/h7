@@ -27,27 +27,43 @@ impl Placement {
     pub fn local(self) -> Result<Address, PlacementError> {
         match self {
             Placement::Home(a) => Ok(a),
-            Placement::Remote(a) => Err(PlacementError::Remote { node: a.node().to_owned() }),
+            Placement::Remote(a) => Err(PlacementError::Remote {
+                node: a.node().to_owned(),
+            }),
         }
     }
 }
 
 /// The 0.6.0 rule: home unless another node is named (spec 7.1). An advert
 /// exactly `stale_after_ms` old still counts as fresh.
-pub fn place(adverts: &Adverts, req: &PlaceRequest, now_ms: u64) -> Result<Placement, PlacementError> {
+pub fn place(
+    adverts: &Adverts,
+    req: &PlaceRequest,
+    now_ms: u64,
+) -> Result<Placement, PlacementError> {
     let home = adverts.home();
     let named = match req.node.as_deref() {
         None => return Ok(Placement::Home(home.clone())),
         Some(n) if n == home.node() => return Ok(Placement::Home(home.clone())),
         Some(n) => n,
     };
-    let ad = adverts.get(named).ok_or_else(|| PlacementError::UnknownNode { node: named.to_owned() })?;
+    let ad = adverts
+        .get(named)
+        .ok_or_else(|| PlacementError::UnknownNode {
+            node: named.to_owned(),
+        })?;
     let age_ms = now_ms.saturating_sub(ad.at_ms);
     if age_ms > adverts.stale_after_ms() {
-        return Err(PlacementError::Stale { node: named.to_owned(), age_ms });
+        return Err(PlacementError::Stale {
+            node: named.to_owned(),
+            age_ms,
+        });
     }
     if !ad.backends.iter().any(|b| b == &req.backend) {
-        return Err(PlacementError::NoBackend { node: named.to_owned(), backend: req.backend.clone() });
+        return Err(PlacementError::NoBackend {
+            node: named.to_owned(),
+            backend: req.backend.clone(),
+        });
     }
     Ok(Placement::Remote(ad.node.clone()))
 }

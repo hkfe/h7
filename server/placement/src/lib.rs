@@ -7,7 +7,9 @@ mod advert;
 mod error;
 mod rule;
 
-pub use actor::{PlacementFactory, PlacementMsg, PlacementReply, placement_address, placement_pattern};
+pub use actor::{
+    PlacementFactory, PlacementMsg, PlacementReply, placement_address, placement_pattern,
+};
 pub use advert::{Adverts, NodeAdvert};
 pub use error::{PlacementError, codes};
 pub use rule::{PlaceRequest, Placement, place};

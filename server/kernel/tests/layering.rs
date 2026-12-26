@@ -5,7 +5,9 @@
 use toml::{Table, Value};
 
 /// Every dependency in `manifest` that is another h7 crate or a path
-/// dependency, as `table: name`. Covers `[dependencies]`,
+/// dependency, as `table: name`. The one exception is the kernel itself as
+/// a dev-dependency (`h7-kernel = { path = "." }`), which turns its own
+/// `testing` feature on for its tests. Covers `[dependencies]`,
 /// `[dev-dependencies]`, `[build-dependencies]`, their `[target.*]`
 /// variants, dotted `[dependencies.foo]` headers and renamed deps
 /// (`foo = { package = "h7-bar" }`).
@@ -31,8 +33,13 @@ fn h7_dependencies(manifest: &str) -> Vec<String> {
     for (table, deps) in tables {
         for (name, spec) in deps {
             let package = spec.get("package").and_then(Value::as_str).unwrap_or(name);
-            let is_path = spec.get("path").is_some();
-            if package.starts_with("h7-") || name.starts_with("h7-") || is_path {
+            let path = spec.get("path").and_then(Value::as_str);
+            let is_self =
+                table == "dev-dependencies" && package == "h7-kernel" && path == Some(".");
+            if is_self {
+                continue;
+            }
+            if package.starts_with("h7-") || name.starts_with("h7-") || path.is_some() {
                 bad.push(format!("{table}: {name}"));
             }
         }
@@ -54,9 +61,18 @@ fn layering_check_catches_every_dependency_form() {
         "[dev-dependencies]\nwire = { package = \"h7-wire\", workspace = true }\n",
         "[build-dependencies]\nfoo = { path=\"../foo\" }\n",
         "[target.'cfg(windows)'.dependencies]\nh7-wire = \"0.6\"\n",
+        "[dependencies]\nh7-kernel = { path = \".\" }\n",
+        "[dev-dependencies]\nh7-kernel = { path = \"../kernel\" }\n",
     ];
     for case in cases {
         assert_eq!(h7_dependencies(case).len(), 1, "missed: {case}");
     }
     assert!(h7_dependencies("[dependencies]\nblake3 = \"1\"\n").is_empty());
+    assert!(
+        h7_dependencies(
+            "[dev-dependencies]\nh7-kernel = { path = \".\", features = [\"testing\"] }\n"
+        )
+        .is_empty(),
+        "the kernel's own testing feature is allowed"
+    );
 }

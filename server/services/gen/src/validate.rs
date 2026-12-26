@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use heck::ToUpperCamelCase;
 
-use crate::emit::rust_ident;
+use crate::emit::{event_static, method_static, node_static, remote_static, rust_ident, ts};
 use crate::error::Diag;
 use crate::ir::{BUILTIN_ERRORS, Ir, Message, Node, Origin, Service};
 use crate::model::{RemoteKind, Visibility};
@@ -15,6 +15,11 @@ const MAX_FIELD: u32 = 536_870_911;
 const PROTOBUF_RESERVED: std::ops::RangeInclusive<u32> = 19_000..=19_999;
 const RESERVED_FIELD_NAMES: &[&str] = &["self", "super", "crate", "Self"];
 const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
+/// Service keys that name a module of `services.rs` (each service is a
+/// sibling `pub mod <key>`), or that prost and Rust paths cannot use.
+const RESERVED_KEYS: &[&str] = &[
+    "pb", "rt", "registry", "errors", "luau", "self", "super", "crate",
+];
 
 pub fn validate(ir: &Ir) -> Vec<Diag> {
     let mut d = Vec::new();
@@ -24,7 +29,10 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
         service(ir, s, &mut d);
     }
     cycles(ir, &mut d);
+    actions(ir, &mut d);
     node_paths_unique(ir, &mut d);
+    statics_unique(ir, &mut d);
+    luau_types_unique(ir, &mut d);
     d
 }
 
@@ -96,6 +104,35 @@ fn services(ir: &Ir, d: &mut Vec<Diag>) {
                 "service.key",
                 "`common` is the package of the shared ServiceError",
             ));
+        } else if RESERVED_KEYS.contains(&s.key.as_str()) || rust_ident(&s.key) != s.key {
+            d.push(Diag::new(
+                f,
+                "service.key",
+                format!(
+                    "`{}` is a Rust keyword or a module `services.rs` already has (pb, rt, registry, errors, luau); pick another key",
+                    s.key
+                ),
+            ));
+        }
+        let taken = s
+            .messages
+            .iter()
+            .map(|m| (m.name.as_str(), m.schema_path()))
+            .chain(
+                s.enums
+                    .iter()
+                    .map(|e| (e.name.as_str(), format!("enums.{}", e.name))),
+            )
+            .find(|(n, _)| *n == s.name);
+        if let Some((_, at)) = taken {
+            d.push(Diag::new(
+                f,
+                at,
+                format!(
+                    "`{}` is the service's name, which its Protobuf package already uses; rename one",
+                    s.name
+                ),
+            ));
         }
         if !names.insert(s.name.as_str()) {
             d.push(Diag::new(
@@ -114,23 +151,30 @@ fn services(ir: &Ir, d: &mut Vec<Diag>) {
     }
 }
 
+/// Why an error message's braces are wrong.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceholderError {
+    #[error("a `}}` without `{{`; braces only wrap a field name")]
+    CloseWithoutOpen,
+    #[error("a `{{` without `}}`")]
+    OpenWithoutClose,
+    #[error("`{{{0}}}`: braces only wrap a snake_case field name")]
+    NotSnake(String),
+}
+
 /// The `{name}` placeholders of an error message; any other brace is an error.
-pub fn placeholders(message: &str) -> Result<Vec<String>, String> {
+pub fn placeholders(message: &str) -> Result<Vec<String>, PlaceholderError> {
     let mut out = Vec::new();
     let mut rest = message;
     while let Some(i) = rest.find(['{', '}']) {
         if rest[i..].starts_with('}') {
-            return Err("a `}` without `{`; braces only wrap a field name".to_string());
+            return Err(PlaceholderError::CloseWithoutOpen);
         }
         let after = &rest[i + 1..];
-        let end = after
-            .find('}')
-            .ok_or_else(|| "a `{` without `}`".to_string())?;
+        let end = after.find('}').ok_or(PlaceholderError::OpenWithoutClose)?;
         let name = &after[..end];
         if !is_snake(name) {
-            return Err(format!(
-                "`{{{name}}}`: braces only wrap a snake_case field name"
-            ));
+            return Err(PlaceholderError::NotSnake(name.to_string()));
         }
         out.push(name.to_string());
         rest = &after[end + 1..];
@@ -204,7 +248,7 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
             }
         }
         match placeholders(&e.message) {
-            Err(why) => d.push(Diag::new(f, at("message"), why)),
+            Err(why) => d.push(Diag::new(f, at("message"), why.to_string())),
             Ok(names) => {
                 for p in names {
                     match fields.iter().find(|fl| fl.name == p) {
@@ -260,6 +304,13 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     f,
                     at.clone(),
                     "0 is reserved for unspecified; start at 1",
+                ));
+            }
+            if v.name == "unspecified" {
+                d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    "`unspecified` is the generated value 0; pick another name",
                 ));
             }
             if !numbers.insert(v.n) {
@@ -356,6 +407,35 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     at,
                     format!("`{code}` is not declared in any schema file"),
                 ));
+            }
+        }
+    }
+    // Calls and events are members of one Luau service table (and one
+    // `.d.luau` type), keyed by PascalCase name.
+    pascal_unique(
+        f,
+        s.calls
+            .iter()
+            .map(|c| (c.name.as_str(), format!("calls.{}", c.name)))
+            .chain(
+                s.events
+                    .iter()
+                    .map(|e| (e.name.as_str(), format!("events.{}", e.name))),
+            ),
+        d,
+    );
+    let mut members: BTreeMap<String, String> = BTreeMap::new();
+    for (member, at) in ts::members(s) {
+        match members.get(&member) {
+            Some(prev) => d.push(Diag::new(
+                f,
+                at,
+                format!(
+                    "makes TS client member `{member}`, which `{prev}` already makes; rename one"
+                ),
+            )),
+            None => {
+                members.insert(member, at);
             }
         }
     }
@@ -591,6 +671,41 @@ fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
     }
 }
 
+/// Actions (`[actions.<name>]`): a snake_case name, a label, and an id
+/// `<key>.<name>` no other service's action has.
+fn actions(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for a in &s.actions {
+            let at = format!("actions.{}", a.name);
+            if !is_snake(&a.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "action names are snake_case",
+                ));
+            }
+            if a.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "an action needs a label: what clients show for it",
+                ));
+            }
+            match seen.get(a.id.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("action id `{}` is already declared in `{prev}`", a.id),
+                )),
+                None => {
+                    seen.insert(a.id.as_str(), s.file.as_str());
+                }
+            }
+        }
+    }
+}
+
 /// An address maps to one node: no two nodes, in any service, may share a
 /// path pattern once placeholder names are ignored (spec 9.2).
 fn node_paths_unique(ir: &Ir, d: &mut Vec<Diag>) {
@@ -618,6 +733,84 @@ fn node_paths_unique(ir: &Ir, d: &mut Vec<Diag>) {
                 ));
             } else {
                 seen.insert(pattern, here);
+            }
+        }
+    }
+}
+
+/// The registry statics (`<KEY>_<CALL>`, `<KEY>_EVENT_<E>`, `<KEY>_REMOTE_<R>`,
+/// `<KEY>_NODE_<N>`) share one module, so call `event_x` and event `x` (or key
+/// `a_event` and key `a`) may not make the same name.
+fn statics_unique(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    for s in &ir.services {
+        let names = s
+            .calls
+            .iter()
+            .map(|c| (method_static(&s.key, &c.name), format!("calls.{}", c.name)))
+            .chain(
+                s.events
+                    .iter()
+                    .map(|e| (event_static(&s.key, &e.name), format!("events.{}", e.name))),
+            )
+            .chain(s.remotes.iter().map(|r| {
+                (
+                    remote_static(&s.key, &r.name),
+                    format!("remotes.{}", r.name),
+                )
+            }))
+            .chain(
+                s.nodes
+                    .iter()
+                    .map(|n| (node_static(&s.key, &n.name), format!("nodes.{}", n.name))),
+            );
+        for (name, at) in names {
+            let here = format!("{}.{at}", s.key);
+            match seen.get(&name) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!(
+                        "makes registry static `{name}`, which `{prev}` already makes; rename one"
+                    ),
+                )),
+                None => {
+                    seen.insert(name, here);
+                }
+            }
+        }
+    }
+}
+
+/// Luau types are flat `<Service><Name>` names in one bundle, so service
+/// `Sample` type `ItemX` and service `SampleItem` type `X` would both be
+/// `SampleItemX`.
+fn luau_types_unique(ir: &Ir, d: &mut Vec<Diag>) {
+    // Within one service the generated-name rule already refuses repeats.
+    let mut seen: BTreeMap<String, (&str, String)> = BTreeMap::new();
+    for s in &ir.services {
+        let names = s
+            .messages
+            .iter()
+            .map(|m| (m.name.as_str(), m.schema_path()))
+            .chain(
+                s.enums
+                    .iter()
+                    .map(|e| (e.name.as_str(), format!("enums.{}", e.name))),
+            );
+        for (name, at) in names {
+            let flat = format!("{}{name}", s.name);
+            let here = format!("{}.{at}", s.key);
+            match seen.get(&flat) {
+                Some((key, prev)) if *key != s.key => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("makes Luau type `{flat}`, which `{prev}` already makes; rename one"),
+                )),
+                Some(_) => {}
+                None => {
+                    seen.insert(flat, (s.key.as_str(), here));
+                }
             }
         }
     }

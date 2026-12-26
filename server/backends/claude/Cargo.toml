@@ -7,11 +7,19 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-backend-contract = { path = "../contract" }
+h7-backend-runtime = { path = "../runtime" }
+serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tempfile.workspace = true
+
+# Model tests only: RUSTFLAGS="--cfg loom" (see src/history/cache.rs).
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
 
 [lints]
 workspace = true

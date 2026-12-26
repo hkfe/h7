@@ -35,10 +35,16 @@ impl PlacementError {
 
     pub fn next_step(&self) -> &'static str {
         match self {
-            PlacementError::UnknownNode { .. } => "leave the node out to run at home, or start H7 on that node",
-            PlacementError::NoBackend { .. } => "install the backend on that node, or pick another node",
+            PlacementError::UnknownNode { .. } => {
+                "leave the node out to run at home, or start H7 on that node"
+            }
+            PlacementError::NoBackend { .. } => {
+                "install the backend on that node, or pick another node"
+            }
             PlacementError::Stale { .. } => "check that node is up; it advertises every 10 s",
-            PlacementError::Remote { .. } => "leave the node out: 0.6.0 runs threads on the home node",
+            PlacementError::Remote { .. } => {
+                "leave the node out: 0.6.0 runs threads on the home node"
+            }
             PlacementError::Owner { .. } => "pair the node with this owner first",
         }
     }

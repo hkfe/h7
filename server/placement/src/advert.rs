@@ -32,7 +32,11 @@ impl Adverts {
     pub const MAX_NODES: usize = 1_024;
 
     pub fn new(home: Address, stale_after_ms: u64) -> Adverts {
-        Adverts { home: home.node_address(), stale_after_ms, nodes: BTreeMap::new() }
+        Adverts {
+            home: home.node_address(),
+            stale_after_ms,
+            nodes: BTreeMap::new(),
+        }
     }
 
     pub fn home(&self) -> &Address {
@@ -61,7 +65,11 @@ impl Adverts {
             }
             None => {
                 if self.nodes.len() >= Self::MAX_NODES {
-                    let oldest = self.nodes.iter().min_by_key(|(_, ad)| ad.at_ms).map(|(n, ad)| (n.clone(), ad.at_ms));
+                    let oldest = self
+                        .nodes
+                        .iter()
+                        .min_by_key(|(_, ad)| ad.at_ms)
+                        .map(|(n, ad)| (n.clone(), ad.at_ms));
                     match oldest {
                         Some((old_name, old_at)) if old_at <= advert.at_ms => {
                             self.nodes.remove(&old_name);

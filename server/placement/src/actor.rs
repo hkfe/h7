@@ -41,7 +41,10 @@ pub fn placement_pattern(home: &Address) -> AddrPattern {
 }
 
 fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 pub struct PlacementFactory {
@@ -52,7 +55,11 @@ pub struct PlacementFactory {
 
 impl PlacementFactory {
     pub fn new(home: Address) -> PlacementFactory {
-        PlacementFactory { home, stale_ms: Adverts::DEFAULT_STALE_MS, clock: now_ms }
+        PlacementFactory {
+            home,
+            stale_ms: Adverts::DEFAULT_STALE_MS,
+            clock: now_ms,
+        }
     }
 
     pub fn with_stale_ms(mut self, ms: u64) -> PlacementFactory {
@@ -68,7 +75,10 @@ impl PlacementFactory {
 
 impl Factory for PlacementFactory {
     fn make(&self, _addr: &Address) -> Box<dyn Behaviour> {
-        Box::new(PlacementActor { adverts: Adverts::new(self.home.clone(), self.stale_ms), clock: self.clock })
+        Box::new(PlacementActor {
+            adverts: Adverts::new(self.home.clone(), self.stale_ms),
+            clock: self.clock,
+        })
     }
 }
 
@@ -82,15 +92,24 @@ impl Behaviour for PlacementActor {
         Box::pin(async { Ok(()) })
     }
 
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, mut letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        mut letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
             let body = std::mem::replace(&mut letter.payload, Body::local(()));
             let reply = match body.take::<PlacementMsg>() {
                 Ok(PlacementMsg::Advertise(ad)) => match self.adverts.advertise(ad) {
                     Ok(()) => PlacementReply::Advertised,
-                    Err(e) => PlacementReply::Failed { code: e.code(), message: e.to_string() },
+                    Err(e) => PlacementReply::Failed {
+                        code: e.code(),
+                        message: e.to_string(),
+                    },
                 },
-                Ok(PlacementMsg::Place(req)) => PlacementReply::Placed(place(&self.adverts, &req, (self.clock)())),
+                Ok(PlacementMsg::Place(req)) => {
+                    PlacementReply::Placed(place(&self.adverts, &req, (self.clock)()))
+                }
                 Ok(PlacementMsg::List) => PlacementReply::Adverts(self.adverts.list()),
                 Err(_) => PlacementReply::Failed {
                     code: codes::BAD_MESSAGE,

@@ -3,9 +3,11 @@
 //! The TOML errors are boxed: unboxed, `ConfigError` is over clippy's
 //! `result_large_err` limit (128 bytes).
 
+use h7_errors::Code;
+
 use crate::{Level, Source};
 
-pub const CONFIG_INVALID: &str = "h7/config_invalid";
+pub const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -60,10 +62,12 @@ pub enum ConfigError {
         key: &'static str,
         level: Level,
     },
+    #[error("environment variable {var} is not valid text")]
+    EnvNotText { var: String },
 }
 
 impl ConfigError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         CONFIG_INVALID
     }
 
@@ -89,6 +93,7 @@ impl ConfigError {
             ConfigError::Unenforceable { key, .. } => {
                 format!("set isolation.{key} to I0, I1 or I2 (I2 runs as I1 until worktrees ship)")
             }
+            ConfigError::EnvNotText { var } => format!("set {var} to plain text, or unset it"),
         }
     }
 }
