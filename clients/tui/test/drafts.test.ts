@@ -3,7 +3,7 @@
 // and a send that fails goes back to the thread it was meant for, never
 // into the one shown now.
 
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -14,7 +14,7 @@ import { catalogCommand, MockCatalog } from "../mock/catalog"
 import type { Command, Event, SessionInfo, SessionResult } from "../src/protocol"
 import { App, GUARD_MS, type Server } from "../src/state/app"
 import { char, ctrl, key } from "../src/input/key"
-import { press, type, waitFor } from "./helpers"
+import { catalogLink, press, type, waitFor } from "./helpers"
 
 const user = (text: string): Event => ({ kind: "user", text })
 
@@ -26,10 +26,10 @@ const user = (text: string): Event => ({ kind: "user", text })
  * `unhandled` is set. Approvals are kept in `approvals`. As h7-server does, a new chat nobody
  * wrote in ends when the window leaves it; with `redirect`, a thread named
  * that ended opens a new chat in its place, as h7-server does. `cwds`: a
- * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn. Its
- * catalog lists `commands` until `list` writes another list.
+ * thread's folder, in place of `/w/<id>`; `busy`: threads in a turn. With
+ * `link` it has the mock's catalog (see `listed`).
  */
-function fake() {
+function fake(link?: CatalogLink) {
   const runs: Record<string, unknown>[] = []
   /** The thread each `session.open` named, `new` for a new chat. */
   const opens: string[] = []
@@ -61,16 +61,8 @@ function fake() {
     if (tell) sessions?.({ type: "sessions_changed", sessions: [], removed: [id] })
   }
   const info = (id: string): SessionInfo => ({ session_id: id, rev: 1, title: "", pinned: false, cwd: cwds[id] ?? `/w/${id}`, mode: "default", busy: busy.has(id), waiting: false, attached_clients: 1, chat_id: `c-${id}` })
-  const commands: Command[] = [
-    { name: "status", description: "A plugin's", source: "script", runs: true },
-    { name: "status", description: "Claude's", source: "claude", runs: false },
-  ]
-  const catalog = new MockCatalog(commands)
-  /** The server writes its commands list again, whole. */
-  const list = (rows: Command[]) => catalog.writeCommands(rows.map(catalogCommand))
   const server: Server = {
-    caps: ["catalog.v1", "ui.v1"],
-    catalog: catalog.catalog(),
+    ...(link ? { ...link.port, caps: ["catalog.v1", "ui.v1"] } : {}),
     request: ((r: Record<string, unknown> & { type: string }, attached?: Attached) => {
       if (r.type === "session.open") {
         // A stored chat named by its id (`c-<thread>`) opens that thread.
@@ -127,7 +119,27 @@ function fake() {
   /** What the clipboard read gives: settable by a test. */
   const clip = { read: async (): Promise<Uint8Array | undefined> => undefined }
   const app = new App(server, { cwd: "/w", version: "0.1.0", now: () => clock, clipboard: () => clip.read() })
-  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, list, clip, cwds, busy, ui, opens }
+  return { app, sends, runs, approvals, transcripts, held, hold, end, emit, full, advance, clip, cwds, busy, ui, opens }
+}
+
+type CatalogLink = Awaited<ReturnType<typeof catalogLink>>
+const links: CatalogLink[] = []
+afterEach(async () => {
+  for (const link of links.splice(0)) await link.close()
+})
+
+/** Two commands named alike: a plugin's /status and Claude's. */
+const COMMANDS: Command[] = [
+  { name: "status", description: "A plugin's", source: "script", runs: true },
+  { name: "status", description: "Claude's", source: "claude", runs: false },
+]
+
+/** `fake()` with a catalog listing `rows`, served by the mock's gateway; `list` has the server write another list. */
+async function listed(rows: Command[] = COMMANDS) {
+  const mock = await MockCatalog.create(rows)
+  const link = await catalogLink(mock)
+  links.push(link)
+  return { ...fake(link), list: (next: Command[]) => link.written(() => mock.writeCommands(next.map(catalogCommand))) }
 }
 
 /** The texts of the notices shown. */
@@ -772,8 +784,8 @@ test("keys held when a draft is put back do not lift its guard", async () => {
 })
 
 test("a draft put back has the menu row typing it would highlight, not the row another input left", async () => {
-  const { app, runs, advance, list } = fake()
-  list([
+  const { app, runs, advance, list } = await listed()
+  await list([
     { name: "mode", description: "", source: "script", runs: true },
     { name: "model", description: "", source: "script", runs: true },
   ])
@@ -1307,12 +1319,12 @@ test("the rest of a paste into an approval's input stays out of the chat draft w
 })
 
 test("a draft put back while a card hides the / menu gets the row typing it would highlight once the card goes", async () => {
-  const { app, runs, advance, list } = fake()
+  const { app, runs, advance, list } = await listed()
   const both: Command[] = [
     { name: "deploy-prod", description: "", source: "script", runs: true },
     { name: "deploy", description: "", source: "user", runs: true },
   ]
-  list(both)
+  await list(both)
   await app.openSession("s1")
   await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/deploy")
@@ -1321,7 +1333,7 @@ test("a draft put back while a card hides the / menu gets the row typing it woul
   app.cards.push(approval())
   app.changed()
   // The server writes the list again while the card shows.
-  list(both)
+  await list(both)
   app.cards = []
   app.changed()
   advance(GUARD_MS)
@@ -1388,8 +1400,8 @@ test("the rest of a paste into a chat closed during it joins the draft kept for 
 })
 
 test("a bare / command put back and sent again from the menu is in recall once", async () => {
-  const { app, sends, advance, list, hold } = fake()
-  list([{ name: "status", description: "", source: "user", runs: true }])
+  const { app, sends, advance, list, hold } = await listed()
+  await list([{ name: "status", description: "", source: "user", runs: true }])
   hold.unhandled = true
   await app.openSession("s1")
   await waitFor(() => app.commandList().length === 1, "the commands")
@@ -1795,7 +1807,7 @@ test("a tool's output missing from a replay of the stored log is not new below",
 })
 
 test("a command list that comes while the @ list is open keeps the file highlighted", async () => {
-  const { app, cwds, list } = fake()
+  const { app, cwds, list } = await listed()
   const dir = mkdtempSync(join(tmpdir(), "h7-at-"))
   for (const name of ["a1.txt", "a2.txt", "a3.txt"]) writeFileSync(join(dir, name), "a")
   cwds.s1 = dir
@@ -1805,7 +1817,7 @@ test("a command list that comes while the @ list is open keeps the file highligh
   const files = app.mentions()!
   expect(files.length).toBe(3)
   press(app, "down")
-  list([{ name: "status", description: "A plugin's", source: "script", runs: true }])
+  await list([{ name: "status", description: "A plugin's", source: "script", runs: true }])
   press(app, "tab")
   expect(app.composer.text()).toBe(`see @${files[1]} `)
   rmSync(dir, { recursive: true, force: true })
@@ -2495,7 +2507,7 @@ test("an overtaken switch back to the thread shown keeps where it was scrolled a
 })
 
 test("a kept draft brought back with Up and sent through the / menu is no longer kept", async () => {
-  const { app, end, runs } = fake()
+  const { app, end, runs } = await listed()
   await app.openSession("s2")
   await waitFor(() => app.commandList().length === 2, "the commands")
   type(app, "/status")

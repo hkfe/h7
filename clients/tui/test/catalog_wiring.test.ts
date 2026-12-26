@@ -28,14 +28,14 @@ test("a pick sends catalog.select with the chosen value, and the labels follow t
   press(w.app, "enter")
   await waitFor(() => w.server.catalog.selects.length === 2, "the model select")
   expect(w.server.catalog.selects[1]).toEqual({ thread, pick: { provider: "claude", model: "claude-sonnet-5", options: {} } })
-  expect(w.app.selectedLabels().model).toBe("sonnet 5")
+  await waitFor(() => w.app.selectedLabels().model === "sonnet 5", "the model's label")
   // The mode, by the label the server gives it.
   w.app.runAction("ui.pick_mode")
   type(w.app, "plan")
   press(w.app, "enter")
   await waitFor(() => w.server.catalog.selects.length === 3, "the mode select")
   expect(w.server.catalog.selects[2]!.pick).toEqual({ options: { mode: "plan" } })
-  expect(w.app.selectedLabels().mode).toBe("plan mode")
+  await waitFor(() => w.app.selectedLabels().mode === "plan mode", "the mode's label")
 })
 
 test("a server rewrite of the commands list redraws the menu in the server's order, keeping the highlighted row", async () => {
@@ -46,7 +46,7 @@ test("a server rewrite of the commands list redraws the menu in the server's ord
   expect(w.app.menu()!.map((c) => c.name)).toEqual(names)
   press(w.app, "down")
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe(names[1]!)
-  w.server.catalog.writeCommands([...listed].reverse())
+  await w.written(() => w.server.catalog.writeCommands([...listed].reverse()))
   expect(w.app.menu()!.map((c) => c.name)).toEqual([...names].reverse())
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe(names[1]!)
 })

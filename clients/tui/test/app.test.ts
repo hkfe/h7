@@ -1799,7 +1799,7 @@ test("a row picked while reconnecting stays highlighted by name, not by its old 
   expect(w.app.composer.text()).toBe("/claude:status")
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:status")
   Object.assign(w.app, { reconnecting: false })
-  w.server.relist()
+  await w.written(() => w.server.relist())
   press(w.app, "enter")
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
@@ -1830,10 +1830,10 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
     { name: "review", description: "Review", source: "project", runs: true },
     { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
   ]
-  w.server.relist()
+  await w.written(() => w.server.relist())
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
   // The list comes again (a script's keys, a thread started): still none.
-  w.server.relist()
+  await w.written(() => w.server.relist())
   expect(w.app.menuSelected).toBe(-1)
   // No row highlighted: Enter sends what is typed (Tab would complete the first row).
   press(w.app, "enter")
@@ -1905,7 +1905,7 @@ test("a new list while a card shows does not move the highlight to another row",
   w.app.composer.set("/claude:review")
   w.app.menuSelected = 0
   script.commands = script.commands.filter((c) => c.name !== "claude:review")
-  w.server.relist()
+  await w.written(() => w.server.relist())
   press(w.app, { name: "char", char: "y" })
   expect(w.app.cards).toEqual([])
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])

@@ -339,15 +339,18 @@ export class MockServer {
   /** Folders gone from disk: a new chat there is refused, as the server's is. */
   readonly missing = new Set<string>()
   onStop: (() => void) | undefined
-  /** The catalog tree it keeps: the commands, the models and each thread's selection. */
-  readonly catalog: MockCatalog
+  private served: MockCatalog | undefined
 
   constructor(
     private script: Script,
     /** `caps`: what it grants, as an older server would; all of `CAPS` by default. */
     private options: { stepDelay?: number; caps?: string[] } = {},
-  ) {
-    this.catalog = new MockCatalog([...BUILTINS, ...(script.commands ?? [])], mockModels(script.model))
+  ) {}
+
+  /** The catalog it serves through its gateway: the commands, the models and each thread's selection. */
+  get catalog(): MockCatalog {
+    if (!this.served) throw new Error("the mock serves its catalog once it listens")
+    return this.served
   }
 
   /** The server lists its commands again (a plugin's changed): the catalog's list is written again, whole, from the script's. */
@@ -355,7 +358,8 @@ export class MockServer {
     this.catalog.writeCommands([...BUILTINS, ...(this.script.commands ?? [])].map(catalogCommand))
   }
 
-  listen(address: string): Promise<void> {
+  async listen(address: string): Promise<void> {
+    this.served ??= await MockCatalog.create([...BUILTINS, ...(this.script.commands ?? [])], mockModels(this.script.model))
     return new Promise((resolve, reject) => {
       this.server = createServer((socket) => this.connect(socket))
       this.server.once("error", reject)

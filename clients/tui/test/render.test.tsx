@@ -132,8 +132,9 @@ test("script segments go on the right of the status line, in order of their keys
 test("the mode the server labels shows on the left of the status line, and follows the thread's selection", async () => {
   w = await world()
   expect(shown(w, 80, 20)[19]).toBe("  default")
-  await w.server.catalog.select(w.app.session!.session_id, { options: { mode: "acceptEdits" } })
-  expect(shown(w, 80, 20)[19]).toBe("  accept edits")
+  const thread = w.app.session!.session_id
+  w.server.catalog.select(thread, { options: { mode: "acceptEdits" } })
+  await waitFor(() => shown(w, 80, 20)[19] === "  accept edits", "the new mode's label")
 })
 
 test("the composer spans the window", async () => {
