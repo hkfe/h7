@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists, forms); `ui/*` draws them and nothing here draws.
 
-import { Capabilities } from "@h7/client"
+import type { CapabilitySet } from "@h7/client"
 import type {
   ChipsMessage,
   ClipboardAnswer,
@@ -15,6 +15,7 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
+import { linkCaps } from "../input/actions"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
@@ -2465,9 +2466,9 @@ export class App {
     return { keys: chord.keys, next: whichKeyRows(this.bindings, chord.keys) }
   }
 
-  /** The capabilities the server listed: the TUI shows and runs only the actions they cover. */
-  actionCaps(): Capabilities {
-    return Capabilities.from(this.server.caps ?? [])
+  /** The capabilities the server listed, which gate H7's actions in `/help` and the `?` box; see `linkCaps`. */
+  actionCaps(): CapabilitySet {
+    return linkCaps(this.server.caps ?? [])
   }
 
   /** `/help`: the keys, then the commands grouped by where they come from. */

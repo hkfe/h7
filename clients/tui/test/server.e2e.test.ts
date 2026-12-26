@@ -3,6 +3,7 @@
 // must sit next to it (`cargo build -p h7-server -p fake-claude`).
 
 import { expect, test } from "bun:test"
+import { actionInfo } from "@h7/client"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
@@ -179,11 +180,10 @@ test.skipIf(!SERVER)(
       expect(app.cards).toEqual([])
 
       // /help is drawn by the TUI when the server asks for it. Its key rows
-      // and their wording come from the server's listed actions (none from a
-      // 0.5 server), so only the help's heading is waited for.
+      // carry the help of the action registry (a 0.5 server gates none).
       type(app, "/help")
       press(app, "enter")
-      await until(() => hasText(app, "Keys"), "the help")
+      await until(() => hasText(app, actionInfo("ui.stop").help), "the help")
 
       // server.stop: the reply, then the process exits.
       await client.request({ type: "server.stop" })

@@ -11,7 +11,7 @@ import { GUARD_MS } from "../src/state/app"
 import { keyName } from "../src/state/keys"
 import { char } from "../src/input/key"
 import { fromTerminal } from "../src/input/terminal"
-import { actionFor, BINDINGS, keyProblems, type KeyMode } from "../src/input/actions"
+import { actionFor, BINDINGS, boundActions, keyProblems, type KeyMode, linkCaps } from "../src/input/actions"
 import { h7Help, h7Shortcuts, keyReserved, keysFor, pluginRows, step, WHICH_KEY_MS, whichKey } from "../src/input/keymap"
 import { frameText, screen } from "../src/ui/screen"
 import { type World, demo, press, type, waitFor, world } from "./helpers"
@@ -34,10 +34,18 @@ const chords: Script = { ...demo, ui: [{ kind: "keys", bindings }] }
 const keysSent = (w: World) => w.server.keys.map((k) => (k.type === "ui.key" ? k.key : ""))
 const space = char(" ", { ctrl: true })
 
-/** The capabilities a server lists when it has the TUI's actions: taken from the registry, never written here. */
-const cap = actionInfo("ui.send").capability
-const listed = Capabilities.from(cap === null ? [] : [cap])
+/** Each action the TUI binds a key to, once. */
+const bound = [...new Set(Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]))]
+/** The capabilities those actions need: taken from the registry, never written here. */
+const needed = [...new Set(bound.map((id) => actionInfo(id).capability))]
+/** A server that lists every capability the TUI's actions need, and one that lists none. */
+const listed = Capabilities.from(needed.flatMap((cap) => (cap === null ? [] : [cap])))
 const none = Capabilities.from([])
+
+test("every action the TUI binds is gated by a capability", () => {
+  expect(needed.length).toBeGreaterThan(0)
+  expect(needed).not.toContain(null)
+})
 
 test("a key runs the action its mode binds it to; a plain character in a non-empty composer is text", () => {
   const cases: [KeyMode, string, boolean, ActionId | undefined][] = [
@@ -71,9 +79,20 @@ test("an action the server did not list is not run and not shown", () => {
 })
 
 test("help and shortcuts have one row per bound action the server listed", () => {
-  const actions = new Set(Object.values(BINDINGS).flatMap((b) => [...b.byKey.values()]))
-  expect(h7Help(listed)).toHaveLength(actions.size)
-  expect(h7Shortcuts(listed)).toHaveLength(actions.size)
+  expect(h7Help(listed)).toHaveLength(bound.length)
+  expect(h7Shortcuts(listed)).toHaveLength(bound.length)
+})
+
+test("a server that lists no schema capability gates nothing; one that does gates on its list", () => {
+  // The 0.5 server's hello lists only its own feature names.
+  const old = linkCaps(["output.delta", "errors.v2", "ui.keys"])
+  expect(boundActions(old).map(([id]) => id).sort()).toEqual([...bound].sort())
+  expect(actionFor("composer", "enter", { caps: old, empty: false })).toBe("ui.send")
+  // A 0.6 server that lists other capabilities but not the TUI's.
+  const other = linkCaps(["catalog.v1"])
+  expect(boundActions(other)).toEqual([])
+  expect(actionFor("composer", "enter", { caps: other, empty: false })).toBeUndefined()
+  expect(boundActions(linkCaps(listed.ids)).map(([id]) => id).sort()).toEqual([...bound].sort())
 })
 
 test("the default keys bind only known actions, and no key twice in one mode", () => {

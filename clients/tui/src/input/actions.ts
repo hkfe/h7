@@ -5,7 +5,8 @@
 // composer. The registry check (unknown ids, a key bound twice) is the
 // client package's `bindKeys`; the TUI adds no lookup of its own.
 
-import { type ActionId, availableActions, bindKeys, type CapabilitySet, type KeyBindings } from "@h7/client"
+import { type ActionId, availableActions, bindKeys, Capabilities, type CapabilitySet, type KeyBindings } from "@h7/client"
+import { CAPABILITIES } from "@h7/client/gen"
 
 /** Where the keys go: the composer (no card waits), or an approval card. */
 export type KeyMode = "composer" | "card"
@@ -90,6 +91,24 @@ export function actionFor(mode: KeyMode, key: string, ctx: KeyContext): ActionId
   return availableActions(ctx.caps).includes(action) ? action : undefined
 }
 
+/** Every capability: a link that gives no capability info gates nothing. */
+const EVERY: CapabilitySet = { has: () => true }
+
+/** The capability ids the schema can give (`<service>.v<major>`). */
+const SCHEMA_CAPS: ReadonlySet<string> = new Set(CAPABILITIES)
+
+/**
+ * The capabilities H7's actions are gated on, from the list in the server's
+ * hello reply. A server that lists none of the schema's capabilities (the 0.5
+ * server, whose hello predates them) gives no capability info: every bound
+ * action shows, as every one of them also runs there. Any listed schema
+ * capability means the list is the 0.6 one, and only what it lists shows.
+ * Plan 12 passes `Peer.offered` here once the TUI talks to the 0.6 server.
+ */
+export function linkCaps(listed: readonly string[]): CapabilitySet {
+  return listed.some((cap) => SCHEMA_CAPS.has(cap)) ? Capabilities.from(listed) : EVERY
+}
+
 /** Each action the server listed, once, in registry order, with its keys in every mode (each key once). */
 export function boundActions(caps: CapabilitySet): [ActionId, string[]][] {
   const keys = new Map<ActionId, string[]>()
@@ -107,9 +126,13 @@ export function boundActions(caps: CapabilitySet): [ActionId, string[]][] {
 }
 
 /**
- * Keys the TUI handles that the registry has no action id for yet (asked of
- * the schema track): ctrl+c copies, stops or quits; ctrl+home scrolls to the
- * top; ctrl+w closes a split.
+ * Keys with ctrl or alt that the TUI handles and the registry has no action
+ * id for yet (asked of the schema track): ctrl+c copies, stops or quits;
+ * ctrl+home scrolls to the top; ctrl+w closes a split. Also without an id,
+ * and not listed here because the server's reserved lists do not hold them:
+ * esc on an idle empty input (transcript mode), j and k in transcript mode,
+ * digits 1-9 and enter on an approval card, alt+1-9 and up/down on the home
+ * screen's recent chats, drag and shift+drag selection, the mouse wheel.
  */
 export const UNBOUND_KEYS = ["ctrl+c", "ctrl+home", "ctrl+w"]
 
