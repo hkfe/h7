@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub enum IdentityError {
     /// The io error is the source, not part of the message: the cause line
     /// of an `H7Error` shows it once.
+    /// A caller that prints `to_string()` alone loses the io detail: show
+    /// the error through `H7Error`, or walk `source()`.
     #[error("cannot read or write {path}")]
     Io {
         path: PathBuf,
@@ -50,20 +52,26 @@ impl IdentityError {
         }
     }
 
+    /// Word for word the registry's `next` for `code()` (spec 10.2: one
+    /// registry); a test holds the two together.
     pub fn next_step(&self) -> &'static str {
         match self {
-            IdentityError::Io { .. } => "check the folder exists and this user may write it",
-            IdentityError::BadKeyFile { .. } | IdentityError::BadKeyring { .. } => {
-                "restore the file from a backup or delete it to make a new one"
+            IdentityError::Io { .. } => {
+                "check that H7_HOME is writable and the key file is readable"
             }
-            IdentityError::BadName(_) => "use 1 to 64 of a-z 0-9 - _",
-            IdentityError::BadPublicKey | IdentityError::BadSignature | IdentityError::Encode => {
-                "the key is damaged: re-pair the device"
+            IdentityError::BadKeyFile { .. } => {
+                "remove the bad key file and let H7 make a new one, or restore it from a backup"
             }
-            IdentityError::Rng(_) => "the system has no randomness source: report a bug",
-            IdentityError::PetnameTaken(_) | IdentityError::KeyKindChanged(_) => {
-                "pick another name, or remove the old key first"
+            IdentityError::BadName(_) => {
+                "use 1 to 64 of a-z 0-9 - _, and not a Windows device name"
             }
+            IdentityError::BadPublicKey => "check the public key you pasted or were sent",
+            IdentityError::BadSignature => "check that the sender's key is the one you trust",
+            IdentityError::Encode => "it was logged; h7 bug --with-log reports it",
+            IdentityError::Rng(_) => "check that the OS random source works",
+            IdentityError::BadKeyring { .. } => "fix or remove the keyring file shown",
+            IdentityError::PetnameTaken(_) => "pick another petname, or forget the old key first",
+            IdentityError::KeyKindChanged(_) => "forget the old key first if the change is meant",
         }
     }
 }

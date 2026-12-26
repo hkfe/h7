@@ -395,13 +395,15 @@ impl VaultError {
         }
     }
 
+    /// Word for word the registry's `next` for `code()` (spec 10.2: one
+    /// registry); a test holds the two together.
     pub fn next_step(&self) -> &'static str {
         match self {
-            VaultError::BadName(_) => "use 1 to 64 of A-Z a-z 0-9 _ - . in the secret name",
-            VaultError::BadEnvKey(_) => "use a valid environment variable name",
-            VaultError::Missing(_) => "add the secret to the vault file",
+            VaultError::BadName(_) => "use 1 to 64 of A-Z a-z 0-9 _ - .",
+            VaultError::BadEnvKey(_) => "use a plain environment variable name",
+            VaultError::Missing(_) => "add it with h7 vault set, or check its name",
             VaultError::Io(_) => "check that H7_HOME is writable",
-            VaultError::Parse(_) => "fix the vault file at the line named",
+            VaultError::Parse(_) => "fix the vault file, or restore it from a backup",
             VaultError::TooOpen(_) => "chmod 600 the vault file",
         }
     }

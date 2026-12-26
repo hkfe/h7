@@ -17,6 +17,8 @@ pub use grant::{
     TrustedIssuers, VerifiedGrant, attenuate, biscuit_public, encode_context, grant_ref, mint,
     root_key_id, verify,
 };
+#[cfg(feature = "testing")]
+pub use grant::{fake_grant, fake_issuers};
 pub use keyring::{Keyring, KnownKey};
 pub use keys::{Fingerprint, KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
 pub use limits::{

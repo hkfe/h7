@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 
-use h7_errors::{Code, Coded, H7Error};
+use h7_errors::{Code, Coded, H7Error, Registry};
 use h7_identity::{CODES, GrantError, IdentityError, LimitsError};
 
 fn samples() -> Vec<Box<dyn Coded>> {
@@ -134,4 +134,32 @@ fn an_io_error_is_shown_once() {
     let shown = h7.render();
     assert_eq!(shown.matches("disk on fire").count(), 1, "{shown}");
     assert!(shown.contains("keys"), "{shown}");
+}
+
+/// Spec 10.2, one registry: the next step an `H7Error` shows is the one
+/// `h7 explain` and the docs show for the same code.
+#[test]
+fn every_next_step_is_the_registry_s_word_for_word() {
+    let registry = Registry::builtin();
+    for e in every_variant() {
+        let code = e.code();
+        let spec = registry
+            .get(code)
+            .unwrap_or_else(|| panic!("{} is not in the registry", code.as_str()));
+        assert_eq!(
+            e.next_step().as_deref(),
+            Some(spec.next),
+            "{}: the enum and the registry disagree",
+            code.as_str()
+        );
+    }
+}
+
+#[test]
+fn every_listed_code_is_in_the_registry() {
+    let registry = Registry::builtin();
+    for &text in CODES {
+        let code = Code::parse(text).unwrap();
+        assert!(registry.get(code).is_some(), "{text} is not registered");
+    }
 }

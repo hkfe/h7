@@ -1016,6 +1016,8 @@ name = "fake-claude"
 version = "0.5.0"
 dependencies = [
  "h7-backend",
+ "h7-backend-codex",
+ "h7-backend-contract",
  "h7-claude",
  "h7-codex",
  "serde",
@@ -1524,6 +1526,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-commands"
+version = "0.5.0"
+dependencies = [
+ "h7-services-api",
+ "prost",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
@@ -1610,7 +1622,6 @@ dependencies = [
  "h7-lua",
  "serde",
  "serde_json",
- "tempfile",
  "toml",
 ]
 
@@ -1620,12 +1631,15 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "governor",
+ "h7-identity",
  "h7-kernel",
  "h7-statetree",
  "prost",
+ "serde",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 
@@ -1648,6 +1662,7 @@ dependencies = [
  "getrandom 0.4.4",
  "h7-config",
  "h7-errors",
+ "h7-identity",
  "h7-kernel",
  "proptest",
  "serde",
@@ -1948,6 +1963,7 @@ name = "h7-wire"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "criterion",
  "futures-util",
  "getrandom 0.4.4",
  "h7-identity",
@@ -1970,6 +1986,21 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "h7-wire-chaos"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "h7-identity",
+ "h7-kernel",
+ "h7-wire",
+ "miette",
+ "prost",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

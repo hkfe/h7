@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use h7_errors::{Code, Coded};
+use h7_errors::{Code, Coded, Registry};
 use h7_warden::{CODES, JailError, Refusal, VaultError};
 
 #[test]
@@ -71,4 +71,64 @@ fn the_trait_hands_on_the_inherent_code_and_next_step() {
     assert_eq!(Coded::code(&e).as_str(), e.code());
     assert_eq!(e.code(), "h7/vault_too_open");
     assert_eq!(Coded::next_step(&e).as_deref(), Some(e.next_step()));
+}
+
+/// One value of every refusal.
+fn every_refusal() -> Vec<Refusal> {
+    let t = || "x".to_owned();
+    vec![
+        Refusal::GrantMissing,
+        Refusal::GrantInvalid(t()),
+        Refusal::GrantUntrusted,
+        Refusal::GrantExpired,
+        Refusal::GrantUnknownRef,
+        Refusal::GrantSenderMismatch(t()),
+        Refusal::GrantOwnerMismatch(t()),
+        Refusal::IsolationUnavailable(t()),
+        Refusal::ToolNotGranted(t()),
+        Refusal::ToolPathsUnknown(t()),
+        Refusal::NoWorkspace,
+        Refusal::WorkspaceUnknown(t()),
+        Refusal::PathOutsideWorkspace(t()),
+        Refusal::ReadOnly(t()),
+        Refusal::TokenBudget,
+        Refusal::WallBudget,
+        Refusal::Concurrency(4),
+        Refusal::UnknownCause,
+        Refusal::LinkControl,
+    ]
+}
+
+/// Spec 10.2, one registry: the next step an `H7Error` shows is the one
+/// `h7 explain` and the docs show for the same code.
+#[test]
+fn every_next_step_is_the_registry_s_word_for_word() {
+    let registry = Registry::builtin();
+    let refusals = every_refusal();
+    assert_eq!(refusals.len(), Refusal::CODES.len(), "a refusal is missing");
+    let all = refusals
+        .into_iter()
+        .map(|r| Box::new(r) as Box<dyn Coded>)
+        .chain(jail_and_vault());
+    for e in all {
+        let code = e.code();
+        let spec = registry
+            .get(code)
+            .unwrap_or_else(|| panic!("{} is not in the registry", code.as_str()));
+        assert_eq!(
+            e.next_step().as_deref(),
+            Some(spec.next),
+            "{}: the enum and the registry disagree",
+            code.as_str()
+        );
+    }
+}
+
+#[test]
+fn every_listed_code_is_in_the_registry() {
+    let registry = Registry::builtin();
+    for &text in CODES {
+        let code = Code::parse(text).unwrap();
+        assert!(registry.get(code).is_some(), "{text} is not registered");
+    }
 }
