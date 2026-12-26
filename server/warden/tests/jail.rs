@@ -568,7 +568,8 @@ fn resolve_windows() {
             OUT,
         ),
         ("UNC share with slashes", lit("//127.0.0.1/c$/Windows"), OUT),
-        // A blackhole address: a network touch would hang, not refuse.
+        // A blackhole address. These rows check only the outcome; the
+        // inline table in src/jail.rs guards that no lookup happens.
         ("blackhole UNC share", lit(r"\\10.255.255.1\share\x"), OUT),
         (
             "blackhole verbatim UNC share",
