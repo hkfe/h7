@@ -12,6 +12,7 @@ members = [
     "server/backends/contract",
     "server/backends/runtime",
     "server/backends/services",
+    "server/commands",
     "server/config",
     "server/errors",
     "server/gateway",
@@ -20,6 +21,7 @@ members = [
     "server/lints",
     "server/services/api",
     "server/wire",
+    "server/wire-chaos",
     "server/services/gen",
     "server/services/gen/sample",
     "server/server-06",
@@ -31,7 +33,7 @@ members = [
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
     "tests/e2e-06",
 ]
-exclude = ["devtools/fuzz", "spike"]
+exclude = ["devtools/bench", "devtools/fuzz", "spike"]
 resolver = "3"
 
 [workspace.package]
@@ -48,9 +50,11 @@ rust-version = "1.95"
 # does not, maps are sorted. Code must not depend on either: sort keys
 # explicitly where order shows (hashes, golden text, canonical JSON).
 anthropic = { version = "0.5", default-features = false }
+biscuit-auth = { version = "7.1", default-features = false }
 blake3 = "1"
 bytes = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+dashmap = "6"
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
 futures = "0.3"
@@ -82,6 +86,7 @@ prost-types = "0.14"
 protox = "0.9"
 quick_cache = "0.6"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
+ractor = { version = "0.16", default-features = false, features = ["tokio_runtime"] }
 redb = "5"
 regex = "1"
 rustls = { version = "0.23.31", default-features = false, features = ["ring", "std", "logging"] }
@@ -108,6 +113,7 @@ unicode-segmentation = "1.12"
 uuid = { version = "1.29", default-features = false, features = ["std", "v7"] }
 zeroize = "1.8"
 walkdir = "2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [workspace.lints.clippy]
 unwrap_used = "warn"

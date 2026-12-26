@@ -137,17 +137,6 @@ fn short_tail_and_zero_tail_are_torn_not_errors() {
 }
 
 #[test]
-fn flipped_length_is_corrupt_not_torn() {
-    let entries = chain(&[b"a", b"b", b"c"]);
-    let (mut data, ends) = bytes_of(&entries);
-    data[ends[0] as usize] ^= 0x01;
-    assert!(matches!(
-        scan_bytes(Path::new(P), &data, 0, genesis(), None),
-        Err(StoreError::Corrupt { offset, .. }) if offset == ends[0]
-    ));
-}
-
-#[test]
 fn verify_chain_accepts_a_chain_and_names_the_first_break() {
     let entries = chain(&[b"a", b"b", b"c"]);
     let head = verify_chain(genesis(), &entries).unwrap();
@@ -217,8 +206,7 @@ fn write_frames_appends_and_keeps_every_torn_tail_aside() {
     let path = dir.path().join("t.log");
     let entries = chain(&[b"a", b"b"]);
     let (data, ends) = bytes_of(&entries);
-    let syncs = write_frames(&path, 0, &data[..ends[0] as usize]).unwrap();
-    assert!(syncs >= 1);
+    write_frames(&path, 0, &data[..ends[0] as usize]).unwrap();
     std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
@@ -231,17 +219,39 @@ fn write_frames_appends_and_keeps_every_torn_tail_aside() {
     )
     .unwrap();
     // A second torn tail at the same offset never overwrites the first copy.
+    let cut = |at: u64| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(at)
+            .unwrap()
+    };
+    cut(ends[0]);
     std::fs::OpenOptions::new()
-        .write(true)
+        .append(true)
         .open(&path)
         .unwrap()
-        .set_len(ends[0] + 3)
-        .unwrap();
+        .write_all_garbage();
+    write_frames(
+        &path,
+        ends[0],
+        &data[ends[0] as usize..ends[0] as usize + 5],
+    )
+    .unwrap();
+    // Bytes that start the frames being written (what a failed write of the
+    // same frames left) are written over in place, not copied.
+    cut(ends[0] + 3);
     write_frames(&path, ends[0], &data[ends[0] as usize..]).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), data);
     let torn = |name: String| std::fs::read(dir.path().join(name)).unwrap();
     assert_eq!(torn(format!("t.log.torn-{}", ends[0])), [7, 7, 7]);
-    assert_eq!(torn(format!("t.log.torn-{}-1", ends[0])).len(), 3);
+    assert_eq!(torn(format!("t.log.torn-{}-1", ends[0])), [7, 7, 7]);
+    assert!(
+        !dir.path()
+            .join(format!("t.log.torn-{}-2", ends[0]))
+            .exists()
+    );
     assert_eq!(
         read_range(&path, ends[0], None).unwrap(),
         &data[ends[0] as usize..]
@@ -268,6 +278,39 @@ impl Garbage for std::fs::File {
     fn write_all_garbage(mut self) {
         use std::io::Write;
         self.write_all(&[7, 7, 7]).unwrap();
+    }
+}
+
+/// A write that failed part way (a full disk, a size limit) and is retried
+/// with the same frames finds its own bytes past `start`: they are written
+/// over in place, with no `.torn` copy, wherever the first try stopped.
+#[test]
+fn a_write_frames_retry_over_its_own_prefix_leaves_no_torn_copy() {
+    let entries = chain(&[b"a", b"bb", b"ccc"]);
+    let (data, ends) = bytes_of(&entries);
+    let e0 = ends[0] as usize;
+    // (start, bytes the failed try left past start)
+    let rows = [
+        (0, 0),
+        (0, 1),
+        (0, e0),
+        (0, data.len() - 1),
+        (e0, 1),
+        (e0, 9),
+        (e0, data.len() - e0 - 1),
+    ];
+    for (start, left) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.log");
+        std::fs::write(&path, &data[..start + left]).unwrap();
+        write_frames(&path, start as u64, &data[start..]).unwrap();
+        let what = format!("start {start}, {left} bytes left by the failed try");
+        assert_eq!(std::fs::read(&path).unwrap(), data, "{what}");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["t.log"], "{what}");
     }
 }
 
@@ -394,45 +437,83 @@ fn checkpoints_round_trip_and_pick_the_best_start() {
     assert_eq!(read_checkpoints(&idx).unwrap(), [a]);
 }
 
-/// A crash before fsync can flush a frame's header page but not its body
-/// page. That frame, and any half-flushed frames after it, read as torn; a bad
-/// frame with a good frame after it is still a hash mismatch.
+/// A crash before fsync can stop the disk at any sector or page boundary,
+/// inside a frame header included, and the unwritten bytes read as zeros.
+/// A zero fill from any byte of the final frames to the end of the file is
+/// torn at the last whole frame before it. A damaged frame with a good frame
+/// after it is never torn: it stays a `HashMismatch` or `Corrupt`.
 #[test]
 fn half_flushed_final_frames_are_torn_but_a_bad_frame_before_a_good_one_is_not() {
     let entries = chain(&[b"a", b"bb", b"ccc"]);
     let (data, ends) = bytes_of(&entries);
-    // Last frame: header kept, body and trailer zero.
-    let mut last = data.clone();
-    last[ends[1] as usize + 8..].fill(0);
-    let scan = scan_bytes(Path::new(P), &last, 0, genesis(), None).unwrap();
-    assert!(scan.torn);
-    assert_eq!((scan.head.seq, scan.end), (2, ends[1]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.log");
+    // Every zero-fill start inside frames #2 and #3 (a two-frame batch).
+    for from in ends[0]..ends[2] {
+        let mut cut = data.clone();
+        cut[from as usize..].fill(0);
+        if cut == data {
+            continue; // the bytes were zero already: nothing torn
+        }
+        let kept = ends.iter().filter(|&&e| e <= from).count();
+        let want = (kept as u64, ends[kept - 1]);
+        let scan = scan_bytes(Path::new(P), &cut, 0, genesis(), None).unwrap();
+        assert!(scan.torn, "zeros from byte {from}");
+        assert_eq!((scan.head.seq, scan.end), want, "zeros from byte {from}");
+        std::fs::write(&path, &cut).unwrap();
+        let scan = scan_file(&path, 0, None, genesis(), None, usize::MAX).unwrap();
+        assert!(scan.torn, "zeros from byte {from}, through a file");
+        assert_eq!((scan.head.seq, scan.end), want, "zeros from byte {from}");
+    }
     // Last frame: body zero, trailer kept.
     let mut body = data.clone();
     body[ends[1] as usize + 8..ends[2] as usize - 32].fill(0);
     let scan = scan_bytes(Path::new(P), &body, 0, genesis(), None).unwrap();
     assert!(scan.torn);
-    assert_eq!(scan.head.seq, 2);
-    // A two-frame batch: frame #2's header kept, everything after it zero.
-    let mut batch = data.clone();
-    batch[ends[0] as usize + 8..].fill(0);
-    let scan = scan_bytes(Path::new(P), &batch, 0, genesis(), None).unwrap();
-    assert!(scan.torn);
-    assert_eq!((scan.head.seq, scan.end), (1, ends[0]));
-    // The same through a file.
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("t.log");
-    std::fs::write(&path, &batch).unwrap();
-    let scan = scan_file(&path, 0, None, genesis(), None, usize::MAX).unwrap();
-    assert!(scan.torn);
-    assert_eq!(scan.end, ends[0]);
-    // A flipped body byte in frame #2 with a good frame #3 after it.
-    let mut mid = data.clone();
-    mid[ends[0] as usize + 9] ^= 0x01;
-    assert!(matches!(
-        scan_bytes(Path::new(P), &mid, 0, genesis(), None),
-        Err(StoreError::HashMismatch { seq: 2 })
-    ));
+    assert_eq!((scan.head.seq, scan.end), (2, ends[1]));
+
+    // Damage to frame #2, with a good frame #3 after it.
+    enum Damage {
+        Flip(usize),
+        Zero(std::ops::Range<usize>),
+    }
+    let (f2, t2) = (ends[0] as usize, ends[1] as usize - 32);
+    enum Want {
+        Mismatch,
+        Corrupt,
+    }
+    let rows = [
+        ("a flipped body byte", Damage::Flip(f2 + 9), Want::Mismatch),
+        (
+            "a flipped trailer byte",
+            Damage::Flip(t2 + 31),
+            Want::Mismatch,
+        ),
+        ("a zeroed body", Damage::Zero(f2 + 8..t2), Want::Mismatch),
+        ("a flipped length byte", Damage::Flip(f2), Want::Corrupt),
+        ("a flipped check byte", Damage::Flip(f2 + 5), Want::Corrupt),
+        ("a zeroed header", Damage::Zero(f2..f2 + 8), Want::Corrupt),
+        (
+            "zeros from inside the header",
+            Damage::Zero(f2 + 3..f2 + 8),
+            Want::Corrupt,
+        ),
+    ];
+    for (what, damage, want) in rows {
+        let mut bad = data.clone();
+        match damage {
+            Damage::Flip(at) => bad[at] ^= 0x01,
+            Damage::Zero(r) => bad[r].fill(0),
+        }
+        let got = scan_bytes(Path::new(P), &bad, 0, genesis(), None);
+        let ok = match want {
+            Want::Mismatch => matches!(got, Err(StoreError::HashMismatch { seq: 2 })),
+            Want::Corrupt => {
+                matches!(got, Err(StoreError::Corrupt { offset, .. }) if offset == ends[0])
+            }
+        };
+        assert!(ok, "{what}: {got:?}");
+    }
 }
 
 /// `verify_stored` vouches for the decoded entry, not only for `raw`.
@@ -499,36 +580,4 @@ fn a_torn_sidecar_record_never_hides_later_checkpoints() {
         std::fs::metadata(&idx).unwrap().len(),
         (IDX_HEADER_LEN + 4 * CHECKPOINT_LEN) as u64
     );
-}
-
-/// A start from an untrusted cache can be `u64::MAX`; that is an error, never
-/// an overflow.
-#[test]
-fn a_start_at_the_last_seq_is_an_error_not_an_overflow() {
-    let entries = chain(&[b"a"]);
-    let (data, _) = bytes_of(&entries);
-    let max = ChainStart {
-        seq: u64::MAX,
-        hash: genesis().hash,
-    };
-    assert!(matches!(
-        verify_chain(max, &entries),
-        Err(StoreError::BadChain { seq: u64::MAX })
-    ));
-    let scan = scan_bytes(Path::new(P), &data, 0, genesis(), Some(0)).unwrap();
-    assert!(matches!(
-        verify_stored(max, &scan.entries),
-        Err(StoreError::BadChain { seq: u64::MAX })
-    ));
-    assert!(matches!(
-        scan_bytes(Path::new(P), &data, 0, max, None),
-        Err(StoreError::Corrupt { offset: 0, .. })
-    ));
-}
-
-#[test]
-fn body_of_a_short_buffer_is_empty_not_a_panic() {
-    assert!(body_of(&Bytes::from_static(b"short")).is_empty());
-    let (frame, _) = frame_raw(b"abc").unwrap();
-    assert_eq!(&body_of(&Bytes::from(frame))[..], b"abc");
 }

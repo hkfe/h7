@@ -7,6 +7,8 @@
 //!   past a fixed capacity.
 //! - [`Collect`]: a recording mailbox for link tests, numbered envelopes,
 //!   lane checks and peers.
+//! - [`Mesh`] and [`send_retrying`]: the QUIC test mesh (spec 18), nodes on
+//!   loopback QUIC in a full mesh, for the nightly tests in tests/mesh.rs.
 //! - [`contract`] and [`transport_contract!`]: the transport contract suite.
 
 #![allow(
@@ -25,11 +27,13 @@ use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind, MsgId, PROTOWIRE_VERSION};
 use tokio::sync::Notify;
 
-use crate::WireError;
 use crate::handshake::{FEATURES, Peer, PeerKind};
 use crate::inbox::{Deliver, Refused};
 use crate::link::LinkCtx;
+use crate::node::{NodeConfig, WireNode};
 use crate::transport::mem::MemTransport;
+use crate::transport::quic::QuicTransport;
+use crate::{WireConfig, WireError};
 
 type RefusePred = Box<dyn Fn(&Envelope) -> bool + Send + Sync>;
 
@@ -118,6 +122,33 @@ impl Collect {
             }
         }
     }
+
+    /// Waits, with no deadline, until at least `n` envelopes are held;
+    /// returns a snapshot. A hang shows as the test job's timeout.
+    pub async fn wait_until(&self, n: usize) -> Vec<Envelope> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.len() >= n {
+                return self.snapshot();
+            }
+            notified.await;
+        }
+    }
+
+    /// Waits, with no deadline, until at least `n` deliveries were refused.
+    pub async fn wait_refused(&self, n: u64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.refusals() >= n {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl Deliver for Collect {
@@ -129,6 +160,8 @@ impl Deliver for Collect {
                 && inner.refused_ids.insert(env.id));
         if refuse {
             inner.refusals += 1;
+            drop(inner);
+            self.notify.notify_waiters();
             return Err(Refused {
                 env,
                 retry_after: RETRY_AFTER,
@@ -484,6 +517,48 @@ pub mod contract {
         }
     }
 
+    /// Both ends close at once while both read, so the closes cross (on a
+    /// WebSocket, both Close frames are in flight). Both closes succeed
+    /// and both reads end.
+    pub async fn closing_both_ends_at_once_ends_both<R: TransportRig>() {
+        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        let (d_closed, a_closed, d_end, a_end) =
+            tokio::join!(d.tx.close(), a.tx.close(), d.rx.recv(), a.rx.recv());
+        d_closed.unwrap();
+        a_closed.unwrap();
+        assert_eq!(d_end.unwrap(), None, "dialer");
+        assert_eq!(a_end.unwrap(), None, "acceptor");
+    }
+
+    /// An end that already read the peer's close can still close its own
+    /// side without an error, and then the peer's read ends too.
+    pub async fn closing_after_the_peers_close_is_fine<R: TransportRig>() {
+        for first_is_dialer in [true, false] {
+            let (_rig, (mut d, mut a)) = connected::<R>().await;
+            let (first, second) = if first_is_dialer {
+                (&mut d, &mut a)
+            } else {
+                (&mut a, &mut d)
+            };
+            first.tx.close().await.unwrap();
+            assert_eq!(
+                second.rx.recv().await.unwrap(),
+                None,
+                "first is dialer: {first_is_dialer}"
+            );
+            second
+                .tx
+                .close()
+                .await
+                .unwrap_or_else(|e| panic!("first is dialer: {first_is_dialer}: {e:?}"));
+            assert_eq!(
+                first.rx.recv().await.unwrap(),
+                None,
+                "first is dialer: {first_is_dialer}"
+            );
+        }
+    }
+
     pub async fn dialing_nothing_gives_the_transports_code<R: TransportRig>() {
         let code = R::caps()
             .dial_nothing_code
@@ -576,7 +651,9 @@ macro_rules! transport_contract {
             send_after_own_close_is_closed,
             closing_twice_is_fine,
             dropping_a_conn_ends_the_peers_recv,
-            a_close_from_either_end_reads_as_the_end
+            a_close_from_either_end_reads_as_the_end,
+            closing_both_ends_at_once_ends_both,
+            closing_after_the_peers_close_is_fine
         );
     };
     (@group dial, $rig:ty) => {
@@ -609,6 +686,128 @@ macro_rules! transport_contract {
             $($($crate::transport_contract!(@group $group, $rig);)+)?
         }
     };
+}
+
+/// One node of a `Mesh`.
+pub struct MeshNode {
+    pub wire: WireNode,
+    /// `h7://mesh/n<i>`.
+    pub addr: Address,
+    /// The bound `quic:127.0.0.1:<port>`.
+    pub endpoint: String,
+    pub inbox: Arc<Collect>,
+    pub key: Arc<Keypair>,
+}
+
+/// The test mesh (spec 18): nodes on one box over loopback QUIC, full mesh.
+pub struct Mesh {
+    pub nodes: Vec<MeshNode>,
+}
+
+impl Mesh {
+    /// `n` nodes `h7://mesh/n0..`, each listening on QUIC 127.0.0.1:0, node
+    /// i dialing every j > i. Returns once every node lists the n - 1 others.
+    pub async fn start(n: usize) -> Result<Mesh, WireError> {
+        Mesh::start_with(n, WireConfig::default(), |_| Collect::new()).await
+    }
+
+    /// `start` with this wire config, and `inbox(i)` as node i's mailbox.
+    /// On an error, the nodes already started are shut down first.
+    pub async fn start_with(
+        n: usize,
+        wire: WireConfig,
+        inbox: impl Fn(usize) -> Arc<Collect>,
+    ) -> Result<Mesh, WireError> {
+        let mut nodes = Vec::with_capacity(n);
+        if let Err(e) = Mesh::bring_up(&mut nodes, n, &wire, &inbox).await {
+            for m in &nodes {
+                m.wire.shutdown().await;
+            }
+            return Err(e);
+        }
+        Ok(Mesh { nodes })
+    }
+
+    /// Starts `n` nodes into `nodes` and links them; on an error, `nodes`
+    /// holds every node started so far.
+    async fn bring_up(
+        nodes: &mut Vec<MeshNode>,
+        n: usize,
+        wire: &WireConfig,
+        inbox: &impl Fn(usize) -> Arc<Collect>,
+    ) -> Result<(), WireError> {
+        for i in 0..n {
+            let key = Arc::new(Keypair::generate(KeyKind::Node).map_err(|_| WireError::BadKey)?);
+            let addr =
+                Address::new("mesh", &format!("n{i}")).map_err(|_| WireError::BadEndpoint {
+                    endpoint: format!("h7://mesh/n{i}"),
+                })?;
+            let quic = Arc::new(QuicTransport::new(&key, wire.max_frame)?);
+            let mut cfg = NodeConfig::new(addr.clone(), key.clone(), Arc::new(|_: &Peer| true));
+            cfg.wire = wire.clone();
+            let inbox = inbox(i);
+            let node = WireNode::new(cfg, inbox.clone());
+            node.add_transport(quic);
+            let endpoint = match node.listen("quic:127.0.0.1:0").await {
+                Ok(endpoint) => endpoint,
+                Err(e) => {
+                    node.shutdown().await;
+                    return Err(e);
+                }
+            };
+            nodes.push(MeshNode {
+                wire: node,
+                addr,
+                endpoint,
+                inbox,
+                key,
+            });
+        }
+        let endpoints: Vec<String> = nodes.iter().map(|m| m.endpoint.clone()).collect();
+        for (i, m) in nodes.iter().enumerate() {
+            for ep in &endpoints[i + 1..] {
+                m.wire.connect(ep).await?;
+            }
+        }
+        // The accepting side attaches its link after `connect` returns on the
+        // dialer. WireNode has no peer-change signal and real QUIC cannot run
+        // on a paused clock, so poll; no deadline (a hang is the job timeout).
+        let want = n.saturating_sub(1);
+        while nodes.iter().any(|m| m.wire.peers().len() < want) {
+            // test-rules: allow(sleep): WireNode has no peer-change signal and real QUIC cannot run on a paused clock
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn shutdown(self) {
+        for m in &self.nodes {
+            m.wire.shutdown().await;
+        }
+    }
+}
+
+/// Sends `env`, waiting out `WireError::Busy` (its `retry_after`) and trying
+/// again; any other result is returned.
+pub async fn send_retrying(node: &WireNode, env: Envelope) -> Result<(), WireError> {
+    send_counting_busy(node, env).await.map(|_| ())
+}
+
+/// `send_retrying`, returning how many times `send` answered `Busy` before
+/// it took `env`.
+pub async fn send_counting_busy(node: &WireNode, env: Envelope) -> Result<u32, WireError> {
+    let mut busy = 0u32;
+    loop {
+        match node.send(env.clone()) {
+            Err(WireError::Busy { retry_after }) => {
+                busy = busy.saturating_add(1);
+                // test-rules: allow(sleep): honours the sender's Busy.retry_after, as callers must
+                tokio::time::sleep(retry_after).await;
+            }
+            Err(e) => return Err(e),
+            Ok(()) => return Ok(busy),
+        }
+    }
 }
 
 #[cfg(test)]
