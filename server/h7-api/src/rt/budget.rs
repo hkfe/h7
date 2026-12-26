@@ -1,11 +1,14 @@
 //! How long each entry of a plugin may run, and how much memory its VM
 //! may hold (design spec 7.1). Every VM has its own [`Gate`]: a Luau
-//! interrupt stops code past the entry's deadline and stays tripped until
-//! the entry returns, so `pcall` cannot swallow it.
+//! interrupt stops code past the entry's budget and stays tripped until
+//! the entry returns, so `pcall` cannot swallow it. A budget is CPU time,
+//! with a longer limit on the clock behind it (see [`crate::meter`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::meter::{Meter, clock_limit};
 
 /// The kinds of entry H7 calls into a plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,7 +83,7 @@ impl Budgets {
         }
     }
 
-    /// The time `entry` may run.
+    /// The CPU time `entry` may use.
     pub fn of(&self, entry: Entry) -> Duration {
         match entry {
             Entry::Load => self.load,
@@ -133,12 +136,13 @@ pub fn check_heap(size: usize) -> Result<usize, String> {
     }
 }
 
-/// The deadline the interrupt enforces, and which file ran when it
+/// The budget the interrupt enforces, and which file ran when it
 /// tripped. Once tripped it stays tripped until the entry ends.
 #[derive(Default)]
 pub(crate) struct Gate {
-    deadline: Cell<Option<Instant>>,
-    budget: Cell<Duration>,
+    meter: Meter,
+    /// The limit it tripped at: the budget, or the clock's.
+    passed: Cell<Duration>,
     tripped: Cell<bool>,
     /// The chunk that ran when it tripped (`git/init.luau`).
     blamed: RefCell<Option<String>>,
@@ -173,16 +177,17 @@ impl Gate {
     /// until it ends. The interrupt calls it, and so does `pcall` when it
     /// caught an error, so a caught overrun stops the entry at once.
     pub fn check(&self, lua: &mlua::Lua) -> mlua::Result<()> {
-        let late = (self.deadline.get()).is_some_and(|d| Instant::now() >= d);
-        if !late && !self.tripped.get() {
-            return Ok(());
-        }
-        if !self.tripped.replace(true) {
+        if !self.tripped.get() {
+            let Some(limit) = self.meter.over() else {
+                return Ok(());
+            };
+            self.tripped.set(true);
+            self.passed.set(limit);
             *self.blamed.borrow_mut() = running_file(lua);
         }
         Err(mlua::Error::runtime(format!(
             "took longer than {} ms",
-            self.budget.get().as_millis()
+            self.passed.get().as_millis()
         )))
     }
 
@@ -200,13 +205,12 @@ impl Gate {
     /// Starts an entry with `budget`. An entry inside another keeps the
     /// outer deadline; `None` then.
     pub fn arm(&self, budget: Duration) -> Option<Armed<'_>> {
-        if self.deadline.get().is_some() {
+        if self.meter.running() {
             return None;
         }
-        self.budget.set(budget);
         self.tripped.set(false);
         self.blamed.borrow_mut().take();
-        self.deadline.set(Some(Instant::now() + budget));
+        self.meter.start(budget, clock_limit(budget));
         Some(Armed { gate: self })
     }
 }
@@ -221,7 +225,7 @@ impl Armed<'_> {
     pub fn end(self) -> Option<Trip> {
         let gate = self.gate;
         let trip = gate.tripped.get().then(|| Trip {
-            budget: gate.budget.get(),
+            budget: gate.passed.get(),
             file: gate.blamed.borrow_mut().take(),
         });
         drop(self);
@@ -231,7 +235,7 @@ impl Armed<'_> {
 
 impl Drop for Armed<'_> {
     fn drop(&mut self) {
-        self.gate.deadline.set(None);
+        self.gate.meter.stop();
         self.gate.tripped.set(false);
     }
 }

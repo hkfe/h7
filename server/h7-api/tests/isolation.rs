@@ -64,6 +64,44 @@ fn an_infinite_loop_in_a_leaves_b_running_on_the_same_worker() {
     assert_eq!(number(&a, "return 7").unwrap(), 7.0);
 }
 
+/// A budget is CPU time: an entry whose thread waits, here in a host call
+/// and on a busy computer for its turn, is not stopped for the wait.
+#[test]
+fn an_entry_that_waited_past_its_budget_goes_on() {
+    let pool = Pool::new(1);
+    let mut budgets = Budgets::scaled(300);
+    budgets.heap = 16 << 20;
+    let a = pool.spawn("a", VmConfig::new(budgets)).unwrap();
+    let ran = a.run(Entry::Event, |lua| {
+        std::thread::sleep(Duration::from_millis(600));
+        lua.load("local n = 0 for i = 1, 1000 do n += 1 end return n")
+            .eval::<i64>()
+    });
+    let ran = ran.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(ran, Ok(1000));
+}
+
+/// An entry that waits again and again, next to no CPU used, ends too: at
+/// ten budgets on the clock.
+#[test]
+fn an_entry_that_only_waits_ends_at_the_clock_s_limit() {
+    let pool = Pool::new(1);
+    let a = pool.spawn("a", quick()).unwrap();
+    let ran = a.run(Entry::Event, |lua| {
+        let wait = lua.create_function(|_, ()| {
+            std::thread::sleep(Duration::from_millis(20));
+            Ok(())
+        })?;
+        lua.load("local wait = ... while true do wait() end")
+            .call::<()>(wait)
+    });
+    let fault = ran.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(
+        matches!(&fault, Err(Fault::Timeout { budget, .. }) if *budget == Duration::from_secs(1)),
+        "{fault:?}"
+    );
+}
+
 #[test]
 fn pcall_cannot_swallow_an_overrun() {
     let pool = Pool::new(1);
