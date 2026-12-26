@@ -15,6 +15,8 @@ use crate::kernel::Hash;
 const THREADS: TableDefinition<&str, &[u8]> = TableDefinition::new("threads");
 const SNAPSHOTS: TableDefinition<(&str, u64), &[u8]> = TableDefinition::new("snapshots");
 const STATE: TableDefinition<&str, &[u8]> = TableDefinition::new("state");
+/// `state` key of the store's clean-shutdown marker (reserved: `h7-store/`).
+const CLEAN_KEY: &str = "h7-store/clean-shutdown";
 /// Format version, the first byte of every value.
 const VALUE_VERSION: u8 = 1;
 /// `[version][head_seq u64 LE][head_hash 32][updated_ms u64 LE]`.
@@ -191,6 +193,44 @@ impl Index {
         })
     }
 
+    /// [`Self::set_heads`] for a rebuild from the logs: a row whose stored
+    /// head is already at or past the given seq is left alone, so a rebuild
+    /// that finds nothing new keeps every `updated_ms`. A stored row this
+    /// version cannot read is overwritten.
+    pub fn refill_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.db.begin_write().map_err(ix)?;
+        {
+            let mut t = tx.open_table(THREADS).map_err(ix)?;
+            for r in rows {
+                let known = match t.get(r.address.as_str()).map_err(ix)? {
+                    Some(v) => decode_row(&r.address, v.value())
+                        .is_ok_and(|known| known.head_seq >= r.head_seq),
+                    None => false,
+                };
+                if !known {
+                    t.insert(r.address.as_str(), encode_row(r).as_slice())
+                        .map_err(ix)?;
+                }
+            }
+        }
+        tx.commit().map_err(ix)
+    }
+
+    /// True when the last run ended with a clean `Store::close` (every head
+    /// written, no index error). A missing or unreadable marker is false.
+    pub fn clean_shutdown(&self) -> bool {
+        matches!(self.state(CLEAN_KEY), Ok(Some(v)) if v == [1])
+    }
+
+    /// Records whether the index is known to match the logs at shutdown.
+    /// The store clears it at open and sets it at a clean close.
+    pub fn set_clean_shutdown(&self, clean: bool) -> Result<(), StoreError> {
+        self.put_state(CLEAN_KEY, &[u8::from(clean)])
+    }
+
     /// The recorded head of one thread.
     pub fn thread(&self, address: &str) -> Result<Option<ThreadRow>, StoreError> {
         guarded(|| {
@@ -331,8 +371,49 @@ impl Index {
 }
 
 #[cfg(test)]
+impl Index {
+    /// Writes raw bytes as a thread row (tests of damaged rows).
+    pub(crate) fn put_raw_thread(&self, address: &str, bytes: &[u8]) -> Result<(), StoreError> {
+        let tx = self.db.begin_write().map_err(ix)?;
+        {
+            let mut t = tx.open_table(THREADS).map_err(ix)?;
+            t.insert(address, bytes).map_err(ix)?;
+        }
+        tx.commit().map_err(ix)
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refill_keeps_rows_at_or_past_the_seq_and_the_marker_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = Index::open(&dir.path().join("index.redb")).unwrap();
+        let row = |seq: u64, at: u64| ThreadRow {
+            address: "h7://o/n/thread/1".into(),
+            head_seq: seq,
+            head_hash: Hash([seq as u8; 32]),
+            updated_ms: at,
+        };
+        ix.set_heads(&[row(2, 10)]).unwrap();
+        ix.refill_heads(&[row(2, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(2, 10)));
+        ix.refill_heads(&[row(1, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(2, 10)));
+        ix.refill_heads(&[row(3, 99)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(3, 99)));
+        ix.put_raw_thread("h7://o/n/thread/1", &[9]).unwrap();
+        ix.refill_heads(&[row(1, 5)]).unwrap();
+        assert_eq!(ix.thread("h7://o/n/thread/1").unwrap(), Some(row(1, 5)));
+
+        assert!(!ix.clean_shutdown());
+        ix.set_clean_shutdown(true).unwrap();
+        assert!(ix.clean_shutdown());
+        ix.set_clean_shutdown(false).unwrap();
+        assert!(!ix.clean_shutdown());
+    }
 
     #[test]
     fn rows_of_another_version_or_length_are_refused() {

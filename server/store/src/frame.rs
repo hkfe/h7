@@ -35,7 +35,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::error::StoreError;
+use crate::error::{FsError, StoreError};
 use crate::kernel::{Address, Bytes, Hash, LogEntry, entry_hash, genesis_hash, hash_entry};
 
 /// Largest encoded entry; a flipped length cannot cause a huge allocation.
@@ -544,10 +544,11 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let len = f.metadata()?.len();
     let mut syncs = 0;
     if len < start {
-        return Err(io::Error::other(format!(
-            "{} is {len} bytes, expected at least {start}",
-            path.display()
-        )));
+        return Err(io::Error::other(FsError::ShortFile {
+            path: path.to_path_buf(),
+            len,
+            start,
+        }));
     }
     // Whether the folder still needs an fsync for this file's name.
     let mut name_unsynced = !existed || start == 0;
