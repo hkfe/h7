@@ -986,6 +986,8 @@ fn a_background_task_without_a_note_ended_where_it_last_wrote() {
         told,
         hello,
     ]);
+    // Claude Code writes each line as it happens.
+    lines.sort_by_key(|line| line["timestamp"].as_str().map(str::to_string));
     let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
     fs::write(&path, text.join("\n")).unwrap();
     let wrote = |place: &str, n: u64| {
