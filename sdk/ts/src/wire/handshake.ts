@@ -181,11 +181,19 @@ function nextFor(code: string): string {
 }
 
 /**
+ * Refusals that tell an old client to upgrade (client parity, design section 4).
+ * The server's detail is the user-facing text, so it becomes the message as is.
+ */
+const UPGRADE_CODES: ReadonlySet<string> = new Set(["h7/wire_version"])
+
+/**
  * The error a peer's Refusal stands for. Only an h7/wire_* code is kept: any
  * other (an h7/sdk_* code that retry logic treats as transient, say) becomes
  * h7/sdk_refused with the peer's code as the cause, like Rust's from_refusal.
+ * A version refusal with a detail carries the server's text unchanged.
  */
 function refused(r: Refusal, by: string): H7Error {
+  if (UPGRADE_CODES.has(r.code) && r.detail !== "") return new H7Error(r.code, r.detail, { next: nextFor(r.code), cause: r.detail })
   const message = `${by} refused the link: ${r.detail || r.code || "no reason given"}`
   if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail })
   return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail })
