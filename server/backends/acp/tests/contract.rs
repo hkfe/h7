@@ -5,6 +5,10 @@ use h7_backend_acp::AcpParser;
 use h7_backend_contract::{Lines, backend_contract_suite};
 
 const TURN: &[u8] = include_bytes!("fixtures/acp-v1/turn.jsonl");
+/// The agent messages of the 0.5 tests as one stream (see the fixture
+/// README): many turns, stop reasons, permissions, other sessions, and
+/// output that ends mid-turn.
+const FROM_05: &[u8] = include_bytes!("fixtures/acp-v1/from-05.jsonl");
 const MODE: &[u8] = br#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"current_mode_update","currentModeId":"yolo"}}}
 "#;
 
@@ -28,6 +32,7 @@ backend_contract_suite!(
     },
     fixtures = [
         ("turn", TURN),
+        ("from 0.5", FROM_05),
         ("a mode change, then a turn", mode_then_turn()),
         ("a turn, then a mode change", turn_then_mode()),
     ],
