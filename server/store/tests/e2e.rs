@@ -101,6 +101,7 @@ async fn a_client_reconnecting_after_a_restart_gets_only_the_new_entries() {
             }
         }
         s.close().await.unwrap();
+        assert_clean_close(&s);
         seen.unwrap()
     };
     assert_eq!(seen.seq, 100);
@@ -187,6 +188,14 @@ async fn an_imported_thread_with_a_blob_diff_takes_normal_appends_and_catch_up()
     assert_eq!(blobs.get(&diff_hash).unwrap().unwrap(), DIFF);
 }
 
+/// The close set the clean-shutdown marker, so the next `Store::open`
+/// skips the `disk_heads` rebuild. Without this, `loaded_threads() == 0`
+/// after open would also hold if open read every log header.
+fn assert_clean_close(s: &Store) {
+    assert_eq!(s.index_errors(), 0, "{:?}", s.last_index_error());
+    assert!(s.index().clean_shutdown(), "close left the marker unset");
+}
+
 /// `H7_COLD_THREADS` overrides the cold-thread count of the nightly test.
 fn cold_threads() -> usize {
     std::env::var("H7_COLD_THREADS")
@@ -197,7 +206,7 @@ fn cold_threads() -> usize {
 
 /// Spec 1.2: more than 100,000 cold threads per node. Opening the home
 /// loads no thread; waking one loads only that one (memory stays bounded);
-/// a long thread wakes from its last checkpoint, never from #1, also after
+/// a long thread wakes from a checkpoint, never from #1, also after
 /// `evict`. Counts only; the times are the `store.budget` benches. Writing
 /// the home takes minutes, so it runs nightly.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -236,6 +245,7 @@ async fn a_home_with_100000_cold_threads_opens_without_loading_any_and_wakes_one
             }
         }
         s.close().await.unwrap();
+        assert_clean_close(&s);
     }
 
     let s = Store::open(c).unwrap();

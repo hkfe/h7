@@ -172,6 +172,9 @@ fn append_budget(c: &mut Criterion) {
         }
     });
     let mut g = c.benchmark_group("store.budget");
+    // One sample is a full round of `WRITERS` x `ROUND` appends whatever
+    // `iters` is, so the default 100 samples would write millions of entries.
+    g.sample_size(10);
     for (name, q) in [("append_p50", 0.5), ("append_p99", 0.99)] {
         g.bench_function(BenchmarkId::new(name, WRITERS), |b| {
             b.iter_custom(|iters| {
