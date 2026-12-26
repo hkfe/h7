@@ -58,15 +58,27 @@ fn add_persists_and_a_new_book_reads_it() {
         (handle("ws://you/laptop/alpha"), true)
     );
     let names: Vec<String> = book.entries().iter().map(|(h, _)| h.to_string()).collect();
-    assert_eq!(names, ["ws://you/laptop/alpha", "ws://you/laptop/zed"], "sorted by name");
+    assert_eq!(
+        names,
+        ["ws://you/laptop/alpha", "ws://you/laptop/zed"],
+        "sorted by name"
+    );
 
     let reopened = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
     assert_eq!(reopened.entries(), book.entries());
     assert_eq!(reopened.root(&handle("ws://you/laptop/alpha")), Some(a));
     assert_eq!(reopened.root(&handle("ws://you/laptop/zed")), Some(b));
     assert_eq!(reopened.root(&handle("ws://you/laptop/none")), None);
-    assert_eq!(reopened.root(&handle("ws://someone/laptop/alpha")), None, "another owner's");
-    assert_eq!(reopened.root(&handle("ws://you/desk/alpha")), None, "another node's");
+    assert_eq!(
+        reopened.root(&handle("ws://someone/laptop/alpha")),
+        None,
+        "another owner's"
+    );
+    assert_eq!(
+        reopened.root(&handle("ws://you/desk/alpha")),
+        None,
+        "another node's"
+    );
     assert!(
         reopened.root(&handle("ws://you/laptop/alpha@r1")).is_some(),
         "a rev names the same folder"
@@ -116,23 +128,41 @@ fn book_keeps_hand_edits_and_other_keys() {
         .insert("b".into(), b.to_str().unwrap().into());
     std::fs::write(&file, toml::to_string(&edited).unwrap()).unwrap();
 
-    assert!(matches!(book.add("b", c.clone()), Err(AddError::NameTaken(_))), "the disk wins");
+    assert!(
+        matches!(book.add("b", c.clone()), Err(AddError::NameTaken(_))),
+        "the disk wins"
+    );
     book.add("c", c.clone()).unwrap();
     let doc: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
-    assert_eq!(doc["other"]["keep"].as_integer(), Some(1), "other keys are kept");
+    assert_eq!(
+        doc["other"]["keep"].as_integer(),
+        Some(1),
+        "other keys are kept"
+    );
     let ws = doc["workspaces"].as_table().unwrap();
     let mut names: Vec<&String> = ws.keys().collect();
     names.sort();
     assert_eq!(names, ["a", "b", "c"]);
-    assert_eq!(book.root(&handle("ws://you/laptop/b")), Some(b), "memory follows the disk");
+    assert_eq!(
+        book.root(&handle("ws://you/laptop/b")),
+        Some(b),
+        "memory follows the disk"
+    );
     assert_eq!(book.entries().len(), 3);
 
     // A file broken after open is never clobbered.
     std::fs::write(&file, "workspaces = [not toml").unwrap();
     let d = folder(dir.path(), "d");
     assert!(matches!(book.add("d", d), Err(AddError::Io(_))));
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "workspaces = [not toml");
-    assert_eq!(book.entries().len(), 3, "memory is unchanged by a failed add");
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "workspaces = [not toml"
+    );
+    assert_eq!(
+        book.entries().len(),
+        3,
+        "memory is unchanged by a failed add"
+    );
 }
 
 #[test]
@@ -153,8 +183,16 @@ fn a_broken_file_fails_open_and_odd_entries_are_skipped() {
     doc.insert("workspaces".into(), ws.into());
     std::fs::write(&file, toml::to_string(&doc).unwrap()).unwrap();
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
-    let names: Vec<String> = book.entries().iter().map(|(h, _)| h.name().to_owned()).collect();
-    assert_eq!(names, ["a", "gone"], "a bad name and a non-string are skipped");
+    let names: Vec<String> = book
+        .entries()
+        .iter()
+        .map(|(h, _)| h.name().to_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["a", "gone"],
+        "a bad name and a non-string are skipped"
+    );
     assert_eq!(
         book.root(&handle("ws://you/laptop/gone")),
         Some(missing),
@@ -178,10 +216,17 @@ fn roots_are_canonical_on_load() {
     ws.insert("a".into(), written.to_str().unwrap().into());
     let mut doc = toml::Table::new();
     doc.insert("workspaces".into(), ws.into());
-    std::fs::write(dir.path().join("workspaces.toml"), toml::to_string(&doc).unwrap()).unwrap();
+    std::fs::write(
+        dir.path().join("workspaces.toml"),
+        toml::to_string(&doc).unwrap(),
+    )
+    .unwrap();
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
     assert_eq!(book.root(&handle("ws://you/laptop/a")), Some(a.clone()));
-    assert_eq!(book.handle_for(&a.join("x")), Some(handle("ws://you/laptop/a")));
+    assert_eq!(
+        book.handle_for(&a.join("x")),
+        Some(handle("ws://you/laptop/a"))
+    );
 }
 
 #[test]
@@ -192,9 +237,15 @@ fn handle_for_picks_the_deepest_root() {
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
     book.add("outer", a.clone()).unwrap();
     book.add("inner", ab.clone()).unwrap();
-    assert_eq!(book.handle_for(&ab.join("c")), Some(handle("ws://you/laptop/inner")));
+    assert_eq!(
+        book.handle_for(&ab.join("c")),
+        Some(handle("ws://you/laptop/inner"))
+    );
     assert_eq!(book.handle_for(&ab), Some(handle("ws://you/laptop/inner")));
-    assert_eq!(book.handle_for(&a.join("bc")), Some(handle("ws://you/laptop/outer")));
+    assert_eq!(
+        book.handle_for(&a.join("bc")),
+        Some(handle("ws://you/laptop/outer"))
+    );
     assert_eq!(book.handle_for(&a), Some(handle("ws://you/laptop/outer")));
     assert_eq!(book.handle_for(dir.path()), None);
     let bc = PathBuf::from(format!("{}c", ab.display()));
@@ -209,7 +260,9 @@ fn handle_for_picks_the_deepest_root() {
 fn concurrent_adds_all_land() {
     let dir = tempfile::tempdir().unwrap();
     let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
-    let roots: Vec<PathBuf> = (0..16).map(|i| folder(dir.path(), &format!("f{i}"))).collect();
+    let roots: Vec<PathBuf> = (0..16)
+        .map(|i| folder(dir.path(), &format!("f{i}")))
+        .collect();
     std::thread::scope(|s| {
         for (i, root) in roots.iter().enumerate() {
             let book = Arc::clone(&book);
@@ -223,6 +276,14 @@ fn concurrent_adds_all_land() {
 
 #[test]
 fn add_error_messages_name_the_problem() {
-    assert!(AddError::NameTaken("a".into()).to_string().contains("\"a\""));
-    assert!(AddError::BadName("b c".into()).to_string().contains("\"b c\""));
+    assert!(
+        AddError::NameTaken("a".into())
+            .to_string()
+            .contains("\"a\"")
+    );
+    assert!(
+        AddError::BadName("b c".into())
+            .to_string()
+            .contains("\"b c\"")
+    );
 }
