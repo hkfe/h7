@@ -49,6 +49,12 @@ true` (through the root [workspace.dependencies]).
     R11 a provider crate (WIRED_ONLY_IN: server/h7-discord) is a dependency
         of h7-server (and devtools) only: h7-server wires it behind a neutral
         trait (PresenceProvider), so h7-lua and core never name a provider
+    R12 an L0 crate of the 0.6 core (L0, matched by package name wherever
+        it lives) depends on no internal crate but its allowed list: h7-errors
+        on none, h7-config on h7-errors, h7-trace on h7-errors and
+        h7-config, h7-kernel on none. Every table counts, dev and build
+        dependencies included, and so does a path dependency outside the
+        workspace members: everything else in 0.6 builds on these crates
 
 TypeScript rule.
 
@@ -121,6 +127,14 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
         ("server/h7-server",),
         "a presence provider: h7-server wires it behind PresenceProvider",
     ),
+}
+#: R12: the 0.6 L0 crates by package name -> (the internal crates each may
+#: depend on, why). Any other internal or path dependency is refused.
+L0: dict[str, tuple[tuple[str, ...], str]] = {
+    "h7-errors": ((), "coded errors: every 0.6 crate uses them"),
+    "h7-config": (("h7-errors",), "settings: every 0.6 crate reads them"),
+    "h7-trace": (("h7-errors", "h7-config"), "tracing: every 0.6 crate logs through it"),
+    "h7-kernel": ((), "the kernel types: every 0.6 crate builds on them"),
 }
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
@@ -288,6 +302,18 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
                     "path dependency into a workspace member. Point it at the member's folder with `path = ...`."
                 )
                 continue
+            if crate.name in L0 and dep.path is not None:
+                allowed, why = L0[crate.name]
+                to = target.name if target is not None else dep.path
+                to_dir = target.dir if target is not None else dep.path
+                if to not in allowed and (crate.dir, to_dir) not in ALLOW:
+                    may = ", ".join(allowed) if allowed else "no internal crate"
+                    problems.append(
+                        f"check-deps: {crate.dir} -> {to_dir} ({dep.kind}): R12: {crate.name} is an L0 crate "
+                        f"({why}) and may depend on {may}. Move what it needs into it, "
+                        "or add an ALLOW entry with a reason."
+                    )
+                    continue
             if target is None:
                 continue
             if (crate.dir, target.dir) in ALLOW:

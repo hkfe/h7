@@ -133,16 +133,21 @@ fn auto_never_goes_below_the_minimum() {
 
 #[test]
 fn hot_memory_out_of_range_is_refused() {
-    for text in [
-        "[limits]\nhot_memory_mb = 100",
-        "[limits]\nhot_memory_mb = 20000",
-    ] {
-        let e = resolve(text).unwrap_err();
+    // 256 MB up to the host's RAM (16 384 here), both bounds included.
+    for ok in [256, 16_384] {
+        let (l, _) = resolve(&format!("[limits]\nhot_memory_mb = {ok}")).unwrap();
+        assert_eq!(l.hot_memory_mb, ok);
+    }
+    for mb in [0, 100, 255, 16_385, 20_000, i64::MAX.unsigned_abs()] {
+        let text = format!("[limits]\nhot_memory_mb = {mb}");
+        let e = resolve(&text).unwrap_err();
         assert!(
             matches!(
                 e,
                 ConfigError::Range {
                     key: "hot_memory_mb",
+                    min: 256,
+                    max: 16_384,
                     ..
                 }
             ),
@@ -193,68 +198,120 @@ fn a_number_out_of_range_names_key_value_and_bounds() {
 
 #[test]
 fn every_range_is_checked() {
-    for (text, key) in [
-        ("warm_threads = 1000001", "warm_threads"),
-        ("helper_queue = 0", "helper_queue"),
-        ("helper_timeout_s = 0", "helper_timeout_s"),
-        ("plugin_agents = 65", "plugin_agents"),
-        ("sync_window_ms = 0", "sync_window_ms"),
-        ("log_size_mb = 0", "log_size_mb"),
-        ("log_files = 101", "log_files"),
-    ] {
-        let e = resolve(&format!("[limits]\n{text}")).unwrap_err();
-        assert!(
-            matches!(e, ConfigError::Range { key: k, .. } if k == key),
-            "{text}: {e}"
-        );
+    // Plan 11a Decision 4: each bound is accepted, one past it is refused
+    // with the key, the value and both bounds.
+    let ranges: [(&str, u64, u64); 8] = [
+        ("warm_threads", 0, 1_000_000),
+        ("mailbox", 1, 1_048_576),
+        ("helper_queue", 1, 65_536),
+        ("helper_timeout_s", 1, 3_600),
+        ("plugin_agents", 0, 64),
+        ("sync_window_ms", 1, 5_000),
+        ("log_size_mb", 1, 1_024),
+        ("log_files", 1, 100),
+    ];
+    for (key, min, max) in ranges {
+        for ok in [min, max] {
+            let text = format!("[limits]\n{key} = {ok}");
+            assert!(resolve(&text).is_ok(), "{text}");
+        }
+        let past = std::iter::once(max + 1).chain(min.checked_sub(1));
+        for value in past {
+            let text = format!("[limits]\n{key} = {value}");
+            let e = resolve(&text).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    ConfigError::Range { key: k, value: v, min: lo, max: hi, .. }
+                        if (k, v, lo, hi) == (key, value, min, max)
+                ),
+                "{text}: {e}"
+            );
+        }
     }
 }
 
 #[test]
 fn unknown_keys_and_wrong_types_are_refused() {
-    for text in [
-        "[limits]\nmailbx = 3",
-        "[limits]\nmailbox = \"big\"",
-        "[limits]\nmailbox = -1",
+    const LIMITS: [&str; 8] = [
+        "warm_threads",
+        "mailbox",
+        "helper_queue",
+        "helper_timeout_s",
+        "plugin_agents",
+        "sync_window_ms",
+        "log_size_mb",
+        "log_files",
+    ];
+    const NOT_A_COUNT: [&str; 8] = [
+        "\"10\"",
+        "true",
+        "1.5",
+        "-1",
+        "4294967296",
+        "[1]",
+        "{ n = 1 }",
+        "1979-05-27",
+    ];
+    let mut cases: Vec<(String, &str)> = Vec::new();
+    for key in LIMITS {
+        for value in NOT_A_COUNT {
+            cases.push((format!("[limits]\n{key} = {value}"), "limits"));
+        }
+    }
+    for value in ["\"Auto\"", "\"40%\"", "\"\"", "true", "-1", "1.5", "[256]"] {
+        cases.push((format!("[limits]\nhot_memory_mb = {value}"), "limits"));
+    }
+    for key in ["default", "swarm_workers", "max"] {
+        for value in ["\"I9\"", "\"i1\"", "\"1\"", "1", "true", "\"\"", "[\"I1\"]"] {
+            cases.push((format!("[isolation]\n{key} = {value}"), "isolation"));
+        }
+    }
+    // Unknown keys, also in another case, and a table where none goes.
+    for (text, section) in [
+        ("[limits]\nmailbx = 3", "limits"),
+        ("[limits]\nMAILBOX = 3", "limits"),
+        ("[limits]\nrates = {}", "limits"),
+        ("[limits]\nrate = 5", "limits"),
+        ("[isolation]\nminimum = \"I0\"", "isolation"),
+        ("[isolation]\nDefault = \"I0\"", "isolation"),
     ] {
+        cases.push((text.to_string(), section));
+    }
+    for (text, section) in &cases {
         let e = resolve(text).unwrap_err();
         assert!(
-            matches!(
-                e,
-                ConfigError::Shape {
-                    section: "limits",
-                    ..
-                }
-            ),
+            matches!(&e, ConfigError::Shape { section: s, .. } if s == section),
             "{text}: {e}"
         );
+        assert_eq!(e.code(), "h7/config_invalid", "{text}");
+        assert_eq!(
+            e.next_step(),
+            format!(
+                "check the key names and types in [{section}]; remove a key to use its default"
+            ),
+            "{text}"
+        );
     }
-    let e = resolve("[isolation]\ndefault = \"I9\"").unwrap_err();
-    assert!(
-        matches!(
-            e,
-            ConfigError::Shape {
-                section: "isolation",
-                ..
-            }
-        ),
-        "{e}"
-    );
 }
 
 #[test]
 fn a_section_that_is_not_a_table_is_refused() {
-    let e = resolve("limits = 3").unwrap_err();
-    assert!(
-        matches!(
-            e,
-            ConfigError::NotATable {
-                section: "limits",
-                ..
-            }
-        ),
-        "{e}"
-    );
+    for (text, section) in [
+        ("limits = 3", "limits"),
+        ("limits = \"x\"", "limits"),
+        ("limits = []", "limits"),
+        ("isolation = \"I1\"", "isolation"),
+        ("isolation = 1", "isolation"),
+    ] {
+        let e = resolve(text).unwrap_err();
+        assert!(
+            matches!(&e, ConfigError::NotATable { section: s, .. } if *s == section),
+            "{text}: {e}"
+        );
+        assert_eq!(e.to_string(), format!("test: {section} must be a table"));
+        assert_eq!(e.next_step(), format!("write it as a [{section}] table"));
+    }
 }
 
 #[test]
@@ -284,6 +341,15 @@ fn rate_limits_are_typed_per_account_and_model() {
     );
     assert_eq!(l.rate().get("work", "sonnet"), None);
     assert_eq!(l.rate().len(), 2);
+    // Both bounds; only the first `/` splits, so a model name may hold more.
+    let (l, _) = resolve(
+        "[limits.rate]\n\"a/b\" = 1\n\"a/c\" = 1000000\n\"a/v/m\" = { per_minute = 1, burst = 1000000 }",
+    )
+    .unwrap();
+    let pair = |model| l.rate().get("a", model).map(|r| (r.per_minute, r.burst));
+    assert_eq!(pair("b"), Some((1, 1)));
+    assert_eq!(pair("c"), Some((1_000_000, 1_000_000)));
+    assert_eq!(pair("v/m"), Some((1, 1_000_000)));
     assert!(resolve("").unwrap().0.rate().is_empty());
 }
 
@@ -296,15 +362,63 @@ fn bad_rate_limits_are_refused() {
         ("\"opus\" = 5", "opus", BAD_KEY),
         ("\"/opus\" = 5", "/opus", BAD_KEY),
         ("\"work/\" = 5", "work/", BAD_KEY),
+        ("\"\" = 5", "", BAD_KEY),
+        ("\"/\" = 5", "/", BAD_KEY),
         ("\"work/opus\" = 0", "work/opus", BAD_RANGE),
         ("\"work/opus\" = 1000001", "work/opus", BAD_RANGE),
         ("\"work/opus\" = -1", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = 4294967296", "work/opus", BAD_RANGE),
+        ("\"work/opus\" = -4294967296", "work/opus", BAD_RANGE),
+        (
+            "\"work/opus\" = { per_minute = 1000001 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 0, burst = 5 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = 1000001 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = -1 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = 4294967296 }",
+            "work/opus",
+            BAD_RANGE,
+        ),
         (
             "\"work/opus\" = { per_minute = 5, burst = 0 }",
             "work/opus",
             BAD_RANGE,
         ),
         ("\"work/opus\" = \"fast\"", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = 1.5", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = true", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = [5]", "work/opus", BAD_VALUE),
+        ("\"work/opus\" = {}", "work/opus", BAD_VALUE),
+        (
+            "\"work/opus\" = { per_minute = \"5\" }",
+            "work/opus",
+            BAD_VALUE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5.0 }",
+            "work/opus",
+            BAD_VALUE,
+        ),
+        (
+            "\"work/opus\" = { per_minute = 5, burst = 1.0 }",
+            "work/opus",
+            BAD_VALUE,
+        ),
         ("\"work/opus\" = { burst = 3 }", "work/opus", BAD_VALUE),
         (
             "\"work/opus\" = { per_minute = 5, speed = 1 }",

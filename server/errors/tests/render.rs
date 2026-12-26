@@ -176,6 +176,53 @@ fn a_foreign_diagnostic_without_a_code_is_its_message() {
 }
 
 #[test]
+fn the_code_is_appended_only_when_the_message_does_not_end_with_it() {
+    // Display already ends with the code: not added twice.
+    let e = H7Error::new(PLUGIN_ERROR, "stopped");
+    assert_eq!(render_diagnostic(&e), "stopped: h7/plugin_error");
+    // Naming the code elsewhere in the message is not enough.
+    let d = Named("h7/internal happened");
+    assert_eq!(render_diagnostic(&d), "h7/internal happened: h7/internal");
+}
+
+/// A coded diagnostic with a fixed message.
+#[derive(Debug)]
+struct Named(&'static str);
+
+impl std::fmt::Display for Named {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Named {}
+
+impl miette::Diagnostic for Named {
+    fn code<'a>(&'a self) -> Option<Box<dyn std::fmt::Display + 'a>> {
+        Some(Box::new("h7/internal") as Box<dyn std::fmt::Display + 'a>)
+    }
+}
+
+#[test]
+fn a_typed_cause_is_kept_as_its_whole_chain() {
+    #[derive(Debug, thiserror::Error)]
+    #[error("middle")]
+    struct Middle(#[source] std::io::Error);
+    let e = H7Error::new(PLUGIN_ERROR, "stopped")
+        .with_cause("first")
+        .with_source(Middle(std::io::Error::other("disk")));
+    // The later of with_cause and with_source wins; the cause line is the
+    // whole chain, and the typed source stays reachable.
+    assert_eq!(e.cause_text().as_deref(), Some("middle: disk"));
+    let source = std::error::Error::source(&e).unwrap();
+    assert_eq!(source.to_string(), "middle");
+    let deeper = std::error::Error::source(source).map(ToString::to_string);
+    assert_eq!(deeper.as_deref(), Some("disk"));
+    let e = e.with_cause("text again");
+    assert_eq!(e.cause_text().as_deref(), Some("text again"));
+}
+
+#[test]
 fn the_diagnostic_source_is_the_cause_when_there_is_no_source() {
     let d = Plain {
         code: Some("h7/internal"),
