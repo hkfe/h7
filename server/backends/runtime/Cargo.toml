@@ -1,0 +1,28 @@
+[package]
+name = "h7-backend-runtime"
+description = "H7 0.6.0 backend runtime: CLI processes, sessions, mirrored subagents and log recording (agent-neutral)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-backend-contract = { path = "../contract" }
+h7-kernel = { path = "../../kernel" }
+governor.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt", "macros"] }
+
+[features]
+# JsonCodec and an in-memory kernel store for tests (Task 13); never on in a production build.
+test-util = []
+
+[dev-dependencies]
+h7-errors = { path = "../../errors" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt-multi-thread", "macros", "test-util"] }
+
+[lints]
+workspace = true

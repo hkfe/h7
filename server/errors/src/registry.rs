@@ -194,6 +194,48 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "rename one in the schema and regenerate",
         doc: "Every error code is declared once across H7 and its schemas.",
     },
+    // The backend runtime's codes (h7_backend_runtime::codes, Plan 6B).
+    ErrorSpec {
+        code: Code::new("h7/backend_spawn_failed"),
+        title: "A backend could not be started",
+        next: "check that the CLI is installed and on the thread's PATH, and that its secrets \
+               are in the vault",
+        doc: "H7 could not find or start the backend's program, or a secret it needs is missing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_exited"),
+        title: "A backend stopped on its own",
+        next: "read the cause; send a message to start it again",
+        doc: "The backend's process ended without H7 stopping it. The last line it wrote to \
+              stderr is the cause.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_rpc_error"),
+        title: "A backend did not answer a request",
+        next: "update the CLI; if it goes on, h7 bug --with-log reports it",
+        doc: "A request H7 sent was answered with an error, or never answered before the \
+              process ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_stalled"),
+        title: "A backend is slow to answer",
+        next: "wait, or interrupt the turn; a stuck CLI is stopped when the thread cools",
+        doc: "A request H7 sent has had no answer for the stall limit (60 s by default), or an \
+              API stream stopped sending in the middle of a reply.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_input_refused"),
+        title: "The backend cannot take that input",
+        next: "read the cause: the backend may not support it, or the request it answers is gone",
+        doc: "An input the backend session refused: an unknown mode, an unsupported change, an \
+              answer to no open request, or a session that has ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_record_failed"),
+        title: "H7 could not record a backend's events",
+        next: "check the disk H7's home is on; h7 doctor checks the store",
+        doc: "Appending to or flushing a thread's log failed, or stayed busy past the limit.",
+    },
     // Backends (Plan 6, backends/contract and backends/api).
     ErrorSpec {
         code: Code::new("h7/backend_api_request"),
@@ -352,6 +394,31 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "The grant's issuer is not trusted",
         next: "trust the issuing node's key, or ask this node for a grant",
         doc: "The grant was issued by a key this node does not trust.",
+    },
+    // Grant format (Plan 4 Task 10, identity/src/grant.rs).
+    ErrorSpec {
+        code: Code::new("h7/grant_unknown_version"),
+        title: "The grant uses an unknown format",
+        next: "update H7 on this node, or ask for a grant in a format it knows",
+        doc: "A block of the grant is written in a grant format this H7 does not know.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_widens"),
+        title: "The attenuation would widen the grant",
+        next: "ask for limits within the parent grant's",
+        doc: "An attenuated grant may only narrow its parent's limits, never widen them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_owner_changed"),
+        title: "The attenuation would change the owner",
+        next: "keep the parent grant's owner",
+        doc: "A grant's owner is set when it is minted and never changes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_too_large"),
+        title: "The grant is too large",
+        next: "start from a shorter grant with fewer attenuations",
+        doc: "A grant may hold at most 16 KiB and 32 blocks.",
     },
     ErrorSpec {
         code: Code::new("h7/link_control"),
@@ -951,6 +1018,21 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A client session failed",
         next: "the client reconnects and resumes; send server.log if it repeats",
         doc: "A client session broke.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_http"),
+        title: "The API request failed",
+        next: "check the API key in the vault and the network; overloaded and rate-limited \
+               answers are retried on their own",
+        doc: "The Messages API answered with an error status, could not be reached, or stopped \
+              sending, after the retries.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_tool_input"),
+        title: "A tool was called with input its schema refuses",
+        next: "nothing to do: H7 told the model, which usually calls it again correctly",
+        doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
+              with an error result.",
     },
 ];
 
