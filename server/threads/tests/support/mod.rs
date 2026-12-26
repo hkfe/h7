@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::mirror::MirrorState;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
@@ -74,6 +75,25 @@ pub fn create(title: &str) -> ThreadMsg {
         background: false,
         mirrored: false,
         chain: root_chain(),
+    })
+}
+
+/// `create` with the root level's concurrency and isolation chosen
+/// (Task 15's spawn tests).
+pub fn create_with(title: &str, concurrency: Option<u32>, isolation: Level) -> ThreadMsg {
+    let mut chain = root_chain();
+    chain[0].concurrency = concurrency;
+    chain[0].isolation = isolation;
+    ThreadMsg::Create(CreateThread {
+        kind: ThreadKind::Thread,
+        title: title.into(),
+        backend: "fake".into(),
+        model: None,
+        mode: None,
+        cwd: std::env::temp_dir(),
+        background: false,
+        mirrored: false,
+        chain,
     })
 }
 
@@ -155,7 +175,8 @@ pub struct Seen {
 /// asks a question (request id `q1`); `exit` makes the process exit;
 /// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
 /// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
-/// then exits.
+/// then exits; `sub` opens the mirrored subagent `agent/x` (Plan 6B
+/// `Children::opened`) and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -185,6 +206,7 @@ impl SessionHost for FakeHost {
             seen: self.seen.clone(),
             thread: req.thread.clone(),
             start: req.start,
+            children: req.children,
             tap: req.tap,
         };
         Box::pin(async move {
@@ -205,6 +227,7 @@ pub struct FakeSession {
     seen: Arc<Seen>,
     thread: Address,
     start: SessionStart,
+    children: Arc<dyn Children>,
     tap: mpsc::Sender<SessionEvent>,
 }
 
@@ -249,6 +272,19 @@ impl HotSession for FakeSession {
                                 stderr_tail: "boom".into(),
                             })
                             .await;
+                        return Ok(());
+                    }
+                    if text == "sub" {
+                        let child = self.thread.child("agent", "x").unwrap();
+                        self.children.opened(&child, &self.thread, false);
+                        self.record(
+                            "agent_started",
+                            serde_json::json!({"record": "agent_started", "child": child.to_string(),
+                                "parent": self.thread.to_string(), "kind": "agent", "description": "explore",
+                                "subagent_type": null, "background": false, "implicit": false, "opaque": false}),
+                        )
+                        .await;
+                        self.end_turn().await;
                         return Ok(());
                     }
                     self.record(
