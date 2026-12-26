@@ -25,8 +25,11 @@ fn number(title: &str) -> u32 {
         .map_or(0, |n| n.parse().unwrap())
 }
 
+// Thread stress with real file IO: nightly. The rule stays in layer 1 as
+// cache::a_value_is_served_only_for_the_stamp_it_was_read_at, and in the
+// loom models (nightly, `--cfg loom`).
 #[test]
-#[cfg_attr(miri, ignore = "many threads of file IO: too slow under miri")]
+#[ignore = "nightly"]
 fn titles_never_go_back_while_a_chat_grows() {
     let temp = tempfile::tempdir().unwrap();
     let claude = temp.path().join(".claude");

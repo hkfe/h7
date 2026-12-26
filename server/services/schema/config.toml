@@ -1,0 +1,57 @@
+#:schema ./schema.json
+# The effective [limits] and [isolation] (spec 10.1, 8; Plan 11a), and each
+# plugin's settings, kept in <H7_HOME>/plugins/<name>/settings.toml.
+[service]
+name = "Config"
+key = "config"
+version = "1.0.0"
+doc = "H7's effective configuration and plugin settings."
+
+[types.LimitsInfo]
+doc = "The effective [limits]."
+fields = { hot_memory_mb = { n = 1, type = "u64" }, warm_threads = { n = 2, type = "u32" }, mailbox = { n = 3, type = "u32" }, helper_queue = { n = 4, type = "u32" }, helper_timeout_s = { n = 5, type = "u32" }, plugin_agents = { n = 6, type = "u32" }, sync_window_ms = { n = 7, type = "u32" }, log_size_mb = { n = 8, type = "u32" }, log_files = { n = 9, type = "u32" } }
+
+[types.IsolationInfo]
+doc = "The effective [isolation], as I0 to I4."
+fields = { default = { n = 1, type = "string" }, swarm_workers = { n = 2, type = "string" }, max = { n = 3, type = "string" } }
+
+[types.KeyOrigin]
+doc = "Where a key's value came from: default, a file, or an environment variable."
+fields = { key = { n = 1, type = "string" }, source = { n = 2, type = "string" } }
+
+[calls.get]
+doc = "The effective configuration and where each value came from."
+returns = { limits = { n = 1, type = "LimitsInfo" }, isolation = { n = 2, type = "IsolationInfo" }, origins = { n = 3, type = "list<KeyOrigin>" } }
+requires = { tool = "config:read" }
+
+[calls.plugin_settings]
+doc = "A plugin's saved settings as TOML, and their revision (empty when none are saved). A caller below I0 may read only its own plugin's settings."
+args = { plugin = { n = 1, type = "string" } }
+returns = { values_toml = { n = 1, type = "string" }, rev = { n = 2, type = "string" } }
+requires = { tool = "config:read" }
+errors = ["h7/config_bad_settings"]
+
+[calls.save_plugin_settings]
+doc = "Saves a plugin's settings if rev is still the saved revision."
+args = { plugin = { n = 1, type = "string" }, values_toml = { n = 2, type = "string" }, rev = { n = 3, type = "string" } }
+returns = { rev = { n = 1, type = "string" } }
+requires = { tool = "config:write", isolation = "I0" }
+errors = ["h7/config_stale", "h7/config_bad_settings"]
+
+[events.plugin_settings_saved]
+doc = "A plugin's settings changed (0.5 Settings.Changed)."
+visibility = "replicated"
+log = true
+fields = { plugin = { n = 1, type = "string" }, rev = { n = 2, type = "string" } }
+
+[errors.config_stale]
+doc = "The settings changed since they were read."
+message = "the settings of {plugin} changed since you read them"
+next = "read them again, then save"
+fields = { plugin = { n = 1, type = "string" } }
+
+[errors.config_bad_settings]
+doc = "The settings are not a TOML table, or the plugin name is not valid."
+message = "those settings are not valid: {why}"
+next = "send a TOML table for a plugin name of a-z, 0-9 and -"
+fields = { why = { n = 1, type = "string" } }

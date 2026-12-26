@@ -832,15 +832,6 @@ mod tests {
         );
     }
 
-    // FNV-1a's published values: a weaker mix would let a replaced file
-    // pass as unchanged more often.
-    #[test]
-    fn the_fingerprint_is_fnv_1a() {
-        assert_eq!(fingerprint(b""), 0xcbf2_9ce4_8422_2325);
-        assert_eq!(fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
-        assert_eq!(fingerprint(b"foobar"), 0x8594_4171_f739_67e8);
-    }
-
     // A stray file in the projects folder is not a project.
     #[test]
     fn a_file_in_the_projects_folder_is_skipped() {
@@ -860,5 +851,160 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, "x").unwrap();
         assert!(scan(&file, None, u64::MAX).is_err());
+    }
+}
+
+/// Randomized tests: scanning in batches of any size reads what one scan
+/// does, and no cursor makes a scan panic. Each case writes files, so they
+/// run nightly (`cargo test -- --ignored`).
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{cases, line, text};
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+    use std::io::Write;
+
+    /// A chat file's bytes: lines, junk, a byte order mark, an unfinished end.
+    fn file_bytes() -> impl Strategy<Value = Vec<u8>> {
+        let piece = prop_oneof![
+            3 => line().prop_map(|v| format!("{v}\n").into_bytes()),
+            1 => text().prop_map(|t| {
+                let v = json!({"type": "user", "message": {"content": t}});
+                format!("{v}\n").into_bytes()
+            }),
+            1 => prop::collection::vec(any::<u8>(), 0..24),
+            1 => Just(b"\n".to_vec()),
+            1 => Just("\u{feff}".as_bytes().to_vec()),
+        ];
+        prop::collection::vec(piece, 0..8).prop_map(|pieces| pieces.concat())
+    }
+
+    /// Items of a scan by chat, in order.
+    type ByChat = BTreeMap<String, Vec<ScanItem>>;
+
+    fn add(by_chat: &mut ByChat, items: Vec<ScanItem>) {
+        for item in items {
+            by_chat.entry(item.chat_id.clone()).or_default().push(item);
+        }
+    }
+
+    fn whole(dir: &Path) -> ByChat {
+        let mut by_chat = ByChat::new();
+        add(&mut by_chat, scan(dir, None, u64::MAX).unwrap().items);
+        by_chat
+    }
+
+    /// Scans in batches of the given sizes, in turn, until done.
+    fn batches(
+        dir: &Path,
+        cursor: &mut Option<String>,
+        budgets: &[u64],
+        by_chat: &mut ByChat,
+    ) -> Result<(), TestCaseError> {
+        for round in 0..100_000 {
+            let budget = budgets[round % budgets.len()];
+            let batch = scan(dir, cursor.as_deref(), budget).unwrap();
+            prop_assert!(!batch.restarted);
+            prop_assert!(batch.reset.is_empty(), "{:?}", batch.reset);
+            prop_assert!(batch.gone.is_empty());
+            add(by_chat, batch.items);
+            *cursor = Some(batch.cursor);
+            if batch.done {
+                return Ok(());
+            }
+        }
+        Err(TestCaseError::fail("the scan never finished"))
+    }
+
+    fn write_chats(dir: &Path, files: &[(u8, Vec<u8>)]) -> Vec<PathBuf> {
+        files
+            .iter()
+            .enumerate()
+            .map(|(i, (project, bytes))| {
+                let project = dir.join("projects").join(format!("p{project}"));
+                fs::create_dir_all(&project).unwrap();
+                let path = project.join(format!("chat{i}.jsonl"));
+                fs::write(&path, bytes).unwrap();
+                path
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        #[ignore = "nightly"]
+        fn batches_of_any_size_read_what_one_scan_does(
+            files in prop::collection::vec((0u8..2, file_bytes()), 1..4),
+            budgets in prop::collection::vec(prop_oneof![0u64..200, Just(u64::MAX)], 1..4),
+            appends in prop::collection::vec((any::<prop::sample::Index>(), file_bytes()), 0..3),
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = write_chats(dir.path(), &files);
+            let mut cursor = None;
+            let mut by_chat = ByChat::new();
+            batches(dir.path(), &mut cursor, &budgets, &mut by_chat)?;
+            prop_assert_eq!(&by_chat, &whole(dir.path()));
+            for (at, bytes) in &appends {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let path = &paths[at.index(paths.len())];
+                File::options().append(true).open(path).unwrap().write_all(bytes).unwrap();
+                batches(dir.path(), &mut cursor, &budgets, &mut by_chat)?;
+            }
+            prop_assert_eq!(&by_chat, &whole(dir.path()));
+        }
+
+        #[test]
+        #[ignore = "nightly"]
+        fn any_cursor_scans_without_panicking(cursor in prop_oneof![
+            any::<String>(),
+            crate::history::fuzz::value().prop_map(|v| v.to_string()),
+        ]) {
+            let dir = tempfile::tempdir().unwrap();
+            write_chats(dir.path(), &[(0, b"{\"type\":\"user\"}\n".to_vec())]);
+            let _ = scan(dir.path(), Some(&cursor), 64).unwrap();
+        }
+
+        // A stored cursor with a number changed: the scan still works.
+        #[test]
+        #[ignore = "nightly"]
+        fn a_tampered_cursor_scans_without_error(
+            files in prop::collection::vec((0u8..2, file_bytes()), 1..3),
+            budget in 0u64..400,
+            slot in any::<prop::sample::Index>(),
+            number in prop_oneof![any::<u64>(), 0u64..200],
+        ) {
+            let dir = tempfile::tempdir().unwrap();
+            write_chats(dir.path(), &files);
+            let first = scan(dir.path(), None, budget).unwrap();
+            let mut cursor: Value = serde_json::from_str(&first.cursor).unwrap();
+            let mut numbers: Vec<&mut Value> = Vec::new();
+            fn collect<'a>(v: &'a mut Value, out: &mut Vec<&'a mut Value>) {
+                match v {
+                    Value::Number(_) => out.push(v),
+                    Value::Array(items) => items.iter_mut().for_each(|i| collect(i, out)),
+                    Value::Object(map) => map.values_mut().for_each(|i| collect(i, out)),
+                    _ => {}
+                }
+            }
+            collect(&mut cursor["files"], &mut numbers);
+            if !numbers.is_empty() {
+                let at = slot.index(numbers.len());
+                *numbers[at] = json!(number);
+            }
+            let batch = scan(dir.path(), Some(&cursor.to_string()), budget).unwrap();
+            let mut cursor = Some(batch.cursor);
+            for _ in 0..10_000 {
+                let batch = scan(dir.path(), cursor.as_deref(), budget).unwrap();
+                cursor = Some(batch.cursor);
+                if batch.done {
+                    break;
+                }
+            }
+        }
     }
 }

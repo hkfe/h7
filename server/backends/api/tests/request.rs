@@ -192,7 +192,10 @@ fn bad_turns_are_refused_with_a_code() {
     assert!(matches!(&error, BuildError::ToolSchema { name, .. } if name == "t"));
     // The SDK's reason is kept as the source, not flattened into text.
     assert!(std::error::Error::source(&error).is_some());
-    assert_eq!(BuildError::NoMessages.code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::NoMessages).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
@@ -234,12 +237,59 @@ fn empty_messages_and_empty_text_are_refused() {
         is_error: false,
     }])]);
     assert!(build(&quiet).is_ok());
-    assert_eq!(BuildError::EmptyMessage(0).code(), "h7/backend_api_request");
+    assert_eq!(
+        h7_errors::Coded::code(&BuildError::EmptyMessage(0)).as_str(),
+        "h7/backend_api_request"
+    );
 }
 
 #[test]
-fn effort_names_parse() {
-    assert_eq!(Effort::parse("xhigh"), Some(Effort::XHigh));
-    assert_eq!(Effort::parse("medium"), Some(Effort::Medium));
-    assert_eq!(Effort::parse("turbo"), None);
+fn effort_names_are_the_sdk_levels() {
+    use anthropic::types::messages::EffortLevel;
+    // Every level the SDK knows parses to itself; nothing else parses.
+    let known = EffortLevel::values()
+        .iter()
+        .map(|name| (*name, Some(*name)));
+    let unknown = ["turbo", "", "Medium", " low"].map(|name| (name, None));
+    for (name, parsed) in known.chain(unknown) {
+        let got = Effort::parse(name).map(|effort| effort.level());
+        assert_eq!(got.as_ref().map(EffortLevel::as_str), parsed, "{name:?}");
+    }
+}
+
+#[test]
+fn redacted_thinking_and_server_tool_blocks_go_back_unchanged() {
+    let server_call = json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "rust"}});
+    let request = build(&turn(vec![
+        ApiMessage::User(vec![UserBlock::Text("look it up".into())]),
+        ApiMessage::Assistant(vec![
+            AssistantBlock::RedactedThinking {
+                data: "EncRypted".into(),
+            },
+            AssistantBlock::Raw(server_call.clone()),
+            AssistantBlock::Text("Found it.".into()),
+        ]),
+        ApiMessage::User(vec![UserBlock::Text("thanks".into())]),
+    ]))
+    .unwrap();
+    let body = serde_json::to_value(&request).unwrap();
+    let blocks = &body["messages"][1]["content"];
+    assert_eq!(
+        blocks[0],
+        json!({"type": "redacted_thinking", "data": "EncRypted"})
+    );
+    assert_eq!(blocks[1], server_call);
+    assert_eq!(blocks[2]["text"], "Found it.");
+}
+
+#[test]
+fn a_build_error_is_coded() {
+    let e = BuildError::NoMessages;
+    assert_eq!(h7_errors::Coded::code(&e), codes::typed::API_REQUEST);
+    assert_eq!(h7_errors::Coded::code(&e).as_str(), codes::API_REQUEST);
+    let next = h7_errors::Registry::builtin()
+        .get(codes::typed::API_REQUEST)
+        .unwrap()
+        .next;
+    assert_eq!(h7_errors::Coded::next_step(&e).as_deref(), Some(next));
 }
