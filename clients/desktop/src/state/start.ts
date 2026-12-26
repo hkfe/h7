@@ -15,7 +15,7 @@ export class Start {
   failed: string | undefined
   /** A connection is being made. */
   trying = false
-  /** Programs a server that the Rust core started will not find ("claude"), until the user has read it. */
+  /** What a server that the Rust core started lacks, until the user has read it: "claude", which it will not find, or "shell", what the login shell sets. */
   lacks: readonly string[] = []
   /** The epoch of the server they are about; none until the connection to it is up. */
   private lacksIn: number | undefined

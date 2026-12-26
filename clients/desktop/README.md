@@ -47,13 +47,15 @@ message waits in the box for another Enter, and it says so.
 
 Started without a terminal (Finder, the start menu, a launcher), the app
 knows little of the user's PATH, and nothing of what a shell sets. When it
-then has to start the server, it asks the login shell, for 3 seconds at most,
+then has to start the server, it asks the login shell, for 10 seconds at most,
 and gives the server its PATH and its other variables, as a terminal would:
 `ANTHROPIC_API_KEY`, a proxy, `CLAUDE_CONFIG_DIR`
 (`src-tauri/src/search_path.rs`). They go to that server only, never to the
 page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
 from the system's settings, and the app has the variables set there already;
-those of a PowerShell profile are not read. From a terminal the app keeps what
+those of a PowerShell profile are not read. A shell that does not answer in
+time is said in a line over the thread, with how to try again: the server has
+none of its variables then. From a terminal the app keeps what
 it has. Either way the folders where `claude` is usually found come last.
 The usual folders are there even before anything is installed in them.
 If `claude` is still not found, and `config.toml` names none, a line over the
