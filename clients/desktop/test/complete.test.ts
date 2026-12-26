@@ -203,7 +203,7 @@ test("a command of the user's own plugin or script runs, also one that took over
 })
 
 test("H7's own plugins are the same here, in the core and in the registry", () => {
-  const read = (path: string) => readFileSync(join(import.meta.dir, path), "utf8")
+  const read = (path: string) => readFileSync(join(import.meta.dir, path), "utf8").replaceAll("\r\n", "\n")
   const names = [...read("../../../plugins/registry.toml").matchAll(/^\[plugins\.(.+)\]\ntier = "official"/gm)].map((m) => m[1]!).sort()
   const rust = /const H7S[^=]*= \[([^\]]*)\]/.exec(read("../src-tauri/src/gate/plugins.rs"))![1]!
   expect([...rust.matchAll(/"([^"]+)"/g)].map((m) => m[1]!)).toEqual(names)
