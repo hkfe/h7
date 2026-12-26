@@ -1,0 +1,17 @@
+[package]
+name = "h7-lints"
+description = "H7 0.6 core lints (spec 18), run as tests: no plain-string errors, every error code registered."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dev-dependencies]
+h7-errors.workspace = true
+regex.workspace = true
+walkdir.workspace = true
+# imports.rs reads `cargo metadata`.
+serde_json.workspace = true
+
+[lints]
+workspace = true

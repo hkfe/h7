@@ -14,17 +14,28 @@ use proptest::sample::select;
 use proptest::test_runner::RngSeed;
 use serde_json::{Value, json};
 
-/// A fixed seed unless `PROPTEST_RNG_SEED` names one (for long runs).
+/// `PROPTEST_CASES` when set (the nightly job sets 20000), else `n`.
+/// Inlined until the shared test-support helper lands.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|cases| cases.parse().ok())
+        .unwrap_or(n)
+}
+
+/// A few cases with a fixed seed in the PR gate. A long run (`PROPTEST_CASES`
+/// set) keeps a random seed so each night explores new cases, unless
+/// `PROPTEST_RNG_SEED` pins one.
 fn config() -> ProptestConfig {
-    let base = ProptestConfig::default();
-    let rng_seed = match base.rng_seed {
-        RngSeed::Random => RngSeed::Fixed(7),
+    let long_run = std::env::var_os("PROPTEST_CASES").is_some();
+    let rng_seed = match ProptestConfig::default().rng_seed {
+        RngSeed::Random if !long_run => RngSeed::Fixed(7),
         seed => seed,
     };
     ProptestConfig {
         rng_seed,
         failure_persistence: None,
-        ..base
+        ..ProptestConfig::with_cases(cases(32))
     }
 }
 
