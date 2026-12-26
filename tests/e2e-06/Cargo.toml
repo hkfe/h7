@@ -1,6 +1,6 @@
 [package]
 name = "h7-e2e"
-description = "End-to-end tests of the H7 0.6 crates wired together, with fake CLIs."
+description = "Release-layer scenarios: the H7 0.6 crates wired together, driven by fake CLIs."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,8 +12,8 @@ name = "h7_e2e"
 path = "src/lib.rs"
 
 # Merged 0.6 crates only: never a 0.5 crate (h7-core, h7-claude, ...).
-# Every crate the scenario tests need is declared here, so a test file
-# that moves a scenario out of PENDING does not touch this file.
+# Every crate the release scenarios need is declared here, so a new
+# scenario file does not touch this file.
 [dependencies]
 h7-backend-acp = { path = "../../server/backends/acp" }
 h7-backend-codex = { path = "../../server/backends/codex" }
