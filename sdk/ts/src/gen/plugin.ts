@@ -6,18 +6,12 @@ import * as pb from "./pb/h7/svc/plugin_pb.js";
 
 export const SERVICE = "plugin";
 
-/** What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>. Clients run commands, keys and view actions through it; plugins call each other's exports through it. Plugins never get this service from h7:GetService. */
+/** What every plugin actor answers (spec 12), at h7://<owner>/<node>/plugin/<name>. Clients run commands and keys through it; plugins call each other's exports through it. Plugins never get this service from h7:GetService. */
 export class PluginClient {
   private readonly transport: Transport;
 
   constructor(transport: Transport) {
     this.transport = transport;
-  }
-
-  /** A person used a node of one of the plugin's views: runs its handler. Needs `plugin:action`. Errors: h7/plugin_stopped. */
-  async action(request: MessageInitShape<typeof pb.ActionRequestSchema>): Promise<pb.ActionReply> {
-    const reply = await this.transport.call(SERVICE, "action", toBinary(pb.ActionRequestSchema, create(pb.ActionRequestSchema, request)));
-    return fromBinary(pb.ActionReplySchema, reply);
   }
 
   /** Runs one of the plugin's commands. Needs `plugin:command`. Errors: h7/plugin_stopped. */
