@@ -95,6 +95,7 @@ const ODD_LINES: &[u8] =
     b"not json\n\n   \r\n{\"id\":\r\n[1,2]\n{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":1}\n\xff\xfe{}\n";
 
 #[test]
+#[ignore = "nightly"]
 fn codex_fixtures() -> io::Result<()> {
     let recorded = streams("../../server/backends/codex/tests/fixtures")?;
     let extra: [&[u8]; 3] = [
@@ -118,6 +119,7 @@ fn codex_fixtures() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn acp_fixtures() -> io::Result<()> {
     let recorded = streams("../../server/backends/acp/tests/fixtures")?;
     let extra: [&[u8]; 3] = [
