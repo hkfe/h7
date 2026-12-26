@@ -5,9 +5,10 @@
 //! never followed, so every hop is a new call checked again. No proxy is
 //! used: `HTTP(S)_PROXY` would connect to names this check never saw.
 
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use h7_identity::Tools;
 use h7_services_api::errors::NetError;
@@ -23,6 +24,19 @@ pub const MAX_BODY: u64 = 4 * 1024 * 1024;
 /// `timeout_ms` when the call names none, and the most it may name.
 const DEFAULT_TIMEOUT_MS: u32 = 30_000;
 const MAX_TIMEOUT_MS: u32 = 120_000;
+
+/// The time a call gets: `timeout_ms` or the default, at most
+/// `MAX_TIMEOUT_MS` and at least 1 ms (0 would fail every call at once).
+fn timeout_of(asked: Option<u32>) -> u32 {
+    asked.unwrap_or(DEFAULT_TIMEOUT_MS).clamp(1, MAX_TIMEOUT_MS)
+}
+
+/// Runs `fut` for at most `ms`; `None` when the time ran out.
+async fn within<T>(ms: u64, fut: impl Future<Output = T>) -> Option<T> {
+    tokio::time::timeout(Duration::from_millis(ms), fut)
+        .await
+        .ok()
+}
 
 /// Headers a caller may not set: H7 or the connection owns them. Any
 /// `proxy-` header is refused as well (no proxy is ever used).
@@ -71,13 +85,21 @@ pub fn public(ip: IpAddr) -> bool {
                 let v4 = std::net::Ipv4Addr::new(a, b, c, d);
                 return public(IpAddr::V4(v4));
             }
+            // 6to4 (2002::/16) carries an IPv4 in its next 32 bits.
+            if s[0] == 0x2002 {
+                let ([a, b], [c, d]) = (s[1].to_be_bytes(), s[2].to_be_bytes());
+                let v4 = std::net::Ipv4Addr::new(a, b, c, d);
+                return public(IpAddr::V4(v4));
+            }
             !(v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (s[0] & 0xfe00) == 0xfc00 // unique local
                 || (s[0] & 0xffc0) == 0xfe80 // link-local
                 || (s[0] & 0xffc0) == 0xfec0 // site-local
-                || (s[0] == 0x2001 && s[1] == 0x0db8)) // documentation
+                || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo (hides an IPv4)
+                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1)) // local NAT64
         }
     }
 }
@@ -284,6 +306,13 @@ impl NetService<CallCtx> for Net {
                 refuse("the User-Agent header has a character a header cannot carry".into())
             })?;
 
+            let ms = timeout_of(req.timeout_ms);
+            let started = Instant::now();
+            let late = || NetError::NetFailed {
+                url: shown(&req.url),
+                why: format!("no answer in {ms} ms"),
+            };
+
             // The private-address rule: only a grant that names the host
             // itself may reach a loopback, private or metadata address.
             let private_ok = names(ctx, &tool);
@@ -292,11 +321,17 @@ impl NetService<CallCtx> for Net {
                     Some(url::Host::Ipv4(ip)) => vec![IpAddr::V4(ip)],
                     Some(url::Host::Ipv6(ip)) => vec![IpAddr::V6(ip)],
                     _ => {
+                        // Inside the call's time: a slow resolver must not
+                        // hold the call past `timeout_ms`.
                         let port = url.port_or_known_default().unwrap_or(80);
-                        tokio::net::lookup_host((host.as_str(), port))
-                            .await
-                            .map(|a| a.map(|a| a.ip()).collect())
-                            .unwrap_or_default()
+                        within(
+                            u64::from(ms),
+                            tokio::net::lookup_host((host.as_str(), port)),
+                        )
+                        .await
+                        .ok_or_else(late)?
+                        .map(|a| a.map(|a| a.ip()).collect())
+                        .unwrap_or_default()
                     }
                 };
                 // A name with no public address at all gets a clear code
@@ -316,10 +351,10 @@ impl NetService<CallCtx> for Net {
             let client = client.as_ref().map_err(|e| {
                 NetError::Other(internal(format!("the HTTP client could not start: {e}")))
             })?;
-            let ms = req
-                .timeout_ms
-                .unwrap_or(DEFAULT_TIMEOUT_MS)
-                .min(MAX_TIMEOUT_MS);
+            // What the lookup above used is gone from the request's time.
+            let left = u64::from(ms)
+                .saturating_sub(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
+                .max(1);
             let failed = |e: reqwest::Error| {
                 let reason = if e.is_timeout() {
                     format!("no answer in {ms} ms")
@@ -333,7 +368,7 @@ impl NetService<CallCtx> for Net {
             };
             let mut builder = client
                 .request(method, url)
-                .timeout(Duration::from_millis(u64::from(ms)))
+                .timeout(Duration::from_millis(left))
                 .header(reqwest::header::USER_AGENT, agent);
             for (name, value) in headers {
                 builder = builder.header(name, value);
@@ -397,7 +432,24 @@ impl Hosted for Net {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{host_of, shown};
+    use super::{MAX_TIMEOUT_MS, host_of, shown, timeout_of, within};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn timeouts_are_kept_in_range() {
+        assert_eq!(timeout_of(None), 30_000);
+        assert_eq!(timeout_of(Some(0)), 1);
+        assert_eq!(timeout_of(Some(300)), 300);
+        assert_eq!(timeout_of(Some(u32::MAX)), MAX_TIMEOUT_MS);
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_never_answers_ends_in_time() {
+        let started = Instant::now();
+        assert_eq!(within(50, std::future::pending::<()>()).await, None);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(within(1000, async { 7 }).await, Some(7));
+    }
 
     fn host(raw: &str) -> (Option<String>, String) {
         let mut url = url::Url::parse(raw).unwrap();
