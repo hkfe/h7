@@ -439,7 +439,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # The macOS leg runs when the change can behave differently there,
+        # like the other jobs' (changes.py `macos`).
+        os: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
