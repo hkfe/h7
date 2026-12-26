@@ -98,6 +98,11 @@ export class Dialer {
     this.link?.kick()
   }
 
+  /** Drops unacked envelopes by id or cause (hex) so the next connection does not resend them (Outbox.withdraw). */
+  withdraw(ids: ReadonlySet<string>): void {
+    this.outbox.withdraw(ids)
+  }
+
   async close(): Promise<void> {
     this.closing = true
     this.wake?.()

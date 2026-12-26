@@ -5,13 +5,14 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import type { Address } from "../address.js"
-import { H7Error } from "../errors.js"
+import { asH7, H7Error } from "../errors.js"
 import {
   AnswerPromptRemoteReplySchema,
   AnswerPromptRemoteSchema,
   type AttachInfo,
   AttachRequestSchema,
   type Failure,
+  FailureSchema,
   GrantReplySchema,
   GrantRequestSchema,
   LogRequestSchema,
@@ -26,15 +27,32 @@ import { type Mark, markFromPb, markToPb, Replica } from "../replica/replica.js"
 import { generatedNodeTypes, type NodeTypes } from "../replica/types.js"
 import { Signal } from "../signal.js"
 import { type WireConfig, wireConfig } from "../wire/config.js"
-import { Dialer, type DialFn, type LinkStatus } from "../wire/dialer.js"
+import { Dialer, type DialFn, FATAL_CODES, type LinkStatus } from "../wire/dialer.js"
 import type { Signer } from "../wire/keys.js"
 import { dialWs } from "../wire/ws.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
 
 export const SDK_VERSION = "0.6.0"
-const RENEW_BEFORE_MS = 60_000
-const RENEW_MIN_MS = 30_000
+/** setTimeout fires at once for a longer delay (Bun and Node). */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1
+/** Attach refusals that no retry fixes: the client closes and fires gone. */
+const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
+
+/** @internal The client's timers; tests shorten them. */
+export interface ClientTiming {
+  /** Renew the grant this long before it expires. */
+  renewBeforeMs: number
+  /** Renewals at least this far apart, so a server clock behind ours cannot make them spin. */
+  renewMinMs: number
+  /** First wait after a failed renewal, doubling up to retryMaxMs. */
+  renewRetryMs: number
+  /** First wait before a refused or ended attach is tried again, doubling up to retryMaxMs. */
+  attachRetryMs: number
+  retryMaxMs: number
+}
+
+const TIMING: ClientTiming = { renewBeforeMs: 60_000, renewMinMs: 30_000, renewRetryMs: 5_000, attachRetryMs: 1_000, retryMaxMs: 60_000 }
 
 export interface ConnectOptions {
   endpoint: string
@@ -46,6 +64,13 @@ export interface ConnectOptions {
   wire?: Partial<WireConfig>
   addressOf?: (service: string) => Address
   maxRedials?: number
+  /** @internal Tests shorten the client's timers. */
+  timing?: Partial<ClientTiming>
+}
+
+/** An error as a gateway Failure, for the failures signal. */
+function failureOf(e: H7Error, prefix?: string): Failure {
+  return create(FailureSchema, { code: e.code, message: prefix ? `${prefix}: ${e.message}` : e.message, next: e.next, retryAfterMs: BigInt(e.retryAfterMs ?? 0) })
 }
 
 type Sub = { kind: "tree"; sub: TreeSub } | { kind: "summary"; sub: SummarySub } | { kind: "log"; sub: LogSub }
@@ -54,22 +79,32 @@ export class H7Client {
   readonly status: Signal<LinkStatus>
   readonly attached = new Signal<AttachInfo>()
   readonly failures = new Signal<Failure>()
-  readonly gone: Signal<H7Error>
+  /** The client gave up (the dialer did, or the gateway refused the attach for good); it is closed. */
+  readonly gone = new Signal<H7Error>()
   readonly transport: Rpc
   readonly types: NodeTypes = generatedNodeTypes()
   private readonly dialer: Dialer
   private readonly subs = new Set<Sub>()
   private readonly handles = new Map<Sub, StreamHandle>()
   private attachInfo: AttachInfo | undefined
-  private grantBytes = new Uint8Array()
+  private grantBytes: Uint8Array = new Uint8Array()
   private renewTimer: ReturnType<typeof setTimeout> | undefined
+  private grantExpiresAt = 0
+  private renewRetry: number
+  private readonly timing: ClientTiming
   private closing = false
+  // Counts connections, so an attach loop of an old one stops.
+  private epoch = 0
+  // Ends the attach loop's wait early (a drop or close()).
+  private wakeAttach: (() => void) | undefined
   // True between this connection's AttachInfo and the next drop: subs open only then.
   private attachedNow = false
   // Settles connect(): the first AttachInfo, or the reason the first attach failed.
   private firstAttach: { resolve: () => void; reject: (e: H7Error) => void } | undefined
 
   private constructor(private readonly opts: ConnectOptions) {
+    this.timing = { ...TIMING, ...opts.timing }
+    this.renewRetry = this.timing.renewRetryMs
     const cfg = wireConfig(opts.wire)
     let rpc!: Rpc
     this.dialer = new Dialer({
@@ -81,15 +116,28 @@ export class H7Client {
       cfg,
       ...(opts.maxRedials === undefined ? {} : { maxRedials: opts.maxRedials }),
     })
-    rpc = new Rpc({ send: (env) => this.dialer.send(env), local: opts.client, node: opts.client.nodeAddress(), gen: this.dialer.gen, ...(opts.addressOf ? { addressOf: opts.addressOf } : {}) })
+    rpc = new Rpc({
+      send: (env) => this.dialer.send(env),
+      withdraw: (ids) => this.dialer.withdraw(ids),
+      local: opts.client,
+      node: opts.client.nodeAddress(),
+      gen: this.dialer.gen,
+      ...(opts.addressOf ? { addressOf: opts.addressOf } : {}),
+    })
     this.transport = rpc
     this.status = this.dialer.status
-    this.gone = this.dialer.gone
     this.dialer.status.connect((s) => {
-      if (s !== "up") this.attachedNow = false
+      if (s === "up") return
+      this.attachedNow = false
+      this.wakeAttach?.()
+      // Not live until the reopened stream says so.
+      for (const sub of this.subs) if (sub.kind === "log") sub.sub.isLive = false
       if (s === "down") this.transport.reconnected()
     })
-    this.dialer.gone.connect((e) => this.transport.close(e))
+    this.dialer.gone.connect((e) => {
+      this.transport.close(e)
+      this.gone.fire(e)
+    })
   }
 
   static async connect(opts: ConnectOptions): Promise<H7Client> {
@@ -97,10 +145,10 @@ export class H7Client {
     const first = new Promise<void>((resolve, reject) => {
       c.firstAttach = { resolve, reject }
     })
-    const failed = new Promise<never>((_, reject) => c.dialer.gone.connect(reject))
+    const failed = new Promise<never>((_, reject) => c.gone.connect(reject))
     first.catch(() => {})
     failed.catch(() => {})
-    c.dialer.connected.connect(() => void c.onConnected())
+    c.dialer.connected.connect(() => void c.onConnected(++c.epoch))
     try {
       await c.dialer.start()
       await Promise.race([first, failed])
@@ -177,20 +225,50 @@ export class H7Client {
   async close(): Promise<void> {
     this.closing = true
     clearTimeout(this.renewTimer)
+    this.wakeAttach?.()
     for (const s of [...this.subs]) s.sub.close()
     this.transport.close()
     await this.dialer.close()
   }
 
-  private async onConnected(): Promise<void> {
-    if (this.closing) return
+  /**
+   * Attaches on this connection, and again when the gateway refuses or ends
+   * the attach while the link stays up (after a wait, with a failures event).
+   * Only the first attach of connect() and the ATTACH_FATAL codes are final.
+   */
+  private async onConnected(epoch: number): Promise<void> {
+    let delay = this.timing.attachRetryMs
+    while (!this.closing && epoch === this.epoch) {
+      const end = await this.attachOnce()
+      if (!end || this.closing || epoch !== this.epoch) return
+      const why = end.error ?? H7Error.sdk("h7/sdk_not_attached", "the gateway ended the attach stream")
+      if (this.firstAttach) {
+        // connect() rejects with it and closes the client.
+        this.firstAttach.reject(why)
+        this.firstAttach = undefined
+        return
+      }
+      if (ATTACH_FATAL.has(why.code)) {
+        await this.close()
+        this.gone.fire(why)
+        return
+      }
+      this.failures.fire(failureOf(why, "attach"))
+      if (end.got) delay = this.timing.attachRetryMs
+      await this.pause(why.retryAfterMs || delay)
+      delay = Math.min(delay * 2, this.timing.retryMaxMs)
+    }
+  }
+
+  /** One attach stream, read to its end. undefined: the link dropped or the client closed. */
+  private async attachOnce(): Promise<{ got: boolean; error: H7Error | undefined } | undefined> {
     const name = this.opts.name ?? this.opts.client.id ?? "client"
     let attach: StreamHandle
     try {
       attach = this.transport.open("gateway", "attach", toBinary(AttachRequestSchema, create(AttachRequestSchema, { name, clientVersion: this.opts.clientVersion ?? SDK_VERSION })))
     } catch {
       // The client is closing (sdk_closed) or the link went away: the next connection retries.
-      return
+      return undefined
     }
     this.transport.setAttach(attach.id)
     let got = false
@@ -212,20 +290,28 @@ export class H7Client {
         this.failures.fire(ev.failure)
       }
     }
-    if (got || this.closing) return
-    // The attach stream ended before any AttachInfo: the gateway refused it.
     const err = await attach.ended
-    // A drop (the next connection attaches again) or our own close: nothing to do here.
-    if (err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
-    const why = err ?? H7Error.sdk("h7/sdk_not_attached")
-    if (this.firstAttach) {
-      // connect() rejects with it and closes the client.
-      this.firstAttach.reject(why)
-      this.firstAttach = undefined
-      return
-    }
-    this.dialer.gone.fire(why)
-    await this.close()
+    // A drop (the next connection attaches again) or our own close.
+    if (err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return undefined
+    // The link is up but this attach is over: no remotes on it, no new subs until the next one.
+    this.attachedNow = false
+    this.transport.setAttach(undefined)
+    return { got, error: err }
+  }
+
+  /** Waits `ms`, or less if the link drops or the client closes. */
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const t = setTimeout(done, Math.min(ms, MAX_TIMEOUT_MS))
+      function done() {
+        clearTimeout(t)
+        resolve()
+      }
+      this.wakeAttach = () => {
+        this.wakeAttach = undefined
+        done()
+      }
+    })
   }
 
   private event(item: Uint8Array): ServerEvent | undefined {
@@ -290,21 +376,52 @@ export class H7Client {
         if (ev.log.live) s.sub.isLive = true
         s.sub.batches.fire({ reset: ev.log.reset, live: ev.log.live, entries, ...(s.sub.headMark ? { head: s.sub.headMark } : {}) })
       } else if (ev.failure && s.kind === "tree") {
-        s.sub.failed.fire(new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next }))
+        const e = new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next, retryAfterMs: Number(ev.failure.retryAfterMs) })
+        s.sub.failed.fire(e)
+        s.sub.markFailed(e)
       }
     }
     const err = await h.ended
-    if (this.handles.get(s) === h) this.handles.delete(s)
-    if (err && err.code !== "h7/sdk_reconnected" && err.code !== "h7/sdk_closed" && s.kind === "tree") s.sub.failed.fire(err)
+    // Not current: this client replaced or dropped the stream itself.
+    const current = this.handles.get(s) === h
+    if (current) this.handles.delete(s)
+    if (s.kind !== "tree" || s.sub.closed || err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
+    if (!err && !current) return
+    const why = err ?? H7Error.sdk("h7/sdk_closed", "the gateway ended the tree stream; the next attach opens it again")
+    s.sub.failed.fire(why)
+    s.sub.markFailed(why)
   }
 
   private scheduleRenew(expiresMs: bigint): void {
     clearTimeout(this.renewTimer)
     if (expiresMs === 0n || this.closing) return
-    // At least RENEW_MIN_MS apart, so a server clock behind ours cannot make it spin.
-    const wait = Math.max(RENEW_MIN_MS, Number(expiresMs) - Date.now() - RENEW_BEFORE_MS)
-    this.renewTimer = setTimeout(() => void this.renewGrant().catch(() => {}), wait)
+    this.grantExpiresAt = Number(expiresMs)
+    this.renewRetry = this.timing.renewRetryMs
+    // At least renewMinMs apart, so a server clock behind ours cannot make it spin.
+    this.armRenew(Math.max(this.timing.renewMinMs, this.grantExpiresAt - Date.now() - this.timing.renewBeforeMs))
+  }
+
+  private armRenew(wait: number): void {
+    clearTimeout(this.renewTimer)
+    if (this.closing) return
+    this.renewTimer = setTimeout(() => void this.renewNow(), Math.min(wait, MAX_TIMEOUT_MS))
     // A forgotten client must not keep the process alive until the next renewal.
     this.renewTimer.unref?.()
+  }
+
+  /** A scheduled renewal; a failure fires failures and tries again with backoff, kept before the expiry. */
+  private async renewNow(): Promise<void> {
+    if (this.closing) return
+    try {
+      await this.renewGrant()
+    } catch (e) {
+      if (this.closing) return
+      this.failures.fire(failureOf(asH7(e), "grant renewal failed"))
+      let wait = this.renewRetry
+      this.renewRetry = Math.min(this.renewRetry * 2, this.timing.retryMaxMs)
+      const left = this.grantExpiresAt - Date.now()
+      if (left > 0) wait = Math.max(1, Math.min(wait, Math.floor(left / 2)))
+      this.armRenew(wait)
+    }
   }
 }

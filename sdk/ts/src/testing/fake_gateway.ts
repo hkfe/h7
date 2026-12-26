@@ -28,7 +28,7 @@ import { TestPeer } from "./peer.js"
 export type CallHandler = (args: Uint8Array, from: Address) => Uint8Array | Promise<Uint8Array>
 
 type DeltaInit = MessageInitShape<typeof DeltaSchema>
-interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; pattern?: string; thread?: string }
+interface Stream { kind: "attach" | "tree" | "summary" | "log"; open: Envelope; pattern?: string; thread?: string; held?: boolean }
 interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array }
 
 const types = generatedNodeTypes()
@@ -50,6 +50,22 @@ export class FakeGateway {
   attaches = 0
   rules = 1
   limits: { remote: string; count: number; perSecs: number }[] = []
+  /** Streams opened, by kind (refused and held ones count). */
+  readonly opens = { attach: 0, tree: 0, summary: 0, log: 0 }
+  /** Codes the next attaches are refused with, one each, in order. */
+  refuseAttach: string[] = []
+  /** Keep AttachInfo back until releaseAttach(). */
+  holdAttach = false
+  /** Tree patterns refused with a code (the stream closes with it). */
+  readonly refuseTrees = new Map<string, string>()
+  /** Send nothing on a newly opened log until the next append. */
+  holdLogs = false
+  /** The grant's life, from attach or a grant call. */
+  grantTtlMs = 3_600_000
+  /** How many of the next grant calls fail (h7/internal). */
+  failGrants = 0
+  /** Grant calls answered, failed ones too. */
+  grants = 0
   private readonly nodes = new Map<string, { type: string; props: Map<string, { value: Prop; src?: string }> }>()
   private readonly history: { thread: string; seq: bigint; delta: DeltaInit; address: string }[] = []
   private readonly seqs = new Map<string, bigint>()
@@ -85,9 +101,9 @@ export class FakeGateway {
     this.publish(node, srcThread, delta)
   }
 
-  remove(node: string, type: string): void {
+  remove(node: string, type: string, srcThread?: string): void {
     this.nodes.delete(node)
-    this.publish(node, undefined, { removed: { node, nodeType: type } })
+    this.publish(node, srcThread, { removed: { node, nodeType: type } })
   }
 
   append(thread: string, kind: string, payload: Uint8Array, actor = `${thread}/agent/main`): void {
@@ -111,6 +127,26 @@ export class FakeGateway {
     for (const s of this.streams.values()) if (s.kind === "attach") this.chunk(s, { failure: { code, message, next: "", retryAfterMs: 0n } })
   }
 
+  /** Sends the AttachInfo of every attach held by holdAttach. */
+  releaseAttach(): void {
+    this.holdAttach = false
+    for (const s of this.streams.values()) if (s.kind === "attach" && s.held) this.sendAttach(s)
+  }
+
+  /** Ends every attach stream cleanly while the connections stay up. */
+  endAttach(): void {
+    for (const [key, s] of this.streams) {
+      if (s.kind !== "attach") continue
+      this.streams.delete(key)
+      this.peer.reply(s.open, "stream_close", toBinary(StreamCloseSchema, create(StreamCloseSchema, {})), s.open.to)
+    }
+  }
+
+  /**
+   * Ends every connection. Streams, the attach too, belong to a connection,
+   * so they go: one attach per connection, as the real session actor
+   * (a second attach before a drop is refused with h7/gateway_already_attached).
+   */
   async drop(): Promise<void> {
     this.streams.clear()
     await this.peer.drop()
@@ -152,7 +188,12 @@ export class FakeGateway {
     const service = env.to.toString() === this.gw.toString() ? "gateway" : (env.to.toString().split("/").at(-1) ?? "")
     if (service === "gateway" && env.kind === "stream_open") return this.openStream(env, method, call.args)
     if (service === "gateway" && method === "grant") {
-      return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(1, 2, 3), expiresMs: BigInt(Date.now() + 3_600_000) })))
+      this.grants++
+      if (this.failGrants > 0) {
+        this.failGrants--
+        return this.fail(env, "h7/internal", "the grant failed")
+      }
+      return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(Date.now() + this.grantTtlMs) })))
     }
     const h = this.handlers.get(`${service}.${method}`)
     if (!h) return this.fail(env, "h7/gateway_no_handler", `no handler for ${service}.${method}`)
@@ -165,13 +206,19 @@ export class FakeGateway {
 
   private openStream(env: Envelope, method: string, args: Uint8Array): void {
     const key = idHex(env.id)
+    if (method in this.opens) this.opens[method as keyof typeof this.opens]++
     if (method === "attach") {
+      const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach") ? "h7/gateway_already_attached" : undefined)
+      if (refused) return this.close(env, refused, "attach refused")
       this.attaches++
       const s: Stream = { kind: "attach", open: env }
       this.streams.set(key, s)
-      this.chunk(s, { attach: { client: env.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(Date.now() + 3_600_000), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
+      if (this.holdAttach) s.held = true
+      else this.sendAttach(s)
     } else if (method === "tree") {
       const req = fromBinary(TreeRequestSchema, args)
+      const refused = this.refuseTrees.get(req.pattern)
+      if (refused) return this.close(env, refused, `pattern ${req.pattern} refused`)
       const s: Stream = { kind: "tree", open: env, pattern: req.pattern }
       this.streams.set(key, s)
       this.sendTree(s, req.resume && req.rules === this.rules ? req.marks : undefined)
@@ -185,16 +232,27 @@ export class FakeGateway {
       const s: Stream = { kind: "log", open: env, thread: req.thread }
       this.streams.set(key, s)
       const after = req.from?.seq ?? 0n
-      this.sendLog(s, (this.logs.get(req.thread) ?? []).filter((e) => e.seq > after))
+      if (!this.holdLogs) this.sendLog(s, (this.logs.get(req.thread) ?? []).filter((e) => e.seq > after))
     } else {
-      this.peer.reply(env, "stream_close", toBinary(StreamCloseSchema, create(StreamCloseSchema, { error: { code: "h7/gateway_no_handler", message: method, next: "", cause: "", details: new Uint8Array() } })))
+      this.close(env, "h7/gateway_no_handler", method)
     }
+  }
+
+  private sendAttach(s: Stream): void {
+    s.held = false
+    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(Date.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
+  }
+
+  private close(env: Envelope, code: string, message: string): void {
+    this.peer.reply(env, "stream_close", toBinary(StreamCloseSchema, create(StreamCloseSchema, { error: { code, message, next: "", cause: "", details: new Uint8Array() } })), env.to)
   }
 
   private sendTree(s: Stream, marks: { thread: string; seq: bigint }[] | undefined): void {
     const pattern = s.pattern ?? ""
     const heads = [...this.seqs].filter(([t]) => t !== "").map(([thread, seq]) => ({ thread, seq, hash: ZERO }))
-    if (marks) {
+    // A change with no thread has no mark to resume from: if one matches, send it all again.
+    const threadless = this.history.some((h) => h.thread === "" && matches(this.peer.node, pattern, h.address))
+    if (marks && !threadless) {
       const since = new Map(marks.map((m) => [m.thread, m.seq]))
       const deltas = this.history.filter((h) => h.thread !== "" && h.seq > (since.get(h.thread) ?? 0n) && matches(this.peer.node, pattern, h.address)).map((h) => h.delta)
       this.chunk(s, { tree: { full: false, deltas, marks: heads, live: true } })

@@ -21,8 +21,14 @@ export class TreeSub {
    * fires again on every reconnect. close() it to stop.
    */
   readonly failed = new Signal<H7Error>()
+  /**
+   * The first live batch. Rejects instead when a failure or the end of the
+   * stream comes first (a refused pattern, too many subs). Settles once: a
+   * sub that recovers on a later attach shows it through its replica.
+   */
   readonly ready: Promise<void>
   /** @internal */ markReady!: () => void
+  /** @internal */ markFailed!: (e: H7Error) => void
   /** @internal */ closed = false
 
   constructor(
@@ -30,9 +36,21 @@ export class TreeSub {
     readonly replica: Replica,
     private readonly stop: () => void,
   ) {
-    this.ready = new Promise((resolve) => {
-      this.markReady = resolve
+    let settled = false
+    this.ready = new Promise((resolve, reject) => {
+      this.markReady = () => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      this.markFailed = (e) => {
+        if (settled) return
+        settled = true
+        reject(e)
+      }
     })
+    // A caller that never awaits ready must not see an unhandled rejection.
+    this.ready.catch(() => {})
   }
 
   close(): void {

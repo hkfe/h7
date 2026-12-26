@@ -33,6 +33,8 @@ export interface RpcOptions {
   busyWaitMs?: number
   /** Where an error thrown by a listen or subscribe handler goes (default Signal.onError). */
   onError?: (e: unknown) => void
+  /** Drops unacked envelopes by id or cause (hex) from the link's outbox (Dialer.withdraw). */
+  withdraw?: (ids: ReadonlySet<string>) => void
 }
 
 export interface StreamHandle {
@@ -293,9 +295,18 @@ export class Rpc implements Transport {
     }
   }
 
+  /**
+   * The connection dropped. Streams live on one connection, so they end, and
+   * their unacked opens, cancels and chunks (the attach's events too) are
+   * withdrawn: resent on the next connection, an old attach open would attach
+   * there before the new one. Calls stay: they are resent and answered.
+   */
   reconnected(): void {
+    const ids = new Set<string>(this.streams.keys())
+    if (this.attach) ids.add(idHex(this.attach))
     this.attach = undefined
     for (const s of [...this.streams.values()]) s.end(H7Error.sdk("h7/sdk_reconnected"))
+    this.o.withdraw?.(ids)
   }
 
   close(error: H7Error = H7Error.sdk("h7/sdk_closed")): void {
