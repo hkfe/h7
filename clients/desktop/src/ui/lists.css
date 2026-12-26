@@ -1,0 +1,467 @@
+/* The sidebar, the home screen and the chat list. The class names are listed in style.css. */
+
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 288px;
+  border-right: 1px solid var(--color-hair);
+  background: var(--color-panel);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* The buttons of the window are in the system's own title bar. */
+.side-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 48px;
+  padding: 0 20px;
+}
+
+.side-actions {
+  flex: none;
+  padding: 0 12px;
+}
+
+.side-actions .button-row {
+  gap: 8px;
+  height: 30px;
+  padding: 0 6px 0 8px;
+}
+
+.side-actions svg {
+  flex: none;
+  color: var(--color-t2);
+}
+
+.side-actions span {
+  flex: 1;
+}
+
+/* Its end fades: there is more to scroll to. */
+.side-list {
+  flex: 1;
+  min-height: 0;
+  padding: 4px 12px 28px;
+  overflow: hidden auto;
+  -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+}
+
+.side-list > .quiet {
+  padding: 14px 8px;
+}
+
+.side-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 20px;
+  border-top: 1px solid var(--color-hair);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.link-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-t3);
+}
+
+[data-link="connected"] > .link-dot {
+  background: var(--color-ok);
+}
+
+[data-link="gone"] > .link-dot {
+  background: var(--color-err);
+}
+
+.group {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 14px 10px 4px 8px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.group[data-tone="needs"] {
+  color: var(--color-accent);
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.thread {
+  position: relative;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px 7px 8px;
+  line-height: 18px;
+}
+
+.thread[data-current],
+.thread[data-current]:hover {
+  background: var(--color-selected);
+}
+
+.thread-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.thread-title,
+.thread-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread[data-current] .thread-title {
+  color: var(--color-t0);
+  font-weight: 600;
+}
+
+.thread[data-mark="dormant"]:not([data-current]) .thread-title {
+  color: var(--color-t2);
+}
+
+.thread-note {
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 17px;
+}
+
+.thread[data-mark="needs"] .thread-note {
+  color: var(--color-accent);
+}
+
+.thread-time {
+  flex: none;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread[data-depth="sub"] {
+  padding-left: 32px;
+}
+
+/* "Show all", under the titles. */
+.thread[data-all] {
+  padding-left: 30px;
+  color: var(--color-t2);
+}
+
+/* The line that ties a thread's subagents to it. */
+.thread[data-depth="sub"]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 14px;
+  width: 1px;
+  background: var(--color-t4);
+}
+
+/* A narrow window: the sidebar comes over the thread when asked for
+   (NARROW in window.tsx). Hidden, not moved away: Tab must not reach it. */
+
+.scrim {
+  display: none;
+}
+
+@media (max-width: 759px) {
+  .side-open {
+    display: flex;
+  }
+
+  .sidebar {
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    visibility: hidden;
+  }
+
+  .window[data-side="open"] .sidebar {
+    visibility: visible;
+    box-shadow: 0 0 40px var(--color-bg);
+  }
+
+  .scrim {
+    position: absolute;
+    z-index: 1;
+    inset: 0;
+    display: block;
+    background: var(--color-bg);
+    opacity: 0.6;
+  }
+}
+
+/* Home */
+
+.home {
+  flex: 1;
+  width: 100%;
+  max-width: calc(768px + 2 * 24px);
+  min-height: 0;
+  margin: 0 auto;
+  padding: clamp(24px, 12vh, 112px) 24px 24px;
+  overflow: hidden auto;
+}
+
+.home > .quiet,
+.problem {
+  margin-top: 32px;
+  font-size: var(--text-base);
+  line-height: 24px;
+}
+
+.problem {
+  color: var(--color-err);
+  overflow-wrap: anywhere;
+}
+
+.problem + .quiet {
+  margin-top: 8px;
+}
+
+/* What the server said with no thread to say it in. */
+.home > .notice {
+  margin-top: 16px;
+  padding: 0;
+}
+
+.logo {
+  display: block;
+}
+
+.recent {
+  margin-top: 56px;
+}
+
+.recent header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-hair);
+}
+
+.recent header span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.recent .button-row {
+  height: 36px;
+  font-size: var(--text-base);
+  white-space: nowrap;
+}
+
+.recent-n {
+  flex: none;
+  width: 28px;
+  color: var(--color-t2);
+  font: var(--text-xs) / 1 var(--font-mono);
+}
+
+.recent-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-pin {
+  flex: none;
+  margin-left: 10px;
+  color: var(--color-look);
+  font-size: var(--text-xs);
+}
+
+.recent-folder {
+  flex: none;
+  margin-left: 10px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.recent-time {
+  flex: none;
+  color: var(--color-t2);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Chat list: over the foot, its filter where the composer will be. */
+
+.picker {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: calc(768px + 2 * 24px);
+  max-height: 100%;
+  margin: 0 auto;
+  padding: 24px 24px 20px;
+  /* The foot does not show around it. */
+  background: linear-gradient(transparent, var(--color-bg) 24px);
+}
+
+.picker-head,
+.picker-list,
+.picker-foot {
+  border: solid var(--color-t4);
+  background: var(--color-raised);
+}
+
+.picker-head {
+  display: flex;
+  flex: none;
+  justify-content: space-between;
+  padding: 12px 19px 8px;
+  border-width: 1px 1px 0;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.picker-head span {
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.picker-list {
+  flex: 0 1 340px;
+  min-height: 0;
+  padding: 0 7px;
+  border-width: 0 1px;
+  overflow: hidden auto;
+}
+
+.picker-row {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+}
+
+.picker-row:hover {
+  background: var(--color-faint);
+}
+
+.picker-row[data-current] {
+  background: var(--color-selected);
+}
+
+.picker-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-row[data-current] .picker-title {
+  color: var(--color-t0);
+  font-weight: 600;
+}
+
+.picker-pin {
+  margin-left: 10px;
+  color: var(--color-look);
+  font-size: var(--text-xs);
+}
+
+.picker-folder,
+.picker-time {
+  flex: none;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.picker-folder {
+  width: 120px;
+  margin-left: auto;
+  padding-left: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.picker-time {
+  width: 80px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.picker-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 19px;
+  border-width: 0 1px 1px;
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+  box-shadow: inset 0 1px 0 var(--color-hair);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.picker-foot > .quiet {
+  flex: 1;
+}
+
+.picker-filter {
+  flex: none;
+  height: 48px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border: 1px solid var(--color-t4);
+  border-radius: var(--radius-md);
+  background: var(--color-raised);
+  color: var(--color-t0);
+  font-size: var(--text-base);
+}
+
+/* It always has the focus while it is there: its caret says so. */
+.picker-filter:focus-visible {
+  outline: none;
+}
+
+.picker-filter::placeholder {
+  color: var(--color-t2);
+}
+
+@media (max-width: 520px), (min-width: 760px) and (max-width: 808px) {
+  .picker-folder {
+    width: 90px;
+  }
+
+  .recent header span {
+    display: none;
+  }
+}

@@ -1,0 +1,90 @@
+// What the top bar and the foot say, in words: apart from the drawing so
+// that tests can read it.
+
+import type { Agent } from "../protocol"
+import type { LinkStatus } from "../state/app"
+import type { Card } from "../state/cards"
+import type { Mark } from "../state/threads"
+import { toolView } from "../view/tools"
+import { oneLine, revealed } from "../view/unseen"
+import { clock } from "../view/words"
+
+export interface Say {
+  mark: Mark
+  text: string
+  /** After it, dim. */
+  hint?: string
+  /** A button that connects again, by its name. */
+  button?: string
+}
+
+/** The link while it is down, over a chat that can still be read; none while it is up. `reason`: why it is, or why the user's last try failed. */
+export function linkSays(status: LinkStatus, reason: string | undefined, trying = false): Say | undefined {
+  if (status === "connected") return undefined
+  if (trying) return { mark: "working", text: "Connecting to h7-server" }
+  switch (status) {
+    case "reconnecting":
+      return { mark: "working", text: "Reconnecting to h7-server" }
+    case "stopped":
+      return { mark: "idle", text: "h7-server stopped", hint: reason ?? "waiting for it to start again", button: "Start it now" }
+    case "gone":
+      return { mark: "failed", text: "No connection to h7-server", hint: reason, button: "Try again" }
+  }
+}
+
+/** `Bash command`, `Edit file`, `Plan`: what kind of thing is asked. */
+export function titleOf(card: Card): string {
+  if (card.kind === "question") return card.questions.length === 1 ? card.questions[0]!.header || "Question" : "Questions"
+  switch (card.tool) {
+    case "Bash":
+    case "PowerShell":
+      return `${card.tool} command`
+    case "Edit":
+    case "MultiEdit":
+      return "Edit file"
+    case "Write":
+      return "Write file"
+    case "ExitPlanMode":
+      return "Plan"
+    default:
+      return toolView(card.tool, card.view).verb || card.tool
+  }
+}
+
+/** What a screen reader says when Claude stops to wait; empty while it does not. Not the whole card: a command may be long. */
+export function waitSays(cards: readonly Card[]): string {
+  const card = cards[0]
+  if (!card) return ""
+  const more = cards.length > 1 ? `, 1 of ${cards.length}` : ""
+  return `Claude waits for you: ${revealed(titleOf(card))}${more}. Answer it in the terminal window.`
+}
+
+/** The line in the foot of a subagent's page. */
+export function agentSays(agent: Agent | undefined): Say {
+  switch (agent?.state) {
+    case "waiting":
+      return { mark: "needs", text: "It is waiting for you: answer it in the terminal window" }
+    case "done":
+      return { mark: "done", text: "It has finished" }
+    case "failed":
+      return { mark: "failed", text: "It failed; the main agent has been told" }
+    default:
+      return { mark: "working", text: "It is working; you are watching" }
+  }
+}
+
+/** Beside a subagent's name: `running 0:52, read-only`, `done, 1:05`. */
+export function agentState(agent: Agent, now: number): string {
+  const time = clock((agent.ended_at ?? now) - agent.started_at)
+  if (agent.state === "running" || agent.state === "waiting") return `${agent.state} ${time}, read-only`
+  return `${agent.state}, ${time}`
+}
+
+/** The end of a long path, `…/work/acme-api`: the page does not know the home folder to write `~`. */
+export function shortPath(path: string): string {
+  path = oneLine(path)
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  if (parts.length <= 3) return path
+  const by = path.includes("\\") ? "\\" : "/"
+  return `…${by}${parts.slice(-2).join(by)}`
+}

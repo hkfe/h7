@@ -1,0 +1,100 @@
+// The window's keys, and what its bars say.
+
+import { expect, test } from "bun:test"
+
+import type { Agent } from "../src/protocol"
+import type { Card } from "../src/state/cards"
+import { beside, closesPicker, type Pressed, reloads, windowKey } from "../src/ui/keys"
+import { agentSays, agentState, linkSays, shortPath, waitSays } from "../src/ui/says"
+
+const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
+
+const agent = (change: Partial<Agent> = {}): Agent => ({ id: "a1", n: 1, name: "audit", kind: "", state: "running", started_at: 1000, tools: 0, tokens: 0, todos: [], ...change })
+
+test("ctrl+r is the chat list everywhere, cmd+r too, a plain r nothing", () => {
+  for (const inside of [true, false]) {
+    expect(windowKey(press("r", { ctrlKey: true }), inside)).toBe("chats")
+    expect(windowKey(press("R", { ctrlKey: true }), inside)).toBe("chats")
+    expect(windowKey(press("r", { metaKey: true }), inside)).toBe("chats")
+    expect(windowKey(press("r"), inside)).toBeUndefined()
+  }
+})
+
+test("Esc and the key that opened it close the chat list, but not while a character is composed", () => {
+  expect(closesPicker(press("Escape"))).toBe(true)
+  expect(closesPicker(press("r", { ctrlKey: true }))).toBe(true)
+  expect(closesPicker(press("r", { metaKey: true }))).toBe(true)
+  expect(closesPicker(press("r"))).toBe(false)
+  expect(closesPicker(press("Escape", { isComposing: true }))).toBe(false)
+})
+
+test("no key reloads the page", () => {
+  expect(reloads(press("F5"))).toBe(true)
+  expect(reloads(press("r", { ctrlKey: true }))).toBe(true)
+  // Without the cache, in WebView2.
+  expect(reloads(press("R", { ctrlKey: true, shiftKey: true }))).toBe(true)
+  expect(reloads(press("r"))).toBe(false)
+})
+
+test("inside a subagent Esc goes back and the brackets step; outside they are nobody's", () => {
+  expect(windowKey(press("Escape"), true)).toBe("back")
+  expect(windowKey(press("["), true)).toBe("previous")
+  expect(windowKey(press("]"), true)).toBe("next")
+  for (const key of ["Escape", "[", "]"]) expect(windowKey(press(key), false)).toBeUndefined()
+})
+
+test("a bracket typed with AltGr counts, one with ctrl alone or in a word being composed does not", () => {
+  expect(windowKey(press("[", { ctrlKey: true, altKey: true }), true)).toBe("previous")
+  expect(windowKey(press("]", { altKey: true }), true)).toBe("next")
+  expect(windowKey(press("[", { ctrlKey: true }), true)).toBeUndefined()
+  expect(windowKey(press("[", { metaKey: true }), true)).toBeUndefined()
+  expect(windowKey(press("Escape", { isComposing: true }), true)).toBeUndefined()
+})
+
+test("the subagents beside one, none past either end or beside one that is gone", () => {
+  const list = [agent({ id: "a" }), agent({ id: "b" }), agent({ id: "c" })]
+  expect(beside(list, "b", 1)?.id).toBe("c")
+  expect(beside(list, "b", -1)?.id).toBe("a")
+  expect(beside(list, "a", -1)).toBeUndefined()
+  expect(beside(list, "c", 1)).toBeUndefined()
+  expect(beside(list, "gone", 1)).toBeUndefined()
+  expect(beside(list, "gone", -1)).toBeUndefined()
+})
+
+test("each state of the link says so, and offers a button only when nothing comes by itself soon", () => {
+  expect(linkSays("connected", undefined)).toBeUndefined()
+  expect(linkSays("reconnecting", undefined)).toEqual({ mark: "working", text: "Reconnecting to h7-server" })
+  expect(linkSays("stopped", undefined)).toMatchObject({ text: "h7-server stopped", button: "Start it now" })
+  expect(linkSays("stopped", undefined)?.hint).toBe("waiting for it to start again")
+  // Why the user's own try failed: the button did something.
+  expect(linkSays("stopped", "cannot start h7-server: disk full")).toMatchObject({ hint: "cannot start h7-server: disk full", button: "Start it now" })
+  expect(linkSays("gone", "refused")).toEqual({ mark: "failed", text: "No connection to h7-server", hint: "refused", button: "Try again" })
+})
+
+test("while the user's own try runs there is no button to press again", () => {
+  for (const status of ["stopped", "gone"] as const) expect(linkSays(status, "refused", true)).toEqual({ mark: "working", text: "Connecting to h7-server" })
+})
+
+test("a subagent's line and state", () => {
+  expect(agentSays(agent()).mark).toBe("working")
+  expect(agentSays(agent({ state: "waiting" })).text).toContain("terminal window")
+  expect(agentSays(agent({ state: "done" })).mark).toBe("done")
+  expect(agentSays(agent({ state: "failed" })).mark).toBe("failed")
+  expect(agentState(agent(), 53_000)).toBe("running 0:52, read-only")
+  expect(agentState(agent({ state: "done", ended_at: 66_000 }), 0)).toBe("done, 1:05")
+})
+
+test("what waits for you is said in a line, and nothing while nothing does", () => {
+  const bash: Card = { kind: "approval", requestId: "r", tool: "Bash", input: { command: "x".repeat(9000) } }
+  const question: Card = { kind: "question", requestId: "q", questions: [{ question: "Which?", header: "Pick\u202e", multi_select: false, options: [] }] }
+  expect(waitSays([])).toBe("")
+  expect(waitSays([bash])).toBe("Claude waits for you: Bash command. Answer it in the terminal window.")
+  expect(waitSays([question, bash])).toBe("Claude waits for you: Pick<U+202E>, 1 of 2. Answer it in the terminal window.")
+})
+
+test("a long path keeps its end, with the system's own separator", () => {
+  expect(shortPath("/")).toBe("/")
+  expect(shortPath("/srv/api")).toBe("/srv/api")
+  expect(shortPath("/Users/kim/work/acme-api")).toBe("…/work/acme-api")
+  expect(shortPath("C:\\Users\\kim\\work\\acme-api")).toBe("…\\work\\acme-api")
+})

@@ -1,9 +1,10 @@
 # H7 desktop
 
 The desktop app: a window (Tauri 2, Solid) on the same `h7-server` the
-terminal UI uses. This is its base. It connects, lists the threads and
-draws the plugins' segments in each bar, without a design yet. A normal
-window opens no thread, so its bars are mostly empty.
+terminal UI uses. For now it only reads: it lists the threads, opens a
+thread or a stored chat and follows it live, with its tools, diffs and
+subagents. An approval or a question shows as a card, and is answered in
+the terminal window; threads are started and written to there too.
 
 ## The split
 
@@ -14,9 +15,37 @@ window opens no thread, so its bars are mostly empty.
 | client: Rust core | `src-tauri/` | finds or starts the server, says hello, passes messages on; checks every request of the page ([below](#what-the-page-may-ask)) |
 | client: page | `src/` | the app's state, and view trees drawn as elements |
 
-In the page, `src/connection/` is the link to the server, `src/state/` the
-app's state, `src/view/` turns a view tree into a plain one, and `src/ui/`
-draws that. The modules follow `clients/tui`; keep them alike.
+In the page:
+
+- `src/connection/` is the link to the server.
+- `src/state/` is the window's state, without Solid: the threads and chats
+  (`threads.ts`), the thread shown (`session.ts`), its page with what the
+  user did to it (`page.ts`). `watch.ts` says how a change reaches the page.
+- `src/view/` turns what the server sends into plain data: a transcript's
+  items and blocks, what a tool's row says, Markdown, a plugin's view tree.
+- `src/ui/` draws that. `style.css` lists the class names; `tokens.css` has
+  the design's colours, sizes and fonts.
+
+The modules follow `clients/tui`; keep them alike. Text from the server is
+drawn as text, never as HTML, and a character that does not show is written
+out (`<U+200B>`) wherever a command is to be judged. The fonts (Geist and
+JetBrains Mono, OFL-1.1) come with the app; their licences are in
+`public/licenses/`.
+
+When the connection drops, the thread stays in sight and opens again once
+the server is back, by the ids the new connection names. One that cannot be
+opened again gives way to the home screen, which says why; the TUI makes a
+new chat there.
+
+The sidebar lists the threads the server holds, as the TUI does, and under
+them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
+
+| Key | What it does |
+| --- | --- |
+| `ctrl+r` | the list of stored chats |
+| `ctrl+b` | to the list of threads and back; then the arrows and Enter |
+| `alt+1` to `alt+4` | on the home screen, a recent chat |
+| `esc`, `[`, `]` | in a subagent: back, the one before, the one after |
 
 `src/protocol.ts` and `src/view/components.ts` are generated: see
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
@@ -141,6 +170,23 @@ It builds the Rust core, opens the window, reloads the page as you edit
 be free. On Windows a rebuild of `src-tauri/` can also end the server the
 app started; the app starts it again.
 
+### Without a server
+
+```
+npm run dev:mock
+```
+
+It opens the page alone in your browser, on a mock server inside the page,
+with sample threads: a turn that streams, tools and diffs, an approval, a
+question, subagents and 5,000 items. It needs no Rust, no `h7-server` and
+no temporary home. The address picks what shows: `?thread=tools`,
+`?thread=agents&agent=task1`, `?link=reconnecting`, and `still` keeps it
+from moving (see `dev/main.tsx`; the threads are in `dev/scenes.ts`). The
+mock lets through only what the Rust core does: when the core's rules
+change, change `FORWARDED` and `forbidden` in `test/mock.ts` too.
+Neither `dev/` nor the mock (`test/mock.ts`) is in the app.
+Vite runs one dev server for this folder at a time: stop `npm run dev` first.
+
 ## Test
 
 ```
@@ -175,8 +221,8 @@ installer yet.
 src-tauri/target/debug/h7-desktop --smoke
 ```
 
-The real app starts, connects, opens a thread of its own and waits for the
-status plugin's segment to be drawn. It prints one line and exits 0, or 1
+The real app starts, connects, opens a thread of its own, waits for the
+status plugin's segment to be drawn and loads the bundled fonts. It prints one line and exits 0, or 1
 with what was missing. Use it only with the temporary home above. On Linux
 without a screen, put `xvfb-run -a` in front. On Windows use the debug
 build: the release build has no console, and prints only when its output

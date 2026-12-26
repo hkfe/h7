@@ -7,7 +7,8 @@ import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
 import type { ClientMessage, ServerMessage, SessionInfo, ViewNode } from "../src/protocol"
-import { App, label } from "../src/state/app"
+import { App } from "../src/state/app"
+import { label } from "../src/state/threads"
 
 const info = (session_id: string, more: Partial<SessionInfo> = {}): SessionInfo => ({
   session_id,
@@ -99,7 +100,7 @@ test("a connected app has the server's version, protocol and threads, and opens 
 test("sessions_changed adds, updates and removes threads, and an older record is ignored", async () => {
   const { server, app } = await world()
   let changes = 0
-  app.onChange(() => changes++)
+  app.threads.watch.on(() => changes++)
   server.say({ type: "sessions_changed", sessions: [info("a", { rev: 3, title: "now" }), info("b")], full: true })
   expect(changes).toBe(1)
   server.say({ type: "sessions_changed", sessions: [info("a", { rev: 2, title: "before" })] })
@@ -133,7 +134,7 @@ test("a dropped link drops the views and comes back with the new server's versio
   await app.list()
   server.say({ type: "view.mount", view: "git/branch#w1", window: 1, surface: { kind: "segment", bar: "top", order: 0 }, rev: 1, tree: text("main") })
   const seen: string[] = []
-  app.onChange(() => seen.push(app.status))
+  app.watch.on(() => seen.push(app.status))
   server.version = "0.5.1"
   server.drop()
   expect(app.status).toBe("reconnecting")
