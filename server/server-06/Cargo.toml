@@ -1,0 +1,40 @@
+[package]
+name = "h7-server-06"
+description = "The H7 0.6 server: wires the kernel, store, wire, Warden, services, backends, gateway and plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+name = "h7_server_06"
+path = "src/lib.rs"
+
+[[bin]]
+name = "h7-server-06"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+h7-config = { path = "../config" }
+h7-errors = { path = "../errors" }
+h7-kernel = { path = "../kernel" }
+h7-services-api = { path = "../services/api" }
+h7-trace = { path = "../trace" }
+# Not used by `wire dump`; the 0.6 server wires the Warden (Plan 11b Task 10),
+# and the I6 import rule wants it beside h7-wire.
+h7-warden = { path = "../warden" }
+h7-wire = { path = "../wire" }
+hex.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
