@@ -181,7 +181,12 @@ impl SecretsService<CallCtx> for Secrets {
     ) -> rt::BoxFuture<'a, Result<s::NamesReply, SecretsError>> {
         Box::pin(async move {
             let names = self
-                .blocking(|file| Ok(load(&file)?.names().map(|n| n.as_str().to_owned()).collect()))
+                .blocking(|file| {
+                    Ok(load(&file)?
+                        .names()
+                        .map(|n| n.as_str().to_owned())
+                        .collect())
+                })
                 .await?;
             Ok(s::NamesReply { names })
         })

@@ -70,7 +70,10 @@ mod tests {
     #[test]
     fn longest_value_first() {
         let secrets = s(&[("SHORTER", "abcd"), ("LONG", "abcd1234")]);
-        assert_eq!(redact_with("xabcd1234y abcd", &secrets), "x[secret LONG]y [secret SHORTER]");
+        assert_eq!(
+            redact_with("xabcd1234y abcd", &secrets),
+            "x[secret LONG]y [secret SHORTER]"
+        );
     }
 
     #[test]
@@ -93,19 +96,28 @@ mod tests {
     #[test]
     fn placeholders_are_not_matched_again() {
         let secrets = s(&[("A", "fake-token-1"), ("B", "secret")]);
-        assert_eq!(redact_with("fake-token-1 secret", &secrets), "[secret A] [secret B]");
+        assert_eq!(
+            redact_with("fake-token-1 secret", &secrets),
+            "[secret A] [secret B]"
+        );
     }
 
     #[test]
     fn every_occurrence_is_replaced() {
         let secrets = s(&[("K", "fake-key")]);
-        assert_eq!(redact_with("fake-keyfake-key-fake-key", &secrets), "[secret K][secret K]-[secret K]");
+        assert_eq!(
+            redact_with("fake-keyfake-key-fake-key", &secrets),
+            "[secret K][secret K]-[secret K]"
+        );
     }
 
     #[test]
     fn non_ascii_text_around_values() {
         let secrets = s(&[("K", "fake-key")]);
-        assert_eq!(redact_with("\u{e9}fake-key\u{1f600}", &secrets), "\u{e9}[secret K]\u{1f600}");
+        assert_eq!(
+            redact_with("\u{e9}fake-key\u{1f600}", &secrets),
+            "\u{e9}[secret K]\u{1f600}"
+        );
     }
 
     #[test]

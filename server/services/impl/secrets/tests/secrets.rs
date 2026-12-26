@@ -19,7 +19,12 @@ async fn call<R: Message + Default>(
         .map_err(|e| e.code)
 }
 
-async fn call_err(svc: &Secrets, ctx: &CallCtx, method: &str, req: impl Message) -> (String, String) {
+async fn call_err(
+    svc: &Secrets,
+    ctx: &CallCtx,
+    method: &str,
+    req: impl Message,
+) -> (String, String) {
     let e = unary(svc.dispatch(ctx, method, &req.encode_to_vec()))
         .await
         .unwrap_err();
@@ -38,18 +43,28 @@ async fn set_names_redact_remove() {
     let env = TestEnv::new();
     let svc = Secrets::new(env.home().join("secrets.toml"));
     let ctx = env.i0(&["secrets:read", "secrets:write", "secrets:redact"]);
-    call::<s::SetReply>(&svc, &ctx, "set", set_req("GITHUB_TOKEN", "ghp_example_value_1234"))
-        .await
-        .unwrap();
+    call::<s::SetReply>(
+        &svc,
+        &ctx,
+        "set",
+        set_req("GITHUB_TOKEN", "ghp_example_value_1234"),
+    )
+    .await
+    .unwrap();
     call::<s::SetReply>(&svc, &ctx, "set", set_req("SHORT", "ab"))
         .await
         .unwrap();
     let names: s::NamesReply = call(&svc, &ctx, "names", s::NamesRequest {}).await.unwrap();
     assert_eq!(names.names, ["GITHUB_TOKEN", "SHORT"]);
     let text = "token is ghp_example_value_1234 and ab".to_owned();
-    let found: s::NamesInReply = call(&svc, &ctx, "names_in", s::NamesInRequest { text: text.clone() })
-        .await
-        .unwrap();
+    let found: s::NamesInReply = call(
+        &svc,
+        &ctx,
+        "names_in",
+        s::NamesInRequest { text: text.clone() },
+    )
+    .await
+    .unwrap();
     assert_eq!(found.names, ["GITHUB_TOKEN"]);
     let red: s::RedactReply = call(
         &svc,
@@ -130,9 +145,16 @@ async fn remove_of_unknown_name_is_false_and_writes_nothing() {
     let file = env.home().join("secrets.toml");
     let svc = Secrets::new(file.clone());
     let ctx = env.i0(&["secrets:write"]);
-    let removed: s::RemoveReply = call(&svc, &ctx, "remove", s::RemoveRequest { name: "NOPE".into() })
-        .await
-        .unwrap();
+    let removed: s::RemoveReply = call(
+        &svc,
+        &ctx,
+        "remove",
+        s::RemoveRequest {
+            name: "NOPE".into(),
+        },
+    )
+    .await
+    .unwrap();
     assert!(!removed.removed);
     assert!(!file.exists());
     assert_eq!(
@@ -167,9 +189,14 @@ async fn set_replaces_and_removed_values_leave_the_file() {
     .await
     .unwrap();
     assert_eq!(red.text, "fake-first-value [secret KEY]");
-    call::<s::RemoveReply>(&svc, &ctx, "remove", s::RemoveRequest { name: "KEY".into() })
-        .await
-        .unwrap();
+    call::<s::RemoveReply>(
+        &svc,
+        &ctx,
+        "remove",
+        s::RemoveRequest { name: "KEY".into() },
+    )
+    .await
+    .unwrap();
     let bytes = std::fs::read(&file).unwrap();
     let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
     assert!(!has(b"fake-first-value"));
@@ -182,7 +209,9 @@ async fn names_in_ignores_short_values_and_absent_ones() {
     let svc = Secrets::new(env.home().join("secrets.toml"));
     let ctx = env.i0(&["secrets:write", "secrets:redact"]);
     for (n, v) in [("A", "fake-a-1234"), ("B", "fake-b-1234"), ("C", "abc")] {
-        call::<s::SetReply>(&svc, &ctx, "set", set_req(n, v)).await.unwrap();
+        call::<s::SetReply>(&svc, &ctx, "set", set_req(n, v))
+            .await
+            .unwrap();
     }
     let found: s::NamesInReply = call(
         &svc,
@@ -233,9 +262,14 @@ async fn concurrent_sets_all_survive() {
     for i in 0..16 {
         let (svc, ctx) = (svc.clone(), ctx.clone());
         tasks.push(tokio::spawn(async move {
-            call::<s::SetReply>(&svc, &ctx, "set", set_req(&format!("K{i:02}"), &format!("fake-value-{i}")))
-                .await
-                .unwrap();
+            call::<s::SetReply>(
+                &svc,
+                &ctx,
+                "set",
+                set_req(&format!("K{i:02}"), &format!("fake-value-{i}")),
+            )
+            .await
+            .unwrap();
         }));
     }
     for t in tasks {
@@ -262,7 +296,13 @@ async fn a_05_file_with_plugin_secrets_is_never_rewritten() {
     assert_eq!(code, "h7/secrets_failed");
     assert!(message.contains("outside [secrets]"), "{message}");
     assert!(!message.contains("fake-"), "{message}");
-    let (code, _) = call_err(&svc, &ctx, "remove", s::RemoveRequest { name: "NEW".into() }).await;
+    let (code, _) = call_err(
+        &svc,
+        &ctx,
+        "remove",
+        s::RemoveRequest { name: "NEW".into() },
+    )
+    .await;
     assert_eq!(code, "h7/secrets_failed");
     assert_eq!(std::fs::read(&file).unwrap(), old);
 }
@@ -286,4 +326,24 @@ async fn a_file_others_can_read_is_refused_and_kept() {
     assert_eq!(code, "h7/secrets_failed");
     assert!(!message.contains("fake-"), "{message}");
     assert_eq!(std::fs::read(&file).unwrap(), old);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_value_with_a_newline_and_bracket_does_not_block_later_writes() {
+    let env = TestEnv::new();
+    let svc = Secrets::new(env.home().join("secrets.toml"));
+    let ctx = env.i0(&["secrets:read", "secrets:write"]);
+    call::<s::SetReply>(
+        &svc,
+        &ctx,
+        "set",
+        set_req("MULTI", "fake-line-one\n[x]\nfake-line-two"),
+    )
+    .await
+    .unwrap();
+    call::<s::SetReply>(&svc, &ctx, "set", set_req("NEXT", "fake-next-value"))
+        .await
+        .unwrap();
+    let names: s::NamesReply = call(&svc, &ctx, "names", s::NamesRequest {}).await.unwrap();
+    assert_eq!(names.names, ["MULTI", "NEXT"]);
 }
