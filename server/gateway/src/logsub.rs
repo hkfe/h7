@@ -3,10 +3,12 @@
 //!
 //! A page is read only when the session's link has room, so a slow client
 //! lags and catches up, losing nothing. Entries are the stored bytes, so the
-//! client can check the hash chain itself. Server-only kinds are left out,
-//! but the head still moves past them (decision 14). A mark that is not on
-//! the chain, or is past the head, answers one `reset` page and the log is
-//! sent again from #1.
+//! client can check the hash chain itself only across entries that were all
+//! sent: server-only kinds are left out, the head still moves past them
+//! (decision 14), and the next entry's prev hash then names an entry the
+//! client never got. Clients must not check the chain strictly across such
+//! a gap. A mark that is not on the chain, or is past the head, answers one
+//! `reset` page and the log is sent again from #1.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -42,6 +44,8 @@ impl LogFilter {
 pub struct LogPage {
     pub thread: Address,
     /// Stored entry bytes (`StoredEntry::raw`), server-only kinds left out.
+    /// When an entry was left out, the hash chain has a gap there (and
+    /// `head.hash` cannot be checked when the last entry was left out).
     pub entries: Vec<Bytes>,
     /// The mark after this page, also past any entries left out.
     pub head: Mark,
@@ -95,7 +99,12 @@ impl LogSub {
             .source
             .catch_up(&self.thread, self.have, self.page)
             .await
-            .map_err(|e| GatewayError::SessionFailed(e.to_string()))?;
+            .map_err(|e| {
+                // The store's text can name server paths: keep it in the
+                // server log and give the client a fixed message.
+                tracing::warn!(thread = %self.thread, error = %e, "log read failed");
+                GatewayError::SessionFailed(format!("log read failed for {}", self.thread))
+            })?;
         match page {
             Page::Entries { entries, more } => {
                 let Some(last) = entries.last() else {
@@ -133,17 +142,39 @@ impl LogSub {
     }
 }
 
+/// The most marks `check_marks` reads per call. Marks past it are left
+/// out (those threads reset), so one client cannot make the session do an
+/// unbounded number of store reads.
+pub const MAX_MARKS: usize = 4096;
+
 /// The marks that are on their thread's chain, keyed by the whole mark
-/// (review M5). A fork, a mark past the head, or a store error leaves the
-/// mark out, so the client gets the log again from #1.
+/// (review M5). A fork, a mark past the head, a store error, or a mark past
+/// the first `MAX_MARKS` leaves the mark out, so the client gets the log
+/// again from #1.
 pub async fn check_marks(
     source: &dyn EntrySource,
     marks: &[(Address, Mark)],
 ) -> HashSet<(Address, Mark)> {
+    if marks.len() > MAX_MARKS {
+        tracing::warn!(
+            sent = marks.len(),
+            max = MAX_MARKS,
+            "too many marks: the rest reset"
+        );
+    }
     let mut ok = HashSet::new();
-    for (t, m) in marks {
-        if let Ok(Page::Entries { .. }) = source.catch_up(t, *m, 1).await {
-            ok.insert((t.clone(), *m));
+    for (t, m) in marks.iter().take(MAX_MARKS) {
+        if ok.contains(&(t.clone(), *m)) {
+            continue;
+        }
+        match source.catch_up(t, *m, 1).await {
+            Ok(Page::Entries { .. }) => {
+                ok.insert((t.clone(), *m));
+            }
+            Ok(Page::Fork { .. } | Page::Ahead { .. }) => {}
+            Err(e) => {
+                tracing::warn!(thread = %t, error = %e, "mark check failed: the thread resets");
+            }
         }
     }
     ok
