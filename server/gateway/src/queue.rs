@@ -6,8 +6,15 @@ use std::time::{Duration, Instant};
 
 use h7_kernel::Envelope;
 
-/// The longest pause a busy link can ask for; longer requests are clamped.
+/// The longest pause a busy link can ask for. Longer requests are clamped
+/// on purpose: the queue retries early, the link answers busy again and the
+/// queue re-stalls, so nothing is lost or reordered, and a bogus huge
+/// `retry_after` cannot freeze a session for hours or overflow an `Instant`.
 const MAX_PAUSE: Duration = Duration::from_secs(60);
+
+/// The shortest pause after a busy answer. A zero pause would let a session
+/// that flushes again at its wake time resend at the same instant (a spin).
+const MIN_PAUSE_FLOOR: Duration = Duration::from_millis(1);
 
 /// Why a link did not take an envelope.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -41,13 +48,13 @@ pub struct SendQueue {
 
 impl SendQueue {
     /// A queue that has room below `cap` (at least 1) and pauses at least
-    /// `min_pause` when the link is busy.
+    /// `min_pause` (at least 1 ms) when the link is busy.
     pub fn new(cap: usize, min_pause: Duration) -> SendQueue {
         SendQueue {
             q: VecDeque::new(),
             cap: cap.max(1),
             stalled_until: None,
-            min_pause,
+            min_pause: min_pause.max(MIN_PAUSE_FLOOR),
             sent: 0,
         }
     }
@@ -104,6 +111,8 @@ impl SendQueue {
                 }
                 Err(LinkError::Busy(wait)) => {
                     let pause = wait.max(self.min_pause).min(MAX_PAUSE);
+                    // `pause <= MAX_PAUSE`, so the `None` arm is unreachable on a
+                    // real clock; the `now` fallback is only a no-panic guard.
                     let until = now.checked_add(pause).unwrap_or(now);
                     self.stalled_until = Some(until);
                     return Flush::Stalled(until);
