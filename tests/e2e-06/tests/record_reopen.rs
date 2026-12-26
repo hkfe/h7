@@ -622,8 +622,7 @@ async fn a_backend_that_dies_mid_turn_leaves_a_whole_log() {
     // stderr is read in the background and `wait` does not join that
     // reader, so the last bytes can land just after the exit.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !run.codex.proc.stderr().contains("told to die") && std::time::Instant::now() < deadline
-    {
+    while !run.codex.proc.stderr().contains("told to die") && std::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
