@@ -8,9 +8,14 @@ publish = false
 
 [dev-dependencies]
 h7-errors.workspace = true
+# codes_unique.rs: the generator runtime codes (ir::BUILTIN_ERRORS).
 h7-services-gen = { path = "../services/gen" }
+# codes_registered.rs: the schema's error codes join BUILTIN.
+h7-services-api = { path = "../services/api" }
 regex.workspace = true
 walkdir.workspace = true
+# imports.rs reads `cargo metadata`.
+serde_json.workspace = true
 
 [lints]
 workspace = true

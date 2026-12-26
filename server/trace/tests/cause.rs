@@ -202,35 +202,6 @@ fn a_span_filtered_out_of_the_otel_layer_is_not_cached() {
     assert!(causes.is_empty());
 }
 
-// The cost per envelope with an OTel layer, for the PR description:
-// cargo test -p h7-trace --test cause -- --ignored --nocapture
-#[test]
-#[ignore = "timing, run by hand on the devbox"]
-fn span_cost() {
-    let causes = CauseSpans::new(65_536);
-    let n = 100_000u32;
-    let mut took = std::time::Duration::ZERO;
-    with_otel(|| {
-        let start = std::time::Instant::now();
-        for i in 0..n {
-            let mut m = [0u8; 16];
-            m[0] = 1;
-            m[12..].copy_from_slice(&i.to_be_bytes());
-            let cause = (i > 0).then(|| {
-                let mut c = m;
-                c[12..].copy_from_slice(&(i - 1).to_be_bytes());
-                c
-            });
-            drop(causes.span(m, cause, THREAD, "x"));
-        }
-        took = start.elapsed();
-    });
-    println!(
-        "span(): {} ns per envelope",
-        took.as_nanos() / u128::from(n)
-    );
-}
-
 fn attr(span: &SpanData, key: &str) -> String {
     span.attributes
         .iter()

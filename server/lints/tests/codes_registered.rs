@@ -12,7 +12,7 @@
 mod support;
 
 use regex::Regex;
-use support::{core_files, lintable};
+use support::{core_files, installed_registry, lintable};
 
 /// Every code literal in `text` as (line number, code): a match whose
 /// opening quote is a real string's (not in a comment, another literal or
@@ -41,7 +41,7 @@ fn code_literal() -> Regex {
 #[test]
 fn every_code_in_the_core_is_registered() {
     let re = code_literal();
-    let registry = h7_errors::Registry::builtin();
+    let registry = installed_registry();
     let mut missing = String::new();
     for file in core_files() {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -54,7 +54,7 @@ fn every_code_in_the_core_is_registered() {
     assert!(
         missing.is_empty(),
         "error codes used in the core but not in the registry (add an ErrorSpec to \
-         h7_errors::BUILTIN, or declare it in the schema once Plan 5 lands):\n{missing}"
+         h7_errors::BUILTIN, or declare it in server/services/schema):\n{missing}"
     );
 }
 
@@ -139,7 +139,7 @@ fn unregistered(text: &str, re: &Regex, registry: &h7_errors::Registry) -> Vec<(
 #[ignore = "nightly"]
 fn planted_codes_are_found_in_every_core_file() {
     let re = code_literal();
-    let registry = h7_errors::Registry::builtin();
+    let registry = installed_registry();
     let known = h7_errors::BUILTIN[0].code.as_str();
     assert!(registry.by_text("h7/zz_planted").is_none());
     let unknown_line = "const ZZ_PLANTED: Code = Code::new(\"h7/zz_planted\");".to_string();

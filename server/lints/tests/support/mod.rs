@@ -23,7 +23,16 @@ pub const CORE_DIRS: &[&str] = &[
     "config",
     "errors",
     "trace",
+    "threads",
+    "server-06",
 ];
+
+/// The error registry as the server installs it: `h7_errors::BUILTIN`
+/// plus the schema's generated parts.
+pub fn installed_registry() -> h7_errors::Registry {
+    h7_errors::Registry::from_parts(&[h7_errors::BUILTIN, h7_services_api::error_specs::SPECS])
+        .unwrap()
+}
 
 pub fn repo_root() -> PathBuf {
     // server/lints -> the repository root.

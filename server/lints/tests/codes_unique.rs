@@ -10,7 +10,7 @@
 //!   message is a use. `ErrorSpec` entries in `BUILTIN` register codes
 //!   other crates define; a duplicate entry fails `Registry::from_parts`.
 //! - `Registry::from_parts(&[BUILTIN, SPECS])` is Ok for the `SPECS` the
-//!   generator emits from each schema.
+//!   generator emits from the schema (`h7_services_api::error_specs`).
 //! - The codes the generated runtime raises itself (gen's
 //!   `ir::BUILTIN_ERRORS`) are in `BUILTIN`.
 //!
@@ -20,10 +20,10 @@
 mod support;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+use std::path::Path;
+use std::sync::LazyLock;
 
-use h7_errors::{BUILTIN, Code, ErrorSpec, Registry};
+use h7_errors::{BUILTIN, Registry};
 use regex::Regex;
 use support::{core_files, lintable, server_dir};
 
@@ -165,77 +165,12 @@ fn definitions_are_found_and_uses_are_not() {
     assert!(wrong.is_empty(), "{wrong}");
 }
 
-/// Each schema and the `SPECS` the generator emits for it, as
-/// `ErrorSpec`s. `from_parts` keys on the code, so only the code is
-/// filled; the test checks the emitted text names each code, so this
-/// tracks the emitter. Built once and kept, so nothing leaks.
-fn generated_parts() -> &'static [(PathBuf, &'static [ErrorSpec])] {
-    static PARTS: OnceLock<Vec<(PathBuf, &'static [ErrorSpec])>> = OnceLock::new();
-    PARTS.get_or_init(|| {
-        let services = server_dir().join("services");
-        [
-            services.join("schema"),
-            services
-                .join("gen")
-                .join("tests")
-                .join("fixtures")
-                .join("sample"),
-        ]
-        .into_iter()
-        .map(|dir| {
-            let ir = h7_services_gen::build::load_valid(&dir).unwrap_or_else(|e| {
-                panic!(
-                    "{}: {}",
-                    dir.display(),
-                    h7_services_gen::generate::render_error(&e)
-                )
-            });
-            let emitted = h7_services_gen::emit::rust_registry::error_specs(&ir);
-            let specs: Vec<ErrorSpec> = ir
-                .errors
-                .iter()
-                .map(|e| {
-                    assert!(
-                        emitted.contains(&format!("h7_errors::Code::new({:?})", e.code)),
-                        "the emitted SPECS do not name {}:\n{emitted}",
-                        e.code
-                    );
-                    let text: &'static str = Box::leak(e.code.clone().into_boxed_str());
-                    ErrorSpec {
-                        code: Code::parse(text)
-                            .unwrap_or_else(|err| panic!("{}: {err}", dir.display())),
-                        title: "",
-                        next: "",
-                        doc: "",
-                    }
-                })
-                .collect();
-            let part: &'static [ErrorSpec] = Box::leak(specs.into_boxed_slice());
-            (dir, part)
-        })
-        .collect()
-    })
-}
-
 #[test]
-fn the_registry_builds_from_builtin_and_each_generated_part() {
-    let parts = generated_parts();
-    // The real schema declares no errors yet; the gen sample does, so the
-    // generator path is really exercised.
-    assert!(
-        parts.iter().any(|(_, p)| !p.is_empty()),
-        "no schema declares errors"
-    );
-    for (dir, part) in parts {
-        let registry = Registry::from_parts(&[BUILTIN, part])
-            .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-        assert_eq!(
-            registry.len(),
-            BUILTIN.len() + part.len(),
-            "{}",
-            dir.display()
-        );
-    }
+fn the_registry_builds_from_builtin_and_the_generated_specs() {
+    // `from_parts` refuses a code twice, in one part or across both.
+    let specs = h7_services_api::error_specs::SPECS;
+    let registry = Registry::from_parts(&[BUILTIN, specs]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(registry.len(), BUILTIN.len() + specs.len());
 }
 
 #[test]
