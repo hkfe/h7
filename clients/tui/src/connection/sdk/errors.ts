@@ -10,6 +10,8 @@ function codeFor(code: string): ErrorCode {
   if (code === "h7/busy" || code === "h7/wire_busy") return "busy"
   if (code === "h7/sdk_closed" || code === "h7/sdk_reconnected" || code === "h7/sdk_not_attached") return "unavailable"
   if (code === "h7/gateway_unknown_remote" || code === "h7/gateway_no_handler" || code === "h7/unknown_method") return "unavailable"
+  // Transient: the gateway is between attaches, or has too many streams open for now.
+  if (code === "h7/gateway_not_attached" || code === "h7/gateway_session_failed" || code === "h7/gateway_too_many_subs") return "unavailable"
   // Plan 5's built-in codes, before the suffix rules below.
   if (code === "h7/denied") return "forbidden"
   if (code === "h7/bad_request" || code === "h7/conflict") return "bad_request"

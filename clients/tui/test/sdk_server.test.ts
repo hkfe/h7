@@ -6,7 +6,9 @@ import type { EventMessage, SessionsChangedMessage, UiMessage, ViewMessage } fro
 import { ServerError } from "../src/connection/port"
 import { toServerError } from "../src/connection/sdk/errors"
 import { threadOf } from "../src/connection/sdk/model"
+import type { SdkServerOptions } from "../src/connection/sdk/server"
 import { SdkServer, TREE_PATTERNS, WAITING_UI } from "../src/connection/sdk/server"
+import type { Ports } from "../src/connection/sdk/types"
 import { waitFor } from "./helpers"
 import { decoders, fakeClient, fakePorts, NODE, T1 } from "./sdk_fakes"
 
@@ -15,12 +17,14 @@ afterEach(async () => {
   for (const c of closers.splice(0)) await c()
 })
 
-async function setup() {
+async function setup(opts: { gateway?: (gw: FakeGateway) => void; ports?: (p: Ports) => void; options?: SdkServerOptions } = {}) {
   const gw = await FakeGateway.create(NODE)
+  opts.gateway?.(gw)
   const client = await fakeClient(gw)
   const calls: string[] = []
   const ports = fakePorts(calls)
-  const server = new SdkServer(client, ports, decoders)
+  opts.ports?.(ports)
+  const server = new SdkServer(client, ports, decoders, opts.options)
   closers.push(() => server.close())
   const events: EventMessage[] = []
   const ui: UiMessage[] = []
@@ -201,8 +205,154 @@ test("H7Errors become the TUI's ServerErrors", () => {
   expect(toServerError(new H7Error("h7/bad_request", "no")).code).toBe("bad_request")
   expect(toServerError(new H7Error("h7/unknown_method", "no")).code).toBe("unavailable")
   expect(toServerError(new H7Error("h7/conflict", "no")).code).toBe("bad_request")
+  // Transient gateway states.
+  expect(toServerError(new H7Error("h7/gateway_not_attached", "no")).code).toBe("unavailable")
+  expect(toServerError(new H7Error("h7/gateway_session_failed", "no")).code).toBe("unavailable")
+  expect(toServerError(new H7Error("h7/gateway_too_many_subs", "no")).code).toBe("unavailable")
   // The next step stays in the message and the details.
   const e = toServerError(new H7Error("h7/thread_not_found", "gone", { next: "run h7 threads" }))
   expect(e.message).toBe("gone (run h7 threads)")
   expect(e.details).toEqual({ code: "h7/thread_not_found", next: "run h7 threads" })
+})
+
+const T2 = "h7://you/laptop/thread/2"
+const text = (t: string) => new TextEncoder().encode(t)
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+/** A session.open's outcome: "ok" or the ServerError code. */
+const outcome = (p: Promise<unknown>) =>
+  p.then(
+    () => "ok",
+    (e: unknown) => (e instanceof ServerError ? e.code : String(e)),
+  )
+/** ports.open answers only when let go. */
+function slowOpen() {
+  let go = () => {}
+  const gate = new Promise<void>((r) => (go = r))
+  return {
+    go: () => go(),
+    ports: (p: Ports) => {
+      const open = p.open
+      p.open = async (req) => {
+        await gate
+        return open(req)
+      }
+    },
+  }
+}
+
+test("two opens of one thread at once share one log: each later entry is one event", async () => {
+  const { gw, server, events } = await setup()
+  const [a, b] = await Promise.all([server.request({ type: "session.open", cwd: "/w" }), server.request({ type: "session.open", cwd: "/w" })])
+  expect(a.session.session_id).toBe(T1)
+  expect(b.session.session_id).toBe(T1)
+  expect(gw.opens.log).toBe(1)
+  gw.append(T1, "thread.text", text("x"))
+  await waitFor(() => events.length === 1, "the event")
+  await sleep(50)
+  expect(events.length).toBe(1)
+})
+
+test("a second open while the first waits on its log: both answer from the one log", async () => {
+  const { gw, server, events } = await setup({ gateway: (g) => (g.holdLogs = true) })
+  const first = outcome(server.request({ type: "session.open", cwd: "/w" }))
+  await waitFor(() => gw.opens.log === 1, "the first log")
+  const second = outcome(server.request({ type: "session.open", cwd: "/w" }))
+  await sleep(20)
+  // The held log sends what it has on the next append.
+  gw.append(T1, "thread.text", text("first"))
+  expect(await first).toBe("ok")
+  expect(await second).toBe("ok")
+  expect(gw.opens.log).toBe(1)
+  gw.append(T1, "thread.text", text("later"))
+  await waitFor(() => events.length === 1, "the later event")
+  await sleep(50)
+  expect(events.length).toBe(1)
+})
+
+test("session.close while the log is not live fails the open", async () => {
+  const { gw, server } = await setup({ gateway: (g) => (g.holdLogs = true) })
+  const open = outcome(server.request({ type: "session.open", cwd: "/w" }))
+  await waitFor(() => gw.opens.log === 1, "the log")
+  await server.request({ type: "session.close", session_id: T1 })
+  expect(await open).toBe("unavailable")
+})
+
+test("session.detach while ports.open is on its way: the open fails and no log is followed", async () => {
+  const slow = slowOpen()
+  const { gw, server, events } = await setup({ ports: slow.ports })
+  const open = outcome(server.request({ type: "session.open", cwd: "/w" }))
+  await server.request({ type: "session.detach", session_id: T1 })
+  slow.go()
+  expect(await open).toBe("unavailable")
+  expect(gw.opens.log).toBe(0)
+  gw.append(T1, "thread.text", text("after the detach"))
+  await sleep(50)
+  expect(events.length).toBe(0)
+  // A later open of the thread is a new one.
+  expect(await outcome(server.request({ type: "session.open", cwd: "/w" }))).toBe("ok")
+})
+
+test("close() fails an open still waiting on its log", async () => {
+  const { gw, server } = await setup({ gateway: (g) => (g.holdLogs = true) })
+  const open = outcome(server.request({ type: "session.open", cwd: "/w" }))
+  await waitFor(() => gw.opens.log === 1, "the log")
+  server.close()
+  expect(await open).toBe("unavailable")
+})
+
+test("one log per window: opening T2 stops following T1, as a 0.5 connection moved", async () => {
+  const { gw, server, events } = await setup()
+  gw.set(T1, "Thread", "title", "one", T1)
+  gw.set(T2, "Thread", "title", "two", T2)
+  await server.request({ type: "session.open", cwd: "/w" })
+  const two = await server.request({ type: "session.open", cwd: "/w", session_id: T2 })
+  expect(two.session.attached_clients).toBe(1)
+  gw.append(T1, "thread.text", text("on T1"))
+  gw.append(T2, "thread.text", text("on T2"))
+  await waitFor(() => events.some((e) => e.session_id === T2), "the T2 event")
+  await sleep(50)
+  expect(events.filter((e) => e.session_id === T1)).toEqual([])
+  const { sessions } = await server.request({ type: "sessions.list" })
+  expect(Object.fromEntries(sessions.map((s) => [s.title, s.attached_clients]))).toEqual({ one: 0, two: 1 })
+})
+
+test("a refused subscription other than thread/** fails no open; it is told once", async () => {
+  const { server, ui } = await setup({ gateway: (g) => g.refuseTrees.set("notice/**", "h7/gateway_not_granted") })
+  const opened = await server.request({ type: "session.open", cwd: "/w" })
+  expect(opened.session.session_id).toBe(T1)
+  await waitFor(() => ui.some((m) => m.ui_id === "h7:tree:notice/**"), "the refusal notice")
+  const told = ui.filter((m) => m.ui_id === "h7:tree:notice/**")
+  expect(told.length).toBe(1)
+  expect(told[0]!.piece).toMatchObject({ kind: "notice", level: "warn" })
+})
+
+test("a refused thread/** fails no open: the session falls back to what the port said", async () => {
+  const { server } = await setup({ gateway: (g) => g.refuseTrees.set("thread/**", "h7/gateway_not_granted") })
+  const opened = await server.request({ type: "session.open", cwd: "/w" })
+  expect(opened.session).toMatchObject({ session_id: T1, title: "" })
+})
+
+test("session.open fails with deadline_exceeded when the log is not live in time", async () => {
+  const { gw, server } = await setup({ gateway: (g) => (g.holdLogs = true), options: { openTimeoutMs: 50 } })
+  expect(await outcome(server.request({ type: "session.open", cwd: "/w" }))).toBe("deadline_exceeded")
+  // Nothing stays followed: a later open opens the log again.
+  gw.holdLogs = false
+  expect(await outcome(server.request({ type: "session.open", cwd: "/w" }))).toBe("ok")
+  expect(gw.opens.log).toBe(2)
+})
+
+test("a server.stop that fails leaves the next loss one this window did not ask for", async () => {
+  const { gw, server } = await setup({
+    ports: (p) => {
+      p.stop = async () => {
+        throw new ServerError("internal", "no")
+      }
+    },
+  })
+  const seen: string[] = []
+  server.onLost((stopped) => seen.push(`lost ${stopped}`))
+  expect(await outcome(server.request({ type: "server.stop" }))).toBe("internal")
+  await gw.drop()
+  await waitFor(() => seen.length > 0, "the loss")
+  expect(seen[0]).toBe("lost false")
 })

@@ -16,7 +16,11 @@ export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
 const TYPING_MS = 2_000
 
-/** Requests that only inform the server: nothing in 0.6.0 needs them yet. */
+/**
+ * Requests that only inform the server: nothing in 0.6.0 needs them yet.
+ * `view.resync` sends no mounts again (a known gap): 0.6.0 views are
+ * replica nodes, mounted as they change.
+ */
 const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
 
 /**
@@ -26,10 +30,21 @@ const INFORMS = new Set(["view.size", "view.resync", "clipboard.reply"])
  */
 const CAPS = ["window.state", "view", "output.delta", "approvals.seen"]
 
+/** A thread's log this window follows. */
 interface Open {
   log: LogSub
   seq: number
-  stop: () => void
+  /** The open answered (the log went live). */
+  answered: boolean
+  /** Another `session.open` of the thread while this one waits: the same answer. */
+  join: (attached?: Attached) => Promise<SessionResult>
+  /** Closes the log; an open still waiting fails with `why`. */
+  stop: (why: string) => void
+}
+
+export interface SdkServerOptions {
+  /** How long `session.open` waits for the thread's log to go live (default OPEN_TIMEOUT_MS). */
+  openTimeoutMs?: number
 }
 
 export class SdkServer implements LinkedServer {
@@ -45,6 +60,16 @@ export class SdkServer implements LinkedServer {
   private readonly backFns = new Set<() => void>()
   private readonly goneFns = new Set<(e: Error) => void>()
   private readonly open = new Map<string, Open>()
+  /** The thread whose open answered last: the one this window shows. */
+  private shown: string | undefined
+  /** close() was called. */
+  private closed = false
+  /** Counts `session.detach` and `session.close`; closedAt keeps the count at each thread's last one. */
+  private closes = 0
+  private readonly closedAt = new Map<string, number>()
+  /** Subscriptions whose refusal was told once already. */
+  private readonly treeFailed = new Set<string>()
+  private readonly openTimeoutMs: number
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
@@ -64,9 +89,14 @@ export class SdkServer implements LinkedServer {
     private readonly client: H7Client,
     private readonly ports: Ports,
     private readonly decoders: Decoders,
+    options: SdkServerOptions = {},
   ) {
+    this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
-    for (const t of this.trees) this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
+    for (const t of this.trees) {
+      this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
+      this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
+    }
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
@@ -120,9 +150,11 @@ export class SdkServer implements LinkedServer {
   }
 
   close(): void {
+    this.closed = true
     for (const s of this.stops.splice(0)) s()
-    for (const o of this.open.values()) o.stop()
+    for (const o of this.open.values()) o.stop("the window closed")
     this.open.clear()
+    this.shown = undefined
     for (const t of this.trees) t.close()
     void this.client.close()
   }
@@ -144,8 +176,9 @@ export class SdkServer implements LinkedServer {
         return this.openSession(r, attached)
       case "session.detach":
       case "session.close": {
-        this.open.get(r.session_id)?.stop()
-        this.open.delete(r.session_id)
+        // An open of the thread still on its way fails (see openSession).
+        this.closedAt.set(r.session_id, ++this.closes)
+        this.drop(r.session_id, `${r.session_id} was closed while it opened`)
         await (r.type === "session.detach" ? p.detach(r.session_id) : p.close(r.session_id))
         return {}
       }
@@ -199,7 +232,13 @@ export class SdkServer implements LinkedServer {
       }
       case "server.stop":
         this.stopping = true
-        await p.stop()
+        try {
+          await p.stop()
+        } catch (e) {
+          // Not stopped: the next loss is not one this window asked for.
+          this.stopping = false
+          throw e
+        }
         return {}
       case "backends.list":
         return { backends: await p.backends() }
@@ -218,56 +257,140 @@ export class SdkServer implements LinkedServer {
     }
   }
 
-  /** The thread this window shows: the one it opened last. */
+  /** The thread this window shows: the one whose open answered last. */
   private focus(): string | undefined {
-    return [...this.open.keys()].at(-1)
+    return this.shown
   }
 
+  /** Stops following a thread's log; an open of it still waiting fails with `why`. */
+  private drop(thread: string, why: string): void {
+    this.open.get(thread)?.stop(why)
+    this.open.delete(thread)
+    if (this.shown === thread) this.shown = undefined
+  }
+
+  /**
+   * `full` is not needed: every answer carries the whole transcript, as
+   * the log comes again from #1 on each open.
+   */
   private async openSession(r: Extract<Request, { type: "session.open" }>, attached?: Attached): Promise<SessionResult> {
+    const start = this.closes
     const { thread } = await this.ports.open({
       cwd: r.cwd,
       ...(r.session_id ? { thread: r.session_id } : {}),
       ...(r.chat_id ? { chatId: r.chat_id } : {}),
       ...(r.env ? { env: r.env } : {}),
     })
-    this.open.get(thread)?.stop()
+    // Closed while the open was on its way: nothing is followed.
+    if (this.closed) throw new ServerError("unavailable", "the window closed")
+    if ((this.closedAt.get(thread) ?? 0) > start) throw new ServerError("unavailable", `${thread} was closed while it opened`)
+    const before = this.open.get(thread)
+    // The same thread asked for again before it answered: one log, one answer for both.
+    if (before && !before.answered) return before.join(attached)
+    // Opened again after it answered: the log comes again from #1 for the new transcript.
+    before?.stop(`the open of ${thread} was replaced`)
     this.open.delete(thread)
-    await Promise.all(this.trees.map((t) => t.ready))
+    return this.follow(thread, attached)
+  }
+
+  /**
+   * Opens the thread's log and answers once it is live and the thread's
+   * node is known (or its subscription failed: session() then falls back).
+   * Only `thread/**` is waited for: the other subscriptions are told
+   * through treeRefused and never block an open.
+   */
+  private follow(thread: string, attached?: Attached): Promise<SessionResult> {
     const log = this.client.log(thread)
-    const entry: Open = { log, seq: 0, stop: () => log.close() }
+    const waiters: { resolve: (r: SessionResult) => void; reject: (e: Error) => void; attached?: Attached }[] = []
+    const entry: Open = {
+      log,
+      seq: 0,
+      answered: false,
+      join: (a) => new Promise<SessionResult>((resolve, reject) => waiters.push({ resolve, reject, ...(a ? { attached: a } : {}) })),
+      stop: () => {},
+    }
     this.open.set(thread, entry)
     const transcript: Event[] = []
-    let answered = false
-    return new Promise<SessionResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (answered) return
-        answered = true
-        entry.stop()
-        if (this.open.get(thread) === entry) this.open.delete(thread)
-        reject(new ServerError("deadline_exceeded", `the log of ${thread} did not catch up in ${OPEN_TIMEOUT_MS / 1000} s`))
-      }, OPEN_TIMEOUT_MS)
-      const stop = log.batches.connect((b) => {
-        if (b.reset) transcript.length = 0
-        for (const e of b.entries) {
-          entry.seq = Number(e.seq)
-          const events = this.decoders.decode(toRecord(thread, e))
-          if (answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
-          else transcript.push(...events)
+    let live = false
+    let treeReady = false
+    let settled = false
+    const fail = (e: ServerError) => {
+      if (settled) return
+      settled = true
+      for (const w of waiters.splice(0)) w.reject(e)
+    }
+    const answer = () => {
+      if (settled || !live || !treeReady) return
+      settled = true
+      entry.answered = true
+      clearTimeout(timer)
+      // One log per window, as a 0.5 connection was on one thread: the
+      // one whose open answered last. Opens still waiting go on; the
+      // last to answer wins, as the App expects.
+      for (const [t, o] of this.open) {
+        if (t !== thread && o.answered) {
+          o.stop(`the open of ${t} was replaced`)
+          this.open.delete(t)
         }
-        if (!answered && b.live) {
-          answered = true
-          clearTimeout(timer)
-          const res: SessionResult = { session: this.session(thread), transcript: [...transcript], more: false, seq: entry.seq }
-          attached?.(res)
-          resolve(res)
-        }
-      })
-      entry.stop = () => {
-        clearTimeout(timer)
-        stop()
-        log.close()
+      }
+      this.shown = thread
+      const session = this.session(thread)
+      for (const w of waiters.splice(0)) {
+        const res: SessionResult = { session, transcript: [...transcript], more: false, seq: entry.seq }
+        w.attached?.(res)
+        w.resolve(res)
+      }
+    }
+    const timer = setTimeout(() => {
+      fail(new ServerError("deadline_exceeded", `the log of ${thread} did not catch up in ${this.openTimeoutMs / 1000} s`))
+      if (this.open.get(thread) === entry) this.drop(thread, "")
+      else entry.stop("")
+    }, this.openTimeoutMs)
+    this.threadTree.ready.then(
+      () => {
+        treeReady = true
+        answer()
+      },
+      () => {
+        treeReady = true
+        answer()
+      },
+    )
+    const stop = log.batches.connect((b) => {
+      // A reset after the answer is not handled: the 0.6.0 gateway sends
+      // none (its log subscriptions only resume). Before it, the transcript starts again.
+      if (b.reset && !entry.answered) transcript.length = 0
+      for (const e of b.entries) {
+        entry.seq = Number(e.seq)
+        const events = this.decoders.decode(toRecord(thread, e))
+        if (entry.answered) for (const event of events) this.emit({ type: "event", session_id: thread, seq: entry.seq, event })
+        else transcript.push(...events)
+      }
+      if (b.live) {
+        live = true
+        answer()
       }
     })
+    entry.stop = (why) => {
+      clearTimeout(timer)
+      stop()
+      log.close()
+      fail(new ServerError("unavailable", why))
+    }
+    return entry.join(attached)
+  }
+
+  private get threadTree(): TreeSub {
+    // TREE_PATTERNS[0] is thread/**.
+    return this.trees[0] as TreeSub
+  }
+
+  /** A subscription the gateway refused: told once per window, never failing an open. */
+  private treeRefused(pattern: string, e: { code: string; message: string }): void {
+    if (this.treeFailed.has(pattern)) return
+    this.treeFailed.add(pattern)
+    const ui_id = `h7:tree:${pattern}`
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `cannot follow ${pattern}: ${e.message} [${e.code}]`, level: "warn" } })
   }
 
   private session(thread: string): SessionInfo {
@@ -293,7 +416,7 @@ export class SdkServer implements LinkedServer {
   private attachedTo(thread: string): number {
     const me = this.client.address.toString()
     const others = this.ofType("Presence").filter((n) => n.address !== me && n.props.get("focus") === thread).length
-    return others + (this.open.has(thread) ? 1 : 0)
+    return others + (this.shown === thread ? 1 : 0)
   }
 
   private sessions(): SessionInfo[] {
