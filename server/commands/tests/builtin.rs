@@ -8,20 +8,35 @@ use h7_services_api::rt::Dispatched;
 use prost::Message;
 
 fn about() -> About {
-    About { version: "0.6.0".into(), build_ref: "core-0.6".into(), os: "linux".into(), arch: "x86_64".into() }
+    About {
+        version: "0.6.0".into(),
+        build_ref: "core-0.6".into(),
+        os: "linux".into(),
+        arch: "x86_64".into(),
+    }
 }
 
+/// No test here reads the log folder (/log has its own tests), so it is a
+/// path nothing creates, not a folder shared between tests.
 fn commands() -> Commands {
-    Commands::new(about(), std::env::temp_dir().join("h7-commands-test-logs"))
+    Commands::new(about(), std::path::PathBuf::from("unused-log-dir"))
 }
 
 fn run(line: &str) -> RunRequest {
-    RunRequest { line: line.into(), thread: None, client: None }
+    RunRequest {
+        line: line.into(),
+        thread: None,
+        client: None,
+    }
 }
 
 #[test]
 fn list_names_every_builtin_in_order() {
-    let names: Vec<String> = builtin::list().commands.into_iter().map(|c| c.name).collect();
+    let names: Vec<String> = builtin::list()
+        .commands
+        .into_iter()
+        .map(|c| c.name)
+        .collect();
     let table: Vec<&str> = COMMANDS.iter().map(|c| c.name).collect();
     assert_eq!(names, table);
     for name in ["help", "quit", "version"] {
@@ -64,13 +79,22 @@ async fn version_names_the_build_the_system_the_client_and_the_thread() {
         reply.text,
         "H7 0.6.0 (built from core-0.6)\nSystem: linux x86_64\nThis window: tui tui-1 0.6.0 on windows/x86_64 (wezterm)\nThread: h7://o/n/thread/42"
     );
-    let bare = commands().run_line(run("/version"), &NoCaller).await.unwrap();
-    assert_eq!(bare.text, "H7 0.6.0 (built from core-0.6)\nSystem: linux x86_64\nThread: none open");
+    let bare = commands()
+        .run_line(run("/version"), &NoCaller)
+        .await
+        .unwrap();
+    assert_eq!(
+        bare.text,
+        "H7 0.6.0 (built from core-0.6)\nSystem: linux x86_64\nThread: none open"
+    );
 }
 
 #[tokio::test]
 async fn unknown_lines_fail_with_the_schema_error() {
-    let err = commands().run_line(run("/model opus"), &NoCaller).await.unwrap_err();
+    let err = commands()
+        .run_line(run("/model opus"), &NoCaller)
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), "h7/command_unknown");
 }
 
@@ -79,14 +103,26 @@ async fn the_generated_dispatch_reaches_the_service() {
     let svc = commands();
     let ctx = NoCaller;
     let payload = ListRequest {}.encode_to_vec();
-    let Dispatched::Unary(fut) = dispatch(&svc as &dyn CommandsService<NoCaller>, &ctx, "list", &payload).unwrap() else {
+    let Dispatched::Unary(fut) = dispatch(
+        &svc as &dyn CommandsService<NoCaller>,
+        &ctx,
+        "list",
+        &payload,
+    )
+    .unwrap() else {
         panic!("list is unary");
     };
     let bytes = fut.await.unwrap();
     let reply = h7_services_api::pb::commands::ListReply::decode(bytes.as_slice()).unwrap();
     assert_eq!(reply.commands.len(), COMMANDS.len());
     let payload = run("/nope").encode_to_vec();
-    let Dispatched::Unary(fut) = dispatch(&svc as &dyn CommandsService<NoCaller>, &ctx, "run", &payload).unwrap() else {
+    let Dispatched::Unary(fut) = dispatch(
+        &svc as &dyn CommandsService<NoCaller>,
+        &ctx,
+        "run",
+        &payload,
+    )
+    .unwrap() else {
         panic!("run is unary");
     };
     assert_eq!(fut.await.unwrap_err().code, "h7/command_unknown");
@@ -94,7 +130,10 @@ async fn the_generated_dispatch_reaches_the_service() {
 
 #[tokio::test]
 async fn no_caller_fails_with_a_coded_error() {
-    let err = NoCaller.call("plugins", "list", Vec::new()).await.unwrap_err();
+    let err = NoCaller
+        .call("plugins", "list", Vec::new())
+        .await
+        .unwrap_err();
     assert_eq!(err.code, "h7/command_failed");
     assert_eq!(err.message, "plugins.list did not answer");
 }

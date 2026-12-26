@@ -1262,6 +1262,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-commands"
+version = "0.5.0"
+dependencies = [
+ "h7-services-api",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
