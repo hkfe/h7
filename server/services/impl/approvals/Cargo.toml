@@ -1,0 +1,23 @@
+[package]
+name = "h7-svc-approvals"
+description = "The approvals service: approval rules kept as a log."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-kernel = { path = "../../../kernel" }
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+h7-store = { path = "../../../store" }
+prost.workspace = true
+
+[dev-dependencies]
+h7-identity = { path = "../../../identity" }
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true
