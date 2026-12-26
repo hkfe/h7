@@ -261,7 +261,12 @@ pub fn mint(issuer: &Keypair, limits: &Limits) -> Result<GrantToken, GrantError>
         .map_err(tok)?
         .check_expiration_date(expiry);
     let token = b.build(&root).map_err(tok)?;
-    Ok(GrantToken(token.to_vec().map_err(tok)?))
+    let bytes = token.to_vec().map_err(tok)?;
+    // Refused here rather than by every Warden that would later get it.
+    if bytes.len() > MAX_GRANT_BYTES {
+        return Err(GrantError::TooLarge);
+    }
+    Ok(GrantToken(bytes))
 }
 
 /// Narrows a grant offline. Refuses anything not within the current
@@ -272,7 +277,8 @@ pub fn attenuate(
     narrower: &Limits,
     now_secs: u64,
 ) -> Result<GrantToken, GrantError> {
-    let current = verify(token.as_bytes(), issuers, now_secs)?;
+    let parsed = parse(token.as_bytes(), issuers)?;
+    let current = verify_parsed(&parsed, issuers, now_secs)?;
     if narrower.owner != current.effective.owner {
         return Err(GrantError::OwnerChanged);
     }
@@ -280,7 +286,6 @@ pub fn attenuate(
     if !narrower.is_within(&current.effective) {
         return Err(GrantError::Widens);
     }
-    let parsed = parse(token.as_bytes(), issuers)?;
     let block = BlockBuilder::new()
         .context(encode_context(narrower)?)
         .check_expiration_date(secs_to_time(narrower.expires_at)?);
@@ -302,6 +307,15 @@ pub fn verify(
         return Err(GrantError::TooLarge);
     }
     let token = parse(bytes, issuers)?;
+    verify_parsed(&token, issuers, now_secs)
+}
+
+/// `verify` on a token already parsed (and size-checked) by `parse`.
+fn verify_parsed(
+    token: &Biscuit,
+    issuers: &TrustedIssuers,
+    now_secs: u64,
+) -> Result<VerifiedGrant, GrantError> {
     if token.block_count() > MAX_BLOCKS {
         return Err(GrantError::TooLarge);
     }
@@ -310,7 +324,9 @@ pub fn verify(
         .and_then(|id| issuers.by_id(id))
         .ok_or(GrantError::Untrusted)?
         .fingerprint();
-    let now = secs_to_time(now_secs)?;
+    let now = UNIX_EPOCH
+        .checked_add(Duration::from_secs(now_secs))
+        .ok_or_else(|| GrantError::Invalid("now is out of range".into()))?;
     // One authorizer for the whole check, with a time limit that a loaded
     // machine does not hit (Biscuit's default is 1 ms in total).
     let mut authorizer = AuthorizerBuilder::new()
@@ -318,7 +334,7 @@ pub fn verify(
         .fact(fact("time", &[date(&now)]))
         .map_err(tok)?
         .allow_all()
-        .build(&token)
+        .build(token)
         .map_err(tok)?;
     let base = read_authority(&mut authorizer)?;
     let ids = token.revocation_identifiers();
@@ -410,12 +426,14 @@ fn read_authority(a: &mut Authorizer) -> Result<Limits, GrantError> {
 }
 
 /// Parses and checks the signatures of a grant, refusing third-party
-/// blocks and anything over the size and block limits.
+/// blocks, sealed tokens and anything over the size and block limits.
 fn parse(bytes: &[u8], issuers: &TrustedIssuers) -> Result<Biscuit, GrantError> {
     let mut limits = DeserializationLimits::allow_everything();
     limits.max_token_size = MAX_GRANT_BYTES;
     limits.max_blocks = MAX_BLOCKS;
     limits.allow_attenuations_with_external_signatures = false;
+    // A sealed token can no longer be attenuated, which the format needs.
+    limits.allow_sealed_tokens = false;
     Biscuit::from_with_limits(bytes, issuers, &limits).map_err(|e| match e {
         error::Token::Format(error::Format::UnknownPublicKey) => GrantError::Untrusted,
         error::Token::Format(error::Format::TokenLimit(

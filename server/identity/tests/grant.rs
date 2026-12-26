@@ -3,10 +3,11 @@
 mod support;
 
 use biscuit_auth::builder::{fact, string};
-use biscuit_auth::{Biscuit, BlockBuilder};
+use biscuit_auth::{Biscuit, BlockBuilder, PrivateKey};
 use h7_identity::{
-    GrantError, KeyKind, Keypair, Keyring, Level, Limits, MAX_GRANT_BYTES, Tools, TrustedIssuers,
-    WorkspaceScope, attenuate, biscuit_public, encode_context, grant_ref, mint, verify,
+    GrantError, GrantToken, KeyKind, Keypair, Keyring, Level, Limits, MAX_BLOCKS, MAX_GRANT_BYTES,
+    Tools, TrustedIssuers, WorkspaceScope, attenuate, biscuit_public, encode_context, grant_ref,
+    mint, verify,
 };
 use support::OWNER;
 
@@ -156,7 +157,10 @@ fn a_tampered_token_is_refused() {
     let mut bytes = mint(&issuer(), &base()).unwrap().into_bytes();
     let mid = bytes.len() / 2;
     bytes[mid] ^= 0x55;
-    assert!(verify(&bytes, &trusted(), NOW).is_err());
+    assert!(matches!(
+        verify(&bytes, &trusted(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
 }
 
 #[test]
@@ -231,4 +235,102 @@ fn debug_never_prints_the_token() {
     let shown = format!("{token:?}");
     assert!(shown.starts_with("GrantToken("));
     assert!(shown.len() < 40);
+}
+
+fn parsed(bytes: &[u8]) -> Biscuit {
+    Biscuit::from(bytes, biscuit_public(&issuer().public()).unwrap()).unwrap()
+}
+
+#[test]
+fn mint_refuses_a_grant_over_the_size_limit() {
+    let mut huge = base();
+    huge.tools = Tools::only((0..200).map(|i| format!("mcp__srv__tool_{i:03}_{}", "x".repeat(80))));
+    assert!(huge.validate().is_ok(), "the limits themselves are fine");
+    assert_eq!(mint(&issuer(), &huge), Err(GrantError::TooLarge));
+}
+
+#[test]
+fn attenuation_stops_at_the_block_limit() {
+    let mut token = mint(&issuer(), &base()).unwrap();
+    for _ in 1..MAX_BLOCKS {
+        token = attenuate(&token, &trusted(), &narrow(), NOW).unwrap();
+    }
+    let v = verify(token.as_bytes(), &trusted(), NOW).unwrap();
+    assert_eq!(v.chain.len(), MAX_BLOCKS);
+    assert_eq!(
+        attenuate(&token, &trusted(), &narrow(), NOW),
+        Err(GrantError::TooLarge)
+    );
+    let over = hand_append(
+        token.as_bytes(),
+        BlockBuilder::new().context(encode_context(&narrow()).unwrap()),
+    );
+    assert!(
+        over.len() <= MAX_GRANT_BYTES,
+        "refused for its blocks, not its size"
+    );
+    assert_eq!(verify(&over, &trusted(), NOW), Err(GrantError::TooLarge));
+}
+
+#[test]
+fn a_third_party_block_is_refused() {
+    let token = mint(&issuer(), &base()).unwrap();
+    let parent = parsed(token.as_bytes());
+    let outsider = PrivateKey::new();
+    let block = parent
+        .third_party_request()
+        .unwrap()
+        .create_block(
+            &outsider,
+            BlockBuilder::new().context(encode_context(&narrow()).unwrap()),
+        )
+        .unwrap();
+    let hostile = parent
+        .append_third_party(outsider.public(), block)
+        .unwrap()
+        .to_vec()
+        .unwrap();
+    assert!(matches!(
+        verify(&hostile, &trusted(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_sealed_token_is_refused() {
+    let token = mint(&issuer(), &base()).unwrap();
+    let sealed = parsed(token.as_bytes()).seal().unwrap().to_vec().unwrap();
+    assert!(matches!(
+        verify(&sealed, &trusted(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
+    assert!(matches!(
+        attenuate(&GrantToken::from_bytes(sealed), &trusted(), &narrow(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_costly_hostile_block_is_cut_off() {
+    let token = mint(&issuer(), &base()).unwrap();
+    let mut code: String = (0..200).map(|i| format!("n({i});\n")).collect();
+    code.push_str("pair($a, $b) <- n($a), n($b);\n");
+    let block = BlockBuilder::new()
+        .context(encode_context(&narrow()).unwrap())
+        .code(code)
+        .unwrap();
+    let hostile = hand_append(token.as_bytes(), block);
+    assert!(matches!(
+        verify(&hostile, &trusted(), NOW),
+        Err(GrantError::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_clock_out_of_range_is_reported_as_such() {
+    let token = mint(&issuer(), &base()).unwrap();
+    assert_eq!(
+        verify(token.as_bytes(), &trusted(), u64::MAX),
+        Err(GrantError::Invalid("now is out of range".into()))
+    );
 }
