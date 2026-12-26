@@ -1196,7 +1196,10 @@ dependencies = [
 name = "h7-backend-codex"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
+ "h7-codex",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -1295,6 +1298,8 @@ dependencies = [
 name = "h7-fuzz-targets"
 version = "0.5.0"
 dependencies = [
+ "h7-backend-acp",
+ "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",
  "h7-core",
@@ -1488,6 +1493,7 @@ dependencies = [
 name = "h7-services-gen-sample"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "futures-core",
  "h7-services-gen",
  "miette",
@@ -1561,6 +1567,7 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "lru",
  "tempfile",
  "thiserror",
@@ -1587,6 +1594,8 @@ dependencies = [
  "protox",
  "quinn",
  "rustls",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
