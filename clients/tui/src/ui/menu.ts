@@ -26,7 +26,7 @@ const T4: Style = { fg: "t4" }
 const HAIR: Style = { fg: "hair" }
 
 /** The colour of a source's kind (`builtin`, `plugin:<name>`, `skill`, `provider:<id>`). */
-const SOURCE_COLORS: Record<string, string> = { builtin: "src_h7", plugin: "src_plugin", skill: "src_skill", provider: "src_claude" }
+const SOURCE_COLORS: Record<string, string> = { builtin: "src_h7", plugin: "src_plugin", skill: "src_skill", provider: "src_provider" }
 const sourceColor = (source: string) => SOURCE_COLORS[source.split(":")[0] ?? ""] ?? "t3"
 
 /** `name` with the typed part underlined in the accent. */

@@ -185,7 +185,7 @@ function noticeRows(app: App, columns: number): Line[] {
  */
 export function homeScreen(app: App, columns: number, height: number, now: number): Line[] {
   // The model as the server labels it in the thread's selection.
-  const model = app.selectedLabels().model
+  const model = app.selectionLabels().model
   const meta = centred(
     [
       span(`v${app.version}`, T3),

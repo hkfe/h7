@@ -12,7 +12,7 @@ import { Composer } from "../src/input/composer"
 import { char, ctrl, key } from "../src/input/key"
 import type { ClientMessage } from "../src/protocol"
 import { frameText, screen } from "../src/ui/screen"
-import { press, type, waitFor, type World, world } from "./helpers"
+import { catalogWorld, press, type, waitFor, type World, world } from "./helpers"
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 9, 9])
@@ -328,7 +328,7 @@ describe("the app", () => {
   })
 
   test("a new command list leaves the @ list's highlight where it is", async () => {
-    w = await world(undefined, dir)
+    w = await catalogWorld(undefined, dir)
     type(w.app, "fix @s")
     const files = w.app.mentions()!
     expect(files.length).toBeGreaterThan(1)

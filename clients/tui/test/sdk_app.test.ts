@@ -8,8 +8,9 @@ import { afterEach, expect, test } from "bun:test"
 import { create, toBinary } from "@bufbuild/protobuf"
 import { CommandSchema, OptionKind, OptionSchema } from "@h7/client/pb/h7/svc/catalog_pb"
 
+import { char } from "../src/input/key"
 import { GUARD_MS } from "../src/state/app"
-import { hasText, press, type, waitFor } from "./helpers"
+import { changedUntil, hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
 
 let w: Awaited<ReturnType<typeof sdkWorld>> | undefined
@@ -66,15 +67,77 @@ test("catalog: the / menu is the catalog's commands, and an effort pick is catal
   w.gw.set(model, "Model", "options", [toBinary(OptionSchema, create(OptionSchema, effort))])
   w.gw.set(`${T1}/selection/current`, "Selection", "provider", "claude", T1)
   w.gw.set(`${T1}/selection/current`, "Selection", "model", "opus", T1)
-  await waitFor(() => w!.app.selectedLabels().model === "Opus" && w!.app.commandList().length === 1, "the catalog")
+  await changedUntil(w.app, () => w!.app.selectionLabels().model === "Opus" && w!.app.commandList().length === 1)
   type(w.app, "/")
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["plan"])
   w.app.composer.clear()
-  w.app.runAction("ui.pick_effort")
+  press(w.app, char("e", { alt: true }))
   press(w.app, "down")
   press(w.app, "enter")
-  await waitFor(() => w!.calls.some((c) => c.startsWith("select")), "the select")
   expect(w.calls.filter((c) => c.startsWith("select"))).toEqual([`select ${T1} {"thread":"${T1}","options":{"effort":"high"}}`])
+})
+
+/** The thread's prompt `n`, open, asking `question` with `choices`. */
+function prompt(n: number, question: string, choices: string[]): string {
+  const p = `${T1}/prompt/${n}`
+  w!.gw.set(p, "Prompt", "question", question, T1)
+  w!.gw.set(p, "Prompt", "choices", choices, T1)
+  w!.gw.set(p, "Prompt", "status", "open", T1)
+  return p
+}
+
+/** The answers the app sends (`ui.reply`), each as the request's promise, to wait on. */
+function replies(): Promise<unknown>[] {
+  const sent: Promise<unknown>[] = []
+  const server = w!.server
+  const request = server.request.bind(server)
+  server.request = ((r: Parameters<typeof request>[0]) => {
+    const p = request(r)
+    if (r.type === "ui.reply") sent.push(p)
+    return p
+  }) as typeof server.request
+  return sent
+}
+
+const shown = () => (w!.app.picker?.kind === "pick" ? w!.app.picker.uiId : undefined)
+
+test("prompt: a second prompt waits until the first is answered", async () => {
+  w = await sdkWorld()
+  const sent = replies()
+  const first = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === first)
+  const second = prompt(2, "Tag it?", ["yes", "no"])
+  await changedUntil(w.app, () => w!.app.picks.length === 1)
+  expect(shown()).toBe(first)
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBe(second)
+  await sent[0]
+  expect(w.gw.answers.map((a) => a.prompt)).toEqual([first])
+})
+
+test("prompt: a prompt answered in another window closes here", async () => {
+  w = await sdkWorld()
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  w.gw.set(p, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.picker === undefined)
+  expect(w.gw.answers).toEqual([])
+})
+
+test("prompt: enter inside the guard does not answer", async () => {
+  w = await sdkWorld()
+  const sent = replies()
+  const p = prompt(1, "Deploy?", ["yes", "no"])
+  await changedUntil(w.app, () => shown() === p)
+  press(w.app, "enter")
+  expect(shown()).toBe(p)
+  expect(sent).toEqual([])
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  expect(shown()).toBeUndefined()
+  await sent[0]
+  expect(w.gw.answers).toMatchObject([{ prompt: p, answer: "yes" }])
 })
 
 test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {

@@ -11,7 +11,7 @@ import { keyName } from "../src/state/keys"
 import { ctrl } from "../src/input/key"
 import { frame, frameText, screen } from "../src/ui/screen"
 import { spinnerFrame } from "../src/ui/spinner"
-import { type World, demo, press, type, waitFor, world } from "./helpers"
+import { catalogWorld, type World, demo, press, type, waitFor, world } from "./helpers"
 
 let w: World | undefined
 afterEach(async () => {
@@ -94,7 +94,7 @@ test("a key H7 uses itself never goes to the scripts", async () => {
 
 test("a binding for a key the cards, lists or composer use (tab, shift+tab, esc, a character) never fires", async () => {
   const taken = ["tab", "shift+tab", "esc", "enter", "y", "1"].map((key) => ({ key, description: "mine" }))
-  w = await world({ ...script, ui: [{ kind: "keys", bindings: taken }] })
+  w = await catalogWorld({ ...script, ui: [{ kind: "keys", bindings: taken }] })
   await waitFor(() => w!.app.bindings.length > 0 && w!.app.commandList().length > 0, "the bindings and commands")
   type(w.app, "/mod")
   press(w.app, "tab")

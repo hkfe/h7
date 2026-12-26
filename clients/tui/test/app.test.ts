@@ -8,7 +8,7 @@ import { GAP_MS } from "../src/input/burst"
 import { MAX_CLIPBOARD_READ } from "../src/input/attach"
 import { approvalOptions } from "../src/state/cards"
 import type { ClientMessage, Command } from "../src/protocol"
-import { demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
+import { catalogWorld, demo, hasReply, hasText, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -427,7 +427,7 @@ test("Enter on an empty input still goes on after a message that was sent alread
 // R5 round 4: a command left the input empty at once, so a second Enter
 // while it ran sent "continue".
 test("a second Enter while a command runs on an interrupted thread sends no continue", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   w.server.record(w.app.session!.session_id, { interrupted: true })
   await waitFor(() => w.app.session?.interrupted === true, "the interrupted record")
@@ -443,7 +443,7 @@ test("a second Enter while a command runs on an interrupted thread sends no cont
 // R5 round 4: a message waiting for its thread came back before a command
 // ran, so after /clear it was in the new thread's input, and went there.
 test("a message waiting for its thread does not cross to the thread /clear opens", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   const first = w.app.session!.session_id
   type(w.app, "Reply with exactly: pong")
@@ -864,7 +864,7 @@ test("questions are answered from the card", async () => {
 })
 
 test("the slash menu completes and runs commands on the server", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   type(w.app, "/mod")
   expect(w.app.menu()?.map((c) => c.name)).toEqual(["model", "mode"])
@@ -880,7 +880,7 @@ test("the slash menu completes and runs commands on the server", async () => {
 })
 
 test("a command typed in full runs itself, not the first one starting with it", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   type(w.app, "/mode")
   const menu = w.app.menu()!
@@ -938,7 +938,7 @@ test("Ctrl+R opens the chat picker and Enter opens a chat", async () => {
 })
 
 test("help, resume, quit and clear are actions the server asks for", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   const run = async (text: string, done: () => boolean) => {
     type(w.app, text)
@@ -1051,7 +1051,7 @@ test("a second window on the same chat gets its status and panel pieces after th
 // The owner: a recalled `/command` opened the `/` menu, which took Up, so
 // going further back through history stopped there.
 test("Up and Down keep moving through history past a recalled /command", async () => {
-  w = await world()
+  w = await catalogWorld()
   type(w.app, "first message")
   press(w.app, "enter")
   await waitFor(idle(w), "the first turn")
@@ -1335,7 +1335,7 @@ describe("the approval guard", () => {
   })
 
   test("the / menu's Enter waits out the guard after a card closes", async () => {
-    w = await world()
+    w = await catalogWorld()
     await waitFor(() => w.app.commandList().length > 0, "the commands")
     serverSays(w, { kind: "approval_needed", request_id: "p1", tool: "Bash", input: { command: "ls" } })
     w.app.composer.set("/mod")
@@ -1653,7 +1653,7 @@ test("the folder is shortened to ~ only inside the home folder, not in a sibling
 // command it is ran again failed: the next try went with a new id, though
 // the first may have reached Claude.
 test("a command given back keeps its send_id when running it again fails", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   w.server.refuseSends = 1
   type(w.app, "/nope do it")
@@ -1782,7 +1782,7 @@ const prefixed = (extra: Partial<typeof demo> = {}) => ({
 // /claude:status-all is listed first; typed in full, /claude:status comes
 // first. Picked while the link is down, the highlight follows the name.
 test("a row picked while reconnecting stays highlighted by name, not by its old place", async () => {
-  w = await world({
+  w = await catalogWorld({
     ...demo,
     commands: [
       { name: "claude:status-all", description: "All", source: "project", runs: true, sends: "status-all" },
@@ -1806,7 +1806,7 @@ test("a row picked while reconnecting stays highlighted by name, not by its old 
 })
 
 test("a command pasted in full is highlighted, not the first row", async () => {
-  w = await world(prefixed())
+  w = await catalogWorld(prefixed())
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   w.app.pasted("/claude:dep")
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:dep")
@@ -1822,7 +1822,7 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
       { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
     ] as Command[],
   }
-  w = await world(script)
+  w = await catalogWorld(script)
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   type(w.app, "/claude:review")
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:review")
@@ -1844,7 +1844,7 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
 // Tab completes /claude:review; Delete takes the space after it: the menu
 // opens again on the row typed in full, not on the old index.
 test("Delete highlights the command typed in full, as typing does", async () => {
-  w = await world({
+  w = await catalogWorld({
     ...demo,
     commands: [
       { name: "claude:rev", description: "Rev", source: "user", runs: true, sends: "rev" },
@@ -1873,7 +1873,7 @@ test("Delete highlights the command typed in full, as typing does", async () => 
 // A script's claude:Review and Claude's renamed claude:review: the server
 // tells them apart by case, and so does the highlight.
 test("a name typed in the same case as a row is highlighted over one in another case", async () => {
-  w = await world({
+  w = await catalogWorld({
     ...demo,
     commands: [
       { name: "claude:Review", description: "Mine", source: "script", detail: "mine.luau", runs: true },
@@ -1899,7 +1899,7 @@ test("a new list while a card shows does not move the highlight to another row",
       { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
     ] as Command[],
   }
-  w = await world(script)
+  w = await catalogWorld(script)
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   await approval(w)
   w.app.composer.set("/claude:review")

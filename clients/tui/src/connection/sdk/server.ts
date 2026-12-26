@@ -1,7 +1,7 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import { Catalog, type Changes, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, type TreeSub } from "@h7/client"
+import { Catalog, type Changes, type ClientWarning, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, type TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
@@ -102,11 +102,16 @@ export class SdkServer implements LinkedServer {
     this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
     this.catalogTree = client.tree(CATALOG_PATTERN)
-    this.catalog = new Catalog(this.catalogTree.replica)
+    // The catalog warns, in its tree's Warnings, of an Option kind, a choice
+    // or a node this client does not know (design section 4): each shows once.
+    this.catalog = new Catalog(this.catalogTree.replica, this.catalogTree.warnings)
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
     }
+    // A refused catalog leaves the pickers and the `/` menu empty: it says so, as the other trees do.
+    this.stops.push(this.catalogTree.failed.connect((e) => this.treeRefused(CATALOG_PATTERN, e)))
+    this.stops.push(this.catalogTree.warnings.connect((w) => this.catalogWarned(w)))
     this.stops.push(client.waiting.connect((n) => this.waitingChanged(n)))
     this.stops.push(
       ports.onDelta((d) => {
@@ -405,6 +410,18 @@ export class SdkServer implements LinkedServer {
     this.treeFailed.add(pattern)
     const ui_id = `h7:tree:${pattern}`
     this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `cannot follow ${pattern}: ${e.message} [${e.code}]`, level: "warn" } })
+  }
+
+  /**
+   * Something in the catalog this client does not know: a notice, once per
+   * warning. A node type the TUI does not draw is not one: the catalog's
+   * tree holds the node's every node, and the other trees draw those.
+   */
+  private catalogWarned(w: ClientWarning): void {
+    if (w.kind === "unknown_node") return
+    const ui_id = `h7:catalog:${w.kind}:${w.address ?? ""}:${w.detail}`
+    const what = w.kind === "unknown_option_kind" ? "an option kind" : w.kind === "unknown_choice" ? "a choice" : "an entry"
+    this.ui({ type: "ui", ui_id, piece: { kind: "notice", text: `the catalog has ${what} this window does not know (${w.detail}${w.address ? ` at ${w.address}` : ""})`, level: "warn" } })
   }
 
   private session(thread: string): SessionInfo {

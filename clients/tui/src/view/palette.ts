@@ -68,6 +68,7 @@ export const FALLBACK: Palette = {
   badge_fg: "#1a0e06",
   src_h7: "#ff8f40",
   src_claude: "#e2bf8a",
+  src_provider: "#e2bf8a",
   src_user: "#ffc48a",
   src_project: "#a3cf8a",
   src_skill: "#d6a7d0",

@@ -31,28 +31,41 @@ export interface World {
   turns: () => number
   /** Moves the app's clock on by `ms`; it stands still otherwise. */
   advance: (ms: number) => void
-  /** Runs `write` (the server writing one property of its catalog, as a commands list) and waits until the app's tree has it. */
+  /**
+   * Runs `write` (the server writing one property of its catalog, as a
+   * commands list, or a key whose call makes the server write it) and waits
+   * until the app's tree has the change. Only in a world with the catalog.
+   */
   written: (write: () => void) => Promise<void>
+  /** Waits, change by change of the app's catalog tree, until `done` holds. Only in a world with the catalog. */
+  until: (done: () => boolean) => Promise<void>
   close: () => Promise<void>
 }
 
-/** A mock server, a client and an app with a new chat open. */
-export async function world(script: Script = demo, cwd = "/work/demo", options: Partial<AppOptions> = {}): Promise<World> {
+/** What a world is made with: the app's options, and `catalog` to give the app the mock's catalog. */
+export type WorldOptions = Partial<AppOptions> & {
+  /** The app reads the mock's catalog (models, options, commands, settings) through an SDK client, as on a 0.6 server. */
+  catalog?: boolean
+}
+
+/** A mock server, a client and an app with a new chat open. Only a world made with `catalog: true` has the catalog's lists. */
+export async function world(script: Script = demo, cwd = "/work/demo", options: WorldOptions = {}): Promise<World> {
+  const { catalog, ...appOptions } = options
   const address = freshAddress()
   const server = new MockServer(script)
   await server.listen(address)
   const client = await Client.connect(address)
-  const link = await catalogLink(server.catalog)
+  const link = catalog ? await catalogLink(server.catalog) : undefined
   // The app's clock stands still until the test moves it, so no key steps over a guard by chance.
   let now = 1_000_000
   // Never the real clipboard: a test that wants one gives a fake.
-  const app = new App(Object.assign(client, link.port), {
+  const app = new App(link ? Object.assign(client, link.port) : client, {
     cwd,
     version: "0.1.0",
     now: () => now,
     clipboard: async () => undefined,
     clipboardText: async () => undefined,
-    ...options,
+    ...appOptions,
   })
   let turns = 0
   client.onEvent((m) => {
@@ -61,7 +74,7 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
   await app.open()
   // The thread's selection, written as it opened, is in the app's tree before the test looks.
   const thread = app.session?.session_id
-  if (thread !== undefined) await waitFor(() => link.port.catalog.selection(thread) !== undefined, "the thread's selection")
+  if (link && thread !== undefined) await link.until(() => link.port.catalog.selection(thread) !== undefined)
   return {
     server,
     address,
@@ -71,13 +84,25 @@ export async function world(script: Script = demo, cwd = "/work/demo", options: 
     advance: (ms) => {
       now += ms
     },
-    written: link.written,
+    written: async (write) => {
+      if (!link) throw new Error("this world has no catalog: make it with { catalog: true }")
+      await link.written(write)
+    },
+    until: async (done) => {
+      if (!link) throw new Error("this world has no catalog: make it with { catalog: true }")
+      await link.until(done)
+    },
     close: async () => {
       client.close()
-      await link.close()
+      await link?.close()
       await server.close()
     },
   }
+}
+
+/** `world` with the mock's catalog: for a test that reads the server's lists (commands, models, labels, settings). */
+export function catalogWorld(script: Script = demo, cwd = "/work/demo", options: Partial<AppOptions> = {}): Promise<World> {
+  return world(script, cwd, { ...options, catalog: true })
 }
 
 /**
@@ -101,6 +126,10 @@ export async function catalogLink(mock: MockCatalog) {
       const next = tree.replica.changed.next()
       write()
       await next
+    },
+    /** Waits, change by change of the app's tree, until `done` holds. */
+    until: async (done: () => boolean) => {
+      while (!done()) await tree.replica.changed.next()
     },
     close: () => h7.close(),
   }
@@ -133,4 +162,14 @@ export function hasText(app: App, wanted: string): boolean {
  * `hasText`, the user's own message never counts. */
 export function hasReply(app: App, wanted: string): boolean {
   return app.transcript.items.some((item) => item.kind === "assistant" && item.text.includes(wanted))
+}
+
+/** Waits, change by change of the app (`App.onChange`), until `done` holds. */
+export function changedUntil(app: App, done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    if (done()) return resolve()
+    app.onChange(() => {
+      if (done()) resolve()
+    })
+  })
 }

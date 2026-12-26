@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, type CapabilitySet, ChoiceList, isActionId, type PickRequest } from "@h7/client"
+import { type ActionId, availableActions, type CapabilitySet, ChoiceList, isActionId, type PickRequest, pickTargetFor, type SelectionLabels } from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -157,23 +157,22 @@ const cardKey = (card: Card) => {
 /** What each card asks, as the server sent it: a request sent again with the same id may ask another thing. */
 const asked = new WeakMap<Card, string>()
 
-/** A card or a popup in front waits out the guard before it takes its keys. */
-const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("surface:")
-
-/** The option a picker sets: a model, or one of the current model's options by id. */
-const MODEL = "model"
-/** The ids of the effort and mode options, the same for every provider (backends/contract `EFFORT`). */
-const EFFORT = "effort"
-const MODE = "mode"
+/**
+ * A card, a popup or a server's question in front waits out the guard
+ * before it takes its keys. The settings form (`settings`) does not: the
+ * user opened it, and what it hides waits until it closes.
+ */
+const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("pick:") || front.startsWith("surface:")
 
 /** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
 export type OptionPick = { kind: "option"; option: OptionPicker }
 /**
  * A question the server asks with choices (a 0.6 Prompt node): its choices
- * in an SDK ChoiceList, each valued by its place. Enter answers it once its
- * guard, from `at`, is over; another window's answer closes it.
+ * in an SDK ChoiceList, each valued by its place. Enter answers it once the
+ * guard is over; another window's answer closes it. `sessionId`: the thread
+ * it is about; `asked`: its own title, before the name of another thread.
  */
-export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; at: number }
+export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; sessionId?: string; asked?: string }
 export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
 export interface AppOptions {
@@ -246,6 +245,8 @@ export class App {
   /** The composer holds a queued message being edited: its id, and the rev it was read at. */
   queueEdit: { item: string; rev: number } | undefined
   picker: PickerState | undefined
+  /** Server questions that came while a picker was open, oldest first: each opens when the one before it closes. */
+  picks: PromptPick[] = []
   /** The settings form (`ui.open_settings`), the whole window while open. */
   settings: SettingsForm | undefined
   /** The highlighted `/` menu entry. */
@@ -633,17 +634,20 @@ export class App {
 
   /**
    * What is drawn in front and takes the keys, in the order `key` hands
-   * them on: a script's screen, its popup, a subagent's view, the picker,
-   * the composer editing an approval, the card on top, or the composer.
+   * them on: the settings form (the whole window, over a script's screen
+   * too), a script's screen, its popup, a subagent's view, the picker (a
+   * server's question by its id), the composer editing an approval, the
+   * card on top, or the composer.
    */
   private front(): string {
     if (this.pager) return "pager"
+    if (this.settings) return "settings"
     const screen = this.pluginViews.topScreen()
     if (screen !== undefined) return `screen:${screen}`
     const popup = this.popupOnTop()
     if (popup !== undefined) return `popup:${popup}`
     if (this.agentShown() !== undefined) return "view"
-    if (this.picker) return "picker"
+    if (this.picker) return this.picker.kind === "pick" ? `pick:${this.picker.uiId}` : "picker"
     if (this.editing !== undefined) return "edit"
     const card = this.cards[0]
     if (card) return `card:${this.session?.session_id ?? ""}:${cardKey(card)}`
@@ -1617,6 +1621,10 @@ export class App {
     // it, so only a second Enter waits.
     const chosen = !rejoin && this.chatChosen
     if (chosen) this.inputFrom = this.now()
+    // A server's question that came back from behind the chat picker starts its guard again.
+    if ((underPicker || chosen) && this.picker?.kind === "pick") this.guardFrom = this.now()
+    // A question shown for the chat left is named for it.
+    if (!rejoin && this.picker?.kind === "pick") this.picker = this.titled(this.picker)
     this.gone.delete(session.session_id)
     if (!rejoin) {
       // An edit of the other thread's queued message must not go here as a new one.
@@ -2150,7 +2158,13 @@ export class App {
   private ui(message: UiMessage) {
     const id = message.session_id
     const piece = message.piece
+    // A server's question answered anywhere closes here; one about another
+    // thread shows here too, named after that thread.
     const elsewhere = id !== undefined && id !== this.session?.session_id
+    if (piece.kind === "answered" || (piece.kind === "pick" && elsewhere)) {
+      this.piece(message)
+      return this.changed()
+    }
     // The thread the connection is on, not shown again yet: kept for when
     // it is (see `behind`). Of the thread shown, only status, panel and
     // label pieces: drawing it again clears just those, the rest ran already.
@@ -2199,35 +2213,74 @@ export class App {
       case "words":
         this.words = piece.words.length > 0 ? { words: piece.words, everyMs: piece.every_ms, style: pluginStyle(piece.style) } : undefined
         break
-      case "pick":
+      case "pick": {
         // A question with choices: shown once (a second piece with its ui_id is a replay).
-        if (this.picker?.kind === "pick" && this.picker.uiId === message.ui_id) break
-        this.picker = {
+        const uiId = message.ui_id
+        if (this.picker?.kind === "pick" && this.picker.uiId === uiId) break
+        if (this.picks.some((p) => p.uiId === uiId)) break
+        const state: PromptPick = {
           kind: "pick",
-          uiId: message.ui_id,
+          uiId,
           title: piece.title,
           list: new ChoiceList({
-            id: message.ui_id,
+            id: uiId,
             enabled: true,
             choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
             ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
           }),
-          at: this.now(),
+          ...(message.session_id !== undefined ? { sessionId: message.session_id } : {}),
         }
+        // An open picker (another question, the chats, an option) is not
+        // replaced: the question waits until it closes.
+        if (this.picker) this.picks.push(state)
+        else this.picker = this.titled(state)
         break
+      }
       case "answered":
-        if (this.picker?.kind === "pick" && this.picker.uiId === piece.ui_id) this.closePicker()
+        this.answered(piece.ui_id)
         break
       default:
         break
     }
   }
 
-  /** Closes the picker. */
+  /** A question about another thread than the shown one has that thread's title after its own. */
+  private titled(state: PromptPick): PromptPick {
+    // `asked` is the server's own title, so a question shown again is not named twice.
+    const asked = state.asked ?? state.title
+    const id = state.sessionId
+    if (id === undefined || id === this.session?.session_id) return { ...state, title: asked, asked }
+    const about = this.threads.get(id)?.title || "another chat"
+    return { ...state, title: `${asked} · ${about}`, asked }
+  }
+
+  /** A question was answered (in any window) or withdrawn: it closes, shown or waiting, with no reply. */
+  private answered(uiId: string) {
+    this.picks = this.picks.filter((p) => p.uiId !== uiId)
+    if (this.picker?.kind === "pick" && this.picker.uiId === uiId) this.closePicker()
+  }
+
+  /** Closes the picker; the next waiting question, if any, opens. */
   private closePicker() {
     // A list asked for again before it closed does not open it again.
     if (this.picker?.kind === "chats") this.chatsAsked.clear()
-    this.picker = undefined
+    const next = this.picks.shift()
+    this.picker = next ? this.titled(next) : undefined
+  }
+
+  /**
+   * Opens a picker the user asked for (the chats, an option). An open
+   * server's question is not dropped unanswered: it waits, first, until
+   * this picker closes.
+   */
+  private showPicker(state: PickerState) {
+    if (this.picker?.kind === "pick") this.picks.unshift(this.picker)
+    this.picker = state
+  }
+
+  /** Answers a server's question with the choice at `value`, or leaves it unanswered (`null`). */
+  private reply(uiId: string, value: number | null) {
+    this.server.request({ type: "ui.reply", ui_id: uiId, value }).catch((error) => this.fail("could not answer", error))
   }
 
   private action(name: Extract<UiPiece, { kind: "action" }>["name"], arg?: string, sessionId?: string, back?: string) {
@@ -2307,7 +2360,7 @@ export class App {
       const { chats } = await this.server.request({ type: "chats.list", cwd: this.here(), scope: "all" })
       // A reply after a switch is ranked for the folder left.
       if (stale()) return
-      this.picker = { kind: "chats", picker: chatPicker(chats) }
+      this.showPicker({ kind: "chats", picker: chatPicker(chats) })
     } catch (error) {
       // A failure after a switch is the chat left's: the one shown gets no notice.
       if (stale()) return
@@ -2365,53 +2418,58 @@ export class App {
     return this.session?.session_id
   }
 
-  /** The thread's model and mode as the server labels them: its selection, read through the SDK catalog. */
-  selectedLabels(): { model?: string; mode?: string } {
+  /**
+   * The thread's model and each of its choice options as the server labels
+   * them (`Catalog.selectionLabels`): nothing when the catalog does not list
+   * what the thread has.
+   */
+  selectionLabels(): SelectionLabels {
     const catalog = this.server.catalog
     const thread = this.thread()
-    const selection = thread === undefined ? undefined : catalog?.selection(thread)
-    if (!catalog || thread === undefined || !selection) return {}
-    const model = catalog.models({ thread }).find((m) => m.provider === selection.provider && m.id === selection.model)?.label
-    const mode = catalog.effortOptions(thread).find((o) => o.id === MODE)
-    const value = mode?.value ?? mode?.default
-    const modeLabel = mode?.choices.find((c) => c.value === value)?.label
-    return { ...(model ? { model } : {}), ...(modeLabel ? { mode: modeLabel } : {}) }
+    return catalog && thread !== undefined ? catalog.selectionLabels(thread) : { options: {} }
   }
 
-  /** Runs one of the shared actions that open a picker or a form (from a key or the server). */
+  /**
+   * Runs one of the shared actions that open a picker or a form (from a key
+   * or the server's `action` piece). An action the server did not list runs
+   * nothing, as its key does nothing.
+   */
   runAction(action: ActionId) {
-    if (action === "ui.pick_model") this.openOptionPicker(MODEL)
-    else if (action === "ui.pick_effort") this.openOptionPicker(EFFORT)
-    else if (action === "ui.pick_mode") this.openOptionPicker(MODE)
-    else if (action === "ui.open_settings") this.openSettings()
+    if (!availableActions(this.actionCaps()).includes(action)) return
+    if (action === "ui.open_settings") this.openSettings()
+    else this.openOptionPicker(action)
     this.changed()
   }
 
   /**
-   * The picker over the catalog's models, or over one option of the
-   * thread's model, starting on what the thread has now. Nothing opens when
-   * the catalog lists no such option.
+   * The picker the action opens (`pickTargetFor`): over the catalog's
+   * models, or over one option of the thread's model, starting on what the
+   * thread has now. Nothing opens when the catalog lists no such option.
    */
-  openOptionPicker(option: string) {
+  private openOptionPicker(action: ActionId) {
     const catalog = this.server.catalog
     const thread = this.thread()
-    if (!catalog || thread === undefined) return
-    const picker = OptionPicker.open(catalog, option === MODEL ? { kind: "model", thread } : { kind: "option", thread, id: option })
-    if (picker) this.picker = { kind: "option", option: picker }
+    const target = thread === undefined ? undefined : pickTargetFor(action, thread)
+    if (!catalog || !target) return
+    const picker = OptionPicker.open(catalog, target)
+    if (picker) this.showPicker({ kind: "option", option: picker })
   }
 
   /** The settings form over the catalog's settings, the whole window, until it closes. */
-  openSettings() {
+  private openSettings() {
     const catalog = this.server.catalog
     if (catalog) this.settings = new SettingsForm(catalog.settings())
   }
 
   /**
-   * What a key in an option picker or the settings form did: a refusal
-   * shows the server's reason (the picker or form keeps it until the next
-   * key); a pick goes to the server as the catalog call it means and closes
-   * the picker; a save sends each change with `catalog.set`, and the form
-   * marks what the server took (its next list drops those edits).
+   * What a key in an option picker or the settings form did. A refusal (a
+   * disabled option) shows the server's reason, and the picker or form
+   * stays open with it until the next key. A pick closes the picker at
+   * once and goes to the server as the catalog call it means; should the
+   * server refuse it, its reason shows as a notice, with the picker gone.
+   * A save sends each change with `catalog.set`, and the form marks what
+   * the server took (its next list drops those edits); a refused change
+   * shows the server's reason as a notice and stays in the form.
    */
   private optionStep(step: OptionStep, where: OptionPicker | SettingsForm) {
     if (step.kind === "close") {
@@ -2622,6 +2680,11 @@ export class App {
       this.pager.paste(text)
       return this.changed()
     }
+    // The settings form is the whole window: a paste goes into the field being typed in.
+    if (this.settings) {
+      for (const c of text) if (!/\p{Cc}/u.test(c)) this.settings.key({ name: "char", char: c })
+      return this.changed()
+    }
     // A paste goes where keys go. A script's screen or popup and a
     // subagent's view have no text field: it is dropped.
     const top = this.pluginOnTop()
@@ -2636,10 +2699,9 @@ export class App {
     // it, also when it is handed on after the guard ended. It is typing: a
     // card or pick shown meanwhile waits on.
     if (this.pickerSwitching(at)) return this.typed()
-    if (this.settings) {
-      for (const c of text) if (!/\p{Cc}/u.test(c)) this.settings.key({ name: "char", char: c })
-      return
-    }
+    // Fast typing comes as a paste: a server's question in its guard when it
+    // began, or held while a chosen chat opens, takes none of it, as with keys.
+    if (this.picker?.kind === "pick" && (this.guardLeft(at) > 0 || this.chatChosen)) return this.typed()
     if (this.picker) {
       const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.kind === "option" ? this.picker.option.pick.list : this.picker.list
       for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
@@ -2780,6 +2842,14 @@ export class App {
     if (!ctrlC) this.quitArmed = undefined
     // The pager takes every key over whatever it covers; ctrl+c closes it.
     if (this.pager) return this.pagerKey(key, ctrlC === true)
+    // The settings form is the whole window, over a script's screen too: it
+    // takes every key, before a script's binding. Ctrl+C closes it and does
+    // nothing else (no turn stops, no card is answered under it).
+    if (this.settings) {
+      if (ctrlC) this.settings = undefined
+      else this.settingsKey(key)
+      return
+    }
     if (shown) {
       if (ctrlC) {
         this.dropView(shown)
@@ -2836,8 +2906,15 @@ export class App {
     if (key.ctrl && key.name === "char" && key.char === "o" && top?.kind === "approval" && !this.picker && this.editing === undefined) {
       return this.openPager(approvalPage(top, this.transcript.cwd))
     }
-    if (this.settings) return this.settingsKey(key)
     if (this.scrollKey(key)) return
+    if (this.picker?.kind === "pick") {
+      // A server's question just come into sight, or one the user is typing
+      // at, takes no Enter, Esc or characters yet: a reflex Enter or the rest
+      // of a sentence must not answer it (its first choice is often Allow).
+      // A chat chosen in the picker and still opening holds it too.
+      if (this.held && (plainChar || editKey)) this.typed()
+      if (this.held && (key.name === "enter" || key.name === "escape" || key.name === "char" || editKey)) return
+    }
     if (this.picker) return this.pickerKey(key)
     const card = this.cards[0]
     // While the thread asked for opens, keys are for its input: none
@@ -3279,7 +3356,10 @@ export class App {
     const c = key.name === "char" ? key.char : undefined
     // The keys go through the shared action ids; one the server did not list does nothing.
     const action = this.actionOf("composer", key)
-    if (action === undefined && this.unlisted("composer", key)) return
+    // Esc leaves a local edit (an approval's input, a queued message) whatever
+    // the server lists: editing here is not a server feature.
+    const leaveEdit = key.name === "escape" && (this.editing !== undefined || this.queueEdit !== undefined)
+    if (action === undefined && !leaveEdit && this.unlisted("composer", key)) return
     // `?` on an empty input shows the shortcuts; any key hides them.
     if (this.shortcuts) {
       this.shortcuts = false
@@ -3293,13 +3373,14 @@ export class App {
       if (this.composer.isEmpty()) this.quit = true
     } else if (action === "ui.recent_chats") void this.openChatPicker()
     else if (action === "ui.next_waiting_thread") void this.nextNeedingYou()
+    else if (action === "ui.pick_model" || action === "ui.pick_effort" || action === "ui.pick_mode" || action === "ui.open_settings") this.runAction(action)
     else if (action === "ui.newline" || c === "\n") this.composer.insert("\n")
     // Just back after a card or a popup: Enter waits, so a second press does not send the draft.
     // ctrl+enter steers (D10): into the running turn, or first in the queue.
     else if (action === "ui.send" || action === "ui.steer") {
       if (!this.held) this.submit(action === "ui.steer")
-    } else if (action === "ui.stop" && this.editing !== undefined) this.endEdit()
-    else if (action === "ui.stop" && this.queueEdit !== undefined) this.endQueueEdit()
+    } else if (leaveEdit && this.editing !== undefined) this.endEdit()
+    else if (leaveEdit) this.endQueueEdit()
     // Idle, Esc still goes to the server: it cancels a wait to resume
     // after a usage limit ("esc cancels"), which the TUI cannot see.
     else if (action === "ui.stop" && this.session) {
@@ -3595,18 +3676,26 @@ export class App {
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
   }
 
-  /** Keys of a server's question: move, filter, Enter answers (`ui.reply` with the choice's place), Esc leaves it unanswered. */
+  /**
+   * Keys of a server's question, once its guard is over (see `key`): move,
+   * filter, Enter answers (`ui.reply` with the choice's place), Esc leaves
+   * it unanswered and says so (`ui.reply` with no choice). The next
+   * question waiting opens after it.
+   */
   private promptKey(state: PromptPick, key: Key) {
     const list = state.list
-    if (key.name === "escape") return this.closePicker()
+    if (key.name === "escape") {
+      this.closePicker()
+      return this.reply(state.uiId, null)
+    }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
     if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
-    if (key.name !== "enter" || this.now() - state.at < GUARD_MS) return
+    if (key.name !== "enter") return
     const result = list.enter()
     if (result?.kind !== "chosen") return
     this.closePicker()
-    this.server.request({ type: "ui.reply", ui_id: state.uiId, value: Number(result.value) }).catch((error) => this.fail("could not answer", error))
+    this.reply(state.uiId, Number(result.value))
   }
 
   private pickerKey(key: Key) {
@@ -3914,8 +4003,11 @@ export class App {
    */
   private cancel() {
     const now = this.now()
-    if (this.picker) this.closePicker()
-    else if (this.editing !== undefined) this.endEdit()
+    if (this.picker) {
+      const state = this.picker
+      this.closePicker()
+      if (state.kind === "pick") this.reply(state.uiId, null)
+    } else if (this.editing !== undefined) this.endEdit()
     else if (this.queueEdit !== undefined) this.endQueueEdit()
     else if (this.queuePick !== undefined) this.queuePick = undefined
     else if (this.session?.busy) {

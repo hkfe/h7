@@ -10,6 +10,8 @@
 //   default                 opus 5.5 · ────── 8% · $0.02 · 2/5 tasks  ctrl+t   │   ...
 
 
+import { PICK_OPTIONS } from "@h7/client"
+
 import { clip as clipText } from "../connection/declare"
 import type { App } from "../state/app"
 import { measure, renderView } from "../view/node"
@@ -147,6 +149,9 @@ export function fitParts(segments: Line[], room: number): Line {
   return [...clip(parts[parts.length - 1]!.part, room - 1), span("…", T3)]
 }
 
+/** The mode option the status line names: the one `ui.pick_mode` opens. */
+const MODE_OPTION = PICK_OPTIONS["ui.pick_mode"] ?? ""
+
 /**
  * The status line: the thread's mode as the server labels it (or a toast, or that the window
  * reconnects) on the left; on the right the plugins' `status` segment
@@ -166,7 +171,7 @@ export function statusLine(app: App, columns: number, own?: Line): Line {
       ? [span("  "), span(toast, T1)]
       : app.cursor
         ? [span("  "), span("transcript", ACCB), span("  j k move · enter open · ? who drew it · esc back", T3)]
-        : [span("  "), ...(own ?? [span(app.selectedLabels().mode ?? "", ACCB)])]
+        : [span("  "), ...(own ?? [span(app.selectionLabels().options[MODE_OPTION] ?? "", ACCB)])]
   const keyed = [...app.segments.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   const segments = keyed.filter(([k]) => !k.startsWith("~")).map(([, s]) => s.spans)
   const waiting = app.needYou()

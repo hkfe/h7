@@ -18,7 +18,7 @@ import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
 import { Window } from "../src/ui/window"
 import { span, width } from "../src/view/text"
-import { demo, press, type, waitFor, type World, world } from "./helpers"
+import { catalogWorld, demo, press, type, waitFor, type World, world } from "./helpers"
 
 let w: World
 afterEach(() => w?.close())
@@ -68,7 +68,7 @@ function backgrounds(s: ReturnType<typeof screen>): string[] {
 }
 
 test("the window: the top line, the chat under it, the composer pinned at the bottom over the status line", async () => {
-  w = await world()
+  w = await catalogWorld()
   await pong(w)
   const rows = shown(w, 100, 24)
   expect(rows.length).toBe(24)
@@ -88,7 +88,7 @@ test("the window: the top line, the chat under it, the composer pinned at the bo
 })
 
 test("H7's health is the last to go from a short status line, after the need-you count", async () => {
-  w = await world()
+  w = await catalogWorld()
   w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
   w.app.segments.set("~h7.health", { spans: [span("! disk full", { fg: "err" })] })
   w.app.threads.set("other", { session_id: "other", waiting: true, attached_clients: 0, since_ms: 1 } as SessionInfo)
@@ -105,7 +105,7 @@ test("H7's health is the last to go from a short status line, after the need-you
 })
 
 test("script segments go on the right of the status line, in order of their keys, joined by a bar", async () => {
-  w = await world()
+  w = await catalogWorld()
   w.app.segments.set("b.luau", { spans: [span("opus 5.5", { fg: "t2" }), span(" · ", { fg: "t4" }), span("$0.04", { fg: "t2" })] })
   w.app.segments.set("c.luau", { spans: [span("3 agents", { fg: "t1" })] })
   w.app.segments.set("a.luau", { spans: [span("git main", { fg: "t2" })] })
@@ -130,7 +130,7 @@ test("script segments go on the right of the status line, in order of their keys
 })
 
 test("the mode the server labels shows on the left of the status line, and follows the thread's selection", async () => {
-  w = await world()
+  w = await catalogWorld()
   expect(shown(w, 80, 20)[19]).toBe("  default")
   const thread = w.app.session!.session_id
   w.server.catalog.select(thread, { options: { mode: "acceptEdits" } })
@@ -146,7 +146,7 @@ test("the composer spans the window", async () => {
 })
 
 test("the layout fits at 120x40, 80x24 and 50x12", async () => {
-  w = await world()
+  w = await catalogWorld()
   fill(w, 3)
   for (const [columns, rows] of [
     [120, 40],
@@ -225,7 +225,7 @@ test("the spinner turns in braille, which Cascadia Mono has", () => {
 })
 
 test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent chats and the start keys, a tip", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
   // Roomy: the wordmark, centred, with the meta line, the two columns and the tip under it.
   let rows = shown(w, 120, 40)
@@ -280,7 +280,7 @@ test("an empty chat is the home screen: the h7.dev wordmark, a meta line, recent
 })
 
 test("? shows the shortcuts in a box over the input", async () => {
-  w = await world()
+  w = await catalogWorld()
   type(w.app, "?")
   const rows = shown(w, 100, 24)
   const box = titled(rows, "shortcuts")
@@ -413,7 +413,7 @@ test("alt+o unfolds every tool, and again folds them", async () => {
 })
 
 test("an approval takes the composer's place: a rounded ember box, the ask on its top edge, the keys on its bottom edge", async () => {
-  w = await world()
+  w = await catalogWorld()
   type(w.app, "create a file")
   press(w.app, "enter")
   await waitFor(() => w.app.cards.length > 0, "the approval")
@@ -555,7 +555,7 @@ test("plugin panels show in a dim box above the input", async () => {
 })
 
 test("no background is painted but on your message's band and diff lines: not the answers, the home screen, the boxes, the menu or the picker", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   await waitFor(() => w.app.recent.length > 0, "the recent chats")
   w.app.segments.set("cost.luau", { spans: [span("$0.04")] })
@@ -589,7 +589,7 @@ test("no background is painted but on your message's band and diff lines: not th
 })
 
 test("on a terminal: the window fills it on the terminal's own colours, the wheel scrolls, and it redraws on resize", async () => {
-  w = await world({ ...demo })
+  w = await catalogWorld({ ...demo })
   fill(w, 20)
   const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
   try {
@@ -650,7 +650,7 @@ test("on a terminal: a click on a tool unfolds it", async () => {
 })
 
 test("on a terminal: the menu opens over the input without moving the chat", async () => {
-  w = await world()
+  w = await catalogWorld()
   await waitFor(() => w.app.commandList().length > 0, "the commands")
   fill(w, 20)
   const setup = await testRender(() => <Window app={w.app} />, { width: 80, height: 24, useMouse: true })
