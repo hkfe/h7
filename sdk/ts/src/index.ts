@@ -1,5 +1,6 @@
-// @h7/sdk: the TypeScript client of H7 0.6.0.
+// @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
+export { type Clock, realClock, type Timer } from "./clock.js"
 export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
@@ -38,3 +39,6 @@ export {
   type KeyBindings,
   type KeyConflict,
 } from "./client/actions.js"
+// Client parity: warnings and tolerant readers (the client decides how to show a warning).
+export * as read from "./client/tolerant.js"
+export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"

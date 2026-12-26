@@ -8,6 +8,8 @@ publish = false
 
 [dev-dependencies]
 h7-errors.workspace = true
+# codes_registered.rs: the schema's error codes join BUILTIN.
+h7-services-api = { path = "../services/api" }
 regex.workspace = true
 walkdir.workspace = true
 # imports.rs reads `cargo metadata`.
