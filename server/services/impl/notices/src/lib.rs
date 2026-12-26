@@ -1,0 +1,245 @@
+//! Coded notices (spec 10.2). A notice is a `tree.notice` entry in the log
+//! at the notices service's address, cleared by `tree.notice_cleared`;
+//! Plan 8's deriver turns the same entries into Notice nodes for clients,
+//! so the service and the tree agree by construction. The open set is a
+//! fold of that log ([`apply`]), cached in redb by `own_log::folded`: the
+//! service keeps no state in memory.
+
+use std::sync::Arc;
+
+use h7_identity::Level;
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::{Address, MsgId};
+use h7_services_api::errors::NoticesError;
+use h7_services_api::notices::{self, NoticesService};
+use h7_services_api::pb::{notices as n, tree};
+use h7_services_api::rt;
+use h7_services_host::own_log::{append_event, folded};
+use h7_services_host::{CallCtx, Hosted};
+use h7_store::Store;
+use h7_store::frame::StoredEntry;
+use prost::Message;
+use tokio::sync::Semaphore;
+
+/// The schema key.
+pub const KEY: &str = "notices";
+/// A notice's message and next step are one line each, cut to this many
+/// characters (as 0.5's `services/log.rs`).
+pub const TEXT_CHARS: usize = 300;
+/// `list` with no limit (or 0) returns this many.
+pub const DEFAULT_LIMIT: usize = 100;
+/// `list` never returns more than this many.
+pub const MAX_LIMIT: usize = 1000;
+/// Kernel notices being stored at once; past it the sink drops them.
+pub const SINK_IN_FLIGHT: usize = 64;
+
+const RAISED: &str = "tree.notice";
+const CLEARED: &str = "tree.notice_cleared";
+/// Only core callers raise codes in this area.
+const CORE_AREA: &str = "h7";
+
+/// `^[a-z0-9_]+/[a-z0-9_]+$`.
+pub fn valid_code(code: &str) -> bool {
+    let part = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    matches!(code.split_once('/'), Some((area, name)) if part(area) && part(name))
+}
+
+/// One line (line breaks become spaces), trimmed, at most [`TEXT_CHARS`].
+fn one_line(text: &str) -> String {
+    let joined = text.split(['\r', '\n']).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    joined.trim().chars().take(TEXT_CHARS).collect()
+}
+
+/// The open notices of a notices log, newest first.
+pub fn open_notices(entries: &[StoredEntry]) -> Vec<n::Notice> {
+    let mut state = n::ListReply::default();
+    for e in entries {
+        apply(&mut state, e);
+    }
+    state.notices.reverse();
+    state.notices
+}
+
+/// Folds one entry into the open notices (oldest first). Entries of other
+/// kinds, payloads that do not decode and a second clear are ignored.
+pub fn apply(state: &mut n::ListReply, e: &StoredEntry) {
+    let open = &mut state.notices;
+    match e.entry.kind.as_str() {
+        RAISED => {
+            if let Ok(ev) = tree::NoticeEvent::decode(e.entry.payload.as_ref()) {
+                open.push(n::Notice { id: ev.id, level: ev.level, code: ev.code, message: ev.message, next: ev.next, at_ms: e.entry.time_ms, source: e.entry.actor.to_string() });
+            }
+        }
+        CLEARED => {
+            if let Ok(ev) = tree::NoticeClearedEvent::decode(e.entry.payload.as_ref()) {
+                open.retain(|x| x.id != ev.id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn bad(why: &str) -> NoticesError {
+    NoticesError::NoticesBadNotice { why: why.to_owned() }
+}
+
+/// The schema's area rule: a plugin raises codes in its own area; only core
+/// callers (I0, not a plugin) raise `h7/...` codes.
+fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
+    let area = code.split_once('/').map_or(code, |(area, _)| area);
+    match ctx.plugin_name() {
+        Some(plugin) if area != plugin => Err(bad("a plugin raises codes in its own area")),
+        Some(_) => Ok(()),
+        None if area == CORE_AREA && ctx.runs_as() != Level::I0 => Err(bad("only core raises h7/ codes")),
+        None => Ok(()),
+    }
+}
+
+/// Whether `ctx` may clear a notice raised by `source`: a plugin clears only
+/// notices raised at or below its own address; any other caller holding
+/// `notices:clear` clears any.
+fn may_clear(ctx: &CallCtx, source: &str) -> bool {
+    if ctx.plugin_name().is_none() {
+        return true;
+    }
+    let own = ctx.caller().to_string();
+    source == own || source.strip_prefix(own.as_str()).is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// The `notices` service: raise, clear and list coded notices.
+pub struct Notices {
+    store: Arc<Store>,
+}
+
+impl Notices {
+    pub fn new(store: Arc<Store>) -> Notices {
+        Notices { store }
+    }
+
+    /// The open notices of the log at `ctx.service()`, oldest first.
+    async fn open(&self, ctx: &CallCtx) -> Result<Vec<n::Notice>, NoticesError> {
+        let key = format!("notices/open/{}", ctx.service());
+        let state: n::ListReply = folded(&self.store, ctx.service(), &key, apply).await.map_err(NoticesError::Other)?;
+        Ok(state.notices)
+    }
+}
+
+impl NoticesService<CallCtx> for Notices {
+    fn raise<'a>(&'a self, ctx: &'a CallCtx, req: n::RaiseRequest) -> rt::BoxFuture<'a, Result<n::RaiseReply, NoticesError>> {
+        Box::pin(async move {
+            if !matches!(req.level.as_str(), "info" | "warn" | "error") {
+                return Err(bad("level is info, warn or error"));
+            }
+            if !valid_code(&req.code) {
+                return Err(bad("code is area/snake_case"));
+            }
+            check_area(ctx, &req.code)?;
+            let message = one_line(&req.message);
+            if message.is_empty() {
+                return Err(bad("message is not empty"));
+            }
+            let id = MsgId::generate().to_string();
+            let ev = tree::NoticeEvent { id: id.clone(), level: req.level, code: req.code, message, next: one_line(&req.next) };
+            append_event(&self.store, ctx.service(), ctx.caller(), RAISED, &ev, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(NoticesError::Other)?;
+            Ok(n::RaiseReply { id })
+        })
+    }
+
+    fn clear<'a>(&'a self, ctx: &'a CallCtx, req: n::ClearRequest) -> rt::BoxFuture<'a, Result<n::ClearReply, NoticesError>> {
+        Box::pin(async move {
+            let open = self.open(ctx).await?;
+            if !open.iter().any(|x| x.id == req.id && may_clear(ctx, &x.source)) {
+                return Ok(n::ClearReply { cleared: false });
+            }
+            let ev = tree::NoticeClearedEvent { id: req.id };
+            append_event(&self.store, ctx.service(), ctx.caller(), CLEARED, &ev, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(NoticesError::Other)?;
+            Ok(n::ClearReply { cleared: true })
+        })
+    }
+
+    fn list<'a>(&'a self, ctx: &'a CallCtx, req: n::ListRequest) -> rt::BoxFuture<'a, Result<n::ListReply, NoticesError>> {
+        Box::pin(async move {
+            let mut notices = self.open(ctx).await?;
+            notices.reverse();
+            let limit = req.limit.filter(|l| *l > 0).map_or(DEFAULT_LIMIT, |l| usize::try_from(l).unwrap_or(MAX_LIMIT));
+            notices.truncate(limit.min(MAX_LIMIT));
+            Ok(n::ListReply { notices })
+        })
+    }
+}
+
+impl Hosted for Notices {
+    fn key(&self) -> &'static str {
+        KEY
+    }
+
+    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+        notices::dispatch(self, ctx, method, args)
+    }
+}
+
+/// The kernel's notices (supervisor faults, dropped letters) as `tree.notice`
+/// entries (level `warn`) in `log`, written by the actor the notice is about
+/// so the notice's source names it. `notice` never blocks the kernel: it
+/// spawns the append on `handle`, at most [`SINK_IN_FLIGHT`] at once, and
+/// drops a notice (with a log line) past that. A notice raised after the
+/// runtime shut down is lost.
+pub struct NoticesSink {
+    store: Arc<Store>,
+    log: Address,
+    handle: tokio::runtime::Handle,
+    in_flight: Arc<Semaphore>,
+}
+
+impl NoticesSink {
+    pub fn new(store: Arc<Store>, log: Address, handle: tokio::runtime::Handle) -> NoticesSink {
+        NoticesSink::with_in_flight(store, log, handle, SINK_IN_FLIGHT)
+    }
+
+    fn with_in_flight(store: Arc<Store>, log: Address, handle: tokio::runtime::Handle, permits: usize) -> NoticesSink {
+        NoticesSink { store, log, handle, in_flight: Arc::new(Semaphore::new(permits)) }
+    }
+}
+
+impl NoticeSink for NoticesSink {
+    fn notice(&self, notice: Notice) {
+        let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
+            tracing::warn!(code = notice.code, addr = %notice.addr, "a kernel notice was dropped: too many are being stored");
+            return;
+        };
+        let (store, log) = (Arc::clone(&self.store), self.log.clone());
+        let ev = tree::NoticeEvent { id: MsgId::generate().to_string(), level: "warn".into(), code: notice.code.to_owned(), message: one_line(&notice.detail), next: one_line(notice.next) };
+        self.handle.spawn(async move {
+            if let Err(e) = append_event(&store, &log, &notice.addr, RAISED, &ev, None, 0).await {
+                tracing::warn!(code = %e.code, "a kernel notice could not be stored: {}", e.message);
+            }
+            drop(permit);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    #[test]
+    fn one_line_joins_trims_and_cuts() {
+        assert_eq!(one_line(" a\r\n\nb "), "a b");
+        assert_eq!(one_line("x".repeat(TEXT_CHARS + 5).as_str()).len(), TEXT_CHARS);
+        assert_eq!(one_line("\u{e9}".repeat(TEXT_CHARS + 5).as_str()).chars().count(), TEXT_CHARS);
+        assert!(one_line(" \n ").is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_full_sink_drops_without_blocking() {
+        let env = h7_services_host::testing::TestEnv::new();
+        let store = env.store();
+        let log = env.addr("svc/notices");
+        let sink = NoticesSink::with_in_flight(Arc::clone(&store), log.clone(), tokio::runtime::Handle::current(), 0);
+        sink.notice(Notice::new("h7/actor_failed", env.addr("thread/1"), "x", "y"));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(h7_services_host::own_log::read_all(&store, &log, 10).await.unwrap().is_empty());
+    }
+}
