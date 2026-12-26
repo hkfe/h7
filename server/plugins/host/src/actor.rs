@@ -343,12 +343,11 @@ impl PluginActor {
         // another plugin's job: not on a tokio worker (review M5).
         let pool = Arc::clone(&self.shared.pool);
         let name = self.name.clone();
-        let spawned = tokio::task::spawn_blocking(move || pool.spawn(&name, config))
-            .await
-            .unwrap_or_else(|e| Err(format!("{}: {e}", self.name)));
+        let spawned = tokio::task::spawn_blocking(move || pool.spawn(&name, config)).await;
         let vm = match spawned {
-            Ok(vm) => vm,
-            Err(e) => return Ok(Err(self.load_failed(&e))),
+            Ok(Ok(vm)) => vm,
+            Ok(Err(e)) => return Ok(Err(self.load_failed(&e))),
+            Err(join) => return Ok(Err(self.load_failed(&join.to_string()))),
         };
         let version = m
             .exports
