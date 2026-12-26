@@ -10,10 +10,11 @@ publish = false
 [dependencies]
 thiserror.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "time", "rt", "sync"] }
-tracing.workspace = true
 
-# The job object that stops a program and everything it started.
+# The job object that stops a program and everything it started, and the
+# warning when one cannot be made.
 [target.'cfg(windows)'.dependencies]
+tracing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_JobObjects"] }
 
 [dev-dependencies]
