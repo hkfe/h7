@@ -136,7 +136,7 @@ async function main() {
   // The function remote answer_prompt, framed by the TS side.
   await append("tree.prompt_open", promptOpen("p1"))
   await until("prompt p1 open", () => tree.replica.node(`${thread}/prompt/p1`)?.props.get("status") === "open")
-  if ((await within("the answer to p1", c.answerPrompt(`${thread}/prompt/p1`, "yes"))) !== true) throw new Error("the first answer did not win")
+  if ((await within("the answer to p1", c.answerPrompt(`${thread}/prompt/p1`, "yes"))).won !== true) throw new Error("the first answer did not win")
 
   // A call in flight when the link drops (Task 9 risk R3): it resolves after
   // the reconnect or fails with a drop code, and never hangs. Delivery is at
@@ -151,12 +151,12 @@ async function main() {
   await conns.at(-1)!.close()
   let first: boolean | undefined
   try {
-    first = await within("the answer to p2 across a drop", inFlight)
+    first = (await within("the answer to p2 across a drop", inFlight)).won
   } catch (e) {
     if (!(e instanceof H7Error) || !DROP_CODES.has(e.code)) throw e
   }
   await until("attached a third time", () => reattached > before)
-  const again = await within("the second answer to p2", c.answerPrompt(`${thread}/prompt/p2`, "yes"))
+  const again = (await within("the second answer to p2", c.answerPrompt(`${thread}/prompt/p2`, "yes"))).won
   // Once the first call has an answer (won or lost), p2 is closed: a second
   // win would be two winners. After a drop code either outcome is fine.
   if (first !== undefined && again) throw new Error(`p2 won twice (first ${first}, then true)`)

@@ -1,6 +1,7 @@
 //! The TS SDK against the real gateway (Plan 12 Task 10). Each test serves a
 //! gateway and runs `sdk/ts/e2e/gateway.e2e.ts` against it, one line per step
-//! on stdin and stdout. Both need Bun: run `sdk/ts/scripts/e2e.sh`.
+//! on stdin and stdout. Both need Bun: the nightly deep suite provides it
+//! (`H7_SDK_BUN`); by hand, run `sdk/ts/scripts/e2e.sh`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod gateway_support;
@@ -65,7 +66,7 @@ async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Bun: run sdk/ts/scripts/e2e.sh"]
+#[ignore = "nightly"]
 async fn the_ts_sdk_over_websocket() {
     run_ts(Arc::new(WsTransport::new(16 << 20)), "ws:127.0.0.1:0").await;
 }
@@ -73,7 +74,7 @@ async fn the_ts_sdk_over_websocket() {
 /// The TUI's default transport: LEB128 frames over Plan 3's interprocess
 /// listener (a Unix socket on Linux, a named pipe on Windows).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs Bun: run sdk/ts/scripts/e2e.sh"]
+#[ignore = "nightly"]
 async fn the_ts_sdk_over_the_local_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let listen = if cfg!(windows) {

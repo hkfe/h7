@@ -21,8 +21,9 @@
 // or a question is a box just over the composer too. Nothing here knows
 // about OpenTUI: tests read the frame as text.
 
+import type { CapabilitySet } from "@h7/client"
 import type { App } from "../state/app"
-import { H7_SHORTCUTS, pluginRows } from "../input/keymap"
+import { h7Shortcuts, pluginRows } from "../input/keymap"
 import type { KeyBinding } from "../protocol"
 import { type Line, type Style, clip, fill, plain, span, width, wrapHanging } from "../view/text"
 import { box } from "./box"
@@ -154,7 +155,7 @@ function layout(app: App, columns: number, rows: number, now: number): Screen {
   if (app.picker) overlay = indent(pickerBox(app.picker, app.here(), bw, now, room - 2))
   else if (entries) overlay = menuRows(app, entries, columns, Math.min(MENU_ROWS + 2, room - 2))
   else if (files) overlay = mentionRows(app, files, columns, Math.min(MENU_ROWS, room - 2))
-  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings))
+  else if (app.shortcuts && !waiting) overlay = indent(shortcuts(bw, app.bindings, app.actionCaps()))
   else if (!waiting) {
     // Passive: it takes no keys, and never covers a card.
     const which = app.whichKey(now)
@@ -316,8 +317,8 @@ function keyColumns(keys: [string, string][], w: number, minKey: number, maxKey:
 }
 
 /** `?` on an empty input: H7's keys, then the plugins', in columns, in a box over the input. */
-function shortcuts(w: number, bindings: KeyBinding[]): Line[] {
-  const rows = keyColumns([...H7_SHORTCUTS, ...pluginRows(bindings)], w, 13, 17, 18)
+function shortcuts(w: number, bindings: KeyBinding[], caps: CapabilitySet): Line[] {
+  const rows = keyColumns([...h7Shortcuts(caps), ...pluginRows(bindings)], w, 13, 17, 18)
   return box(rows, w, { title: [span("shortcuts", { bold: true })], footer: [span("? or esc close", DIM)] })
 }
 
