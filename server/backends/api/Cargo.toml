@@ -1,0 +1,21 @@
+[package]
+name = "h7-backend-api"
+description = "H7's api backend: light agents on the Claude API with no process."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+anthropic.workspace = true
+h7-backend-contract = { path = "../contract" }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Add "rt-tokio" to these features only if the mock client does not build without it.
+anthropic = { workspace = true, features = ["test-util"] }
+tokio.workspace = true
+
+[lints]
+workspace = true
