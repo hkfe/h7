@@ -106,15 +106,14 @@ async fn spawns_over_the_cap_wait_for_a_finished_child() {
         r.tiers
             .has(|e| matches!(e, TierEvent::SpawnsWaiting { waiting: 1, .. }))
     );
+    // Only the child itself reports (review I2): sent from a1's address.
+    let a1 = a("h7://you/laptop/thread/2/agent/a1");
     let done = ChildDone {
-        child: a("h7://you/laptop/thread/2/agent/a1"),
+        child: a1.clone(),
         status: "done".into(),
         tokens: 5,
     };
-    assert_eq!(
-        r.call(&p, ThreadMsg::ChildDone(done.clone())).await,
-        ThreadReply::Accepted
-    );
+    r.send_from(&a1, &p, ThreadMsg::ChildDone(done.clone()));
     r.until("the queued child to start", || {
         r.host
             .seen
@@ -124,12 +123,82 @@ async fn spawns_over_the_cap_wait_for_a_finished_child() {
             .contains(&"second".to_string())
     })
     .await;
-    r.call(&p, ThreadMsg::ChildDone(done)).await;
+    assert!(
+        r.tiers
+            .has(|e| matches!(e, TierEvent::SpawnsWaiting { waiting: 0, .. })),
+        "the queue is empty once a2 starts"
+    );
+    r.send_from(&a1, &p, ThreadMsg::ChildDone(done));
+    r.call(&p, ThreadMsg::Status).await;
     assert_eq!(
-        done_for(&r, &p, &a("h7://you/laptop/thread/2/agent/a1")).await,
+        done_for(&r, &p, &a1).await,
         ["done"],
         "a child is done once"
     );
+}
+
+/// Review I2: a `ChildDone` from anyone but the child is refused, and the
+/// child keeps its slot.
+#[tokio::test]
+async fn only_the_child_reports_itself_done() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/10");
+    let c = a("h7://you/laptop/thread/10/agent/a1");
+    r.call(&p, create_with("parent", Some(1), Level::I0)).await;
+    r.call(&p, spawn("a1", "")).await;
+    let forged = ChildDone {
+        child: c.clone(),
+        status: "done".into(),
+        tokens: 0,
+    };
+    let ThreadReply::Failed { code, .. } = r.call(&p, ThreadMsg::ChildDone(forged)).await else {
+        panic!("a client's ChildDone is refused")
+    };
+    assert_eq!(code, codes::THREAD_BAD_MESSAGE);
+    assert!(done_for(&r, &p, &c).await.is_empty(), "a1 is still open");
+    assert_eq!(
+        r.call(&p, spawn("a2", "")).await,
+        ThreadReply::Spawned {
+            child: a("h7://you/laptop/thread/10/agent/a2"),
+            queued: true
+        },
+        "a1 still holds the only slot"
+    );
+}
+
+/// Review I1: a child whose CLI exits before its first turn ends still
+/// reports (`failed`), so its slot goes to the next spawn.
+#[tokio::test]
+async fn a_child_whose_cli_exits_early_reports_failed() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/11");
+    let c1 = a("h7://you/laptop/thread/11/agent/a1");
+    let c2 = a("h7://you/laptop/thread/11/agent/a2");
+    r.call(&p, create_with("parent", Some(1), Level::I0)).await;
+    r.call(&p, spawn("a1", "exit")).await;
+    // Queued or started at once, depending on whether a1's report reached
+    // the parent first: either way a2 is created.
+    let ThreadReply::Spawned { child, .. } = r.call(&p, spawn("a2", "")).await else {
+        panic!("spawned")
+    };
+    assert_eq!(child, c2);
+    wait_kind(&r, &c2, tk::CREATED).await;
+    wait_kind(&r, &p, tk::CHILD_DONE).await;
+    assert_eq!(done_for(&r, &p, &c1).await, ["failed"]);
+}
+
+/// Review M2: a grant with `concurrency = 0` refuses spawns instead of
+/// queueing them for a slot that never comes.
+#[tokio::test]
+async fn a_grant_without_child_slots_refuses_spawns() {
+    let mut r = rig().await;
+    let p = a("h7://you/laptop/thread/12");
+    r.call(&p, create_with("parent", Some(0), Level::I0)).await;
+    let ThreadReply::Failed { code, .. } = r.call(&p, spawn("a1", "")).await else {
+        panic!("refused")
+    };
+    assert_eq!(code, codes::SPAWN_REFUSED);
+    assert!(r.kinds(&p).await.iter().all(|k| k != tk::CHILD_SPAWNED));
 }
 
 #[tokio::test]
@@ -164,7 +233,9 @@ async fn a_finished_child_id_is_not_spawned_again() {
         status: "done".into(),
         tokens: 0,
     };
-    r.call(&p, ThreadMsg::ChildDone(done)).await;
+    r.send_from(&c, &p, ThreadMsg::ChildDone(done));
+    r.call(&p, ThreadMsg::Status).await;
+    assert_eq!(done_for(&r, &p, &c).await, ["done"]);
     let ThreadReply::Failed { code, .. } = r.call(&p, spawn("a1", "")).await else {
         panic!("the address is taken by the finished child")
     };
@@ -176,7 +247,7 @@ async fn a_cli_subagent_becomes_a_mirrored_child() {
     let mut r = rig().await;
     let p = a("h7://you/laptop/thread/4");
     let x = a("h7://you/laptop/thread/4/agent/x");
-    r.call(&p, create("parent")).await;
+    r.call(&p, create_with("parent", Some(1), Level::I0)).await;
     r.call(
         &p,
         ThreadMsg::Say(Say {
@@ -203,6 +274,14 @@ async fn a_cli_subagent_becomes_a_mirrored_child() {
         r.host.seen.heats.load(std::sync::atomic::Ordering::SeqCst),
         1,
         "only the parent runs a backend"
+    );
+    assert_eq!(
+        r.call(&p, spawn("a1", "")).await,
+        ThreadReply::Spawned {
+            child: a("h7://you/laptop/thread/4/agent/a1"),
+            queued: false
+        },
+        "a mirrored child holds none of the parent's slots"
     );
 }
 

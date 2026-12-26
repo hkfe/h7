@@ -548,6 +548,15 @@ impl Rig {
         letter.payload
     }
 
+    /// Sends `msg` as a call from `from` (a thread, so its reply goes
+    /// there, not to the test). Follow with a `call` to the same thread to
+    /// know it was handled.
+    pub fn send_from(&self, from: &Address, to: &Address, msg: ThreadMsg) {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), Body::local(msg));
+        env.grant = self.grant.clone();
+        self.kernel.router().send(env).unwrap();
+    }
+
     pub async fn call(&mut self, to: &Address, msg: ThreadMsg) -> ThreadReply {
         self.call_body(to, Body::local(msg))
             .await

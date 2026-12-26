@@ -355,6 +355,7 @@ impl ThreadActor {
                     if reset {
                         return Err(fault(
                             codes::THREAD_STATE,
+                            // h7-lint: allow(plain-error) the fault carries the code
                             std::io::Error::other("the log does not fit even from genesis"),
                         ));
                     }
@@ -576,6 +577,7 @@ impl ThreadActor {
                     if !expected {
                         self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
+                    self.exited_unreported();
                 }
             }
         }
@@ -757,6 +759,7 @@ impl ThreadActor {
                     if !expected {
                         self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
+                    self.exited_unreported();
                     self.deps.tiers.tier(TierEvent::Busy {
                         thread: self.me.clone(),
                         busy: false,
@@ -841,13 +844,15 @@ impl ThreadActor {
         self.prompt_deadline(ctx, id).await
     }
 
-    /// Spawns and finished children (`children.rs`).
+    /// Spawns and finished children (`children.rs`); `from` is the
+    /// letter's sender (only a child reports itself done).
     pub(crate) async fn on_children(
         &mut self,
         ctx: &Ctx,
         msg: ThreadMsg,
+        from: &Address,
     ) -> Result<ThreadReply, ActorFault> {
-        self.children_msg(ctx, msg).await
+        self.children_msg(ctx, msg, from).await
     }
 
     /// Bodies that are not thread messages: prompt replies.
@@ -892,7 +897,7 @@ impl ThreadActor {
             }
             ThreadMsg::Status => ThreadReply::Info(self.state.info(&self.me)),
             msg @ (ThreadMsg::Spawn(_) | ThreadMsg::ChildDone(_)) => {
-                self.on_children(ctx, msg).await?
+                self.on_children(ctx, msg, &letter.from).await?
             }
         })
     }

@@ -131,10 +131,11 @@ impl ThreadActor {
         &mut self,
         ctx: &Ctx,
         msg: ThreadMsg,
+        from: &Address,
     ) -> Result<ThreadReply, ActorFault> {
         match msg {
             ThreadMsg::Spawn(s) => self.spawn(ctx, s).await,
-            ThreadMsg::ChildDone(d) => self.child_done(ctx, d).await,
+            ThreadMsg::ChildDone(d) => self.child_done(ctx, d, from).await,
             _ => Ok(ThreadReply::Accepted),
         }
     }
@@ -188,6 +189,13 @@ impl ThreadActor {
             .is_some_and(|c| !matches!(c.done.as_deref(), Some(DROPPED | REFUSED)));
         if taken || self.spawns.contains(s.kind, &s.id) {
             return Ok(ThreadReply::failed(&ThreadError::Exists { addr: child }));
+        }
+        if self.cap() == Some(0) {
+            return Ok(ThreadReply::failed(&ThreadError::Spawn {
+                child,
+                code: codes::SPAWN_REFUSED,
+                reason: "this thread's grant allows no children".into(),
+            }));
         }
         if let Some(last) = created.chain.last()
             && let Err(e) = child_limits(last, &self.child_ask(&s), &self.deps.isolation)
@@ -328,7 +336,20 @@ impl ThreadActor {
         Ok(true)
     }
 
-    async fn child_done(&mut self, ctx: &Ctx, d: ChildDone) -> Result<ThreadReply, ActorFault> {
+    /// Only the child itself may say it is done: a `ChildDone` from anyone
+    /// else would free the Warden's slot and count made-up tokens.
+    async fn child_done(
+        &mut self,
+        ctx: &Ctx,
+        d: ChildDone,
+        from: &Address,
+    ) -> Result<ThreadReply, ActorFault> {
+        if *from != d.child {
+            return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "only the child itself reports that it is done",
+            }));
+        }
         if self.close_child(ctx, &d.child, d.status, d.tokens).await? {
             self.start_waiting(ctx).await?;
         }
@@ -379,6 +400,16 @@ impl ThreadActor {
             self.start_waiting(ctx).await?;
         }
         Ok(())
+    }
+
+    /// The CLI exited before the first turn ended: no `TurnEnded` will
+    /// come, so the child reports `failed` (spec 7.4: a crashing child
+    /// never blocks its parent's slots). Roots and mirrored threads do not
+    /// report (`report_done`).
+    pub(crate) fn exited_unreported(&mut self) {
+        if self.turn_done.is_none() && !self.reported {
+            self.turn_done = Some(TurnStatus::Failed);
+        }
     }
 
     /// A spawned (not mirrored) child tells its parent after its first
