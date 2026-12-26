@@ -34,11 +34,13 @@ impl LogRotation {
 ///
 /// No silent failures (spec 1.2): every failure is an `Err` from `open` or
 /// `write`, never a panic and never a dropped line reported as written.
-/// `RotatingLog` counts the bytes itself and asks `file-rotate` to rotate,
-/// with its panics caught: `file-rotate` asserts when a rotated file on
-/// disk is missing from its cached list (a delete that failed, a second
-/// writer on the folder). After a failed rotation the write returns `Err`
-/// and the next write starts `file-rotate` again, which rescans the folder.
+/// `RotatingLog` counts the bytes itself and asks `file-rotate` to rotate.
+/// `file-rotate` asserts when its cached list of rotated files no longer
+/// matches the disk (a stray or deleted `server.log.N`, a second writer on
+/// the folder), so every rotation first restarts it on the folder as it is
+/// now, and its panics are still caught for a race with another writer.
+/// After a failed rotation the write returns `Err` and the next write
+/// starts `file-rotate` again.
 pub struct RotatingLog {
     /// `None` after a failed rotation, until the next write restarts it.
     inner: Option<FileRotate<AppendCount>>,
@@ -130,8 +132,20 @@ impl RotatingLog {
     }
 
     fn rotate(&mut self) -> io::Result<()> {
+        // Rescan the folder first. `file-rotate` asserts (panics) when its
+        // cached list of rotated logs no longer matches the disk: a stray
+        // `server.log.N`, one deleted behind its back, a second writer.
+        // Even caught, that panic runs the process's panic hook (a crash
+        // record, a message on stderr, an abort under a fuzzer) and the
+        // write it came from is lost. With a fresh scan it can only happen
+        // in a race with another writer. A rotation is rare (once per
+        // `max_bytes`), so the rescan costs nothing that matters.
+        if let Some(mut stale) = self.inner.take() {
+            stale.flush()?;
+        }
+        self.start()?;
         let Some(inner) = self.inner.as_mut() else {
-            return self.start();
+            return Err(io::Error::other("server.log: not open"));
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate()))
             .unwrap_or_else(|_| Err(io::Error::other(LogFileError::RotationPanicked)));
