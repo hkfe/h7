@@ -200,7 +200,9 @@ jobs:
             cargo clippy --locked --workspace --all-targets -- -D warnings
           else
             read -ra pkgs <<< "$PACKAGES"
-            cargo clippy --locked $(printf -- '-p %s ' "${pkgs[@]}") --all-targets -- -D warnings
+            args=()
+            for pkg in "${pkgs[@]}"; do args+=(-p "$pkg"); done
+            cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
           fi
       # The server builds without Discord too (NP-31): once, on Linux, when
       # the change reaches it.

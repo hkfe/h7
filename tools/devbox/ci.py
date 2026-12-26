@@ -145,7 +145,9 @@ CLIPPY = """if [ "$OS" = ubuntu-latest ] || [ "$PACKAGES" = all ]; then
   cargo clippy --locked --workspace --all-targets -- -D warnings
 else
   read -ra pkgs <<< "$PACKAGES"
-  cargo clippy --locked $(printf -- '-p %s ' "${pkgs[@]}") --all-targets -- -D warnings
+  args=()
+  for pkg in "${pkgs[@]}"; do args+=(-p "$pkg"); done
+  cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
 fi"""
 
 PACKAGES = """read -ra pkgs <<< "$PACKAGES"
