@@ -548,8 +548,9 @@ async fn submit_stops_being_read_at_submit_buffer() {
         }
         (got.len(), cb)
     };
+    let sink = Collect::new();
     let (end, (sent, _cb)) = tokio::join!(
-        run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx),
+        run_link(&mut ca, &mut state, &mut submit, &*sink, &c, &ctx),
         peer
     );
     assert!(matches!(end, LinkEnd::Drained), "{end:?}");
@@ -606,16 +607,9 @@ async fn peers_with_different_grant_refs_agree_and_the_tap_sees_both_ways() {
     let (_b_submit, mut b_rx) = mpsc::channel(1);
     let (mut ca, mut cb) = Conn::pair(8);
     let (mut sa, mut sb) = (LinkState::new(&ca_cfg), LinkState::new(&cb_cfg));
-    let got = Collect::new();
+    let (got, sink_a) = (Collect::new(), Collect::new());
     let (end_a, end_b) = tokio::join!(
-        run_link(
-            &mut ca,
-            &mut sa,
-            &mut a_rx,
-            &*Collect::new(),
-            &ca_cfg,
-            &ctx_a
-        ),
+        run_link(&mut ca, &mut sa, &mut a_rx, &*sink_a, &ca_cfg, &ctx_a),
         run_link(&mut cb, &mut sb, &mut b_rx, &*got, &cb_cfg, &ctx_b),
     );
     assert!(matches!(end_a, LinkEnd::Drained), "{end_a:?}");
