@@ -133,8 +133,10 @@ mod tests {
 
     // Many threads on one cache: each gets a value no older than the
     // stamp it asked with, and the last stamp ends up served or missed,
-    // never answered with an older read.
+    // never answered with an older read. Thread stress: nightly; the loom
+    // models below check every interleaving (nightly, `--cfg loom`).
     #[test]
+    #[ignore = "nightly"]
     fn concurrent_readers_never_get_a_value_older_than_their_stamp() {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU64, Ordering};

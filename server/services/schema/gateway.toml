@@ -1,0 +1,163 @@
+#:schema ./schema.json
+# The client protocol of the gateway (spec 9.3, 9.4). Subscriptions are
+# stream calls (common.Call with `method`, items are common.Reply chunks);
+# remotes are common.Call / common.Event with `remote` (Plan 8 decision 7).
+[service]
+name = "Gateway"
+key = "gateway"
+version = "1.0.0"
+doc = "Client sessions: attach, subscriptions, log streams, remotes, prompts, presence."
+
+[types.Mark]
+doc = "I have a thread's log up to seq, whose entry hash is hash."
+fields = { thread = { n = 1, type = "address" }, seq = { n = 2, type = "u64" }, hash = { n = 3, type = "bytes" } }
+
+[types.RemoteLimit]
+doc = "A remote's rate, so a client can show what waits (spec 10.1)."
+fields = { remote = { n = 1, type = "string" }, count = { n = 2, type = "u32" }, per_secs = { n = 3, type = "u32" } }
+
+[types.AttachInfo]
+doc = "The first item of the attach stream."
+fields = { client = { n = 1, type = "address" }, grant = { n = 2, type = "bytes" }, grant_expires_ms = { n = 3, type = "time" }, rules = { n = 4, type = "u32" }, mailbox = { n = 5, type = "u32" }, server_version = { n = 6, type = "string" }, limits = { n = 7, type = "list<RemoteLimit>" } }
+
+[types.PropDelta]
+doc = "A property's new value. No value clears it. `prop` is the property's field number in the node's schema message (fields.lock keeps it stable)."
+fields = { node = { n = 1, type = "address" }, node_type = { n = 2, type = "string" }, prop = { n = 3, type = "u32" }, value = { n = 4, type = "tree.Value?" }, src_thread = { n = 5, type = "address?" }, src_seq = { n = 6, type = "u64" } }
+
+[types.Removed]
+doc = "A node is gone."
+fields = { node = { n = 1, type = "address" }, node_type = { n = 2, type = "string" } }
+
+[types.Delta]
+doc = "One change. Exactly one field is set."
+fields = { set = { n = 1, type = "PropDelta?" }, removed = { n = 2, type = "Removed?" } }
+
+[types.TreeBatch]
+doc = "Apply in order: full, reset_ephemeral, resets, then deltas; keep marks for resume. A node left with no property is dropped."
+fields = { full = { n = 1, type = "bool" }, reset_ephemeral = { n = 2, type = "bool" }, resets = { n = 3, type = "list<address>" }, deltas = { n = 4, type = "list<Delta>" }, marks = { n = 5, type = "list<Mark>" }, live = { n = 6, type = "bool" } }
+
+[types.Count]
+doc = "A named count."
+fields = { name = { n = 1, type = "string" }, count = { n = 2, type = "u64" } }
+
+[types.SummaryUpdate]
+doc = "Counts, states, tokens and phase progress for a pattern."
+fields = { nodes = { n = 1, type = "u64" }, statuses = { n = 2, type = "list<Count>" }, types = { n = 3, type = "list<Count>" }, tokens = { n = 4, type = "u64" }, phases_done = { n = 5, type = "u64" }, phases_total = { n = 6, type = "u64" } }
+
+[types.LogBatch]
+doc = "Stored log entries in order. On reset, drop what you had: the log comes again from #1."
+fields = { thread = { n = 1, type = "address" }, entries = { n = 2, type = "list<bytes>" }, head = { n = 3, type = "Mark?" }, reset = { n = 4, type = "bool" }, live = { n = 5, type = "bool" } }
+
+[types.Failure]
+doc = "A refusal on a stream that stays open (a refused remote event on the attach stream)."
+fields = { code = { n = 1, type = "string" }, message = { n = 2, type = "string" }, next = { n = 3, type = "string" }, retry_after_ms = { n = 4, type = "u64" } }
+
+[types.Busy]
+doc = "The details of an h7/busy ServiceError: how long to wait."
+fields = { retry_after_ms = { n = 1, type = "u64" } }
+
+[types.ServerEvent]
+doc = "One item of a gateway stream (the `ok` of a common.Reply chunk). Exactly one field is set."
+fields = { attach = { n = 1, type = "AttachInfo?" }, tree = { n = 2, type = "TreeBatch?" }, summary = { n = 3, type = "SummaryUpdate?" }, log = { n = 4, type = "LogBatch?" }, failure = { n = 5, type = "Failure?" } }
+
+[calls.attach]
+doc = "Opens the session's control stream. Send it first; its first item is AttachInfo."
+args = { name = { n = 1, type = "string" }, client_version = { n = 2, type = "string" } }
+returns = { event = { n = 1, type = "ServerEvent" } }
+stream = true
+requires = { tool = "gateway:attach" }
+
+[calls.tree]
+doc = "Subscribes to an address pattern. Short forms resolve against the client's owner and node."
+args = { pattern = { n = 1, type = "string" }, rules = { n = 2, type = "u32" }, marks = { n = 3, type = "list<Mark>" }, resume = { n = 4, type = "bool" } }
+returns = { event = { n = 1, type = "ServerEvent" } }
+stream = true
+requires = { tool = "gateway:read" }
+
+[calls.summary]
+doc = "Subscribes to a summary of a pattern, sent when it changes, at most every every_ms."
+args = { pattern = { n = 1, type = "string" }, every_ms = { n = 2, type = "u32" } }
+returns = { event = { n = 1, type = "ServerEvent" } }
+stream = true
+requires = { tool = "gateway:read" }
+
+[calls.log]
+doc = "Streams a thread's log from a mark (from #1 when none)."
+args = { thread = { n = 1, type = "address" }, from = { n = 2, type = "Mark?" } }
+returns = { event = { n = 1, type = "ServerEvent" } }
+stream = true
+requires = { tool = "gateway:read" }
+
+[calls.grant]
+doc = "A fresh client grant before the old one expires (review I17e)."
+args = {}
+returns = { grant = { n = 1, type = "bytes" }, expires_ms = { n = 2, type = "time" } }
+requires = { tool = "gateway:attach" }
+
+[errors.gateway_too_many_subs]
+doc = "A connection holds a bounded number of subscriptions."
+message = "at most {max} subscriptions per connection"
+next = "close subscriptions you no longer draw"
+fields = { max = { n = 1, type = "u32" } }
+
+[errors.gateway_already_attached]
+doc = "Attach is once per connection."
+message = "this connection is already attached"
+next = "attach once per connection"
+
+[errors.gateway_not_attached]
+doc = "Remote events ride the attach stream."
+message = "attach first"
+next = "open the attach stream before firing remote events"
+
+[errors.gateway_unknown_remote]
+doc = "The remote is not in the schema."
+message = "no such remote"
+next = "check the remote's name in server/services/schema"
+
+[errors.gateway_wrong_direction]
+doc = "The remote does not go that way."
+message = "this remote does not go that way"
+next = "check the remote's kind and direction in server/services/schema"
+
+[errors.gateway_no_handler]
+doc = "No service answers the remote."
+message = "nothing on the server answers this remote"
+next = "the service that answers it is not running; check /plugin or server.log"
+
+[errors.gateway_not_granted]
+doc = "The grant lacks the remote's tool."
+message = "the grant does not allow this remote"
+next = "ask for a grant that names this tool"
+
+[errors.prompt_answered]
+doc = "First answer wins."
+message = "someone answered this prompt first"
+next = "nothing to do: the prompt is closed for every client"
+
+[errors.prompt_expired]
+doc = "The prompt timed out."
+message = "this prompt timed out"
+next = "nothing to do: the prompt is closed for every client"
+
+[errors.prompt_unknown]
+doc = "No open prompt at that address."
+message = "no open prompt there"
+next = "nothing to do: the prompt is closed for every client"
+
+[remotes.answer_prompt]
+doc = "A person answers a prompt. The first answer wins."
+kind = "function"
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string" } }
+returns = { won = { n = 1, type = "bool" } }
+requires = { tool = "prompt:answer" }
+rate = "20/s"
+
+[remotes.presence]
+doc = "Where a client is looking and whether its person is typing. May drop or coalesce."
+kind = "unreliable"
+direction = "client-to-server"
+args = { focus = { n = 1, type = "address?" }, typing = { n = 2, type = "bool" }, name = { n = 3, type = "string?" } }
+requires = { tool = "gateway:presence" }
+rate = "10/s"
+coalesce = "latest"

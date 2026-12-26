@@ -1,5 +1,6 @@
-// @h7/sdk: the TypeScript client of H7 0.6.0.
+// @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
+export { type Clock, realClock, type Timer } from "./clock.js"
 export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
@@ -23,7 +24,24 @@ export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
 export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus } from "./wire/dialer.js"
 export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
+export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
 export { type ConnectOptions, H7Client, SDK_VERSION } from "./client/client.js"
 export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
+export {
+  ACTIONS,
+  type ActionId,
+  type ActionInfo,
+  actionCapability,
+  actionInfo,
+  availableActions,
+  bindKeys,
+  type CapabilitySet,
+  isActionId,
+  type KeyBindings,
+  type KeyConflict,
+} from "./client/actions.js"
+// Client parity: warnings and tolerant readers (the client decides how to show a warning).
+export * as read from "./client/tolerant.js"
+export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
