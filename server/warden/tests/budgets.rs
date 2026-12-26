@@ -151,11 +151,20 @@ fn rows() -> Vec<Row> {
             want: Err(Refusal::Concurrency(2)),
         },
         Row {
-            name: "a plain envelope takes no child slot",
+            name: "a plain envelope is not refused by full child slots",
             levels: vec![(1, kids(1))],
             prior: vec![Admit(&[1], SpawnChild, 0)],
             chain: &[1],
             charge: Use,
+            now_ms: 0,
+            want: Ok(()),
+        },
+        Row {
+            name: "a plain envelope takes no child slot",
+            levels: vec![(1, kids(1))],
+            prior: vec![Admit(&[1], Use, 0)],
+            chain: &[1],
+            charge: SpawnChild,
             now_ms: 0,
             want: Ok(()),
         },
@@ -175,6 +184,42 @@ fn rows() -> Vec<Row> {
             chain: &[1, 2],
             charge: Use,
             now_ms: 0,
+            want: Err(Refusal::TokenBudget),
+        },
+        Row {
+            name: "tokens are charged at every level, so a child's own cap holds",
+            levels: vec![(1, none), (2, tokens(50))],
+            prior: vec![Tokens(&[1, 2], 50)],
+            chain: &[1, 2],
+            charge: Use,
+            now_ms: 0,
+            want: Err(Refusal::TokenBudget),
+        },
+        Row {
+            name: "a spawn takes a slot at every level",
+            levels: vec![(1, kids(5)), (2, kids(1))],
+            prior: vec![Admit(&[1, 2], SpawnChild, 0)],
+            chain: &[1, 2],
+            charge: SpawnChild,
+            now_ms: 0,
+            want: Err(Refusal::Concurrency(1)),
+        },
+        Row {
+            name: "the wall clock starts at every level",
+            levels: vec![(1, none), (2, wall(100))],
+            prior: vec![Admit(&[1, 2], Use, 0)],
+            chain: &[1, 2],
+            charge: Use,
+            now_ms: 100,
+            want: Err(Refusal::WallBudget),
+        },
+        Row {
+            name: "levels are checked root first",
+            levels: vec![(1, tokens(10)), (2, wall(100))],
+            prior: vec![Admit(&[1, 2], Use, 0), Tokens(&[1, 2], 10)],
+            chain: &[1, 2],
+            charge: Use,
+            now_ms: 100,
             want: Err(Refusal::TokenBudget),
         },
         Row {
@@ -205,23 +250,33 @@ fn rows() -> Vec<Row> {
             want: Err(Refusal::Concurrency(1)),
         },
         Row {
-            name: "every cap at once: tokens refuse first",
+            name: "every cap out at once: tokens refuse first",
             levels: vec![(1, caps(Some(1), Some(10), Some(1)))],
-            prior: vec![Admit(&[1], Use, 0), Tokens(&[1], 1)],
+            prior: vec![Admit(&[1], SpawnChild, 0), Tokens(&[1], 1)],
             chain: &[1],
-            charge: Use,
-            now_ms: 1,
+            charge: SpawnChild,
+            now_ms: 10,
             want: Err(Refusal::TokenBudget),
+        },
+        Row {
+            name: "wall and slots out at once: wall refuses first",
+            levels: vec![(1, caps(None, Some(10), Some(1)))],
+            prior: vec![Admit(&[1], SpawnChild, 0)],
+            chain: &[1],
+            charge: SpawnChild,
+            now_ms: 10,
+            want: Err(Refusal::WallBudget),
         },
     ]
 }
 
-/// Every row runs behind `&dyn Budgets`, the way the Warden holds it.
-#[test]
-fn admit() {
+/// The `admit` contract every `Budgets` implementation must pass. Each row
+/// gets a fresh budget from `make` and runs behind `&dyn Budgets`, the way
+/// the Warden holds it. A durable implementation reuses this as is.
+fn admit_contract(make: impl Fn() -> Box<dyn Budgets>) {
     for row in rows() {
-        let memory = MemoryBudgets::new();
-        let b: &dyn Budgets = &memory;
+        let made = make();
+        let b: &dyn Budgets = made.as_ref();
         let chain = |ids: &[u8]| -> Vec<BudgetLevel> {
             ids.iter()
                 .map(|id| {
@@ -246,6 +301,11 @@ fn admit() {
             row.name
         );
     }
+}
+
+#[test]
+fn admit() {
+    admit_contract(|| Box::new(MemoryBudgets::new()));
 }
 
 #[test]
