@@ -379,9 +379,9 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                         file: file.clone(),
                         name: name.clone(),
                         code: code_of(name, e),
-                        message: e.message.clone(),
-                        next: e.next.clone(),
-                        doc: e.doc.clone(),
+                        message: prose(&e.message),
+                        next: prose(&e.next),
+                        doc: prose(&e.doc),
                         service: None,
                         details: None,
                     });
@@ -406,6 +406,15 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
     } else {
         Err(diags)
     }
+}
+
+/// Schema prose (docs, error messages and next steps) with every line break
+/// as `\n`. A lone CR, U+2028 or U+2029 would otherwise end a `//` comment
+/// in TS, a `--` comment in Luau or a Markdown table row early (the rest of
+/// the line then reads as code), and rustc refuses a bare CR in a doc comment.
+pub fn prose(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
 }
 
 fn code_of(name: &str, e: &ErrorDef) -> String {
@@ -455,7 +464,7 @@ fn lower_service(
         name: h.name.clone(),
         key: h.key.clone(),
         version: h.version.clone(),
-        doc: h.doc.clone(),
+        doc: prose(&h.doc),
         messages: Vec::new(),
         enums: Vec::new(),
         calls: Vec::new(),
@@ -471,7 +480,7 @@ fn lower_service(
             name.clone(),
             Origin::Type,
             name,
-            t.doc.clone(),
+            prose(&t.doc),
             fields,
         );
     }
@@ -488,7 +497,7 @@ fn lower_service(
         s.enums.push(Enum {
             full: format!("{}.{name}", package(key)),
             name: name.clone(),
-            doc: e.doc.clone(),
+            doc: prose(&e.doc),
             values,
             reserved: Vec::new(),
         });
@@ -522,7 +531,7 @@ fn lower_service(
         );
         s.calls.push(Call {
             name: name.clone(),
-            doc: c.doc.clone(),
+            doc: prose(&c.doc),
             request,
             reply,
             requires: requires(key, name, &c.requires),
@@ -545,12 +554,12 @@ fn lower_service(
             message.clone(),
             Origin::Event,
             name,
-            e.doc.clone(),
+            prose(&e.doc),
             fields,
         );
         s.events.push(Event {
             name: name.clone(),
-            doc: e.doc.clone(),
+            doc: prose(&e.doc),
             message,
             visibility: e.visibility,
             log: e.log,
@@ -600,7 +609,7 @@ fn lower_service(
             args.clone(),
             Origin::RemoteArgs,
             name,
-            r.doc.clone(),
+            prose(&r.doc),
             fields,
         );
         let reply = if r.kind == RemoteKind::Function {
@@ -620,7 +629,7 @@ fn lower_service(
         };
         s.remotes.push(Remote {
             name: name.clone(),
-            doc: r.doc.clone(),
+            doc: prose(&r.doc),
             kind: r.kind,
             direction,
             args,
@@ -644,7 +653,7 @@ fn lower_service(
             message.clone(),
             Origin::Node,
             name,
-            n.doc.clone(),
+            prose(&n.doc),
             fields,
         );
         if let Some(view) = &view {
@@ -659,7 +668,7 @@ fn lower_service(
         }
         s.nodes.push(Node {
             name: name.clone(),
-            doc: n.doc.clone(),
+            doc: prose(&n.doc),
             path: n.path.clone(),
             visibility: n.visibility,
             children: n.children.clone(),
@@ -671,8 +680,8 @@ fn lower_service(
         s.actions.push(Action {
             name: name.clone(),
             id: format!("{key}.{name}"),
-            label: a.label.clone(),
-            doc: a.doc.clone(),
+            label: prose(&a.label),
+            doc: prose(&a.doc),
         });
     }
     for (name, e) in &f.errors {
@@ -700,9 +709,9 @@ fn lower_service(
             file: file.to_string(),
             name: name.clone(),
             code,
-            message: e.message.clone(),
-            next: e.next.clone(),
-            doc: e.doc.clone(),
+            message: prose(&e.message),
+            next: prose(&e.next),
+            doc: prose(&e.doc),
             service: Some(key.to_string()),
             details,
         });
@@ -752,7 +761,7 @@ fn lower_fields(
                 name: name.clone(),
                 n: f.n,
                 ty,
-                doc: f.doc.clone(),
+                doc: prose(&f.doc),
                 secret: f.secret,
                 visibility: None,
                 coalesce: false,
@@ -778,7 +787,7 @@ fn lower_props(
                 name: name.clone(),
                 n: p.n,
                 ty,
-                doc: p.doc.clone(),
+                doc: prose(&p.doc),
                 secret: false,
                 visibility: Some(p.visibility),
                 coalesce: p.coalesce,

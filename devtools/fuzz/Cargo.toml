@@ -13,6 +13,7 @@ h7-fuzz-targets = { path = "../h7-fuzz-targets" }
 # The kernel_* targets include server/kernel/fuzz/checks.rs, which the
 # kernel's own tests (tests/hostile_input_props.rs) share.
 h7-kernel = { path = "../../server/kernel" }
+h7-services-gen = { path = "../../server/services/gen" }
 libfuzzer-sys = "0.4"
 serde_json = "1"
 # The trace_* targets include server/trace/tests/props/mod.rs, which
@@ -199,6 +200,27 @@ bench = false
 [[bin]]
 name = "acp_lines"
 path = "fuzz_targets/acp_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_grammar"
+path = "fuzz_targets/services_gen_grammar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_schema"
+path = "fuzz_targets/services_gen_schema.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "services_gen_lock"
+path = "fuzz_targets/services_gen_lock.rs"
 test = false
 doc = false
 bench = false

@@ -99,3 +99,24 @@ cargo +nightly fuzz run kernel_<name> devtools/fuzz/seeds/kernel_<name> --fuzz-d
 
 A kernel crash reproducer goes in `regressions/kernel_<name>/`, which
 the fuzz job replays; the fix gets a test only for the rule it broke.
+
+## h7-services-gen
+
+`services_gen_grammar` (field types, rates, error-message placeholders),
+`services_gen_schema` (one schema file as TOML through lower, validate,
+lock and every emitter: a schema that validates must generate) and
+`services_gen_lock` (`fields.lock` text) call the generator directly and
+have no seeds in h7-fuzz-targets. Seed `services_gen_schema` with the
+sample schema:
+
+```
+mkdir -p /tmp/sg && cp server/services/gen/tests/fixtures/sample/*.toml /tmp/sg/
+cargo +nightly fuzz run services_gen_schema /tmp/sg --fuzz-dir devtools/fuzz
+```
+
+The same checks run as property tests in
+`server/services/gen/tests/gen_props.rs` (a few cases on every PR, the
+pipeline oracle only at night). The nightly fuzz rotation picks the
+three targets up from the `[[bin]]` list like any other. For a crash,
+fix the bug and add a test for the rule it broke (a row in `tests/validate.rs`, `tests/ir.rs` or `tests/lock.rs`), not a
+replay of the crashing input.

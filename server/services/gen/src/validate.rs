@@ -12,6 +12,8 @@ use crate::model::{RemoteKind, Visibility};
 use crate::types::{Scalar, TypeRef};
 
 const MAX_FIELD: u32 = 536_870_911;
+/// Protobuf enum numbers are int32.
+const MAX_ENUM_VALUE: u32 = 2_147_483_647;
 const PROTOBUF_RESERVED: std::ops::RangeInclusive<u32> = 19_000..=19_999;
 const RESERVED_FIELD_NAMES: &[&str] = &["self", "super", "crate", "Self"];
 const ERROR_FIELD_BANNED: &[&str] = &["source", "backtrace"];
@@ -29,6 +31,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
         service(ir, s, &mut d);
     }
     cycles(ir, &mut d);
+    import_cycles(ir, &mut d);
     actions(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
@@ -194,6 +197,13 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
                 "error names are snake_case",
             ));
         }
+        if e.name.to_upper_camel_case() == "Self" {
+            d.push(Diag::new(
+                f,
+                format!("errors.{}", e.name),
+                "`self` becomes the error variant `Self`, a Rust keyword; pick another name",
+            ));
+        }
         if e.name.to_upper_camel_case() == "Other" {
             d.push(Diag::new(
                 f,
@@ -284,6 +294,13 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                 "type names are PascalCase",
             ));
         }
+        if m.name == "Self" {
+            d.push(Diag::new(
+                f,
+                format!("types.{}", m.name),
+                "`Self` is a Rust keyword; pick another name",
+            ));
+        }
     }
     for e in &s.enums {
         if !is_pascal(&e.name) {
@@ -291,6 +308,13 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                 f,
                 format!("enums.{}", e.name),
                 "enum names are PascalCase",
+            ));
+        }
+        if e.name == "Self" {
+            d.push(Diag::new(
+                f,
+                format!("enums.{}", e.name),
+                "`Self` is a Rust keyword; pick another name",
             ));
         }
         let mut numbers = BTreeSet::new();
@@ -304,6 +328,16 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     f,
                     at.clone(),
                     "0 is reserved for unspecified; start at 1",
+                ));
+            }
+            if v.n > MAX_ENUM_VALUE {
+                d.push(Diag::new(
+                    f,
+                    at.clone(),
+                    format!(
+                        "number {} is above 2147483647, the largest Protobuf enum number",
+                        v.n
+                    ),
                 ));
             }
             if v.name == "unspecified" {
@@ -355,6 +389,14 @@ fn service(ir: &Ir, s: &Service, d: &mut Vec<Diag>) {
                     f,
                     format!("{table}.{name}"),
                     format!("{table} names are snake_case"),
+                ));
+            }
+            // A method or function name: not even a raw identifier (`r#self`) works.
+            if RESERVED_FIELD_NAMES.contains(&name) {
+                d.push(Diag::new(
+                    f,
+                    format!("{table}.{name}"),
+                    format!("`{name}` is a Rust keyword with no raw form; pick another name"),
                 ));
             }
         }
@@ -581,6 +623,24 @@ fn fields(ir: &Ir, file: &str, m: &Message, d: &mut Vec<Diag>) {
             ));
         }
         resolve(ir, file, &at, &fl.ty.ty, d);
+        // prost-derive writes a `get_<name>` accessor for a map of enums and
+        // panics on `get_r#type`.
+        if let TypeRef::Map(inner) = &fl.ty.ty
+            && let TypeRef::Named { service, name } = inner.as_ref()
+            && ir
+                .enum_(service.as_deref().unwrap_or_default(), name)
+                .is_some()
+            && rust_ident(&fl.name) != fl.name
+        {
+            d.push(Diag::new(
+                file,
+                at.clone(),
+                format!(
+                    "`{}` is a Rust keyword, and prost cannot name a map of enums with one; pick another name",
+                    fl.name
+                ),
+            ));
+        }
     }
     pascal_unique(
         file,
@@ -811,6 +871,63 @@ fn luau_types_unique(ir: &Ir, d: &mut Vec<Diag>) {
                 None => {
                     seen.insert(flat, (s.key.as_str(), here));
                 }
+            }
+        }
+    }
+}
+
+/// The service a field's type names, inside any list or map.
+fn named_service(t: &TypeRef) -> Option<&str> {
+    match t {
+        TypeRef::Named { service, .. } => service.as_deref(),
+        TypeRef::List(i) | TypeRef::Map(i) => named_service(i),
+        TypeRef::Scalar(_) => None,
+    }
+}
+
+/// Each service's `.proto` imports every service its fields name, and
+/// Protobuf refuses an import cycle. So services may not name each other's
+/// types, directly or through others. Each edge on a cycle is reported at
+/// the first field that makes it.
+fn import_cycles(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut edges: BTreeMap<&str, BTreeMap<&str, String>> = BTreeMap::new();
+    for s in &ir.services {
+        let out = edges.entry(s.key.as_str()).or_default();
+        for m in &s.messages {
+            for f in &m.fields {
+                if let Some(k) = named_service(&f.ty.ty)
+                    && k != s.key
+                    && ir.service(k).is_some()
+                {
+                    out.entry(k)
+                        .or_insert_with(|| format!("{}.{}", m.schema_path(), f.name));
+                }
+            }
+        }
+    }
+    let reaches = |from: &str, to: &str| {
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![from];
+        while let Some(k) = stack.pop() {
+            if k == to {
+                return true;
+            }
+            if seen.insert(k) {
+                stack.extend(edges.get(k).into_iter().flat_map(|e| e.keys().copied()));
+            }
+        }
+        false
+    };
+    for s in &ir.services {
+        for (k, at) in edges.get(s.key.as_str()).into_iter().flatten() {
+            if reaches(k, &s.key) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    format!(
+                        "names a type of `{k}`, which names this service's types back (directly or through others); Protobuf imports cannot cycle: move the shared types into one service"
+                    ),
+                ));
             }
         }
     }

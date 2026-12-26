@@ -63,13 +63,6 @@ fn removing_a_field_retires_its_number() {
 }
 
 #[test]
-fn numbers_are_never_reused() {
-    let d = lock::check(&ir_of("[types.A.fields]\nx = { n = 1, type = \"string\" }\nz = { n = 2, type = \"string?\" }\n"), &v1()).unwrap_err();
-    assert_eq!(d[0].path, "types.A.fields.z");
-    assert!(d[0].message.contains("was used by `y`"), "{}", d[0]);
-}
-
-#[test]
 fn renumbering_is_refused() {
     let d = lock::check(
         &ir_of(
@@ -131,18 +124,6 @@ fn removed_messages_keep_their_numbers() {
 }
 
 #[test]
-fn enums_are_locked_too() {
-    let l1 = lock::check(
-        &ir_of("[enums.E]\nvalues = { a = 1, b = 2 }\n"),
-        &Lock::default(),
-    )
-    .unwrap();
-    let d = lock::check(&ir_of("[enums.E]\nvalues = { a = 1, c = 2 }\n"), &l1).unwrap_err();
-    assert_eq!(d[0].path, "enums.E.values.c");
-    assert!(d[0].message.contains("used by `b`"), "{}", d[0]);
-}
-
-#[test]
 fn the_lock_round_trips_as_toml() {
     let l = v1();
     let text = lock::render(&l).unwrap();
@@ -164,52 +145,6 @@ fn the_sample_lock_is_current() {
     );
     let on_disk = lock::read(&common::fixtures().join("sample/fields.lock")).unwrap();
     assert_eq!(lock::check(&ir, &on_disk).unwrap(), on_disk);
-}
-
-const MERGED: &str = "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, w = 3 }\nretired = { z = 3 }\ntypes = { x = \"string\", w = \"string?\", z = \"string?\" }\n";
-
-#[test]
-fn a_lock_that_reuses_a_number_is_refused() {
-    let bad = lock::parse("fields.lock", MERGED).unwrap();
-    let schema =
-        "[types.A.fields]\nx = { n = 1, type = \"string\" }\nw = { n = 3, type = \"string?\" }\n";
-    let d = lock::check(&ir_of(schema), &bad).unwrap_err();
-    assert_eq!(d.len(), 1, "{d:?}");
-    assert_eq!(d[0].file, "fields.lock");
-    assert_eq!(d[0].path, "messages.h7.svc.t.A");
-    assert!(
-        d[0].message
-            .contains("number 3 is held by `w` and retired `z`"),
-        "{}",
-        d[0]
-    );
-}
-
-#[test]
-fn a_name_both_live_and_retired_is_refused() {
-    let bad = lock::parse(
-        "fields.lock",
-        "[enums.\"h7.svc.t.E\"]\nlive = { a = 1 }\nretired = { a = 2 }\n",
-    )
-    .unwrap();
-    let d = lock::check(&ir_of("[enums.E]\nvalues = { a = 1 }\n"), &bad).unwrap_err();
-    assert_eq!(d[0].path, "enums.h7.svc.t.E");
-    assert!(
-        d[0].message.contains("`a` is both live and retired"),
-        "{}",
-        d[0]
-    );
-}
-
-#[test]
-fn a_message_field_without_a_type_is_refused() {
-    let bad = lock::parse(
-        "fields.lock",
-        "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, y = 2 }\ntypes = { x = \"string\" }\n",
-    )
-    .unwrap();
-    let d = lock::check(&ir_of(V1), &bad).unwrap_err();
-    assert!(d[0].message.contains("`y` has no type"), "{}", d[0]);
 }
 
 #[test]
@@ -250,4 +185,119 @@ fn an_unknown_lock_key_is_a_toml_error() {
         matches!(e, h7_services_gen::error::GenError::Toml { .. }),
         "{e:?}"
     );
+}
+
+/// Each row: schema versions locked in turn, then one that takes a number
+/// an earlier version used. The refusal names the field that takes it.
+#[test]
+fn a_retired_number_is_never_reused() {
+    let rows: [(&[&str], &str, &str, &str); 4] = [
+        (
+            &[V1],
+            "[types.A.fields]\nx = { n = 1, type = \"string\" }\nz = { n = 2, type = \"string?\" }\n",
+            "types.A.fields.z",
+            "was used by `y`",
+        ),
+        (
+            &[V1, ""],
+            "[types.A.fields]\nq = { n = 1, type = \"string\" }\n",
+            "types.A.fields.q",
+            "was used by `x`",
+        ),
+        (
+            &["[enums.E]\nvalues = { a = 1, b = 2 }\n"],
+            "[enums.E]\nvalues = { a = 1, c = 2 }\n",
+            "enums.E.values.c",
+            "was used by `b`",
+        ),
+        (
+            &["[enums.E]\nvalues = { a = 1 }\n", ""],
+            "[enums.E]\nvalues = { c = 1 }\n",
+            "enums.E.values.c",
+            "was used by `a`",
+        ),
+    ];
+    for (history, reuse, path, phrase) in rows {
+        let mut l = Lock::default();
+        for v in history {
+            l = lock::check(&ir_of(v), &l).unwrap();
+        }
+        let d = lock::check(&ir_of(reuse), &l).unwrap_err();
+        assert!(
+            d.iter()
+                .any(|x| x.path == path && x.message.contains(phrase)),
+            "{path}: {d:#?}"
+        );
+    }
+}
+
+/// A field naming the type keeps its type text (`x: Foo`) while its wire
+/// type would change from a message to a varint, so the switch itself is
+/// refused.
+#[test]
+fn a_name_never_switches_between_message_and_enum() {
+    let ty = "[types.Foo.fields]\na = { n = 1, type = \"string\" }\n";
+    let en = "[enums.Foo]\nvalues = { one = 1 }\n";
+    let holder = "[types.A.fields]\nx = { n = 1, type = \"Foo\" }\n";
+    for (from, to, path, phrase) in [
+        (ty, en, "enums.Foo", "was a message"),
+        (en, ty, "types.Foo.fields", "was an enum"),
+    ] {
+        let l1 = lock::check(&ir_of(&format!("{from}{holder}")), &Lock::default()).unwrap();
+        let d = lock::check(&ir_of(&format!("{to}{holder}")), &l1).unwrap_err();
+        assert!(
+            d.iter()
+                .any(|x| x.path == path && x.message.contains(phrase)),
+            "{from} -> {to}: {d:#?}"
+        );
+    }
+}
+
+/// A lock broken by a bad merge or a hand edit is refused before the schema
+/// is read: trusting it could hand out a number again. Each row: lock text,
+/// schema, the lock entry named, and why.
+#[test]
+fn a_broken_lock_is_refused() {
+    let rows = [
+        (
+            "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, w = 3 }\nretired = { z = 3 }\ntypes = { x = \"string\", w = \"string?\", z = \"string?\" }\n",
+            "[types.A.fields]\nx = { n = 1, type = \"string\" }\nw = { n = 3, type = \"string?\" }\n",
+            "messages.h7.svc.t.A",
+            "number 3 is held by `w` and retired `z`",
+        ),
+        (
+            "[enums.\"h7.svc.t.E\"]\nlive = { a = 1 }\nretired = { a = 2 }\n",
+            "[enums.E]\nvalues = { a = 1 }\n",
+            "enums.h7.svc.t.E",
+            "`a` is both live and retired",
+        ),
+        (
+            "[messages.\"h7.svc.t.A\"]\nlive = { x = 1, y = 2 }\ntypes = { x = \"string\" }\n",
+            V1,
+            "messages.h7.svc.t.A",
+            "`y` has no type",
+        ),
+        // A deleted number line leaves its type behind.
+        (
+            "[messages.\"h7.svc.t.A\"]\ntypes = { x = \"u32\" }\n",
+            "[types.A.fields]\nz = { n = 1, type = \"string?\" }\n",
+            "messages.h7.svc.t.A",
+            "`x` has a type but no number",
+        ),
+        (
+            "[messages.\"h7.svc.t.Foo\"]\n[enums.\"h7.svc.t.Foo\"]\n",
+            "",
+            "messages.h7.svc.t.Foo",
+            "both a message and an enum",
+        ),
+    ];
+    for (text, schema, path, phrase) in rows {
+        let bad = lock::parse("fields.lock", text).unwrap();
+        let d = lock::check(&ir_of(schema), &bad).unwrap_err();
+        assert!(
+            d.iter()
+                .any(|x| x.file == "fields.lock" && x.path == path && x.message.contains(phrase)),
+            "{phrase}: {d:#?}"
+        );
+    }
 }
