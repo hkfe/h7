@@ -144,7 +144,11 @@ async fn heat_runs_the_named_backend_and_records_inputs() {
     .await
     .unwrap();
     assert_eq!(factory.inputs.lock().unwrap().as_slice(), ["user:hi"]);
-    assert!(store.kinds(&thread()).contains(&m::USER_MESSAGE.to_string()));
+    assert!(
+        store
+            .kinds(&thread())
+            .contains(&m::USER_MESSAGE.to_string())
+    );
     hot.stop(Duration::from_millis(10)).await.unwrap();
 }
 
