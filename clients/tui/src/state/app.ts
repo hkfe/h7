@@ -3690,6 +3690,9 @@ export class App {
     }
     if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
     if (key.name === "backspace") return list.backspace()
+    // A digit with no filter typed highlights that choice (Enter answers); other characters filter.
+    const n = key.name === "char" && key.char && /^[1-9]$/.test(key.char) && !list.filter ? Number(key.char) : 0
+    if (n > 0 && n <= list.choices.length) return list.moveBy(n - 1 - list.selected)
     if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
     if (key.name !== "enter") return
     const result = list.enter()
