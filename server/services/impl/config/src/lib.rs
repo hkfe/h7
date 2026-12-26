@@ -63,8 +63,14 @@ const DEVICES: &[&str] = &["con", "prn", "aux", "nul"];
 /// then a-z, 0-9 and `-`, at most 40, and not a Windows device name.
 fn valid_plugin(name: &str) -> bool {
     let b = name.as_bytes();
-    let shaped = matches!(b.first(), Some(c) if c.is_ascii_lowercase()) && b.len() <= 40 && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-    let device = DEVICES.contains(&name) || (b.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && b[3].is_ascii_digit());
+    let shaped = matches!(b.first(), Some(c) if c.is_ascii_lowercase())
+        && b.len() <= 40
+        && b.iter()
+            .all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    let device = DEVICES.contains(&name)
+        || (b.len() == 4
+            && (name.starts_with("com") || name.starts_with("lpt"))
+            && b[3].is_ascii_digit());
     shaped && !device
 }
 
@@ -85,7 +91,12 @@ pub struct Configuration {
 
 impl Configuration {
     pub fn new(config: Arc<h7_config::Config>, home: PathBuf, store: Arc<Store>) -> Configuration {
-        Configuration { config, home, store, write: Mutex::new(()) }
+        Configuration {
+            config,
+            home,
+            store,
+            write: Mutex::new(()),
+        }
     }
 
     fn settings_file(&self, plugin: &str) -> Result<PathBuf, ConfigError> {
@@ -100,16 +111,26 @@ impl Configuration {
         let bytes = match tokio::fs::read(file).await {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(ConfigError::Other(internal(format!("{}: {e}", file.display())))),
+            Err(e) => {
+                return Err(ConfigError::Other(internal(format!(
+                    "{}: {e}",
+                    file.display()
+                ))));
+            }
         };
         let rev = rev_of(&bytes);
-        let text = String::from_utf8(bytes).map_err(|_| bad(format!("{} is not UTF-8", file.display())))?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| bad(format!("{} is not UTF-8", file.display())))?;
         Ok((text, rev))
     }
 }
 
 impl ConfigService<CallCtx> for Configuration {
-    fn get<'a>(&'a self, _ctx: &'a CallCtx, _req: c::GetRequest) -> rt::BoxFuture<'a, Result<c::GetReply, ConfigError>> {
+    fn get<'a>(
+        &'a self,
+        _ctx: &'a CallCtx,
+        _req: c::GetRequest,
+    ) -> rt::BoxFuture<'a, Result<c::GetReply, ConfigError>> {
         Box::pin(async move {
             let l = self.config.limits();
             let i = self.config.isolation();
@@ -125,25 +146,47 @@ impl ConfigService<CallCtx> for Configuration {
                     log_size_mb: l.log_size_mb,
                     log_files: l.log_files,
                 }),
-                isolation: Some(c::IsolationInfo { default: i.default.to_string(), swarm_workers: i.swarm_workers.to_string(), max: i.max.to_string() }),
-                origins: KEYS.iter().map(|k| c::KeyOrigin { key: (*k).to_owned(), source: source_text(&self.config.origin(k)) }).collect(),
+                isolation: Some(c::IsolationInfo {
+                    default: i.default.to_string(),
+                    swarm_workers: i.swarm_workers.to_string(),
+                    max: i.max.to_string(),
+                }),
+                origins: KEYS
+                    .iter()
+                    .map(|k| c::KeyOrigin {
+                        key: (*k).to_owned(),
+                        source: source_text(&self.config.origin(k)),
+                    })
+                    .collect(),
             })
         })
     }
 
-    fn plugin_settings<'a>(&'a self, ctx: &'a CallCtx, req: c::PluginSettingsRequest) -> rt::BoxFuture<'a, Result<c::PluginSettingsReply, ConfigError>> {
+    fn plugin_settings<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::PluginSettingsRequest,
+    ) -> rt::BoxFuture<'a, Result<c::PluginSettingsReply, ConfigError>> {
         Box::pin(async move {
             let file = self.settings_file(&req.plugin)?;
             // The schema: a caller below I0 reads only its own plugin's.
             if ctx.runs_as().level() > 0 && ctx.plugin_name() != Some(req.plugin.as_str()) {
-                return Err(ConfigError::Other(denied(format!("{} may read only its own plugin's settings, not those of {}", ctx.caller(), req.plugin))));
+                return Err(ConfigError::Other(denied(format!(
+                    "{} may read only its own plugin's settings, not those of {}",
+                    ctx.caller(),
+                    req.plugin
+                ))));
             }
             let (values_toml, rev) = self.current(&file).await?;
             Ok(c::PluginSettingsReply { values_toml, rev })
         })
     }
 
-    fn save_plugin_settings<'a>(&'a self, ctx: &'a CallCtx, req: c::SavePluginSettingsRequest) -> rt::BoxFuture<'a, Result<c::SavePluginSettingsReply, ConfigError>> {
+    fn save_plugin_settings<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: c::SavePluginSettingsRequest,
+    ) -> rt::BoxFuture<'a, Result<c::SavePluginSettingsReply, ConfigError>> {
         Box::pin(async move {
             let file = self.settings_file(&req.plugin)?;
             let _one_writer = self.write.lock().await;
@@ -152,7 +195,9 @@ impl ConfigService<CallCtx> for Configuration {
             if rev != req.rev {
                 return Err(ConfigError::ConfigStale { plugin: req.plugin });
             }
-            req.values_toml.parse::<toml::Table>().map_err(|e| bad(e.to_string()))?;
+            req.values_toml
+                .parse::<toml::Table>()
+                .map_err(|e| bad(e.to_string()))?;
             let bytes = req.values_toml.into_bytes();
             let rev = rev_of(&bytes);
             let at = file.clone();
@@ -165,8 +210,21 @@ impl ConfigService<CallCtx> for Configuration {
             .await
             .map_err(|e| ConfigError::Other(internal(format!("saving {}: {e}", file.display()))))?
             .map_err(|e| ConfigError::Other(internal(format!("{}: {e}", file.display()))))?;
-            let ev = c::PluginSettingsSavedEvent { plugin: req.plugin, rev: rev.clone() };
-            append_event(&self.store, ctx.service(), ctx.caller(), "config.plugin_settings_saved", &ev, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(ConfigError::Other)?;
+            let ev = c::PluginSettingsSavedEvent {
+                plugin: req.plugin,
+                rev: rev.clone(),
+            };
+            append_event(
+                &self.store,
+                ctx.service(),
+                ctx.caller(),
+                "config.plugin_settings_saved",
+                &ev,
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(ConfigError::Other)?;
             Ok(c::SavePluginSettingsReply { rev })
         })
     }
@@ -177,7 +235,12 @@ impl Hosted for Configuration {
         "config"
     }
 
-    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         config::dispatch(self, ctx, method, args)
     }
 }
