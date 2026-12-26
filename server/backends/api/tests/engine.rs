@@ -101,7 +101,7 @@ fn push_then_silence(mock: &MockHttpClient, events: Vec<Value>) {
     mock.push_response(response);
 }
 
-fn bodies(mock: &MockHttpClient) -> Vec<Value> {
+fn sent_bodies(mock: &MockHttpClient) -> Vec<Value> {
     mock.requests().iter().map(|r| r.json()).collect()
 }
 
@@ -206,7 +206,7 @@ async fn a_turn_streams_text_and_ends_with_usage_and_cost() {
     }
     engine.send(user("more")).await.unwrap();
     turn(&mut events).await;
-    let sent = bodies(&mock);
+    let sent = sent_bodies(&mock);
     assert_eq!(sent[0]["model"], MODEL);
     let second = sent[1]["messages"].as_array().unwrap();
     assert_eq!(second.len(), 3, "user, assistant, user");
@@ -337,7 +337,7 @@ async fn a_tool_call_waits_for_its_result_and_sends_it_back() {
             ..
         })
     ));
-    let sent = bodies(&mock);
+    let sent = sent_bodies(&mock);
     let last = sent[1]["messages"]
         .as_array()
         .unwrap()
@@ -358,7 +358,7 @@ async fn an_invalid_tool_input_is_answered_with_an_error_at_once() {
     engine.send(user("read")).await.unwrap();
     let bodies = turn(&mut events).await;
     assert!(has_code(&bodies, api_codes::API_TOOL_INPUT), "{bodies:?}");
-    let sent = bodies(&mock);
+    let sent = sent_bodies(&mock);
     let last = sent[1]["messages"]
         .as_array()
         .unwrap()
@@ -383,7 +383,7 @@ async fn a_paused_turn_is_continued_with_its_server_tool_blocks() {
     let (engine, mut events) = spawn(instant(&mock), None);
     engine.send(user("search")).await.unwrap();
     turn(&mut events).await;
-    let sent = bodies(&mock);
+    let sent = sent_bodies(&mock);
     assert_eq!(sent.len(), 2, "pause_turn sends the conversation again");
     let kept = &sent[1]["messages"][1]["content"][0];
     assert_eq!(kept["type"], "server_tool_use");
@@ -433,7 +433,10 @@ async fn stop_returns_the_conversation_and_a_new_engine_continues_it() {
     let (engine, mut events) = spawn(instant(&again), Some(&history));
     engine.send(user("again")).await.unwrap();
     turn(&mut events).await;
-    assert_eq!(bodies(&again)[0]["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        sent_bodies(&again)[0]["messages"].as_array().unwrap().len(),
+        3
+    );
 }
 
 #[test]
