@@ -26,7 +26,7 @@ criterion = { workspace = true }
 h7-store = { path = ".", features = ["testing"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 # For a `cfg(shuttle)` model of the syncer; not built otherwise.
 [target.'cfg(shuttle)'.dev-dependencies]
