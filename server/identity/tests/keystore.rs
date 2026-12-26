@@ -85,6 +85,40 @@ fn key_names() {
     }
 }
 
+/// Every entry point refuses a bad name, and a refusal writes nothing.
+#[test]
+fn every_entry_point_refuses_bad_names_and_writes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let store = KeyStore::open(home.path());
+    let key = Keypair::from_seed(KeyKind::Node, &[7; 32]);
+    for name in ["../x", "a/b", "con"] {
+        let results = [
+            ("path", store.path(KeyKind::Node, name).map(|_| ())),
+            ("load", store.load(KeyKind::Node, name).map(|_| ())),
+            (
+                "load_or_create",
+                store.load_or_create(KeyKind::Node, name).map(|_| ()),
+            ),
+            ("save", store.save(&key, name)),
+        ];
+        for (entry, result) in results {
+            assert!(
+                matches!(result, Err(IdentityError::BadName(_))),
+                "{entry}({name:?}) was not refused"
+            );
+        }
+    }
+    assert!(
+        !store.root().exists(),
+        "a refused name wrote under the key store"
+    );
+    assert_eq!(
+        std::fs::read_dir(home.path()).unwrap().count(),
+        0,
+        "a refused name wrote outside the key store"
+    );
+}
+
 /// A key file of the wrong length is a coded error, and creating the key
 /// never overwrites it.
 #[test]

@@ -149,3 +149,46 @@ fn weak_public_keys_are_refused() {
         assert_eq!(parse(&real.to_bytes()).unwrap(), real, "{name}: real key");
     }
 }
+
+/// Malformed encodings of a real key are refused, never read as some
+/// other key.
+#[test]
+fn malformed_public_key_encodings_are_refused() {
+    let hex = node().public().to_hex();
+    let der = node().public().spki_der().unwrap();
+    let upper = hex.to_uppercase();
+    let non_hex = format!("zz{}", &hex[2..]);
+    let long = format!("{hex}00");
+    let short = hex[..62].to_owned();
+    let non_ascii = format!("\u{e9}{}", &hex[2..]);
+    for (name, text) in [
+        ("upper-case hex", upper.as_str()),
+        ("non-hex", non_hex.as_str()),
+        ("too long", long.as_str()),
+        ("one byte short", short.as_str()),
+        ("non-ASCII", non_ascii.as_str()),
+        ("empty", ""),
+    ] {
+        assert!(
+            matches!(PublicKey::from_hex(text), Err(IdentityError::BadPublicKey)),
+            "hex {name}: accepted"
+        );
+    }
+    let der_short = der[..der.len() - 1].to_vec();
+    let mut der_long = der.clone();
+    der_long.push(0);
+    for (name, bytes) in [
+        ("empty", &[][..]),
+        ("empty sequence", &[0x30, 0x00][..]),
+        ("one byte short", der_short.as_slice()),
+        ("trailing byte", der_long.as_slice()),
+    ] {
+        assert!(
+            matches!(
+                PublicKey::from_spki_der(bytes),
+                Err(IdentityError::BadPublicKey)
+            ),
+            "der {name}: accepted"
+        );
+    }
+}

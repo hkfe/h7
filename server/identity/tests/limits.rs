@@ -291,6 +291,47 @@ fn meet_results() {
     }
 }
 
+/// Which tool names a `Tools` value lets through.
+#[test]
+fn tools_allow() {
+    let none: [&str; 0] = [];
+    let rows: &[(&str, Tools, &str, bool)] = &[
+        ("every tool allows any name", Tools::All, "Anything", true),
+        (
+            "a named tool is allowed",
+            Tools::only(["Read", "Bash"]),
+            "Bash",
+            true,
+        ),
+        (
+            "an unnamed tool is refused",
+            Tools::only(["Read", "Bash"]),
+            "Write",
+            false,
+        ),
+        ("names match exactly", Tools::only(["Read"]), "read", false),
+        ("no names allow nothing", Tools::only(none), "Read", false),
+    ];
+    for (name, tools, tool, want) in rows {
+        assert_eq!(tools.allows(tool), *want, "{name}");
+    }
+}
+
+/// The folder string the grant and the jail use: segments joined by
+/// `/`, empty for the workspace root.
+#[test]
+fn subdir_path_joins_segments_with_slashes() {
+    for (subdir, want) in [
+        ("", ""),
+        ("a", "a"),
+        ("a/x", "a/x"),
+        ("src/deep/er", "src/deep/er"),
+    ] {
+        let ws = WorkspaceScope::new(HANDLE, subdir, false).unwrap();
+        assert_eq!(ws.subdir_path(), want, "{subdir:?}");
+    }
+}
+
 // ---------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------
