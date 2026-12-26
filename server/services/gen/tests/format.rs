@@ -63,7 +63,7 @@ fn the_readme_examples_parse_lower_and_validate() {
 }
 
 #[test]
-fn the_real_lock_starts_empty() {
-    let text = std::fs::read_to_string(schema_dir().join("fields.lock")).unwrap();
-    assert!(toml::from_str::<toml::Table>(&text).unwrap().is_empty());
+fn the_real_schema_matches_its_lock() {
+    let dir = schema_dir();
+    h7_services_gen::build::load_checked(&dir, &dir.join("fields.lock")).unwrap();
 }
