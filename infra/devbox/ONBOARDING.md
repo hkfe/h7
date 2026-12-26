@@ -1,5 +1,10 @@
 # Devbox onboarding
 
+> **Manual testing only (26 December 2026).** The devbox is for the
+> owner's manual testing. Agents and CI never submit jobs to it. The test
+> gate is GitHub `ci`; see
+> [docs/contributing/testing.md](../../docs/contributing/testing.md).
+
 The devbox is `h7-devbox`, an Azure VM (32 cores, 128 GB, NixOS) that
 builds and tests H7 for you. You send it a command over Tailscale and
 the output streams back:

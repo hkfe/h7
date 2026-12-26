@@ -180,9 +180,13 @@ impl<H: LineHandler> StreamParser for Lines<H> {
     }
 }
 
-/// One backend: how its output is parsed. Plan 6B adds how it runs.
+/// One backend: what its backend.toml declares and how its output is
+/// parsed. Plan 6B adds how it runs.
 pub trait Backend: Send + Sync {
-    fn id(&self) -> &str;
+    fn manifest(&self) -> &crate::BackendManifest;
+    fn id(&self) -> &str {
+        &self.manifest().backend.id
+    }
     /// A parser for one session's output; `None` for a backend whose
     /// events come from an SDK stream instead of bytes (the API backend).
     fn parser(&self, options: &ParserOptions) -> Option<Box<dyn StreamParser>>;

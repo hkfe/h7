@@ -1,0 +1,50 @@
+#:schema ./schema.json
+# HTTP to hosts the grant names (tool "net:<host>"). Never follows a
+# redirect itself. Secret headers are parked (spec 8).
+[service]
+name = "Net"
+key = "net"
+version = "1.0.0"
+doc = "HTTP requests to allowed hosts."
+
+[types.Header]
+doc = "One HTTP header."
+fields = { name = { n = 1, type = "string" }, value = { n = 2, type = "string" } }
+
+[calls.request]
+doc = "Sends one HTTP request; the body is cut at max_bytes (default and maximum 4 MiB)."
+returns = { status = { n = 1, type = "u32" }, headers = { n = 2, type = "list<Header>" }, body = { n = 3, type = "bytes" }, truncated = { n = 4, type = "bool" } }
+requires = { tool = "net:request" }
+errors = ["h7/net_host_not_allowed", "h7/net_private_address", "h7/net_bad_url", "h7/net_failed"]
+
+[calls.request.args]
+method = { n = 1, type = "string" }
+url = { n = 2, type = "string" }
+headers = { n = 3, type = "list<Header>", doc = "Logged with the call: use the vault for secrets." }
+body = { n = 4, type = "bytes?" }
+timeout_ms = { n = 5, type = "u32?" }
+max_bytes = { n = 6, type = "u64?" }
+
+[errors.net_host_not_allowed]
+doc = "The grant does not name this host."
+message = "connecting to {host} is not allowed"
+next = "ask for the net:<host> permission"
+fields = { host = { n = 1, type = "string" } }
+
+[errors.net_private_address]
+doc = "Only a grant that names the host itself (net:<host>) reaches a loopback, private, link-local or metadata address; an all-tools grant never does."
+message = "{host} is not a public address"
+next = "ask for the net:<host> permission by name"
+fields = { host = { n = 1, type = "string" } }
+
+[errors.net_bad_url]
+doc = "Not an http or https URL with a host. url has its userinfo and query removed."
+message = "{url} is not an http(s) URL"
+next = "use a full http:// or https:// URL"
+fields = { url = { n = 1, type = "string" } }
+
+[errors.net_failed]
+doc = "The request failed before an answer came. url has its userinfo and query removed."
+message = "{url}: {why}"
+next = "check the address and the network, then try again"
+fields = { url = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
