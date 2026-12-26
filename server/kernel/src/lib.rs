@@ -51,3 +51,4 @@ pub use error::{ActorFault, KernelError, SendError};
 pub use letter::{Body, Letter};
 pub use router::Router;
 pub use runtime::{Kernel, KernelConfig, KernelStats, Presence, SpanHook};
+pub use timer::Timer;

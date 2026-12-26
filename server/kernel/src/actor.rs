@@ -3,6 +3,7 @@
 //! letter, rebuilds it with `start` after a failure, and drops it on park.
 //! The kernel never looks inside a behaviour (spec 3).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 
 use ractor::ActorRef;
@@ -168,12 +169,14 @@ impl Ctx {
 /// restarts in place, parks or stops.
 pub(crate) struct Scope {
     timers: Mutex<Vec<AbortHandle>>,
+    /// Bumped by every `cancel_all`: a timer set before it belongs to an
+    /// earlier behaviour (its panic report must not restart the next one).
+    generation: AtomicU64,
     /// Set once in `pre_start`; incarnation timers post to it.
     pub(crate) own: OnceLock<Own>,
 }
 
 /// Where an incarnation timer posts: the incarnation's own mailbox.
-#[allow(dead_code)] // Task 7 reads it
 pub(crate) struct Own {
     pub(crate) actor: ActorRef<Cmd>,
     pub(crate) admission: Arc<Admission>,
@@ -185,24 +188,25 @@ impl Scope {
     pub(crate) fn new() -> Scope {
         Scope {
             timers: Mutex::new(Vec::new()),
+            generation: AtomicU64::new(0),
             own: OnceLock::new(),
         }
     }
 
-    #[allow(dead_code)] // Task 7 uses it
     pub(crate) fn keep(&self, timer: AbortHandle) {
         let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
         timers.retain(|t| !t.is_finished());
         timers.push(timer);
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn cancel_all(&self) {
-        for timer in self
-            .timers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(..)
-        {
+        let mut timers = self.timers.lock().unwrap_or_else(PoisonError::into_inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        for timer in timers.drain(..) {
             timer.abort();
         }
     }
