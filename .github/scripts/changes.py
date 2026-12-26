@@ -139,6 +139,9 @@ GROUPS = {
         "install.py",
         "tools/*",
         "devtools/drift/*",
+        # The testing rules check and its tests (the test-rules job runs the
+        # check itself on every change).
+        "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",
@@ -321,6 +324,9 @@ NO_JOB = [
     # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
     # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
     "sdk/ts/*",
+    # Bench baselines (criterion medians): benches run nightly, not on pull
+    # requests, so no pull request job reads them.
+    "bench/baselines/*",
     *SPIKE,
 ]
 
