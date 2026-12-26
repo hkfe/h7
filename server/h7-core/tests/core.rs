@@ -516,6 +516,55 @@ fn a_folders_own_claude_settings_and_mcp_servers_wait_for_the_user_to_trust_it()
     assert!(!first_launch(&world, &plain).contains("--setting-sources"));
 }
 
+/// The names go in one write; when it fails the list is right all the same,
+/// and the next list does not try again.
+#[cfg(unix)]
+#[test]
+fn a_name_given_in_claude_that_cannot_be_saved_is_tried_once() {
+    use std::os::unix::fs::PermissionsExt;
+    let world = World::new();
+    let here = world.folder("here", "text.jsonl");
+    for id in ["chat-a", "chat-b"] {
+        world.stored_chat(&here, id);
+        let project = world.temp.path().join("claude/projects");
+        let file = (project.join(h7_history_key(&here))).join(format!("{id}.jsonl"));
+        let mut text = fs::read_to_string(&file).unwrap();
+        text.push_str("{\"type\":\"custom-title\",\"customTitle\":\"Given\"}\n");
+        fs::write(&file, text).unwrap();
+        (world
+            .core
+            .rename_chat_by(id, "Automatic", Some("autotitle")))
+        .unwrap();
+    }
+    let home = world.temp.path().join("h7");
+    let titles = |core: &Core| -> Vec<String> {
+        let chats = core.list_chats(Scope::Here(here.clone()));
+        chats.into_iter().map(|c| c.title).collect()
+    };
+    let automatic = || {
+        let extras = world.core.chat_extras();
+        extras.values().filter(|e| e.name.is_some()).count()
+    };
+    let allow = |mode| {
+        fs::set_permissions(&home, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    if fs::write(home.join("probe"), "").is_ok() {
+        // Root writes anywhere.
+        allow(0o700);
+        return;
+    }
+    let shown = titles(&world.core);
+    allow(0o700);
+    assert_eq!(shown, ["Given", "Given"]);
+    assert_eq!(titles(&world.core), ["Given", "Given"]);
+    assert_eq!(automatic(), 2);
+    // The next server's.
+    let next = Core::new(home, world.temp.path().join("claude"), Arc::new(ClaudeOnly)).unwrap();
+    assert_eq!(titles(&next), ["Given", "Given"]);
+    assert_eq!(automatic(), 0);
+}
+
 #[test]
 fn chats_can_be_named_and_pinned_in_h7() {
     let world = World::new();
