@@ -361,9 +361,8 @@ async fn a_reconnect_resumes_from_marks_and_sends_only_the_difference() {
                 .filter(|m| !m.is_empty())
         })
         .await;
+    // The link drops; `on_link_down` ends the session (gateway_support).
     drop(c);
-    // What the server binary does on Plan 3's link-closed event.
-    s.gw.client_gone(&a(ME));
     for _ in 0..100 {
         s.log.append(&t, "usage", usage(1)).await;
     }

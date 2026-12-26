@@ -24,7 +24,7 @@ use h7_statetree::source::{EntrySource, MemSource};
 use h7_store::log::{LogOptions, LogStore, NewEntry};
 use h7_warden::{Origin, Warden};
 use h7_wire::inbox::{Deliver, Refused};
-use h7_wire::{NodeConfig, Peer, Transport, WireError, WireNode};
+use h7_wire::{NodeConfig, Peer, PeerKind, Transport, WireError, WireNode};
 
 #[path = "../warden_support/mod.rs"]
 mod warden_support;
@@ -306,14 +306,21 @@ pub async fn serve_with(transport: Arc<dyn Transport>, listen: &str, opts: Opts)
     // The server binary's admit for client peers (Task 19); node peers
     // would go to Warden::admit_peer.
     let adm = admission.clone();
-    let node = WireNode::new(
-        NodeConfig::new(
-            a(NODE),
-            key,
-            Arc::new(move |p: &Peer| adm.admit(&p.addr, &p.key)),
-        ),
-        to_gw.clone(),
+    let mut cfg = NodeConfig::new(
+        a(NODE),
+        key,
+        Arc::new(move |p: &Peer| adm.admit(&p.addr, &p.key)),
     );
+    // A client's link went down: end its session, so its next attach (on
+    // a new connection) starts a fresh one.
+    let gone: Arc<OnceLock<Gateway>> = Arc::new(OnceLock::new());
+    let g = gone.clone();
+    cfg.on_link_down = Some(Arc::new(move |p: &Peer| {
+        if let (PeerKind::Client, Some(gw)) = (p.kind, g.get()) {
+            gw.client_gone(&p.addr);
+        }
+    }));
+    let node = WireNode::new(cfg, to_gw.clone());
     node.add_transport(transport.clone());
     let endpoint = node.listen(listen).await.unwrap();
     let _ = to_clients.node.set(node);
@@ -338,6 +345,7 @@ pub async fn serve_with(transport: Arc<dyn Transport>, listen: &str, opts: Opts)
     .unwrap();
     gw.spawn();
     let _ = to_gw.gw.set((gw.clone(), gw.classify()));
+    let _ = gone.set(gw.clone());
     Served {
         endpoint,
         transport,
