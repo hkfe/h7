@@ -215,6 +215,16 @@ impl StateTree {
                 got: value.kind_name(),
             });
         }
+        // Null is absent: clearing a prop that is not there is a same-value
+        // set. It must not bump the version or create a node with only null
+        // props (a ghost every client would then see).
+        let had = self
+            .nodes
+            .get(&key)
+            .is_some_and(|n| n.props.contains_key(def.name));
+        if !had && value.is_null() {
+            return Ok(None);
+        }
         let node = self.nodes.entry(key.clone()).or_insert_with(|| Node {
             addr: addr.clone(),
             ty,
