@@ -391,7 +391,7 @@ async fn ten_thousand_cold_threads() {
 /// record: `cargo test -p h7-store --release --test actor_store -- --ignored
 /// --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "spec 1.2 size, release build: cargo test -p h7-store --release --test actor_store -- --ignored --nocapture"]
+#[ignore = "nightly"]
 async fn a_hundred_thousand_cold_threads() {
     let (k, logs, _home, cycle) = cold_threads(100_000).await;
     let cold_ms = cycle.as_millis();
