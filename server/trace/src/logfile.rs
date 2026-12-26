@@ -145,7 +145,7 @@ impl RotatingLog {
         }
         self.start()?;
         let Some(inner) = self.inner.as_mut() else {
-            return Err(io::Error::other("server.log: not open"));
+            return Err(io::Error::other(LogFileError::NotOpen));
         };
         let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate()))
             .unwrap_or_else(|_| Err(io::Error::other(LogFileError::RotationPanicked)));
