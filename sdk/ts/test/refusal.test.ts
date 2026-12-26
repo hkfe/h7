@@ -10,7 +10,8 @@ import { H7Error } from "../src/errors"
 import { MsgIdGen } from "../src/msgid"
 import { HandshakeMsgSchema, PeerKind, type Refusal } from "../src/gen/pb/h7/wire/v1/link_pb"
 import { memPair } from "../src/wire/conn"
-import { acceptHandshake, clientHello, dialHandshake, HANDSHAKE_ADDR, MAX_VER, MIN_VER, nodeHello, REFUSAL_TEXT_MAX, versionDetail } from "../src/wire/handshake"
+import { FATAL_CODES, refusalText } from "../src/wire/dialer"
+import { acceptHandshake, clientHello, clientVersion, dialHandshake, HANDSHAKE_ADDR, MAX_VER, MIN_VER, nodeHello, REFUSAL_TEXT_MAX, versionDetail } from "../src/wire/handshake"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
 
 const gen = new MsgIdGen()
@@ -126,4 +127,44 @@ test("a client refuses a welcome below its newest version and tells the server t
   expect(msg.value.message).toContain(UPGRADE_SERVER)
   const err = (await dial.catch((e) => e)) as H7Error
   expect([err.code, err.next]).toEqual(["h7/wire_version", UPGRADE_SERVER])
+})
+
+/** How many times `part` occurs in `text`. */
+function count(text: string, part: string): number {
+  return text.split(part).length - 1
+}
+
+test("a fatal code's refusal text is its message and next as the SDK gives them", () => {
+  expect(FATAL_CODES.size).toBeGreaterThan(0)
+  for (const code of FATAL_CODES) {
+    expect(refusalText(new H7Error(code, "the message", { next: "the next step" }))).toBe("the message\nthe next step")
+    expect(refusalText(new H7Error(code, "the message"))).toBe("the message")
+  }
+})
+
+test("a code that is not fatal has no refusal text", () => {
+  for (const code of ["h7/sdk_closed", "h7/sdk_timeout", "h7/sdk_reconnected", "h7/busy"]) {
+    expect(FATAL_CODES.has(code)).toBe(false)
+    expect(refusalText(new H7Error(code, "the message", { next: "the next step" }))).toBeUndefined()
+  }
+})
+
+test("a version refusal's refusal text holds the upgrade step once", async () => {
+  const fromNode = await nodeRefusal(MAX_VER + 1, MAX_VER + 1)
+  let local: H7Error | undefined
+  try {
+    clientVersion([MIN_VER, MAX_VER], [MAX_VER + 1, MAX_VER + 1])
+  } catch (e) {
+    local = e as H7Error
+  }
+  const errors: [string, H7Error | undefined][] = [
+    ["server sentence", await dialRefusedWith(fromNode.code, fromNode.detail, fromNode.message)],
+    ["built from the detail", await dialRefusedWith("h7/wire_version", "ours=2-2;theirs=1-1")],
+    ["local check", local],
+  ]
+  for (const [row, err] of errors) {
+    if (!err) throw new Error(`${row}: no error`)
+    const text = refusalText(err) ?? ""
+    expect([row, err.next.length > 0, count(text, err.next)]).toEqual([row, true, 1])
+  }
 })
