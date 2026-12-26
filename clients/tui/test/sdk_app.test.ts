@@ -67,11 +67,11 @@ function replies(world: World): Promise<unknown>[] {
   return sent
 }
 
-/** An open prompt with two choices, once the App shows it as its pick. */
+/** An open prompt with two choices, once the App shows it as its pick (it shows once its choices come, so they go last). */
 async function openPrompt(world: World, address = `${T1}/prompt/1`, thread = T1): Promise<string> {
+  world.gw.set(address, "Prompt", "status", "open", thread)
   world.gw.set(address, "Prompt", "question", "Deploy?", thread)
   world.gw.set(address, "Prompt", "choices", ["yes", "no"], thread)
-  world.gw.set(address, "Prompt", "status", "open", thread)
   await untilApp(world.app, () => world.app.picker?.kind === "pick" && world.app.picker.uiId === address)
   return address
 }
@@ -137,8 +137,8 @@ test("prompt: an answer the server refuses with an error shows its words with no
 test("prompt: a reply to a prompt the server shows closed sends nothing and shows no words", async () => {
   w = await sdkWorld()
   const p = `${T1}/prompt/1`
-  w.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
   w.gw.set(p, "Prompt", "status", "timed_out", T1)
+  w.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
   // A later prompt on the same stream: once it shows, the closed one is in the replica.
   await openPrompt(w, `${T1}/prompt/2`)
   const before = notices(w).length
