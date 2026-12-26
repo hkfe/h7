@@ -62,7 +62,7 @@ class AffectedTest(unittest.TestCase):
     def test_reverse_dependencies_are_included(self):
         self.assertEqual(
             self.check(["server/h7-history/src/lib.rs"]),
-            ["h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
+            ["fake-claude", "h7-claude", "h7-core", "h7-fuzz-targets", "h7-history", "h7-lua", "h7-server"],
         )
         # Only h7-server wires the presence provider (check-deps R11).
         self.assertEqual(self.check(["server/h7-discord/src/lib.rs"]), ["h7-discord", "h7-server"])
