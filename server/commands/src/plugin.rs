@@ -1,1 +1,175 @@
-//! `/plugin`: list, reload and read plugin logs. Plan 11b Task 6 fills this module.
+//! `/plugin`: one call to the plugins service (Plan 10) per verb, with the caller's grant.
+
+use h7_services_api::errors::CommandsError;
+use h7_services_api::pb::plugins::{
+    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo,
+    ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
+};
+use prost::Message;
+
+use crate::service::Caller;
+
+pub const USAGE: &str = "/plugin [list | install <name> [version] | update [name] | remove <name> | reload <name> | log <name> [lines]]";
+pub const LOG_LINES: u32 = 50;
+pub const MAX_LOG_LINES: u32 = 1000;
+
+/// A parsed `/plugin` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PluginVerb {
+    List,
+    Install {
+        name: String,
+        version: Option<String>,
+    },
+    Update(Option<String>),
+    Remove(String),
+    Reload(String),
+    Log {
+        name: String,
+        lines: u32,
+    },
+}
+
+// h7-lint: allow(plain-error) the error is the usage line; parse() wraps it in ParseError::Usage -> h7/command_usage
+pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
+    let verb = words.first().map(|w| w.to_ascii_lowercase());
+    match (verb.as_deref(), &words[words.len().min(1)..]) {
+        (None, _) | (Some("list"), []) => Ok(PluginVerb::List),
+        (Some("install"), [name]) => Ok(PluginVerb::Install {
+            name: name.to_string(),
+            version: None,
+        }),
+        (Some("install"), [name, v]) => Ok(PluginVerb::Install {
+            name: name.to_string(),
+            version: Some(v.to_string()),
+        }),
+        (Some("update"), []) => Ok(PluginVerb::Update(None)),
+        (Some("update"), [name]) => Ok(PluginVerb::Update(Some(name.to_string()))),
+        (Some("remove"), [name]) => Ok(PluginVerb::Remove(name.to_string())),
+        (Some("reload"), [name]) => Ok(PluginVerb::Reload(name.to_string())),
+        (Some("log"), [name]) => Ok(PluginVerb::Log {
+            name: name.to_string(),
+            lines: LOG_LINES,
+        }),
+        (Some("log"), [name, n]) => match n.parse::<u32>() {
+            Ok(0) | Err(_) => Err(USAGE),
+            Ok(n) => Ok(PluginVerb::Log {
+                name: name.to_string(),
+                lines: n.min(MAX_LOG_LINES),
+            }),
+        },
+        _ => Err(USAGE),
+    }
+}
+
+fn decode<M: Message + Default>(bytes: &[u8], method: &str) -> Result<M, CommandsError> {
+    M::decode(bytes).map_err(|_| CommandsError::CommandFailed {
+        what: format!("plugins.{method}"),
+    })
+}
+
+async fn call<C: Caller + ?Sized, M: Message + Default>(
+    caller: &C,
+    method: &str,
+    args: impl Message,
+) -> Result<M, CommandsError> {
+    let bytes = caller
+        .call("plugins", method, args.encode_to_vec())
+        .await
+        .map_err(CommandsError::Other)?;
+    decode(&bytes, method)
+}
+
+/// Plugin-authored text as plain text: control characters (ANSI escapes included) become spaces,
+/// so a plugin cannot drive the client terminal (spec 10: replies are plain text).
+pub fn plain(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
+    let base = format!("{:name_w$}  {}  {:status_w$}", p.name, p.version, p.status);
+    if p.code.is_empty() {
+        base.trim_end().to_string()
+    } else {
+        format!("{base}  {}", p.code)
+    }
+}
+
+/// Plugins as aligned rows: name, version, status, last error code.
+pub fn table(plugins: &[PluginInfo]) -> String {
+    if plugins.is_empty() {
+        return "no plugins installed".to_string();
+    }
+    let name_w = plugins
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let status_w = plugins
+        .iter()
+        .map(|p| p.status.chars().count())
+        .max()
+        .unwrap_or(0);
+    plugins
+        .iter()
+        .map(|p| row(p, name_w, status_w))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Runs one verb and returns the text to show.
+pub async fn run<C: Caller + ?Sized>(
+    verb: PluginVerb,
+    caller: &C,
+) -> Result<String, CommandsError> {
+    match verb {
+        PluginVerb::List => {
+            let r: ListReply = call(caller, "list", ListRequest {}).await?;
+            Ok(table(&r.plugins))
+        }
+        PluginVerb::Install { name, version } => {
+            let r: InstallReply = call(
+                caller,
+                "install",
+                InstallRequest {
+                    name: name.clone(),
+                    version,
+                },
+            )
+            .await?;
+            Ok(format!("{name} {} installed", r.version))
+        }
+        PluginVerb::Update(name) => {
+            let r: UpdateReply = call(caller, "update", UpdateRequest { name }).await?;
+            Ok(if r.updated.is_empty() {
+                "everything is up to date".to_string()
+            } else {
+                format!("updated: {}", r.updated.join(", "))
+            })
+        }
+        PluginVerb::Remove(name) => {
+            let _: RemoveReply =
+                call(caller, "remove", RemoveRequest { name: name.clone() }).await?;
+            Ok(format!("{name} removed"))
+        }
+        PluginVerb::Reload(name) => {
+            let _: ReloadReply =
+                call(caller, "reload", ReloadRequest { name: name.clone() }).await?;
+            Ok(format!("{name} reloaded"))
+        }
+        PluginVerb::Log { name, lines } => {
+            let r: LogReply = call(caller, "log", LogRequest { name: name.clone() }).await?;
+            if r.lines.is_empty() {
+                return Ok(format!("{name} has logged nothing"));
+            }
+            let start = r.lines.len().saturating_sub(lines as usize);
+            Ok(r.lines[start..]
+                .iter()
+                .map(|l| format!("{}  {}  {}", l.at, plain(&l.level), plain(&l.text)))
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+    }
+}

@@ -1,6 +1,10 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
 // summary, log, first-wins prompts, presence, other services' calls, and
 // server-to-client remotes, over TestPeer. Not exported from "@h7/client".
+//
+// Its refusals use the real gateway's codes, messages and next steps
+// (server/gateway/src/error.rs), listed in GATEWAY_REFUSALS; a test checks
+// them against that file so the fake cannot drift from the server.
 
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 
@@ -36,6 +40,18 @@ interface Logged { seq: bigint; kind: string; actor: string; payload: Uint8Array
 const types = generatedNodeTypes()
 const ZERO = new Uint8Array(32)
 
+/** The real gateway's refusals this fake sends: code, message (Rust's Display text) and next step, as server/gateway/src/error.rs has them. */
+export const GATEWAY_REFUSALS = {
+  answered: { code: "h7/prompt_answered", message: () => "someone answered this prompt first", next: "nothing to do: the prompt is closed for every client" },
+  expired: { code: "h7/prompt_expired", message: () => "this prompt timed out", next: "nothing to do: the prompt is closed for every client" },
+  unknownPrompt: { code: "h7/prompt_unknown", message: (p: string) => `no open prompt ${p}`, next: "nothing to do: the prompt is closed for every client" },
+  unknownRemote: { code: "h7/gateway_unknown_remote", message: (r: string) => `no remote ${r}`, next: "check the remote's name in server/services/schema" },
+  noHandler: { code: "h7/gateway_no_handler", message: (r: string) => `nothing on the server answers remote ${r}`, next: "the service that answers it is not running; check /plugin or server.log" },
+  alreadyAttached: { code: "h7/gateway_already_attached", message: () => "this connection is already attached", next: "attach once per connection" },
+  grant: { code: "h7/gateway_grant", message: (why: string) => `cannot make a grant: ${why}`, next: "the gateway could not mint the client grant; check server.log" },
+} as const satisfies Record<string, { code: string; message: (arg: string) => string; next: string }>
+type Refusal = (typeof GATEWAY_REFUSALS)[keyof typeof GATEWAY_REFUSALS]
+
 /** A pattern like "thread/**" or "h7://you/laptop/thread/1/**" against an address. */
 function matches(node: Address, pattern: string, address: string): boolean {
   const full = pattern.startsWith("h7://") ? pattern : `${node}/${pattern}`
@@ -62,11 +78,15 @@ export class FakeGateway {
   holdAttach = false
   /** Tree patterns refused with a code (the stream closes with it). */
   readonly refuseTrees = new Map<string, string>()
+  /** Summary patterns refused with a code (the stream closes with it). */
+  readonly refuseSummaries = new Map<string, string>()
+  /** Log threads refused with a code (the stream closes with it). */
+  readonly refuseLogs = new Map<string, string>()
   /** Send nothing on a newly opened log until the next append. */
   holdLogs = false
   /** The grant's life, from attach or a grant call. */
   grantTtlMs = 3_600_000
-  /** How many of the next grant calls fail (h7/internal). */
+  /** How many of the next grant calls fail (h7/gateway_grant). */
   failGrants = 0
   /** Grant calls answered, failed ones too. */
   grants = 0
@@ -77,6 +97,9 @@ export class FakeGateway {
   private readonly handlers = new Map<string, CallHandler>()
   private readonly streams = new Map<string, Stream>()
   private readonly closedPrompts = new Set<string>()
+  private readonly expiredPrompts = new Set<string>()
+  /** The next answer_prompt call fails with this error, once. */
+  answerFailure: { code: string; message: string; next?: string } | undefined
 
   private constructor(
     readonly peer: TestPeer,
@@ -107,6 +130,16 @@ export class FakeGateway {
     if (n && n.props.size === 0) this.nodes.delete(node)
     const delta: DeltaInit = { set: this.propDelta(node, type, prop, value, srcThread) }
     this.publish(node, srcThread, delta)
+  }
+
+  /** Sets a property of a node type this client's schema does not have (a newer server's), by property number. */
+  setUnknown(node: string, type: string, prop: number, value: Prop, srcThread?: string): void {
+    this.publish(node, srcThread, { set: { node, nodeType: type, prop, srcSeq: 0n, value: toPbValue(value), ...(srcThread ? { srcThread } : {}) } })
+  }
+
+  /** The prompt times out: answers to it get h7/prompt_expired. */
+  expirePrompt(prompt: string): void {
+    this.expiredPrompts.add(prompt)
   }
 
   remove(node: string, type: string, srcThread?: string): void {
@@ -199,12 +232,12 @@ export class FakeGateway {
       this.grants++
       if (this.failGrants > 0) {
         this.failGrants--
-        return this.fail(env, "h7/internal", "the grant failed")
+        return this.refuse(env, GATEWAY_REFUSALS.grant, "the keyring is locked")
       }
       return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(this.clock.now() + this.grantTtlMs) })))
     }
     const h = this.handlers.get(`${service}.${method}`)
-    if (!h) return this.fail(env, "h7/gateway_no_handler", `no handler for ${service}.${method}`)
+    if (!h) return this.refuse(env, GATEWAY_REFUSALS.noHandler, `${service}.${method}`)
     try {
       this.ok(env, await h(call.args, env.from))
     } catch (e) {
@@ -217,7 +250,7 @@ export class FakeGateway {
     if (method in this.opens) this.opens[method as keyof typeof this.opens]++
     this.opened.fire(method)
     if (method === "attach") {
-      const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach") ? "h7/gateway_already_attached" : undefined)
+      const refused = this.refuseAttach.shift() ?? ([...this.streams.values()].some((s) => s.kind === "attach") ? GATEWAY_REFUSALS.alreadyAttached.code : undefined)
       if (refused) return this.close(env, refused, "attach refused")
       this.attaches++
       const s: Stream = { kind: "attach", open: env }
@@ -233,11 +266,15 @@ export class FakeGateway {
       this.sendTree(s, req.resume && req.rules === this.rules ? req.marks : undefined)
     } else if (method === "summary") {
       const req = fromBinary(SummaryRequestSchema, args)
+      const refused = this.refuseSummaries.get(req.pattern)
+      if (refused) return this.close(env, refused, `pattern ${req.pattern} refused`)
       const s: Stream = { kind: "summary", open: env, pattern: req.pattern }
       this.streams.set(key, s)
       this.sendSummary(s)
     } else if (method === "log") {
       const req = fromBinary(LogRequestSchema, args)
+      const refused = this.refuseLogs.get(req.thread)
+      if (refused) return this.close(env, refused, `log ${req.thread} refused`)
       const s: Stream = { kind: "log", open: env, thread: req.thread }
       this.streams.set(key, s)
       const after = req.from?.seq ?? 0n
@@ -288,9 +325,16 @@ export class FakeGateway {
   }
 
   private onFunctionRemote(env: Envelope, name: string, args: Uint8Array): void {
-    if (name !== "gateway.answer_prompt") return this.fail(env, "h7/gateway_unknown_remote", name)
+    if (name !== "gateway.answer_prompt") return this.refuse(env, GATEWAY_REFUSALS.unknownRemote, name)
     const req = fromBinary(AnswerPromptRemoteSchema, args)
-    if (!this.nodes.has(req.prompt) || this.closedPrompts.has(req.prompt)) return this.fail(env, "h7/prompt_answered", "someone answered this prompt first")
+    const failure = this.answerFailure
+    if (failure) {
+      this.answerFailure = undefined
+      return this.fail(env, failure.code, failure.message, failure.next ?? "")
+    }
+    if (this.closedPrompts.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.answered, req.prompt)
+    if (this.expiredPrompts.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.expired, req.prompt)
+    if (!this.nodes.has(req.prompt)) return this.refuse(env, GATEWAY_REFUSALS.unknownPrompt, req.prompt)
     this.closedPrompts.add(req.prompt)
     this.answers.push({ prompt: req.prompt, answer: req.answer, from: env.from.toString() })
     this.ok(env, toBinary(AnswerPromptRemoteReplySchema, create(AnswerPromptRemoteReplySchema, { won: true })))
@@ -313,7 +357,11 @@ export class FakeGateway {
     this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "ok", value: body } })))
   }
 
-  private fail(env: Envelope, code: string, message: string): void {
-    this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "error", value: { code, message, next: "", cause: "", details: new Uint8Array() } } })))
+  private refuse(env: Envelope, r: Refusal, arg: string): void {
+    this.fail(env, r.code, r.message(arg), r.next)
+  }
+
+  private fail(env: Envelope, code: string, message: string, next = ""): void {
+    this.peer.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result: { case: "error", value: { code, message, next, cause: "", details: new Uint8Array() } } })))
   }
 }

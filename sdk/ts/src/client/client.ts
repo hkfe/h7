@@ -31,8 +31,10 @@ import { type WireConfig, wireConfig } from "../wire/config.js"
 import { Dialer, type DialFn, FATAL_CODES, type LinkStatus } from "../wire/dialer.js"
 import type { Signer } from "../wire/keys.js"
 import { dialWs } from "../wire/ws.js"
+import { Capabilities } from "./caps.js"
 import { Rpc, type StreamHandle } from "./rpc.js"
 import { LogSub, SummarySub, TreeSub } from "./streams.js"
+import { Warnings } from "./warnings.js"
 
 export const SDK_VERSION = "0.6.0"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
@@ -80,10 +82,20 @@ export interface ConnectOptions {
   clock?: Clock
 }
 
-/** An error as a gateway Failure, for the failures signal. */
-function failureOf(e: H7Error, prefix?: string): Failure {
-  return create(FailureSchema, { code: e.code, message: prefix ? `${prefix}: ${e.message}` : e.message, next: e.next, retryAfterMs: BigInt(e.retryAfterMs ?? 0) })
+/** An error as a gateway Failure, for the failures signal. The server's code, message and next step pass through unchanged. */
+function failureOf(e: H7Error): Failure {
+  return create(FailureSchema, { code: e.code, message: e.message, next: e.next, retryAfterMs: BigInt(e.retryAfterMs ?? 0) })
 }
+
+/** Gateway codes for a prompt that is closed for every client: the answer lost, it is not an error. */
+const PROMPT_CLOSED: ReadonlySet<string> = new Set(["h7/prompt_answered", "h7/prompt_expired", "h7/prompt_unknown"])
+
+/**
+ * The outcome of answerPrompt. `won: false` carries the gateway's own code,
+ * message and next step (another client answered first, the prompt timed
+ * out, or it is no longer open), so a client shows the server's words.
+ */
+export type PromptAnswer = { won: true } | { won: false; code: string; message: string; next: string }
 
 type Sub = { kind: "tree"; sub: TreeSub } | { kind: "summary"; sub: SummarySub } | { kind: "log"; sub: LogSub }
 
@@ -95,6 +107,9 @@ export class H7Client {
   readonly gone = new Signal<H7Error>()
   readonly transport: Rpc
   readonly types: NodeTypes = generatedNodeTypes()
+  /** Fires with the server's capabilities on each connection (a redial may reach a newer server). */
+  readonly capabilitiesChanged = new Signal<Capabilities>()
+  private caps: Capabilities = Capabilities.from([])
   private readonly dialer: Dialer
   private readonly subs = new Set<Sub>()
   private readonly handles = new Map<Sub, StreamHandle>()
@@ -153,10 +168,13 @@ export class H7Client {
       for (const sub of this.subs) if (sub.kind === "log") sub.sub.isLive = false
       if (s === "down") this.transport.reconnected()
     })
-    this.dialer.gone.connect((e) => {
-      this.transport.close(e)
-      this.gone.fire(e)
+    // Before onConnected, so the attach and the subs see this server's list.
+    this.dialer.connected.connect(({ peer }) => {
+      this.caps = Capabilities.from(peer.offered)
+      this.capabilitiesChanged.fire(this.caps)
     })
+    // The dialer gave up (redials used up, or a refusal no redial fixes, such as a newer server's wire version).
+    this.dialer.gone.connect((e) => void this.shutdown(e))
   }
 
   static async connect(opts: ConnectOptions): Promise<H7Client> {
@@ -200,8 +218,18 @@ export class H7Client {
     return this.opts.client.nodeAddress()
   }
 
+  /**
+   * The features the server listed in its hello reply (client parity, design
+   * section 4): show only listed features. Empty before the first connection.
+   */
+  get capabilities(): Capabilities {
+    return this.caps
+  }
+
   tree(pattern: string): TreeSub {
-    const entry: Sub = { kind: "tree", sub: new TreeSub(pattern, new Replica(this.types), () => this.drop(entry)) }
+    // Each sub has its own Warnings: a full resync of one replica resets only its own.
+    const warnings = new Warnings()
+    const entry: Sub = { kind: "tree", sub: new TreeSub(pattern, new Replica(this.types, warnings), warnings, () => this.drop(entry)) }
     this.add(entry)
     return entry.sub
   }
@@ -218,13 +246,16 @@ export class H7Client {
     return entry.sub
   }
 
-  async answerPrompt(prompt: string, answer: string): Promise<boolean> {
+  /** First answer wins (spec 9.3). A closed prompt is `won: false` with the server's reason; other errors throw. */
+  async answerPrompt(prompt: string, answer: string): Promise<PromptAnswer> {
     const body = toBinary(AnswerPromptRemoteSchema, create(AnswerPromptRemoteSchema, { prompt, answer }))
     try {
       const reply = await this.transport.invoke("gateway", "answer_prompt", body)
-      return fromBinary(AnswerPromptRemoteReplySchema, reply).won
+      if (fromBinary(AnswerPromptRemoteReplySchema, reply).won) return { won: true }
+      // A reply that says lost without a reason: the server sent no words to show.
+      return { won: false, code: "h7/prompt_answered", message: "", next: "" }
     } catch (e) {
-      if (e instanceof H7Error && (e.code === "h7/prompt_answered" || e.code === "h7/prompt_expired")) return false
+      if (e instanceof H7Error && PROMPT_CLOSED.has(e.code)) return { won: false, code: e.code, message: e.message, next: e.next }
       throw e
     }
   }
@@ -242,12 +273,28 @@ export class H7Client {
   }
 
   async close(): Promise<void> {
+    await this.stop(H7Error.sdk("h7/sdk_closed"))
+  }
+
+  /** Stops everything: no more renewals, attaches or streams; subs close and a pending TreeSub.ready rejects with `why`. */
+  private async stop(why: H7Error): Promise<void> {
     this.closing = true
     this.renewTimer?.cancel()
+    this.renewTimer = undefined
     this.wakeAttach?.()
-    for (const s of [...this.subs]) s.sub.close()
-    this.transport.close()
+    for (const s of [...this.subs]) {
+      if (s.kind === "tree") s.sub.markFailed(why)
+      s.sub.close()
+    }
+    this.transport.close(why.code === "h7/sdk_closed" ? undefined : why)
     await this.dialer.close()
+  }
+
+  /** The client gave up for good: close as close() does, then fire gone once. */
+  private async shutdown(why: H7Error): Promise<void> {
+    if (this.closing) return
+    await this.stop(why)
+    this.gone.fire(why)
   }
 
   /**
@@ -268,11 +315,10 @@ export class H7Client {
         return
       }
       if (ATTACH_FATAL.has(why.code)) {
-        await this.close()
-        this.gone.fire(why)
+        await this.shutdown(why)
         return
       }
-      this.failures.fire(failureOf(why, "attach"))
+      this.failures.fire(failureOf(why))
       if (end.got) delay = this.timing.attachRetryMs
       await this.pause(why.retryAfterMs || delay)
       delay = Math.min(delay * 2, this.timing.retryMaxMs)
@@ -394,21 +440,23 @@ export class H7Client {
         if (ev.log.head) s.sub.headMark = markFromPb(ev.log.head)
         if (ev.log.live) s.sub.isLive = true
         s.sub.batches.fire({ reset: ev.log.reset, live: ev.log.live, entries, ...(s.sub.headMark ? { head: s.sub.headMark } : {}) })
-      } else if (ev.failure && s.kind === "tree") {
-        const e = new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next, retryAfterMs: Number(ev.failure.retryAfterMs) })
-        s.sub.failed.fire(e)
-        s.sub.markFailed(e)
+      } else if (ev.failure) {
+        this.subFailed(s, new H7Error(ev.failure.code, ev.failure.message, { next: ev.failure.next, retryAfterMs: Number(ev.failure.retryAfterMs) }))
       }
     }
     const err = await h.ended
     // Not current: this client replaced or dropped the stream itself.
     const current = this.handles.get(s) === h
     if (current) this.handles.delete(s)
-    if (s.kind !== "tree" || s.sub.closed || err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
+    if (s.sub.closed || err?.code === "h7/sdk_reconnected" || err?.code === "h7/sdk_closed") return
     if (!err && !current) return
-    const why = err ?? H7Error.sdk("h7/sdk_closed", "the gateway ended the tree stream; the next attach opens it again")
-    s.sub.failed.fire(why)
-    s.sub.markFailed(why)
+    this.subFailed(s, err ?? H7Error.sdk("h7/sdk_closed", `the gateway ended the ${s.kind} stream; the next attach opens it again`))
+  }
+
+  /** A refusal or end of a sub's stream, with the server's code and message, on the sub's failed signal. */
+  private subFailed(s: Sub, e: H7Error): void {
+    s.sub.failed.fire(e)
+    if (s.kind === "tree") s.sub.markFailed(e)
   }
 
   private scheduleRenew(expiresMs: bigint): void {
@@ -433,7 +481,7 @@ export class H7Client {
       await this.renewGrant()
     } catch (e) {
       if (this.closing) return
-      this.failures.fire(failureOf(asH7(e), "grant renewal failed"))
+      this.failures.fire(failureOf(asH7(e)))
       let wait = this.renewRetry
       this.renewRetry = Math.min(this.renewRetry * 2, this.timing.retryMaxMs)
       const left = this.grantExpiresAt - this.clock.now()
