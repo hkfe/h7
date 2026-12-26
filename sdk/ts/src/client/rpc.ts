@@ -14,8 +14,7 @@ import { idHex, type MsgIdGen } from "../msgid.js"
 import { AsyncQueue } from "../queue.js"
 import { Signal } from "../signal.js"
 import { CallSchema, EventSchema, ReplySchema, type ServiceError, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
-// gateway.Busy { retry_after_ms = 1 } has the same bytes; switch to gateway_pb once Task 6 regenerates it.
-import { BusySchema } from "../gen/pb/h7/wire/v1/link_pb.js"
+import { BusySchema } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { Transport } from "../gen/transport.js"
 
 export const CLIENT_MAILBOX = 1024
@@ -34,6 +33,8 @@ export interface RpcOptions {
   busyWaitMs?: number
   /** Where an error thrown by a listen or subscribe handler goes (default Signal.onError). */
   onError?: (e: unknown) => void
+  /** Drops unacked envelopes by id or cause (hex) from the link's outbox (Dialer.withdraw). */
+  withdraw?: (ids: ReadonlySet<string>) => void
   /** The busy waits' and the limit windows' time (default realClock). */
   clock?: Clock
 }
@@ -298,9 +299,18 @@ export class Rpc implements Transport {
     }
   }
 
+  /**
+   * The connection dropped. Streams live on one connection, so they end, and
+   * their unacked opens, cancels and chunks (the attach's events too) are
+   * withdrawn: resent on the next connection, an old attach open would attach
+   * there before the new one. Calls stay: they are resent and answered.
+   */
   reconnected(): void {
+    const ids = new Set<string>(this.streams.keys())
+    if (this.attach) ids.add(idHex(this.attach))
     this.attach = undefined
     for (const s of [...this.streams.values()]) s.end(H7Error.sdk("h7/sdk_reconnected"))
+    this.o.withdraw?.(ids)
   }
 
   close(error: H7Error = H7Error.sdk("h7/sdk_closed")): void {

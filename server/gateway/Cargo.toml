@@ -29,6 +29,7 @@ h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
 h7-errors.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
 
 [lints]
