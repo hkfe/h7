@@ -76,31 +76,38 @@ fn is_mod(line: &str) -> bool {
         .any(|p| line.starts_with(p))
 }
 
-/// Every hit in `text` as (line number, rule name). Stops at a
-/// `#[cfg(test)]` that opens an inline test module; a `#[cfg(test)]` on a
-/// single item (`#[cfg(test)] use ...`) or on a `mod x;` declaration skips
-/// only that item.
+/// Every hit in `text` as (line number, rule name). An inline
+/// `#[cfg(test)]` module is skipped up to its closing brace (other
+/// attributes may sit between the two); a `#[cfg(test)]` on a single item
+/// (`#[cfg(test)] use ...`) or on a `mod x;` declaration skips only that
+/// item.
 fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str)> {
     let lines: Vec<&str> = text.lines().collect();
     let mut found = Vec::new();
     let mut allowed_by_previous = false;
-    for (n, line) in lines.iter().enumerate() {
+    let mut n = 0;
+    while n < lines.len() {
+        let line = lines[n];
         let trimmed = line.trim_start();
         if let Some(rest) = trimmed.strip_prefix("#[cfg(test)]") {
-            let next = lines.get(n + 1).map_or("", |l| l.trim_start());
             let rest = rest.trim_start();
-            let module = if is_mod(rest) {
-                Some(rest)
-            } else if rest.is_empty() && is_mod(next) {
-                Some(next)
-            } else {
-                None
-            };
-            // An inline test module runs to the end of the file; a
-            // `mod x;` declaration is one line, and the file goes on.
-            if module.is_some_and(|m| !m.trim_end().ends_with(';')) {
-                break;
+            let mut at = n;
+            let mut module = rest;
+            if rest.is_empty() {
+                at += 1;
+                while lines
+                    .get(at)
+                    .is_some_and(|l| l.trim_start().starts_with("#["))
+                {
+                    at += 1;
+                }
+                module = lines.get(at).map_or("", |l| l.trim_start());
             }
+            n = if is_mod(module) && !module.trim_end().ends_with(';') {
+                skip_block(&lines, at)
+            } else {
+                n + 1
+            };
             // The skipped item uses up any allow mark above it.
             allowed_by_previous = false;
             continue;
@@ -115,8 +122,31 @@ fn scan(text: &str, rules: &[(&'static str, Regex)]) -> Vec<(usize, &'static str
             }
         }
         allowed_by_previous = comment && allows;
+        n += 1;
     }
     found
+}
+
+/// The index of the line after the block that opens at or after `start`.
+fn skip_block(lines: &[&str], start: usize) -> usize {
+    let mut depth = 0usize;
+    let mut opened = false;
+    for (i, line) in lines.iter().enumerate().skip(start) {
+        for ch in line.chars() {
+            match ch {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if opened && depth == 0 {
+            return i + 1;
+        }
+    }
+    lines.len()
 }
 
 fn repo_root() -> PathBuf {
@@ -313,4 +343,19 @@ fn allow_marks_and_test_modules_are_skipped() {
             "{decl}"
         );
     }
+}
+
+#[test]
+fn an_inline_test_module_is_skipped_to_its_end() {
+    let rules = rules();
+    let text = "#[cfg(test)]\n\
+                #[allow(clippy::unwrap_used)]\n\
+                mod tests {\n\
+                    fn f() -> std::io::Result<()> { Err(std::io::Error::other(\"x\")) }\n\
+                }\n\
+                fn g() -> Result<(), String> { Ok(()) }\n";
+    assert_eq!(
+        scan(text, &rules),
+        vec![(6, "Result with a text or boxed error")]
+    );
 }
