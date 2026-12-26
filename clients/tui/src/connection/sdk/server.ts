@@ -1,7 +1,7 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import { Catalog, type Changes, type ClientWarning, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, type TreeSub } from "@h7/client"
+import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
@@ -243,13 +243,7 @@ export class SdkServer implements LinkedServer {
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
         if (r.value === null) return {}
-        const node = this.node(r.ui_id)
-        const choices = node?.props.get("choices")
-        const answer = Array.isArray(choices) ? choices[r.value] : undefined
-        if (typeof answer !== "string") throw new ServerError("not_found", "that prompt is closed")
-        // First answer wins (spec 9.3): answerPrompt is false when another window won, which is nothing to report.
-        await this.client.answerPrompt(r.ui_id, answer)
-        return {}
+        return this.replyPrompt(r.ui_id, r.value)
       }
       case "server.stop":
         this.stopping = true
@@ -397,6 +391,41 @@ export class SdkServer implements LinkedServer {
       fail(new ServerError("unavailable", why))
     }
     return entry.join(attached)
+  }
+
+  /**
+   * Answers a prompt this window drew; the first answer wins (spec 9.3) and
+   * the server decides. The words are the server's: a lost answer or an error
+   * shows them once, in this window whatever thread it shows, as the answer
+   * was this window's. A prompt that is no longer open, or whose node or
+   * choice is gone, closes with no words, as the server sent none.
+   */
+  private async replyPrompt(address: string, value: number): Promise<object> {
+    const replica = this.trees.find((t) => t.replica.node(address))?.replica
+    const choices = replica?.node(address)?.props.get("choices")
+    const answer = Array.isArray(choices) ? choices[value] : undefined
+    let out: AnswerResult = { kind: "not_open", status: "" }
+    if (replica && typeof answer === "string") {
+      try {
+        out = await answerPrompt(this.client, replica, address, answer)
+      } catch (e) {
+        if (!(e instanceof H7Error)) throw e
+        this.say(address, serverText(e), "error")
+        return {}
+      }
+    }
+    if (out.kind === "answered") return {}
+    if (out.kind === "lost") this.say(address, serverText(out), "warn")
+    // Lost or no longer open: the prompt is closed for every client.
+    this.prompts.delete(address)
+    const thread = threadOf(address)
+    this.ui({ type: "ui", ui_id: address, piece: { kind: "answered", ui_id: address }, ...(thread ? { session_id: thread } : {}) })
+    return {}
+  }
+
+  /** The server's words as a notice in this window, with no thread: nothing when it sent none. */
+  private say(ui_id: string, text: string, level: "warn" | "error"): void {
+    if (text) this.ui({ type: "ui", ui_id, piece: { kind: "notice", text, level } })
   }
 
   private get threadTree(): TreeSub {
