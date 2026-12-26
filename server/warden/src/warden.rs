@@ -88,6 +88,19 @@ impl Default for WardenConfig {
 /// A sender: an address on one link (or local).
 type SenderKey = (Origin, Address);
 
+/// Who a spawn retry is remembered for: the node key a remote link
+/// proved, not the link itself, so a resend on a new connection is still
+/// charged once (decision 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum SpawnFrom {
+    Local,
+    Peer(PublicKey),
+}
+
+/// A remembered spawn: who sent it, from which address, to which address,
+/// and its id. A replay that changes any part is checked afresh.
+type SpawnKey = (SpawnFrom, Address, Address, MsgId);
+
 /// What a passed check hands the router and the receiving actor.
 #[derive(Clone, Debug)]
 pub struct Admitted {
@@ -100,20 +113,23 @@ pub struct Admitted {
     pub charge: Charge,
     /// The envelope it admitted (spawn retries are remembered by it).
     pub msg_id: MsgId,
-    /// Who sent it: spawn retries are remembered per sender.
-    sender: SenderKey,
+    /// Where a spawn is remembered (`None` for other actions).
+    spawn: Option<SpawnKey>,
 }
 
 struct Trust {
     issuers: TrustedIssuers,
     keyring: Keyring,
+    /// Bumped by every `set_trust`. A spawn admitted under an older value
+    /// is not remembered.
+    generation: u64,
 }
 
 /// The one security gate. Every envelope passes `check` before delivery.
 pub struct Warden {
     trust: RwLock<Trust>,
     cache: SenderCache<SenderKey, VerifiedGrant>,
-    spawns: Mutex<LruCache<(SenderKey, MsgId), Admitted>>,
+    spawns: Mutex<LruCache<SpawnKey, Admitted>>,
     workspaces: Arc<dyn Workspaces>,
     budgets: Arc<dyn Budgets>,
     audit: Arc<dyn AuditSink>,
@@ -130,7 +146,11 @@ impl Warden {
     ) -> Warden {
         let spawn_memory = NonZeroUsize::new(config.spawn_memory).unwrap_or(NonZeroUsize::MIN);
         Warden {
-            trust: RwLock::new(Trust { issuers, keyring }),
+            trust: RwLock::new(Trust {
+                issuers,
+                keyring,
+                generation: 0,
+            }),
             cache: SenderCache::new(config.senders, config.grants_per_sender),
             spawns: Mutex::new(LruCache::new(spawn_memory)),
             workspaces,
@@ -140,11 +160,25 @@ impl Warden {
     }
 
     /// Replaces the trusted issuers and the keyring (after a key is added
-    /// or removed). Cached grants are dropped, so a removed key stops
-    /// working at once; senders resend their full tokens.
+    /// or removed). Cached grants and remembered spawns are dropped, so a
+    /// removed key stops working at once; senders resend their full tokens.
+    ///
+    /// Invariant: nothing verified against the old trust is cached after
+    /// this returns. Both caches are cleared while the trust write guard is
+    /// held; a token is verified and cached under one read guard; a spawn
+    /// is remembered under a read guard and only if the generation is the
+    /// one its check started with. Lock order is always trust, then cache
+    /// or spawns.
     pub fn set_trust(&self, issuers: TrustedIssuers, keyring: Keyring) {
-        *self.trust.write().unwrap_or_else(PoisonError::into_inner) = Trust { issuers, keyring };
+        let mut trust = self.trust.write().unwrap_or_else(PoisonError::into_inner);
+        let generation = trust.generation.wrapping_add(1);
+        *trust = Trust {
+            issuers,
+            keyring,
+            generation,
+        };
         self.cache.retain_senders(|_| false);
+        self.spawns().clear();
     }
 
     /// Admits or refuses one envelope. Writes exactly one audit entry
@@ -194,8 +228,9 @@ impl Warden {
     pub fn release(&self, admitted: &Admitted) {
         if admitted.charge == Charge::SpawnChild {
             self.child_done(&admitted.grant);
-            self.spawns()
-                .pop(&(admitted.sender.clone(), admitted.msg_id));
+        }
+        if let Some(key) = &admitted.spawn {
+            self.spawns().pop(key);
         }
     }
 
@@ -213,17 +248,22 @@ impl Warden {
         taint: &mut Taint,
         issuer: &mut Option<String>,
     ) -> Result<Admitted, Refusal> {
+        let generation = self.trust_read().generation;
         self.bind_sender(req)?;
         let sender: SenderKey = (req.origin, req.from.clone());
-        if matches!(req.action, Action::Spawn) {
-            let remembered = self.spawns().get(&(sender.clone(), req.msg_id)).cloned();
+        let now_secs = now_ms / 1000;
+        let spawn = matches!(req.action, Action::Spawn).then(|| spawn_key(req));
+        if let Some(key) = &spawn {
+            let remembered = self.spawns().get(key).cloned();
             if let Some(first) = remembered {
                 *issuer = Some(first.grant.issuer.to_string());
                 *taint = first.taint;
+                if now_secs > first.grant.effective.expires_at {
+                    return Err(Refusal::GrantExpired);
+                }
                 return Ok(first);
             }
         }
-        let now_secs = now_ms / 1000;
         let grant = self.grant(req, &sender, now_secs)?;
         *issuer = Some(grant.issuer.to_string());
         if now_secs > grant.effective.expires_at {
@@ -272,16 +312,29 @@ impl Warden {
             paths,
             charge,
             msg_id: req.msg_id,
-            sender,
+            spawn,
         };
-        if charge == Charge::SpawnChild {
-            self.spawns()
-                .put((admitted.sender.clone(), req.msg_id), admitted.clone());
+        if let Some(key) = &admitted.spawn {
+            let trust = self.trust_read();
+            let mut spawns = self.spawns();
+            if let Some(winner) = spawns.get(key).cloned() {
+                // A concurrent check of the same spawn got there first:
+                // give back the slot this one took and return the first.
+                drop(spawns);
+                drop(trust);
+                self.child_done(&admitted.grant);
+                *issuer = Some(winner.grant.issuer.to_string());
+                *taint = winner.taint;
+                return Ok(winner);
+            }
+            if trust.generation == generation {
+                spawns.put(key.clone(), admitted.clone());
+            }
         }
         Ok(admitted)
     }
 
-    fn spawns(&self) -> MutexGuard<'_, LruCache<(SenderKey, MsgId), Admitted>> {
+    fn spawns(&self) -> MutexGuard<'_, LruCache<SpawnKey, Admitted>> {
         self.spawns.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -322,13 +375,14 @@ impl Warden {
                 if let Some(g) = self.cache.get(sender, r) {
                     return Ok(g);
                 }
-                // The trust lock is released before the cache lock is taken.
-                let verified = {
-                    let trust = self.trust_read();
-                    verify(bytes, &trust.issuers, now_secs).map_err(refusal_of)?
-                };
+                // Verified and cached under one trust read guard, so a
+                // concurrent `set_trust` cannot clear the cache in between
+                // (see `set_trust`).
+                let trust = self.trust_read();
+                let verified = verify(bytes, &trust.issuers, now_secs).map_err(refusal_of)?;
                 let verified = Arc::new(verified);
                 self.cache.insert(sender, r, Arc::clone(&verified));
+                drop(trust);
                 Ok(verified)
             }
         }
@@ -405,6 +459,14 @@ pub fn budget_chain(grant: &VerifiedGrant) -> Vec<BudgetLevel> {
             expires_ms: level.limits.expires_at.saturating_mul(1000),
         })
         .collect()
+}
+
+fn spawn_key(req: &Request<'_>) -> SpawnKey {
+    let from = match req.origin {
+        Origin::Local => SpawnFrom::Local,
+        Origin::Remote { peer, .. } => SpawnFrom::Peer(peer),
+    };
+    (from, req.from.clone(), req.to.clone(), req.msg_id)
 }
 
 /// Taint that comes from who is talking to whom.
