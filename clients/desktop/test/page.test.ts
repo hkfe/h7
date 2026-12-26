@@ -684,7 +684,7 @@ test("an agent opened from the page of all goes back to it, on its row and as it
 
 test("the usual mode is an icon alone, another says its name", async () => {
   const w = await on([])
-  expect([w.text("button.mode"), w.get("button.mode").attributes.get("aria-label")]).toEqual(["", "Mode: default"])
+  expect([w.text("button.mode"), w.get("button.mode").attributes.get("aria-label")]).toEqual(["", "Mode: normal"])
   w.mock.play("s1", { kind: "status", mode: "plan", busy: false } as Event)
   await w.settle()
   expect(w.text("button.mode")).toBe("plan mode")

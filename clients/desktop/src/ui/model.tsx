@@ -18,14 +18,14 @@ import { read, tick } from "./watch"
 /** How long the keys wait for the next list after one closed: the effort's follows the model's. */
 const NEXT_MS = 200
 
-/** `opus 5.5 high`: the thread's model and effort. Only a thread has a list of models: on the home screen it is started first. */
+/** `opus 5.5 high`: the model and effort of the thread, or on the home screen the model of the next one. Only a thread has a list of models: on the home screen it is started first. */
 export function ModelButton(props: { app: App }) {
   const { app } = props
   const { composer, models, session } = app
   const info = read(session.watch, () => session.info)
   const busy = read(composer.watch, () => composer.busy)
   const connected = read(app.watch, () => app.status === "connected")
-  const model = () => oneLine(shortModel(info()?.model))
+  const model = read(session.watch, () => oneLine(shortModel(session.model)))
   const effort = () => oneLine(info()?.effort ?? "")
   const press = async () => {
     if (models.float) return models.close()

@@ -240,7 +240,9 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 The model's button in the box opens the models plugin's own list, first the
 models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It opens
 on the one the thread runs on, which has a tick. Only a
-thread has models to list, so on the home screen it starts the thread first. The
+thread has models to list, so on the home screen it starts the thread first; until
+then it says the model the last new thread got without a choice
+(`src/state/new_model.ts`), as the server knows it only once the agent runs. The
 button runs `/model`, and so does `/model` alone in the text box. The other
 views of H7's own plugins that show here are in `src/state/surfaces.ts`, and
 floats and screens of the user's own plugins all do. Any other float or screen,

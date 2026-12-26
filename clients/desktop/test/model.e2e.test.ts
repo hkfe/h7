@@ -5,7 +5,7 @@
 // fake-claude must sit next to it.
 
 import { afterEach, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 
@@ -13,10 +13,12 @@ import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import { App } from "../src/state/app"
 import { pickList, pickModel } from "../src/state/models"
+import { keptModel } from "../src/state/new_model"
 import { type Drawn, draw } from "../src/view/node"
 import { socketTransport } from "./socket"
 
 const SERVER = process.env.H7_SERVER
+const TURN = join(import.meta.dir, "..", "..", "..", "server", "h7-claude", "tests", "fixtures", "resume.jsonl")
 const exe = process.platform === "win32" ? ".exe" : ""
 
 /** Waits longer than the unit tests do: a real process answers. */
@@ -116,4 +118,33 @@ test.skipIf(!SERVER)("/mode draws in the same float, and is closed before anyone
   expect(app.session.info?.mode).toBe("default")
   await pickModel(app)
   expect(shown(app)?.title).toBe("model")
+})
+
+test.skipIf(!SERVER)("the model Claude picks for a new thread is kept for the next, one the user chose is not", async () => {
+  const kept = new Map<string, string>()
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) } })
+  try {
+    const app = await world()
+    const { cwd } = app.session.info!
+    /** Claude runs the thread shown, as chat `n`. */
+    const runs = async (n: number) => {
+      const { session_id, chat_id } = app.session.info!
+      writeFileSync(join(cwd, "fake-claude.jsonl"), readFileSync(TURN, "utf8").replaceAll("00000000-0000-0000-0000-000000000000", `00000000-0000-0000-0000-00000000000${n}`))
+      await app.link.request({ type: "session.send", session_id, text: "go" })
+      await until(() => app.session.info?.chat_id !== chat_id, "the agent's start")
+    }
+    await app.session.startNew(cwd)
+    expect(app.session.info?.model).toBeUndefined()
+    await app.link.request({ type: "command.run", session_id: app.session.info!.session_id, cwd, name: "model", args: "haiku" })
+    await until(() => app.session.info?.model === "haiku", "the choice")
+    await runs(1)
+    expect(keptModel()).toBeUndefined()
+
+    await app.session.startNew(cwd)
+    await runs(2)
+    expect(app.session.info?.model).toBeTruthy()
+    expect(keptModel()).toEqual({ model: app.session.info!.model!, backend: "" })
+  } finally {
+    Reflect.deleteProperty(globalThis, "localStorage")
+  }
 })

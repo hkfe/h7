@@ -11,7 +11,7 @@ import { modeName } from "../src/view/words"
 const LABELS = MODES.map(modeName)
 
 test("the arrows go round, Home and End to the ends", () => {
-  expect(LABELS).toEqual(["default", "plan mode", "accept edits", "auto mode"])
+  expect(LABELS).toEqual(["normal", "plan mode", "accept edits", "auto mode"])
   expect(menuStep("ArrowDown", 0, LABELS)).toBe(1)
   expect(menuStep("ArrowDown", 3, LABELS)).toBe(0)
   expect(menuStep("ArrowUp", 0, LABELS)).toBe(3)

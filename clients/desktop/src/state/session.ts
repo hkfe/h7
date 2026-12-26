@@ -14,6 +14,7 @@ import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
+import { keepModel, keptModel } from "./new_model"
 import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { label, sameFolder, type Threads } from "./threads"
@@ -99,6 +100,12 @@ export class Session {
   /** No thread shows any more. Set by the app. */
   onLeft: (() => void) | undefined
 
+  /**
+   * The thread `startNew` made last, its agent then (empty: Claude Code),
+   * and whether its model was set before the agent ran: by the user, as an
+   * agent names its own only together with the chat's id.
+   */
+  private made: { id: string; backend: string; set: boolean } | undefined
   /** How often a thread, or the home screen, was asked for: only the last shows. */
   private asks = 0
   /** Opens without a reply yet. */
@@ -193,6 +200,9 @@ export class Session {
       await this.link.request({ type: "session.open", cwd, full: true }, (reply) => {
         this.on = reply.session.session_id
         if (n !== this.asks) return void (this.behind = true)
+        this.made = { id: reply.session.session_id, backend: reply.session.backend?.id ?? "", set: false }
+        // The user's config.toml names one.
+        if (reply.session.model) keepModel({ model: reply.session.model, backend: this.made.backend })
         this.show(reply.session, reply.transcript)
         shown = true
       })
@@ -207,6 +217,14 @@ export class Session {
     }
     if (drop === this.drops) await this.settle()
     return shown && n === this.asks
+  }
+
+  /** The model the thread shown runs on, or for a new one, there or yet to come, the one it is to get, if known. */
+  get model(): string | undefined {
+    const { info, made } = this
+    if (info && (info.model || made?.id !== info.session_id)) return info.model
+    const kept = keptModel()
+    return !info || kept?.backend === (info.backend?.id ?? "") ? kept?.model : undefined
   }
 
   /** Leaves the thread (`session.detach`) and shows the home screen; an open on its way does not show. */
@@ -628,14 +646,18 @@ export class Session {
       case "status":
         if (!live || !info) return false
         this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
+        this.noteSet(this.info)
         this.setBusy(event.busy)
         return true
       case "session_updated":
         if (!info || !newer(event.session, info)) return false
         this.info = event.session
+        this.noteSet(this.info)
         return true
       case "started":
         if (!live || !info) return false
+        // Nobody chose it, so the next new thread gets it too.
+        if (this.made?.id === info.session_id && !this.made.set && this.made.backend === (info.backend?.id ?? "")) keepModel({ model: event.model, backend: this.made.backend })
         // Claude may resume a chat under a new id: this is the one now.
         this.info = { ...info, model: event.model, chat_id: event.session_id }
         return true
@@ -651,6 +673,10 @@ export class Session {
   private addCard(card: Card) {
     const known = this.cards.some((c) => c.requestId === card.requestId)
     this.cards = known ? this.cards.map((c) => (c.requestId === card.requestId ? card : c)) : [...this.cards, card]
+  }
+
+  private noteSet({ session_id, model, chat_id }: SessionInfo) {
+    if (this.made?.id === session_id && model && !chat_id) this.made.set = true
   }
 
   private keepAgent(agent: Agent) {
