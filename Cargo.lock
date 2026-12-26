@@ -2139,8 +2139,11 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "criterion",
  "h7-errors",
+ "h7-identity",
+ "h7-kernel",
  "junction",
  "lru",
  "proptest",

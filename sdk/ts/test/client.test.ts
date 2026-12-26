@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
 import { Address } from "../src/address"
 import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS } from "../src/client/client"
@@ -6,7 +8,7 @@ import { H7Error } from "../src/errors"
 import type { Conn } from "../src/wire/conn"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
 import { type FakeClock, fakeClock } from "../src/testing/clock"
-import { FakeGateway } from "../src/testing/fake_gateway"
+import { FakeGateway, GATEWAY_REFUSALS } from "../src/testing/fake_gateway"
 
 const NODE = Address.parse("h7://you/laptop")
 const ME = NODE.child("client", "tui-1")
@@ -65,7 +67,6 @@ test("connect attaches and keeps the AttachInfo and the grant", async () => {
   const { gw, c } = await setup()
   expect(c.info.client).toBe(ME.toString())
   expect(c.grant.length).toBeGreaterThan(0)
-  expect(c.info.serverVersion).toBe("0.6.0-fake")
   expect(gw.attaches).toBe(1)
 })
 
@@ -145,34 +146,139 @@ test("a summary subscription reports counts", async () => {
   expect(sub.latest?.nodes).toBe(1n)
 })
 
-test("prompts are first-wins; presence reaches the gateway", async () => {
+test("the first answer to a prompt wins", async () => {
   const { gw, c } = await setup()
   const p = `${T1}/prompt/1`
   gw.set(p, "Prompt", "question", "ok?", T1)
-  expect(await c.answerPrompt(p, "yes")).toBe(true)
-  expect(await c.answerPrompt(p, "no")).toBe(false)
+  expect(await c.answerPrompt(p, "yes")).toEqual({ won: true })
   expect(gw.answers.map((a) => a.answer)).toEqual(["yes"])
+})
+
+test("an answer to a closed prompt loses with the gateway's code, message and next step", async () => {
+  const cases = [
+    { closeWith: "answered", refusal: GATEWAY_REFUSALS.answered },
+    { closeWith: "expired", refusal: GATEWAY_REFUSALS.expired },
+    { closeWith: "unknown", refusal: GATEWAY_REFUSALS.unknownPrompt },
+  ] as const
+  const { gw, c } = await setup()
+  for (const [i, { closeWith, refusal }] of cases.entries()) {
+    const p = `${T1}/prompt/${i}`
+    if (closeWith !== "unknown") gw.set(p, "Prompt", "question", "ok?", T1)
+    if (closeWith === "answered") await c.answerPrompt(p, "first")
+    if (closeWith === "expired") gw.expirePrompt(p)
+    expect({ closeWith, got: await c.answerPrompt(p, "late") }).toEqual({ closeWith, got: { won: false, code: refusal.code, message: refusal.message(p), next: refusal.next } })
+  }
+})
+
+test("presence reaches the gateway", async () => {
+  const { gw, c } = await setup()
   c.presence({ focus: T1, typing: true })
   await settle()
   expect(gw.presences.at(-1)).toEqual({ from: ME.toString(), focus: T1, typing: true })
 })
 
-test("other services: calls through the transport, and server-to-client remotes", async () => {
+test("a call to another service goes through the transport", async () => {
   const { gw, c } = await setup()
   gw.handle("files", "read", (args) => Uint8Array.of(args[0]! + 1))
   expect(await c.transport.call("files", "read", Uint8Array.of(4))).toEqual(Uint8Array.of(5))
+})
+
+test("a refused call rejects with the gateway's code", async () => {
+  const { c } = await setup()
+  let err: unknown
   try {
     await c.transport.call("files", "write", new Uint8Array())
-    throw new Error("resolved")
   } catch (e) {
-    expect((e as H7Error).code).toBe("h7/gateway_no_handler")
+    err = e
   }
+  expect((err as H7Error).code).toBe(GATEWAY_REFUSALS.noHandler.code)
+})
+
+test("a server-to-client remote reaches its listener", async () => {
+  const { gw, c } = await setup()
   const heard = new Promise<Uint8Array>((resolve) => c.transport.listen("thread", "delta", resolve))
   gw.remote("thread", "delta", Uint8Array.of(8))
   expect(await heard).toEqual(Uint8Array.of(8))
+})
+
+test("a Failure on the attach stream fires failures with the server's words unchanged", async () => {
+  const { gw, c } = await setup()
   const failure = c.failures.next()
   gw.failure("h7/busy", "slow down")
-  expect((await failure).code).toBe("h7/busy")
+  const f = await failure
+  expect([f.code, f.message]).toEqual(["h7/busy", "slow down"])
+})
+
+test("capabilities are the features the server listed, refreshed on each connection", async () => {
+  const gw = await gateway()
+  gw.peer.features = ["lane.v1", "busy.v1", "dedupe.v1", "catalog.v1"]
+  const { c } = await setup({}, gw)
+  expect(c.capabilities.has("catalog.v1")).toBe(true)
+  // A redial reaches a newer server that lists one more feature.
+  gw.peer.features = [...gw.peer.features, "voice.v1"]
+  const changed = c.capabilitiesChanged.next()
+  await gw.drop()
+  await redial(c, gw)
+  expect((await changed).ids).toEqual(["lane.v1", "busy.v1", "dedupe.v1", "catalog.v1", "voice.v1"])
+  expect(c.capabilities.has("voice.v1")).toBe(true)
+})
+
+test("a node type this client does not know raises an unknown_node warning on the tree sub", async () => {
+  const { gw, c } = await setup()
+  const X = `${T1}/gizmo/1`
+  const sub = c.tree("thread/**")
+  await sub.ready
+  gw.setUnknown(X, "Gizmo", 1, "on", T1)
+  await settle()
+  expect(sub.warnings.current()).toEqual([{ kind: "unknown_node", address: X, detail: "Gizmo" }])
+})
+
+test("a refused log or summary fires failed with the gateway's code", async () => {
+  const { gw, c } = await setup()
+  gw.refuseLogs.set(T1, "h7/gateway_not_granted")
+  gw.refuseSummaries.set("secret/**", "h7/gateway_too_many_subs")
+  const log = c.log(T1)
+  const summary = c.summary("secret/**")
+  const [logErr, summaryErr] = await Promise.all([log.failed.next(), summary.failed.next()])
+  expect([logErr.code, summaryErr.code]).toEqual(["h7/gateway_not_granted", "h7/gateway_too_many_subs"])
+})
+
+test("when the dialer gives up the client closes: gone fires once, no more renewals or failures", async () => {
+  const gw = await gateway()
+  gw.grantTtlMs = 400
+  let refuse = false
+  const dial: typeof gw.dial = async (e, cfg) => {
+    if (refuse) throw new H7Error("h7/wire_version", "this server is newer: upgrade the client", { next: "upgrade H7 on this machine" })
+    return gw.dial(e, cfg)
+  }
+  const { c } = await setup({ dial, timing: { renewBeforeMs: 300, renewMinMs: 10, renewRetryMs: 20, retryMaxMs: 50 } }, gw)
+  const failures: string[] = []
+  const gone: string[] = []
+  c.failures.connect((f) => failures.push(f.code))
+  c.gone.connect((e) => gone.push(e.code))
+  refuse = true
+  await gw.drop()
+  await settle()
+  // Opened while the link is down: its ready is still pending when the client gives up.
+  const sub = c.tree("thread/**")
+  const grants = gw.grants
+  // Past the renewal time (100 ms) and many retries after it.
+  await pass(600)
+  expect(gone).toEqual(["h7/wire_version"])
+  expect(failures).toEqual([])
+  expect(gw.grants).toBe(grants)
+  expect(await sub.ready.then(() => "ready", (e: H7Error) => e.code)).toBe("h7/wire_version")
+})
+
+test("the fake gateway's refusals are the real gateway's codes, messages and next steps", () => {
+  const src = readFileSync(join(import.meta.dir, "../../../server/gateway/src/error.rs"), "utf8")
+  for (const r of Object.values(GATEWAY_REFUSALS)) {
+    expect({ code: r.code, inRust: src.includes(`"${r.code}"`) }).toEqual({ code: r.code, inRust: true })
+    expect({ code: r.code, next: src.includes(`"${r.next}"`) }).toEqual({ code: r.code, next: true })
+    // Rust's Display text, with {0} where the argument goes.
+    const display = r.message("{0}")
+    expect({ code: r.code, message: src.includes(`#[error("${display}")]`) }).toEqual({ code: r.code, message: true })
+  }
 })
 
 const FAST = { attachRetryMs: 5, retryMaxMs: 20 }
@@ -319,7 +425,7 @@ test("a failed grant renewal fires failures and is tried again until it works", 
   // Renewal at 100 ms (400 - 300) fails; the retry 20 ms later works.
   await pass(150)
   expect(c.grant[0]).toBe(9)
-  expect(failures).toEqual(["h7/internal"])
+  expect(failures).toEqual([GATEWAY_REFUSALS.grant.code])
   expect(gw.grants).toBeGreaterThanOrEqual(2)
 })
 

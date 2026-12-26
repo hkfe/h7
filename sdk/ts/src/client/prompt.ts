@@ -4,7 +4,6 @@
 // and adds no rule of its own; it only skips sending to a prompt the replica
 // already shows as closed, which the server itself wrote.
 
-import type { H7Error } from "../errors.js"
 import type { Replica } from "../replica/replica.js"
 import type { H7Client } from "./client.js"
 import type { Choosable, ListChoice } from "./form.js"
@@ -46,10 +45,10 @@ export type AnswerResult =
   | { readonly kind: "answered" }
   /**
    * The server did not take the answer: the prompt is closed for every client.
-   * `error` is the server's (h7/prompt_answered, h7/prompt_expired or
-   * h7/prompt_unknown, with its message and next step) when it sent one.
+   * `code`, `message` and `next` are the server's (h7/prompt_answered,
+   * h7/prompt_expired or h7/prompt_unknown); show the message as it is.
    */
-  | { readonly kind: "lost"; readonly error?: H7Error }
+  | { readonly kind: "lost"; readonly code: string; readonly message: string; readonly next: string }
   /** Not sent: the replica shows the prompt with this status, which is not open. */
   | { readonly kind: "not_open"; readonly status: string }
 
@@ -117,7 +116,7 @@ export function openPrompts(replica: Replica, under?: string): PromptState[] {
 export async function answerPrompt(client: H7Client, replica: Replica, prompt: string, answer: string): Promise<AnswerResult> {
   const view = promptView(replica, prompt)
   if (view && !view.open) return { kind: "not_open", status: view.status }
-  const out = await client.answerPromptOutcome(prompt, answer)
+  const out = await client.answerPrompt(prompt, answer)
   if (out.won) return { kind: "answered" }
-  return out.error ? { kind: "lost", error: out.error } : { kind: "lost" }
+  return { kind: "lost", code: out.code, message: out.message, next: out.next }
 }

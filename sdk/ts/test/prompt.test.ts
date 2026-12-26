@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 
 import { Address, type AnswerResult, answerPrompt, ChoiceList, H7Client, H7Error, newSeed, openPrompts, promptView, signerFromSeed } from "@h7/client"
-import { FakeGateway } from "@h7/client/testing"
+import { FakeGateway, GATEWAY_REFUSALS } from "@h7/client/testing"
 
 const NODE = Address.parse("h7://you/laptop")
 const ME = NODE.child("client", "tui-1")
@@ -44,7 +44,7 @@ async function setup(prompts: { address: string; thread: string; p: PromptInit }
 /** The server's error a lost answer carries, as plain fields. */
 function lostCode(r: AnswerResult): { kind: string; code?: string; message?: string; next?: string } {
   if (r.kind !== "lost") return { kind: r.kind }
-  return { kind: r.kind, ...(r.error ? { code: r.error.code, message: r.error.message, next: r.error.next } : {}) }
+  return { kind: r.kind, code: r.code, message: r.message, next: r.next }
 }
 
 test("a prompt view keeps the server's question, choices and status", async () => {
@@ -116,17 +116,16 @@ test("openPrompts lists only open prompts, under an address when given", async (
 })
 
 test("a lost answer carries the server's error for each way a prompt closes", async () => {
-  const cases: { name: string; close: (gw: FakeGateway, c: H7Client, replica: Awaited<ReturnType<typeof setup>>["replica"]) => Promise<void>; code: string }[] = [
-    { name: "answered first", close: async (_gw, c, replica) => void (await answerPrompt(c, replica, P1, "yes")), code: "h7/prompt_answered" },
-    { name: "timed out", close: async (gw) => gw.expirePrompt(P1), code: "h7/prompt_expired" },
-    { name: "unknown to the server", close: async (gw) => gw.remove(P1, "Prompt", T1), code: "h7/prompt_unknown" },
+  const cases: { name: string; close: (gw: FakeGateway, c: H7Client, replica: Awaited<ReturnType<typeof setup>>["replica"]) => Promise<void>; refusal: { code: string; message: (arg: string) => string; next: string } }[] = [
+    { name: "answered first", close: async (_gw, c, replica) => void (await answerPrompt(c, replica, P1, "yes")), refusal: GATEWAY_REFUSALS.answered },
+    { name: "timed out", close: async (gw) => gw.expirePrompt(P1), refusal: GATEWAY_REFUSALS.expired },
+    { name: "unknown to the server", close: async (gw) => gw.remove(P1, "Prompt", T1), refusal: GATEWAY_REFUSALS.unknownPrompt },
   ]
   for (const tc of cases) {
     const { gw, c, replica } = await setup([{ address: P1, thread: T1, p: { choices: ["yes", "no"] } }])
     await tc.close(gw, c, replica)
     const got = lostCode(await answerPrompt(c, replica, P1, "no"))
-    expect({ name: tc.name, kind: got.kind, code: got.code }).toEqual({ name: tc.name, kind: "lost", code: tc.code })
-    expect({ name: tc.name, next: got.next }).toEqual({ name: tc.name, next: "nothing to do: the prompt is closed for every client" })
+    expect({ name: tc.name, got }).toEqual({ name: tc.name, got: { kind: "lost", code: tc.refusal.code, message: tc.refusal.message(P1), next: tc.refusal.next } })
     for (const o of open.splice(0)) await o.close()
   }
 })
