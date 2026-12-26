@@ -376,6 +376,7 @@ fn tools(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 /// A tool's `input`: its JSON Schema, inline in `plugin.toml`. An object
 /// schema (the agent passes the arguments as one object) of at most
 /// [`TOOL_SCHEMA_MAX`] bytes as JSON, using only [`SCHEMA_KEYS`].
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
     if !v.is_table() {
         return Err(
@@ -386,6 +387,7 @@ fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
     let input = crate::manifest::json::toml_to_json(v);
     let size = serde_json::to_string(&input).map_or(usize::MAX, |s| s.len());
     if size > TOOL_SCHEMA_MAX {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!(
             "input is {size} bytes as JSON; a tool's input schema is at most {} KiB",
             TOOL_SCHEMA_MAX >> 10
@@ -399,14 +401,17 @@ fn tool_input(v: &Value) -> Result<serde_json::Value, String> {
     }
     schema_shape(&input, "input")
         .map(|()| input)
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         .map_err(|e| format!("{e}; a tool's input takes {}", SCHEMA_KEYS.join(", ")))
 }
 
 /// Checks one schema of a tool's input, and those under it; `at` names
 /// it in the problem, as dotted keys.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
     use serde_json::Value as J;
     let Some(schema) = schema.as_object() else {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!("{at} is not a schema (a table)"));
     };
     let json_type = |t: &J| t.as_str().is_some_and(|t| JSON_TYPES.contains(&t));
@@ -432,6 +437,7 @@ fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
             }
             "properties" => {
                 let Some(props) = v.as_object() else {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!("{here} is not a table of schemas"));
                 };
                 for (name, prop) in props {
@@ -439,6 +445,7 @@ fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
                 }
                 true
             }
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             _ => return Err(format!("{here} is not a keyword H7 takes")),
         };
         if !fine {
@@ -448,6 +455,7 @@ fn schema_shape(schema: &serde_json::Value, at: &str) -> Result<(), String> {
                 "enum" => "a list of at least one value".to_string(),
                 _ => "a list of distinct names".to_string(),
             };
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("{here} must be {what}"));
         }
     }
@@ -593,6 +601,7 @@ fn check_param(
     kind: Param,
     items: &[String],
     required_by: Option<&str>,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 ) -> Result<Vec<String>, String> {
     if items.is_empty() {
         return Err(match required_by {
@@ -605,11 +614,13 @@ fn check_param(
         let item = match kind {
             Param::Programs if program_name(item) => item.clone(),
             Param::Programs => {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{item:?} must be a program name, such as \"git\""));
             }
             Param::Hosts => normalize_host(item)?,
             Param::Paths if portable_path(item) => item.trim_end_matches('/').to_string(),
             Param::Paths => {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!(
                     "{item:?} must be {} or a path under one, such as \"$data/cache\": parts joined by /, each a name Windows allows too (no \\ : < > \" | ? *, no . or .., no device name such as NUL, no trailing dot or space)",
                     PATH_ROOTS.join(", ")
@@ -617,6 +628,7 @@ fn check_param(
             }
             Param::OneOf(values) if values.contains(&item.as_str()) => item.clone(),
             Param::OneOf(values) => {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{item:?} must be one of {}", values.join(", ")));
             }
             Param::Tools => item.clone(),
@@ -712,24 +724,31 @@ fn load(ck: &mut Ck<'_>, t: &Table, m: &mut Manifest) {
 }
 
 /// Checks one `[load] on` trigger against the rest of the manifest.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
     let Some((kind, value)) = trigger.split_once(':') else {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!(
             "{trigger:?} is not a trigger such as \"command:wt\" ({})",
             TRIGGERS.join(", ")
         ));
     };
     if value.is_empty() {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!("{trigger:?} names nothing after {kind}:"));
     }
     match kind {
         "command" if m.commands.contains_key(value) => Ok(()),
         "command" if value == "*" && !m.commands.is_empty() => Ok(()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "command" if value == "*" => Err("command:* needs at least one [commands] table".into()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "command" => Err(format!("/{value} is not declared in [commands]")),
         "key" => match value.strip_prefix(&format!("{}.", m.name)) {
             Some(action) if m.keys.contains_key(action) => Ok(()),
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             Some(action) => Err(format!("{action:?} is not declared in [keys]")),
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             None => Err(format!(
                 "{value:?}: name one of this plugin's actions, as {}.<action>",
                 m.name
@@ -740,14 +759,17 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             // Core watches the signal, so the plugin need not declare
             // the service to load on it.
             if services::by_name(service).is_none() {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{service:?} is not a service, such as Sessions"));
             }
             let known = services::signals(service);
             if known.contains(&signal) {
                 Ok(())
             } else if known.is_empty() {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err(format!("{service} has no signals"))
             } else {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err(format!(
                     "{signal:?} is not a signal of {service}: {}",
                     known.join(", ")
@@ -762,6 +784,7 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         {
             Ok(())
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "file" => Err(format!(
             "{value:?} must be a name or pattern at the folder's root, such as \"Cargo.toml\" or \"*.csproj\" (no / and no **)"
         )),
@@ -772,6 +795,7 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         {
             Ok(())
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "folder" => Err(format!(
             "{value:?} must be a path glob joined by /, such as \"**/h7*\" (no \\, : or ..)"
         )),
@@ -781,16 +805,20 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
                 None => (value, None),
             };
             match kind {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 _ if !ROW_KINDS.contains(&row) => Err(format!(
                     "{row:?} is not a row kind: {}",
                     ROW_KINDS.join(", ")
                 )),
                 None => Ok(()),
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Some("") => Err(format!("{trigger:?} names nothing after {row}:")),
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Some(_) if row != "tool" => Err(format!(
                     "{trigger:?}: only a tool row takes a kind, as row:tool:edit"
                 )),
                 Some(kind) if TOOL_KINDS.contains(&kind) => Ok(()),
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Some(kind) => Err(format!(
                     "{kind:?} is not a tool kind: {}",
                     TOOL_KINDS.join(", ")
@@ -798,7 +826,9 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
             }
         }
         "tool" if m.tools.contains_key(value) => Ok(()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         "tool" => Err(format!("{value:?} is not declared in [tools]")),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         _ => Err(format!(
             "{kind:?} is not a trigger kind: {}",
             TRIGGERS.join(", ")

@@ -177,6 +177,7 @@ pub(crate) fn by_name(name: &str) -> Option<&'static Def> {
 impl Def {
     /// `scopes` with every scope they imply, sorted; `Err` names the first
     /// unknown one.
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
     pub(crate) fn expand(&self, scopes: &[String]) -> Result<Vec<String>, String> {
         let mut out: Vec<String> = Vec::new();
         let mut todo: Vec<String> = scopes.to_vec();

@@ -336,8 +336,10 @@ pub fn to_json(m: &Manifest) -> J {
 ///
 /// Only schemas 1 and 2: the format has no services or `[load] on`, and
 /// the installer would take a schema-3 plugin that H7 then refuses.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub fn index_entry(m: &Manifest) -> Result<J, String> {
     if m.schema >= 3 {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!(
             "schema {} plugins cannot go in the registry's index yet; it takes schemas 1 and 2",
             m.schema

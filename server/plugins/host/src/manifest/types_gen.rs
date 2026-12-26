@@ -85,6 +85,7 @@ impl TypesInput {
     /// and `[dependencies]`, and of the manifest check does only the plugin
     /// and dependency names (they become paths) and the store names (they
     /// become type names).
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
     pub fn from_toml(text: &str, file: &str) -> Result<TypesInput, String> {
         let doc = Doc::parse(text, file).map_err(|e| e.message)?;
         let t = &doc.table;
@@ -94,6 +95,7 @@ impl TypesInput {
             .ok_or("the manifest has no name")?
             .to_string();
         if !valid_name(&name) {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("{name:?} is not a plugin name"));
         }
         let mut settings = Vec::new();
@@ -113,11 +115,13 @@ impl TypesInput {
         let mut types: BTreeMap<String, &String> = BTreeMap::new();
         for (key, s) in declared.into_iter().flatten() {
             if !store_name(key) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!(
                     "store {key:?} is not a store name (letters, digits, _ and -, starting with a letter)"
                 ));
             }
             if let Some(other) = types.insert(ident(key), key) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!(
                     "stores {other:?} and {key:?} both give the type Store_{}",
                     ident(key)
@@ -149,6 +153,7 @@ impl TypesInput {
             .map(|(k, _)| k.clone())
             .collect();
         if let Some(bad) = dependencies.iter().find(|d| !valid_name(d)) {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("dependency {bad:?} is not a plugin name"));
         }
         Ok(TypesInput {
@@ -162,6 +167,7 @@ impl TypesInput {
 }
 
 /// A setting with the kind the types need; the rest is left blank.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn setting(key: &str, s: &Table) -> Result<Setting, String> {
     Ok(Setting {
         key: key.to_string(),
@@ -185,6 +191,7 @@ fn setting(key: &str, s: &Table) -> Result<Setting, String> {
     })
 }
 
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn kind(s: &Table) -> Result<Kind, String> {
     let ty = s
         .get("type")
@@ -223,6 +230,7 @@ fn kind(s: &Table) -> Result<Kind, String> {
                     kind(&t)?
                 }
                 Some(Value::Table(t)) => kind(t)?,
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 _ => return Err("a list needs an item type".into()),
             };
             Kind::List {
@@ -237,6 +245,7 @@ fn kind(s: &Table) -> Result<Kind, String> {
             must_exist: false,
         },
         "model" => Kind::Model,
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         other => return Err(format!("{other:?} is not a setting type")),
     })
 }
@@ -244,6 +253,7 @@ fn kind(s: &Table) -> Result<Kind, String> {
 /// The atoms a store type is made of.
 const STORE_ATOMS: [&str; 4] = ["string", "number", "boolean", "any"];
 
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn store_type(v: &Value) -> Result<StoreType, String> {
     match v {
         Value::String(text) => {
@@ -256,6 +266,7 @@ fn store_type(v: &Value) -> Result<StoreType, String> {
                 None => (rest, false),
             };
             if !STORE_ATOMS.contains(&base) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!(
                     "{text:?} is not a store type (string, number, boolean or any, with [] or ?)"
                 ));
@@ -270,8 +281,10 @@ fn store_type(v: &Value) -> Result<StoreType, String> {
             .iter()
             .filter(|(k, _)| !k.starts_with("x-"))
             .map(|(k, v)| Ok((k.clone(), store_type(v)?)))
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             .collect::<Result<_, String>>()
             .map(StoreType::Table),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         _ => Err("a store type is text or a table".into()),
     }
 }
@@ -290,6 +303,7 @@ fn store_name(name: &str) -> bool {
 /// whose type names clash with an earlier dependency's.
 pub fn generate(
     input: &TypesInput,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
     exports: &dyn Fn(&str) -> Result<Option<String>, String>,
 ) -> (Vec<TypeFile>, Vec<Problem>) {
     let mut files = Vec::new();
@@ -371,18 +385,22 @@ pub fn generate_with(
             return if input.optional.contains(dep) {
                 Ok(None)
             } else {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err("is not installed".into())
             };
         };
         let manifest = std::fs::read_to_string(dir.join("plugin.toml"))
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             .map_err(|e| format!("has no readable plugin.toml ({e})"))?;
         let manifest: Table =
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             toml::from_str(&manifest).map_err(|_| "has a plugin.toml that does not parse")?;
         if !manifest.contains_key("exports") {
             return Ok(None);
         }
         std::fs::read_to_string(dir.join("src").join("exports.luau"))
             .map(Some)
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             .map_err(|e| format!("declares [exports] but has no readable src/exports.luau ({e})"))
     })
 }

@@ -133,24 +133,30 @@ impl Kind {
 
 /// Checks a value against a setting; the value as it is stored and read
 /// (an integer for a float setting becomes a float, and so on).
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub fn validate_value(s: &Setting, v: &toml::Value) -> Result<toml::Value, String> {
     check_kind(&s.kind, v)
 }
 
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn check_kind(kind: &Kind, v: &toml::Value) -> Result<toml::Value, String> {
     use toml::Value as V;
     match (kind, v) {
         (Kind::Bool, V::Boolean(_)) => Ok(v.clone()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Bool, _) => Err(format!("expected true or false, found {}", shown(v))),
         (Kind::Int { min, max }, V::Integer(n)) => {
             if let Some(min) = min.filter(|m| n < m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{n} is less than the minimum, {min}"));
             }
             if let Some(max) = max.filter(|m| n > m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{n} is more than the maximum, {max}"));
             }
             Ok(v.clone())
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Int { .. }, _) => Err(format!("expected a whole number, found {}", shown(v))),
         (Kind::Float { min, max }, V::Integer(_) | V::Float(_)) => {
             #[allow(clippy::cast_precision_loss)]
@@ -160,16 +166,20 @@ fn check_kind(kind: &Kind, v: &toml::Value) -> Result<toml::Value, String> {
                 _ => 0.0,
             };
             if !n.is_finite() {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err("expected a finite number".to_string());
             }
             if let Some(min) = min.filter(|m| n < *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{n} is less than the minimum, {min}"));
             }
             if let Some(max) = max.filter(|m| n > *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{n} is more than the maximum, {max}"));
             }
             Ok(V::Float(n))
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Float { .. }, _) => Err(format!("expected a number, found {}", shown(v))),
         (
             Kind::String {
@@ -185,18 +195,23 @@ fn check_kind(kind: &Kind, v: &toml::Value) -> Result<toml::Value, String> {
             };
             let len = u32::try_from(text.chars().count()).unwrap_or(u32::MAX);
             if let Some(min) = min_len.filter(|m| len < *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("is {len} characters, fewer than {min}"));
             }
             if let Some(max) = max_len.filter(|m| len > *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("is {len} characters, more than {max}"));
             }
             if let Some(p) = pattern.as_ref().filter(|p| !p.regex.is_match(&text)) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("{text:?} does not match {}", p.source));
             }
             Ok(V::String(text))
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::String { .. }, _) => Err(format!("expected text, found {}", shown(v))),
         (Kind::Enum { values, .. }, V::String(s)) if values.contains(s) => Ok(v.clone()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Enum { values, .. }, _) => Err(format!(
             "expected one of {}, found {}",
             values.join(", "),
@@ -214,19 +229,23 @@ fn check_kind(kind: &Kind, v: &toml::Value) -> Result<toml::Value, String> {
             let items: Vec<toml::Value> = match v {
                 V::Array(items) => items.clone(),
                 V::Table(_) | V::Datetime(_) => {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!("expected a list, found {}", shown(v)));
                 }
                 scalar => vec![scalar.clone()],
             };
             let mut out = Vec::with_capacity(items.len());
             for (i, x) in items.iter().enumerate() {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 out.push(check_kind(item, x).map_err(|e| format!("item {}: {e}", i + 1))?);
             }
             let n = u32::try_from(out.len()).unwrap_or(u32::MAX);
             if let Some(min) = min_items.filter(|m| n < *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("has {n} items, fewer than {min}"));
             }
             if let Some(max) = max_items.filter(|m| n > *m) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err(format!("has {n} items, more than {max}"));
             }
             if *unique {
@@ -236,13 +255,16 @@ fn check_kind(kind: &Kind, v: &toml::Value) -> Result<toml::Value, String> {
                     .map(toml::Value::to_string)
                     .find(|s| !seen.insert(s.clone()))
                 {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!("lists {dup} twice"));
                 }
             }
             Ok(V::Array(out))
         }
         (Kind::Path { .. } | Kind::Model, V::String(_)) => Ok(v.clone()),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Path { .. }, _) => Err(format!("expected a path, found {}", shown(v))),
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         (Kind::Model, _) => Err(format!("expected a model name, found {}", shown(v))),
     }
 }

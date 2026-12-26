@@ -19,6 +19,7 @@ enum Tok {
 
 /// `src` as tokens: kind and text. Refused when a long bracket or a quoted
 /// string is not closed.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn lex(src: &str) -> Result<Vec<(Tok, &str)>, String> {
     let b = src.as_bytes();
     let mut out = Vec::new();
@@ -56,6 +57,7 @@ fn lex(src: &str) -> Result<Vec<(Tok, &str)>, String> {
                 i += if b[i] == b'\\' { 2 } else { 1 };
             }
             if b.get(i) != Some(&c) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err("a quoted string is not closed".into());
             }
             i += 1;
@@ -85,6 +87,7 @@ fn long_bracket(b: &[u8], i: usize) -> Option<usize> {
 }
 
 /// Just past the long bracket opened at `i`; refused when it is not closed.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn long_end(src: &str, i: usize, level: usize) -> Result<usize, String> {
     let close = format!("]{}]", "=".repeat(level));
     let body = i + level + 2;
@@ -114,11 +117,13 @@ fn ends_type(tok: &Tok, text: &str, header: bool) -> bool {
 /// `export type`) and one is `export type Exports`; `typeof` and
 /// `function` are refused too, and so are unclosed brackets, strings and
 /// comments. Line ends come out as `\n`.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub fn exports_types(dep: &str, src: &str) -> Result<String, String> {
     renamed(dep, src).map(|(text, _)| text)
 }
 
 /// [`exports_types`], and the type names the text declares.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>), String> {
     let src = src.replace("\r\n", "\n");
     let toks = lex(&src)?;
@@ -139,8 +144,10 @@ pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>)
         let (tok, text) = (&toks[k].0, toks[k].1);
         let next = significant.get(n + 1).map(|&j| toks[j].1);
         match (tok, text) {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             (Tok::Name, "function") => return Err("it may hold only types, not functions".into()),
             (Tok::Name, "typeof") if next == Some("(") => {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 return Err("typeof needs values, and the file has only types".into());
             }
             _ => {}
@@ -163,14 +170,17 @@ pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>)
             match pos {
                 0 if text == "export" => exporting = true,
                 0 if text == "type" => {}
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 0 => return Err(format!("it may hold only types; {text:?} starts code")),
                 1 if exporting && text != "type" => {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!(
                         "it may hold only types; \"export {text}\" is not one"
                     ));
                 }
                 p if p == name_at => {
                     if *tok != Tok::Name {
+                        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                         return Err(format!(
                             "it may hold only types; \"type {text}\" names no type"
                         ));
@@ -181,6 +191,7 @@ pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>)
                     }
                 }
                 p if p == name_at + 1 && !matches!(text, "=" | "<") => {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!(
                         "it may hold only types; a type's name is followed by = or <, not {text:?}"
                     ));
@@ -196,14 +207,17 @@ pub(super) fn renamed(dep: &str, src: &str) -> Result<(String, BTreeSet<String>)
             _ => {}
         }
         if depth < 0 {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("{text:?} closes nothing"));
         }
         prev = Some((tok, text, header));
     }
     if depth != 0 {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err("a bracket is not closed".into());
     }
     if !exported.contains("Exports") {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err("it declares no `export type Exports`".into());
     }
     let base = format!("Exports_{}", ident(dep));

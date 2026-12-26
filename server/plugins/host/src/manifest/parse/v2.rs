@@ -94,6 +94,7 @@ pub(super) fn v2(ck: &mut Ck<'_>) -> Option<Manifest> {
         }
         m.permissions.run = listed(ck, perms, "run", "programs", |program| {
             if !program_name(program) {
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 Err(format!(
                     "{program:?} must be a program name, such as \"git\""
                 ))
@@ -294,6 +295,7 @@ pub(super) fn listed(
     perms: &Table,
     key: &str,
     items: &str,
+    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
     check: impl Fn(&str) -> Result<String, String>,
 ) -> Option<Listed> {
     let at = path!["permissions"];

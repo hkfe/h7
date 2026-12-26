@@ -13,18 +13,22 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 /// full origin. Refused: `*`, a path, query, fragment or user part, a
 /// scheme other than http and https, and a wildcard anywhere but the whole
 /// first label.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub fn normalize_host(entry: &str) -> Result<String, String> {
     let lower = entry.trim().to_ascii_lowercase();
     if lower.is_empty() {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err("an empty host".to_string());
     }
     if let Some((scheme, rest)) = lower.split_once("://") {
         if scheme != "http" && scheme != "https" {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!(
                 "{entry:?}: only http and https origins are allowed"
             ));
         }
         if rest.contains(['/', '?', '#', '@']) {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!(
                 "{entry:?}: an origin has no path, query or user part"
             ));
@@ -32,6 +36,7 @@ pub fn normalize_host(entry: &str) -> Result<String, String> {
         let (host, port) =
             split_port(rest).ok_or_else(|| format!("{entry:?}: not a valid port"))?;
         if host.contains('*') {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("{entry:?}: an origin cannot have a wildcard"));
         }
         let host = check_name(host, entry, true)?;
@@ -41,21 +46,25 @@ pub fn normalize_host(entry: &str) -> Result<String, String> {
         });
     }
     if lower.contains(['/', '?', '#', '@', ':', '[', ']']) {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!(
             "{entry:?}: a host has no scheme, port, path or user part; use a full origin such as https://host:port"
         ));
     }
     if lower == "*" {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err("\"*\" would allow every host; list the hosts".to_string());
     }
     if let Some(rest) = lower.strip_prefix("*.") {
         if rest.contains('*') {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!(
                 "{entry:?}: a wildcard may only be the whole first label"
             ));
         }
         let rest = check_name(rest, entry, false)?;
         if !rest.contains('.') {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!(
                 "{entry:?}: a wildcard needs a domain with at least two labels"
             ));
@@ -63,6 +72,7 @@ pub fn normalize_host(entry: &str) -> Result<String, String> {
         return Ok(format!("*.{rest}"));
     }
     if lower.contains('*') {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         return Err(format!(
             "{entry:?}: a wildcard may only be the whole first label"
         ));
@@ -102,16 +112,19 @@ fn is_local_or_ip(host: &str) -> bool {
 
 /// A host name: labels of letters, digits and dashes. `origin`: an IP
 /// literal or a loopback name is allowed (IPv6 in brackets).
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 fn check_name(host: &str, entry: &str, origin: bool) -> Result<String, String> {
     let host = host.strip_suffix('.').unwrap_or(host);
     if host.contains(':') {
         return match host.parse::<Ipv6Addr>() {
             Ok(ip) if origin => Ok(format!("[{ip}]")),
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             _ => Err(format!("{entry:?}: not a valid host")),
         };
     }
     if is_local_or_ip(host) {
         if !origin {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!(
                 "{entry:?}: loopback and IP-literal hosts need a full origin, such as http://{host}:8080"
             ));
@@ -119,6 +132,7 @@ fn check_name(host: &str, entry: &str, origin: bool) -> Result<String, String> {
         if host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
             && host.parse::<Ipv4Addr>().is_err()
         {
+            // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
             return Err(format!("{entry:?}: not a valid address"));
         }
     }
@@ -136,6 +150,7 @@ fn check_name(host: &str, entry: &str, origin: bool) -> Result<String, String> {
     if ok {
         Ok(host.to_string())
     } else {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         Err(format!("{entry:?}: not a valid host"))
     }
 }
@@ -185,14 +200,17 @@ pub fn host_covered(host: &str, allowed: &[String]) -> bool {
 
 /// A size: digits and a unit, `B`, `KB`, `MB` or `GB` (also `KiB`, `MiB`,
 /// `GiB`), all 1024-based; or an integer of bytes.
+// h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
 pub fn parse_size(v: &toml::Value) -> Result<u64, String> {
     match v {
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         toml::Value::Integer(n) => u64::try_from(*n).map_err(|_| format!("{n} is not a size")),
         toml::Value::String(text) => {
             let digits = text.bytes().take_while(u8::is_ascii_digit).count();
             let (number, unit) = text.split_at(digits);
             let number: u64 = number
                 .parse()
+                // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                 .map_err(|_| format!("{text:?} is not a size such as \"16MB\""))?;
             let scale: u64 = match unit {
                 "B" => 1,
@@ -200,6 +218,7 @@ pub fn parse_size(v: &toml::Value) -> Result<u64, String> {
                 "MB" | "MiB" => 1 << 20,
                 "GB" | "GiB" => 1 << 30,
                 _ => {
+                    // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
                     return Err(format!(
                         "{text:?} is not a size such as \"16MB\" (a unit is needed in text)"
                     ));
@@ -209,6 +228,7 @@ pub fn parse_size(v: &toml::Value) -> Result<u64, String> {
                 .checked_mul(scale)
                 .ok_or_else(|| format!("{text:?} is too large"))
         }
+        // h7-lint: allow(plain-error) ported 0.5 checker: the text is the Problem message
         other => Err(format!("{other} is not a size such as \"16MB\"")),
     }
 }
