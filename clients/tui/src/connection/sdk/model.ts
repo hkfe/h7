@@ -2,7 +2,7 @@
 // 12's contract with Plan 9) as the TUI's model types. A property a node
 // does not have yet reads as empty.
 
-import type { LogEntry, Prop, ReplicaNode } from "@h7/sdk"
+import type { LogEntry, Prop, ReplicaNode } from "@h7/client"
 
 import type { Agent, AgentState, Level, SessionInfo, UiPiece, ViewNode, ViewSurface } from "../../protocol"
 import type { ViewMessage } from "../port"

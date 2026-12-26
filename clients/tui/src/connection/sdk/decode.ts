@@ -4,7 +4,7 @@
 // the TUI shows pass; agents, status, title and chips come from tree nodes.
 
 import { type DescField, type DescMessage, fromBinary, type Message } from "@bufbuild/protobuf"
-import * as th from "@h7/sdk/pb/h7/svc/thread_pb"
+import * as th from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { Event } from "../../protocol"
 import type { Decoders, LogRecord } from "./types"

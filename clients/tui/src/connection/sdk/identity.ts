@@ -8,8 +8,8 @@ import { type ChildProcess, spawn } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Address, DEFAULT_WIRE, type DialFn, H7Client, H7Error, type Signer } from "@h7/sdk"
-import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/sdk/node"
+import { Address, DEFAULT_WIRE, type DialFn, H7Client, H7Error, type Signer } from "@h7/client"
+import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/client/node"
 
 import { CLIENT_VERSION } from "../client"
 import { refusalText } from "../refused"

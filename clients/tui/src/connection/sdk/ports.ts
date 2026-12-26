@@ -6,9 +6,9 @@
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
-import { Address, type H7Client, serviceAddress } from "@h7/sdk"
-import { backends as backendsSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/sdk/gen"
-import { CreatedEventSchema } from "@h7/sdk/pb/h7/svc/thread_pb"
+import { Address, type H7Client, serviceAddress } from "@h7/client"
+import { backends as backendsSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
 import type { BackendEntry, Chat, Command, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"

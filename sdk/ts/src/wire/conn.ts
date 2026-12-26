@@ -17,12 +17,30 @@ export interface Conn {
   /** The next envelope, or undefined once the peer closed. */
   recv(): Promise<Envelope | undefined>
   close(): Promise<void>
+  /** Why the link ended, if this side refused what the peer sent (a broken frame, an unreadable envelope). */
+  readonly closedBy?: H7Error | undefined
 }
 
-export function queueConn(info: ConnInfo, write: (env: Envelope) => Promise<void>, incoming: AsyncQueue<Envelope>, shut: () => void): Conn {
+/**
+ * Most envelopes a transport holds unread. The lane window (64 per lane)
+ * keeps a well-behaved server far below it; a server that floods past it
+ * breaks the link protocol and the link closes (spec 5: mailboxes are bounded).
+ */
+export const INBOX_CAP = 4096
+
+export function queueConn(
+  info: ConnInfo,
+  write: (env: Envelope) => Promise<void>,
+  incoming: AsyncQueue<Envelope>,
+  shut: () => void,
+  why: () => H7Error | undefined = () => undefined,
+): Conn {
   let closed = false
   return {
     info,
+    get closedBy() {
+      return why()
+    },
     async send(env) {
       if (closed || incoming.closed) throw H7Error.sdk("h7/sdk_closed")
       await write(env)
