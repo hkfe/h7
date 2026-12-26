@@ -269,20 +269,35 @@ pub fn convert_keep_ask(event: &Core, cwd: &Path) -> Option<Event> {
     })
 }
 
-/// The size of `event` as JSON.
+/// `value` as JSON, `None` if it is not JSON.
+///
+/// Written by serde_json's own code (`Value`'s `Display`), which builds
+/// with the dependencies' optimisation. `serde_json::to_string` of one of
+/// our types builds its writer in this crate instead, unoptimised in a
+/// debug build (the tests'), where it escapes long texts many times
+/// slower: every open of a long chat paid for it twice, once to fit each
+/// event and once to send it. Maps come out in serde_json's map order
+/// (as written where its `preserve_order` is on, sorted otherwise): JSON
+/// readers take either (see the workspace Cargo.toml).
+pub fn json(value: &impl serde::Serialize) -> Option<String> {
+    serde_json::to_value(value)
+        .ok()
+        .map(|value| value.to_string())
+}
+
+/// The size of `event` as JSON, as [`json`] counts it (without the text).
 pub fn size(event: &impl serde::Serialize) -> usize {
     struct Count(usize);
-    impl std::io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0 += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
+    impl std::fmt::Write for Count {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 += text.len();
             Ok(())
         }
     }
     let mut count = Count(0);
-    let _ = serde_json::to_writer(&mut count, event);
+    if let Ok(value) = serde_json::to_value(event) {
+        let _ = std::fmt::Write::write_fmt(&mut count, format_args!("{value}"));
+    }
     count.0
 }
 
