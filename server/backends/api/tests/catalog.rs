@@ -41,8 +41,9 @@ async fn listing(files: &[&str]) -> Vec<Page<ModelInfo>> {
 
 fn offered(pages: &[Page<ModelInfo>]) -> (Vec<ProviderModel>, Vec<String>) {
     let (event, warnings) = models_offered(pages);
-    let EventBody::ModelsOffered { models } = event else {
-        panic!("expected ModelsOffered, got {event:?}");
+    let models = match event {
+        EventBody::ModelsOffered { models } => models,
+        other => panic!("expected ModelsOffered, got {other:?}"),
     };
     let codes = warnings
         .into_iter()
