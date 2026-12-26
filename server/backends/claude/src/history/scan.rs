@@ -831,4 +831,34 @@ mod tests {
             }]
         );
     }
+
+    // FNV-1a's published values: a weaker mix would let a replaced file
+    // pass as unchanged more often.
+    #[test]
+    fn the_fingerprint_is_fnv_1a() {
+        assert_eq!(fingerprint(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fingerprint(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fingerprint(b"foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    // A stray file in the projects folder is not a project.
+    #[test]
+    fn a_file_in_the_projects_folder_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        chat(dir.path(), "a", "demo", &user("one"));
+        fs::write(dir.path().join("projects").join("notes.txt"), "x").unwrap();
+        let batch = scan(dir.path(), None, u64::MAX).unwrap();
+        assert_eq!(batch.items.len(), 1);
+    }
+
+    // Only a missing projects folder is no chats; one that cannot be
+    // looked at is an error.
+    #[cfg(unix)]
+    #[test]
+    fn a_projects_path_under_a_file_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        fs::write(&file, "x").unwrap();
+        assert!(scan(&file, None, u64::MAX).is_err());
+    }
 }
