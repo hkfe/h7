@@ -290,7 +290,7 @@ impl Core {
         parts(&ctx, &mut given)?;
         let mut issuers = TrustedIssuers::new();
         for known in ring.of_kind(KeyKind::Node) {
-            issuers.trust(known.key.clone());
+            issuers.trust(known.key);
         }
         let warden = Warden::new(
             issuers,
