@@ -16,6 +16,7 @@ h7-statetree = { path = "../statetree" }
 prost.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 
 [build-dependencies]
 # build.rs reads the schema IR for the node-type statics; prost code
