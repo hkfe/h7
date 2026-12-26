@@ -15,19 +15,13 @@ use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use h7_errors::Code;
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use crate::error::{CANCELLED, INTERNAL, bad_argument, thrown};
+use crate::error::{CANCELLED, INTERNAL, TASK_FAILED, TOO_MANY, bad_argument, thrown};
 use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
 use crate::rt::signal::{self, OnError};
 use crate::rt::{Entry, Signal};
-
-/// The plugin holds as many timers, sleeps or spawned tasks as it may.
-pub const TOO_MANY: Code = Code::new("h7/too_many");
-/// A spawned task raised an error without a code.
-pub const TASK_FAILED: Code = Code::new("h7/task_failed");
 
 /// The shortest `Every`: a shorter one is raised to it.
 pub const MIN_EVERY: Duration = Duration::from_millis(250);

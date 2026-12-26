@@ -628,6 +628,7 @@ fn refusal() -> pb::Refusal {
         code: "h7/wire_feature_missing".into(),
         detail: "lanes".into(),
         refuser_lacks: false,
+        message: String::new(),
     }
 }
 

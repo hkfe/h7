@@ -203,6 +203,11 @@ class TouchesNarrowedTest(unittest.TestCase):
 
 
 class ExtraTest(unittest.TestCase):
+    def test_the_fixtures_readme_affects_the_claude_backend(self):
+        # backend.toml's checked_version must match its drift check line.
+        got = affected.affected(LEAVES, ["server/h7-claude/tests/fixtures/README.md"])
+        self.assertIn("h7-backend-claude", got)
+
     def test_paths_outside_the_crates_affect_the_crates_that_read_them(self):
         for path, expected in [
             ("devtools/fuzz/regressions/scrub/case", ["h7-fuzz-targets"]),
@@ -210,7 +215,15 @@ class ExtraTest(unittest.TestCase):
             ("devtools/fuzz/regressions/wire_handshake/case", ["h7-fuzz-targets", "h7-wire"]),
             (
                 "devtools/fake-claude/src/main.rs",
-                ["fake-claude", "h7-claude", "h7-core", "h7-lua", "h7-qa", "h7-server"],
+                [
+                    "fake-claude",
+                    "h7-backend-claude",
+                    "h7-claude",
+                    "h7-core",
+                    "h7-lua",
+                    "h7-qa",
+                    "h7-server",
+                ],
             ),
             ("clients/tui/src/protocol.ts", ["h7-protocol"]),
             ("plugins/motion/init.luau", ["h7-lua", "h7-manifest", "h7-server"]),
@@ -231,6 +244,8 @@ class ExtraTest(unittest.TestCase):
             ("sdk/ts/src/gen/index.ts", ["h7-services-gen"]),
             ("server/store/src/log.rs", ["h7-lints"]),
             ("server/config/src/lib.rs", ["h7-lints"]),
+            ("server/threads/Cargo.toml", ["h7-lints"]),
+            ("server/server-06/src/main.rs", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
             # h7-lints scans the 0.6 folders only, not the 0.5 server.
@@ -250,6 +265,8 @@ NOT_TRACKED_YET = {
     "server/placement/*",
     "server/commands/*",
     "server/plugins/*",
+    "server/threads/*",
+    "server/server-06/*",
 }
 
 

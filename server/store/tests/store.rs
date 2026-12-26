@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_store::blob::BlobSpace;
+use h7_store::catchup::CatchUp;
 use h7_store::kernel::{Address, Bytes};
 use h7_store::log::{LogOptions, LogStore, NewEntry};
 use h7_store::search::{NullSearch, SearchDoc};
@@ -190,9 +191,11 @@ async fn a_snapshot_survives_a_crash_with_its_entries() {
     let s = Store::open(cfg(dir.path())).unwrap();
     let snap = s.latest_snapshot(&a).unwrap().unwrap();
     assert_eq!((snap.seq, snap.hash), (2, at.hash));
-    // TODO(Plan 2 Task 8/11): once `catch_up` lands, assert
-    // `logs().catch_up(&a, snap.seq, snap.hash, n)` is
-    // `CatchUp::Entries { entries: vec![], more: false }` (plan Task 10 test).
+    // A wake from the snapshot finds nothing missing and no fork.
+    assert!(matches!(
+        s.logs().catch_up(&a, snap.seq, snap.hash, 10).await.unwrap(),
+        CatchUp::Entries { ref entries, more: false } if entries.is_empty()
+    ));
     // The log kept every entry up to the snapshot: it is never ahead of it.
     assert_eq!(s.logs().head(&a).await.unwrap(), (2, at.hash));
     assert_eq!(s.logs().verify(&a).await.unwrap(), (2, at.hash));

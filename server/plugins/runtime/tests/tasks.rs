@@ -637,16 +637,6 @@ fn the_tasks_table_is_read_only() {
 }
 
 #[test]
-fn the_new_codes_are_registered() {
-    for code in [tasks::TOO_MANY, tasks::TASK_FAILED] {
-        assert!(
-            h7_errors::BUILTIN.iter().any(|spec| spec.code == code),
-            "{code} is not in h7_errors::BUILTIN"
-        );
-    }
-}
-
-#[test]
 fn tasks_d_luau_declares_the_v2_methods() {
     for needle in [
         "declare extern type Tasks with",

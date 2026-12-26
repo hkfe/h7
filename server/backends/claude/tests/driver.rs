@@ -1,0 +1,226 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use h7_backend_claude::{ClaudeBackend, ClaudeDriver, ClaudeTaint};
+use h7_backend_contract::{Approval, Backend, EventBody};
+use h7_backend_runtime::{
+    CliBackend, CliDriver, DriverError, Input, RpcOutbox, SessionStart, TaintPolicy, taint,
+};
+use serde_json::{Value, json};
+
+fn backend() -> ClaudeBackend {
+    ClaudeBackend::new().unwrap()
+}
+
+fn driver(start: &SessionStart) -> ClaudeDriver {
+    ClaudeDriver::new(backend().manifest(), start).unwrap()
+}
+
+fn parse(line: &str) -> Value {
+    serde_json::from_str(line).unwrap()
+}
+
+#[test]
+fn default_arguments_ask_for_stream_json_and_the_stdio_permission_tool() {
+    let d = driver(&SessionStart::new("claude", "/w"));
+    assert_eq!(
+        d.args().join(" "),
+        "-p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --permission-prompt-tool stdio"
+    );
+    let spec = d.launch().unwrap();
+    assert_eq!(spec.program, std::path::PathBuf::from("claude"));
+    assert_eq!(spec.cwd, std::path::PathBuf::from("/w"));
+    assert!(
+        spec.hint.is_some(),
+        "the manifest's install hint, for a missing program"
+    );
+}
+
+#[test]
+fn resume_model_mode_effort_and_fork_become_flags() {
+    let mut start = SessionStart::new("claude", "/w");
+    start.resume = Some("s-1".into());
+    start.model = Some("opus".into());
+    start.mode = Some("plan".into());
+    start.effort = Some("high".into());
+    start.fork = true;
+    start.program = Some("/opt/fake-claude".into());
+    start.args = vec!["--extra".into()];
+    let d = driver(&start);
+    let args = d.args();
+    let after = |flag: &str| args[args.iter().position(|a| a == flag).unwrap() + 1].clone();
+    assert_eq!(after("--resume"), "s-1");
+    assert_eq!(after("--model"), "opus");
+    assert_eq!(after("--permission-mode"), "plan");
+    assert_eq!(after("--effort"), "high");
+    assert!(args.contains(&"--fork-session".to_owned()));
+    assert_eq!(args.last().unwrap(), "--extra");
+    assert_eq!(
+        d.launch().unwrap().program,
+        std::path::PathBuf::from("/opt/fake-claude")
+    );
+    let mut plain = SessionStart::new("claude", "/w");
+    plain.model = Some("default".into());
+    plain.effort = Some("default".into());
+    plain.fork = true;
+    let args = driver(&plain).args();
+    assert!(!args.contains(&"--model".to_owned()) && !args.contains(&"--effort".to_owned()));
+    assert!(
+        !args.contains(&"--fork-session".to_owned()),
+        "nothing to fork without --resume"
+    );
+}
+
+#[test]
+fn an_unknown_mode_is_refused() {
+    let mut start = SessionStart::new("claude", "/w");
+    start.mode = Some("yolo".into());
+    assert!(matches!(
+        ClaudeDriver::new(backend().manifest(), &start),
+        Err(DriverError::UnknownMode { .. })
+    ));
+}
+
+#[test]
+fn hello_is_the_initialize_control_request() {
+    let mut d = driver(&SessionStart::new("claude", "/w"));
+    let lines = d.hello(&mut RpcOutbox::new(false));
+    assert_eq!(lines.len(), 1);
+    let v = parse(&lines[0]);
+    assert_eq!(v["type"], "control_request");
+    assert_eq!(v["request"]["subtype"], "initialize");
+}
+
+#[test]
+fn an_approval_answers_the_request_the_driver_saw() {
+    let mut d = driver(&SessionStart::new("claude", "/w"));
+    let mut rpc = RpcOutbox::new(false);
+    let line = r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}"#;
+    let events = d.feed(format!("{line}\n").as_bytes());
+    let request_id = events
+        .iter()
+        .find_map(|e| match &e.body {
+            EventBody::ApprovalNeeded { request_id, .. } => Some(request_id.clone()),
+            _ => None,
+        })
+        .expect("the parser asks");
+    let reaction = d
+        .input(
+            Input::Approval {
+                request_id: request_id.clone(),
+                approval: Approval::Allow,
+                mode: None,
+            },
+            &mut rpc,
+        )
+        .unwrap();
+    let v = parse(&reaction.lines[0]);
+    assert_eq!(v["type"], "control_response");
+    assert_eq!(v["response"]["response"]["behavior"], "allow");
+    assert_eq!(
+        v["response"]["response"]["updatedInput"],
+        json!({"command": "ls"})
+    );
+    // Answered once.
+    assert!(matches!(
+        d.input(
+            Input::Approval {
+                request_id,
+                approval: Approval::Allow,
+                mode: None
+            },
+            &mut rpc
+        ),
+        Err(DriverError::NoRequest(_))
+    ));
+}
+
+#[test]
+fn user_interrupt_model_and_mode_become_lines_and_the_rest_is_unsupported() {
+    let mut d = driver(&SessionStart::new("claude", "/w"));
+    let mut rpc = RpcOutbox::new(false);
+    let user = d
+        .input(
+            Input::User {
+                text: "hi".into(),
+                images: vec![],
+            },
+            &mut rpc,
+        )
+        .unwrap();
+    assert_eq!(parse(&user.lines[0])["type"], "user");
+    let interrupt = d.input(Input::Interrupt, &mut rpc).unwrap();
+    assert_eq!(
+        parse(&interrupt.lines[0])["request"]["subtype"],
+        "interrupt"
+    );
+    let model = d
+        .input(
+            Input::SetModel {
+                model: "opus".into(),
+            },
+            &mut rpc,
+        )
+        .unwrap();
+    assert_eq!(
+        parse(&model.lines[0])["request"],
+        json!({"subtype": "set_model", "model": "opus"})
+    );
+    let mode = d
+        .input(
+            Input::SetMode {
+                mode: "plan".into(),
+            },
+            &mut rpc,
+        )
+        .unwrap();
+    assert_eq!(
+        parse(&mode.lines[0])["request"],
+        json!({"subtype": "set_permission_mode", "mode": "plan"})
+    );
+    assert_ne!(
+        parse(&interrupt.lines[0])["request_id"],
+        parse(&model.lines[0])["request_id"]
+    );
+    assert!(matches!(
+        d.input(
+            Input::SetMode {
+                mode: "yolo".into()
+            },
+            &mut rpc
+        ),
+        Err(DriverError::UnknownMode { .. })
+    ));
+    assert!(matches!(
+        d.input(
+            Input::SetEffort {
+                effort: "high".into()
+            },
+            &mut rpc
+        ),
+        Err(DriverError::Unsupported(_))
+    ));
+    assert!(matches!(
+        d.input(
+            Input::ToolResult {
+                id: "t".into(),
+                output: String::new(),
+                is_error: false
+            },
+            &mut rpc
+        ),
+        Err(DriverError::Unsupported(_))
+    ));
+}
+
+#[test]
+fn web_tools_taint_their_results() {
+    assert_eq!(ClaudeTaint.tool_result("WebFetch"), taint::WEB);
+    assert_eq!(ClaudeTaint.tool_result("WebSearch"), taint::WEB);
+    assert_eq!(ClaudeTaint.tool_result("Read"), taint::CLEAN);
+    let backend = backend();
+    assert_eq!(
+        CliBackend::taint(&backend).tool_result("WebFetch"),
+        taint::WEB
+    );
+    assert!(backend.driver(&SessionStart::new("claude", "/w")).is_ok());
+}

@@ -9,8 +9,11 @@
 //! A frame's `check` is the first 4 bytes of blake3 of the 4 `len` bytes, so a
 //! flipped length reads as corrupt instead of as a torn tail. A torn tail is a
 //! header shorter than 8 bytes, a valid header with a short body, an all-zero
-//! tail, or a frame whose trailer does not match its body with no frame that
-//! passes its own checks after it. The last case is a crash before fsync that
+//! tail (which may start inside a frame header: a sector or page boundary
+//! can fall there, so a header that fails its check is torn when it ends in
+//! zero and every byte after it is zero), or a frame whose trailer does not
+//! match its body with no frame that passes its own checks after it. The
+//! last case is a crash before fsync that
 //! flushed a frame's header page but not its body page; the scan cannot tell
 //! it from a flipped byte in the very last frame, so both read as torn, and
 //! `write_frames` moves those bytes aside instead of dropping them. A bad
@@ -30,9 +33,9 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use crate::error::StoreError;
+use crate::error::{FsError, StoreError};
 use crate::kernel::{Address, Bytes, Hash, LogEntry, entry_hash, genesis_hash, hash_entry};
 
 /// Largest encoded entry; a flipped length cannot cause a huge allocation.
@@ -363,7 +366,9 @@ fn scan_reader<R: Read>(
         let mut len = [0u8; LEN];
         len.copy_from_slice(&header[..LEN]);
         if header[LEN..] != len_check(len) {
-            if header.iter().all(|&b| b == 0) && rest_is_zero(r, left - HEADER as u64)? {
+            // Zeros from inside this header to the end of the file: the
+            // write stopped at a sector or page boundary inside the header.
+            if header[HEADER - 1] == 0 && rest_is_zero(r, left - HEADER as u64)? {
                 scan.torn = true;
                 break;
             }
@@ -502,7 +507,7 @@ pub fn read_range(path: &Path, from: u64, to: Option<u64>) -> Result<Vec<u8>, St
 
 /// A new file for bytes cut at `start`: `<file>.torn-<start>`, or
 /// `<file>.torn-<start>-<n>` when that exists. Never overwrites a kept copy.
-fn torn_file(path: &Path, start: u64) -> io::Result<File> {
+fn torn_file(path: &Path, start: u64) -> io::Result<(PathBuf, File)> {
     let mut n = 0u32;
     loop {
         let mut name = path.as_os_str().to_owned();
@@ -513,14 +518,22 @@ fn torn_file(path: &Path, start: u64) -> io::Result<File> {
         });
         match OpenOptions::new().write(true).create_new(true).open(&name) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 10_000 => n += 1,
-            other => return other,
+            other => return other.map(|f| (PathBuf::from(name), f)),
         }
     }
 }
 
 /// Writes `frames` at byte `start`, then `sync_data`. Bytes past `start` (a
 /// torn tail) are first copied to a new `<file>.torn-<start>[-n]` and synced,
-/// so cutting them never destroys data. Returns the number of fsyncs done.
+/// so cutting them never destroys data; a copy that fails is removed (the
+/// log still holds those bytes). Bytes past `start` that are the start of
+/// `frames` (what an earlier failed write of the same frames left, say on a
+/// full disk) are written over in place, so a retried write leaves no copy
+/// per try. The folder is fsynced so the file's name survives a power cut
+/// when the file is new, when this is its first write (`start` 0: a writer
+/// killed before its first write never synced the folder for it), and when
+/// an earlier try of these frames may have made it; the torn-copy path
+/// already syncs it. Returns the number of fsyncs done.
 pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let existed = path.exists();
     let mut f = OpenOptions::new()
@@ -531,30 +544,55 @@ pub fn write_frames(path: &Path, start: u64, frames: &[u8]) -> io::Result<u64> {
     let len = f.metadata()?.len();
     let mut syncs = 0;
     if len < start {
-        return Err(io::Error::other(format!(
-            "{} is {len} bytes, expected at least {start}",
-            path.display()
-        )));
+        return Err(io::Error::other(FsError::ShortFile {
+            path: path.to_path_buf(),
+            len,
+            start,
+        }));
     }
-    if len > start {
+    // Whether the folder still needs an fsync for this file's name.
+    let mut name_unsynced = !existed || start == 0;
+    if len > start && starts_frames(path, start, len, frames)? {
+        // An earlier try of these frames may have made the file.
+        name_unsynced = true;
+    } else if len > start {
         let mut r = File::open(path)?;
         r.seek(SeekFrom::Start(start))?;
-        let mut k = torn_file(path, start)?;
-        io::copy(&mut r, &mut k)?;
-        k.sync_data()?;
+        let (name, mut k) = torn_file(path, start)?;
+        if let Err(e) = io::copy(&mut r, &mut k).and_then(|_| k.sync_data()) {
+            drop(k);
+            let _ = std::fs::remove_file(name);
+            return Err(e);
+        }
         syncs += 1;
         // The kept copy is a new file: make its name durable before the cut.
         syncs += sync_parent(path)?;
+        name_unsynced = false;
         f.set_len(start)?;
     }
     f.seek(SeekFrom::Start(start))?;
     f.write_all(frames)?;
     f.sync_data()?;
     syncs += 1;
-    if !existed {
+    if name_unsynced {
         syncs += sync_parent(path)?;
     }
     Ok(syncs)
+}
+
+/// Whether bytes `[start, len)` of `path` are the first bytes of `frames`.
+fn starts_frames(path: &Path, start: u64, len: u64, frames: &[u8]) -> io::Result<bool> {
+    let Some(want) = usize::try_from(len - start)
+        .ok()
+        .and_then(|n| frames.get(..n))
+    else {
+        return Ok(false);
+    };
+    let mut r = File::open(path)?;
+    r.seek(SeekFrom::Start(start))?;
+    let mut found = vec![0; want.len()];
+    r.read_exact(&mut found)?;
+    Ok(found == want)
 }
 
 /// On unix, fsyncs the folder holding `path` so a newly created file's name
