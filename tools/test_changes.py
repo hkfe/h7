@@ -41,6 +41,8 @@ PATHS = [
     ("protocol/conformance/hello-v6.toml", APP | {"luau"}),
     # The golden captures: h7-qa checks them, the TUI's tests read the frames.
     ("qa/golden/v1/transcript/text.jsonl", APP | {"tui"}),
+    ("qa/golden/v1/chats/fork.snap", APP | {"tui"}),
+    ("qa/golden/v1/transcript/tool-kinds.snap", APP | {"tui"}),
     # The TUI's golden test reads h7-qa's spawn.rs.
     ("devtools/h7-qa/src/spawn.rs", APP | {"tui"}),
     # Read by Rust tests from the TUI's folder.
@@ -77,6 +79,7 @@ PATHS = [
     ("devtools/registry/build_index.py", {"python", "index"}),
     ("devtools/registry/gates.py", {"python", "index", "plugins"}),
     (".github/workflows/plugins.yml", {"actionlint", "plugins"}),
+    ("devtools/registry/fixture/plugins/hello/init.luau", {"plugins", "index", "python"}),
     # The plugin API v2 and apigen.
     ("apis/log/Log.d.luau", FED_BY_APIS),
     ("apis/tasks/CHANGELOG.md", FED_BY_APIS),
@@ -109,11 +112,16 @@ PATHS = [
     ("clients/tui/package.json", {"tui", "e2e", "snap", "build"}),
     (".github/scripts/release.py", {"python", "build"}),
     ("server/h7-server/build.rs", APP | {"luau", "build"}),
+    ("scripts/build.cmd", {"build"}),
+    ("clients/tui/scripts/build.ts", {"tui", "e2e", "snap", "build"}),
     # Gated elsewhere: the devbox infra (devbox.yml), the TS SDK (its
     # devbox check) except its generated half (sdk_ts_fresh, rust).
     ("infra/devbox/terraform/vm.tf", set()),
     ("sdk/ts/src/address.ts", set()),
     ("sdk/ts/src/gen/index.ts", {"rust"}),
+    # The workspace manifest and lock (a change that reaches the 0.5 app).
+    ("Cargo.toml", APP | {"luau"}),
+    ("Cargo.lock", APP | {"luau", "build"}),
     # Nightly bench baselines.
     ("bench/baselines/h7-warden.json", set()),
     # Docs.
@@ -142,13 +150,20 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(runs(["server/h7-core/src/lib.rs"], legacy=True), APP | {"luau"})
 
     def test_the_05_apps_other_inputs_plan_it_without_legacy(self):
-        # The TUI, qa/, the workspace manifest and lock, CI itself.
+        # The TUI, qa/, the toolchain, CI itself.
         self.assertEqual(
             runs(["server/kernel/src/lib.rs", "clients/tui/src/view/app.tsx"], legacy=False), {"rust", "tui", "e2e", "snap"}
         )
         self.assertEqual(runs(["qa/scenarios/smoke/open-send.toml"], legacy=False), APP)
-        self.assertLessEqual(APP | {"luau"}, runs(["Cargo.toml"], legacy=False))
+        self.assertLessEqual(APP | {"luau"}, runs(["rust-toolchain.toml"], legacy=False))
         self.assertLessEqual(APP | {"luau"}, runs([".github/workflows/ci.yml"], legacy=False))
+
+    def test_a_new_06_crate_with_its_manifest_and_lock_lines_follows_legacy(self):
+        # The common 0.6 pull request: a crate, its members line and its
+        # lock entries. affected.py --touches --base decides `legacy`.
+        files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
+        self.assertEqual(runs(files, legacy=False), {"rust", "build"})
+        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build"})
 
     def test_full_runs_reach_the_05_app(self):
         result = changes.plan("push", [], [], "refs/heads/staging", legacy=False)
@@ -461,14 +476,18 @@ class GateTest(unittest.TestCase):
             self.assertEqual(changes.main(["gate", json.dumps(needs({}, rust="failure"))]), 1)
 
 
-def workflow(gate=None, outputs=None, macos_reads_plan=True):
-    """A small ci.yml: every gated job, a `changes` job with `outputs`, and
-    a `ci` job that needs `gate`. The rust job has a macOS leg."""
+def workflow(gate=None, outputs=None, macos_reads_plan=True, windows_reads_plan=True, job_env=""):
+    """A small ci.yml: every gated job, a `changes` job with `outputs` (then
+    a job-level `env:` holding `job_env`, if any), and a `ci` job that needs
+    `gate`. The rust job has a macOS leg, the python job a Windows leg."""
     gate = sorted(changes.JOB_KEYS) if gate is None else gate
     outputs = changes.KEYS + ["full", "legacy"] if outputs is None else outputs
     matrix = "needs.changes.outputs.macos == 'true' && " if macos_reads_plan else ""
+    windows = "needs.changes.outputs.python_windows == 'true' && " if windows_reads_plan else ""
     others = "".join(
-        f"  {job}:\n    needs: changes\n    runs-on: ubuntu-latest\n" for job in sorted(changes.JOB_KEYS) if job != "rust"
+        f"  {job}:\n    needs: changes\n    runs-on: ubuntu-latest\n"
+        for job in sorted(changes.JOB_KEYS)
+        if job not in ("rust", "python")
     )
     return (
         "name: CI\n"
@@ -478,11 +497,16 @@ def workflow(gate=None, outputs=None, macos_reads_plan=True):
         "    runs-on: ubuntu-latest\n"
         "    outputs:\n"
         + "".join(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n" for key in outputs)
+        + (f"    env:\n      {job_env}: x\n" if job_env else "")
         + "    steps:\n      - run: true\n"
         "  rust:\n"
         "    needs: changes\n"
         "    strategy:\n      matrix:\n"
         f"        os: ${{{{ fromJSON({matrix}'[\"ubuntu-latest\",\"macos-latest\"]' || '[\"ubuntu-latest\"]') }}}}\n"
+        "  python:\n"
+        "    needs: changes\n"
+        "    strategy:\n      matrix:\n"
+        f"        os: ${{{{ fromJSON({windows}'[\"ubuntu-latest\",\"windows-latest\"]' || '[\"ubuntu-latest\"]') }}}}\n"
         + others
         + "  # The gate.\n"
         "  ci:\n"
@@ -502,10 +526,23 @@ class CheckWorkflowTest(unittest.TestCase):
         self.assertIn("e2e", problems[0])
 
     def test_a_plan_key_that_is_not_an_output_fails(self):
+        keys = changes.KEYS + ["full", "legacy"]
+        for missing in keys:
+            with self.subTest(missing=missing):
+                problems = changes.check_workflow(workflow(outputs=[key for key in keys if key != missing]))
+                self.assertEqual(problems, [f"changes: plan key `{missing}` is not a job output"])
+
+    def test_outputs_end_where_the_outputs_block_ends(self):
+        # A job-level env key named like the missing output is not an output.
         outputs = [key for key in changes.KEYS + ["full", "legacy"] if key != "legacy"]
-        problems = changes.check_workflow(workflow(outputs=outputs))
+        problems = changes.check_workflow(workflow(outputs=outputs, job_env="legacy"))
+        self.assertEqual(problems, ["changes: plan key `legacy` is not a job output"])
+
+    def test_a_python_windows_leg_that_ignores_the_plan_fails(self):
+        problems = changes.check_workflow(workflow(windows_reads_plan=False))
         self.assertEqual(len(problems), 1)
-        self.assertIn("legacy", problems[0])
+        self.assertIn("python", problems[0])
+        self.assertIn("python_windows", problems[0])
 
     def test_a_macos_leg_that_ignores_the_plan_fails(self):
         problems = changes.check_workflow(workflow(macos_reads_plan=False))

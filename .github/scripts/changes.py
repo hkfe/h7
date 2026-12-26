@@ -18,8 +18,8 @@
     changes.py check-workflow CI_YML
         Lint ci.yml against this file: every gated job (JOB_KEYS) is in
         the `ci` job's needs, every plan key is an output of the `changes`
-        job, and every job with a macOS leg reads `outputs.macos`. Exits 1
-        on a problem.
+        job, every job with a macOS leg reads `outputs.macos`, and the
+        python job reads `outputs.python_windows`. Exits 1 on a problem.
 
 Pull requests run only what their paths need. Pushes (staging, master, v2),
 the merge queue (merge_group), workflow_dispatch and schedule run
@@ -41,12 +41,15 @@ under server/ names (`plugins/<name>`) also runs `rust`.
 
 Zones. The 0.5 app jobs (e2e, qa, snap, luau) build and drive h7-server,
 fake-claude, h7-qa and h7-snap. On a pull request a file under a
-workspace crate folder (LEGACY_ZONE: server/, protocol/, devtools/h7-*,
-devtools/fake-claude) plans them only when the change reaches those
-packages (`--legacy true`, from `affected.py --touches`). Their other
-inputs (the TUI, qa/, plugins, apis/, the workspace manifest and lock,
-CI itself) plan them as before. So a change to 0.6 crates alone plans
-rust only. Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no
+workspace crate folder, or the root Cargo.toml or Cargo.lock (LEGACY_ZONE:
+server/, protocol/, devtools/h7-*, devtools/fake-claude), plans them only
+when the change reaches those packages (`--legacy true`, from
+`affected.py --touches --base`, which counts a manifest or lock change
+only when it changes what those packages build). Their other inputs (the
+TUI, qa/, plugins, apis/, the toolchain, CI itself) plan them as before.
+So a change to 0.6 crates, with the new crate's members line and lock
+entries, plans rust only; rust still tests every package on a manifest
+or lock change. Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no
 pull request job: they run on release pull requests.
 
 The legs. On a pull request the macOS legs of rust, qa and snap run only
@@ -57,7 +60,10 @@ source file or folder named for the platform (PLATFORM_NAMES: unix,
 macos, darwin, windows, platform, sys, os), a pull request into master or
 from a release/ branch, or the `ci:full` or `ci:macos` label. The
 workspace manifests and lock do not: platform code shows in a diff, and
-pushes run every leg. macOS runners queue
+pushes to staging, master and v2 run every leg. core-0.6 has no push run,
+so there a macOS-only break that no rule here catches (an edit deep
+inside a cfg block, a lock bump) shows first on a release pull request
+(macOS is the release layer). macOS runners queue
 (five at a time for the whole account) and cost the most. The python job's
 Windows leg runs when Python code changes (`python_windows`), not when only
 what its tests read does (apis/, docs, server files). Pushes, the merge
@@ -322,10 +328,13 @@ SPIKE = ["spike/*"]
 # PR gate. plan() drops these paths like SPIKE's.
 RELEASE_LAYER = ["tests/e2e-06/*"]
 
-# Workspace crate folders. On a pull request a file here plans the 0.5
-# app jobs (LEGACY_KEYS) only when the change reaches the packages they
-# build (`--legacy`, affected.py --touches h7-server,fake-claude,h7-qa,h7-snap).
-LEGACY_ZONE = ["server/*", "protocol/*", "devtools/h7-*", "devtools/fake-claude/*"]
+# Workspace crate folders, and the root manifest and lock. On a pull
+# request a file here plans the 0.5 app jobs (LEGACY_KEYS) only when the
+# change reaches the packages they build (`--legacy`, affected.py --touches
+# h7-server,fake-claude,h7-qa,h7-snap --base: a manifest or lock change
+# reaches them only when it changes what they build). Without --base,
+# --touches counts every manifest and lock change, so they plan as before.
+LEGACY_ZONE = ["server/*", "protocol/*", "devtools/h7-*", "devtools/fake-claude/*", "Cargo.toml", "Cargo.lock"]
 LEGACY_KEYS = ("e2e", "qa", "snap", "luau")
 
 NO_JOB = [
@@ -416,8 +425,8 @@ MAX_SCAN_BYTES = 2_000_000
 
 # Source files named for the platform (unix.rs, windows.ts, os/mod.rs), or
 # under a folder so named. An edit deep inside an existing `#[cfg(unix)]`
-# block, far from the cfg line, is caught here or on the push to staging,
-# which runs every leg.
+# block, far from the cfg line, is caught here, on the push to staging
+# (every leg), or for core-0.6 (no push run) on a release pull request.
 PLATFORM_NAMES = re.compile(
     r"(?:^|/)(?:unix|macos|darwin|windows|platform|sys|os)(?:/(?:[^/]+/)*[^/]+)?\.(?:rs|ts|tsx|py)$",
     re.IGNORECASE,
@@ -439,6 +448,10 @@ KEYS = [
 
 # Not jobs: which systems some jobs' matrices include (the legs above).
 LEGS = ["macos", "python_windows"]
+
+# The jobs whose matrix includes the python_windows leg: each must read it
+# (check-workflow). Any job with a macos-latest leg must read `macos`.
+PYTHON_WINDOWS_JOBS = ["python"]
 
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
@@ -683,6 +696,10 @@ def check_workflow(text):
     for job, lines in jobs.items():
         if any("macos-latest" in line for line in lines) and not any("needs.changes.outputs.macos" in line for line in lines):
             problems.append(f"{job}: has a macos-latest leg but does not read needs.changes.outputs.macos")
+    for job in PYTHON_WINDOWS_JOBS:
+        lines = jobs.get(job, [])
+        if not any("needs.changes.outputs.python_windows" in line for line in lines):
+            problems.append(f"{job}: its windows-latest leg does not read needs.changes.outputs.python_windows")
     return problems
 
 
