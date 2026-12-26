@@ -153,11 +153,88 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "server.log could not be opened, the log filter is not valid, or an exporter \
               named in H7_TRACE could not start.",
     },
+    // The server binary's codes (h7_server_06::error::codes).
+    ErrorSpec {
+        code: Code::new("h7/server_usage"),
+        title: "h7-server-06 was given arguments it does not know",
+        next: "run h7-server-06 --help for the commands",
+        doc: "The server binary's command line did not parse.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_start"),
+        title: "The server could not start",
+        next: "read the cause; server.log in the home's logs folder has the details",
+        doc: "A part the server needs (store, keys, wire listener, kernel) failed to open.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_old_home"),
+        title: "This home holds H7 0.5 data",
+        next: "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 \
+               release",
+        doc: "The 0.6 server never opens a home a 0.5 server wrote (chats.json or server.lock), \
+              so the two never mix.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/pair_invalid"),
+        title: "The pairing is not valid",
+        next: "give a client name and its 64-hex public key: h7-server-06 pair <name> <key>",
+        doc: "h7-server-06 pair or unpair got a bad name, key, tool list or isolation level, or \
+              clients.toml could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_unencodable"),
+        title: "A message could not be put on the wire",
+        next: "it was logged in server.log; /log h7/server_unencodable shows it, attach those \
+               lines to a bug report",
+        doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
+    },
     ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
         next: "rename one in the schema and regenerate",
         doc: "Every error code is declared once across H7 and its schemas.",
+    },
+    // The backend runtime's codes (h7_backend_runtime::codes, Plan 6B).
+    ErrorSpec {
+        code: Code::new("h7/backend_spawn_failed"),
+        title: "A backend could not be started",
+        next: "check that the CLI is installed and on the thread's PATH, and that its secrets \
+               are in the vault",
+        doc: "H7 could not find or start the backend's program, or a secret it needs is missing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_exited"),
+        title: "A backend stopped on its own",
+        next: "read the cause; send a message to start it again",
+        doc: "The backend's process ended without H7 stopping it. The last line it wrote to \
+              stderr is the cause.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_rpc_error"),
+        title: "A backend did not answer a request",
+        next: "update the CLI; if it goes on, h7 bug --with-log reports it",
+        doc: "A request H7 sent was answered with an error, or never answered before the \
+              process ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_stalled"),
+        title: "A backend is slow to answer",
+        next: "wait, or interrupt the turn; a stuck CLI is stopped when the thread cools",
+        doc: "A request H7 sent has had no answer for the stall limit (60 s by default), or an \
+              API stream stopped sending in the middle of a reply.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_input_refused"),
+        title: "The backend cannot take that input",
+        next: "read the cause: the backend may not support it, or the request it answers is gone",
+        doc: "An input the backend session refused: an unknown mode, an unsupported change, an \
+              answer to no open request, or a session that has ended.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_record_failed"),
+        title: "H7 could not record a backend's events",
+        next: "check the disk H7's home is on; h7 doctor checks the store",
+        doc: "Appending to or flushing a thread's log failed, or stayed busy past the limit.",
     },
     // Backends (Plan 6, backends/contract and backends/api).
     ErrorSpec {
@@ -916,6 +993,21 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A client session failed",
         next: "the client reconnects and resumes; send server.log if it repeats",
         doc: "A client session broke.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_http"),
+        title: "The API request failed",
+        next: "check the API key in the vault and the network; overloaded and rate-limited \
+               answers are retried on their own",
+        doc: "The Messages API answered with an error status, could not be reached, or stopped \
+              sending, after the retries.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_api_tool_input"),
+        title: "A tool was called with input its schema refuses",
+        next: "nothing to do: H7 told the model, which usually calls it again correctly",
+        doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
+              with an error result.",
     },
 ];
 
