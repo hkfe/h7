@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/common.proto.
  */
 export const file_h7_svc_common: GenFile = /*@__PURE__*/
-  fileDesc("ChNoNy9zdmMvY29tbW9uLnByb3RvEg1oNy5zdmMuY29tbW9uIlsKDFNlcnZpY2VFcnJvchIMCgRjb2RlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSDAoEbmV4dBgDIAEoCRINCgVjYXVzZRgEIAEoCRIPCgdkZXRhaWxzGAUgASgMIkIKBENhbGwSEAoGbWV0aG9kGAEgASgJSAASEAoGcmVtb3RlGAMgASgJSAASDAoEYXJncxgCIAEoDEIICgZ0YXJnZXQiTQoFUmVwbHkSDAoCb2sYASABKAxIABIsCgVlcnJvchgCIAEoCzIbLmg3LnN2Yy5jb21tb24uU2VydmljZUVycm9ySABCCAoGcmVzdWx0IjkKC1N0cmVhbUNsb3NlEioKBWVycm9yGAEgASgLMhsuaDcuc3ZjLmNvbW1vbi5TZXJ2aWNlRXJyb3IiQAoFRXZlbnQSDwoFZXZlbnQYASABKAlIABIQCgZyZW1vdGUYAyABKAlIABIMCgRib2R5GAIgASgMQgYKBG5hbWViBnByb3RvMw");
+  fileDesc("ChNoNy9zdmMvY29tbW9uLnByb3RvEg1oNy5zdmMuY29tbW9uIlsKDFNlcnZpY2VFcnJvchIMCgRjb2RlGAEgASgJEg8KB21lc3NhZ2UYAiABKAkSDAoEbmV4dBgDIAEoCRINCgVjYXVzZRgEIAEoCRIPCgdkZXRhaWxzGAUgASgMIkIKBENhbGwSEAoGbWV0aG9kGAEgASgJSAASEAoGcmVtb3RlGAMgASgJSAASDAoEYXJncxgCIAEoDEIICgZ0YXJnZXQiXAoFUmVwbHkSDAoCb2sYASABKAxIABIsCgVlcnJvchgCIAEoCzIbLmg3LnN2Yy5jb21tb24uU2VydmljZUVycm9ySAASDQoFdGFpbnQYAyABKA1CCAoGcmVzdWx0IkgKC1N0cmVhbUNsb3NlEioKBWVycm9yGAEgASgLMhsuaDcuc3ZjLmNvbW1vbi5TZXJ2aWNlRXJyb3ISDQoFdGFpbnQYAiABKA0iQAoFRXZlbnQSDwoFZXZlbnQYASABKAlIABIQCgZyZW1vdGUYAyABKAlIABIMCgRib2R5GAIgASgMQgYKBG5hbWViBnByb3RvMw");
 
 /**
  * The error every call, stream and remote can answer with (spec 10.2).
@@ -132,6 +132,13 @@ export type Reply = Message<"h7.svc.common.Reply"> & {
     value: ServiceError;
     case: "error";
   } | { case: undefined; value?: undefined };
+
+  /**
+   * What the answer carries, as h7_warden::Taint bits (spec 8; 0 is clean).
+   *
+   * @generated from field: uint32 taint = 3;
+   */
+  taint: number;
 };
 
 /**
@@ -151,6 +158,13 @@ export type StreamClose = Message<"h7.svc.common.StreamClose"> & {
    * @generated from field: h7.svc.common.ServiceError error = 1;
    */
   error?: ServiceError | undefined;
+
+  /**
+   * What the whole stream carried, as h7_warden::Taint bits.
+   *
+   * @generated from field: uint32 taint = 2;
+   */
+  taint: number;
 };
 
 /**
