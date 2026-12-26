@@ -24,8 +24,14 @@
   };
 
   systemd.services.tailscaled-autoconnect = {
-    after = [ "sops-install-secrets.service" ];
-    wants = [ "sops-install-secrets.service" ];
+    after = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
+    wants = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
   };
 
   # https://devbox-eu-1.<tailnet>.ts.net -> Outline on 127.0.0.1:3000. The

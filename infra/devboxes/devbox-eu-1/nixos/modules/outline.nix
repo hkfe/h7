@@ -49,8 +49,14 @@ in
   };
 
   systemd.services.outline = {
-    after = [ "sops-install-secrets.service" ];
-    wants = [ "sops-install-secrets.service" ];
+    after = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
+    wants = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
     environment = {
       # Outline refuses outgoing requests to non-unicast addresses (an SSRF
       # filter), and Tailscale's 100.64.0.0/10 is one. The token and
