@@ -394,6 +394,10 @@ impl<'a> Run<'a> {
             .unwrap_or_default()
     }
 
+    // `Failure` passes clippy's size limit only when serde_json maps are
+    // B-trees: a workspace build has the `anthropic` SDK, which turns on
+    // `preserve_order` (bigger maps). It is built once per failed run.
+    #[allow(clippy::result_large_err)]
     async fn steps(&mut self) -> Result<(), Failure> {
         let scenario = self.scenario;
         for (i, step) in scenario.steps.iter().enumerate() {

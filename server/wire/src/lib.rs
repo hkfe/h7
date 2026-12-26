@@ -28,6 +28,8 @@ pub mod pb {
 
 pub use config::WireConfig;
 pub use error::{Side, WireError};
+pub use handshake::{Peer, PeerKind};
+pub use node::{AdmitFn, NodeConfig, WireNode};
 pub use transport::{Conn, ConnInfo, EnvelopeRx, EnvelopeTx, Listener, Transport};
 
 /// A boxed, sendable future, so the transport traits stay object safe.

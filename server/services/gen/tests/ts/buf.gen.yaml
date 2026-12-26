@@ -1,6 +1,6 @@
 version: v2
 inputs:
-  - directory: ../golden/proto
+  - directory: proto
 plugins:
   - local: protoc-gen-es
     out: work/pb

@@ -484,3 +484,97 @@ fn a_call_and_a_remote_do_not_share_a_tool() {
         Vec::<String>::new()
     );
 }
+
+fn svc(name: &str, key: &str, body: &str) -> String {
+    format!(
+        "[service]\nname = \"{name}\"\nkey = \"{key}\"\nversion = \"1.0.0\"\ndoc = \"d\"\n{body}"
+    )
+}
+
+#[test]
+fn keys_that_break_the_generated_rust_are_refused() {
+    for key in [
+        "type", "match", "self", "pb", "rt", "registry", "errors", "luau",
+    ] {
+        has(
+            &problems(&[("t.toml", &svc("T", key, ""))]),
+            "service.key",
+            "pick another key",
+        );
+    }
+    assert_eq!(
+        problems(&[("t.toml", &svc("T", "default", ""))]),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn names_protobuf_would_define_twice_are_refused() {
+    has(
+        &one("[types.T]\nfields = { a = { n = 1, type = \"string\" } }\n"),
+        "types.T.fields",
+        "the service's name",
+    );
+    has(
+        &one("[enums.T]\nvalues = { a = 1 }\n"),
+        "enums.T",
+        "the service's name",
+    );
+    has(
+        &one("[enums.E]\nvalues = { unspecified = 1 }\n"),
+        "enums.E.values.unspecified",
+        "generated value 0",
+    );
+}
+
+#[test]
+fn members_and_statics_of_generated_code_are_unique() {
+    let event = |name: &str| {
+        format!(
+            "[events.{name}]\nvisibility = \"replicated\"\nfields = {{ id = {{ n = 1, type = \"string\" }} }}\n"
+        )
+    };
+    has(
+        &one(&format!("[calls.renamed]\n{}", event("renamed"))),
+        "events.renamed",
+        "both become `Renamed`",
+    );
+    has(
+        &one(&format!("[calls.on_renamed]\n{}", event("renamed"))),
+        "events.renamed",
+        "TS client member `onRenamed`",
+    );
+    has(
+        &one("[calls.transport]\n"),
+        "calls.transport",
+        "TS client member",
+    );
+    has(
+        &one(
+            "[calls.fire_typing]\n[remotes.typing]\nkind = \"event\"\ndirection = \"client-to-server\"\nrate = \"5/s\"\n",
+        ),
+        "remotes.typing",
+        "TS client member `fireTyping`",
+    );
+    has(
+        &one(&format!("[calls.event_x]\n{}", event("x"))),
+        "events.x",
+        "registry static `T_EVENT_X`",
+    );
+    let across = problems(&[
+        ("a.toml", &svc("A", "a", &event("x"))),
+        ("b.toml", &svc("B", "a_event", "[calls.x]\n")),
+    ]);
+    has(&across, "calls.x", "registry static `A_EVENT_X`");
+}
+
+#[test]
+fn flat_luau_type_names_are_unique_across_services() {
+    let ty =
+        |name: &str| format!("[types.{name}]\nfields = {{ a = {{ n = 1, type = \"string\" }} }}\n");
+    let p = problems(&[
+        ("a.toml", &svc("Sample", "sample", &ty("ItemX"))),
+        ("b.toml", &svc("SampleItem", "sample_item", &ty("X"))),
+    ]);
+    has(&p, "types.X.fields", "Luau type `SampleItemX`");
+}

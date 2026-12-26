@@ -154,7 +154,8 @@ pub fn normalize(message: &Value, paths: &[(&str, String)], names: &mut Names) -
     {
         object.remove("id");
     }
-    out
+    // Sorted again: with `preserve_order` a removal moves the last key.
+    sorted(&out)
 }
 
 fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
@@ -165,8 +166,15 @@ fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
         }
         Value::Object(object) => {
             let kind = object.get("kind").and_then(Value::as_str);
-            let mut out = Map::new();
-            for (k, v) in object {
+            // Keys in sorted order, both ways: serde_json keeps insertion
+            // order when any crate in the build turns on its
+            // `preserve_order` feature (the `anthropic` SDK does), and the
+            // golden text and the `<id N>` numbering must not depend on
+            // which packages a build has.
+            let mut entries: Vec<(&String, &Value)> = object.iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(b.0));
+            let mut out = BTreeMap::new();
+            for (k, v) in entries {
                 let v = if v.is_number() && is_clock(k, kind) {
                     Value::from(0)
                 } else {
@@ -174,7 +182,7 @@ fn stable(value: &Value, paths: &[(&str, String)], names: &mut Names) -> Value {
                 };
                 out.insert(ids(&with_placeholders(k, paths), names), v);
             }
-            Value::Object(out)
+            Value::Object(out.into_iter().collect::<Map<String, Value>>())
         }
         other => other.clone(),
     }
@@ -612,11 +620,29 @@ pub fn unasked(logs: &[(String, String)], fixtures: &[(String, String)]) -> Opti
     None
 }
 
+/// `value` with every object's keys in sorted order, whatever serde_json's
+/// map order is in this build (see [`stable`]).
+fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        Value::Object(object) => {
+            let keys: BTreeMap<&String, &Value> = object.iter().collect();
+            Value::Object(
+                keys.into_iter()
+                    .map(|(k, v)| (k.clone(), sorted(v)))
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
 /// One line of the text render per captured line (one per event for a
 /// transcript).
 pub fn render(lines: &[Value]) -> String {
     let mut out = String::new();
     for line in lines {
+        let line = &sorted(line);
         let client = line["client"].as_str().unwrap_or("?");
         let session = line["session_id"].as_str().unwrap_or("-");
         match line["type"].as_str() {
@@ -654,6 +680,7 @@ pub fn render(lines: &[Value]) -> String {
                     if let Some(object) = record.as_object_mut() {
                         object.remove("session_id");
                     }
+                    let record = sorted(&record);
                     out.push_str(&format!("{client}  threads  {id}  {record}\n"));
                 }
             }
@@ -682,7 +709,7 @@ fn row(client: &str, at: &str, item: &Value) -> String {
     let rest = match (rest.len(), rest.get("text")) {
         (0, _) => String::new(),
         (1, Some(text)) => text.to_string(),
-        _ => Value::Object(rest).to_string(),
+        _ => sorted(&Value::Object(rest)).to_string(),
     };
     format!("{client}  {at}  {kind}  {rest}")
         .trim_end()
@@ -1034,7 +1061,7 @@ async fn capture(file: &Path, bins: &Bins) -> Result<(String, String), String> {
         return Err(why);
     }
     lines.extend(answers(&capture.claude_logs, &paths, &mut names));
-    let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let jsonl: String = lines.iter().map(|l| format!("{}\n", sorted(l))).collect();
     let text = render(&lines);
     Ok((jsonl, text))
 }
@@ -1177,6 +1204,24 @@ mod tests {
                 "piece":{"anim":{"delay_ms":120},"after_ms":300000},
                 "thinking":{"kind":"thinking","duration_ms":0},
                 "agent":{"updated_at":0,"ended_at":0}})
+        );
+    }
+
+    #[test]
+    fn the_text_and_id_numbers_do_not_depend_on_key_order() {
+        // `json!` keeps this order when serde_json's `preserve_order` is
+        // on (a workspace build with the `anthropic` SDK turns it on);
+        // dropping a transcript's `id` must not move `z` either.
+        let line = normalize(
+            &json!({"type":"transcript","id":7,"title":"x",
+                "z":"96eca617-4572-4af3-8deb-2a2fec6e5c6b",
+                "a":"11111111-2222-4333-8444-555555555555","since_ms":5}),
+            &[],
+            &mut Names::default(),
+        );
+        assert_eq!(
+            line.to_string(),
+            r#"{"a":"<id 1>","since_ms":0,"title":"x","type":"transcript","z":"<id 2>"}"#
         );
     }
 

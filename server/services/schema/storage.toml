@@ -1,0 +1,77 @@
+#:schema ./schema.json
+# A plugin's own key-value data (0.5 Storage). The store of plugin <name>
+# is the log at svc/storage/store/<name> (stored, removed); the current
+# map is a derived redb value rebuilt from it.
+[service]
+name = "Storage"
+key = "storage"
+version = "1.0.0"
+doc = "A plugin's own data."
+
+[types.StoreMap]
+doc = "The stored form of a plugin's map (a derived redb value) and the log position it is at."
+fields = { entries = { n = 1, type = "map<string, bytes>" }, seq = { n = 2, type = "u64" }, hash = { n = 3, type = "bytes" } }
+
+[calls.get]
+doc = "A value."
+args = { key = { n = 1, type = "string" } }
+returns = { value = { n = 1, type = "bytes?" } }
+requires = { tool = "storage:read" }
+errors = ["h7/storage_no_owner", "h7/storage_bad_key"]
+
+[calls.set]
+doc = "Sets a value (at most 1 MiB; at most 16 MiB per plugin)."
+args = { key = { n = 1, type = "string" }, value = { n = 2, type = "bytes" } }
+returns = { size = { n = 1, type = "u64" } }
+requires = { tool = "storage:write" }
+errors = ["h7/storage_no_owner", "h7/storage_bad_key", "h7/storage_quota"]
+
+[calls.remove]
+doc = "Removes a value."
+args = { key = { n = 1, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "storage:write" }
+errors = ["h7/storage_no_owner", "h7/storage_bad_key"]
+
+[calls.keys]
+doc = "Keys starting with prefix, sorted."
+args = { prefix = { n = 1, type = "string?" } }
+returns = { keys = { n = 1, type = "list<string>" } }
+requires = { tool = "storage:read" }
+errors = ["h7/storage_no_owner"]
+
+[calls.usage]
+doc = "How much the plugin stores."
+returns = { bytes = { n = 1, type = "u64" }, keys = { n = 2, type = "u32" } }
+requires = { tool = "storage:read" }
+errors = ["h7/storage_no_owner"]
+
+[events.stored]
+doc = "A value was set."
+visibility = "server-only"
+log = true
+fields = { key = { n = 1, type = "string" }, value = { n = 2, type = "bytes" } }
+
+[events.removed]
+doc = "A value was removed."
+visibility = "server-only"
+log = true
+fields = { key = { n = 1, type = "string" } }
+
+[errors.storage_no_owner]
+doc = "Only plugins have stores."
+message = "{caller} is not a plugin, so it has no store"
+next = "call storage from a plugin"
+fields = { caller = { n = 1, type = "string" } }
+
+[errors.storage_quota]
+doc = "Too much data."
+message = "that is more than the {max} bytes allowed"
+next = "store less, or remove old keys"
+fields = { max = { n = 1, type = "u64" } }
+
+[errors.storage_bad_key]
+doc = "A key is 1 to 256 bytes of text."
+message = "{key} is not a valid key"
+next = "use 1 to 256 bytes"
+fields = { key = { n = 1, type = "string" } }
