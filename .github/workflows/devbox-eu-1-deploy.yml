@@ -1,0 +1,398 @@
+name: devbox-eu-1-deploy
+
+# devbox-eu-1, H7's Outline wiki (infra/devboxes/devbox-eu-1). Mirrors
+# devbox-deploy.yml, with its own state, identities and environments, so
+# nothing here can touch h7-devbox. Setup, once, and the steps:
+# infra/devboxes/devbox-eu-1/README.md.
+#
+# check (pull requests): terraform fmt and validate, and the box's whole
+#   NixOS system built on an Arm runner. With no flake.lock committed, it
+#   locks the flake and uploads flake.lock as an artifact to commit.
+# cache (push to staging, or a manual run past phase 1): builds the system
+#   again and uploads, signed, the store paths cache.nixos.org lacks
+#   (Outline is unfree, so Hydra never builds it, and it cannot be built in
+#   the box's 4 GiB) to the box's Nix cache. Environment devbox-eu-1-cache:
+#   no reviewer, staging only; its identity may only write the cache.
+# apply (after cache): the devbox-eu-1 environment, which needs the owner's
+#   approval and only takes staging. Phase 1 makes the host key, the auth
+#   keys, the secrets and the storage, then encrypts the secrets into
+#   infra/devboxes/devbox-eu-1/secrets/box.yaml and pushes a branch for a
+#   PR. Phase 2 (full) makes the VM, and refuses to until box.yaml is
+#   encrypted to the box.
+# CI never holds an age identity: it can encrypt sops files, not decrypt.
+on:
+  pull_request:
+    paths:
+      - "infra/devboxes/devbox-eu-1/**"
+      - ".github/workflows/devbox-eu-1-deploy.yml"
+  push:
+    branches: [staging]
+    paths:
+      - "infra/devboxes/devbox-eu-1/**"
+      - "!infra/devboxes/devbox-eu-1/**/*.md"
+      - ".github/workflows/devbox-eu-1-deploy.yml"
+  workflow_dispatch:
+    inputs:
+      phase:
+        description: "1: keys, secrets and storage only (first apply). full: everything."
+        type: choice
+        default: full
+        options: [full, "1"]
+      replace:
+        description: "Recreate one resource: an auth key (renewal) or the VM (OS rebuild; remove the old Tailscale nodes first)."
+        type: choice
+        default: none
+        options: [none, tailscale_tailnet_key.box, tailscale_tailnet_key.idp, azurerm_linux_virtual_machine.box]
+
+permissions: {}
+
+env:
+  TERRAFORM_VERSION: "1.9.8"
+  SOPS_VERSION: "3.13.3"
+  SOPS_SHA256: "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b"
+  SSH_TO_AGE_VERSION: "1.3.0"
+  SSH_TO_AGE_SHA256: "0a25d354e8154e79cfeecc5443ccf24136efd9d6c903fd03f61858e19a7020c6"
+  TF_IN_AUTOMATION: "1"
+  TF_INPUT: "0"
+  FLAKE: ./infra/devboxes/devbox-eu-1/nixos
+  TOPLEVEL: ./infra/devboxes/devbox-eu-1/nixos#nixosConfigurations.devbox-eu-1.config.system.build.toplevel
+
+jobs:
+  check-terraform:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: infra/devboxes/devbox-eu-1/terraform
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff
+      - run: |
+          terraform init -backend=false -lockfile=readonly
+          terraform validate
+
+  check-nixos:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Lock the flake if no flake.lock is committed
+        id: lock
+        run: |
+          set -euo pipefail
+          if [ -f infra/devboxes/devbox-eu-1/nixos/flake.lock ]; then
+            echo "locked=true" >> "$GITHUB_OUTPUT"
+          else
+            nix flake lock "$FLAKE"
+            echo "locked=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.lock.outputs.locked == 'false'
+        with:
+          name: flake.lock
+          path: infra/devboxes/devbox-eu-1/nixos/flake.lock
+      - name: Build the box's system
+        run: nix build --print-build-logs --no-link "$TOPLEVEL"
+
+  cache:
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/staging' &&
+      (inputs.phase || 'full') != '1' &&
+      vars.DEVBOX_EU1_CACHE_CLIENT_ID != ''
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    environment: devbox-eu-1-cache
+    concurrency:
+      group: devbox-eu-1-cache
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CACHE_URL: https://h7devboxeu1.blob.core.windows.net/nix-cache
+      CLIENT_ID: ${{ vars.DEVBOX_EU1_CACHE_CLIENT_ID }}
+      TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+    steps:
+      # Before phase 1 there is no storage account yet: nothing to fill.
+      - name: Check the cache exists
+        id: exists
+        run: |
+          if getent hosts h7devboxeu1.blob.core.windows.net > /dev/null; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=No cache yet::Run devbox-eu-1-deploy with phase 1 first."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.exists.outputs.ok == 'true'
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        if: steps.exists.outputs.ok == 'true'
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+            extra-substituters = https://h7devboxeu1.blob.core.windows.net/nix-cache
+            extra-trusted-public-keys = h7-devbox-eu-1-1:dr1MW8KgK797IJcZ8K1/JArJFrqX2xD/SHN3HBC2zv4=
+      - name: Build the box's system
+        if: steps.exists.outputs.ok == 'true'
+        run: nix build --print-build-logs --out-link result --no-update-lock-file "$TOPLEVEL"
+      - name: Sign and export what cache.nixos.org lacks
+        if: steps.exists.outputs.ok == 'true'
+        env:
+          NIX_CACHE_SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          nix path-info -r ./result > all
+          missing() {
+            h=$(basename "$1" | cut -d- -f1)
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://cache.nixos.org/$h.narinfo")
+            [ "$code" = 200 ] || echo "$1"
+          }
+          export -f missing
+          # shellcheck disable=SC2016 # $1 expands in the child bash
+          xargs -P 32 -n 1 bash -c 'missing "$1"' _ < all | sort > mine
+          echo "$(wc -l < mine) of $(wc -l < all) paths are not on cache.nixos.org"
+          umask 077
+          printf '%s' "$NIX_CACHE_SIGNING_KEY" > "$RUNNER_TEMP/key"
+          xargs nix store sign --key-file "$RUNNER_TEMP/key" < mine
+          rm -f "$RUNNER_TEMP/key"
+          xargs nix copy --no-recursive --to "file://$PWD/cache?compression=zstd" < mine
+      - name: Upload to the cache
+        if: steps.exists.outputs.ok == 'true'
+        run: |
+          set -euo pipefail
+          oidc=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -r .value)
+          echo "::add-mask::$oidc"
+          token=$(curl -fsS -X POST "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
+            --data-urlencode "client_id=$CLIENT_ID" \
+            --data-urlencode "scope=https://storage.azure.com/.default" \
+            --data-urlencode "grant_type=client_credentials" \
+            --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
+            --data-urlencode "client_assertion=$oidc" | jq -r .access_token)
+          echo "::add-mask::$token"
+          export token
+          put() {
+            url="$CACHE_URL/$1"
+            if [ "${2:-}" != always ] &&
+              [ "$(curl -s -o /dev/null -I -w '%{http_code}' "$url")" = 200 ]; then
+              return 0
+            fi
+            curl -fsS --retry 5 -X PUT -T "$1" -H "Authorization: Bearer $token" \
+              -H "x-ms-version: 2021-08-06" -H "x-ms-blob-type: BlockBlob" "$url"
+          }
+          export -f put
+          cd cache
+          # NARs before the narinfos that point at them.
+          # shellcheck disable=SC2016 # $1 expands in the child bash
+          find nar -type f -print0 | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
+          # shellcheck disable=SC2016 # $1 expands in the child bash
+          find . -maxdepth 1 -name '*.narinfo' -printf '%f\0' | xargs -0 -P 8 -n 1 bash -c 'put "$1"' _
+          put nix-cache-info always
+          echo "uploaded to $CACHE_URL"
+
+  apply:
+    needs: cache
+    if: >-
+      always() &&
+      github.event_name != 'pull_request' &&
+      github.ref == 'refs/heads/staging' &&
+      vars.DEVBOX_EU1_AZURE_CLIENT_ID != '' &&
+      (needs.cache.result == 'success' || needs.cache.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment:
+      name: devbox-eu-1
+      url: https://portal.azure.com/#@${{ vars.AZURE_TENANT_ID }}/resource/subscriptions/${{ vars.AZURE_SUBSCRIPTION_ID }}/resourceGroups/h7-devbox-eu-1/overview
+    concurrency:
+      group: devbox-eu-1
+      cancel-in-progress: false
+    permissions:
+      contents: write # pushes the box-secrets branch
+      id-token: write
+    env:
+      ARM_USE_OIDC: "true"
+      ARM_CLIENT_ID: ${{ vars.DEVBOX_EU1_AZURE_CLIENT_ID }}
+      ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+      ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TFSTATE_RESOURCE_GROUP: ${{ vars.TFSTATE_RESOURCE_GROUP }}
+      TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+      TFSTATE_CONTAINER: ${{ vars.DEVBOX_EU1_TFSTATE_CONTAINER }}
+      TF_VAR_subscription_id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      TF_VAR_tailscale_tailnet: ${{ vars.DEVBOX_TAILSCALE_TAILNET }}
+      TF_VAR_admin_ssh_public_key: ${{ vars.DEVBOX_ADMIN_SSH_PUBLIC_KEY }}
+      TF_VAR_cache_principal_id: ${{ vars.DEVBOX_EU1_CACHE_PRINCIPAL_ID }}
+      TF_VAR_budget_alert_emails: ${{ secrets.DEVBOX_BUDGET_ALERT_EMAILS }}
+      TF_VAR_tailscale_oauth_client_id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
+      TF_VAR_tailscale_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+      PHASE: ${{ inputs.phase || 'full' }}
+      REPLACE: ${{ inputs.replace || 'none' }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: infra/devboxes/devbox-eu-1/terraform
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - name: Install sops and ssh-to-age
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          curl -fsSLo bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64"
+          echo "${SOPS_SHA256}  bin/sops" | sha256sum -c -
+          curl -fsSLo bin/ssh-to-age "https://github.com/Mic92/ssh-to-age/releases/download/v${SSH_TO_AGE_VERSION}/ssh-to-age.linux-amd64"
+          echo "${SSH_TO_AGE_SHA256}  bin/ssh-to-age" | sha256sum -c -
+          chmod +x bin/sops bin/ssh-to-age
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: terraform init
+        run: |
+          set -euo pipefail
+          terraform init -lockfile=readonly \
+            -backend-config="resource_group_name=$TFSTATE_RESOURCE_GROUP" \
+            -backend-config="storage_account_name=$TFSTATE_STORAGE_ACCOUNT" \
+            -backend-config="container_name=$TFSTATE_CONTAINER" \
+            -backend-config="key=devbox-eu-1.tfstate" \
+            -backend-config="use_azuread_auth=true"
+      # A push before the first apply, or before the box-secrets PR is
+      # merged, does nothing. A manual run that would make the VM without
+      # its secrets fails.
+      - name: Check the phase
+        id: guard
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          state="$(terraform state list)"
+          has() { grep -qxF "$1" <<<"$state"; }
+          stop() {
+            if [ "$EVENT" = push ]; then
+              echo "::notice title=Nothing applied::$1"
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error title=Not applied::$1"
+            exit 1
+          }
+          if [ "$PHASE" = 1 ]; then
+            has azurerm_linux_virtual_machine.box && stop "The VM exists, so phase 1 has nothing to do."
+            [ "$REPLACE" = none ] || stop "Phase 1 takes no replace."
+            echo "mode=phase1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          has tls_private_key.host || stop "Nothing is applied yet. Run devbox-eu-1-deploy with phase 1 first."
+          if ! has azurerm_linux_virtual_machine.box; then
+            recipient="$(terraform output -raw box_ssh_host_public_key | ssh-to-age)"
+            grep -qF "recipient: $recipient" ../secrets/box.yaml ||
+              stop "secrets/box.yaml in this commit is not encrypted to the box ($recipient). Merge the box-secrets PR from phase 1 first."
+          fi
+          echo "mode=full" >> "$GITHUB_OUTPUT"
+      - name: terraform plan
+        id: plan
+        if: steps.guard.outputs.mode != 'skip'
+        env:
+          MODE: ${{ steps.guard.outputs.mode }}
+        run: |
+          set -uo pipefail
+          args=(-no-color -out=tfplan -detailed-exitcode)
+          if [ "$MODE" = phase1 ]; then
+            for t in azurerm_resource_group.box tls_private_key.host \
+              tailscale_tailnet_key.box tailscale_tailnet_key.idp \
+              random_id.outline_secret_key random_id.outline_utils_secret \
+              random_password.outline_oidc_client_secret \
+              azurerm_storage_container.backups azurerm_storage_container.nix_cache \
+              azurerm_storage_management_policy.box azurerm_role_assignment.cache_upload; do
+              args+=("-target=$t")
+            done
+          fi
+          if [ "$REPLACE" != none ]; then
+            args+=("-replace=$REPLACE")
+          fi
+          code=0
+          terraform plan "${args[@]}" || code=$?
+          case "$code" in
+            0) echo "changes=false" >> "$GITHUB_OUTPUT" ;;
+            2) echo "changes=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit "$code" ;;
+          esac
+          {
+            echo "## Plan ($MODE${REPLACE:+, replace $REPLACE})"
+            echo
+            echo '```'
+            terraform show -no-color tfplan | head -c 60000
+            echo
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: terraform apply
+        if: steps.plan.outputs.changes == 'true'
+        run: terraform apply -no-color tfplan
+      - name: Outputs
+        if: steps.guard.outputs.mode != 'skip'
+        run: |
+          set -uo pipefail
+          {
+            echo "## Outputs"
+            echo
+            echo "| output | value |"
+            echo "|---|---|"
+            for name in resource_group vm_name url storage_account nix_cache_url box_ssh_host_public_key; do
+              if value="$(terraform output -raw "$name" 2>/dev/null)"; then
+                echo "| $name | \`$value\` |"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+      # Phase 1, or a renewed auth key: the secrets go from the state
+      # straight into sops through a pipe.
+      - name: Box secrets branch
+        if: >-
+          steps.guard.outputs.mode == 'phase1' ||
+          (steps.plan.outputs.changes == 'true' && startsWith(env.REPLACE, 'tailscale_tailnet_key.'))
+        working-directory: infra/devboxes/devbox-eu-1/secrets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          recipient="$(terraform -chdir=../terraform output -raw box_ssh_host_public_key | ssh-to-age)"
+          sed -i "s|^  - &box .*|  - \\&box ${recipient}|" .sops.yaml
+          grep -qxF "  - &box ${recipient}" .sops.yaml
+          terraform -chdir=../terraform output -json box_secrets \
+            | jq -r 'to_entries[] | "\(.key): \(.value | @json)"' \
+            | sops encrypt --filename-override box.yaml --input-type yaml --output-type yaml --output box.yaml /dev/stdin
+          grep -qF "recipient: $recipient" box.yaml
+          branch="devbox-eu-1/box-secrets-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add .sops.yaml box.yaml
+          git commit -m "infra/devboxes: devbox-eu-1 box secrets from run ${GITHUB_RUN_ID}"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/${branch}"
+          {
+            echo "## Next: merge the box secrets"
+            echo
+            echo "Pushed \`${branch}\`. Open its PR into staging; merging it starts this workflow for the VM."
+          } >> "$GITHUB_STEP_SUMMARY"
