@@ -44,6 +44,10 @@ export {
 // Client parity: warnings and tolerant readers (the client decides how to show a warning).
 export * as read from "./client/tolerant.js"
 export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
+// State tree replica (Plan 12 Task 6).
+export { type Changes, type Mark, markFromPb, markToPb, Replica, type ReplicaNode } from "./replica/replica.js"
+export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js"
+export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
 // Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
 export {
   type ChangeResult,
