@@ -1928,9 +1928,12 @@ name = "h7-plugins-runtime"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
+ "h7-services-gen",
  "memchr",
  "mlua",
  "proptest",
+ "prost",
  "semver",
  "serde",
  "serde_json",
@@ -2017,6 +2020,7 @@ dependencies = [
  "h7-wire",
  "hex",
  "prost",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -2075,6 +2079,27 @@ dependencies = [
  "prost",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "h7-services-host"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "h7-errors",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
