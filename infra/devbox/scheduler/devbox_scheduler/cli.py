@@ -4,6 +4,11 @@
                    [--backend cargo|justrust] [--timeout <secs>] -- <command...>
     devbox-job attach <job_id>
     devbox-job status [--json]
+    devbox-job clean <slot>
+
+`clean` empties a slot's target dir: at once when the slot is idle, else
+when its job ends; the slot takes no new job until then. `status` shows
+each slot's state: busy, idle, clean-pending or cleaning.
 
 `run` prints `devbox: job <id>`, then `devbox: queued, position <n>`
 lines while waiting, then the command's output live, and exits with the
@@ -35,6 +40,8 @@ def parse(argv):
     attach.add_argument("job_id")
     status = sub.add_parser("status", help="slots, queue, free memory, idle time")
     status.add_argument("--json", action="store_true")
+    clean = sub.add_parser("clean", help="empty a slot's target dir once its job ends")
+    clean.add_argument("slot", type=int)
 
     command = []
     if argv and argv[0] == "run":
@@ -174,8 +181,20 @@ def cmd_status(args, paths, out):
         return 0
     slots = status["slots"]
     busy = [s for s in slots if s["job"]]
-    lines = [f"slots: {len(busy)}/{len(slots)} busy"]
-    lines += [f"  slot {s['slot']}: {s['job']}" for s in busy]
+    cleaning = [s for s in slots if s.get("state") == "cleaning"]
+    head = f"slots: {len(busy)}/{len(slots)} busy"
+    if cleaning:
+        head += f", {len(cleaning)} cleaning"
+    lines = [head]
+    for s in slots:
+        if s.get("state") == "cleaning":
+            size = s.get("freeing_bytes")
+            gb = f", {size / 2**30:.1f} GB" if isinstance(size, int) else ""
+            lines.append(f"  slot {s['slot']}: cleaning ({s.get('clean_reason')}{gb})")
+        elif s.get("state") == "clean-pending":
+            lines.append(f"  slot {s['slot']}: {s['job']} (clean pending: {s.get('clean_reason')})")
+        elif s["job"]:
+            lines.append(f"  slot {s['slot']}: {s['job']}")
     lines.append(f"queue: {len(status['queue'])} waiting")
     lines += [f"  {i + 1}. {job}" for i, job in enumerate(status["queue"])]
     lines.append(f"free memory: {status['free_mem_gb']} GB (floor {status['mem_floor_gb']} GB)")
@@ -190,6 +209,22 @@ def cmd_status(args, paths, out):
     lines.append("idle: no, busy" if idle is None else f"idle: {idle} s")
     out.write(("\n".join(lines) + "\n").encode())
     out.flush()
+    return 0
+
+
+def cmd_clean(args, paths, out):
+    with contextlib.closing(_request(paths, {"op": "clean", "slot": args.slot})) as stream:
+        reply = next(stream, None)
+    if reply is None:
+        raise DevboxError("the scheduler gave no answer")
+    if reply.get("event") == "error":
+        raise DevboxError(reply.get("message", "the scheduler refused"))
+    state = reply.get("state")
+    what = {
+        "clean-pending": "its target dir goes when its job ends; it takes no new job before that",
+        "cleaning": "its target dir is being moved aside",
+    }.get(state, "done")
+    _say(out, f"slot {args.slot}: {state}: {what}")
     return 0
 
 
@@ -209,6 +244,8 @@ def main(argv=None, stdin=None, stdout=None, env=None, poll=0.2):
             return cmd_run(args, paths, stdin, out, poll)
         if args.cmd == "attach":
             return follow(paths, args.job_id, out, poll=poll)
+        if args.cmd == "clean":
+            return cmd_clean(args, paths, out)
         return cmd_status(args, paths, out)
     except DevboxError as e:
         _say(out, f"error: {e}")
