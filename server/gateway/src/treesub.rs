@@ -112,10 +112,7 @@ impl TreeSub {
         let mut resume = open.resume && open.rules == rules;
         if resume {
             for (t, m) in &open.marks {
-                // A mark below the thread's fork head is still on the
-                // chain, but the client may hold values of the dropped
-                // branch past it: reset the thread like an invalid mark.
-                if !valid(t, m) || tree.fork_head(t) > m.seq {
+                if !valid(t, m) {
                     sub.resend.insert(t.clone());
                     continue;
                 }
@@ -126,6 +123,13 @@ impl TreeSub {
                     // reset would leave behind, so resend everything.
                     resume = false;
                     break;
+                }
+                // A mark below the thread's fork head is still on the
+                // chain, but the client may hold values of the dropped
+                // branch past it: reset the thread like an invalid mark.
+                if tree.fork_head(t) > m.seq {
+                    sub.resend.insert(t.clone());
+                    continue;
                 }
                 // Not `touched`: a thread gets a mark only when it sourced
                 // something sent under the pattern, so marks never leak the
