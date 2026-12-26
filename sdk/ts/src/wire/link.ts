@@ -3,8 +3,9 @@
 
 import type { Address } from "../address.js"
 import { busyRetryAfter, type Envelope } from "../envelope.js"
-import { H7Error } from "../errors.js"
+import { asH7, H7Error } from "../errors.js"
 import { idHex, type MsgIdGen } from "../msgid.js"
+import { Signal } from "../signal.js"
 import type { WireConfig } from "./config.js"
 import type { Conn } from "./conn.js"
 import { type Peer, speaksFor } from "./handshake.js"
@@ -30,13 +31,6 @@ export interface LinkDeps {
 
 const TICK_MS = 1000
 
-/** Any thrown value as a coded error. */
-export function asH7(e: unknown): H7Error {
-  if (e instanceof H7Error) return e
-  const message = e instanceof Error ? e.message : e === undefined ? undefined : String(e)
-  return H7Error.sdk("h7/sdk_closed", message)
-}
-
 export class Link {
   private readonly now: () => number
   private ended?: LinkEnd
@@ -46,9 +40,21 @@ export class Link {
   // One chain for every write, so the order on the conn is the call order.
   private writing: Promise<void> = Promise.resolve()
   private reading = false
+  private readonly deliver: Deliver
 
   constructor(private readonly d: LinkDeps) {
     this.now = d.now ?? Date.now
+    // A deliver that throws is a bug in the handler, not in the peer: the
+    // envelope is reported, acked and dropped, so one bad payload cannot
+    // end the link and come back first on every reconnect.
+    this.deliver = (env) => {
+      try {
+        return d.deliver(env)
+      } catch (e) {
+        Signal.onError(e)
+        return true
+      }
+    }
     this.done = new Promise((resolve) => {
       this.finish = resolve
     })
@@ -105,7 +111,15 @@ export class Link {
 
   private async readLoop(): Promise<void> {
     for (;;) {
-      const env = await this.d.conn.recv().catch(() => undefined)
+      let env: Envelope | undefined
+      try {
+        env = await this.d.conn.recv()
+      } catch (e) {
+        // A transport error (a broken frame, a decode failure) is the
+        // peer's fault: report it, and let the dialer keep backing off.
+        if (this.ended) return
+        return this.end({ reason: "protocol", error: asH7(e, "h7/sdk_protocol") })
+      }
       if (this.ended) return
       if (!env) return this.end({ reason: "lost" })
       const bad = this.check(env)
@@ -113,9 +127,9 @@ export class Link {
       try {
         this.handle(env)
       } catch (e) {
-        // A broken busy payload, or a deliver that threw: the link cannot
-        // tell what was delivered, so it ends and the dialer starts over.
-        return this.end({ reason: "protocol", error: asH7(e) })
+        // A broken busy payload: a peer fault, so the link ends and the
+        // dialer starts over (deliver errors are caught in the constructor).
+        return this.end({ reason: "protocol", error: asH7(e, "h7/sdk_protocol") })
       }
     }
   }
@@ -140,7 +154,7 @@ export class Link {
       this.schedule(now)
       return
     }
-    const out = this.d.inbox.receive(env, this.d.deliver, now)
+    const out = this.d.inbox.receive(env, this.deliver, now)
     this.write(out.reply)
   }
 

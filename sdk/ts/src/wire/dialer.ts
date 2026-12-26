@@ -5,7 +5,7 @@
 
 import type { Address } from "../address.js"
 import type { Envelope } from "../envelope.js"
-import { H7Error } from "../errors.js"
+import { asH7, H7Error } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
 import { DEFAULT_WIRE, type WireConfig } from "./config.js"
@@ -13,7 +13,7 @@ import type { Conn } from "./conn.js"
 import { clientHello, dialHandshake, type Peer } from "./handshake.js"
 import { type Deliver, Inbox } from "./inbox.js"
 import type { Signer } from "./keys.js"
-import { asH7, Link, type LinkEnd } from "./link.js"
+import { Link, type LinkEnd } from "./link.js"
 import { Outbox } from "./outbox.js"
 
 export type LinkStatus = "connecting" | "up" | "down" | "closed"
@@ -61,6 +61,8 @@ export class Dialer {
   private everUp = false
   private started: Promise<Peer> | undefined
   private wake: (() => void) | undefined
+  // The conn of a dial still in its handshake, so close() can end it.
+  private pending: Conn | undefined
 
   constructor(private readonly opts: DialerOptions) {
     this.cfg = opts.cfg ?? DEFAULT_WIRE
@@ -91,7 +93,7 @@ export class Dialer {
 
   /** Queued in the outbox, kept across reconnects, written when credit allows. */
   send(env: Envelope): void {
-    if (this.current === "closed") throw H7Error.sdk("h7/sdk_closed")
+    if (this.closing || this.current === "closed") throw H7Error.sdk("h7/sdk_closed")
     this.outbox.push(env)
     this.link?.kick()
   }
@@ -99,6 +101,7 @@ export class Dialer {
   async close(): Promise<void> {
     this.closing = true
     this.wake?.()
+    await this.pending?.close().catch(() => {})
     await this.link?.close()
     this.set("closed")
   }
@@ -111,12 +114,16 @@ export class Dialer {
 
   private async connectOnce(): Promise<{ conn: Conn; peer: Peer }> {
     const conn = await this.opts.dial(this.opts.endpoint, this.cfg)
+    this.pending = conn
     try {
+      if (this.closing) throw H7Error.sdk("h7/sdk_closed", "closed while dialing")
       const peer = await dialHandshake(conn, clientHello(this.opts.addr, this.opts.signer), this.cfg.handshakeTimeoutMs, this.generator)
       return { conn, peer }
     } catch (e) {
       await conn.close().catch(() => {})
       throw e
+    } finally {
+      this.pending = undefined
     }
   }
 
