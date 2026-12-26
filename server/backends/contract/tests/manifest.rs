@@ -39,7 +39,10 @@ fn load_reads_a_file_and_names_a_missing_one() {
     assert_eq!(BackendManifest::load(&path).unwrap().backend.id, "api");
     let missing = BackendManifest::load(Path::new("no/such/backend.toml")).unwrap_err();
     assert!(matches!(missing, ManifestError::Io { .. }));
-    assert_eq!(h7_errors::Coded::code(&missing).as_str(), "h7/backend_manifest");
+    assert_eq!(
+        h7_errors::Coded::code(&missing).as_str(),
+        "h7/backend_manifest"
+    );
 }
 
 #[test]

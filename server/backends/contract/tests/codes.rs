@@ -25,7 +25,10 @@ fn a_manifest_error_is_coded() {
     let e = BackendManifest::parse("not toml [").unwrap_err();
     assert_eq!(Coded::code(&e), codes::typed::MANIFEST);
     assert_eq!(Coded::code(&e).as_str(), codes::MANIFEST);
-    let next = Registry::builtin().get(codes::typed::MANIFEST).unwrap().next;
+    let next = Registry::builtin()
+        .get(codes::typed::MANIFEST)
+        .unwrap()
+        .next;
     assert_eq!(Coded::next_step(&e).as_deref(), Some(next));
 }
 
