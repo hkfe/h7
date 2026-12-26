@@ -61,7 +61,42 @@ fn start_seq() -> impl Strategy<Value = u64> {
         2 => any::<u64>(),
         1 => Just(0u64),
         1 => (u64::MAX - 4)..=u64::MAX,
+        1 => Just(u64::MAX),
     ]
+}
+
+/// The start seq edges, on every run (the property below only samples
+/// them): a chain after `u64::MAX` would overflow its next seq, so it must be
+/// an error, never a panic or a wrap to 0.
+#[test]
+fn chain_checks_at_the_start_seq_edges_are_errors_not_overflows() {
+    let entries = chain(&[b"a".to_vec(), b"b".to_vec()]);
+    let (data, _) = bytes_of(&entries);
+    let stored = scan_bytes(Path::new("p"), &data, 0, genesis(), Some(0))
+        .unwrap()
+        .entries;
+    for seq in [0, 1, u64::MAX - 1, u64::MAX] {
+        let start = ChainStart {
+            seq,
+            hash: genesis().hash,
+        };
+        let fits = seq == 0;
+        assert_eq!(
+            verify_chain(start, &entries).is_ok(),
+            fits,
+            "verify_chain from {seq}"
+        );
+        assert_eq!(
+            verify_stored(start, &stored).is_ok(),
+            fits,
+            "verify_stored from {seq}"
+        );
+        assert_eq!(
+            scan_bytes(Path::new("p"), &data, 0, start, None).is_ok(),
+            fits,
+            "scan_bytes from {seq}"
+        );
+    }
 }
 
 proptest! {

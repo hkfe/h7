@@ -13,14 +13,22 @@ use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::frame::{ChainStart, MAX_ENTRY, encode_header, header_len, verify_chain};
 use h7_store::index::Index;
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, genesis_hash, hash_entry};
-use h7_store::log::{LogOptions, LogStore, NewEntry};
+use h7_store::log::{LogOptions, LogStore, NewEntry, SyncHook, SyncedHead};
 use h7_store::search::TantivySearch;
+use std::sync::Arc;
 use tokio::runtime::Runtime;
 
 /// Codes no public call can raise yet: `seq_ahead` comes with catch-up
 /// (#1121) and `not_empty` with `import_thread` (#1113). Each moves into the
 /// table when its producer lands.
 const NOT_YET_REACHABLE: [&str; 2] = ["h7/store_seq_ahead", "h7/store_not_empty"];
+
+/// Codes reached by a real failure in another test, kept out of the table
+/// because causing them here would cost layer 1 a wall-clock wait.
+/// `h7/store_locked`: the lock wait (2 s) runs on the wall clock, and
+/// `tests/log.rs` `second_store_on_the_same_dir_is_refused` already pays it
+/// and checks the path.
+const REACHED_ELSEWHERE: [&str; 1] = ["h7/store_locked"];
 
 fn addr(i: usize) -> Address {
     format!("h7://you/laptop/thread/{i}").parse().unwrap()
@@ -86,15 +94,24 @@ fn flip(path: &Path, at: u64) {
 }
 
 /// The head of `thread` read by a fresh store on `dir`: the load error.
+/// A failed load is not cached: a second read and an append fail the same
+/// way, so a damaged thread never comes back as an empty one that appends
+/// would restart at #1 over the damaged data.
 fn load_error(rt: &Runtime, dir: &Path, thread: &Address) -> StoreError {
     rt.block_on(async {
         let s = LogStore::open(dir, opts()).unwrap();
-        s.head(thread).await.unwrap_err()
+        let first = s.head(thread).await.unwrap_err();
+        let again = s.head(thread).await.unwrap_err();
+        assert_eq!(again.code(), first.code(), "a second read of {thread}");
+        let append = s.append(thread, ne("x")).await.unwrap_err();
+        assert_eq!(append.code(), first.code(), "an append onto {thread}");
+        first
     })
 }
 
-/// Every variant, built by hand, only for the code table. The match makes
-/// a new variant a compile error here until it gets a row below.
+/// Every variant, built by hand, only for the code table. The match makes a
+/// new variant a compile error here; whoever adds the arm must also add the
+/// variant to `all` and give it a row (or list it above).
 fn every_variant() -> Vec<StoreError> {
     let all = vec![
         StoreError::HashMismatch { seq: 1 },
@@ -229,12 +246,15 @@ fn rows() -> Vec<Row> {
             cause: |rt: &Runtime, dir: &Path| {
                 rt.block_on(async {
                     let s = LogStore::open(dir, opts()).unwrap();
-                    s.append(
-                        &addr(9),
-                        NewEntry::new(actor(), "user", vec![0u8; MAX_ENTRY]),
-                    )
-                    .await
-                    .unwrap_err()
+                    let a = addr(9);
+                    let e = s
+                        .append(&a, NewEntry::new(actor(), "user", vec![0u8; MAX_ENTRY]))
+                        .await
+                        .unwrap_err();
+                    // A refused append takes no seq.
+                    assert_eq!(s.head(&a).await.unwrap(), (0, genesis_hash(&a)));
+                    assert_eq!(s.append(&a, ne("x")).await.unwrap().seq, 1);
+                    e
                 })
             },
             fields: |e: &StoreError, _: &Path| matches!(e, StoreError::TooLarge { size, max } if *max == MAX_ENTRY && *size > MAX_ENTRY),
@@ -246,17 +266,6 @@ fn rows() -> Vec<Row> {
                 encode_header(&"a".repeat(usize::from(u16::MAX) + 1)).unwrap_err()
             },
             fields: |e: &StoreError, _: &Path| matches!(e, StoreError::TooLarge { max, .. } if *max == usize::from(u16::MAX)),
-        },
-        Row {
-            code: "h7/store_locked",
-            failure: "a second log store on one folder",
-            cause: |rt: &Runtime, dir: &Path| {
-                rt.block_on(async {
-                    let _first = LogStore::open(dir, opts()).unwrap();
-                    LogStore::open(dir, opts()).err().unwrap()
-                })
-            },
-            fields: |e: &StoreError, dir: &Path| matches!(e, StoreError::Locked { path } if path.as_path() == dir),
         },
         Row {
             code: "h7/store_blob_corrupt",
@@ -379,10 +388,10 @@ fn every_error_code_is_reached_by_a_real_failure() {
         );
         reached.insert(row.code);
     }
-    for code in NOT_YET_REACHABLE {
+    for code in NOT_YET_REACHABLE.into_iter().chain(REACHED_ELSEWHERE) {
         assert!(
             !reached.contains(code),
-            "{code} has a row now: take it out of NOT_YET_REACHABLE"
+            "{code} has a row now: take it out of its list"
         );
         reached.insert(code);
     }
@@ -390,4 +399,29 @@ fn every_error_code_is_reached_by_a_real_failure() {
         reached, codes,
         "a code is neither reached nor listed as not yet reachable"
     );
+}
+
+fn panicking_hook(_: &[SyncedHead]) {
+    panic!("hook bug")
+}
+
+/// A sync hook that panics is the caller's bug, not the store's: the flush
+/// still succeeds, the entry is durable, and the panic is reported as an
+/// `h7/store_task` sync error.
+#[tokio::test]
+async fn a_panicking_sync_hook_leaves_the_flush_ok_and_counts_a_task_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = addr(40);
+    let s = LogStore::open(dir.path(), opts()).unwrap();
+    let hook: SyncHook = Arc::new(panicking_hook);
+    s.set_sync_hook(hook);
+    let appended = s.append(&a, ne("kept")).await.unwrap();
+    s.flush(&a).await.unwrap();
+    assert_eq!(s.durable_head(&a).await.unwrap(), (1, appended.hash));
+    assert_eq!(s.sync_errors(), 1);
+    let last = s.last_sync_error().unwrap();
+    assert!(last.starts_with("h7/store_task"), "{last}");
+    drop(s);
+    let s = LogStore::open(dir.path(), opts()).unwrap();
+    assert_eq!(s.head(&a).await.unwrap(), (1, appended.hash));
 }
