@@ -305,4 +305,49 @@ mod tests {
         let names: Vec<_> = found.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["shown"]);
     }
+
+    // A relative folder's ancestors end in "": that is the process's own
+    // folder, never a project of `repo`'s.
+    #[test]
+    fn a_relative_repo_does_not_reach_the_current_folder() {
+        let dirs = project_dirs(Path::new("/no/such/claude"), Path::new("rel/x"));
+        assert_eq!(
+            dirs,
+            [PathBuf::from("rel/x/.claude"), PathBuf::from("rel/.claude")]
+        );
+    }
+
+    // The Claude folder is left out even when it does not exist, written
+    // the same way.
+    #[test]
+    fn the_claude_folder_is_never_a_project_folder() {
+        let repo = Path::new("/no/such/repo");
+        let dirs = project_dirs(&repo.join(".claude"), repo);
+        assert!(!dirs.contains(&repo.join(".claude")));
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/no/such/.claude")));
+    }
+
+    // Above `repo`, the walk stops at the home folder; nothing is written
+    // there, only looked at.
+    #[test]
+    fn the_walk_stops_below_the_home_folder() {
+        let Some(home) = std::env::home_dir().filter(|h| h.is_absolute()) else {
+            return;
+        };
+        let repo = home.join("h7-mutants-no-such-folder");
+        assert_eq!(
+            project_dirs(Path::new("/no/such/claude"), &repo),
+            [repo.join(".claude")]
+        );
+    }
+
+    #[test]
+    fn block_scalars_take_chomping_and_indent_marks() {
+        for value in [">", "|", ">-", "|+", "|2", ">+1"] {
+            assert!(is_block_scalar(value), "{value}");
+        }
+        for value in ["", "5", ">x", "a|", "-"] {
+            assert!(!is_block_scalar(value), "{value}");
+        }
+    }
 }
