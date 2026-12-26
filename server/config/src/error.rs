@@ -3,9 +3,11 @@
 //! The TOML errors are boxed: unboxed, `ConfigError` is over clippy's
 //! `result_large_err` limit (128 bytes).
 
+use h7_errors::Code;
+
 use crate::{Level, Source};
 
-pub const CONFIG_INVALID: &str = "h7/config_invalid";
+pub const CONFIG_INVALID: Code = Code::new("h7/config_invalid");
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -65,7 +67,7 @@ pub enum ConfigError {
 }
 
 impl ConfigError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         CONFIG_INVALID
     }
 
