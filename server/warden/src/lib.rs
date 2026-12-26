@@ -9,10 +9,12 @@ mod audit;
 mod budgets;
 mod cache;
 mod coded;
+mod envelope;
 mod jail;
 mod refusal;
 mod taint;
 mod vault;
+mod warden;
 
 pub use action::{Action, ActorKind, PathAccess, Paths};
 pub use audit::{
@@ -22,9 +24,13 @@ pub use audit::{
 pub use budgets::{BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, MemoryBudgets};
 pub use cache::SenderCache;
 pub use coded::CODES;
+pub use envelope::{Checked, Classify, WardenGate};
 pub use jail::{Jail, JailError};
 pub use refusal::Refusal;
 pub use taint::Taint;
 pub use vault::{
     MAX_VAULT_BYTES, RedactedCommand, SecretName, SecretSink, SecretValue, Vault, VaultError,
+};
+pub use warden::{
+    Admitted, Origin, Request, StaticWorkspaces, Warden, WardenConfig, Workspaces, budget_chain,
 };
