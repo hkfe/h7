@@ -324,6 +324,9 @@ NO_JOB = [
     # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
     # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
     "sdk/ts/*",
+    # Bench baselines (criterion medians): benches run nightly, not on pull
+    # requests, so no pull request job reads them.
+    "bench/baselines/*",
     *SPIKE,
 ]
 
