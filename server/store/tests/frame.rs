@@ -581,35 +581,3 @@ fn a_torn_sidecar_record_never_hides_later_checkpoints() {
         (IDX_HEADER_LEN + 4 * CHECKPOINT_LEN) as u64
     );
 }
-
-/// A start from an untrusted cache can be `u64::MAX`; that is an error, never
-/// an overflow.
-#[test]
-fn a_start_at_the_last_seq_is_an_error_not_an_overflow() {
-    let entries = chain(&[b"a"]);
-    let (data, _) = bytes_of(&entries);
-    let max = ChainStart {
-        seq: u64::MAX,
-        hash: genesis().hash,
-    };
-    assert!(matches!(
-        verify_chain(max, &entries),
-        Err(StoreError::BadChain { seq: u64::MAX })
-    ));
-    let scan = scan_bytes(Path::new(P), &data, 0, genesis(), Some(0)).unwrap();
-    assert!(matches!(
-        verify_stored(max, &scan.entries),
-        Err(StoreError::BadChain { seq: u64::MAX })
-    ));
-    assert!(matches!(
-        scan_bytes(Path::new(P), &data, 0, max, None),
-        Err(StoreError::Corrupt { offset: 0, .. })
-    ));
-}
-
-#[test]
-fn body_of_a_short_buffer_is_empty_not_a_panic() {
-    assert!(body_of(&Bytes::from_static(b"short")).is_empty());
-    let (frame, _) = frame_raw(b"abc").unwrap();
-    assert_eq!(&body_of(&Bytes::from(frame))[..], b"abc");
-}

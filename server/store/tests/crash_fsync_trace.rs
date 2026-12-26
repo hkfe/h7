@@ -31,10 +31,11 @@
 //! These replace counters of fsync calls inside the crate: the trace
 //! checks what reaches the disk, not which function was called.
 //!
-//! No strace (`$H7_STRACE`, `PATH`, the Nix store, or `sudo -n apt-get`),
-//! or ptrace not allowed: the test prints `SKIP` and the reason, unless
-//! `H7_FSYNC_TRACE_REQUIRED` is set, when it fails instead (the nightly job
-//! sets it). `H7_FSYNC_TRACE_ITERS` repeats the whole traced run.
+//! No strace (`$H7_STRACE`, `PATH` or the Nix store), or ptrace not
+//! allowed: the test fails and says why. It never skips, because it is the
+//! only guard of these rules; the nightly job installs strace before it
+//! runs. The test never installs anything itself. `H7_FSYNC_TRACE_ITERS`
+//! repeats the whole traced run.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -226,9 +227,8 @@ async fn child_main(work: &Path) {
 
 // --------------------------------------------------------------- parent
 
-/// `strace`: `$H7_STRACE`, else on `PATH`, else one in the Nix store (the
-/// devbox), else installed with `sudo -n apt-get`; then a check that ptrace
-/// works here. `Err` says why the test cannot run.
+/// `strace`: `$H7_STRACE`, else on `PATH`, else one in the Nix store; then
+/// a check that ptrace works here. `Err` says why the test cannot run.
 fn find_strace() -> Result<String, String> {
     let runs = |s: &str| {
         Command::new(s)
@@ -245,7 +245,6 @@ fn find_strace() -> Result<String, String> {
                 .map(|p| p.to_string_lossy().into_owned())
         })
     };
-    let mut why = Vec::new();
     let mut found = std::env::var("H7_STRACE").ok().filter(|s| runs(s));
     if found.is_none() && runs("strace") {
         found = Some("strace".into());
@@ -253,22 +252,11 @@ fn find_strace() -> Result<String, String> {
     if found.is_none() {
         found = nix().filter(|s| runs(s));
     }
-    if found.is_none() {
-        match Command::new("sudo")
-            .args(["-n", "apt-get", "install", "-y", "-qq", "strace"])
-            .stdin(Stdio::null())
-            .output()
-        {
-            Ok(o) => why.push(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-            Err(e) => why.push(format!("sudo: {e}")),
-        }
-        found = runs("strace").then(|| "strace".into());
-    }
     let Some(strace) = found else {
-        return Err(format!(
-            "no strace ($H7_STRACE, PATH, /nix/store) and `sudo -n apt-get install strace` failed: {}",
-            why.join("; ")
-        ));
+        return Err(
+            "no strace in $H7_STRACE, PATH or /nix/store: install it (apt-get install strace)"
+                .into(),
+        );
     };
     match Command::new(&strace)
         .args(["-o", "/dev/null", "true"])
@@ -902,17 +890,7 @@ fn check_blobs(evs: &[Ev], p: &Paths) -> Vec<String> {
 #[test]
 #[ignore = "nightly"]
 fn fsync_order_matches_the_contract() {
-    let strace = match find_strace() {
-        Ok(s) => s,
-        Err(why) => {
-            assert!(
-                std::env::var_os("H7_FSYNC_TRACE_REQUIRED").is_none(),
-                "H7_FSYNC_TRACE_REQUIRED is set but: {why}"
-            );
-            println!("SKIP crash_fsync_trace: {why}");
-            return;
-        }
-    };
+    let strace = find_strace().unwrap_or_else(|why| panic!("crash_fsync_trace cannot run: {why}"));
     let iters = std::env::var("H7_FSYNC_TRACE_ITERS")
         .ok()
         .and_then(|s| s.parse().ok())

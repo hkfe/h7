@@ -197,9 +197,9 @@ fn a_second_open_of_the_same_file_is_an_index_error() {
 }
 
 /// Every read and write the store makes on an index, on a possibly damaged
-/// file: each one is `Ok` or an `Index` error.
-fn use_index(path: &std::path::Path) -> Result<(), h7_store::StoreError> {
-    let ix = Index::open(path)?;
+/// file: each one is `Ok` or an `Index` error. Stops at the first error.
+fn use_index(ix: &Index) -> Result<(), h7_store::StoreError> {
+    let _ = ix.clean_shutdown();
     for i in 0..4 {
         let a = format!("h7://o/n/thread/{i}");
         ix.thread(&a)?;
@@ -208,20 +208,35 @@ fn use_index(path: &std::path::Path) -> Result<(), h7_store::StoreError> {
     }
     ix.threads_under("h7://o/n/", 100)?;
     ix.state("tree/root")?;
+    ix.set_clean_shutdown(false)?;
     ix.set_heads(&[row("h7://o/n/thread/0", 1_000)])?;
+    ix.refill_heads(&[row("h7://o/n/thread/1", 1_000)])?;
     let snap = Snapshot {
         seq: 1_000,
         hash: Hash([7; 32]),
         state: vec![1; 100],
     };
     ix.put_snapshot("h7://o/n/thread/0", &snap, 2)?;
-    ix.put_state("tree/root", b"again")
+    ix.put_state("tree/root", b"again")?;
+    ix.set_clean_shutdown(true)
+}
+
+/// What one damaged copy did.
+enum Outcome {
+    Opened,
+    /// An `Index` error; `later` is what a read after it returned.
+    Reported {
+        err: h7_store::StoreError,
+        later: Result<(), h7_store::StoreError>,
+    },
 }
 
 /// The index is derived from the logs. A damaged `index.redb` (cut short,
 /// or a range overwritten) opens, or every call on it is `Ok` or
-/// `h7/store_index`, whose next step is to delete it; it never panics, and
-/// deleting it gives a fresh index that asks for a rebuild.
+/// `h7/store_index`, whose next step is to delete it. It never panics, also
+/// when redb panics inside: after a redb panic every later call is refused
+/// with `h7/store_index`. Deleting the file gives a fresh index that asks
+/// for a rebuild.
 #[test]
 fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
     let dir = tempfile::tempdir().unwrap();
@@ -252,7 +267,10 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
         Cut(usize),
         Garbage(std::ops::Range<usize>),
     }
-    let rows = [
+    // Cuts, small garbage ranges, and garbage over every 4 KiB page. A
+    // garbage page under a redb btree makes redb 5 panic (its first byte is
+    // no known page type), so some rows below go through the panic path.
+    let mut rows = vec![
         Damage::Cut(0),
         Damage::Cut(1),
         Damage::Cut(16),
@@ -261,14 +279,15 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
         Damage::Cut(len / 2),
         Damage::Cut(len - 1),
         Damage::Garbage(0..8),
-        Damage::Garbage(0..512),
         Damage::Garbage(64..128),
-        Damage::Garbage(512..4096),
-        Damage::Garbage(4096..8192),
-        Damage::Garbage(len / 2..len / 2 + 4096),
-        Damage::Garbage(len - 4096..len),
     ];
+    rows.extend(
+        (0..len)
+            .step_by(4096)
+            .map(|at| Damage::Garbage(at..(at + 4096).min(len))),
+    );
     let path = dir.path().join("index.redb");
+    let (mut opened, mut reported, mut redb_panics) = (0, 0, 0);
     for damage in rows {
         let mut bytes = good.clone();
         let what = match damage {
@@ -285,9 +304,34 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
             }
         };
         std::fs::write(&path, &bytes).unwrap();
-        match std::panic::catch_unwind(|| use_index(&path)) {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => assert_eq!(e.code(), "h7/store_index", "{what}: {e}"),
+        let outcome = std::panic::catch_unwind(|| match Index::open(&path) {
+            Err(err) => Outcome::Reported {
+                err,
+                later: Err(h7_store::StoreError::from_index("not opened")),
+            },
+            Ok(ix) => match use_index(&ix) {
+                Ok(()) => Outcome::Opened,
+                Err(err) => Outcome::Reported {
+                    err,
+                    later: ix.state("tree/root").map(|_| ()),
+                },
+            },
+        });
+        match outcome {
+            Ok(Outcome::Opened) => opened += 1,
+            Ok(Outcome::Reported { err, later }) => {
+                assert_eq!(err.code(), "h7/store_index", "{what}: {err}");
+                reported += 1;
+                if err.to_string().contains("redb panicked") {
+                    redb_panics += 1;
+                    let later = later.err().map(|e| e.code());
+                    assert_eq!(
+                        later,
+                        Some("h7/store_index"),
+                        "{what}: a call after a redb panic is refused"
+                    );
+                }
+            }
             Err(_) => panic!("{what}: the index panicked"),
         }
         std::fs::remove_file(&path).unwrap();
@@ -298,4 +342,10 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
         );
         assert!(fresh.thread("h7://o/n/thread/1").unwrap().is_none());
     }
+    println!("damaged index: {opened} opened, {reported} reported, {redb_panics} redb panics");
+    assert!(reported > 0, "no damage was reported as h7/store_index");
+    assert!(
+        redb_panics > 0,
+        "no damage made redb panic, so the panic guard was not tested"
+    );
 }

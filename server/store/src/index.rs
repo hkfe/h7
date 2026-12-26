@@ -5,7 +5,9 @@
 //! is an `Index` error, never misread. Every call is one redb transaction;
 //! callers on async paths run writes in `spawn_blocking`.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
 
@@ -41,8 +43,13 @@ pub struct Snapshot {
 
 /// The store's redb database: `threads`, `snapshots` and `state` tables.
 pub struct Index {
-    db: Database,
+    /// `None` only inside `drop`.
+    db: Option<Database>,
     created: bool,
+    /// Set by the first redb panic a call caught. redb may have stopped in
+    /// the middle of a change, so from then on every call is an `Index`
+    /// error and redb is not used again.
+    poisoned: AtomicBool,
 }
 
 fn ix(e: impl Into<Cause>) -> StoreError {
@@ -57,21 +64,23 @@ fn body<'a>(what: &str, b: &'a [u8]) -> Result<&'a [u8], StoreError> {
     }
 }
 
-/// Runs one index call, turning a redb panic into an `Index` error. redb
-/// panics on some damaged files instead of returning an error (a garbage
-/// range in index.redb can panic inside `Database::create`); the index is
-/// derived from the logs, so a damaged one is reported with
-/// `h7/store_index` (next step: delete it and restart), never a panic that
-/// takes the server down.
-fn guarded<T>(f: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
-        let why = p
-            .downcast_ref::<&str>()
+/// Runs `f`, turning a panic into its message. redb panics on some damaged
+/// files instead of returning an error (a garbage range in index.redb can
+/// panic inside `Database::create`, or on any read of a damaged page).
+fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|p| {
+        p.downcast_ref::<&str>()
             .map(|s| (*s).to_string())
             .or_else(|| p.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_string());
-        Err(ix(format!("index.redb is damaged (redb panicked: {why})")))
+            .unwrap_or_else(|| "unknown panic".to_string())
     })
+}
+
+/// The index is derived from the logs, so a damaged one is reported with
+/// `h7/store_index` (next step: delete it and restart), never a panic that
+/// takes the server down.
+fn panicked(why: &str) -> StoreError {
+    ix(format!("index.redb is damaged (redb panicked: {why})"))
 }
 
 fn versioned(parts: &[&[u8]]) -> Vec<u8> {
@@ -132,7 +141,7 @@ impl Index {
     /// Only one `Index` may hold a file at a time; a second open is an
     /// `Index` error.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        guarded(|| {
+        caught(|| -> Result<Self, StoreError> {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir)?;
             }
@@ -153,9 +162,32 @@ impl Index {
                 .is_empty()
                 .map_err(ix)?;
             Ok(Self {
-                db,
+                db: Some(db),
                 created: new_file || no_heads,
+                poisoned: AtomicBool::new(false),
             })
+        })
+        .unwrap_or_else(|why| Err(panicked(&why)))
+    }
+
+    /// Runs one call on the database. A redb panic becomes an `Index` error
+    /// and poisons the index: every later call is an `Index` error that does
+    /// not touch redb.
+    fn guard<T>(
+        &self,
+        f: impl FnOnce(&Database) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if self.poisoned.load(Ordering::Acquire) {
+            return Err(ix(
+                "index.redb is damaged (redb panicked on an earlier call)",
+            ));
+        }
+        let Some(db) = self.db.as_ref() else {
+            return Err(ix("the index is closed"));
+        };
+        caught(|| f(db)).unwrap_or_else(|why| {
+            self.poisoned.store(true, Ordering::Release);
+            Err(panicked(&why))
         })
     }
 
@@ -170,11 +202,11 @@ impl Index {
     /// the logs, so a stored row this version cannot read (another version
     /// byte or a damaged value) is overwritten rather than failing the batch.
     pub fn set_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
-        guarded(|| {
+        self.guard(|db| {
             if rows.is_empty() {
                 return Ok(());
             }
-            let tx = self.db.begin_write().map_err(ix)?;
+            let tx = db.begin_write().map_err(ix)?;
             {
                 let mut t = tx.open_table(THREADS).map_err(ix)?;
                 for r in rows {
@@ -198,11 +230,11 @@ impl Index {
     /// that finds nothing new keeps every `updated_ms`. A stored row this
     /// version cannot read is overwritten.
     pub fn refill_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
-        guarded(|| {
+        self.guard(|db| {
             if rows.is_empty() {
                 return Ok(());
             }
-            let tx = self.db.begin_write().map_err(ix)?;
+            let tx = db.begin_write().map_err(ix)?;
             {
                 let mut t = tx.open_table(THREADS).map_err(ix)?;
                 for r in rows {
@@ -235,8 +267,8 @@ impl Index {
 
     /// The recorded head of one thread.
     pub fn thread(&self, address: &str) -> Result<Option<ThreadRow>, StoreError> {
-        guarded(|| {
-            let tx = self.db.begin_read().map_err(ix)?;
+        self.guard(|db| {
+            let tx = db.begin_read().map_err(ix)?;
             let t = tx.open_table(THREADS).map_err(ix)?;
             match t.get(address).map_err(ix)? {
                 Some(v) => Ok(Some(decode_row(address, v.value())?)),
@@ -251,12 +283,12 @@ impl Index {
     /// for `thread/1`) are not listed. Pass a prefix ending in `/` (such as
     /// `h7://org/`) to list a whole tree; `""` lists nothing.
     pub fn threads_under(&self, prefix: &str, limit: usize) -> Result<Vec<ThreadRow>, StoreError> {
-        guarded(|| {
+        self.guard(|db| {
             let mut out = Vec::new();
             if limit == 0 {
                 return Ok(out);
             }
-            let tx = self.db.begin_read().map_err(ix)?;
+            let tx = db.begin_read().map_err(ix)?;
             let t = tx.open_table(THREADS).map_err(ix)?;
             let sub = if prefix.ends_with('/') {
                 prefix.to_string()
@@ -289,9 +321,9 @@ impl Index {
         snap: &Snapshot,
         keep: usize,
     ) -> Result<(), StoreError> {
-        guarded(|| {
+        self.guard(|db| {
             let value = versioned(&[snap.hash.as_bytes(), &snap.state]);
-            let tx = self.db.begin_write().map_err(ix)?;
+            let tx = db.begin_write().map_err(ix)?;
             {
                 let mut t = tx.open_table(SNAPSHOTS).map_err(ix)?;
                 t.insert((address, snap.seq), value.as_slice())
@@ -314,8 +346,8 @@ impl Index {
 
     /// The thread's newest kept snapshot.
     pub fn latest_snapshot(&self, address: &str) -> Result<Option<Snapshot>, StoreError> {
-        guarded(|| {
-            let tx = self.db.begin_read().map_err(ix)?;
+        self.guard(|db| {
+            let tx = db.begin_read().map_err(ix)?;
             let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
             let last = t
                 .range((address, 0u64)..=(address, u64::MAX))
@@ -333,8 +365,8 @@ impl Index {
 
     /// The seqs of the thread's kept snapshots, oldest first.
     pub fn snapshot_seqs(&self, address: &str) -> Result<Vec<u64>, StoreError> {
-        guarded(|| {
-            let tx = self.db.begin_read().map_err(ix)?;
+        self.guard(|db| {
+            let tx = db.begin_read().map_err(ix)?;
             let t = tx.open_table(SNAPSHOTS).map_err(ix)?;
             let mut seqs = Vec::new();
             for item in t.range((address, 0u64)..=(address, u64::MAX)).map_err(ix)? {
@@ -348,9 +380,9 @@ impl Index {
     /// logs (spec 9.2), so Plan 8 encodes its own `(thread, seq, hash)`
     /// positions inside the bytes to detect a stale checkpoint.
     pub fn put_state(&self, key: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        guarded(|| {
+        self.guard(|db| {
             let value = versioned(&[bytes]);
-            let tx = self.db.begin_write().map_err(ix)?;
+            let tx = db.begin_write().map_err(ix)?;
             {
                 let mut t = tx.open_table(STATE).map_err(ix)?;
                 t.insert(key, value.as_slice()).map_err(ix)?;
@@ -361,8 +393,8 @@ impl Index {
 
     /// A state checkpoint stored by `put_state`.
     pub fn state(&self, key: &str) -> Result<Option<Vec<u8>>, StoreError> {
-        guarded(|| {
-            let tx = self.db.begin_read().map_err(ix)?;
+        self.guard(|db| {
+            let tx = db.begin_read().map_err(ix)?;
             let t = tx.open_table(STATE).map_err(ix)?;
             match t.get(key).map_err(ix)? {
                 Some(v) => Ok(Some(body(key, v.value())?.to_vec())),
@@ -372,16 +404,28 @@ impl Index {
     }
 }
 
+impl Drop for Index {
+    /// redb records its allocator state when the database closes, which can
+    /// read a damaged page and panic: that panic is dropped here too.
+    fn drop(&mut self) {
+        if let Some(db) = self.db.take() {
+            let _ = caught(move || drop(db));
+        }
+    }
+}
+
 #[cfg(test)]
 impl Index {
     /// Writes raw bytes as a thread row (tests of damaged rows).
     pub(crate) fn put_raw_thread(&self, address: &str, bytes: &[u8]) -> Result<(), StoreError> {
-        let tx = self.db.begin_write().map_err(ix)?;
-        {
-            let mut t = tx.open_table(THREADS).map_err(ix)?;
-            t.insert(address, bytes).map_err(ix)?;
-        }
-        tx.commit().map_err(ix)
+        self.guard(|db| {
+            let tx = db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(THREADS).map_err(ix)?;
+                t.insert(address, bytes).map_err(ix)?;
+            }
+            tx.commit().map_err(ix)
+        })
     }
 }
 
