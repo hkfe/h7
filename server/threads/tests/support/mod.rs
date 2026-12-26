@@ -13,7 +13,7 @@ use h7_backend_runtime::mirror::MirrorState;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
 use h7_config::{Isolation, Level};
-use h7_identity::{KeyKind, Keypair, Limits, Tools, TrustedIssuers};
+use h7_identity::{KeyKind, Keypair, Limits, TrustedIssuers};
 use h7_kernel::gate::Gate;
 use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, NewEntry};
@@ -150,7 +150,8 @@ pub struct Seen {
 /// `turn_started` and `turn_ended` (Plan 6B's JSON shape) into the
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
 /// asks for approval of `<tool>` instead (request id `r1`); `question`
-/// asks a question (request id `q1`); `exit` makes the process exit.
+/// asks a question (request id `q1`); `exit` makes the process exit;
+/// `gone` makes the write itself fail (`EngineError::Gone`).
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -231,6 +232,10 @@ impl HotSession for FakeSession {
             match input {
                 Input::User { text, .. } => {
                     self.seen.inputs.lock().unwrap().push(text.clone());
+                    if text == "gone" {
+                        // The write to the CLI fails: no turn starts.
+                        return Err(EngineError::Gone);
+                    }
                     if text == "exit" {
                         let _ = self
                             .tap

@@ -254,6 +254,26 @@ fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) 
     ActorFault::failed(code, e)
 }
 
+/// Most characters of a CLI's stderr line a notice carries.
+const STDERR_NOTICE_CHARS: usize = 200;
+
+/// The last non-empty line of a CLI's stderr, cut to
+/// `STDERR_NOTICE_CHARS`: notices reach clients, and CLIs print auth
+/// errors (sometimes with key prefixes) there (spec 6).
+fn last_line(stderr_tail: &str) -> String {
+    let line = stderr_tail
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let mut out: String = line.chars().take(STDERR_NOTICE_CHARS).collect();
+    if line.chars().nth(STDERR_NOTICE_CHARS).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 impl ThreadActor {
     pub fn new(me: Address, deps: Arc<ThreadDeps>) -> ThreadActor {
         let state = ThreadState::new(&me);
@@ -285,6 +305,7 @@ impl ThreadActor {
 
     /// Folds every entry after the state's head (Plan 2 wake protocol).
     pub(crate) async fn sync_state(&mut self) -> Result<(), ActorFault> {
+        let mut reset = false;
         loop {
             let got = self
                 .deps
@@ -308,6 +329,15 @@ impl ThreadActor {
                     }
                 }
                 CatchUp::Fork { .. } | CatchUp::Ahead { .. } => {
+                    // One replay from genesis; a store that still does not
+                    // fit is a fault, not a loop.
+                    if reset {
+                        return Err(fault(
+                            codes::THREAD_STATE,
+                            std::io::Error::other("the log does not fit even from genesis"),
+                        ));
+                    }
+                    reset = true;
                     self.state = ThreadState::new(&self.me);
                     self.warm = None;
                 }
@@ -415,6 +445,14 @@ impl ThreadActor {
                 addr: self.me.clone(),
             });
         };
+        // The warm state comes from the last snapshot (usually the last
+        // cool). After a crash while hot the log can name a newer session;
+        // the log wins, so a warm state for another session is dropped.
+        if let (Some(w), Some(id)) = (&self.warm, &self.state.session_id)
+            && w.session_id.as_ref() != Some(id)
+        {
+            self.warm = None;
+        }
         let (start, fresh) = match (&self.warm, &self.state.session_id) {
             (Some(w), _) => (w.resume_start(), false),
             (None, Some(id)) => {
@@ -447,18 +485,36 @@ impl ThreadActor {
         self.hot = Some(session);
         self.tap = Some(rx);
         self.arm_drain(ctx);
-        self.set_tier(ctx, "hot", "message")
-            .await
-            .map_err(|e| ThreadError::State {
+        if let Err(e) = self.set_tier(ctx, "hot", "message").await {
+            // The log does not say hot, so the process must not run: stop
+            // it and keep what it leaves, as a cool would.
+            self.unheat().await;
+            return Err(ThreadError::State {
                 addr: self.me.clone(),
                 source: ThreadError::source_of(e),
-            })?;
+            });
+        }
         self.deps.tiers.tier(TierEvent::Heated {
             thread: self.me.clone(),
             user_facing: self.user_facing(),
             pid,
         });
         Ok(())
+    }
+
+    /// Stops a session that never became hot in the log (no tier entry,
+    /// no tier signal): drops the tap and the drain, keeps the warm state.
+    async fn unheat(&mut self) {
+        if let Some(t) = self.ticker.take() {
+            t.cancel();
+        }
+        self.tap = None;
+        if let Some(hot) = self.hot.take() {
+            match hot.stop(self.deps.grace).await {
+                Ok(w) => self.warm = Some(w),
+                Err(e) => self.notice(codes::THREAD_COOL_FAILED, e.to_string()),
+            }
+        }
     }
 
     /// One `Drain` at a time: each drain arms the next while hot, so a slow
@@ -477,16 +533,28 @@ impl ThreadActor {
         if let Some(t) = self.ticker.take() {
             t.cancel();
         }
-        // What the session already said (a last `TurnEnded`) still counts.
-        let mut queued = Vec::new();
-        if let Some(rx) = self.tap.as_mut() {
-            while let Ok(ev) = rx.try_recv() {
-                queued.push(ev);
-            }
-        }
-        for ev in queued {
-            if let SessionEvent::Backend(BackendEvent { agent, body }) = ev {
-                self.on_event(ctx, agent.map(|a| a.0), body).await?;
+        // What the session already said (a last `TurnEnded`) still counts,
+        // and so does what it says while this reads (an ask answered here
+        // ends its turn on the same tap). Bounded: a chatty session cannot
+        // hold a cool open.
+        for _ in 0..TAP_CAPACITY {
+            let Some(ev) = self.tap.as_mut().and_then(|rx| rx.try_recv().ok()) else {
+                break;
+            };
+            match ev {
+                SessionEvent::Backend(BackendEvent { agent, body }) => {
+                    self.on_event(ctx, agent.map(|a| a.0), body).await?;
+                }
+                SessionEvent::Exited {
+                    expected,
+                    stderr_tail,
+                    ..
+                } => {
+                    // Already cooling: no second cool, but never silent.
+                    if !expected {
+                        self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
+                    }
+                }
             }
         }
         self.tap = None;
@@ -610,10 +678,6 @@ impl ThreadActor {
         if let Err(e) = self.store_images(ctx, &say).await {
             return Ok(ThreadReply::failed(&e));
         }
-        self.deps.tiers.tier(TierEvent::Busy {
-            thread: self.me.clone(),
-            busy: true,
-        });
         let input = Input::User {
             text: say.text,
             images: say.images,
@@ -621,6 +685,8 @@ impl ThreadActor {
         if let Some(hot) = &self.hot
             && let Err(e) = hot.send(input, Some(cause)).await
         {
+            // No turn started, so the thread is not busy: a `Busy` sent
+            // before the write would never be cleared (no `TurnEnded`).
             let err = ThreadError::Session {
                 addr: self.me.clone(),
                 code: e.code(),
@@ -628,6 +694,10 @@ impl ThreadActor {
             };
             return Ok(ThreadReply::failed(&err));
         }
+        self.deps.tiers.tier(TierEvent::Busy {
+            thread: self.me.clone(),
+            busy: true,
+        });
         Ok(ThreadReply::Accepted)
     }
 
@@ -655,8 +725,7 @@ impl ThreadActor {
                     ..
                 } => {
                     if !expected {
-                        let last = stderr_tail.lines().last().unwrap_or("").to_owned();
-                        self.notice(codes::THREAD_SESSION_FAILED, last);
+                        self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
                     self.deps.tiers.tier(TierEvent::Busy {
                         thread: self.me.clone(),
@@ -799,6 +868,11 @@ impl ThreadActor {
         Ok(match msg {
             ThreadMsg::Create(c) => self.on_create(ctx, c, &letter.from, &letter.grant).await?,
             ThreadMsg::Say(s) => self.on_say(ctx, s, letter.id).await?,
+            ThreadMsg::Interrupt | ThreadMsg::Cool if self.state.created.is_none() => {
+                ThreadReply::failed(&ThreadError::NotCreated {
+                    addr: self.me.clone(),
+                })
+            }
             ThreadMsg::Interrupt => {
                 if let Some(hot) = &self.hot
                     && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
@@ -809,7 +883,10 @@ impl ThreadActor {
             }
             ThreadMsg::Cool => {
                 self.cool(ctx, "cooled").await?;
-                ThreadReply::Cooled { warm: true }
+                // `false` when the stop failed or the thread never ran.
+                ThreadReply::Cooled {
+                    warm: self.warm.is_some(),
+                }
             }
             ThreadMsg::Status => ThreadReply::Info(self.state.info(&self.me)),
             msg @ (ThreadMsg::Spawn(_) | ThreadMsg::ChildDone(_)) => {
@@ -829,10 +906,14 @@ impl Behaviour for ThreadActor {
                 self.set_tier(ctx, "warm", "restart").await?;
             }
             self.cancel_asks(ctx).await?;
-            self.deps.tiers.tier(TierEvent::Woke {
-                thread: self.me.clone(),
-                user_facing: self.user_facing(),
-            });
+            // An address that was never created is no thread to count
+            // (`on_create` signals `Woke` when it is created).
+            if self.state.created.is_some() {
+                self.deps.tiers.tier(TierEvent::Woke {
+                    thread: self.me.clone(),
+                    user_facing: self.user_facing(),
+                });
+            }
             Ok(())
         })
     }
@@ -851,11 +932,22 @@ impl Behaviour for ThreadActor {
             };
             let reply = match body.take::<ThreadMsg>() {
                 Ok(msg) => {
-                    self.deps.tiers.tier(TierEvent::Active {
-                        thread: self.me.clone(),
-                    });
+                    // Use, not reads: a client polling `Status` must not
+                    // keep a thread at the head of the LRU (spec 7.3).
+                    let used = matches!(
+                        msg,
+                        ThreadMsg::Say(_) | ThreadMsg::Create(_) | ThreadMsg::Interrupt
+                    );
                     match self.on_msg(ctx, msg, &letter).await {
-                        Ok(r) => Some(Body::local(r)),
+                        Ok(r) => {
+                            // Only a created thread is in the tier book.
+                            if used && self.state.created.is_some() {
+                                self.deps.tiers.tier(TierEvent::Active {
+                                    thread: self.me.clone(),
+                                });
+                            }
+                            Some(Body::local(r))
+                        }
                         Err(fault) => {
                             // The kernel restarts the actor, but the caller
                             // still gets a coded answer, not a silence.
@@ -882,5 +974,52 @@ impl Behaviour for ThreadActor {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::{SNAPSHOT_V1, STDERR_NOTICE_CHARS, decode_snapshot, encode_snapshot, last_line};
+
+    #[test]
+    fn a_snapshot_frame_round_trips() {
+        let bytes = encode_snapshot(b"state", Some(b"warm")).unwrap();
+        assert_eq!(bytes[0], SNAPSHOT_V1);
+        assert_eq!(
+            decode_snapshot(&bytes),
+            Some((&b"state"[..], Some(&b"warm"[..])))
+        );
+        let bytes = encode_snapshot(b"state", None).unwrap();
+        assert_eq!(decode_snapshot(&bytes), Some((&b"state"[..], None)));
+        let bytes = encode_snapshot(b"", Some(b"warm")).unwrap();
+        assert_eq!(
+            decode_snapshot(&bytes),
+            Some((&b""[..], Some(&b"warm"[..])))
+        );
+    }
+
+    #[test]
+    fn a_short_or_unknown_snapshot_frame_is_refused() {
+        let good = encode_snapshot(b"state", Some(b"warm")).unwrap();
+        assert_eq!(decode_snapshot(&[]), None, "empty");
+        assert_eq!(decode_snapshot(&good[..3]), None, "cut in the length");
+        assert_eq!(decode_snapshot(&good[..7]), None, "cut in the state");
+        let mut v2 = good;
+        v2[0] = SNAPSHOT_V1 + 1;
+        assert_eq!(decode_snapshot(&v2), None, "unknown version");
+    }
+
+    #[test]
+    fn a_notice_carries_only_a_short_last_stderr_line() {
+        assert_eq!(last_line("one\ntwo\n\n"), "two");
+        assert_eq!(last_line(""), "");
+        let long = "k".repeat(STDERR_NOTICE_CHARS + 50);
+        let cut = last_line(&format!("first\n{long}"));
+        assert_eq!(cut.chars().count(), STDERR_NOTICE_CHARS + 3);
+        assert!(cut.ends_with("..."));
+        let wide = "\u{e9}".repeat(STDERR_NOTICE_CHARS + 1);
+        assert_eq!(last_line(&wide).chars().count(), STDERR_NOTICE_CHARS + 3);
     }
 }

@@ -4,11 +4,16 @@ mod support;
 
 use std::sync::atomic::Ordering;
 
+use bytes::Bytes;
+use h7_backend_runtime::EngineError;
 use h7_kernel::Presence;
+use h7_kernel::store::{ActorStore, NewEntry};
 use h7_threads::codes;
+use h7_threads::kinds::backend;
 use h7_threads::msg::{Say, ThreadKind, ThreadMsg, ThreadReply, Tier};
 use h7_threads::signals::TierEvent;
-use support::{a, create, rig};
+use h7_warden::budget_chain;
+use support::{a, create, rig, root_chain};
 
 fn say(text: &str) -> ThreadMsg {
     ThreadMsg::Say(Say {
@@ -39,6 +44,11 @@ async fn create_then_say_runs_a_turn_and_counts_tokens() {
         ("idle", 120, Tier::Hot)
     );
     assert_eq!(r.host.seen.inputs.lock().unwrap().as_slice(), ["hello"]);
+    // The tokens land on the thread's own budget level (spec 8), not only
+    // in the folded facts.
+    let grant = r.deps.grants.cached(&t).expect("a grant");
+    let level = *budget_chain(&grant.verified).last().expect("a level");
+    assert_eq!(r.deps.budgets.tokens_used(&level.key), 120);
     let kinds = r.kinds(&t).await;
     assert_eq!(kinds[0], "thread.created");
     assert!(kinds.contains(&"thread.tier".to_string()));
@@ -70,11 +80,16 @@ async fn a_thread_cannot_be_created_twice_or_used_before_creation() {
 async fn the_kind_must_match_the_address() {
     let mut r = rig().await;
     let t = a("h7://you/laptop/thread/3/agent/1");
-    let ThreadReply::Failed { code, .. } = r.call(&t, create("x")).await else {
+    // The chain fits the depth (two levels), so only the kind is wrong.
+    let ThreadMsg::Create(mut c) = create("x") else {
+        panic!("a create")
+    };
+    c.chain = vec![root_chain()[0].clone(), root_chain()[0].clone()];
+    assert_eq!(c.kind, ThreadKind::Thread);
+    let ThreadReply::Failed { code, .. } = r.call(&t, ThreadMsg::Create(c)).await else {
         panic!("refused")
     };
     assert_eq!(code, codes::THREAD_BAD_MESSAGE);
-    let _ = ThreadKind::Agent;
 }
 
 #[tokio::test]
@@ -236,4 +251,138 @@ async fn approvals_are_denied_until_the_gate_is_wired() {
     let (id, approval) = r.host.seen.approvals.lock().unwrap()[0].clone();
     assert_eq!(id, "r1");
     assert!(matches!(approval, h7_backend_contract::Approval::Deny(_)));
+}
+
+#[tokio::test]
+async fn a_failed_write_does_not_leave_the_thread_busy() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/10");
+    r.call(&t, create("x")).await;
+    let ThreadReply::Failed { code, .. } = r.call(&t, say("gone")).await else {
+        panic!("refused")
+    };
+    assert_eq!(code, EngineError::Gone.code());
+    assert!(
+        !r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: true, .. })),
+        "no turn started, so the keeper must not see a busy thread"
+    );
+}
+
+#[tokio::test]
+async fn a_newer_session_in_the_log_beats_a_stale_warm_state() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/11");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("one")).await;
+    r.until("turn one", || {
+        r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: false, .. }))
+    })
+    .await;
+    // The snapshot keeps warm state for session s-1.
+    r.call(&t, ThreadMsg::Cool).await;
+    r.kernel.park(&t).await.unwrap();
+    // Then the log names a newer session (as after a crash while hot).
+    let started = serde_json::json!({"record": "event", "type": "started", "session_id": "s-2", "model": "m"});
+    let entry = NewEntry::new(
+        t.clone(),
+        backend::SESSION_STARTED,
+        Bytes::from(serde_json::to_vec(&started).unwrap()),
+    );
+    r.host.store.append(&t, &entry).await.unwrap();
+    r.call(&t, say("two")).await;
+    let starts = r.host.seen.starts.lock().unwrap().clone();
+    assert_eq!(
+        starts.last().unwrap().resume.as_deref(),
+        Some("s-2"),
+        "the log's session wins over the snapshot's warm state"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_heat_keeps_the_warm_state_for_the_next_try() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/12");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("one")).await;
+    r.until("turn one", || {
+        r.tiers
+            .has(|e| matches!(e, TierEvent::Busy { busy: false, .. }))
+    })
+    .await;
+    r.call(&t, ThreadMsg::Cool).await;
+    r.host.fail.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        r.call(&t, say("two")).await,
+        ThreadReply::Failed { .. }
+    ));
+    r.host.fail.store(false, Ordering::SeqCst);
+    assert_eq!(r.call(&t, say("three")).await, ThreadReply::Accepted);
+    let starts = r.host.seen.starts.lock().unwrap().clone();
+    assert_eq!(starts.len(), 3);
+    assert_eq!(
+        starts[2].resume.as_deref(),
+        Some("s-1"),
+        "the failed heat did not lose the warm state"
+    );
+}
+
+#[tokio::test]
+async fn cool_and_interrupt_answer_what_really_happened() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/13");
+    for msg in [ThreadMsg::Cool, ThreadMsg::Interrupt] {
+        let ThreadReply::Failed { code, .. } = r.call(&t, msg).await else {
+            panic!("refused")
+        };
+        assert_eq!(code, codes::THREAD_NOT_CREATED);
+    }
+    r.call(&t, create("x")).await;
+    assert_eq!(
+        r.call(&t, ThreadMsg::Cool).await,
+        ThreadReply::Cooled { warm: false },
+        "a thread that never ran has no warm state"
+    );
+}
+
+#[tokio::test]
+async fn status_reads_are_not_activity_and_add_no_tier_entry() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/14");
+    r.call(&t, create("x")).await;
+    r.tiers.0.lock().unwrap().clear();
+    r.call(&t, ThreadMsg::Status).await;
+    assert!(
+        !r.tiers.has(|e| matches!(e, TierEvent::Active { .. })),
+        "polling status must not refresh the LRU"
+    );
+    let ghost = a("h7://you/laptop/thread/15");
+    r.call(&ghost, ThreadMsg::Status).await;
+    r.call(&ghost, say("hi")).await;
+    assert!(
+        !r.tiers.has(|e| match e {
+            TierEvent::Woke { thread, .. } | TierEvent::Active { thread } => thread == &ghost,
+            _ => false,
+        }),
+        "a thread never created is not counted"
+    );
+}
+
+#[tokio::test]
+async fn a_cool_that_races_an_exit_still_raises_the_notice() {
+    let mut r = rig().await;
+    let t = a("h7://you/laptop/thread/16");
+    r.call(&t, create("x")).await;
+    r.call(&t, say("exit")).await;
+    // Usually ahead of the next tap tick, so the cool reads the exit.
+    r.call(&t, ThreadMsg::Cool).await;
+    r.until("the exit notice", || {
+        r.notices.codes().contains(&codes::THREAD_SESSION_FAILED)
+    })
+    .await;
+    let ThreadReply::Info(info) = r.call(&t, ThreadMsg::Status).await else {
+        panic!("info")
+    };
+    assert_eq!(info.tier, Tier::Warm);
 }
