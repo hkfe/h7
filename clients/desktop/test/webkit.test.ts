@@ -210,26 +210,15 @@ if (process.platform === "darwin") {
     expect(seen).toEqual({ ops: [{ kind: "move", to: 1 }, { kind: "move", to: 0 }, { kind: "withdraw" }], stops: 1 })
   })
 
-  page("steering: the button and ctrl+Enter or cmd+Enter send into the turn; on a card's Yes too, which is not pressed", async () => {
+  page("ctrl+Enter and cmd+Enter steer; on a card's Yes too, which is not pressed", async () => {
     const seen = await inPage("thread=live", async ({ start, mock, box, type, key, sent, until, count, sleep, $ }) => {
       const app = start.app!
-      const button = () => document.querySelector<HTMLElement>("button.steer")
       const steered = () => mock.requests("session.send").map((m) => (m as { steer?: boolean }).steer === true)
       const id = app.session.info!.session_id
       mock.onTurn = undefined
       box().focus()
-      await type("idle")
-      const offered = [button() !== null]
-      app.composer.put({ text: "", chips: [] })
       mock.play(id, { kind: "status", model: "opus", mode: "default", busy: true })
       await until(() => app.session.info?.busy, "the turn")
-      await sleep(60)
-      offered.push(button() !== null)
-      await type("one")
-      await until(button, "the button")
-      const kept = document.activeElement === box()
-      button()!.click()
-      await until(() => sent().includes("one"), "one")
       await type("two")
       await key("Enter", { ctrlKey: true })
       await until(() => sent().includes("two"), "two")
@@ -245,15 +234,13 @@ if (process.platform === "darwin") {
       const taken = await key("Enter", { ctrlKey: true })
       await until(() => sent().includes("four"), "four")
       const again = await key("Enter", { ctrlKey: true })
-      return { offered, kept, taken, again, sent: sent(), steered: steered(), answers: count("session.approve"), card: app.session.cards.length, says: $(".composer-said").textContent }
+      return { taken, again, sent: sent(), steered: steered(), answers: count("session.approve"), card: app.session.cards.length, says: $(".composer-said").textContent }
     })
     expect(seen).toEqual({
-      offered: [false, false],
-      kept: true,
       taken: true,
       again: true,
-      sent: ["one", "two", "three", "four"],
-      steered: [true, true, true, true],
+      sent: ["two", "three", "four"],
+      steered: [true, true, true],
       answers: 0,
       card: 1,
       says: "Nothing to steer: type the message first, or answer the card",
@@ -418,20 +405,20 @@ if (process.platform === "darwin") {
     page(`with a card, a queue and a long message, Send is in a window of ${size.join("x")}`, async () => {
       const seen = await inPage(
         "thread=queue",
-        async ({ mock, start, span, sleep, $ }) => {
+        async ({ mock, start, span, sleep }) => {
           mock.play("queue", { kind: "approval_needed", request_id: "r1", tool: "Bash", input: { command: "ls\n".repeat(20) } })
           const spans = []
           for (const lines of [1, 8, 30]) {
             start.app!.composer.put({ text: Array.from({ length: lines }, (_, i) => `Line ${i}`).join("\n"), chips: [] })
             await sleep(80)
-            spans.push({ lines, send: span(".send")[1] <= innerHeight, across: [$(".steer"), $(".send")].every((one) => one.getBoundingClientRect().right <= $(".meta").getBoundingClientRect().right), card: span(".card"), body: span(".card-body"), queue: span(".queue"), box: span(".composer-text"), bar: span(".topbar")[1] })
+            spans.push({ lines, send: span(".send")[1] <= innerHeight, card: span(".card"), body: span(".card-body"), queue: span(".queue"), box: span(".composer-text"), bar: span(".topbar")[1] })
           }
           return spans
         },
         size,
       )
-      for (const { lines, send, across, card, body, queue, box, bar } of seen) {
-        expect({ lines, send, across }).toEqual({ lines, send: true, across: true })
+      for (const { lines, send, card, body, queue, box, bar } of seen) {
+        expect({ lines, send }).toEqual({ lines, send: true })
         // One under the other, and some of what is asked in sight.
         expect(card[0]).toBeGreaterThanOrEqual(bar)
         expect(body[1] - body[0]).toBeGreaterThanOrEqual(30)

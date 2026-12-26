@@ -869,23 +869,6 @@ describe("the queue", () => {
 describe("steering", () => {
   const steers = (mock: MockServer) => mock.requests("session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).steer)
 
-  test("it is offered while a turn runs and a message is written, not for a command or a queued message", async () => {
-    const { app } = await world()
-    app.composer.type("hello")
-    expect(app.composer.steers).toBe(false)
-    await say(app, "go")
-    await waitFor(() => app.session.info?.busy === true)
-    expect(app.composer.steers).toBe(false)
-    app.composer.type("also this")
-    expect(app.composer.steers).toBe(true)
-    app.composer.type("/compact")
-    expect(app.composer.steers).toBe(false)
-    await say(app, "wait")
-    await waitFor(() => texts(app).length === 1)
-    await app.composer.edit(app.sends.queue()[0]!)
-    expect(app.composer.steers).toBe(false)
-  })
-
   test("with nothing written it answers no card, and says so", async () => {
     const { mock, app } = await world()
     await say(app, "go")

@@ -128,7 +128,7 @@ bypass mode, the page says so and sends the first message only on a second
 | Key in the text box | What it does |
 | --- | --- |
 | `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
-| `ctrl+enter`, `cmd+enter` | steers: sends into the running turn, or first after it |
+| `ctrl+enter`, `cmd+enter` | sends to the front of the queue while a turn runs; into the turn once an agent can take it |
 | `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
 | `up`, `down` | in the empty box: the queued messages, then those sent before |
 | `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |
@@ -137,13 +137,11 @@ bypass mode, the page says so and sends the first message only on a second
 On a queued message `enter` edits, `s` sends it now, `del` takes it out and
 `shift+up` and `shift+down` move it; its buttons do the same.
 
-**Steering** is the TUI's `ctrl+enter`, and the button "Steer" beside Send
-while a turn runs and something is written. The server puts the message into
-the turn only where the coding agent takes one and the turn waits on an
-approval, which it does not answer. Else, and always for a command, the message
-goes first in the queue, and a line in the chat says why. So it is today with
-every agent: the server steers no version of Claude Code yet (`STEER_SINCE` in
-`server/h7-claude/src/steer.rs`). With no turn running it is sent as with
+**Steering** is the TUI's `ctrl+enter`. Today the message goes to the front of
+the queue, and a line in the chat says why: the server steers no coding agent
+yet (`STEER_SINCE` in `server/h7-claude/src/steer.rs`). Once an agent can take
+one, it goes into the running turn while that waits on an approval, which it
+does not answer; a command never does. With no turn running it is sent as with
 `enter`.
 
 **Pictures** are pasted, dropped anywhere in the window, or chosen with the

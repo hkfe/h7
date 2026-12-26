@@ -205,9 +205,6 @@ export const listStep = (e: Pressed): number | undefined =>
 /** The key of a new thread, as it is written and for `aria-keyshortcuts`. ctrl+n stays the TUI's: to a thread that waits. */
 export const NEW_THREAD = MAC ? { name: "cmd+n", aria: "Meta+N" } : { name: "ctrl+shift+n", aria: "Control+Shift+N" }
 
-/** The key that steers, the same way. */
-export const STEER = MAC ? { name: "cmd+enter", aria: "Meta+Enter" } : { name: "ctrl+enter", aria: "Control+Enter" }
-
 /** The keys that open recent chat 1 to `count` on the home screen, as they are written. On a Mac option and a digit type `#`, `@` and the like, and cmd and a digit is a thread. */
 export const recentName = (count: number, mac = MAC) => `${mac ? "cmd+alt" : "alt"}+1${count > 1 ? `-${count}` : ""}`
 
@@ -262,7 +259,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { keys: ["[", "]"], what: "in a subagent: the one before, the one after" },
   { keys: ["esc"], what: "close; stop the turn; in a subagent: back" },
   { keys: ["enter"], what: "in the text box: send", by: "composer.tsx" },
-  { keys: ["ctrl+enter"], what: "in the text box: steer, into the running turn or first after it (never answers a card)", cmd: true, by: "composer.tsx" },
+  { keys: ["ctrl+enter"], what: "in the text box: send to the front of the queue; into the running turn once an agent can take it (never answers a card)", cmd: true, by: "composer.tsx" },
   { keys: ["shift+enter", "ctrl+j"], what: "in the text box: a new line", by: "composer.tsx" },
   { keys: ["up", "down"], what: "in the empty text box: the queue, then what was sent before", by: "composer.tsx" },
   { keys: ["ctrl+a"], what: "select the code or output you are in; again: the whole chat", cmd: true, by: "context.tsx" },

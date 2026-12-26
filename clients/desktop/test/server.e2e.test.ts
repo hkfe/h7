@@ -888,7 +888,6 @@ staged("a steered message goes first in the queue, answers no card, and the chat
   await enter(app, "later")
   await until(() => queue(app).length === 1, "the queue")
   app.composer.type("also the docs")
-  expect(app.composer.steers).toBe(true)
   await app.composer.enter(true)
   expect(app.composer.draft.text).toBe("")
   await until(() => queue(app).length === 2 && app.sends.all.length === 0, "it in the queue")

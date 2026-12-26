@@ -217,13 +217,6 @@ export class Composer {
     return this.cut && !going && !this.app.cardWaits && !this.editing && this.picked === undefined && isEmpty(this.draft)
   }
 
-  /** A turn runs, and what is written could go into it: a command never does. */
-  get steers(): boolean {
-    const { session, sends } = this.app
-    if (session.info?.busy !== true || sends.blocked() !== undefined || this.busy || this.editing) return false
-    return !isEmpty(this.draft) && !this.draft.text.startsWith("/")
-  }
-
   private get cut(): boolean {
     const info = this.app.session.info
     return info?.interrupted === true && !info.busy

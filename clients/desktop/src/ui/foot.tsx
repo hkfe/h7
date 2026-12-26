@@ -15,7 +15,7 @@ import type { Start } from "../state/start"
 import { agentName } from "../state/threads"
 import { clock, shortModel, tokens } from "../view/words"
 import { AskCard } from "./ask"
-import { Composer, SendButton, SteerButton, StopButton } from "./composer"
+import { Composer, SendButton, StopButton } from "./composer"
 import { Folder } from "./folders"
 import { Key } from "./marks"
 import { ModeButton } from "./mode"
@@ -200,7 +200,6 @@ export function Foot(props: { app: App; start: Start }) {
         <Segments app={app} bar="composer.left" />
         <Segments app={app} bar="composer.right" />
         <Show when={viewing() === undefined}>
-          <SteerButton app={app} />
           <SendButton app={app} />
         </Show>
       </div>

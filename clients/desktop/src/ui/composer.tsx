@@ -12,7 +12,7 @@ import type { Composer as Writing } from "../state/composer"
 import { oneLine } from "../view/unseen"
 import { change, Chips, takePaste } from "./attachments"
 import { CompleteMenu } from "./complete"
-import { boxKey, composes, menuKey, outsideKey, repeats, STEER, typesIn } from "./keys"
+import { boxKey, composes, menuKey, outsideKey, repeats, typesIn } from "./keys"
 import { Key } from "./marks"
 import { read, tick } from "./watch"
 
@@ -386,29 +386,6 @@ export function SendButton(props: { app: App }) {
         <path d="M7 12V2.5M3 6.5l4-4 4 4" />
       </svg>
     </button>
-  )
-}
-
-/** Before Send, while a turn runs and something is written. */
-export function SteerButton(props: { app: App }) {
-  const { app } = props
-  const { composer, session, sends } = app
-  const [link, thread, words, going] = [tick(app.watch), tick(session.watch), tick(composer.watch), tick(sends.watch)]
-  const shows = createMemo(() => (link(), thread(), words(), going(), composer.steers))
-  return (
-    <Show when={shows()}>
-      <button
-        type="button"
-        class="steer"
-        aria-keyshortcuts={STEER.aria}
-        title={`Into the running turn if the agent can take it now, else first after it (${STEER.name})`}
-        // The text box keeps the focus.
-        onMouseDown={(e) => e.preventDefault()}
-        onClick={() => void composer.enter(true)}
-      >
-        Steer
-      </button>
-    </Show>
   )
 }
 
