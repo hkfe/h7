@@ -15,8 +15,15 @@
 //   catalog.select and catalog.set, "" clears the option, so its default
 //   applies again (catalog schema, #1303). A client may show that as the
 //   default's value: current() gives "" until the server's new list arrives.
-// - An Option of a kind this SDK does not know is read-only. When the form
-//   has a Warnings, it raises unknown_option_kind for it (design section 4).
+// - An Option of a kind this SDK does not know is read-only. The form takes
+//   the catalog's decoded Options (kind "unknown" for such a kind, already
+//   warned about with its address when it was decoded) as well as raw
+//   generated Options. Only for a raw Option with an unknown kind number does
+//   the form raise unknown_option_kind itself, so one Option gives one
+//   warning (design section 4).
+// - The server's whole new list replaces the old one (design section 2):
+//   an open choice list is rebuilt from the new Option, so it never offers a
+//   choice the server took away.
 
 import type { MessageInitShape } from "@bufbuild/protobuf"
 
@@ -71,6 +78,12 @@ const rowOf = (c: ListChoice | Choice): ListChoice => {
   return row
 }
 
+/**
+ * An Option as the form takes it: the generated Option, or the catalog's
+ * decoded Option whose kind is "unknown" for a kind this SDK does not know.
+ */
+export type FormOption = Omit<Option, "kind"> & { readonly kind: OptionKind | "unknown" }
+
 /** A filtered list over one Option's choices. It starts on the current value (value, else default). */
 export class ChoiceList {
   readonly id: string
@@ -95,6 +108,19 @@ export class ChoiceList {
       return row
     })
     return new ChoiceList({ id, enabled: true, choices, ...(current === undefined ? {} : { value: current }) })
+  }
+
+  /**
+   * The same list over a new version of its Option (the server sent a new
+   * whole list): the filter is kept, and the highlight stays on the same
+   * value when that value is still offered, else it goes to the start.
+   */
+  rebuilt(option: Choosable): ChoiceList {
+    const next = new ChoiceList(option)
+    next.text = this.text
+    const value = this.highlighted()?.value
+    next.at = Math.max(0, next.choices.findIndex((c) => c.value === value))
+    return next
   }
 
   /** What was typed to filter the list. */
@@ -156,13 +182,13 @@ export type ChangeResult = (OptionChange & { ok: true }) | (OptionChange & { ok:
 const KNOWN = new Set<number>([OptionKind.CHOICE, OptionKind.TOGGLE, OptionKind.TEXT, OptionKind.NUMBER])
 
 /** A kind this SDK knows: choice, toggle, text or number. */
-export const knownKind = (option: Option): boolean => KNOWN.has(option.kind)
+export const knownOptionKind = (option: FormOption): boolean => option.kind !== "unknown" && KNOWN.has(option.kind)
 
 /** An option a person may change: enabled and of a known kind. */
-export const editable = (option: Option): boolean => option.enabled && knownKind(option)
+export const optionEditable = (option: FormOption): boolean => option.enabled && knownOptionKind(option)
 
 /** The server's value with "" read as unset: "" is how a clear is sent. */
-const serverValue = (option: Option): string => option.value ?? ""
+const serverValue = (option: FormOption): string => option.value ?? ""
 
 export interface OptionFormOptions {
   /** Where unknown_option_kind goes (design section 4). */
@@ -171,23 +197,23 @@ export interface OptionFormOptions {
 
 /** A form over the server's whole Option list. Edits stay local until sent. */
 export class OptionForm {
-  private list: Option[] = []
+  private list: FormOption[] = []
   private sel: string | undefined
   private readonly edited = new Map<string, string>()
-  /** Edits the server accepted: the next whole list drops them, whatever value it holds. */
-  private readonly accepted = new Set<string>()
+  /** Edits the server accepted, by id with the value sent: the next whole list drops them, whatever value it holds. */
+  private readonly accepted = new Map<string, string>()
   private typing: { id: string; text: string } | undefined
   private chooser: ChoiceList | undefined
   private readonly warnings: Warnings | undefined
 
-  constructor(options: readonly Option[], opts: OptionFormOptions = {}) {
+  constructor(options: readonly FormOption[], opts: OptionFormOptions = {}) {
     this.warnings = opts.warnings
     this.take(options)
     this.sel = this.list[0]?.id
   }
 
   /** The options, in the server's order. */
-  get options(): readonly Option[] {
+  get options(): readonly FormOption[] {
     return this.list
   }
 
@@ -212,12 +238,12 @@ export class OptionForm {
   }
 
   /** The option with `id`. */
-  get(id: string | undefined): Option | undefined {
+  get(id: string | undefined): FormOption | undefined {
     return id === undefined ? undefined : this.list.find((o) => o.id === id)
   }
 
   /** The value to show: the edit, else the server's value, else the default. */
-  current(option: Option): string | undefined {
+  current(option: FormOption): string | undefined {
     return this.edited.get(option.id) ?? option.value ?? option.default
   }
 
@@ -242,11 +268,9 @@ export class OptionForm {
       case OptionKind.TOGGLE:
         this.set(option, this.current(option) === "true" ? "false" : "true")
         return undefined
-      case OptionKind.CHOICE: {
-        const value = this.current(option)
-        this.chooser = new ChoiceList({ ...option, ...(value === undefined ? {} : { value }) })
+      case OptionKind.CHOICE:
+        this.chooser = new ChoiceList(this.choosable(option))
         return undefined
-      }
       case OptionKind.TEXT:
       case OptionKind.NUMBER:
         this.typing = { id: option.id, text: this.current(option) ?? "" }
@@ -314,37 +338,52 @@ export class OptionForm {
    * The server's whole new list replaces the old one (no merging). An edit is
    * kept only while its option still exists, is editable, was not accepted
    * by the server, and still differs from the server's value. An open editor
-   * or choice list closes when its option went away or is no longer editable.
+   * or choice list closes when its option went away or is no longer editable;
+   * an open choice list whose option is still there is rebuilt from the new
+   * Option, keeping its filter and, when still offered, its highlighted value.
    */
-  adopt(options: readonly Option[]): void {
+  adopt(options: readonly FormOption[]): void {
     this.take(options)
     for (const [id, value] of [...this.edited]) {
       const option = this.get(id)
-      if (!option || !editable(option) || this.accepted.has(id) || serverValue(option) === value) this.edited.delete(id)
+      if (!option || !optionEditable(option) || this.accepted.get(id) === value || serverValue(option) === value) this.edited.delete(id)
     }
     this.accepted.clear()
     if (!this.get(this.sel)) this.sel = this.list[0]?.id
     const openId = this.typing?.id ?? this.chooser?.id
     if (openId !== undefined) {
       const open = this.get(openId)
-      if (!open || !editable(open)) this.cancel()
+      if (!open || !optionEditable(open)) this.cancel()
+      else if (this.chooser) this.chooser = this.chooser.rebuilt(this.choosable(open))
     }
   }
 
-  /** Marks changes the server accepted. saveSettings calls it; the next adopt drops them. */
-  accept(ids: readonly string[]): void {
-    for (const id of ids) if (this.edited.has(id)) this.accepted.add(id)
+  /**
+   * Marks changes the server accepted. Each change is the id and the value
+   * that was sent: an edit made again while the send was in flight has
+   * another value, so it is not marked and stays. saveSettings and
+   * selectOptions (when given the form) call it; the next adopt drops the
+   * marked edits.
+   */
+  accept(changes: readonly OptionChange[]): void {
+    for (const c of changes) if (this.edited.get(c.id) === c.value) this.accepted.set(c.id, c.value)
   }
 
-  private take(options: readonly Option[]): void {
+  private choosable(option: FormOption): Choosable {
+    const value = this.current(option)
+    return { ...option, ...(value === undefined ? {} : { value }) }
+  }
+
+  private take(options: readonly FormOption[]): void {
     this.list = [...options]
     if (!this.warnings) return
     for (const o of this.list) {
-      if (!knownKind(o)) this.warnings.warn({ kind: "unknown_option_kind", detail: String(o.kind) })
+      // A decoded Option ("unknown") was already warned about when it was decoded.
+      if (o.kind !== "unknown" && !KNOWN.has(o.kind)) this.warnings.warn({ kind: "unknown_option_kind", detail: String(o.kind) })
     }
   }
 
-  private set(option: Option, value: string): void {
+  private set(option: FormOption, value: string): void {
     this.accepted.delete(option.id)
     if (value === serverValue(option)) this.edited.delete(option.id)
     else this.edited.set(option.id, value)
@@ -367,7 +406,7 @@ export async function saveSettings(form: OptionForm, catalog: CatalogClient): Pr
       results.push({ ...change, ok: false, error: asH7(e) })
     }
   }
-  form.accept(results.filter((r) => r.ok).map((r) => r.id))
+  form.accept(results.filter((r) => r.ok))
   return results
 }
 
@@ -376,14 +415,18 @@ export async function saveSettings(form: OptionForm, catalog: CatalogClient): Pr
  * with one catalog.select and its options map; "" clears an option. The
  * server takes all of them or none, so each change gets the same result:
  * ok, or the server's H7Error unchanged. Nothing is sent for no changes.
+ * When `form` is given, accepted changes are marked in it (as saveSettings
+ * does), so the next adopt drops them even if the server stored the value
+ * in another form.
  */
-export async function selectOptions(thread: string, changes: readonly OptionChange[], catalog: CatalogClient): Promise<ChangeResult[]> {
+export async function selectOptions(thread: string, changes: readonly OptionChange[], catalog: CatalogClient, form?: OptionForm): Promise<ChangeResult[]> {
   if (changes.length === 0) return []
   const options: Record<string, string> = {}
   for (const c of changes) options[c.id] = c.value
   const request: MessageInitShape<typeof SelectRequestSchema> = { thread, options }
   try {
     await catalog.select(request)
+    form?.accept(changes)
     return changes.map((c) => ({ id: c.id, value: c.value, ok: true as const }))
   } catch (e) {
     const error = asH7(e)
