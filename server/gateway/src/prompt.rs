@@ -72,6 +72,8 @@ impl<A: Clone> PromptBook<A> {
 
     /// Tracks an open prompt node. Returns false when it was already
     /// decided here and is waiting for its owner to close it.
+    /// Re-feeding a prompt that is still open replaces its owner and
+    /// deadline (the desk re-feeds nodes as the tree changes).
     pub fn open(&mut self, p: OpenPrompt) -> bool {
         if self.decided.contains_key(&p.addr) {
             return false;
@@ -80,23 +82,41 @@ impl<A: Clone> PromptBook<A> {
         true
     }
 
-    /// The owner closed the prompt (the tree says so): forget it.
+    /// The owner closed the prompt (the tree says so): forget it, and
+    /// drop any decision for it not yet sent, so a reply never reaches
+    /// a later prompt at the same address.
     pub fn close(&mut self, addr: &Address) {
         self.open.remove(addr);
         self.decided.remove(addr);
+        self.outbox.retain(|d| d.prompt != *addr);
     }
 
+    fn is_live(&self, addr: &Address, generation: u64) -> bool {
+        self.decided
+            .get(addr)
+            .is_some_and(|(_, g)| *g == generation)
+    }
+
+    /// Remembers the last `cap` live decisions. Entries `close` left
+    /// stale in `order` never count against the cap and are compacted
+    /// away once `order` grows past twice the cap.
     fn remember(&mut self, addr: Address, outcome: Outcome) {
         let generation = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1);
         self.decided.insert(addr.clone(), (outcome, generation));
         self.order.push_back((addr, generation));
-        while self.order.len() > self.cap {
-            if let Some((old, old_gen)) = self.order.pop_front()
-                && self.decided.get(&old).is_some_and(|(_, g)| *g == old_gen)
-            {
+        while self.decided.len() > self.cap {
+            let Some((old, old_gen)) = self.order.pop_front() else {
+                break;
+            };
+            if self.is_live(&old, old_gen) {
                 self.decided.remove(&old);
             }
+        }
+        if self.order.len() > self.cap.saturating_mul(2) {
+            let decided = &self.decided;
+            self.order
+                .retain(|(addr, g)| decided.get(addr).is_some_and(|(_, live)| live == g));
         }
     }
 

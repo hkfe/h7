@@ -190,3 +190,112 @@ fn a_reopened_prompt_is_not_forgotten_early() {
     );
     assert!(!b.open(prompt(P1, 300)), "still waiting for the owner");
 }
+
+#[test]
+fn closing_drops_a_decision_not_yet_sent() {
+    let mut b = book();
+    b.answer(&a(P1), &a(TUI), "allow".into(), 10);
+    b.close(&a(P1));
+    assert!(
+        b.open(prompt(P1, 2_000)),
+        "a new prompt at the same address"
+    );
+    assert_eq!(b.pop(), None, "the first prompt's reply must not be sent");
+    assert_eq!(
+        b.answer(&a(P1), &a(DESK), "deny".into(), 11),
+        Answer::Won { owner: a(OWNER) }
+    );
+    assert_eq!(b.pop().unwrap().answer, Some("deny".into()));
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn closing_keeps_decisions_for_other_prompts() {
+    let mut b: PromptBook<String> = PromptBook::new(8);
+    for i in 1..=2 {
+        b.open(prompt(&numbered(i), 100));
+        b.answer(&a(&numbered(i)), &a(TUI), "x".into(), 1);
+    }
+    b.close(&a(&numbered(1)));
+    assert_eq!(b.pop().unwrap().prompt, a(&numbered(2)));
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn closing_an_undecided_prompt_forgets_it() {
+    let mut b = book();
+    b.close(&a(P1));
+    assert!(!b.is_open(&a(P1)));
+    assert_eq!(b.open_count(), 0);
+    assert_eq!(b.next_deadline(), None);
+    assert_eq!(b.expire(5_000), 0);
+    assert_eq!(
+        b.answer(&a(P1), &a(TUI), "allow".into(), 10),
+        Answer::Unknown
+    );
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn answering_a_never_opened_prompt_is_unknown() {
+    let mut b: PromptBook<String> = PromptBook::new(8);
+    assert_eq!(
+        b.answer(&a(P1), &a(TUI), "allow".into(), 10),
+        Answer::Unknown
+    );
+    assert_eq!(b.pop(), None);
+    assert!(
+        b.open(prompt(P1, 1_000)),
+        "an unknown answer leaves no trace"
+    );
+}
+
+#[test]
+fn closed_decisions_do_not_count_against_the_cap() {
+    let mut b: PromptBook<String> = PromptBook::new(2);
+    let (pb, pa, pc) = (numbered(1), numbered(2), numbered(3));
+    for p in [&pb, &pa] {
+        b.open(prompt(p, 100));
+        b.answer(&a(p), &a(TUI), "x".into(), 1);
+    }
+    b.close(&a(&pa));
+    b.open(prompt(&pc, 100));
+    b.answer(&a(&pc), &a(TUI), "x".into(), 1);
+    assert_eq!(
+        b.answer(&a(&pb), &a(DESK), "y".into(), 2),
+        Answer::AlreadyAnswered,
+        "two live decisions fit a cap of two"
+    );
+    assert_eq!(
+        b.answer(&a(&pc), &a(DESK), "y".into(), 2),
+        Answer::AlreadyAnswered
+    );
+}
+
+#[test]
+fn many_close_cycles_keep_the_cap_working() {
+    let mut b: PromptBook<String> = PromptBook::new(2);
+    let keep = numbered(0);
+    b.open(prompt(&keep, 100));
+    b.answer(&a(&keep), &a(TUI), "x".into(), 1);
+    for _ in 0..50 {
+        b.open(prompt(P1, 100));
+        b.answer(&a(P1), &a(TUI), "x".into(), 1);
+        b.close(&a(P1));
+    }
+    assert_eq!(
+        b.answer(&a(&keep), &a(DESK), "y".into(), 2),
+        Answer::AlreadyAnswered,
+        "stale entries never evict a live decision"
+    );
+    for i in 1..=2 {
+        let p = numbered(10 + i);
+        b.open(prompt(&p, 100));
+        b.answer(&a(&p), &a(TUI), "x".into(), 1);
+    }
+    assert_eq!(
+        b.answer(&a(&keep), &a(DESK), "y".into(), 2),
+        Answer::Unknown,
+        "the oldest live decision goes first"
+    );
+}
