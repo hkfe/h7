@@ -234,7 +234,8 @@ impl UserData for TimerHandle {
             Ok(())
         });
         methods.add_method("Next", |lua, this, ()| {
-            Ok(live(lua, &this.0).then(|| this.0.due_ms.get()))
+            let due = this.0.due_ms.get();
+            Ok(live(lua, &this.0).then_some(due))
         });
     }
 }
@@ -375,7 +376,8 @@ fn strip_place(text: &str) -> Option<&str> {
 /// colon.
 fn split_code(text: &str) -> Option<(&str, &str)> {
     let (code, rest) = text.split_once(':')?;
-    valid_code(code).then(|| (code, rest.trim_start()))
+    let rest = rest.trim_start();
+    valid_code(code).then_some((code, rest))
 }
 
 /// `owner/name`: owner `[a-z0-9-]+`, name `[a-z0-9_]+`.
