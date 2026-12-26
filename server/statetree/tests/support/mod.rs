@@ -65,7 +65,8 @@ pub static AGENT_PROPS: [PropDef; 4] = [
         kind: ValueKind::I64,
         visibility: Visibility::Replicated,
         coalesce: false,
-    },    PropDef {
+    },
+    PropDef {
         name: "load",
         n: 4,
         kind: ValueKind::F64,

@@ -684,8 +684,7 @@ fn same(a: &Value, b: &Value) -> bool {
         }
         (Value::Map(x), Value::Map(y)) => {
             x.len() == y.len()
-                && x
-                    .iter()
+                && x.iter()
                     .zip(y)
                     .all(|((kx, vx), (ky, vy))| kx == ky && same(vx, vy))
         }
