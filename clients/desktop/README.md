@@ -113,10 +113,17 @@ was not for it. It stays until the server says that it was answered, and
 says why when an answer did not count; one answered in another window goes.
 A no may say what to do instead; one that says nothing stops the turn, unless
 a subagent asked. The app never offers bypass mode: a thread that is in it
-shows so, and can be taken out of it. The server asks whether to trust a
-folder when a window comes to it from another; about the first folder of a
-window it asks only in the terminal window, and until then the folder stays
-untrusted.
+shows so, and can be taken out of it.
+
+Whether to trust a folder that has Claude settings of its own, or an
+`.h7/env.toml`, is asked before Claude starts there: on the home screen, for
+the folder named under the box, the first one too (`App.meet`, which sends
+`ui.load` as the TUI does at its start). A message is not sent before the
+answer. A yes lasts, and the system's dialog asks for it again. After a no the
+chat works without the folder's settings, and H7 does not ask again until it
+restarts. Codex and other agents run only in a trusted folder, so for them it
+is asked of any folder, with the first message; that comes back into the box,
+to be sent again after a yes.
 
 ## Writing
 
@@ -207,6 +214,7 @@ On now:
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
+| `ui.load` | the folder is known or picked: the server says what it asks about it |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
 | `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |
 

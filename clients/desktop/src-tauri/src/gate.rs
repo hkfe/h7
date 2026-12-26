@@ -99,6 +99,8 @@ enum Asked {
     /// Leaves this thread.
     Detach(String),
     Agent,
+    /// What the server says of a folder: also whether to trust it.
+    Load,
     /// Chooses `id` in the list of agents, float `view` as opened then.
     Choose {
         view: String,
@@ -267,6 +269,7 @@ impl Gate {
             ClientMessage::SessionOpen { .. } => Asked::Open,
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
+            ClientMessage::UiLoad { .. } => Asked::Load,
             ClientMessage::ViewEvent {
                 view,
                 node,
@@ -499,6 +502,12 @@ impl Gate {
                 on(Page)?;
                 self.asks.pick(ui_id, *value, now)
             }
+            // Has the server ask whether to trust the folder, which it does
+            // by itself only on the way from one folder to another.
+            M::UiLoad { id: _, cwd } => {
+                on(Page)?;
+                threads.place(None, cwd)
+            }
             // The smoke run needs a thread whose model is known, for the
             // status plugin to draw something.
             M::SessionSetModel {
@@ -567,7 +576,6 @@ impl Gate {
             | M::SessionChipRemove { .. }
             | M::SessionSeen { .. }
             | M::UiFormReply { .. }
-            | M::UiLoad { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
             | M::ViewSize { .. }

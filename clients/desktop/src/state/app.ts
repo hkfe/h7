@@ -17,7 +17,7 @@ import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
 import { Tells } from "./tells"
-import { Threads } from "./threads"
+import { folderOf, Threads } from "./threads"
 import { Watch } from "./watch"
 
 /**
@@ -73,6 +73,11 @@ export class App {
   private drops = 0
   /** The plugin views of the connection. */
   views = new Views()
+  /** The folders the server was asked about on this connection (`meet`), and the last of them. */
+  private met = new Map<string, Promise<void>>()
+  private meets: string | undefined
+  /** The server has answered for one of them: from here on it asks by itself on the way to another folder. */
+  private loaded = false
 
   constructor(
     readonly link: Link,
@@ -91,6 +96,8 @@ export class App {
       // First: what is said from here on is about the thread that shows.
       if (!before) this.composer.leaves()
       this.sends.opened(session, transcript, before)
+      // Also when the answer for the home screen's folder is still to come: the server may not have asked about this one then.
+      if (!this.loaded) void this.meet(session.cwd)
       this.shows(session, before)
     }
     this.session.onLeft = () => {
@@ -164,6 +171,42 @@ export class App {
     if (this.session.problem) throw new Error(this.session.problem)
   }
 
+  /**
+   * Has the server say what it says of `cwd` before a thread runs there:
+   * whether to trust it, if it has settings of its own. The TUI asks so as
+   * it starts (`loadUi`); by itself the server asks only on the way from
+   * one folder to another. Once for each folder and connection, unless its
+   * question was left without an answer. It never rejects.
+   */
+  meet(cwd: string): Promise<void> {
+    for (const left of this.asks.leave(cwd)) this.met.delete(folderOf(left))
+    const folder = folderOf(cwd)
+    this.meets = folder
+    const met = this.met.get(folder) ?? this.load(cwd, folder)
+    this.met.set(folder, met)
+    return met
+  }
+
+  private async load(cwd: string, folder: string): Promise<void> {
+    const { met } = this
+    try {
+      const { pieces } = await this.link.request({ type: "ui.load", cwd })
+      if (met !== this.met) return
+      this.loaded = true
+      // Another folder was chosen meanwhile: this one is asked about when it is chosen again.
+      const left = this.meets !== folder
+      if (left) met.delete(folder)
+      for (const { ui_id, piece } of pieces) {
+        const message: UiMessage = { type: "ui", ui_id, piece }
+        this.session.ui(message)
+        if (!left) this.asks.ui(message)
+      }
+    } catch {
+      // An older server, or a folder it does not know yet: the first message asks again.
+      met.delete(folder)
+    }
+  }
+
   /** The home screen, to write the first message of a new thread in `cwd`; none: in the folder of the thread shown. */
   newThread(cwd = this.session.info?.cwd) {
     if (cwd !== undefined) this.folders.choose(cwd)
@@ -231,6 +274,8 @@ export class App {
     this.session.lost()
     this.asks.lost()
     this.commands.clear()
+    this.met = new Map()
+    this.loaded = false
     this.wanted = undefined
     this.viewsWatch.changed()
     this.watch.changed()

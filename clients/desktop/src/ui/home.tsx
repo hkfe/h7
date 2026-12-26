@@ -23,6 +23,8 @@ export function Home(props: { app: App; pickChat: () => void }) {
   const folder = read(threads.watch, () => threads.folder)
   const recent = createMemo(() => (chats(), folder(), threads.recent()))
   const now = nowEvery(30_000)
+  /** Where the next thread starts, once the chats are known: until then it may change, and the core may not know it. */
+  const next = read(threads.watch, () => (threads.chatsListed ? folders.current() : undefined))
 
   // Again after each reconnect: only chats this connection named can be opened.
   createEffect(() => {
@@ -31,6 +33,12 @@ export function Home(props: { app: App; pickChat: () => void }) {
 
   /** On a new machine there is no folder to start in yet. */
   const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
+
+  // Whether to trust it is asked before anything is written for it.
+  createEffect(() => {
+    const cwd = next()
+    if (cwd !== undefined) void props.app.meet(cwd)
+  })
 
   const open = (at: number) => {
     const chat = recent().chats[at]

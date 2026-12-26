@@ -688,10 +688,24 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
         links.picked().add(folder.to_str().unwrap().into());
         json!({"id":id,"type":"session.open","cwd":folder})
     };
-    // The window's first folder is not asked about on its open.
-    let made = answer(&links, link, &mut got, &open(2, "chat", &[]), Reach::Page).await;
-    assert_eq!(made["type"], "ok", "{made}");
     let settings = (".claude/settings.json", "{}");
+    // The window's first folder is not asked about on its open, but with
+    // `ui.load`, before a thread is in it.
+    let first = open(2, "first", &[settings]);
+    let load = json!({"id":3,"type":"ui.load","cwd":first["cwd"]});
+    let loaded = answer(&links, link, &mut got, &load, Reach::Page).await;
+    let pieces = loaded["result"]["pieces"].as_array().unwrap();
+    let pick = (pieces.iter())
+        .find(|item| item["piece"]["kind"] == "pick")
+        .unwrap_or_else(|| panic!("no question: {loaded}"));
+    tokio::time::sleep(GUARD).await;
+    let trust = json!({"id":4,"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+    links.send(link, &trust.to_string(), Reach::Page);
+    next_box(&mut boxes).await.1.send(YES).unwrap();
+    let said = until(&mut got, |m| m["message"]["id"] == 4).await;
+    assert_eq!(said["message"]["type"], "ok", "{said}");
+    let made = answer(&links, link, &mut got, &first, Reach::Page).await;
+    assert_eq!(made["type"], "ok", "{made}");
     let env = (".h7/env.toml", "");
     for (n, name, files, says) in [
         (10, "settings", vec![settings], "Its Claude settings"),
@@ -714,7 +728,7 @@ async fn the_server_s_question_whether_to_trust_a_folder_is_known_and_answered()
         assert!(question.text.contains(says), "{}", question.text);
     }
     let trusted = std::fs::read_to_string(stage.address.home.join("trusted.json")).unwrap();
-    for name in ["settings", "env", "both"] {
+    for name in ["first", "settings", "env", "both"] {
         assert!(trusted.contains(name), "{trusted}");
     }
 
