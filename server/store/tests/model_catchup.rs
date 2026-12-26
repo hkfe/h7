@@ -673,8 +673,9 @@ proptest! {
             );
             grow(&mut src, &a, "a", a_extra, &flush_a).await;
             grow(&mut rep, &a, "b", b_extra, &flush_b).await;
-            for j in shared + 1..=src.head().min(rep.head()) as usize {
-                prop_assert_ne!(src.hashes[j], rep.hashes[j], "diverged at {}", j);
+            let both = src.hashes.iter().zip(&rep.hashes).enumerate();
+            for (j, (x, y)) in both.skip(shared + 1) {
+                prop_assert_ne!(x, y, "diverged at {}", j);
             }
             if reopen_a {
                 src.store.flush_all().await.unwrap();
