@@ -329,6 +329,134 @@ async fn sink_does_not_block() {
         .unwrap()
     };
     assert!(fired < Duration::from_secs(2), "200 notices took {fired:?}");
-    let got = wait_for(&store, &log, 200).await;
+    let got = wait_quiet(&store, &log).await;
     assert!((1..=200).contains(&got), "{got} entries");
+}
+
+/// The entry count once two reads 100 ms apart agree.
+async fn wait_quiet(store: &h7_store::Store, log: &h7_kernel::Address) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut last = usize::MAX;
+    loop {
+        let got = read_all(store, log, 10_000).await.unwrap().len();
+        if got == last || Instant::now() > deadline {
+            return got;
+        }
+        last = got;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dashed_plugin_raises_in_its_underscored_area() {
+    let env = TestEnv::new();
+    let svc = Notices::new(env.store());
+    let plugin = env.ctx("plugin/git-sync", env.limits(Level::I1, &["*"], false));
+    let own = raise(&svc, &plugin, "git_sync/x").await.unwrap();
+    assert_eq!(
+        raise(&svc, &plugin, "other/x").await.unwrap_err(),
+        "h7/notices_bad_notice"
+    );
+    assert_eq!(
+        raise(&svc, &plugin, "h7/x").await.unwrap_err(),
+        "h7/notices_bad_notice"
+    );
+    assert!(
+        call::<n::ClearReply>(&svc, &plugin, "clear", n::ClearRequest { id: own.id })
+            .await
+            .unwrap()
+            .cleared
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plugin_cannot_clear_kernel_notices_about_itself() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Notices::new(Arc::clone(&store));
+    let plugin = plugin_notes(&env);
+    let core = env.i0(&["*"]);
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        plugin.service().clone(),
+        tokio::runtime::Handle::current(),
+    );
+    for addr in ["plugin/notes", "plugin/notes/worker"] {
+        sink.notice(Notice::new("h7/actor_cold", env.addr(addr), "held", "wait"));
+    }
+    assert_eq!(wait_for(&store, plugin.service(), 2).await, 2);
+    let open = list(&svc, &core, None).await;
+    assert_eq!(open.len(), 2);
+    for x in &open {
+        let req = n::ClearRequest { id: x.id.clone() };
+        let by_plugin: n::ClearReply = call(&svc, &plugin, "clear", req.clone()).await.unwrap();
+        assert!(!by_plugin.cleared, "plugin cleared {}", x.source);
+        let by_core: n::ClearReply = call(&svc, &core, "clear", req).await.unwrap();
+        assert!(by_core.cleared);
+    }
+    assert!(list(&svc, &core, None).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kernel_notice_with_no_detail_shows_its_code() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let log = env.addr("svc/notices");
+    let sink = NoticesSink::new(
+        Arc::clone(&store),
+        log.clone(),
+        tokio::runtime::Handle::current(),
+    );
+    sink.notice(Notice::new(
+        "h7/actor_failed",
+        env.addr("thread/1"),
+        " \n",
+        "x",
+    ));
+    assert_eq!(wait_for(&store, &log, 1).await, 1);
+    let open = open_notices(&read_all(&store, &log, 10).await.unwrap());
+    assert_eq!(open[0].message, "h7/actor_failed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn entries_carry_the_call_taint_and_cause() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Notices::new(Arc::clone(&store));
+    let ctx = plugin_notes(&env);
+    let a = raise(&svc, &ctx, "notes/a").await.unwrap();
+    call::<n::ClearReply>(&svc, &ctx, "clear", n::ClearRequest { id: a.id })
+        .await
+        .unwrap();
+    let entries = read_all(&store, ctx.service(), 10).await.unwrap();
+    assert_eq!(entries.len(), 2);
+    for e in &entries {
+        assert_eq!(e.entry.taint, ctx.taint().bits());
+        assert!(e.entry.cause == Some(ctx.msg_id()));
+        assert_eq!(e.entry.actor, *ctx.caller());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_fold_is_rebuilt_from_the_log() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let svc = Notices::new(Arc::clone(&store));
+    let ctx = plugin_notes(&env);
+    let a = raise(&svc, &ctx, "notes/a").await.unwrap();
+    raise(&svc, &ctx, "notes/b").await.unwrap();
+    call::<n::ClearReply>(&svc, &ctx, "clear", n::ClearRequest { id: a.id })
+        .await
+        .unwrap();
+    let cached = list(&svc, &ctx, None).await;
+    let key = format!("notices/open/{}", ctx.service());
+    store.index().put_state(&key, b"not a fold").unwrap();
+    let refolded = list(&svc, &ctx, None).await;
+    assert_eq!(refolded, cached);
+    let from_log = open_notices(&read_all(&store, ctx.service(), 10).await.unwrap());
+    assert_eq!(from_log, cached);
+    assert_eq!(
+        refolded.iter().map(|x| x.code.as_str()).collect::<Vec<_>>(),
+        ["notes/b"]
+    );
 }

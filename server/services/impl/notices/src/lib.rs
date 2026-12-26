@@ -6,6 +6,7 @@
 //! service keeps no state in memory.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use h7_identity::Level;
 use h7_kernel::notice::{Notice, NoticeSink};
@@ -48,14 +49,22 @@ pub fn valid_code(code: &str) -> bool {
     matches!(code.split_once('/'), Some((area, name)) if part(area) && part(name))
 }
 
-/// One line (line breaks become spaces), trimmed, at most [`TEXT_CHARS`].
+/// One line, as 0.5's `one_line`: every run of whitespace (line breaks,
+/// tabs, U+2028 and the like) becomes one space, the ends are trimmed, and
+/// other control characters (terminal escapes) are dropped. At most
+/// [`TEXT_CHARS`] characters.
 fn one_line(text: &str) -> String {
-    let joined = text
-        .split(['\r', '\n'])
-        .filter(|s| !s.is_empty())
+    let visible: String = text
+        .chars()
+        .filter(|c| !c.is_control() || c.is_whitespace())
+        .collect();
+    visible
+        .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ");
-    joined.trim().chars().take(TEXT_CHARS).collect()
+        .join(" ")
+        .chars()
+        .take(TEXT_CHARS)
+        .collect()
 }
 
 /// The open notices of a notices log, newest first.
@@ -101,12 +110,28 @@ fn bad(why: &str) -> NoticesError {
     }
 }
 
-/// The schema's area rule: a plugin raises codes in its own area; only core
-/// callers (I0, not a plugin) raise `h7/...` codes.
+/// The code area of a plugin: its name with `-` as `_` (plugin names allow
+/// dashes, code areas do not), so plugin `git-sync` raises `git_sync/...`.
+fn plugin_area(plugin: &str) -> String {
+    plugin.replace('-', "_")
+}
+
+fn code_area(code: &str) -> &str {
+    code.split_once('/').map_or(code, |(area, _)| area)
+}
+
+/// The schema's area rule: a plugin raises codes in its own area (see
+/// [`plugin_area`]); only core callers (I0, not a plugin) raise `h7/...`
+/// codes. Other callers (agent threads, clients) may raise any other area,
+/// a plugin's included: the schema forbids them only `h7/`, and the
+/// notice's `source` names who raised it.
 fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
-    let area = code.split_once('/').map_or(code, |(area, _)| area);
+    let area = code_area(code);
     match ctx.plugin_name() {
-        Some(plugin) if area != plugin => Err(bad("a plugin raises codes in its own area")),
+        Some(plugin) if area != plugin_area(plugin) => Err(bad(&format!(
+            "a plugin raises codes in its own area: {}/...",
+            plugin_area(plugin)
+        ))),
         Some(_) => Ok(()),
         None if area == CORE_AREA && ctx.runs_as() != Level::I0 => {
             Err(bad("only core raises h7/ codes"))
@@ -115,14 +140,19 @@ fn check_area(ctx: &CallCtx, code: &str) -> Result<(), NoticesError> {
     }
 }
 
-/// Whether `ctx` may clear a notice raised by `source`: a plugin clears only
-/// notices raised at or below its own address; any other caller holding
+/// Whether `ctx` may clear `notice`: a plugin clears only notices in its own
+/// code area raised at or below its own address, so it cannot hide the
+/// kernel's `h7/...` notices about itself; any other caller holding
 /// `notices:clear` clears any.
-fn may_clear(ctx: &CallCtx, source: &str) -> bool {
-    if ctx.plugin_name().is_none() {
+fn may_clear(ctx: &CallCtx, notice: &n::Notice) -> bool {
+    let Some(plugin) = ctx.plugin_name() else {
         return true;
+    };
+    if code_area(&notice.code) != plugin_area(plugin) {
+        return false;
     }
     let own = ctx.caller().to_string();
+    let source = notice.source.as_str();
     source == own
         || source
             .strip_prefix(own.as_str())
@@ -197,10 +227,7 @@ impl NoticesService<CallCtx> for Notices {
     ) -> rt::BoxFuture<'a, Result<n::ClearReply, NoticesError>> {
         Box::pin(async move {
             let open = self.open(ctx).await?;
-            if !open
-                .iter()
-                .any(|x| x.id == req.id && may_clear(ctx, &x.source))
-            {
+            if !open.iter().any(|x| x.id == req.id && may_clear(ctx, x)) {
                 return Ok(n::ClearReply { cleared: false });
             }
             let ev = tree::NoticeClearedEvent { id: req.id };
@@ -256,13 +283,15 @@ impl Hosted for Notices {
 /// entries (level `warn`) in `log`, written by the actor the notice is about
 /// so the notice's source names it. `notice` never blocks the kernel: it
 /// spawns the append on `handle`, at most [`SINK_IN_FLIGHT`] at once, and
-/// drops a notice (with a log line) past that. A notice raised after the
-/// runtime shut down is lost.
+/// drops a notice past that, counting the drops and logging them once per
+/// run of drops (a flood must not become a log flood). A notice raised after
+/// the runtime shut down is lost.
 pub struct NoticesSink {
     store: Arc<Store>,
     log: Address,
     handle: tokio::runtime::Handle,
     in_flight: Arc<Semaphore>,
+    dropped: AtomicU64,
 }
 
 impl NoticesSink {
@@ -281,6 +310,7 @@ impl NoticesSink {
             log,
             handle,
             in_flight: Arc::new(Semaphore::new(permits)),
+            dropped: AtomicU64::new(0),
         }
     }
 }
@@ -288,15 +318,27 @@ impl NoticesSink {
 impl NoticeSink for NoticesSink {
     fn notice(&self, notice: Notice) {
         let Ok(permit) = Arc::clone(&self.in_flight).try_acquire_owned() else {
-            tracing::warn!(code = notice.code, addr = %notice.addr, "a kernel notice was dropped: too many are being stored");
+            if self.dropped.fetch_add(1, Ordering::Relaxed) == 0 {
+                tracing::warn!(code = notice.code, addr = %notice.addr, "kernel notices are being dropped: too many are being stored");
+            }
             return;
         };
+        let dropped = self.dropped.swap(0, Ordering::Relaxed);
+        if dropped > 0 {
+            tracing::warn!(
+                dropped,
+                "kernel notices were dropped while too many were being stored"
+            );
+        }
         let (store, log) = (Arc::clone(&self.store), self.log.clone());
         let ev = tree::NoticeEvent {
             id: MsgId::generate().to_string(),
             level: "warn".into(),
             code: notice.code.to_owned(),
-            message: one_line(&notice.detail),
+            message: match one_line(&notice.detail) {
+                m if m.is_empty() => notice.code.to_owned(),
+                m => m,
+            },
             next: one_line(notice.next),
         };
         self.handle.spawn(async move {
@@ -328,10 +370,23 @@ mod tests {
             TEXT_CHARS
         );
         assert!(one_line(" \n ").is_empty());
+        assert_eq!(one_line("a \n b\tc"), "a b c");
+        assert_eq!(
+            one_line("a\u{2028}b\u{2029}c\u{85}d\u{b}e\u{c}f"),
+            "a b c d e f"
+        );
+        assert_eq!(one_line("red \u{1b}[31mtext\u{7}"), "red [31mtext");
+    }
+
+    #[test]
+    fn plugin_areas_map_dashes() {
+        assert_eq!(plugin_area("git-sync"), "git_sync");
+        assert_eq!(plugin_area("notes"), "notes");
+        assert_eq!(code_area("git_sync/x"), "git_sync");
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_full_sink_drops_without_blocking() {
+    async fn a_full_sink_drops_at_once_and_counts() {
         let env = h7_services_host::testing::TestEnv::new();
         let store = env.store();
         let log = env.addr("svc/notices");
@@ -341,12 +396,17 @@ mod tests {
             tokio::runtime::Handle::current(),
             0,
         );
-        sink.notice(Notice::new(
-            "h7/actor_failed",
-            env.addr("thread/1"),
-            "x",
-            "y",
-        ));
+        let start = std::time::Instant::now();
+        for _ in 0..3 {
+            sink.notice(Notice::new(
+                "h7/actor_failed",
+                env.addr("thread/1"),
+                "x",
+                "y",
+            ));
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(sink.dropped.load(Ordering::Relaxed), 3);
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(
             h7_services_host::own_log::read_all(&store, &log, 10)
