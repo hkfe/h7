@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 blake3.workspace = true
+bytes.workspace = true
 h7-backend-contract = { path = "../contract" }
 h7-kernel = { path = "../../kernel" }
 governor.workspace = true
@@ -28,6 +29,7 @@ windows-sys.workspace = true
 test-util = []
 
 [dev-dependencies]
+h7-backend-runtime = { path = ".", features = ["test-util"] }
 h7-errors = { path = "../../errors" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["process", "io-util", "sync", "time", "rt-multi-thread", "macros", "test-util"] }
