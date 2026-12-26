@@ -8,7 +8,8 @@ name: Nightly tests
 #
 #   ignores  every #[ignore] says "nightly" (check_ignores.py)     5 min
 #   deep     every test, ignored ones too, PROPTEST_CASES=20000,
-#            split in hash partitions, one job each                120 min a partition
+#            split in hash partitions, one job each; the SDK's
+#            end-to-end tests run here, under Bun                120 min a partition
 #   fuzz     6 cargo-fuzz targets a night, 15 minutes each         40 min a target
 #
 # A red suite opens or updates the issue "Nightly red: <suite>", and a
@@ -177,6 +178,23 @@ jobs:
           tool: cargo-nextest
       - name: Fake claude
         run: cargo build --locked -p fake-claude
+      # The end-to-end tests of the TS SDK against the real gateway
+      # (server/gateway/tests/sdk_ts.rs) run the SDK under Bun: the SDK's
+      # pinned Node and its dependencies, Bun among them, and H7_SDK_BUN
+      # for the tests. Every partition gets it, since any one may hold them.
+      - name: Pinned Node version
+        id: node
+        run: echo "version=$(sed -n 's/^NODE_VERSION=v//p' sdk/ts/scripts/node.sh)" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+      - name: The SDK's dependencies (Bun)
+        run: |
+          set -euo pipefail
+          (cd sdk/ts && npm ci --no-audit --no-fund)
+          bun="$GITHUB_WORKSPACE/sdk/ts/node_modules/.bin/bun"
+          "$bun" --version
+          echo "H7_SDK_BUN=$bun" >> "$GITHUB_ENV"
       - name: Build the tests
         run: |
           cargo nextest run --locked --workspace --exclude h7-e2e --features h7-server/testkit \
