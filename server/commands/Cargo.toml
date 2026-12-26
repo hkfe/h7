@@ -1,0 +1,18 @@
+[package]
+name = "h7-commands"
+description = "H7's built-in commands (/help /quit /version /plugin /log) behind the generated commands service."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-services-api = { path = "../services/api" }
+prost.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true
