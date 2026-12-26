@@ -41,6 +41,7 @@ prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true
@@ -49,3 +50,12 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+# Nightly only: the bench suite runs them, `cargo test` never does.
+[[bench]]
+name = "codec"
+harness = false
+
+[[bench]]
+name = "transport"
+harness = false

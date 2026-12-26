@@ -36,10 +36,11 @@ true` (through the root [workspace.dependencies]).
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
         clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except
-        the excluded workspaces of their own (STANDALONE); no other
-        Cargo.toml is tracked except the root's and, when the root
-        excludes it, the throwaway 0.6.0 spike workspace under spike/
-        (SPIKE)
+        the excluded workspaces of their own (STANDALONE: the desktop app's
+        Rust core, cargo-fuzz's devtools/fuzz and the benches'
+        devtools/bench); no other Cargo.toml is tracked except the root's
+        and, when the root excludes it, the throwaway 0.6.0 spike workspace
+        under spike/ (SPIKE)
     R9  a leaf crate (LEAVES: the backend seam, server/h7-backend) depends
         on no internal crate, so every driver can use it without a cycle
     R10 h7-core has no normal or build dependency on a driver crate
@@ -123,10 +124,12 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
     ),
 }
 #: Crates with a workspace of their own, which the root Cargo.toml excludes,
-#: -> why. R1-R7 hold for them too.
+#: -> why. Each is allowed only while the root's exclude lists it. R1-R7 hold
+#: for them too.
 STANDALONE: dict[str, str] = {
     "clients/desktop/src-tauri": "Tauri links system libraries that building H7 must not need",
     "devtools/fuzz": "cargo-fuzz needs a workspace of its own",
+    "devtools/bench": "the criterion benches, so no PR-gate build compiles criterion",
 }
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
@@ -254,7 +257,7 @@ def crates(root: Path, files: list[str]) -> list[Crate]:
         if not package:
             continue
         crate_dir = posixpath.dirname(rel)
-        # A crate that is its own workspace (cargo-fuzz's) inherits from itself.
+        # A crate that is its own workspace (STANDALONE) inherits from itself.
         own = data.get("workspace")
         if isinstance(own, dict):
             deps = _deps(crate_dir, data, own.get("dependencies") or {}, crate_dir)
@@ -275,7 +278,8 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     problems = []
     workspace = _load(root / "Cargo.toml").get("workspace", {})
     member_set = {m.rstrip("/") for m in workspace.get("members", [])}
-    # These have their own workspace. Still check their dependencies.
+    # Excluded workspaces of their own (the desktop app, cargo-fuzz, the
+    # benches). Still check their dependencies.
     standalone = set(STANDALONE).intersection(workspace.get("exclude", []))
     by_dir = {c.dir: c for c in crates if c.dir in member_set}
     for crate in crates:

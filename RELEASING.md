@@ -246,6 +246,46 @@ download never mixes two builds; `h7 update` reads the version from the
 archive names. The binaries inside print the `Cargo.toml` version
 (`h7 --version` says `0.3.0` in a `0.4.0-nightly...` build).
 
+## Nightly (layer 2)
+
+The pull request gate (`ci`) runs fast contract tests. What is too slow
+for it runs every night in `.github/workflows/nightly-tests.yml`
+(*Nightly tests*), on GitHub's runners. Each suite has a fixed time
+slice, and a suite that runs out of time is red:
+
+| Suite | What it runs | Slice |
+|---|---|---|
+| `ignores` | `.github/scripts/check_ignores.py`: every `#[ignore]` reads `#[ignore = "nightly"]` | 5 min |
+| `deep` | `cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly` with `PROPTEST_CASES=20000`: every heavy test marked `#[ignore = "nightly"]`, and every property test at depth. Split in hash partitions (`--partition hash:k/n`), one job each | 120 min a partition |
+| `fuzz` | 6 cargo-fuzz targets a night, rotating by the days since 2026-01-01 (devtools/fuzz/README.md) | 15 min a target |
+
+`.github/scripts/nightly_plan.py` prints the night's plan (fuzz
+targets, and for the suites still to come one sanitizer crate, one
+mutation-testing crate, and the loom and shuttle crates). A manual run
+(*Actions -> Nightly tests -> Run workflow*) can pick `suites`, cut every
+suite to 2 minutes (`smoke`), and override the plan. A pull request that
+changes the workflow or its scripts runs every suite in smoke mode.
+
+A red suite opens or updates the issue "Nightly red: <suite>", with the
+labels `nightly` and `nightly:<suite>` (created when missing); the next
+green run of that suite closes it, and a skipped suite leaves it open.
+A suite that tests a different slice each night has one issue per slice:
+a red fuzz target opens "Nightly red: fuzz <target>", and only a green
+run of that same target closes it, so a green night of other targets
+never hides it. Only runs on the default branch or on `core-0.6` touch
+issues. **An open `nightly` issue blocks the next release**: fix the
+suite, or the test, before cutting one. The report job also checks that
+`gh` still takes every flag `nightly_issue.py` passes and returns the
+fields it reads (`--check-gh`); the tests' fake `gh` passes the same
+check.
+
+GitHub starts a scheduled or manual run only of a workflow on the
+default branch (`staging`); the schedule is 02:30 UTC. Until the
+workflow is on `staging`, only a pull request that changes it runs it
+(smoke), unless a workflow on `staging` calls it (`workflow_call`,
+granting `issues: write` and passing `ref: core-0.6`, so the jobs check
+out and test `core-0.6`, not `staging`).
+
 ## The changelog
 
 *Prepare release* writes each release's section from two sources:
@@ -502,6 +542,10 @@ against the keys in `server/h7-server/src/pkg/keys.toml` (design spec 9.1).
   `build` or `preview`), by *Release*, by *Nightly* and by *Preview*.
 - `.github/workflows/nightly.yml`: *Nightly* (scheduled, or manual); one
   `.github/workflows/nightly-branch.yml` run each for `staging` and `v2`.
+- `.github/workflows/nightly-tests.yml`: *Nightly tests* (scheduled,
+  manual, or called): the layer 2 suites, with
+  `.github/scripts/nightly_plan.py`, `nightly_issue.py` and
+  `check_ignores.py`.
 - `.github/workflows/v2-sync.yml`: *v2 sync* (weekly, after each release,
   or manual): opens the pull request "Merge staging into v2" from `staging`
   when `v2` lacks some of its commits. It never merges.

@@ -10,6 +10,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 use h7_backend::{Backend, Event, Launch, Limits};
+use h7_backend_codex::CodexParser;
+use h7_backend_contract::{EventBody, Lines, replay};
 use serde_json::{Value, json};
 
 const HANDOFF: &str = "<h7-handoff>\nUser: fail\nUser: die\n</h7-handoff>\n\n";
@@ -123,7 +125,8 @@ fn every_codex_message_names_its_own_thread() {
             resume("mine"),
             turn("mine", "hello"),
             turn("mine", "fail"),
-            turn("mine", r#"patch:["/a"]"#),
+            // In the folder: an accepted patch is written.
+            turn("mine", r#"patch:["a"]"#),
             json!({"id":900, "result":{"decision":"accept"}}),
             turn("mine", "approve"),
             json!({"id":3, "method":"turn/interrupt", "params":{}}),
@@ -143,6 +146,178 @@ fn every_codex_message_names_its_own_thread() {
         statuses(&out),
         ["completed", "failed", "completed", "completed"]
     );
+}
+
+#[test]
+fn a_codex_approval_answer_takes_effect_before_the_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = |decision: &str| json!({"id":900, "result":{"decision":decision}});
+    let out = codex(
+        dir.path(),
+        &[
+            resume("t"),
+            turn("t", "approve"),
+            answer("accept"),
+            turn("t", "approve"),
+            answer("decline"),
+            turn("t", r#"patch:["kept.rs"]"#),
+            answer("acceptForSession"),
+            turn("t", r#"patch:["dropped.rs"]"#),
+            answer("cancel"),
+            // Its folder is missing, so it cannot be written.
+            turn("t", r#"patch:["missing/x.rs"]"#),
+            answer("accept"),
+        ],
+    );
+    assert!(out.status.success());
+    let items: Vec<(Value, Value)> = (told(&out, "item/completed").iter())
+        .map(|params| &params["item"])
+        .filter(|item| item["type"] != "agentMessage")
+        .map(|item| (item["id"].clone(), item["status"].clone()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (json!("command"), json!("completed")),
+            (json!("command"), json!("declined")),
+            (json!("patch"), json!("completed")),
+            (json!("patch"), json!("declined")),
+            (json!("patch"), json!("failed")),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("kept.rs")).unwrap(),
+        "new\n"
+    );
+    assert!(!dir.path().join("dropped.rs").exists());
+    assert!(!dir.path().join("missing").exists());
+    assert_eq!(statuses(&out), ["completed"; 5]);
+}
+
+#[test]
+fn codex_spawn_runs_one_agent_on_its_own_thread_inside_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = codex(dir.path(), &[resume("t"), turn("t", "spawn")]);
+    assert!(out.status.success());
+    let child = "t-agent-turn-1";
+    // (thread, method, tool or status) of every turn and collab message.
+    let lines: Vec<(Value, Value, Value)> = (parsed(&out.stdout).into_iter())
+        .filter_map(|line| {
+            let params = &line["params"];
+            let what = match line["method"].as_str()? {
+                "turn/started" | "turn/completed" => params["turn"]["status"].clone(),
+                "item/completed" if params["item"]["type"] == "collabAgentToolCall" => {
+                    params["item"]["tool"].clone()
+                }
+                _ => return None,
+            };
+            Some((params["threadId"].clone(), line["method"].clone(), what))
+        })
+        .collect();
+    let at = |thread: &str, method: &str, what: &str| (json!(thread), json!(method), json!(what));
+    assert_eq!(
+        lines,
+        [
+            at("t", "turn/started", "inProgress"),
+            at("t", "item/completed", "spawnAgent"),
+            at(child, "turn/started", "inProgress"),
+            at(child, "turn/completed", "completed"),
+            at("t", "item/completed", "closeAgent"),
+            at("t", "turn/completed", "completed"),
+        ]
+    );
+    let spawned = (told(&out, "item/completed").into_iter())
+        .find(|params| params["item"]["tool"] == "spawnAgent")
+        .unwrap();
+    assert_eq!(spawned["item"]["receiverThreadIds"], json!([child]));
+    let texts: Vec<(Value, Value)> = (told(&out, "item/completed").iter())
+        .filter(|params| params["item"]["type"] == "agentMessage")
+        .map(|params| (params["threadId"].clone(), params["item"]["text"].clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (json!(child), json!("Agent echo: spawn")),
+            (json!("t"), json!("Codex echo: spawn")),
+        ]
+    );
+}
+
+/// Codex 0.178's own `spawnAgent` session, recorded.
+const RECORDED_COLLAB: &[u8] =
+    include_bytes!("../../../server/backends/codex/tests/fixtures/codex-0.178.0/collab.jsonl");
+
+/// (whose, kind) of each finished event the real Codex parser makes of
+/// `stdout`: `main`, `child` for the agent the turn spawned, or the id of
+/// any other agent. Live events (deltas) and the texts' words differ
+/// between runs, so only the kinds are kept.
+fn collab_shape(stdout: &[u8]) -> Vec<(String, String)> {
+    let mut parser = Lines::new(CodexParser::new(Some("t".into()), 0));
+    let events = replay(&mut parser, stdout, 64);
+    let spawned = events.iter().find_map(|e| match &e.body {
+        EventBody::SubagentSpawned { id, .. } => Some(id.0.clone()),
+        _ => None,
+    });
+    (events.into_iter())
+        .filter(|e| !matches!(e.body, EventBody::TextDelta { .. }))
+        .map(|e| {
+            let whose = match e.agent {
+                None => "main".to_string(),
+                Some(id) if Some(&id.0) == spawned.as_ref() => "child".to_string(),
+                Some(id) => id.0,
+            };
+            let kind = serde_json::to_value(&e.body).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            (whose, kind)
+        })
+        .collect()
+}
+
+#[test]
+fn codex_spawn_parses_like_a_recorded_codex_collaboration() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = codex(dir.path(), &[resume("t"), turn("t", "spawn")]);
+    assert!(out.status.success());
+    let want: Vec<(String, String)> = [
+        ("main", "turn_started"),
+        ("main", "tool_call"),
+        ("main", "tool_result"),
+        ("main", "subagent_spawned"),
+        ("child", "turn_started"),
+        ("child", "text"),
+        ("child", "turn_ended"),
+        ("main", "tool_call"),
+        ("main", "tool_result"),
+        ("main", "subagent_finished"),
+        ("main", "text"),
+        ("main", "turn_ended"),
+    ]
+    .iter()
+    .map(|(whose, kind)| (whose.to_string(), kind.to_string()))
+    .collect();
+    for (source, stdout) in [
+        ("recorded codex 0.178", RECORDED_COLLAB),
+        ("fake", out.stdout.as_slice()),
+    ] {
+        assert_eq!(collab_shape(stdout), want, "{source}");
+    }
+}
+
+#[test]
+fn codex_logs_the_environment_it_was_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("fake-claude.log-env"),
+        "CODEX_HOME\nNOT_SET_HERE\n",
+    )
+    .unwrap();
+    codex(dir.path(), &[start()]);
+    let first = &log(dir.path(), "fake-codex.log")[0];
+    let home = dir.path().join("codex-home");
+    assert_eq!(first["env"]["CODEX_HOME"], json!(home.to_string_lossy()));
+    assert_eq!(first["env"]["NOT_SET_HERE"], Value::Null);
 }
 
 #[test]

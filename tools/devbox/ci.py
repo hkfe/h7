@@ -450,9 +450,10 @@ NOT_RUN = [
     ("report, ci", "GitHub bookkeeping: the flaky-test comment and the gate"),
     ("plugins", "plugins.yml's publish gates read the pull request's files and reviews"),
     ("apis semver", "it needs CI's merge commit, whose first parent is the base"),
+    ("sdk", "GitHub ci gates sdk/ts (scripts/check.sh); the devbox is manual-only"),
 ]
 # ci.yml jobs with no counterpart in JOBS, on purpose.
-NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins"}
+NOT_RUN_JOBS = {"build", "coverage", "report", "ci", "plugins", "sdk"}
 
 
 # ---------------------------------------------------------------- ci.yml

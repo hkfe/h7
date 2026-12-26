@@ -517,6 +517,48 @@ pub mod contract {
         }
     }
 
+    /// Both ends close at once while both read, so the closes cross (on a
+    /// WebSocket, both Close frames are in flight). Both closes succeed
+    /// and both reads end.
+    pub async fn closing_both_ends_at_once_ends_both<R: TransportRig>() {
+        let (_rig, (mut d, mut a)) = connected::<R>().await;
+        let (d_closed, a_closed, d_end, a_end) =
+            tokio::join!(d.tx.close(), a.tx.close(), d.rx.recv(), a.rx.recv());
+        d_closed.unwrap();
+        a_closed.unwrap();
+        assert_eq!(d_end.unwrap(), None, "dialer");
+        assert_eq!(a_end.unwrap(), None, "acceptor");
+    }
+
+    /// An end that already read the peer's close can still close its own
+    /// side without an error, and then the peer's read ends too.
+    pub async fn closing_after_the_peers_close_is_fine<R: TransportRig>() {
+        for first_is_dialer in [true, false] {
+            let (_rig, (mut d, mut a)) = connected::<R>().await;
+            let (first, second) = if first_is_dialer {
+                (&mut d, &mut a)
+            } else {
+                (&mut a, &mut d)
+            };
+            first.tx.close().await.unwrap();
+            assert_eq!(
+                second.rx.recv().await.unwrap(),
+                None,
+                "first is dialer: {first_is_dialer}"
+            );
+            second
+                .tx
+                .close()
+                .await
+                .unwrap_or_else(|e| panic!("first is dialer: {first_is_dialer}: {e:?}"));
+            assert_eq!(
+                first.rx.recv().await.unwrap(),
+                None,
+                "first is dialer: {first_is_dialer}"
+            );
+        }
+    }
+
     pub async fn dialing_nothing_gives_the_transports_code<R: TransportRig>() {
         let code = R::caps()
             .dial_nothing_code
@@ -609,7 +651,9 @@ macro_rules! transport_contract {
             send_after_own_close_is_closed,
             closing_twice_is_fine,
             dropping_a_conn_ends_the_peers_recv,
-            a_close_from_either_end_reads_as_the_end
+            a_close_from_either_end_reads_as_the_end,
+            closing_both_ends_at_once_ends_both,
+            closing_after_the_peers_close_is_fine
         );
     };
     (@group dial, $rig:ty) => {
