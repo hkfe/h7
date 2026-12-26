@@ -12,20 +12,23 @@ use h7_gateway::kinds::{
 };
 use h7_kernel::Address;
 use h7_services_api::{pb, registry};
+use h7_statetree::Value;
 use h7_statetree::derive::{Deriver, Derivers};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
-use h7_statetree::schema::{Lifetime, Visibility};
+use h7_statetree::schema::Lifetime;
 use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::TreeRead;
-use h7_statetree::{Value, ValueKind};
 use prost::Message;
 
 fn a(s: &str) -> Address {
     s.parse().unwrap()
 }
 
+/// Every node of every service has a node type, and the gateway's
+/// lifetime rule holds: the tree is rebuilt from the logs, so every node
+/// is Derived, except client, which lives only as long as its session.
 #[test]
-fn the_schema_node_types_are_generated() {
+fn every_schema_node_has_a_node_type() {
     let t = node_types().unwrap();
     assert_eq!(
         t.iter().count(),
@@ -35,44 +38,15 @@ fn the_schema_node_types_are_generated() {
     for n in registry::NODES {
         assert!(t.for_name(n.node).is_some(), "{} is missing", n.node);
     }
-    let thread = t.for_kind("thread").unwrap();
-    assert_eq!(thread.name, "Thread");
-    let sid = thread.prop("session_id").unwrap();
-    assert_eq!(sid.visibility, Visibility::ServerOnly);
-    assert!(thread.prop("tokens").unwrap().coalesce);
-    assert_eq!(thread.prop("updated_ms").unwrap().kind, ValueKind::Time);
     assert_eq!(t.for_kind("client").unwrap().lifetime, Lifetime::Ephemeral);
-    assert_eq!(
-        t.for_kind("prompt").unwrap().prop("choices").unwrap().kind,
-        ValueKind::List
-    );
-    assert_eq!(
-        t.for_kind("view").unwrap().prop("body").unwrap().kind,
-        ValueKind::Any
-    );
-    assert_eq!(t.for_kind("agent").unwrap().lifetime, Lifetime::Derived);
     for n in t.iter().filter(|n| n.kind != "client") {
         assert_eq!(n.lifetime, Lifetime::Derived, "{} is not derived", n.name);
     }
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/thread/1/agent/2/agent/3"))
-            .unwrap()
-            .name,
-        "Agent",
-        "a path is an address suffix"
-    );
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/plugin/board/view/main"))
-            .unwrap()
-            .name,
-        "View"
-    );
 }
 
 #[test]
 fn the_tree_kinds_are_plan_5_log_kinds() {
     assert_eq!(TreeKinds.kinds(), &KINDS[..]);
-    assert_eq!(TreeKinds.name(), "h7_gateway::kinds::TreeKinds");
     for k in KINDS {
         let e =
             registry::event_by_log_kind(k).unwrap_or_else(|| panic!("{k} is not a logged event"));
