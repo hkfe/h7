@@ -391,7 +391,7 @@ pub fn codec(data: &[u8]) {
     let want = reference(&stream, max);
     assert_eq!(via_codec(&stream, max, &chunks), want, "codec, max {max}");
     assert_eq!(
-        via_read(io::Cursor::new(&stream), max),
+        via_read(io::Cursor::new(stream.as_slice()), max),
         want,
         "read_frame, max {max}"
     );
@@ -470,5 +470,5 @@ pub fn round_trip(frames: &[Vec<u8>], max: usize) {
     };
     assert_eq!(reference(&written, max), want);
     assert_eq!(via_codec(&written, max, &[]), want);
-    assert_eq!(via_read(io::Cursor::new(&written), max), want);
+    assert_eq!(via_read(io::Cursor::new(written.as_slice()), max), want);
 }

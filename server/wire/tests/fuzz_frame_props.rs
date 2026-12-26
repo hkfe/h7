@@ -172,7 +172,7 @@ fn a_prefix_alone_reserves_at_most_the_frame() {
             "reserved {} for {max}",
             src.capacity()
         );
-        let r = read_frame(&mut Cursor::new(&p), max).unwrap_err();
+        let r = read_frame(&mut Cursor::new(p.as_slice()), max).unwrap_err();
         assert!(matches!(r, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
     }
 }
