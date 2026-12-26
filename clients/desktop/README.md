@@ -391,6 +391,11 @@ root does not run its tests.
 and tries keys, presses, scrolling and copies there. It runs on macOS only;
 elsewhere the file has no tests, and the smoke run below tries less.
 
+`test/robot/` uses the app as a person does, with real clicks and keys, a real
+server and `fake-claude`: on Linux the real app in its window, on macOS the
+built page with the app's Rust core. `npm test` does not run it;
+[its README](test/robot/README.md) says how.
+
 `node_modules/.bin/bun scripts/speed.ts [long|stream|agents|switches]`
 (macOS only) times the window in the system's WebKit
 with 20,000 items, a 1 MB answer and 200 subagents. The data side of it is
@@ -423,7 +428,8 @@ beside them. Claude Code itself is not in them: `claude` has to be installed.
   `%LOCALAPPDATA%\H7`. The window is drawn by Microsoft's WebView2, which
   Windows 11 has and Windows 10 nearly always. Where it is missing, the
   installer fetches it from Microsoft; without the internet it says so and
-  stops. This installer has not been run on a Windows yet.
+  stops. CI installs, updates and removes it on Windows; nobody has tried it
+  by hand yet.
 - **macOS**: open the .dmg, drag H7 to Applications, and open it from there.
   Opened from the .dmg, its server would run from the .dmg, which then cannot
   be ejected.
