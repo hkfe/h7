@@ -2,6 +2,7 @@
 //! log per thread is the source of truth; blobs, the redb index and the
 //! search index are derived or caches. Imports only `h7-kernel`.
 
+pub mod actor_store;
 pub mod atomic;
 pub mod blob;
 pub mod catchup;
