@@ -58,8 +58,10 @@ async fn run_ts(transport: Arc<dyn Transport>, listen: &str) {
     assert_eq!(verdict, "PASS");
     assert!(child.wait().await.unwrap().success());
     assert!(s.clients.sends.load(Ordering::Relaxed) > 0);
-    // The prompt desk passed the winning answers on to the thread's owner.
-    assert!(s.server.calls_to(&t1) >= 1, "no prompt.reply reached the thread");
+    // The prompt desk passed exactly one winning answer per prompt (p1, p2)
+    // on to the thread's owner: first answer wins (spec 9.3), even when the
+    // answer to p2 was resent across a drop and then sent again.
+    assert_eq!(s.server.calls_to(&t1), 2, "one prompt.reply per prompt");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -76,7 +78,10 @@ async fn the_ts_sdk_over_the_local_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let listen = if cfg!(windows) {
         // Named pipes are global: a unique name keeps parallel runs apart.
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         format!("pipe:h7-e2e-{}-{nanos}", std::process::id())
     } else {
         format!("pipe:{}", dir.path().join("h7.sock").display())

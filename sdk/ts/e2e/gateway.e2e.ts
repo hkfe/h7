@@ -47,6 +47,12 @@ function within<T>(what: string, p: Promise<T>): Promise<T> {
   return Promise.race([p, Bun.sleep(30_000).then(() => Promise.reject(new Error(`timed out waiting for ${what}`)))])
 }
 
+/** Waits `ms` for anything late (a resent entry) to arrive. */
+const settle = (ms = 300) => Bun.sleep(ms)
+
+/** Codes a call may honestly get when its link drops under it: retries ran out, or no attach yet. */
+const DROP_CODES = new Set(["h7/sdk_reconnected", "h7/sdk_not_attached", "h7/sdk_timeout"])
+
 /** A real tree.prompt_open entry, so the gateway's prompt desk opens the prompt (status open, a deadline). */
 function promptOpen(id: string): Uint8Array {
   return toBinary(PromptOpenEventSchema, create(PromptOpenEventSchema, { id, question: "go on?", choices: ["yes"], timeoutMs: 3_600_000n }))
@@ -87,12 +93,19 @@ async function main() {
 
   const log = c.log(thread)
   const kinds: string[] = []
-  log.batches.connect((b) => kinds.push(...b.entries.map((e) => e.kind)))
+  const seqs: bigint[] = []
+  log.batches.connect((b) => {
+    for (const e of b.entries) {
+      kinds.push(e.kind)
+      seqs.push(e.seq)
+    }
+  })
   await until("two log entries", () => kinds.length >= 2)
   if (kinds[0] !== "agent" || kinds[1] !== "usage") throw new Error(`log kinds ${kinds.join(",")}`)
 
+  // The summary counts the nodes and sums their tokens props (a summary that ignores props fails).
   const summary = c.summary("thread/**", 50)
-  await until("a summary", () => (summary.latest?.nodes ?? 0n) >= 2n)
+  await until("a summary of two nodes and 5 tokens", () => (summary.latest?.nodes ?? 0n) >= 2n && summary.latest?.tokens === 5n)
 
   // A forced drop: the client redials, attaches again and resumes with the
   // marks it encoded (spec 6 catch-up, Plan 8 decision 2): deltas only, and
@@ -111,8 +124,14 @@ async function main() {
   await append("usage", tokens)
   await until("tokens = 10", () => tree.replica.node(thread)?.props.get("tokens") === 10)
   if (fullAfterDrop) throw new Error("the gateway sent a full tree after a resume with valid marks")
-  await until("three log entries", () => kinds.length >= 3)
-  if (kinds.join(",") !== "agent,usage,usage") throw new Error(`log after the resume: ${kinds.join(",")}`)
+  // A last entry of another kind: once it is here, every entry before it is
+  // too, so a resent head entry (the off-by-one this step exists to catch)
+  // shows as an extra `usage` and a repeated seq.
+  await append("agent", new TextEncoder().encode("a2"))
+  await until("the entry after the resume", () => kinds.at(-1) === "agent" && kinds.length >= 4)
+  await settle()
+  if (kinds.join(",") !== "agent,usage,usage,agent") throw new Error(`log after the resume: ${kinds.join(",")}`)
+  if (seqs.join(",") !== "1,2,3,4") throw new Error(`log seqs after the resume: ${seqs.join(",")}`)
 
   // The function remote answer_prompt, framed by the TS side.
   await append("tree.prompt_open", promptOpen("p1"))
@@ -120,19 +139,27 @@ async function main() {
   if ((await within("the answer to p1", c.answerPrompt(`${thread}/prompt/p1`, "yes"))) !== true) throw new Error("the first answer did not win")
 
   // A call in flight when the link drops (Task 9 risk R3): it resolves after
-  // the reconnect or fails with a code, and never hangs.
+  // the reconnect or fails with a drop code, and never hangs. Delivery is at
+  // least once, so a resent answer may lose to its own first copy (`false`):
+  // that is correct. What must hold is one winner, so the test answers again
+  // after the reconnect (that one must lose, or win if the first copy never
+  // arrived) and the Rust side checks exactly one prompt.reply per prompt.
   await append("tree.prompt_open", promptOpen("p2"))
   await until("prompt p2 open", () => tree.replica.node(`${thread}/prompt/p2`)?.props.get("status") === "open")
   const before = reattached
   const inFlight = c.answerPrompt(`${thread}/prompt/p2`, "yes")
   await conns.at(-1)!.close()
+  let first: boolean | undefined
   try {
-    const won = await within("the answer to p2 across a drop", inFlight)
-    if (won !== true) throw new Error("the answer to p2 did not win")
+    first = await within("the answer to p2 across a drop", inFlight)
   } catch (e) {
-    if (!(e instanceof H7Error) || !e.code.startsWith("h7/")) throw e
+    if (!(e instanceof H7Error) || !DROP_CODES.has(e.code)) throw e
   }
   await until("attached a third time", () => reattached > before)
+  const again = await within("the second answer to p2", c.answerPrompt(`${thread}/prompt/p2`, "yes"))
+  // Once the first call has an answer (won or lost), p2 is closed: a second
+  // win would be two winners. After a drop code either outcome is fine.
+  if (first !== undefined && again) throw new Error(`p2 won twice (first ${first}, then true)`)
 
   // The unreliable remote presence.
   const clients = c.tree("client/**")
@@ -146,6 +173,7 @@ async function main() {
     throw new Error("an unknown remote was answered")
   } catch (e) {
     if (!(e instanceof H7Error) || !e.code.startsWith("h7/")) throw e
+    if (DROP_CODES.has(e.code)) throw new Error(`an unknown remote failed with a link code: ${e.code}`)
   }
 
   const resent = failures.filter((f) => f === "h7/gateway_too_many_subs" || f === "h7/gateway_already_attached")

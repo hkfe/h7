@@ -5,8 +5,10 @@
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$here/../.." && pwd)"
-if [ "$(node --version 2>/dev/null || true)" != "v26.15.1" ]; then
-  # Linux x86_64 only: elsewhere, put Node v26.15.1 on PATH first.
+# The pin lives in node.sh only.
+pin="$(sed -n 's/^NODE_VERSION=//p' "$here/scripts/node.sh")"
+if [ "$(node --version 2>/dev/null || true)" != "$pin" ]; then
+  # Linux x86_64 only: elsewhere, put Node $pin on PATH first.
   source "$here/scripts/node.sh"
 fi
 (cd "$here" && npm ci --no-audit --no-fund)

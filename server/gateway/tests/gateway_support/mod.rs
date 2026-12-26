@@ -50,9 +50,16 @@ impl Deriver for Swarm {
     }
     fn derive(&self, t: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
         if e.kind == "agent" {
-            tx.set(&child(t, "agent", &String::from_utf8_lossy(&e.payload))?, "status", "running");
+            tx.set(
+                &child(t, "agent", &String::from_utf8_lossy(&e.payload))?,
+                "status",
+                "running",
+            );
         } else {
-            let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload { kind: e.kind.clone(), why: "8".into() })?;
+            let n: [u8; 8] = e.payload[..].try_into().map_err(|_| DeriveError::Payload {
+                kind: e.kind.clone(),
+                why: "8".into(),
+            })?;
             tx.add(t, "tokens", i64::from_le_bytes(n));
         }
         Ok(())
@@ -73,15 +80,25 @@ impl ToGateway {
             Kind::StreamOpen => (Kind::StreamClose, encode(&codec::close(Some(err)))),
             _ => return,
         };
-        let answer = Envelope::new(kind, env.to.clone(), env.from.clone(), payload).caused_by(env.id);
-        let _ = self.clients.send(answer);
+        let answer =
+            Envelope::new(kind, env.to.clone(), env.from.clone(), payload).caused_by(env.id);
+        // A lost refusal would only show as a client timeout: say so.
+        if let Err(e) = self.clients.send(answer) {
+            eprintln!(
+                "gateway_support: refusal {} to {} not sent: {e:?}",
+                err, env.from
+            );
+        }
     }
 }
 
 impl Deliver for ToGateway {
     fn try_deliver(&self, env: Envelope) -> Result<(), Refused> {
         let Some((gw, classify)) = self.gw.get() else {
-            return Err(Refused { env, retry_after: Duration::from_millis(5) });
+            return Err(Refused {
+                env,
+                retry_after: Duration::from_millis(5),
+            });
         };
         let keep = env.clone();
         let stamped = match self.grants.stamp(env, NOW_MS) {
@@ -91,15 +108,27 @@ impl Deliver for ToGateway {
                 return Ok(());
             }
         };
-        let checked = match self.warden.check_envelope(stamped, Origin::Local, classify, NOW_MS) {
+        let checked = match self
+            .warden
+            .check_envelope(stamped, Origin::Local, classify, NOW_MS)
+        {
             Ok(c) => c,
             Err(r) => {
-                self.refuse(&keep, &GatewayError::Refused { code: r.code(), message: r.to_string() });
+                self.refuse(
+                    &keep,
+                    &GatewayError::Refused {
+                        code: r.code(),
+                        message: r.to_string(),
+                    },
+                );
                 return Ok(());
             }
         };
         match gw.deliver(checked) {
-            Err(GatewayError::Busy { retry_after }) => Err(Refused { env: keep, retry_after }),
+            Err(GatewayError::Busy { retry_after }) => Err(Refused {
+                env: keep,
+                retry_after,
+            }),
             Err(e) => {
                 self.refuse(&keep, &e);
                 Ok(())
@@ -117,7 +146,9 @@ pub struct ToClients {
 impl ClientLink for ToClients {
     fn send(&self, env: Envelope) -> Result<(), LinkError> {
         self.sends.fetch_add(1, Ordering::Relaxed);
-        let Some(node) = self.node.get() else { return Err(LinkError::Down) };
+        let Some(node) = self.node.get() else {
+            return Err(LinkError::Down);
+        };
         node.send(env).map_err(|e| match e {
             WireError::Busy { retry_after } => LinkError::Busy(retry_after),
             WireError::NoRoute { .. } => LinkError::Busy(Duration::from_millis(5)),
@@ -140,12 +171,20 @@ impl ServerLink for NoServer {
 impl NoServer {
     /// The calls sent to `to`.
     pub fn calls_to(&self, to: &Address) -> usize {
-        self.0.lock().unwrap().iter().filter(|e| e.kind == Kind::Call && &e.to == to).count()
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == Kind::Call && &e.to == to)
+            .count()
     }
 }
 
 pub fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
 }
 
 /// A served gateway: what a client test needs to drive it.
@@ -168,7 +207,12 @@ pub async fn serve(transport: Arc<dyn Transport>, listen: &str) -> Served {
     let mut d = Derivers::new();
     d.add(Arc::new(TreeKinds));
     d.add(Arc::new(Swarm));
-    let rep = Replicator::new(node_types().unwrap(), d, log.clone(), ReplicatorConfig::default());
+    let rep = Replicator::new(
+        node_types().unwrap(),
+        d,
+        log.clone(),
+        ReplicatorConfig::default(),
+    );
     rep.spawn();
 
     // The TS client reads this seed from <home>/identity/client/tui-1.key (Plan 4 decision 10).
@@ -177,15 +221,35 @@ pub async fn serve(transport: Arc<dyn Transport>, listen: &str) -> Served {
     std::fs::write(home.path().join("identity/client/tui-1.key"), CLIENT_SEED).unwrap();
     let client_key = Keypair::from_seed(KeyKind::Client, &CLIENT_SEED);
 
-    let paired = Paired { name: "tui-1".into(), key: client_key.public(), tools: Tools::All, isolation: Level::I1 };
+    let paired = Paired {
+        name: "tui-1".into(),
+        key: client_key.public(),
+        tools: Tools::All,
+        isolation: Level::I1,
+    };
     let admission = Arc::new(ClientAdmission::new(vec![paired], vec![]));
     let grants = Arc::new(grants(&w, Tools::All));
     admission.install_templates(&grants, OWNER, &a(NODE));
-    let to_clients = Arc::new(ToClients { node: OnceLock::new(), sends: AtomicU64::new(0) });
-    let to_gw = Arc::new(ToGateway { gw: OnceLock::new(), warden: w.warden.clone(), grants: grants.clone(), clients: to_clients.clone() });
+    let to_clients = Arc::new(ToClients {
+        node: OnceLock::new(),
+        sends: AtomicU64::new(0),
+    });
+    let to_gw = Arc::new(ToGateway {
+        gw: OnceLock::new(),
+        warden: w.warden.clone(),
+        grants: grants.clone(),
+        clients: to_clients.clone(),
+    });
     let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
     let adm = admission.clone();
-    let node = WireNode::new(NodeConfig::new(a(NODE), key, Arc::new(move |p: &Peer| adm.admit(&p.addr, &p.key))), to_gw.clone());
+    let node = WireNode::new(
+        NodeConfig::new(
+            a(NODE),
+            key,
+            Arc::new(move |p: &Peer| adm.admit(&p.addr, &p.key)),
+        ),
+        to_gw.clone(),
+    );
     node.add_transport(transport);
     let endpoint = node.listen(listen).await.unwrap();
     let _ = to_clients.node.set(node);
@@ -198,7 +262,11 @@ pub async fn serve(transport: Arc<dyn Transport>, listen: &str) -> Served {
         clients: to_clients.clone(),
         server: server.clone(),
         grants,
-        own_grant: Arc::new(ClientGrants::new(w.node_key.clone(), gateway_limits(OWNER), Duration::from_secs(3600))),
+        own_grant: Arc::new(ClientGrants::new(
+            w.node_key.clone(),
+            gateway_limits(OWNER),
+            Duration::from_secs(3600),
+        )),
         services: RemoteServices::new(),
         notices: Arc::new(TracingNotices),
         clock: Arc::new(|| NOW_MS),
@@ -206,7 +274,15 @@ pub async fn serve(transport: Arc<dyn Transport>, listen: &str) -> Served {
     .unwrap();
     gw.spawn();
     let _ = to_gw.gw.set((gw.clone(), gw.classify()));
-    Served { endpoint, home, w, log, rep, clients: to_clients, server }
+    Served {
+        endpoint,
+        home,
+        w,
+        log,
+        rep,
+        clients: to_clients,
+        server,
+    }
 }
 
 /// `sdk/ts`, where the TS side runs.
