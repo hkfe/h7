@@ -1,6 +1,6 @@
-//! A client replica and a log-chain model for the tree subscription model
-//! test (`model_treesub.rs`). Own node types, so the test does not depend on
-//! `tree_support`.
+//! A client replica and a log-chain model for tree subscription tests
+//! (`treesub.rs`, and the tree subscription model). Own node types, so a
+//! model does not depend on `tree_support`.
 //!
 //! The `Replica` applies a `TreeBatch` exactly as Plan 8 documents it for
 //! the client: on `full` drop this subscription's data, on

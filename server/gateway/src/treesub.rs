@@ -127,10 +127,10 @@ impl TreeSub {
                     resume = false;
                     break;
                 }
-                // A mark below the thread's fork head is still on the
+                // A mark below the thread's drop head is still on the
                 // chain, but the client may hold values of the dropped
                 // branch past it: reset the thread like an invalid mark.
-                if tree.fork_head(t) > m.seq {
+                if tree.drop_head(t) > m.seq {
                     sub.resend.insert(t.clone());
                     continue;
                 }

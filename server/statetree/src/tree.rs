@@ -126,8 +126,9 @@ pub struct StateTree {
     tomb_cap: usize,
     tomb_floor_ver: u64,
     floors: HashMap<Address, u64>,
-    /// Per thread: its position seq when a fork last dropped it.
-    fork_heads: HashMap<Address, u64>,
+    /// Per thread: the highest position seq it had when `drop_thread` ran.
+    /// One entry per dropped thread, until a restart.
+    drop_heads: HashMap<Address, u64>,
     positions: HashMap<Address, Mark>,
     version: u64,
 }
@@ -165,7 +166,7 @@ impl StateTree {
             tomb_cap: cap.max(1),
             tomb_floor_ver: 0,
             floors: HashMap::new(),
-            fork_heads: HashMap::new(),
+            drop_heads: HashMap::new(),
             positions: HashMap::new(),
             version: 0,
         }
@@ -333,7 +334,7 @@ impl StateTree {
 
     pub fn drop_thread(&mut self, thread: &Address) -> Vec<Change> {
         if let Some(m) = self.positions.get(thread) {
-            let head = self.fork_heads.entry(thread.clone()).or_insert(0);
+            let head = self.drop_heads.entry(thread.clone()).or_insert(0);
             *head = (*head).max(m.seq);
         }
         let mut hits: Vec<(Address, &'static str)> = Vec::new();
@@ -403,13 +404,17 @@ impl StateTree {
         self.positions.iter()
     }
 
-    /// The thread's position seq when a fork last dropped it (0 if never).
-    /// A client mark below it is still on the new chain, but the client
-    /// may hold values of the dropped branch past it, so a resume must
-    /// reset the thread. Not in the image: a restart raises every floor to
-    /// the position, which covers it.
-    pub fn fork_head(&self, thread: &Address) -> u64 {
-        self.fork_heads.get(thread).copied().unwrap_or(0)
+    /// The highest position seq the thread had when `drop_thread` ran (0
+    /// if it never ran). A client mark below it can still be on the new
+    /// chain, but the client may hold values of the dropped branch past
+    /// it, so a resume must reset the thread. The tree does not know where
+    /// a fork starts (the replicator drops the whole thread and replays it
+    /// from genesis), so this keeps the old head: a mark issued after the
+    /// drop but below it also resets its thread, which costs a resend of
+    /// that thread, never a wrong replica. Not in the image: a restart
+    /// raises every floor to the position, which covers it.
+    pub fn drop_head(&self, thread: &Address) -> u64 {
+        self.drop_heads.get(thread).copied().unwrap_or(0)
     }
 
     pub fn floor(&self, thread: &Address) -> u64 {

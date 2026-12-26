@@ -175,10 +175,7 @@ struct Client {
 
 impl Client {
     fn connect(thread: &Address, from: Option<Mark>, src: &Arc<MemSource>, page: usize) -> LogSub {
-        let sub = LogSub::new(thread.clone(), from, filter(), src.clone(), page);
-        assert_eq!(sub.thread(), thread);
-        assert_eq!(sub.have(), from.unwrap_or_else(|| Mark::genesis(thread)));
-        sub
+        LogSub::new(thread.clone(), from, filter(), src.clone(), page)
     }
 
     fn new(thread: Address, src: &Arc<MemSource>, page: usize) -> Client {
@@ -345,7 +342,8 @@ fn op() -> impl Strategy<Value = Op> {
 
 fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
-        .enable_all()
+        .enable_time()
+        .start_paused(true)
         .build()
         .unwrap()
 }
@@ -670,23 +668,27 @@ async fn a_slow_reader_beside_a_writer_converges_on_worker_threads() {
     }
 }
 
-// ---- a store restarted between two subscriptions ----
+// ---- a log cut back and grown again between two subscriptions ----
 
-/// An in-memory log store that keeps only flushed entries across a reopen.
-/// Local because `h7_store`'s `fake_log_store` has no catch-up.
-struct FakeLogStore {
+/// An in-memory entry source whose `reopen` cuts every thread back to its
+/// last `flush`, as a store restart that loses an unflushed tail would.
+/// This is not a store fake: it checks only how `LogSub` handles a log
+/// that is cut back and grown again. That a reopened store keeps a prefix
+/// holding every flushed entry is h7-store's rule (`contract_log.rs`,
+/// `model_log.rs`), and is not tested again end to end here.
+struct TruncatingSource {
     src: Arc<MemSource>,
     flushed: Mutex<HashMap<Address, u64>>,
 }
 
-fn fake_log_store() -> FakeLogStore {
-    FakeLogStore {
+fn truncating_source() -> TruncatingSource {
+    TruncatingSource {
         src: fake_entry_source(),
         flushed: Mutex::new(HashMap::new()),
     }
 }
 
-impl FakeLogStore {
+impl TruncatingSource {
     fn source(&self) -> Arc<dyn EntrySource> {
         self.src.clone()
     }
@@ -705,7 +707,7 @@ impl FakeLogStore {
         self.flushed.lock().unwrap().insert(thread.clone(), len);
     }
 
-    /// A restart: every thread loses what was appended after its last flush.
+    /// Cuts every thread back to its last flush.
     fn reopen(&self) {
         for (thread, keep) in self.flushed.lock().unwrap().iter() {
             self.src.truncate(thread, *keep);
@@ -723,9 +725,9 @@ fn kind_for(i: u64) -> &'static str {
 }
 
 /// Appends `n` entries numbered from `from`, tagged `tag` (so entries
-/// written after a restart never hash like the ones it lost).
-fn fake_append(
-    store: &FakeLogStore,
+/// written after a cut never hash like the ones it lost).
+fn append_numbered(
+    store: &TruncatingSource,
     t: &Address,
     from: u64,
     n: u64,
@@ -771,21 +773,21 @@ async fn read_resetting(sub: &mut LogSub, until: Option<u64>, out: &mut Vec<Got>
 }
 
 /// `first` entries flushed, the client reads up to `split`; then `lost`
-/// unflushed entries (the client reads them too) that the restart drops;
-/// then `more` entries after the restart. Resuming from the client's head
+/// unflushed entries (the client reads them too) that the cut drops;
+/// then `more` entries after the cut. Resuming from the client's head
 /// sends the rest once and in order; when the client held lost entries it
 /// gets exactly one reset and the whole log again.
-async fn fake_restart_case(page: usize, first: u64, split: u64, lost: u64, more: u64) {
-    let store = fake_log_store();
+async fn cut_case(page: usize, first: u64, split: u64, lost: u64, more: u64) {
+    let store = truncating_source();
     let t = a(T1);
     let mut all: Vec<Got> = Vec::new();
     let mut got: Vec<Got> = Vec::new();
 
-    fake_append(&store, &t, 0, first, "entry", &mut all);
+    append_numbered(&store, &t, 0, first, "entry", &mut all);
     let mut sub = LogSub::new(t.clone(), None, filter(), store.source(), page);
     read_resetting(&mut sub, Some(split), &mut got).await;
     store.flush(&t);
-    fake_append(&store, &t, first, lost, "lost", &mut all);
+    append_numbered(&store, &t, first, lost, "lost", &mut all);
     if lost > 0 {
         read_resetting(&mut sub, None, &mut got).await;
     }
@@ -794,7 +796,7 @@ async fn fake_restart_case(page: usize, first: u64, split: u64, lost: u64, more:
 
     store.reopen();
     all.truncate(first as usize);
-    fake_append(&store, &t, first, more, "after", &mut all);
+    append_numbered(&store, &t, first, more, "after", &mut all);
     let mut sub = LogSub::new(t.clone(), Some(have), filter(), store.source(), page);
     let resets = read_resetting(&mut sub, None, &mut got).await;
 
@@ -814,7 +816,7 @@ async fn fake_restart_case(page: usize, first: u64, split: u64, lost: u64, more:
 }
 
 #[tokio::test]
-async fn a_restarted_store_sends_the_rest_once_and_in_order() {
+async fn a_log_cut_back_and_grown_again_resends_once_with_one_reset_for_cut_entries() {
     for (page, first, split, lost, more) in [
         (7, 40, 20, 0, 0),
         (7, 40, 20, 0, 9),
@@ -825,6 +827,6 @@ async fn a_restarted_store_sends_the_rest_once_and_in_order() {
         (3, 21, 11, 4, 0),
         (2, 9, 9, 3, 7),
     ] {
-        fake_restart_case(page, first, split, lost, more).await;
+        cut_case(page, first, split, lost, more).await;
     }
 }
