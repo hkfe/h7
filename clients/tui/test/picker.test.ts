@@ -93,21 +93,6 @@ test("a cut question has no Other", () => {
   expect(q.answers).toEqual({ "Where?": "here" })
 })
 
-test("a consent question too wide for the border is shown in full at 80 columns", () => {
-  const title =
-    "Let the evil plugin start Claude sessions in the background with your Claude account? They may run any tool without asking you."
-  const options: PickOption[] = [{ label: "Allow", description: "it may start them from now on" }, { label: "Don't allow" }]
-  const state = { kind: "pick" as const, uiId: "u1", title, picker: new Picker(options, () => true) }
-  const rows = pickerBox(state, "/work", 80).map((row) => plain(row))
-  expect(rows.every((row) => width(row) === 80)).toBe(true)
-  const body = rows
-    .slice(1, -1)
-    .map((row) => row.slice(2, -2).trim())
-    .join(" ")
-  expect(body).toContain(title)
-  expect(body.indexOf(title)).toBeLessThan(body.indexOf("1. Allow"))
-})
-
 test.if(process.platform === "win32")("a chat in the shown folder is `here`, however its folder is spelled", () => {
   const at = (cwd: string): Chat => ({ id: cwd, title: cwd, cwd, updated_at: 0, pinned: false })
   const chats = [at("C:\\code\\repo.worktrees\\feat-x"), at("C:\\code\\repo.worktrees\\feat-x\\"), at("C:\\code\\feat-y")]

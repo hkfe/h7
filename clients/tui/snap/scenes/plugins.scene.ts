@@ -14,7 +14,7 @@ export default {
   ],
   async play(s) {
     await s.until(() => s.app.recent.length === 4, "the recent chats")
-    await s.until(() => s.app.commands.some((c) => c.name === "plugins"), "the /plugins command")
+    await s.until(() => s.app.commandList().some((c) => c.name === "plugins"), "the /plugins command")
     s.type("/plugins")
     s.press({ name: "enter" })
     // The manager's full screen (plugin API v2), its list from Plugins.All.

@@ -7,7 +7,7 @@ export default {
   world: "acme",
   async play(s) {
     await s.until(() => s.app.recent.length === 4, "the recent chats")
-    await s.until(() => s.app.commands.length > 0, "the commands")
+    await s.until(() => s.app.commandList().length > 0, "the commands")
     s.type("/")
     await s.until(() => s.app.menu() !== undefined, "the menu")
   },

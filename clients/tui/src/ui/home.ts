@@ -21,7 +21,6 @@
 import type { App } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
 import { type Line, type Style, clip, cutTo, oneRow, plain, span, width, wrap } from "../view/text"
-import { shortModel } from "./chrome"
 import { ease, glow, resolve } from "../view/motion"
 import { mix } from "../view/palette"
 
@@ -185,10 +184,12 @@ function noticeRows(app: App, columns: number): Line[] {
  * for the wordmark drops it; then the columns.
  */
 export function homeScreen(app: App, columns: number, height: number, now: number): Line[] {
+  // The model as the server labels it in the thread's selection.
+  const model = app.selectedLabels().model
   const meta = centred(
     [
       span(`v${app.version}`, T3),
-      ...(app.session?.model ? [span("   ·   ", T4), span(shortModel(app.session.model), T2)] : []),
+      ...(model ? [span("   ·   ", T4), span(model, T2)] : []),
       span("   ·   ", T4),
       span(cutTo(app.folder(), Math.max(8, columns - 40)), T2),
     ],

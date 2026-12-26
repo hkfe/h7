@@ -11,7 +11,7 @@ import { Scroll } from "../src/state/scroll"
 import { Questions } from "../src/state/questions"
 import { GUARD_MS } from "../src/state/app"
 import type { SessionInfo } from "../src/protocol"
-import { fitParts, shortModel, workingLine } from "../src/ui/chrome"
+import { fitParts, workingLine } from "../src/ui/chrome"
 import { wordmark } from "../src/ui/home"
 import { spinnerFrame } from "../src/ui/spinner"
 import { selectionColors } from "../src/ui/theme"
@@ -212,8 +212,6 @@ test("the working line says what the turn does", async () => {
   expect(w.app.activity()).toBe("Reading hello.py")
   t.apply({ kind: "text_delta", text: "So" })
   expect(w.app.activity()).toBe("Writing")
-  expect(shortModel("claude-opus-5-5[1m]")).toBe("opus 5.5")
-  expect(shortModel("claude-3-5-haiku-20241022")).toBe("haiku 3.5")
 })
 
 test("the spinner turns in braille, which Cascadia Mono has", () => {

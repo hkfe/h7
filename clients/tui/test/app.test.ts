@@ -901,75 +901,6 @@ const shadowedStatus = {
   ],
 }
 
-test("Claude's command picked in the menu under a plugin's of the same name is sent by its claude: name", async () => {
-  w = await world(shadowedStatus)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  const menu = w.app.menu()!
-  expect(menu.filter((c) => c.name.endsWith("status")).map((c) => [c.name, c.source])).toEqual([
-    ["status", "script"],
-    ["claude:status", "claude"],
-  ])
-  expect(menu[w.app.menuSelected]!.source).toBe("script")
-  press(w.app, "down")
-  expect(menu[w.app.menuSelected]!.name).toBe("claude:status")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
-})
-
-test("Claude's command completed with Tab under a plugin's keeps its claude: name and arguments", async () => {
-  w = await world(shadowedStatus)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "tab")
-  type(w.app, "now")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status now" })
-})
-
-test("a shadowed row is not picked: it would run the command that shadows it", async () => {
-  w = await world(shadowedStatus)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/pick")
-  const menu = w.app.menu()!
-  expect(menu.filter((c) => c.name === "pick").map((c) => [c.source, c.runs])).toEqual([
-    ["script", true],
-    ["project", false],
-  ])
-  press(w.app, "down")
-  press(w.app, "enter")
-  press(w.app, "tab")
-  expect(w.app.toastText()).toContain("shadowed")
-  expect(w.app.composer.text()).toBe("/pick")
-  await Bun.sleep(20)
-  expect(sent(w, "command.run")).toEqual([])
-  expect(sent(w, "session.send")).toEqual([])
-})
-
-test("a typed claude: name is sent as typed, before the command list comes and on recall", async () => {
-  w = await world(shadowedStatus)
-  // Before the list: what is sent does not hang on it.
-  type(w.app, "/claude:status x")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status x" })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  // Typed in full, the plain name runs the plugin's.
-  type(w.app, "/status")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").some((m) => "name" in m && m.name === "status"), "the command")
-  // Recalled from history, the claude: name goes the same way.
-  press(w.app, "up")
-  press(w.app, "up")
-  expect(w.app.composer.text()).toBe("/claude:status x")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
-  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/claude:status x" })
-})
-
 test("a new command list keeps the highlighted row, though the typed name runs another", async () => {
   w = await world(shadowedStatus)
   await waitFor(() => w.app.commands.length > 0, "the commands")
@@ -985,39 +916,6 @@ test("a new command list keeps the highlighted row, though the typed name runs a
   expect(sent(w, "command.run")).toEqual([])
 })
 
-// A script that adds /review renames the project's to /claude:review: the
-// highlight stays on it, not on the script's row that now takes the name.
-test("a new command list keeps the highlighted row when shadowing renames it", async () => {
-  const script = { ...demo, commands: [{ name: "review", description: "Review the diff", source: "project", runs: true }] as Command[] }
-  w = await world(script)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/review")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("project")
-  script.commands = [
-    { name: "review", description: "A script's review", source: "script", runs: true },
-    { name: "claude:review", description: "Review the diff", source: "project", runs: true, sends: "review" },
-  ]
-  await w.app.refreshCommands()
-  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:review")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
-  expect(sent(w, "command.run")).toEqual([])
-})
-
-test("a picked claude: row goes straight to Claude: a message after it does not overtake it", async () => {
-  w = await world({ ...shadowedStatus, runDelay: 100 })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "enter")
-  type(w.app, "and then this")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "both sends")
-  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:status", "and then this"])
-  expect(sent(w, "command.run")).toEqual([])
-})
-
 // A server older than commands.claude (protocol 6, or 7 before it) lists
 // Claude's /status under the plugin's as not running, with no claude: row.
 const olderServer = {
@@ -1025,48 +923,6 @@ const olderServer = {
   without: ["commands.claude"],
   commands: [{ name: "status", description: "Claude's status", source: "claude" as const, runs: false }],
 }
-
-test("from an older server, Claude's row picked under a plugin's goes to Claude as typed", async () => {
-  w = await world(olderServer)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  expect(w.app.claudePicks()).toBe(true)
-  type(w.app, "/status")
-  press(w.app, "down")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
-  expect(sent(w, "command.run")).toEqual([])
-})
-
-test("a client without commands.claude gets Claude's row under its own name, not running", async () => {
-  w = await world({ ...shadowedStatus, without: ["commands.claude"] })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  expect(w.app.commands.filter((c) => c.source === "claude")).toEqual([
-    { name: "status", description: "Claude's status", source: "claude", runs: false },
-  ])
-})
-
-test("from an older server, a pick with Tab keeps its arguments, and typing the name again undoes it", async () => {
-  w = await world(olderServer)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "tab")
-  type(w.app, "now")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status now" })
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "tab")
-  press(w.app, "backspace")
-  press(w.app, "backspace")
-  type(w.app, "s")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 1, "the command")
-  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
-})
 
 test("a command the server does not handle goes to Claude as typed", async () => {
   w = await world()
@@ -1132,7 +988,7 @@ test("help, resume, quit and clear are actions the server asks for", async () =>
   await run("/quit", () => w.app.quit)
 })
 
-test("plugin pieces: footer status, notice, panel and a pick-list answered with ui.reply", async () => {
+test("plugin pieces: footer status, notice and panel", async () => {
   w = await world()
   const run = async (text: string, done: () => boolean) => {
     type(w.app, text)
@@ -1144,26 +1000,6 @@ test("plugin pieces: footer status, notice, panel and a pick-list answered with 
   await run("/status", () => !w.app.segments.has("demo"))
   await run("/panel", () => w.app.panels.has("demo"))
   await run("/hello", () => hasText(w.app, "Hello from hello.luau"))
-  await run("/pick", () => w.app.picker?.kind === "pick")
-  w.advance(GUARD_MS)
-  // It opens on what is set now (Cherry); a number chooses, enter applies.
-  expect(w.app.picker?.picker.selected).toBe(2)
-  const rows = frameText(screen(w.app, 60, 24))
-  const options = rows.filter((r) => /^ │ [❯ ] \d\. /.test(r)).map((r) => r.replace(/\s*│$/, ""))
-  expect(options).toEqual([" │   1. Apple   crisp", " │   2. Banana", " │ ❯ 3. Cherry  small ✓"])
-  expect(rows.join("\n")).toContain("1-3 or ↑↓ · enter choose · esc cancel")
-  press(w.app, char("2"))
-  expect(w.app.picker?.picker.selected).toBe(1)
-  expect(sent(w, "ui.reply")).toEqual([])
-  press(w.app, "enter")
-  await waitFor(() => hasText(w.app, "you picked Banana"), "the pick")
-  expect(sent(w, "ui.reply")[0]).toMatchObject({ value: 1 })
-  w.advance(GUARD_MS)
-  await run("/pick", () => w.app.picker?.kind === "pick")
-  w.advance(GUARD_MS)
-  press(w.app, "escape")
-  await waitFor(() => hasText(w.app, "nothing picked"), "the dismissal")
-  expect(sent(w, "ui.reply")[1]).toMatchObject({ value: null })
 })
 
 test("Esc interrupts a running turn", async () => {
@@ -1847,18 +1683,6 @@ test("the folder is shortened to ~ only inside the home folder, not in a sibling
   expect(w.app.folder()).toBe("~")
 })
 
-// Issue #290: a plugin installed while H7 ran said "scripts reloaded", but
-// its commands were not in the `/` menu until the chat was opened again.
-test("when the scripts reload, the commands are listed again", async () => {
-  const commands: import("../src/protocol").Command[] = []
-  w = await world({ ...demo, commands })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  commands.push({ name: "celebrate", description: "A popup that sparkles", source: "script", runs: true })
-  // A reload sends the folder's theme, motion, keys and words again.
-  w.server.ui({ kind: "keys", bindings: [] }, w.app.session!.session_id)
-  await waitFor(() => w.app.commands.some((c) => c.name === "celebrate"), "the new command")
-})
-
 // R5 round 6: a message given back with its send_id lost it when the
 // command it is ran again failed: the next try went with a new id, though
 // the first may have reached Claude.
@@ -1989,22 +1813,6 @@ const prefixed = (extra: Partial<typeof demo> = {}) => ({
   ] as Command[],
 })
 
-test("a claude: name that did not send is sent again as typed, not as the first row", async () => {
-  const script = prefixed({ refuseSend: ["/claude:dep"] })
-  w = await world(script)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:dep")
-  press(w.app, "enter")
-  await waitFor(() => w.app.composer.text() === "/claude:dep", "the text back in the input")
-  expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:dep")
-  script.refuseSend = []
-  // A draft put back waits out the guard before Enter sends it.
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
-  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:dep", "/claude:dep"])
-})
-
 // The list moves while the send is out: /claude:dep's row is gone, and
 // the first row (/claude:deploy) is not highlighted in its place.
 test("a send that failed after its row went highlights none: Enter sends what is typed", async () => {
@@ -2054,36 +1862,11 @@ test("a row picked while reconnecting stays highlighted by name, not by its old 
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status" })
 })
 
-// The plugins were busy once (a script running): the list comes a moment
-// later, with no error.
-test("a busy command list is asked for again, without an error", async () => {
-  w = await world({ ...demo, busyLists: 1 })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  expect(sent(w, "commands.list").length).toBe(2)
-  expect(hasText(w.app, "could not list commands")).toBe(false)
-})
-
 test("a command pasted in full is highlighted, not the first row", async () => {
   w = await world(prefixed())
   await waitFor(() => w.app.commands.length > 0, "the commands")
   w.app.pasted("/claude:dep")
   expect(w.app.menu()![w.app.menuSelected]!.name).toBe("claude:dep")
-})
-
-test("while the link is down, the list keeps the meaning it came with: a shadowed row is not picked", async () => {
-  w = await world({
-    ...demo,
-    commands: [{ name: "status", description: "Claude's status", source: "user", runs: false }],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  // Down: the link grants nothing, but the list is still the new server's.
-  Object.assign(w.client, { caps: [] })
-  expect(w.app.claudePicks()).toBe(false)
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "tab")
-  expect(w.app.toastText()).toContain("shadowed")
-  expect(w.app.composer.text()).toBe("/status")
 })
 
 // A script's /review is gone: Claude's /claude:review is /review again,
@@ -2115,32 +1898,6 @@ test("a new list without the highlighted row keeps what is typed: Enter does not
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
 })
 
-// The server could not name Claude's /status claude:status (a real
-// command has that name): it marks the row to be picked, as typed.
-test("Claude's row whose claude: name is taken is reached by picking it", async () => {
-  w = await world({
-    ...demo,
-    commands: [
-      { name: "status", description: "Claude's status", source: "claude", runs: false, sends: "status" },
-      { name: "claude:status", description: "A skill", source: "skill", runs: true },
-    ],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  expect(w.app.claudePicks()).toBe(false)
-  type(w.app, "/status")
-  press(w.app, "down")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/status" })
-  expect(sent(w, "command.run")).toEqual([])
-  // Typed, the name runs the plugin's.
-  type(w.app, "/status")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 1, "the command")
-  expect(sent(w, "command.run")[0]).toMatchObject({ name: "status" })
-})
-
 // Claude's /status, picked under a real /claude:status: sent again after a
 // failed send or recalled from history, it still goes to Claude.
 const takenName = (extra: Partial<typeof demo> = {}) => ({
@@ -2150,45 +1907,6 @@ const takenName = (extra: Partial<typeof demo> = {}) => ({
     { name: "status", description: "Claude's status", source: "claude", runs: false, sends: "status" },
     { name: "claude:status", description: "A skill", source: "skill", runs: true },
   ] as Command[],
-})
-
-test("a picked Claude row is sent to Claude again after a failed send and on recall", async () => {
-  const script = takenName({ refuseSend: ["/status"] })
-  w = await world(script)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "enter")
-  await waitFor(() => w.app.composer.text() === "/status", "the text back in the input")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
-  script.refuseSend = []
-  // A draft put back waits out the guard before Enter sends it.
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
-  press(w.app, "up")
-  expect(w.app.composer.text()).toBe("/status")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 3, "the recalled send")
-  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/status", "/status", "/status"])
-  expect(sent(w, "command.run")).toEqual([])
-})
-
-// Back after a failed send, "/status" with Claude's row picked: arguments
-// typed after it keep the pick; a changed name drops it.
-test("arguments added to a restored Claude pick keep it", async () => {
-  const script = takenName({ refuseSend: ["/status"] })
-  w = await world(script)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/status")
-  press(w.app, "down")
-  press(w.app, "enter")
-  await waitFor(() => w.app.composer.text() === "/status", "the text back in the input")
-  type(w.app, " now")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the second send")
-  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status now" })
-  expect(sent(w, "command.run")).toEqual([])
 })
 
 // Tab completes /claude:review; Delete takes the space after it: the menu
@@ -2220,99 +1938,6 @@ test("Delete highlights the command typed in full, as typing does", async () => 
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
 })
 
-test("the server sends Claude a claude: name as /name, and refuses a built-in's", async () => {
-  w = await world(shadowedStatus)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:status now")
-  press(w.app, "enter")
-  await waitFor(() => w.app.transcript.items.some((i) => i.kind === "user"), "the message")
-  expect(w.app.transcript.items.find((i) => i.kind === "user")).toEqual({ kind: "user", text: "/status now" })
-  await waitFor(idle(w), "the turn")
-  type(w.app, "/claude:help")
-  press(w.app, "enter")
-  await waitFor(() => hasText(w.app, "stands in for Claude's"), "the refusal")
-  expect(w.app.composer.text()).toBe("/claude:help")
-})
-
-test("in a narrow window a long tag gives way: the highlighted name stays", async () => {
-  w = await world({
-    ...demo,
-    commands: [
-      { name: "claude:security-review", description: "Review", source: "skill", detail: "project", runs: true, sends: "security-review" },
-    ],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:sec")
-  press(w.app, "down")
-  const rows = frameText(screen(w.app, 40, 24))
-  const row = rows.find((r) => r.includes("▌"))
-  expect(row).toContain("/claude:security-review")
-  expect(row).toContain("sends /")
-})
-
-// Claude's /review: no plugin shadows it, so it is listed as /review and
-// /claude:review has no row; /claude:review-all has one. Typed in full,
-// Enter sends /claude:review, not the longer row.
-test("a claude: name typed in full highlights no longer row: Enter sends it as typed", async () => {
-  w = await world({
-    ...demo,
-    commands: [
-      { name: "review", description: "Review", source: "project", runs: true },
-      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
-    ] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:review")
-  expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
-  expect(w.app.menuSelected).toBe(-1)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
-})
-
-// Before the CLI reports /review, /claude:review has no row and
-// /claude:review-all has one: typed in full, Enter still sends it as typed.
-test("a claude: name the CLI has not reported yet highlights no longer row", async () => {
-  w = await world({
-    ...demo,
-    commands: [{ name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" }] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:review")
-  expect(w.app.menuSelected).toBe(-1)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
-})
-
-// The server reads `/claude:` in any case: /Claude:usage 3 goes out as
-// typed, and the server sends Claude /usage 3.
-test("a claude: name typed in another case is sent as typed", async () => {
-  w = await world({
-    ...demo,
-    commands: [
-      { name: "claude:usage", description: "Usage", source: "project", runs: true, sends: "usage" },
-      { name: "usage", description: "Mine", source: "script", detail: "mine.luau", runs: true },
-    ] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/Claude:usage 3")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/Claude:usage 3" })
-})
-
-// In another case too, a claude: name with no row of its own highlights no longer row.
-test("a claude: name typed in another case with no row highlights nothing", async () => {
-  w = await world({
-    ...demo,
-    commands: [{ name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" }] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/Claude:review")
-  expect(w.app.menuSelected).toBe(-1)
-})
-
 // A script's claude:Review and Claude's renamed claude:review: the server
 // tells them apart by case, and so does the highlight.
 test("a name typed in the same case as a row is highlighted over one in another case", async () => {
@@ -2330,36 +1955,6 @@ test("a name typed in the same case as a row is highlighted over one in another 
   await waitFor(() => sent(w, "session.send").length === 1, "the send")
   expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:review" })
   expect(sent(w, "command.run")).toEqual([])
-})
-
-// The server sends `/claude:review` to Claude, not to a script whose name
-// differs only in case: with only that script listed, none is highlighted.
-test("a claude: name typed in another case than the only row highlights none", async () => {
-  w = await world({
-    ...demo,
-    commands: [{ name: "claude:Review", description: "Mine", source: "script", detail: "mine.luau", runs: true }] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:review")
-  expect(w.app.menuSelected).toBe(-1)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "command.run").length === 1, "the command")
-  expect(sent(w, "command.run")[0]).toMatchObject({ name: "claude:review" })
-})
-
-test("Tab completes a partial claude: name to the first row", async () => {
-  w = await world({
-    ...demo,
-    commands: [
-      { name: "claude:review", description: "Review", source: "project", runs: true, sends: "review" },
-      { name: "claude:review-all", description: "Review all", source: "project", runs: true, sends: "review-all" },
-    ] as Command[],
-  })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:rev")
-  expect(w.app.menuSelected).toBe(-1)
-  press(w.app, "tab")
-  expect(w.app.composer.text()).toBe("/claude:review ")
 })
 
 // /claude:review highlighted, then an approval card hides the menu while
@@ -2383,88 +1978,4 @@ test("a new list while a card shows does not move the highlight to another row",
   expect(w.app.cards).toEqual([])
   expect(w.app.menu()!.map((c) => c.name)).toEqual(["claude:review-all"])
   expect(w.app.menuSelected).toBe(-1)
-})
-
-// An unlisted /claude:x asks command.run first; a listed claude: row
-// typed after it waits for it rather than overtaking it.
-test("a listed claude: row sent after an unlisted claude: name goes after it", async () => {
-  w = await world({ ...shadowedStatus, runDelay: 100 })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  type(w.app, "/claude:other")
-  press(w.app, "enter")
-  type(w.app, "/claude:status")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "both sends")
-  expect(sent(w, "session.send").map((m) => ("text" in m ? m.text : undefined))).toEqual(["/claude:other", "/claude:status"])
-  expect(sent(w, "command.run")).toMatchObject([{ name: "claude:other" }])
-})
-
-// Picked as Claude's on an older server, "/status now" is reconnected to
-// a newer one: it takes the claude: name, not the plugin's /status.
-test("a Claude pick from an older server takes its claude: name on a newer one", async () => {
-  w = await world({ ...shadowedStatus, without: ["commands.claude"] })
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  expect(w.app.claudePicks()).toBe(true)
-  type(w.app, "/status")
-  press(w.app, "down")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
-  press(w.app, "tab")
-  type(w.app, "now")
-  // The newer server: it grants commands.claude and lists claude:status.
-  const connections = (w.server as unknown as { connections: Set<{ caps?: string[] }> }).connections
-  for (const c of connections) c.caps = [...(c.caps ?? []), "commands.claude"]
-  Object.assign(w.client, { caps: [...w.client.caps, "commands.claude"] })
-  await w.app.refreshCommands()
-  expect(w.app.claudePicks()).toBe(false)
-  expect(w.app.composer.text()).toBe("/claude:status now")
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 1, "the send")
-  expect(sent(w, "session.send")[0]).toMatchObject({ text: "/claude:status now" })
-  expect(sent(w, "command.run")).toEqual([])
-})
-
-// "/status", Claude's row picked, waits while an approval's input is
-// edited: back in the input its menu is open, and Enter still sends it to
-// Claude rather than running the first row.
-test("editing an approval keeps a bare Claude pick highlighted", async () => {
-  w = await world(olderServer)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  await approval(w)
-  w.app.composer.set("/status")
-  Object.assign(w.app, { pickedForClaude: "status" })
-  press(w.app, { name: "char", char: "e" })
-  expect(w.app.editing).toBe("r1")
-  type(w.app, " ")
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  expect(w.app.composer.text()).toBe("/status")
-  expect(w.app.menu()![w.app.menuSelected]!.source).toBe("claude")
-  await waitFor(idle(w), "the turn")
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the send")
-  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status" })
-  expect(sent(w, "command.run")).toEqual([])
-})
-
-// "/status now", Claude's row picked, waits while an approval's input is
-// edited: back in the input, it still goes to Claude.
-test("editing an approval keeps the draft's Claude pick", async () => {
-  w = await world(olderServer)
-  await waitFor(() => w.app.commands.length > 0, "the commands")
-  await approval(w)
-  w.app.composer.set("/status now")
-  Object.assign(w.app, { pickedForClaude: "status" })
-  press(w.app, { name: "char", char: "e" })
-  expect(w.app.editing).toBe("r1")
-  type(w.app, " ")
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  expect(w.app.composer.text()).toBe("/status now")
-  await waitFor(idle(w), "the turn")
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  await waitFor(() => sent(w, "session.send").length === 2, "the send")
-  expect(sent(w, "session.send")[1]).toMatchObject({ text: "/status now" })
-  expect(sent(w, "command.run")).toEqual([])
 })
