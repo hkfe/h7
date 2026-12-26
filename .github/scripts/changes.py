@@ -68,6 +68,8 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # Cross-crate test crates (tests/e2e-06).
+    "tests/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
@@ -139,6 +141,9 @@ GROUPS = {
         "install.py",
         "tools/*",
         "devtools/drift/*",
+        # The testing rules check and its tests (the test-rules job runs the
+        # check itself on every change).
+        "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",
@@ -221,6 +226,8 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
+        # The nextest config's lint (tools/test_nextest_config.py).
+        ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
         # tools/devbox/, above.
         "infra/devbox/bench/*",
@@ -323,6 +330,8 @@ NO_JOB = [
     # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
     # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
     "sdk/ts/*",
+    # Bench baselines: the nightly benches compare against them (layer 2).
+    "bench/*",
     *SPIKE,
 ]
 
