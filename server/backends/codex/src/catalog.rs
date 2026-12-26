@@ -116,12 +116,14 @@ impl Listing {
     }
 
     /// A `model/list` request line, after `cursor` when given, and its id.
+    /// Every page asks for hidden models too: they leave only the default
+    /// picker, and can still be chosen by id.
     fn request(&mut self, cursor: Option<&str>) -> (RpcId, String) {
         let id = RpcId::Str(format!("{PREFIX}{}", self.next));
         self.next += 1;
         let params = match cursor {
-            Some(cursor) => json!({"cursor": cursor}),
-            None => json!({}),
+            Some(cursor) => json!({"cursor": cursor, "includeHidden": true}),
+            None => json!({"includeHidden": true}),
         };
         let line = json!({"id": id, "method": LIST, "params": params}).to_string();
         (id, line)

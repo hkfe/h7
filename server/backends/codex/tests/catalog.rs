@@ -146,6 +146,23 @@ fn a_listing_reports_the_whole_list_once_or_warns() {
 }
 
 #[test]
+fn every_page_request_asks_for_hidden_models_too() {
+    let mut parser = parser();
+    let first = listing(&parser.handler_mut().list_models());
+    assert_eq!(first["params"], json!({"includeHidden": true}));
+    let page = pages("two_pages").remove(0);
+    let (_, queued) = answer(&mut parser, &first, page);
+    let [next] = queued.as_slice() else {
+        panic!("one page request: {queued:?}")
+    };
+    let next = listing(next);
+    assert_eq!(
+        next["params"],
+        json!({"cursor": "c1", "includeHidden": true})
+    );
+}
+
+#[test]
 fn an_entry_maps_to_a_model_with_codexs_own_wording() {
     let mut parser = parser();
     let first = parser.handler_mut().list_models();
