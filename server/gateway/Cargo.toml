@@ -15,6 +15,7 @@ h7-statetree = { path = "../statetree" }
 prost.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
