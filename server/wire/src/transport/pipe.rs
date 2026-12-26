@@ -115,13 +115,27 @@ type Place = std::path::PathBuf;
 #[cfg(windows)]
 type Place = String;
 
+/// Why a pipe endpoint was refused, carried inside the `io::Error` the
+/// socket calls return (spec 10.2: no plain-string errors).
+#[cfg(unix)]
+#[derive(Debug, thiserror::Error)]
+enum PipeRefusal {
+    #[error("empty pipe endpoint")]
+    EmptyEndpoint,
+    #[error(
+        "socket directory {} must be a directory owned by uid {uid} with no group or other access (mode 0700)",
+        dir.display()
+    )]
+    SharedDirectory { dir: std::path::PathBuf, uid: u32 },
+}
+
 #[cfg(unix)]
 fn place(at: &str) -> std::io::Result<Place> {
     use std::path::PathBuf;
     if at.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "empty pipe endpoint",
+            PipeRefusal::EmptyEndpoint,
         ));
     }
     if at.contains('/') {
@@ -181,10 +195,10 @@ fn private_parent(at: &Place) -> std::io::Result<()> {
     if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
-            format!(
-                "socket directory {} must be a directory owned by uid {uid} with no group or other access (mode 0700)",
-                dir.display()
-            ),
+            PipeRefusal::SharedDirectory {
+                dir: dir.to_path_buf(),
+                uid,
+            },
         ));
     }
     Ok(())
