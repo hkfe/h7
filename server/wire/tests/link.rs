@@ -1,14 +1,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_kernel::{Address, Envelope, Grant};
-use h7_wire::codec::ack_for;
+use h7_kernel::{Address, Envelope, Grant, Kind};
+use h7_wire::codec::{ack_for, busy_for};
 use h7_wire::inbox::Deliver;
 use h7_wire::link::{
-    GRANT_REF_FEATURE, GRANT_REF_MAX_TOKEN, LinkCtx, LinkEnd, LinkState, run_link,
+    GRANT_REF_FEATURE, GRANT_REF_MAX_TOKEN, LinkCtx, LinkEnd, LinkState, Tap, TapDir, run_link,
 };
 use h7_wire::testing::{Collect, check_lanes, node_ctx, numbered, seq_of};
 use h7_wire::{Conn, WireConfig};
@@ -438,4 +438,239 @@ async fn the_reader_never_indexes_large_tokens() {
     );
     assert_eq!(got.len(), 3);
     assert_eq!(got[2].grant, small, "reference 0 is the first small token");
+}
+
+#[tokio::test]
+async fn a_peer_that_writes_but_never_reads_cannot_stall_the_link() {
+    let c = WireConfig {
+        control_buffer: 2,
+        ack_timeout: Duration::from_millis(200),
+        ..cfg()
+    };
+    let (mut cb, mut ca) = Conn::pair(1);
+    let mut state = LinkState::new(&c);
+    let (_tx, mut submit) = mpsc::channel(1);
+    let ctx = node_ctx("h7://o/b", "h7://o/a");
+    // The raw peer writes and never reads; it keeps its end open.
+    let peer = tokio::spawn(async move {
+        for n in 0..20 {
+            let e = numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/svc/files"), n);
+            if ca.tx.send(e).await.is_err() {
+                break;
+            }
+        }
+        std::future::pending::<()>().await;
+    });
+    let end = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_link(&mut cb, &mut state, &mut submit, &*Collect::new(), &c, &ctx),
+    )
+    .await
+    .expect("the link must end instead of stalling");
+    assert!(
+        matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_timeout"),
+        "{end:?}"
+    );
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_peer_that_reads_but_never_acks_times_out() {
+    let c = WireConfig {
+        ack_timeout: Duration::from_millis(100),
+        ..cfg()
+    };
+    let ctx = node_ctx("h7://o/a", "h7://o/b");
+    let mut state = LinkState::new(&c);
+    let (submit_tx, mut submit) = mpsc::channel(8);
+    submit_tx
+        .send(numbered(
+            &a("h7://o/a/thread/1"),
+            &a("h7://o/b/svc/files"),
+            0,
+        ))
+        .await
+        .unwrap();
+    let (mut ca, mut cb) = Conn::pair(8);
+    let peer = tokio::spawn(async move { while let Ok(Some(_)) = cb.rx.recv().await {} });
+    let end = tokio::time::timeout(
+        Duration::from_secs(5),
+        run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx),
+    )
+    .await
+    .expect("the ack timeout must fire");
+    assert!(
+        matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_timeout"),
+        "{end:?}"
+    );
+    assert_eq!(state.outbox.pending(), 1, "the unacked envelope is kept");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn submit_stops_being_read_at_submit_buffer() {
+    let c = WireConfig {
+        submit_buffer: 2,
+        ..cfg()
+    };
+    let ctx = node_ctx("h7://o/a", "h7://o/b");
+    let mut state = LinkState::new(&c);
+    let (submit_tx, mut submit) = mpsc::channel(8);
+    // Distinct lanes, so lane credit never limits the test.
+    for n in 0..5 {
+        let from = a(&format!("h7://o/a/thread/{n}"));
+        submit_tx
+            .send(numbered(&from, &a("h7://o/b/svc/files"), 0))
+            .await
+            .unwrap();
+    }
+    drop(submit_tx);
+    let (mut ca, mut cb) = Conn::pair(8);
+    let peer = async move {
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            got.push(cb.rx.recv().await.unwrap().unwrap());
+        }
+        let early = tokio::time::timeout(Duration::from_millis(200), cb.rx.recv()).await;
+        assert!(early.is_err(), "a third envelope went out before any ack");
+        // Each ack makes room for one more.
+        let mut acked = 0;
+        while acked < 5 {
+            let w = if acked < got.len() {
+                got[acked].clone()
+            } else {
+                let w = cb.rx.recv().await.unwrap().unwrap();
+                got.push(w.clone());
+                w
+            };
+            cb.tx.send(ack_for(&w)).await.unwrap();
+            acked += 1;
+        }
+        (got.len(), cb)
+    };
+    let (end, (sent, _cb)) = tokio::join!(
+        run_link(&mut ca, &mut state, &mut submit, &*Collect::new(), &c, &ctx),
+        peer
+    );
+    assert!(matches!(end, LinkEnd::Drained), "{end:?}");
+    assert_eq!(sent, 5);
+}
+
+type Seen = Arc<Mutex<Vec<(TapDir, Grant, Kind)>>>;
+
+fn recording_tap() -> (Tap, Seen) {
+    let seen: Seen = Arc::default();
+    let tap: Tap = Arc::new({
+        let seen = seen.clone();
+        move |dir, env: &Envelope| {
+            seen.lock()
+                .unwrap()
+                .push((dir, env.grant.clone(), env.kind));
+        }
+    });
+    (tap, seen)
+}
+
+/// Writer `a` with `grant_refs: 1` against reader `b` with the default:
+/// both still agree on every index. Both sides tap what they read and write.
+#[tokio::test]
+async fn peers_with_different_grant_refs_agree_and_the_tap_sees_both_ways() {
+    let (ta, tb) = (
+        Grant::Token(Bytes::from_static(b"token-a")),
+        Grant::Token(Bytes::from_static(b"token-b")),
+    );
+    let tc = Grant::Token(Bytes::from_static(b"token-c"));
+    let (from, to) = (a("h7://o/a/thread/1"), a("h7://o/b/svc/files"));
+    let order = [ta.clone(), tb.clone(), tc.clone(), tb.clone(), ta.clone()];
+
+    let ca_cfg = WireConfig {
+        grant_refs: 1,
+        ..cfg()
+    };
+    let cb_cfg = cfg();
+    let (tap_a, seen_a) = recording_tap();
+    let (tap_b, seen_b) = recording_tap();
+    let mut ctx_a = node_ctx("h7://o/a", "h7://o/b");
+    ctx_a.tap = Some(tap_a);
+    let mut ctx_b = node_ctx("h7://o/b", "h7://o/a");
+    ctx_b.tap = Some(tap_b);
+
+    let (a_submit, mut a_rx) = mpsc::channel(8);
+    for (seq, g) in (0..).zip(order.clone()) {
+        a_submit
+            .send(numbered(&from, &to, seq).with_grant(g))
+            .await
+            .unwrap();
+    }
+    drop(a_submit);
+    let (_b_submit, mut b_rx) = mpsc::channel(1);
+    let (mut ca, mut cb) = Conn::pair(8);
+    let (mut sa, mut sb) = (LinkState::new(&ca_cfg), LinkState::new(&cb_cfg));
+    let got = Collect::new();
+    let (end_a, end_b) = tokio::join!(
+        run_link(
+            &mut ca,
+            &mut sa,
+            &mut a_rx,
+            &*Collect::new(),
+            &ca_cfg,
+            &ctx_a
+        ),
+        run_link(&mut cb, &mut sb, &mut b_rx, &*got, &cb_cfg, &ctx_b),
+    );
+    assert!(matches!(end_a, LinkEnd::Drained), "{end_a:?}");
+    assert!(matches!(end_b, LinkEnd::PeerClosed), "{end_b:?}");
+
+    let delivered: Vec<Grant> = got.snapshot().into_iter().map(|e| e.grant).collect();
+    assert_eq!(delivered, order, "every reference expands to its own token");
+
+    let seen_a = seen_a.lock().unwrap().clone();
+    let out_a: Vec<Grant> = seen_a
+        .iter()
+        .filter(|(d, _, k)| *d == TapDir::Out && *k == Kind::Event)
+        .map(|(_, g, _)| g.clone())
+        .collect();
+    assert_eq!(
+        out_a,
+        vec![ta, tb.clone(), tc, tb, Grant::Ref(0)],
+        "only the first token takes an index; the Out tap sees the compressed form"
+    );
+    let acks_in_a = seen_a
+        .iter()
+        .filter(|(d, _, k)| *d == TapDir::In && *k == Kind::Ack)
+        .count();
+    assert_eq!(acks_in_a, 5, "the In tap sees every ack");
+    let seen_b = seen_b.lock().unwrap().clone();
+    let in_b = seen_b
+        .iter()
+        .filter(|(d, _, k)| *d == TapDir::In && *k == Kind::Event)
+        .count();
+    let out_b = seen_b
+        .iter()
+        .filter(|(d, _, k)| *d == TapDir::Out && *k == Kind::Ack)
+        .count();
+    assert_eq!((in_b, out_b), (5, 5));
+}
+
+#[tokio::test]
+async fn a_bad_ack_or_busy_ends_the_link() {
+    // What `b` sent earlier; the raw peer `a` answers it.
+    let ours = numbered(&a("h7://o/b/svc/files"), &a("h7://o/a/thread/1"), 0);
+    let mut wrong_ver = ack_for(&ours);
+    wrong_ver.ver = 2;
+    let mut busy_wrong_ver = busy_for(&ours, Duration::from_millis(5));
+    busy_wrong_ver.ver = 2;
+    let mut no_cause = busy_for(&ours, Duration::from_millis(5));
+    no_cause.cause = None;
+    let mut bad_body = busy_for(&ours, Duration::from_millis(5));
+    bad_body.payload = Bytes::from_static(&[0xff, 0xff]);
+    let mut ack_no_cause = ack_for(&ours);
+    ack_no_cause.cause = None;
+    for bad in [wrong_ver, busy_wrong_ver, no_cause, bad_body, ack_no_cause] {
+        let (end, _) = against_raw_peer(cfg(), Collect::new(), vec![bad.clone()]).await;
+        assert!(
+            matches!(end, LinkEnd::Failed(ref e) if e.code() == "h7/wire_protocol"),
+            "{bad:?}: {end:?}"
+        );
+    }
 }

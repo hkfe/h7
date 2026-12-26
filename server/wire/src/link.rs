@@ -144,7 +144,10 @@ impl GrantsIn {
         match &env.grant {
             Grant::None => {}
             Grant::Token(t) => {
-                if t.len() <= GRANT_REF_MAX_TOKEN
+                // A peer without the feature never sends a reference, so
+                // its tokens are not worth keeping.
+                if refs
+                    && t.len() <= GRANT_REF_MAX_TOKEN
                     && self.tokens.len() < GRANT_REF_LIMIT
                     && self.seen.insert(t.clone())
                 {
@@ -211,9 +214,10 @@ fn check_inbound(env: &Envelope, ctx: &LinkCtx) -> Result<(), WireError> {
 ///
 /// The liveness timer (`ack_timeout`) counts from when an envelope is
 /// queued for writing, so a writer stalled behind a slow transport for that
-/// long also fails the link (and the node reconnects). Two honest peers
-/// cannot deadlock as long as `control_buffer >= submit_buffer` (the
-/// defaults are 4096 and 1024).
+/// long also fails the link (and the node reconnects). Waiting for room
+/// to queue a reply is bounded by `ack_timeout` too: a peer that keeps
+/// writing but never reads fills the control queue, and the link then
+/// fails with `h7/wire_timeout` instead of stalling forever.
 pub async fn run_link(
     conn: &mut Conn,
     state: &mut LinkState,
@@ -281,6 +285,33 @@ async fn run_inner(
     end
 }
 
+/// An ack or busy from the peer: it must be at the negotiated version and
+/// name the envelope it answers; anything else ends the link.
+fn on_control(env: &Envelope, state: &mut LinkState, ctx: &LinkCtx) -> Result<(), WireError> {
+    if env.ver != ctx.peer.ver {
+        return Err(WireError::Protocol {
+            what: format!(
+                "{} version {} on a version {} link",
+                env.kind.as_str(),
+                env.ver,
+                ctx.peer.ver
+            ),
+        });
+    }
+    let Some(id) = env.cause else {
+        return Err(WireError::Protocol {
+            what: format!("{} without a cause", env.kind.as_str()),
+        });
+    };
+    if env.kind == Kind::Busy {
+        let after = busy_retry_after(env)?;
+        state.outbox.on_busy(id, after, Instant::now());
+    } else {
+        state.outbox.on_ack(id);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive(
     rx: &mut dyn EnvelopeRx,
@@ -333,15 +364,11 @@ async fn drive(
                     }
                     tracing::trace!(id = %env.id, cause = ?env.cause, kind = env.kind.as_str(), from = %env.from, "read");
                     match env.kind {
-                        Kind::Ack => {
-                            if let Some(id) = env.cause {
-                                state.outbox.on_ack(id);
+                        Kind::Ack | Kind::Busy => {
+                            if let Err(e) = on_control(&env, state, ctx) {
+                                return LinkEnd::Failed(e);
                             }
                         }
-                        Kind::Busy => match (env.cause, busy_retry_after(&env)) {
-                            (Some(id), Ok(after)) => state.outbox.on_busy(id, after, Instant::now()),
-                            _ => tracing::warn!(from = %env.from, "ignoring a malformed busy"),
-                        },
                         _ => {
                             let checked = check_inbound(&env, ctx)
                                 .and_then(|()| grants.expand(&mut env, peer_refs));
@@ -352,9 +379,17 @@ async fn drive(
                             if outcome == Outcome::Overrun {
                                 return LinkEnd::Failed(WireError::CreditExceeded);
                             }
-                            // Bounded: when the writer falls behind, stop reading.
-                            if control.send(reply).await.is_err() {
-                                return LinkEnd::Failed(WireError::Closed);
+                            // Bounded: when the writer falls behind, stop
+                            // reading, but never for longer than `ack_timeout`.
+                            match tokio::time::timeout(cfg.ack_timeout, control.send(reply)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(_)) => return LinkEnd::Failed(WireError::Closed),
+                                Err(_) => {
+                                    return LinkEnd::Failed(WireError::Timeout {
+                                        after: cfg.ack_timeout,
+                                        during: "queueing a reply",
+                                    });
+                                }
                             }
                         }
                     }
@@ -427,5 +462,18 @@ mod tests {
     #[test]
     fn the_handshake_node_parses() {
         assert!(HANDSHAKE_NODE.is_some());
+    }
+
+    #[test]
+    fn the_reader_keeps_no_tokens_when_references_are_off() {
+        let from: Address = "h7://o/a/thread/1".parse().unwrap();
+        let to: Address = "h7://o/b/svc/files".parse().unwrap();
+        let mut env = Envelope::new(Kind::Event, from, to, Bytes::new())
+            .with_grant(Grant::Token(Bytes::from_static(b"biscuit")));
+        let mut grants = GrantsIn::default();
+        grants.expand(&mut env, false).unwrap();
+        assert!(grants.tokens.is_empty() && grants.seen.is_empty());
+        grants.expand(&mut env, true).unwrap();
+        assert_eq!(grants.tokens.len(), 1);
     }
 }
