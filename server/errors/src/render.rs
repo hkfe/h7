@@ -18,11 +18,13 @@ const NEXT: &str = "  next:   ";
 /// ```
 ///
 /// Blank parts are left out, and so is a next step that `head` already
-/// says; further lines of a part line up under its first, and no line ends
-/// in whitespace. `head` is meant to be one line.
+/// ends with (before the `: <code>` the renderers add, if any): a version
+/// refusal puts its upgrade step in the message too. Further lines of a part
+/// line up under its first, and no line ends in whitespace. `head` is meant
+/// to be one line.
 pub fn render_parts(head: &str, cause: Option<&str>, next: Option<&str>) -> String {
     let mut out = head.trim_end().to_string();
-    let next = next.filter(|t| !head.contains(t.trim()));
+    let next = next.filter(|t| !ends_with_step(&out, t.trim()));
     for (label, text) in [(CAUSE, cause), (NEXT, next)] {
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
             continue;
@@ -38,6 +40,20 @@ pub fn render_parts(head: &str, cause: Option<&str>, next: Option<&str>) -> Stri
         }
     }
     out
+}
+
+/// True when `head` ends with `step`, or with `step` then `: <code>` (one
+/// word holding a `/`, as `h7/wire_version`). A blank step counts as said.
+fn ends_with_step(head: &str, step: &str) -> bool {
+    if head.ends_with(step) {
+        return true;
+    }
+    match head.rsplit_once(": ") {
+        Some((before, code)) if code.contains('/') && !code.contains(char::is_whitespace) => {
+            before.ends_with(step)
+        }
+        _ => false,
+    }
 }
 
 /// Any diagnostic in the H7 form: its message (plus `: <code>` unless the
