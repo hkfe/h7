@@ -952,6 +952,39 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "the client reconnects and resumes; send server.log if it repeats",
         doc: "A client session broke.",
     },
+    // The kernel's actor notices (h7_kernel::notice::codes; the next
+    // steps are copied from h7_kernel::notice::next_step, Plan 1B Task 2).
+    ErrorSpec {
+        code: Code::new("h7/actor_restarted"),
+        title: "An actor failed on a message and was rebuilt",
+        next: "nothing to do: it rebuilt its state from its log and kept its queue",
+        doc: "A behaviour panicked or returned a fault while handling one message. The kernel \
+              rebuilt it from its log and went on with the next queued message; only the \
+              failing message was lost. Too many in a short time hold the actor (h7/actor_cold).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_failed"),
+        title: "An actor stopped outside its message handler",
+        next: "it starts again on the next message; h7 log shows the cause",
+        doc: "An actor could not wake or rebuild its state (for example the store failed), so \
+              the kernel stopped it. Its queued messages are counted (h7/actor_undelivered) and \
+              the next message starts a fresh one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_undelivered"),
+        title: "Accepted messages were dropped",
+        next: "the senders saw their replies drop; send them again",
+        doc: "An actor stopped with messages still in its queue. The notice gives how many; \
+              nothing is dropped without one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_cold"),
+        title: "An actor is held after too many failures",
+        next: "messages to it answer busy until the hold ends; h7 log shows the cause",
+        doc: "An actor failed more often than its restart budget allows (by default more than \
+              3 times in 10 s), so it is held for a while (10 s by default). Messages to it \
+              answer busy with the time left; after that the next message wakes it.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
