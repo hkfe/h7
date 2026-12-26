@@ -1,11 +1,18 @@
 //! The agent's models, their options and its commands, from what the agent
 //! itself says: the `session/new` or `session/load` answer's
-//! `configOptions` (or the older `models` and `modes`), then the
-//! `config_option_update`, `current_mode_update` and
+//! `configOptions` (or the older `models` and `modes`), the
+//! `session/set_config_option` answer, then the `config_option_update` and
 //! `available_commands_update` notifications. Every report is the WHOLE
 //! list, never a change to merge (client parity design, section 2).
+//!
+//! ACP config options belong to one session. So the catalog
+//! (`ModelsOffered`) holds only what the agent offers, with no current
+//! values, and the session's current model and option values go out
+//! apart as `SelectionReported`, which belongs to the thread.
 
-use h7_backend_contract::catalog::tidy;
+use std::collections::{BTreeMap, HashSet};
+
+use h7_backend_contract::catalog::{tidy, tidy_commands};
 use h7_backend_contract::{
     CommandSource, EventBody, ModelOption, OptionChoice, OptionKind, ProviderCommand,
     ProviderModel, codes,
@@ -23,10 +30,14 @@ pub(crate) struct Catalog {
     /// The session answer's older `modes` (`availableModes`,
     /// `currentModeId`), for agents with no config options.
     modes: Value,
+    /// Warnings already given in this session (code and text): each is
+    /// given once, not again with every update.
+    warned: HashSet<(String, String)>,
 }
 
 impl Catalog {
-    /// The answer to `session/new` or `session/load`: the whole list.
+    /// The answer to `session/new` or `session/load`: a new session, the
+    /// whole list.
     pub(crate) fn session(&mut self, result: &Value) -> Vec<EventBody> {
         self.config = result["configOptions"]
             .as_array()
@@ -34,34 +45,23 @@ impl Catalog {
             .unwrap_or_default();
         self.models = result["models"].clone();
         self.modes = result["modes"].clone();
-        self.offer()
+        self.warned.clear();
+        self.report()
     }
 
-    /// A `config_option_update`: it carries every option again.
-    pub(crate) fn options_changed(&mut self, update: &Value) -> Vec<EventBody> {
-        let Some(options) = update["configOptions"].as_array() else {
-            return Vec::new();
+    /// A `config_option_update`, or the answer to
+    /// `session/set_config_option`: both carry every option again, with
+    /// any change the agent made to other options because of it.
+    pub(crate) fn options_changed(&mut self, carrier: &Value) -> Vec<EventBody> {
+        let Some(options) = carrier["configOptions"].as_array() else {
+            return vec![EventBody::warn(
+                codes::BAD_LINE,
+                "The agent sent a change of its options without the options; it is ignored."
+                    .to_owned(),
+            )];
         };
         self.config = options.clone();
-        self.offer()
-    }
-
-    /// A `current_mode_update`: the mode option's current value moves to
-    /// `mode`. The whole list again only if there is a mode option.
-    pub(crate) fn mode_changed(&mut self, mode: &str) -> Vec<EventBody> {
-        for option in &mut self.config {
-            if is_mode(option) {
-                option["currentValue"] = Value::String(mode.to_owned());
-            }
-        }
-        if self.modes["availableModes"].is_array() {
-            self.modes["currentModeId"] = Value::String(mode.to_owned());
-        }
-        if self.options().0.iter().any(|o| o.0) {
-            self.offer()
-        } else {
-            Vec::new()
-        }
+        self.report()
     }
 
     /// The model config option, if the agent sent one.
@@ -69,79 +69,102 @@ impl Catalog {
         self.config.iter().find(|o| o["category"] == "model")
     }
 
-    /// Every option a model takes, each with whether it is the mode, and
-    /// a warning per option H7 cannot show. From the config options other
-    /// than the model; with no config options at all, from the older
-    /// `modes` (config options replace them).
-    fn options(&self) -> (Vec<(bool, ModelOption)>, Vec<EventBody>) {
+    /// The session's current model, when the agent says.
+    fn current_model(&self) -> Option<String> {
+        let current = match self.model_option() {
+            Some(option) => &option["currentValue"],
+            None => &self.models["currentModelId"],
+        };
+        current.as_str().filter(|m| !m.is_empty()).map(String::from)
+    }
+
+    /// Every option a model takes, each with the session's current value,
+    /// and a warning per option H7 cannot show. From the config options
+    /// other than the model; with no config options at all, from the
+    /// older `modes` (config options replace them).
+    fn options(&self) -> (Vec<(ModelOption, Option<String>)>, Vec<EventBody>) {
         if self.config.is_empty() {
-            let legacy = legacy_mode(&self.modes);
-            return (legacy.map(|o| (true, o)).into_iter().collect(), Vec::new());
+            let legacy = legacy_mode(&self.modes).map(|mode| {
+                let current = self.modes["currentModeId"].as_str().map(String::from);
+                (mode, current)
+            });
+            return (legacy.into_iter().collect(), Vec::new());
         }
         let mut options = Vec::new();
         let mut notices = Vec::new();
         for option in self.config.iter().filter(|o| o["category"] != "model") {
             match config_option(option) {
-                Some(kept) => options.push((is_mode(option), kept)),
-                None => notices.push(EventBody::warn(
-                    codes::UNSUPPORTED,
-                    format!(
-                        "The agent's option \"{}\" is of a kind H7 cannot show; it is left out.",
-                        text(&option["id"])
-                    ),
-                )
-                .with_cause(format!("type {}", option["type"]))),
+                Some(kept) => options.push(kept),
+                None => notices.push(
+                    EventBody::warn(
+                        codes::UNSUPPORTED,
+                        format!(
+                            "The agent's option \"{}\" is of a kind H7 cannot show; it is left out.",
+                            text(&option["id"])
+                        ),
+                    )
+                    .with_cause(format!(
+                        "type {}",
+                        option["type"].as_str().unwrap_or("none")
+                    )),
+                ),
             }
         }
         (options, notices)
     }
 
-    /// The whole model list, each model with every option, through `tidy`.
-    fn offer(&self) -> Vec<EventBody> {
+    /// The catalog (`ModelsOffered`), the session's selection
+    /// (`SelectionReported`), then each warning not yet given.
+    fn report(&mut self) -> Vec<EventBody> {
         let (options, mut notices) = self.options();
-        let options: Vec<ModelOption> = options.into_iter().map(|(_, o)| o).collect();
-        let (mut models, current) = match self.model_option() {
-            Some(option) => (
-                choices(&option["options"])
-                    .into_iter()
-                    .map(|c| model(c.value, c.label, c.help))
-                    .collect::<Vec<_>>(),
-                text(&option["currentValue"]),
-            ),
-            None => (
-                list(&self.models["availableModels"])
-                    .map(|m| {
-                        model(
-                            text(&m["modelId"]),
-                            text(&m["name"]),
-                            text(&m["description"]),
-                        )
-                    })
-                    .collect(),
-                text(&self.models["currentModelId"]),
-            ),
+        let current = self.current_model();
+        let mut models: Vec<ProviderModel> = match self.model_option() {
+            Some(option) => choices(&option["options"])
+                .into_iter()
+                .map(|c| model(c.value, c.label, c.help))
+                .collect(),
+            None => list(&self.models["availableModels"])
+                .map(|m| {
+                    model(
+                        text(&m["modelId"]),
+                        text(&m["name"]),
+                        text(&m["description"]),
+                    )
+                })
+                .collect(),
         };
-        for model in &mut models {
-            model.is_default = !current.is_empty() && current == model.id;
+        if models.is_empty()
+            && let Some(id) = &current
+        {
+            // No list, but the agent names the model it runs.
+            models.push(model(id.clone(), String::new(), String::new()));
         }
-        if models.is_empty() {
-            // No list at all: the one model the agent runs.
-            let id = if current.is_empty() {
-                "default".to_owned()
-            } else {
-                current
-            };
-            let mut only = model(id.clone(), id, String::new());
-            only.is_default = true;
-            models.push(only);
-        }
+        // With no model at all the options have no model to sit on: they
+        // reach the thread only through the selection.
         for model in &mut models {
-            model.options = options.clone();
+            model.options = options.iter().map(|(o, _)| o.clone()).collect();
         }
         let (models, fixes) = tidy(models);
         notices.extend(fixes);
-        let mut events = vec![EventBody::ModelsOffered { models }];
-        events.extend(notices);
+        let selection = EventBody::SelectionReported {
+            model: current,
+            options: options
+                .into_iter()
+                .filter_map(|(o, value)| value.map(|v| (o.id, v)))
+                .collect::<BTreeMap<_, _>>(),
+        };
+        let mut events = vec![EventBody::ModelsOffered { models }, selection];
+        for notice in notices {
+            let key = match &notice {
+                EventBody::Notice { code, text, .. } => {
+                    (code.clone().unwrap_or_default(), text.clone())
+                }
+                _ => (String::new(), String::new()),
+            };
+            if self.warned.insert(key) {
+                events.push(notice);
+            }
+        }
         events
     }
 }
@@ -155,19 +178,19 @@ fn model(id: String, label: String, help: String) -> ProviderModel {
     }
 }
 
-fn is_mode(option: &Value) -> bool {
-    option["category"] == "mode"
-}
-
-/// One config option other than the model; `None` for a kind H7 has no
-/// Option kind for.
-fn config_option(option: &Value) -> Option<ModelOption> {
-    let (kind, choices, default) = match option["type"].as_str() {
+/// One config option other than the model, with the session's current
+/// value; `None` for a kind H7 has no Option kind for. The agent's
+/// current value is the session's choice, not a provider default, so the
+/// option has no default.
+fn config_option(option: &Value) -> Option<(ModelOption, Option<String>)> {
+    let (kind, choices, current) = match option["type"].as_str() {
         Some("select") => (
             OptionKind::Choice,
             choices(&option["options"]),
             option["currentValue"].as_str().map(String::from),
         ),
+        // Sent only to clients that advertise
+        // `session.configOptions.boolean` (Plan 6B).
         Some("boolean") => (
             OptionKind::Toggle,
             Vec::new(),
@@ -175,23 +198,30 @@ fn config_option(option: &Value) -> Option<ModelOption> {
         ),
         _ => return None,
     };
-    Some(ModelOption {
-        id: text(&option["id"]),
-        label: text(&option["name"]),
-        help: text(&option["description"]),
-        kind,
-        choices,
-        default,
-    })
+    let id = text(&option["id"]);
+    Some((
+        ModelOption {
+            label: label_or(&option["name"], &id),
+            id,
+            help: text(&option["description"]),
+            kind,
+            choices,
+            default: None,
+        },
+        current,
+    ))
 }
 
 /// The older `modes` as the mode option, if the agent listed any.
 fn legacy_mode(modes: &Value) -> Option<ModelOption> {
     let choices: Vec<OptionChoice> = list(&modes["availableModes"])
-        .map(|m| OptionChoice {
-            value: text(&m["id"]),
-            label: text(&m["name"]),
-            help: text(&m["description"]),
+        .map(|m| {
+            let value = text(&m["id"]);
+            OptionChoice {
+                label: label_or(&m["name"], &value),
+                value,
+                help: text(&m["description"]),
+            }
         })
         .collect();
     if choices.is_empty() {
@@ -203,7 +233,7 @@ fn legacy_mode(modes: &Value) -> Option<ModelOption> {
         help: String::new(),
         kind: OptionKind::Choice,
         choices,
-        default: modes["currentModeId"].as_str().map(String::from),
+        default: None,
     })
 }
 
@@ -214,9 +244,10 @@ fn choices(options: &Value) -> Vec<OptionChoice> {
         if choice["options"].is_array() {
             out.extend(choices(&choice["options"]));
         } else {
+            let value = text(&choice["value"]);
             out.push(OptionChoice {
-                value: text(&choice["value"]),
-                label: text(&choice["name"]),
+                label: label_or(&choice["name"], &value),
+                value,
                 help: text(&choice["description"]),
             });
         }
@@ -224,24 +255,24 @@ fn choices(options: &Value) -> Vec<OptionChoice> {
     out
 }
 
-/// An `available_commands_update`: the whole command list.
-pub(crate) fn commands(update: &Value) -> EventBody {
+/// An `available_commands_update`: the whole command list, through
+/// `tidy_commands`, then its warnings.
+pub(crate) fn commands(update: &Value) -> Vec<EventBody> {
     let commands = list(&update["availableCommands"])
-        .filter_map(|c| {
-            let name = text(&c["name"]);
-            let name = name.trim_start_matches('/');
-            (!name.is_empty()).then(|| ProviderCommand {
-                name: name.to_owned(),
-                description: text(&c["description"]),
-                args_hint: c["input"]["hint"]
-                    .as_str()
-                    .filter(|h| !h.is_empty())
-                    .map(String::from),
-                source: CommandSource::Provider,
-            })
+        .map(|c| ProviderCommand {
+            name: text(&c["name"]),
+            description: text(&c["description"]),
+            args_hint: c["input"]["hint"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+                .map(String::from),
+            source: CommandSource::Provider,
         })
         .collect();
-    EventBody::CommandsOffered { commands }
+    let (commands, notices) = tidy_commands(commands);
+    let mut events = vec![EventBody::CommandsOffered { commands }];
+    events.extend(notices);
+    events
 }
 
 fn list(value: &Value) -> impl Iterator<Item = &Value> {
@@ -250,4 +281,12 @@ fn list(value: &Value) -> impl Iterator<Item = &Value> {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_owned()
+}
+
+/// The agent's name for something, or its id when the name is empty.
+fn label_or(name: &Value, id: &str) -> String {
+    match name.as_str() {
+        Some(name) if !name.is_empty() => name.to_owned(),
+        _ => id.to_owned(),
+    }
 }

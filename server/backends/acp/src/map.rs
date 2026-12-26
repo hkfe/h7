@@ -148,16 +148,13 @@ impl Mapper {
                 events.extend(self.plan(update));
                 events
             }
+            // The session's mode only: the catalog has no current values.
             "current_mode_update" => match update["currentModeId"].as_str() {
-                Some(mode) => {
-                    let mut events = vec![Event::ModeChanged { mode: mode.into() }];
-                    events.extend(self.catalog.mode_changed(mode));
-                    events
-                }
+                Some(mode) => vec![Event::ModeChanged { mode: mode.into() }],
                 None => Vec::new(),
             },
             "config_option_update" => self.catalog.options_changed(update),
-            "available_commands_update" => vec![crate::catalog::commands(update)],
+            "available_commands_update" => crate::catalog::commands(update),
             // The user's own message (on load) and the rest.
             _ => Vec::new(),
         }
