@@ -574,6 +574,23 @@ mod tests {
         ]}));
         assert_eq!(pick_option(&only_always, true), None);
         assert_eq!(pick_option(&only_always, false), None);
+        // Options with no id are dropped; none at all picks nothing.
+        let odd = permission_options(&json!({"options": [
+            {"optionId": "x"},
+            {"optionId": 3, "kind": "allow_once"},
+            {"kind": "allow_once"},
+            {"optionId": "r", "kind": "reject_once"}
+        ]}));
+        let ids: Vec<(&str, &str)> = odd
+            .iter()
+            .map(|o| (o.id.as_str(), o.kind.as_str()))
+            .collect();
+        assert_eq!(ids, [("x", ""), ("r", "reject_once")]);
+        assert_eq!(pick_option(&odd, true), None);
+        assert_eq!(pick_option(&odd, false).as_deref(), Some("r"));
+        for params in [json!({}), json!({"options": "all"})] {
+            assert!(permission_options(&params).is_empty(), "{params}");
+        }
     }
 
     #[test]
@@ -665,5 +682,196 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn content_shows_as_text_or_by_its_name() {
+        for (content, text) in [
+            (json!({"type": "text", "text": "a"}), "a"),
+            (json!({"type": "text"}), ""),
+            (
+                json!({"type": "resource_link", "uri": "file:///a.rs"}),
+                "file:///a.rs",
+            ),
+            (json!({"type": "resource_link"}), ""),
+            (json!({"type": "image", "data": "x"}), "[image]"),
+            (json!({"type": "audio"}), "[audio]"),
+            (json!({"text": "untyped"}), ""),
+            (json!("text"), ""),
+            (Value::Null, ""),
+        ] {
+            assert_eq!(content_text(&content), text, "{content}");
+        }
+        // An image chunk streams as its name.
+        let mut map = Mapper::new();
+        assert_eq!(
+            map.update(
+                &json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image"}})
+            ),
+            [Event::TextDelta {
+                text: "[image]".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn tool_content_keeps_text_and_diffs_and_skips_the_rest() {
+        let mut map = Mapper::new();
+        map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "edit"}));
+        let done = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t",
+                "status": "completed", "content": [
+                {"type": "content", "content": {"type": "text", "text": "one"}},
+                {"type": "content", "content": {"type": "text", "text": ""}},
+                {"type": "diff"},
+                {"type": "terminal", "terminalId": "x"},
+                {"type": "content", "content": {"type": "resource_link", "uri": "file:///b"}},
+                "junk",
+                {"type": "diff", "path": "/w/c.rs"}
+            ]}),
+        );
+        assert_eq!(
+            done,
+            [Event::ToolResult {
+                id: "t".into(),
+                output: "one\nchanged a file\nfile:///b\nchanged /w/c.rs".into(),
+                is_error: false
+            }]
+        );
+        // A completion with an empty content list replaces what was kept.
+        map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "u", "kind": "read"}));
+        map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "u", "content": [
+            {"type": "content", "content": {"type": "text", "text": "partial"}}]}),
+        );
+        let done = map.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "u",
+            "status": "failed", "content": []}),
+        );
+        assert_eq!(
+            done,
+            [Event::ToolResult {
+                id: "u".into(),
+                output: String::new(),
+                is_error: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_status_h7_does_not_know_is_progress_not_an_end() {
+        let mut map = Mapper::new();
+        map.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "t", "kind": "execute"}));
+        for status in ["pending", "in_progress", "cancelled", "weird"] {
+            let events = map.update(
+                &json!({"sessionUpdate": "tool_call_update", "toolCallId": "t", "status": status}),
+            );
+            assert!(events.is_empty(), "{status}: {events:?}");
+        }
+        // Still open: the turn's end closes it as an error.
+        assert_eq!(
+            map.end_turn("end_turn"),
+            [Event::ToolResult {
+                id: "t".into(),
+                output: "not finished (end_turn)".into(),
+                is_error: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_tool_call_keeps_odd_inputs_and_its_title() {
+        for (call, name, input) in [
+            (
+                json!({"toolCallId": "t", "kind": "think", "rawInput": [1, 2]}),
+                "Tool",
+                json!({"input": [1, 2]}),
+            ),
+            // A title already in the input is kept; so is an edit's own path.
+            (
+                json!({"toolCallId": "e", "kind": "edit", "title": "outer",
+                       "rawInput": {"title": "inner", "file_path": "/a"}, "locations": [{"path": "/b"}]}),
+                "Edit",
+                json!({"title": "inner", "file_path": "/a"}),
+            ),
+            // An edit with no location gets no path.
+            (
+                json!({"toolCallId": "f", "kind": "edit", "locations": []}),
+                "Edit",
+                json!({}),
+            ),
+        ] {
+            let mut map = Mapper::new();
+            let mut update = call.clone();
+            update["sessionUpdate"] = json!("tool_call");
+            let id = call["toolCallId"].as_str().unwrap().to_string();
+            assert_eq!(
+                map.update(&update),
+                [Event::ToolCall {
+                    id: id.clone(),
+                    name: name.into(),
+                    input: input.clone()
+                }],
+                "{call}"
+            );
+            // Its permission names only the call: what the call said is used.
+            assert_eq!(
+                map.permission_tool(&json!({"toolCallId": id})),
+                (name.to_string(), input),
+                "{call}"
+            );
+            // After the turn the calls are forgotten.
+            map.end_turn("end_turn");
+            assert_eq!(
+                map.permission_tool(&json!({"toolCallId": id})),
+                ("Tool".to_string(), json!({})),
+                "{call}"
+            );
+        }
+    }
+
+    #[test]
+    fn plan_entries_it_cannot_read_are_empty_pending_todos_with_fresh_ids() {
+        let mut map = Mapper::new();
+        let first = map.update(&json!({"sessionUpdate": "plan", "entries": [
+            {"content": "a", "status": "blocked"},
+            {"status": "completed"},
+            {"content": 5},
+            "junk"
+        ]}));
+        let Event::ToolCall { id, input, .. } = &first[0] else {
+            panic!("{first:?}");
+        };
+        assert_eq!(id, "h7:plan-1");
+        assert_eq!(
+            input["todos"],
+            json!([
+                {"content": "a", "status": "pending", "activeForm": "a"},
+                {"content": "", "status": "completed", "activeForm": ""},
+                {"content": "", "status": "pending", "activeForm": ""},
+                {"content": "", "status": "pending", "activeForm": ""}
+            ])
+        );
+        let second = map.update(&json!({"sessionUpdate": "plan", "entries": "none"}));
+        let Event::ToolCall { id, input, .. } = &second[0] else {
+            panic!("{second:?}");
+        };
+        assert_eq!(id, "h7:plan-2");
+        assert_eq!(input["todos"], json!([]));
+    }
+
+    #[test]
+    fn a_plan_ends_streamed_thinking_first_even_an_empty_one() {
+        let mut map = Mapper::new();
+        map.update(&chunk("agent_thought_chunk", ""));
+        let events = map.update(&json!({"sessionUpdate": "plan", "entries": []}));
+        assert_eq!(
+            events[0],
+            Event::Thinking {
+                text: String::new()
+            }
+        );
+        assert!(matches!(&events[1], Event::ToolCall { name, .. } if name == "TodoWrite"));
+        assert!(map.flush().is_empty());
     }
 }
