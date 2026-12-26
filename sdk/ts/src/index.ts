@@ -25,3 +25,4 @@ export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus }
 export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
+export type { LogEntry } from "./gen/pb/log_entry_pb.js"
