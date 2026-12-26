@@ -3,13 +3,18 @@
 //! A [`Rate`] is a burst of `count` calls within `per_secs` seconds,
 //! refilled evenly (GCRA). A session keeps one [`Limiters`], which holds
 //! one [`Limiter`] per remote, created on first use.
+//!
+//! Both read time from a `governor` [`Clock`]: the real one by default,
+//! any other (a fake one in tests) through `with_clock`.
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use governor::clock::Clock;
-use governor::{DefaultDirectRateLimiter, Quota, RateLimiter};
+use governor::clock::{Clock, DefaultClock};
+use governor::middleware::NoOpMiddleware;
+use governor::state::{InMemoryState, NotKeyed};
+use governor::{Quota, RateLimiter};
 
 /// The shortest wait a refusal reports: `Err` means "busy, retry after",
 /// so it never says zero (a client would spin).
@@ -37,16 +42,23 @@ impl Rate {
     }
 }
 
-/// One GCRA limiter for one remote.
-pub struct Limiter {
-    inner: DefaultDirectRateLimiter,
+/// One GCRA limiter for one remote, reading time from `C`.
+pub struct Limiter<C: Clock = DefaultClock> {
+    inner: RateLimiter<NotKeyed, InMemoryState, C, NoOpMiddleware<C::Instant>>,
 }
 
 impl Limiter {
-    /// A limiter with a full burst for `rate`.
+    /// A limiter with a full burst for `rate`, on the real clock.
     pub fn new(rate: Rate) -> Limiter {
+        Limiter::with_clock(rate, DefaultClock::default())
+    }
+}
+
+impl<C: Clock> Limiter<C> {
+    /// A limiter with a full burst for `rate`, reading time from `clock`.
+    pub fn with_clock(rate: Rate, clock: C) -> Limiter<C> {
         Limiter {
-            inner: RateLimiter::direct(rate.quota()),
+            inner: RateLimiter::direct_with_clock(rate.quota(), clock),
         }
     }
 
@@ -61,16 +73,33 @@ impl Limiter {
     }
 }
 
-/// One session's limiters, keyed by `(service, remote)`.
-#[derive(Default)]
-pub struct Limiters {
-    map: HashMap<(&'static str, &'static str), (Rate, Limiter)>,
+/// One session's limiters, keyed by `(service, remote)`, all reading
+/// time from one clock.
+pub struct Limiters<C: Clock = DefaultClock> {
+    clock: C,
+    map: HashMap<(&'static str, &'static str), (Rate, Limiter<C>)>,
 }
 
 impl Limiters {
-    /// An empty set; limiters are created on first use.
+    /// An empty set on the real clock; limiters are created on first use.
     pub fn new() -> Limiters {
-        Limiters::default()
+        Limiters::with_clock(DefaultClock::default())
+    }
+}
+
+impl Default for Limiters {
+    fn default() -> Limiters {
+        Limiters::new()
+    }
+}
+
+impl<C: Clock + Clone> Limiters<C> {
+    /// An empty set whose limiters read time from `clock`.
+    pub fn with_clock(clock: C) -> Limiters<C> {
+        Limiters {
+            clock,
+            map: HashMap::new(),
+        }
     }
 
     /// Checks the limiter for `service.remote`, creating it for `rate`
@@ -82,12 +111,13 @@ impl Limiters {
         remote: &'static str,
         rate: Rate,
     ) -> Result<(), Duration> {
+        let clock = &self.clock;
         let entry = self
             .map
             .entry((service, remote))
-            .or_insert_with(|| (rate, Limiter::new(rate)));
+            .or_insert_with(|| (rate, Limiter::with_clock(rate, clock.clone())));
         if entry.0 != rate {
-            *entry = (rate, Limiter::new(rate));
+            *entry = (rate, Limiter::with_clock(rate, clock.clone()));
         }
         entry.1.check()
     }
