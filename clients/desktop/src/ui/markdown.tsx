@@ -32,13 +32,13 @@ export interface MarkdownProps {
   text: string
   /** More of it will come: what is half written is drawn as what it will be. */
   open?: boolean
-  /** A click on a link; nothing else may leave the page. */
-  openLink: Native["openLink"]
+  /** A click on a link; nothing else may leave the page. Without it a link is text: a plugin's address is never opened. */
+  openLink?: Native["openLink"]
   /** Says that a code block was copied; without it they have no button. */
   tells?: Tells
 }
 
-type OpenLink = (url: string) => void
+type OpenLink = ((url: string) => void) | undefined
 
 const Told = createContext<Tells>()
 
@@ -52,7 +52,8 @@ export function MarkdownView(props: MarkdownProps) {
     return markdown.blocks
   })
   // The core refuses a bad address, and the page has nothing to add to that.
-  const openLink = (url: string) => void props.openLink(url).catch(() => {})
+  const open = props.openLink
+  const openLink: OpenLink = open && ((url) => void open(url).catch(() => {}))
   return (
     <div class="md">
       <Told.Provider value={props.tells}>
@@ -347,6 +348,8 @@ function Piece(props: { piece: Inline; openLink: OpenLink }): JSX.Element {
           return <br />
         case "link": {
           const url = () => (now() as Of<"link", Inline>).url
+          const { openLink } = props
+          if (!openLink) return <span title={url()}>{inside()}</span>
           // No address on the element: the page could then go there itself
           // (a middle click, a drag). `dir` keeps text around it from
           // turning the order of what it shows.
@@ -357,13 +360,13 @@ function Piece(props: { piece: Inline; openLink: OpenLink }): JSX.Element {
               dir="auto"
               title={url()}
               data-url={url()}
-              onClick={() => props.openLink(url())}
+              onClick={() => openLink(url())}
               onKeyDown={(e) => {
                 if (e.key !== "Enter") return
                 e.preventDefault()
                 // Keys of the window mean something else on this row.
                 e.stopPropagation()
-                props.openLink(url())
+                openLink(url())
               }}
             >
               {inside()}

@@ -119,6 +119,17 @@ export function windowKey(e: Pressed, inside: boolean, typing = false): WindowKe
   return undefined
 }
 
+/** The keys with a name of h7-protocol's, by a KeyboardEvent's. */
+const PLUGIN_KEYS: Record<string, string> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right", PageUp: "pageup", PageDown: "pagedown", Home: "home", End: "end", Enter: "enter", Escape: "esc", Tab: "tab", " ": "space" }
+
+/** `e` as a plugin's view names it (`down`, `shift+tab`, `r`); none with ctrl, alt or cmd, and for a key that has no name there. */
+export function pluginKey(e: Pressed): string | undefined {
+  if (e.ctrlKey || e.metaKey || e.altKey) return undefined
+  if (e.shiftKey && e.key.length === 1) return e.key
+  const name = Object.hasOwn(PLUGIN_KEYS, e.key) ? PLUGIN_KEYS[e.key] : e.key.length === 1 ? character(e) : undefined
+  return name !== undefined && e.shiftKey ? `shift+${name}` : name
+}
+
 /** Whether `e` closes what `key` opened. Not while it is held down: that press opened it. */
 const closes = (e: Pressed, key: WindowKey) => !e.isComposing && !e.repeat && (e.key === "Escape" || windowKey(e, false) === key)
 

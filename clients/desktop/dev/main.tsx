@@ -9,7 +9,8 @@
 // before are there after a second), `?show=<name>` a state that comes of
 // writing (`SHOWS` there) or what lies over a
 // thread (`tasks`, `keys`, `model`, `effort`, `modes`, the list this window
-// must close at once, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
+// must close at once, the bundled plugins' views `usage`, `turns`, `rename`,
+// `worktrees` and `agents`, one this window does `not-shown`, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
 // the window without a server, and `?still` keeps everything from moving,
 // for a screenshot. What is written is answered, unless `still`: `ask` with
 // an approval, `fail` with a failure. The browser's own question stands in
@@ -76,6 +77,18 @@ async function listed(app: App, title: string) {
   }
 }
 
+/** Runs `/name` in the thread shown, and waits for its view. */
+async function opened(app: App, name: string) {
+  const { session_id, cwd } = app.session.info!
+  app.surfaces.runs(name, session_id)
+  await app.link.request({ type: "command.run", session_id, cwd, name, args: "" })
+  for (let i = 0; i < 100 && !app.surfaces.top; i++) await drawn()
+  await drawn()
+}
+
+/** Presses `key` where the focus is. */
+const pressIn = (key: string) => void document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))
+
 /** Opens `what` as the user would, over what is shown. */
 async function lay(app: App, what: string | null) {
   await drawn()
@@ -91,6 +104,25 @@ async function lay(app: App, what: string | null) {
       app.tells.tell("Copied")
       // A picture may take longer than it shows.
       if (asked.has("still")) setInterval(() => app.tells.tell("Copied"), 3000)
+      return
+    case "usage":
+      return opened(app, "usage")
+    case "turns": {
+      await opened(app, "usage")
+      pressIn("ArrowRight")
+      pressIn("ArrowRight")
+      // The table has the threads once the plugin has drawn them.
+      await sleep(200)
+      return pressIn("Enter")
+    }
+    case "rename":
+      return opened(app, "rename")
+    case "worktrees":
+      return opened(app, "wt")
+    case "agents":
+      return opened(app, "backend")
+    case "not-shown":
+      if (id) mock.openView(id, "other/side", { kind: "float", focus: true }, { t: "Text", p: { text: "hello" } })
       return
     case "modes":
       if (id) mock.openModes(id)

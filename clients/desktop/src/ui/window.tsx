@@ -23,6 +23,7 @@ import { scrollBox } from "./scroll"
 import { Segments } from "./segments"
 import { Shortcuts } from "./shortcuts"
 import { Sidebar } from "./sidebar"
+import { Surfaces } from "./surfaces"
 import { TaskPanel } from "./tasks"
 import { TellLine } from "./tells"
 import { AgentBar, TopBar } from "./topbar"
@@ -105,8 +106,13 @@ function Connected(props: { app: App; start: Start }) {
   /** Over the thread: what it covers is out of reach. */
   const covers = () => side() && narrow()
   // What lay over a card is gone: a key meant for that must not answer it, as in the TUI.
-  const float = read(app.viewsWatch, () => app.models.float !== undefined)
+  const float = read(app.viewsWatch, () => app.models.float !== undefined || app.surfaces.top !== undefined)
   createEffect(on(createMemo(() => picking() || covers() || panel() !== undefined || float()), (over) => over || app.asks.shown(), { defer: true }))
+  /** What takes the place of plugins' floats and screens closes them. */
+  const closeViews = () => {
+    app.models.close()
+    app.surfaces.closeAll()
+  }
   let main!: HTMLElement
   let toList!: (on: "current" | "start") => void
   /** What had the keys before they went to the threads. */
@@ -137,14 +143,14 @@ function Connected(props: { app: App; start: Start }) {
   }
   const pickChat = () => {
     closeSide(true)
-    app.models.close()
+    closeViews()
     setPanel(undefined)
     setPicking(true)
   }
   app.pickChat = pickChat
   const toggle = (which: "tasks" | "keys") => {
     closeSide(true)
-    app.models.close()
+    closeViews()
     setPicking(false)
     setTaskAt(undefined)
     setPanel(panel() === which ? undefined : which)
@@ -161,6 +167,8 @@ function Connected(props: { app: App; start: Start }) {
     if (key === "threads") return toThreads()
     // The sidebar over the thread would hide what comes.
     closeSide(false)
+    // So would a screen, which lies over the whole thread.
+    app.surfaces.closeAll()
     const place = placeOf(key)
     if (place !== undefined) pickThread(app, place)
     else if (key === "waiting") nextWaiting(app)
@@ -203,6 +211,12 @@ function Connected(props: { app: App; start: Start }) {
       e.preventDefault()
       return panel() ? void setPanel(undefined) : app.models.close()
     }
+    // But a card that has them, whose Esc is its own.
+    const view = app.surfaces.top
+    if (view && e.key === "Escape" && !e.isComposing && !(e.target as Element).closest?.(".card")) {
+      e.preventDefault()
+      return app.surfaces.close(view.view)
+    }
     if (pressed === undefined) {
       // What had the keys went away: the arrows and the space bar scroll the chat all the same.
       if (e.target === document.body && !panel() && ["ArrowUp", "ArrowDown", " "].includes(e.key)) transcriptReach()?.focus()
@@ -217,7 +231,7 @@ function Connected(props: { app: App; start: Start }) {
     if (pressed === "tasks" || pressed === "keys") return toggle(pressed)
     if (pressed === "new-thread") {
       setPanel(undefined)
-      app.models.close()
+      closeViews()
       closeSide(false)
       return app.newThread()
     }
@@ -243,7 +257,7 @@ function Connected(props: { app: App; start: Start }) {
         chosen={(pressed) => {
           setPicking(false)
           setPanel(undefined)
-          app.models.close()
+          closeViews()
           closeSide(false)
           // WebKit gives a pressed button no focus, other webviews do: the thread's card takes the keys in all.
           if (pressed && document.activeElement?.closest(".sidebar")) (document.activeElement as HTMLElement).blur()
@@ -284,6 +298,7 @@ function Connected(props: { app: App; start: Start }) {
             <Shortcuts close={() => setPanel(undefined)} />
           </Match>
         </Switch>
+        <Surfaces app={app} />
         <ModelFloat app={app} />
       </main>
       <ContextMenu app={app} />

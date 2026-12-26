@@ -13,7 +13,7 @@ import { AnswerButtons, AnswerRow, AnswersBody, CardKeys, createFold, createGuar
 import { APPROVAL_KEYS, approvalKey, boxEnter } from "./answering"
 import { Key, Revealed } from "./marks"
 import { QuestionAnswers } from "./question"
-import { BodyRow } from "./rows"
+import { BodyRow } from "./body"
 import { titleOf } from "./says"
 import { read } from "./watch"
 

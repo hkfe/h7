@@ -37,7 +37,8 @@ export function TrustCard(props: { app: App; id: string }) {
     if (ready() && now) asks.trust(now, value)
   }
   onCardKey(asks, () => root, (key) => {
-    if (key === "1" || key === "2") setAt(Number(key) - 1)
+    // As on the other cards a number is the answer; a yes is asked again in the system's dialog.
+    if (key === "1" || key === "2") answer(key === "1" ? 0 : 1)
     else if (key === "ArrowUp" || key === "ArrowDown") setAt(key === "ArrowUp" ? 0 : 1)
     else if (key === "Enter") answer(at() === 0 ? 0 : 1)
     else if (key === "Escape") answer(null)
@@ -60,7 +61,7 @@ export function TrustCard(props: { app: App; id: string }) {
               </For>
             </div>
             <SentNote sent={pick()} />
-            <CardKeys keys={[["enter", "choose"], ["esc", "close"]]} />
+            <CardKeys keys={[["1-2", "answer"], ["enter", "choose"], ["esc", "close"]]} />
           </div>
         </section>
       )}

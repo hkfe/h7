@@ -14,10 +14,12 @@ export const CAPS = ["images", "errors.v2", "output.delta", "commands.claude", "
 
 /**
  * What plugin views the page draws (with the `view` capability): the bars'
- * segments, standing still, and one float, the models plugin's list. Floats
- * cannot be named one by one: any other that comes is closed (state/models.ts).
+ * segments, and the bundled plugins' floats, screens and decorations of rows.
+ * They cannot be named one by one: another float or screen that comes is
+ * closed, and another decoration is not drawn (state/surfaces.ts). Not
+ * splits: no bundled plugin has one, and the window has no place for it.
  */
-export const VIEW: ViewCaps = { components: [...DRAWN], surfaces: ["segment", "float"], anim: false, color: "truecolor" }
+export const VIEW: ViewCaps = { components: [...DRAWN], surfaces: ["segment", "float", "screen", "decoration"], anim: true, color: "truecolor" }
 
 /** What the page declares on every connection. */
 export function declared(): Declared {

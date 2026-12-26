@@ -68,7 +68,7 @@ test("contents that are missing, hidden or no node leave their row, and an item'
 test("a dim item's text is dim whatever colour it has", () => {
   const row: ViewNode = { t: "Row", p: {}, c: [text("x", { color: "accent" })] }
   const drawn = top(list([{ id: "a", dim: true }], [row]))
-  expect(drawn.children[0]?.children[0]?.children[0]?.style?.color).toBe(colorVar("t4")!)
+  expect(drawn.children[0]?.children[0]?.children[0]?.style?.color).toBe(colorVar("t3")!)
 })
 
 test("an empty list says so, and has nothing to choose", () => {

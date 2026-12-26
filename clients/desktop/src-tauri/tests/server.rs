@@ -25,6 +25,22 @@ use tokio::time::timeout;
 
 const WAIT: Duration = Duration::from_secs(20);
 
+/// What the page declares that the bundled plugins' views need.
+const COMPONENTS: [&str; 11] = [
+    "Text",
+    "Row",
+    "Column",
+    "Box",
+    "List",
+    "Table",
+    "Tabs",
+    "TextField",
+    "KeyHint",
+    "Progress",
+    "Time",
+];
+const SURFACES: [&str; 4] = ["segment", "float", "screen", "decoration"];
+
 /// A temporary home, and how to start its server. Its server is stopped
 /// when it goes, also when the test failed.
 struct Stage {
@@ -92,8 +108,8 @@ impl Stage {
                 .map(String::from)
                 .into(),
             view: Some(ViewCaps {
-                components: ["Text", "Row", "Column", "List"].map(Into::into).into(),
-                surfaces: vec!["segment".into(), "float".into()],
+                components: COMPONENTS.map(Into::into).into(),
+                surfaces: SURFACES.map(Into::into).into(),
                 ..ViewCaps::default()
             }),
         };
@@ -1592,5 +1608,553 @@ async fn a_server_the_app_starts_has_the_user_s_path_and_the_page_hears_what_it_
             Some(_) => vec![at("own"), at("home/.local/bin")],
         };
         assert!(path.starts_with(&first), "{term:?}: {path:?}");
+    }
+}
+
+/// A view as this window has it: what its mount and its patches say.
+struct Shown {
+    view: String,
+    rev: u64,
+    tree: Value,
+    surface: Value,
+}
+
+/// What the server says of a list or table whose row is `id`.
+fn lists(node: &Value, rows: &str, id: &str) -> bool {
+    (node["p"][rows].as_array()).is_some_and(|rows| rows.iter().any(|row| row["id"] == id))
+}
+
+impl Window {
+    /// The first message `wanted` picks that no other call of this took.
+    async fn message(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        if let Some(at) = self.passed.iter().position(|m| wanted(&m["message"])) {
+            return self.passed.remove(at).unwrap()["message"].take();
+        }
+        let passed = &mut self.passed;
+        let reading = async {
+            loop {
+                let mut next = self.got.recv().await.unwrap();
+                if wanted(&next["message"]) {
+                    return next["message"].take();
+                }
+                passed.push_back(next);
+            }
+        };
+        match timeout(WAIT, reading).await {
+            Ok(message) => message,
+            Err(_) => panic!("it did not come: {:#?}", self.passed),
+        }
+    }
+
+    fn run(&self, name: &str, args: &str) -> Value {
+        let more = json!({"cwd":self.folder,"name":name,"args":args});
+        self.mine("command.run", &more)
+    }
+
+    /// The next view of `name` (`usage/turns`) that comes, as `kind`.
+    async fn shows(&mut self, name: &str, kind: &str) -> Shown {
+        let start = format!("{name}#w");
+        let mounts = |m: &Value| {
+            m["type"] == "view.mount" && m["view"].as_str().unwrap().starts_with(&start)
+        };
+        let mut mount = self.message(mounts).await;
+        assert_eq!(mount["surface"]["kind"], kind, "{mount}");
+        Shown {
+            view: mount["view"].as_str().unwrap().into(),
+            rev: mount["rev"].as_u64().unwrap(),
+            tree: mount["tree"].take(),
+            surface: mount["surface"].take(),
+        }
+    }
+
+    /// Takes in the next patch of `shown`: today each is of the whole tree.
+    async fn patch(&mut self, shown: &mut Shown) {
+        let patch = self.message(|m| m["type"] == "view.patch" && m["view"] == shown.view);
+        let mut patch = patch.await;
+        shown.rev = patch["rev"].as_u64().unwrap();
+        for op in patch["ops"].as_array_mut().unwrap() {
+            assert_eq!((&op["op"], &op["path"]), (&json!("replace"), &json!([])));
+            shown.tree = op["node"].take();
+        }
+    }
+
+    /// Follows `shown` until its tree is `wanted`.
+    async fn becomes(&mut self, shown: &mut Shown, wanted: impl Fn(&Value) -> bool) {
+        while !wanted(&shown.tree) {
+            self.patch(shown).await;
+        }
+    }
+
+    fn event_on(shown: &Shown, node: &[u32], kind: &str, value: &Value) -> Value {
+        json!({"type":"view.event","view":shown.view,"node":node,"event":kind,
+               "value":value,"rev":shown.rev})
+    }
+
+    /// Sends an event as the page does: again if the view changed under it.
+    async fn does(&mut self, shown: &mut Shown, node: &[u32], kind: &str, value: &str) {
+        loop {
+            let request = Window::event_on(shown, node, kind, &json!(value));
+            let said = self.ask(request.clone()).await;
+            assert_eq!(said["type"], "ok", "{request}: {said}");
+            if said["result"]["stale"] != true {
+                return;
+            }
+            self.patch(shown).await;
+        }
+    }
+
+    async fn takes_no(&mut self, shown: &Shown, node: &[u32], kind: &str, value: Value) {
+        let request = Window::event_on(shown, node, kind, &value);
+        self.refuses(request).await;
+    }
+
+    async fn closed(&mut self, shown: &Shown) {
+        self.message(|m| m["type"] == "view.unmount" && m["view"] == shown.view)
+            .await;
+    }
+
+    /// Waits for a toast that says `words`; one that warns is a notice.
+    async fn toast(&mut self, words: &str) {
+        self.message(|m| {
+            let piece = &m["piece"];
+            let said = match piece["kind"].as_str() {
+                Some("notice") => &piece["text"],
+                _ if piece["name"] == "toast" => &piece["arg"],
+                _ => return false,
+            };
+            said.as_str().is_some_and(|said| said.contains(words))
+        })
+        .await;
+    }
+
+    /// Sends `request` and gives its question the user's `answer`.
+    async fn decides(&mut self, request: Value, answer: Answer) -> (Question, Value) {
+        let (id, question, tell) = self.held(request).await;
+        tell.send(answer).unwrap();
+        (question, self.told(id).await)
+    }
+
+    /// One whole turn, so that the thread has a chat.
+    async fn turn(&mut self) {
+        self.start();
+        self.event(|e| e["kind"] == "turn_ended").await;
+    }
+}
+
+fn git(folder: &Path, args: &[&str]) -> String {
+    let done = Command::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath="])
+        .args(args)
+        .current_dir(folder)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "git {args:?}: {done:?}");
+    String::from_utf8(done.stdout).unwrap()
+}
+
+#[tokio::test]
+async fn the_usage_screens_are_read_and_closed() {
+    let Some(stage) = Stage::new() else { return };
+    let end = json!({"type":"result","subtype":"success","is_error":false,"result":"done",
+                     "session_id":"c"});
+    let mut window = Window::on(&stage, &[end]).await;
+    // The plugin loads with the first command and writes down turns from
+    // then on; a thread's first may end before it knows the chat.
+    let none = window.run("usage", "0");
+    window.passes(none).await;
+    window.toast("give a whole number of days").await;
+    window.turn().await;
+    window.turn().await;
+    for wrong in ["x", "-1", "7 8"] {
+        let wrong = window.run("usage", wrong);
+        window.refuses(wrong).await;
+    }
+    let usage = window.run("usage", "7");
+    window.passes(usage).await;
+    let mut usage = window.shows("usage/usage", "screen").await;
+    assert_eq!(usage.tree["c"][1]["t"], "Tabs", "{}", usage.tree);
+    for (node, kind, value) in [
+        (&[1][..], "select", json!("no-such")),
+        (&[1], "activate", json!("model")),
+        (&[1], "select", json!(1)),
+        (&[], "select", json!("model")),
+        (&[], "key", json!("q")),
+        (&[], "key", json!("1")),
+        (&[1, 0], "select", json!("no-such")),
+    ] {
+        window.takes_no(&usage, node, kind, value).await;
+    }
+    let tab = |tree: &Value| tree["c"][1]["p"]["selected"].clone();
+    window.does(&mut usage, &[], "key", "tab").await;
+    window
+        .becomes(&mut usage, |tree| tab(tree) == "model")
+        .await;
+    window.does(&mut usage, &[1], "select", "thread").await;
+    window
+        .becomes(&mut usage, |tree| tab(tree) == "thread")
+        .await;
+    // The turn is written down a little after it ended.
+    let row = |tree: &Value| {
+        let row = &tree["c"][1]["c"][0]["p"]["rows"][0]["id"];
+        row.as_str().map(String::from)
+    };
+    let late = Instant::now() + WAIT;
+    while row(&usage.tree).is_none() {
+        assert!(Instant::now() < late, "no thread in {}", usage.tree);
+        window.does(&mut usage, &[], "key", "r").await;
+        // A read that changes nothing sends nothing to wait for.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Its answer comes after the patches that are ready by then.
+        let list = window.ask(json!({"type":"sessions.list"})).await;
+        assert_eq!(list["type"], "ok", "{list}");
+        let patches = |m: &Value| m["type"] == "view.patch" && m["view"] == usage.view;
+        let ready = window.passed.iter().filter(|m| patches(&m["message"]));
+        for _ in 0..ready.count() {
+            window.patch(&mut usage).await;
+        }
+    }
+    let chat = row(&usage.tree).unwrap();
+    window.does(&mut usage, &[1, 0], "select", &chat).await;
+    window.does(&mut usage, &[], "key", "enter").await;
+
+    let mut turns = window.shows("usage/turns", "screen").await;
+    let turn = turns.tree["c"][1]["p"]["rows"][0]["id"].clone();
+    window
+        .does(&mut turns, &[1], "select", turn.as_str().unwrap())
+        .await;
+    window.takes_no(&turns, &[], "key", json!("enter")).await;
+    window.takes_no(&turns, &[1], "activate", turn).await;
+    // One after the other; closed, they take nothing.
+    for mut shown in [turns, usage] {
+        window.does(&mut shown, &[], "key", "esc").await;
+        window.takes_no(&shown, &[], "key", json!("esc")).await;
+        window.takes_no(&shown, &[], "key", json!("tab")).await;
+    }
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_chat_is_named_in_the_plugin_s_field() {
+    let Some(stage) = Stage::new() else { return };
+    let mut window = Window::on(&stage, &[]).await;
+    window.turn().await;
+    let rename = window.run("rename", "");
+    window.passes(rename.clone()).await;
+    let mut field = window.shows("chats/rename", "float").await;
+    assert_eq!(field.tree["t"], "TextField", "{}", field.tree);
+    assert_eq!(field.surface["keys"], json!(["enter"]));
+    for (node, kind, value) in [
+        (&[][..], "change", json!("two\nlines")),
+        (&[], "change", json!("x".repeat(2000))),
+        (&[], "change", json!(["x"])),
+        (&[], "submit", json!("x")),
+        (&[], "key", json!("tab")),
+        (&[0], "change", json!("x")),
+    ] {
+        window.takes_no(&field, node, kind, value).await;
+    }
+    window.does(&mut field, &[], "change", "A better").await;
+    window
+        .does(&mut field, &[], "change", "A better name")
+        .await;
+    window.does(&mut field, &[], "key", "enter").await;
+    window.toast("renamed to A better name").await;
+    window.closed(&field).await;
+    window.takes_no(&field, &[], "key", json!("enter")).await;
+
+    // Closed with esc it names nothing, and opens again.
+    window.passes(rename).await;
+    let mut field = window.shows("chats/rename", "float").await;
+    window.does(&mut field, &[], "change", "Not this").await;
+    window.does(&mut field, &[], "key", "esc").await;
+    window.takes_no(&field, &[], "key", json!("enter")).await;
+    let list = json!({"type":"sessions.list"});
+    let threads = window.ask(list).await["result"]["sessions"].to_string();
+    assert!(threads.contains("A better name"), "{threads}");
+    assert!(!threads.contains("Not this"), "{threads}");
+}
+
+#[tokio::test]
+async fn worktrees_are_listed_and_change_only_with_a_yes() {
+    let Some(stage) = Stage::new() else { return };
+    let folder = stage.temp.path().join("chat");
+    git(&folder, &["init", "-q", "-b", "main"]);
+    git(&folder, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let mut window = Window::on(&stage, &[]).await;
+    window.turn().await;
+    let trees = stage.temp.path().join("chat.worktrees");
+    let branches = || git(&folder, &["branch", "--format=%(refname:short)"]);
+
+    for wrong in [
+        "new",
+        "new -f",
+        "new ../x",
+        "rm a b",
+        "prune all",
+        "remove a",
+    ] {
+        let wrong = window.run("wt", wrong);
+        window.refuses(wrong).await;
+    }
+    // A no changes nothing, and a yes does what was shown.
+    let new = window.run("wt", "new fix/one");
+    let (question, said) = window.decides(new.clone(), Answer::No).await;
+    assert!(question.text.contains("│ fix/one"), "{}", question.text);
+    assert!(!question.text.contains("An agent"), "{}", question.text);
+    let shown = format!("│ {}", folder.to_str().unwrap());
+    assert!(question.text.contains(&shown), "{}", question.text);
+    assert_eq!(said["code"], "forbidden", "{said}");
+    assert!(!trees.exists());
+    let (_, said) = window.decides(new, YES).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    window.toast("worktree fix/one at").await;
+    assert!(trees.join("fix-one").is_dir());
+
+    // The list: a row without a thread says so, and one with a thread opens it.
+    let list = window.run("wt", "list");
+    window.passes(list).await;
+    let mut list = window.shows("worktrees/worktrees", "float").await;
+    let ids: Vec<String> = (list.tree["p"]["rows"].as_array().unwrap().iter())
+        .map(|row| row["id"].as_str().unwrap().into())
+        .collect();
+    assert_eq!(ids.len(), 2, "{}", list.tree);
+    for (node, kind, value) in [
+        (&[][..], "activate", json!("/")),
+        (&[], "change", json!(ids[0])),
+        (&[], "key", json!("enter")),
+        (&[0], "activate", json!(ids[0])),
+    ] {
+        window.takes_no(&list, node, kind, value).await;
+    }
+    window.does(&mut list, &[], "select", &ids[1]).await;
+    window.does(&mut list, &[], "activate", &ids[1]).await;
+    window.toast("fix/one has no live thread").await;
+    window.does(&mut list, &[], "activate", &ids[0]).await;
+    window.closed(&list).await;
+    let thread = window.thread.clone();
+    let opens = |m: &Value| m["piece"]["name"] == "open_session" && m["piece"]["arg"] == thread;
+    window.message(opens).await;
+
+    // Removed, folder and branch.
+    let rm = window.run("wt", "rm fix/one");
+    let (_, said) = window.decides(rm.clone(), Answer::No).await;
+    assert_eq!(said["code"], "forbidden", "{said}");
+    assert!(trees.join("fix-one").is_dir());
+    let (question, said) = window.decides(rm, YES).await;
+    assert!(question.text.contains("│ fix/one"), "{}", question.text);
+    assert_eq!(said["type"], "ok", "{said}");
+    window.toast("removed worktree and branch fix/one").await;
+    assert!(!trees.join("fix-one").exists());
+    assert_eq!(branches().trim(), "main");
+
+    // With a task an agent starts there, and the box says so.
+    let new = window.run("wt", "new two Fix the build");
+    let (question, said) = window.decides(new, YES).await;
+    assert!(
+        question.text.contains("An agent starts"),
+        "{}",
+        question.text
+    );
+    assert!(
+        question.text.contains("│ Fix the build"),
+        "{}",
+        question.text
+    );
+    assert_eq!(said["type"], "ok", "{said}");
+    let opens = |m: &Value| m["piece"]["name"] == "open_session" && m["piece"]["arg"] != thread;
+    window.message(opens).await;
+    told(&trees.join("two"), |log| log.contains("Fix the build")).await;
+
+    // One whose folder is gone is forgotten.
+    git(&folder, &["worktree", "add", "-q", "-b", "lost", "../lost"]);
+    std::fs::remove_dir_all(stage.temp.path().join("lost")).unwrap();
+    let prune = window.run("wt", "prune");
+    let (_, said) = window.decides(prune, YES).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    window.toast("worktree prune done").await;
+    assert!(!git(&folder, &["worktree", "list"]).contains("lost"));
+    assert!(window.boxes.try_recv().is_err());
+}
+
+// An agent asks for a message sent to it, and to take over a thread.
+#[tokio::test]
+async fn a_folder_is_trusted_for_the_agent_that_asks() {
+    for taking_over in [false, true] {
+        let Some(stage) = Stage::new() else { return };
+        // It never runs: the folder is not trusted when it is asked to.
+        let fake = stage
+            .server
+            .with_file_name(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+        let config = stage.address.home.join("config.toml");
+        let before = std::fs::read_to_string(&config).unwrap();
+        let default = if taking_over { "claude" } else { "codex" };
+        let config_text = format!(
+            "default_backend = \"{default}\"\n{before}\n[backends.codex]\nenabled = true\nprogram = {}\n",
+            json!(fake)
+        );
+        std::fs::write(&config, config_text).unwrap();
+        let mut window = Window::on(&stage, &[]).await;
+        if taking_over {
+            window.turn().await;
+            let open = window.run("backend", "");
+            window.passes(open).await;
+            let mut list = window.shows("backend/pick", "float").await;
+            window.does(&mut list, &[1], "select", "codex").await;
+            let enter = Window::event_on(&list, &[], "key", &json!("enter"));
+            window.decides(enter, YES).await;
+        } else {
+            let send = window.mine("session.send", &json!({"text":"hello"}));
+            window.send(send);
+        }
+        let pick = window.message(|m| m["piece"]["kind"] == "pick").await;
+        tokio::time::sleep(GUARD).await;
+        let trust = json!({"type":"ui.reply","ui_id":pick["ui_id"],"value":0});
+        let (question, said) = window.decides(trust, YES).await;
+        assert!(
+            question.text.contains("Codex CLI runs only in a folder"),
+            "{pick}: {}",
+            question.text
+        );
+        assert_eq!(said["type"], "ok", "{said}");
+        let trusted = std::fs::read_to_string(stage.address.home.join("trusted.json")).unwrap();
+        assert!(trusted.contains("chat"), "{trusted}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_is_changed_in_the_plugin_s_list_only_with_a_yes() {
+    let Some(stage) = Stage::new() else { return };
+    // Neither is sent a message here, so neither program runs.
+    let fake = stage
+        .server
+        .with_file_name(format!("fake-claude{}", std::env::consts::EXE_SUFFIX));
+    let config = stage.address.home.join("config.toml");
+    let agents = format!(
+        "\n[backends.codex]\nenabled = true\nprogram = {fake}\n\
+         [backends.mine]\nkind = \"acp\"\nname = \"My agent\"\ncommand = [{fake}]\nenabled = true\n",
+        fake = json!(fake)
+    );
+    let before = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, before + &agents).unwrap();
+    // Codex takes over only where the folder is trusted.
+    let folder = stage.temp.path().join("chat").canonicalize().unwrap();
+    let folder = folder.to_str().unwrap().to_string();
+    let folder = match cfg!(windows) {
+        true => folder.trim_start_matches(r"\\?\").to_lowercase(),
+        false => folder,
+    };
+    let trusted = json!({"version":1,"folders":[folder]});
+    std::fs::write(stage.address.home.join("trusted.json"), trusted.to_string()).unwrap();
+    let mut window = Window::on(&stage, &[]).await;
+    window.turn().await;
+
+    for wrong in ["codex", "--new", "codex --new"] {
+        let wrong = window.run("backend", wrong);
+        window.refuses(wrong).await;
+    }
+    let mut nowhere = window.run("backend", "");
+    nowhere.as_object_mut().unwrap().remove("session_id");
+    window.refuses(nowhere).await;
+
+    let open = window.run("backend", "");
+    window.passes(open.clone()).await;
+    let mut list = window.shows("backend/pick", "float").await;
+    assert!(lists(&list.tree["c"][1], "items", "codex"), "{}", list.tree);
+    for (node, kind, value) in [
+        (&[][..], "key", json!("2")),
+        (&[], "key", json!("tab")),
+        (&[1], "activate", json!("codex")),
+        (&[1], "select", json!("no-such")),
+        (&[0], "select", json!("codex")),
+    ] {
+        window.takes_no(&list, node, kind, value).await;
+    }
+    window.does(&mut list, &[1], "select", "codex").await;
+    let enter = Window::event_on(&list, &[], "key", &json!("enter"));
+    let (question, said) = window.decides(enter.clone(), Answer::No).await;
+    assert!(
+        question.text.contains("Codex CLI takes over this thread"),
+        "{}",
+        question.text
+    );
+    let folder = format!("│ {}", window.folder.to_str().unwrap());
+    assert!(question.text.contains(&folder), "{}", question.text);
+    assert_eq!(said["code"], "forbidden", "{said}");
+
+    // Another choice while the box is up: the yes was not for that one.
+    let (id, _, tell) = window.held(enter.clone()).await;
+    window.does(&mut list, &[1], "select", "mine").await;
+    tell.send(YES).unwrap();
+    let said = window.told(id).await;
+    assert_eq!(said["message"], "what the user said yes to has changed");
+
+    window.does(&mut list, &[1], "select", "codex").await;
+    let (_, said) = window.decides(enter, YES).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    window.closed(&list).await;
+    let thread = window.thread.clone();
+    let on_codex = |m: &Value| {
+        let said = m["event"]["text"].as_str().unwrap_or_default();
+        m["session_id"] == thread && said.starts_with("This thread is on Codex CLI now")
+    };
+    window.message(on_codex).await;
+
+    // One that cannot take over gets a new thread, and the box says that.
+    window.passes(open).await;
+    let mut list = window.shows("backend/pick", "float").await;
+    window.does(&mut list, &[1], "select", "mine").await;
+    let enter = Window::event_on(&list, &[], "key", &json!("enter"));
+    let (question, said) = window.decides(enter, YES).await;
+    assert!(
+        question.text.contains("My agent opens a new, empty thread"),
+        "{}",
+        question.text
+    );
+    assert_eq!(said["type"], "ok", "{said}");
+    let opens = |m: &Value| m["piece"]["name"] == "open_session" && m["piece"]["arg"] != thread;
+    window.message(opens).await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn the_mark_of_an_approval_rule_is_pressed_on_the_window_s_own_thread() {
+    let Some(stage) = Stage::new() else { return };
+    let config = stage.address.home.join("config.toml");
+    let before = std::fs::read_to_string(&config).unwrap();
+    let rule = "\n[plugins.approvals]\nask = [\"Bash(ls*)\"]\n";
+    std::fs::write(&config, before + rule).unwrap();
+    let uses = json!({"type":"assistant","session_id":"c","parent_tool_use_id":null,"message":{
+        "id":"m","type":"message","role":"assistant","model":"fake","content":[
+            {"type":"tool_use","id":"ask-1","name":"Bash","input":{"command":"ls"}}]}});
+    let mut window = Window::on(&stage, &[uses, may_run("ask-1", "ls")]).await;
+    window.start();
+    let mut mark = window.shows("approvals/matched", "decoration").await;
+    assert_eq!(mark.surface["place"], "gutter");
+    for (node, kind, value) in [
+        (&[][..], "key", json!("esc")),
+        (&[], "select", json!("x")),
+        (&[], "activate", json!("x")),
+        (&[0], "activate", json!(null)),
+    ] {
+        window.takes_no(&mark, node, kind, value).await;
+    }
+    let press = Window::event_on(&mark, &[], "activate", &json!(null));
+    window.passes(press).await;
+    window.toast("matches Bash(ls*)").await;
+    mark.view = mark.view.replace("ask-1", "ask-2");
+    window.takes_no(&mark, &[], "activate", json!(null)).await;
+}
+
+// They publish or install: no view of theirs opens from here.
+#[tokio::test]
+async fn the_commands_of_the_closed_screens_are_refused() {
+    let Some(stage) = Stage::new() else { return };
+    let mut window = Window::on(&stage, &[]).await;
+    for name in ["dispatch", "plugin", "plugins", "mode"] {
+        for args in ["", "status"] {
+            let request = window.run(name, args);
+            window.refuses(request).await;
+        }
     }
 }

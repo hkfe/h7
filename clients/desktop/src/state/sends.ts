@@ -10,6 +10,7 @@ import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
 import { parseCommand, routeOf } from "./complete"
 import { pickModel } from "./models"
+import { pluginOf } from "./surfaces"
 import { label } from "./threads"
 import { Watch } from "./watch"
 
@@ -170,8 +171,12 @@ export class Sends {
             if (this.app.session.info?.session_id === session_id) void pickModel(this.app)
             return
           }
+          this.app.surfaces.runs(route.name, session_id)
           const { handled } = await link.request({ type: "command.run", session_id, cwd, name: route.name, args: route.args })
           if (handled) return this.forget(f)
+          // Turned off since it was listed: as words, `/wt rm old` would have Claude do it.
+          const plugin = pluginOf(route.name)
+          if (plugin !== undefined) throw new Error(`the ${plugin} plugin is off`)
         }
       }
     } catch (error) {

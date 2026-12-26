@@ -9,7 +9,7 @@
 //!
 //! [`Gate::rule`] is the one table: every request type, whether it is on,
 //! and its rule. The rules are in the files below: threads and folders,
-//! approvals and other asks, model, mode and commands, plugins' floats.
+//! approvals and other asks, model, mode and commands, plugins' views.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -99,6 +99,23 @@ enum Asked {
     /// Leaves this thread.
     Detach(String),
     Agent,
+    /// Chooses `id` in the list of agents, float `view` as opened then.
+    Choose {
+        view: String,
+        opened: u64,
+        id: String,
+    },
+    /// Closes float, split or screen `view`, as opened then.
+    Close {
+        view: String,
+        opened: u64,
+    },
+    /// Opens the list of agents for `session`. A list opened up to `opened`
+    /// is an older one.
+    Backend {
+        session: String,
+        opened: u64,
+    },
     Other,
 }
 
@@ -189,7 +206,7 @@ impl Gate {
         let answers = self.answered(message);
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
-        self.floats.heard(message);
+        self.floats.heard(message, answers.as_ref());
     }
 
     /// Whether a new thread may use `folder` on this link.
@@ -250,6 +267,28 @@ impl Gate {
             ClientMessage::SessionOpen { .. } => Asked::Open,
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
+            ClientMessage::ViewEvent {
+                view,
+                node,
+                event,
+                value,
+                ..
+            } => {
+                let event = floats::Event {
+                    node,
+                    kind: *event,
+                    value: value.as_ref(),
+                };
+                self.floats.asked(view, &event)
+            }
+            ClientMessage::CommandRun {
+                session_id: Some(session),
+                name,
+                ..
+            } if name == settings::BACKEND => Asked::Backend {
+                session: session.clone(),
+                opened: self.floats.opened(),
+            },
             _ => Asked::Other,
         };
         let value = match serde_json::to_value(&message) {
@@ -302,6 +341,18 @@ impl Gate {
             )),
             Err(Refusal { code, why }) => Err((code, why)),
         }
+    }
+
+    /// Whether a `/backend` has no answer yet.
+    fn backend_waits(&self) -> bool {
+        (self.waiting.values()).any(|asked| matches!(asked, Asked::Backend { .. }))
+    }
+
+    /// Whether what is chosen in the list of agents `view` may be another
+    /// once the server has answered.
+    fn choice_waits(&self, view: &str) -> bool {
+        let chooses = |asked: &Asked| matches!(asked, Asked::Choose { view: v, .. } if v == view);
+        self.backend_waits() || self.waiting.values().any(chooses)
     }
 
     /// An id used twice would leave open which request an answer is for.
@@ -477,9 +528,15 @@ impl Gate {
             } => {
                 on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
-                settings::command(name, args)
+                // Two at once, and nobody could say whose list is up.
+                if name == settings::BACKEND && self.backend_waits() {
+                    return Err(Refusal::forbidden("the last /backend has no answer yet"));
+                }
+                let thread = session_id.as_deref().map(|id| threads.named(id));
+                settings::command(name, args, thread.as_ref())
             }
-            // Closes a plugin's float, or chooses in the list `/model` opens.
+            // Closes a plugin's float or screen, or does there what the
+            // table in `floats` has for it.
             M::ViewEvent {
                 id: _,
                 view,
@@ -495,7 +552,8 @@ impl Gate {
                     kind: *event,
                     value: value.as_ref(),
                 };
-                self.floats.event(view, &event)
+                self.floats
+                    .event(view, &event, threads, self.choice_waits(view))
             }
             // Never: they stop the server, watch other clients, drive the
             // plugins, or have had no review of their own.

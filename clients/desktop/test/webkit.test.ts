@@ -125,6 +125,20 @@ if (process.platform === "darwin") {
     expect(seen).toEqual({ other: [false, false, true], before: [[], "hello"], after: [["hello"], ""] })
   })
 
+  page("in the smallest window, over a card, the field of /rename and its button are whole", async () => {
+    const seen = await inPage("thread=approval&show=rename", async ({ until, span, $ }) => {
+      await until(() => document.querySelector(".surface input") && document.querySelector(".card"), "the field and the card")
+      await until(() => $(".surface-room").hasAttribute("data-low"), "the low room")
+      return { float: span(".surface"), field: span(".surface input"), button: span(".surface .button"), card: span(".card") }
+    }, [640, 400])
+    for (const [top, bottom] of [seen.field, seen.button]) {
+      expect(top).toBeGreaterThanOrEqual(seen.float[0])
+      expect(bottom).toBeLessThanOrEqual(seen.float[1])
+    }
+    expect(seen.float[0]).toBeGreaterThanOrEqual(0)
+    expect(seen.float[1]).toBeLessThanOrEqual(seen.card[0])
+  })
+
   page("a message that is refused is in the box again, with why over it", async () => {
     const seen = await inPage("thread=tools", async ({ mock, box, type, key, until, $ }) => {
       mock.refuse.set("session.send", { code: "unavailable", message: "not now" })

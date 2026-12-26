@@ -135,9 +135,13 @@ paste of more than 10 lines or 1000 characters is folded into a mark, and sent
 whole.
 
 **`/`** has Claude's commands and those of H7 that work here: `/clear`,
-`/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group` and `/model`
-(alone it opens the list). Another one of H7's says that it runs in the terminal
-window, and is never sent to Claude as words.
+`/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/model`,
+`/usage`, `/wt` and `/backend`. Alone, `/model`, `/rename`, `/usage`, `/wt` and
+`/backend` open their plugin's list, field or screen. `/wt new`, `/wt rm` and
+`/wt prune` first ask in a system dialog, and so does the choice in the list of
+`/backend`, which takes no words here. Another one of H7's (`/plugin`, `/mode`,
+`/dispatch`) says that it runs in the terminal window, and is never sent to
+Claude as words.
 
 **Nothing written is lost.** Each thread has its own draft, and so has the home
 screen. A message goes with an id, so that one whose answer was lost with the
@@ -154,10 +158,17 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
 The model's button in the top bar opens the models plugin's own list, first
-the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It
-is the one plugin float the window draws; any other is closed as it comes,
-and the window says to open it in the terminal. The button runs `/model`,
-and so does `/model` alone in the text box.
+the models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). The
+button runs `/model`, and so does `/model` alone in the text box. The other
+views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
+other float, split or screen is closed as it comes, and the window says to open
+it in the terminal. A bar's segment and what is on a row draw no fields, tables,
+trees or tabs, but their fallback text: nothing there goes to a plugin.
+
+On the rows of a thread it draws what three of H7's plugins put there: the card
+of a subagent, the words after a thought and the sign of a call a rule asked
+about or refused (`src/ui/decor.tsx`). Another plugin's is not drawn: it could
+hide what a tool did.
 
 ## What the page may ask
 
@@ -179,17 +190,36 @@ On now:
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
 | `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
 | `session.queue`, `session.interrupt` | this connection opened the thread |
-| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage` or `/model`, with what it takes after it on one line; never `/plugin` or `/mode` |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
 | `ui.reply` | it answers the server's own question whether to trust a folder, open for a second or more, and a folder to trust is short enough for the dialog to show whole; every other pick is refused |
-| `view.event` | `esc`, to a plugin's float this window has; in the models plugin's list of models or efforts also `select` of an id it lists, and `enter`. The list of `/mode`, drawn in the same float, can only be closed |
+| `view.event` | `esc`, to a plugin's float, split or screen this window has; in the views of the table below also what it says; on a mark of the approvals plugin, in a thread opened here, a press |
 
 `session.set_model` is on for `--smoke` only. Everything else is refused.
 
+Of a plugin's views the gate keeps the tree as the server sent it, every patch
+followed (`src-tauri/src/gate/floats.rs`). An event passes only for a node that
+is in it and shown, with an id that node lists once, and a key only if the view
+takes it. A view the gate cannot follow, and any that is not here, can only be
+closed:
+
+| View | Kind | Also passes |
+| --- | --- | --- |
+| `models/pick` | float | in the list of models or efforts `select` and `enter`; the list of `/mode`, drawn in the same float, can only be closed |
+| `usage/usage` | screen | `select` of a tab or a row; `tab`, `enter`, `r` |
+| `usage/turns` | screen | `select` of a row |
+| `chats/rename` | float | `change` of the name, one line of at most 1024 bytes; `enter` |
+| `worktrees/worktrees` | float | `select` and `activate` of a row |
+| `backend/pick` | float | `select` of an agent; `enter` asks first |
+
+A plugin of the user's own that has the name of one of H7's is not told apart:
+nothing the server sends does. It gets these events and commands, and no others.
+
 What outlives the moment (a rule kept for a folder, an edited command, a
-trusted folder, `acceptEdits` or `auto` mode) also needs the user's yes in a
+trusted folder, `acceptEdits` or `auto` mode, a worktree made or removed,
+another agent for a thread) also needs the user's yes in a
 system dialog, which the page cannot draw or press. So does the first message
 to a thread in bypass mode, or a change to one queued there: nothing else
 would ask before Claude acts on it. That yes is for the one thread, until its
@@ -303,14 +333,14 @@ npm run dev:mock
 
 It opens the page alone in your browser, on a mock server inside the page,
 with sample threads: a turn that streams, tools and diffs, approvals and
-questions of every kind, subagents, queues and 5,000 items; the models
-plugin's list works too. What you write is
+questions of every kind, subagents, queues and 5,000 items; the views of H7's
+plugins that show here work too. What you write is
 answered; `ask` gets an approval and `fail` a failure. It needs no Rust, no
 `h7-server` and no temporary home. The address picks what shows:
 `?thread=tools`, `?thread=agents&agent=task1`,
 `?thread=scopes&answer=edit` for a card's states, `?show=refused` or another
 state of writing, `?thread=agents&show=tasks` or another of what lies over a
-thread (`keys`, `model`, `effort`, `lacks`, `tell`), `?link=reconnecting`, and `still` keeps it from moving (see
+thread (`keys`, `model`, `effort`, `usage`, `worktrees`, `lacks`, `tell`), `?link=reconnecting`, and `still` keeps it from moving (see
 `dev/main.tsx`; the threads and states are in `dev/scenes.ts`). The browser's
 own question stands in for the system dialog. The mock lets through only what
 the Rust core does: when the core's rules change, change `FORWARDED` and

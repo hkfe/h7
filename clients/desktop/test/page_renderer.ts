@@ -1,5 +1,6 @@
 // What the compiled JSX calls to make and change elements, on ./page.ts.
 
+import { createMemo, type JSX, splitProps, untrack } from "solid-js"
 import { createRenderer } from "solid-js/universal"
 
 import { append, Element, type Node, remove, Text } from "./page"
@@ -19,3 +20,14 @@ export const { render, effect, memo, createComponent, createElement, createTextN
     return all?.[all.indexOf(node) + 1]
   },
 })
+
+/** `<Dynamic>` of solid-js/web, for elements only: the page uses it for nothing else. */
+export function Dynamic(props: { component: string } & Record<string, unknown>): JSX.Element {
+  const [, rest] = splitProps(props, ["component"])
+  const made = createMemo(() => {
+    const element = createElement(props.component)
+    untrack(() => spread(element, rest))
+    return element
+  })
+  return made as unknown as JSX.Element
+}

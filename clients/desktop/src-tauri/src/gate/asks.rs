@@ -551,6 +551,8 @@ const START: [(&str, &str); 2] = [
     (TRUST, "from now on (saved in trusted.json)"),
     ("Not now", "asked again at the next message"),
 ];
+/// The same, where the agent is to take over a thread.
+const TAKE: [(&str, &str); 2] = [START[0], ("Not now", "the thread stays on its agent")];
 
 /// What `pick` trusts, if it is the server's question about a folder.
 fn trust(pick: &Value) -> Option<Trust> {
@@ -568,7 +570,7 @@ fn trust(pick: &Value) -> Option<Trust> {
             None => (asked.strip_suffix(CLAUDE)).or_else(|| asked.strip_suffix(ENV))?,
         };
         before.strip_suffix("? ")?
-    } else if are(START) {
+    } else if are(START) || are(TAKE) {
         let before = asked.strip_suffix(AGENT_ENV).unwrap_or(asked);
         let before = before.strip_suffix(AGENT_CLAUDE).unwrap_or(before);
         let (folder, agent) = before.strip_suffix(AGENT)?.rsplit_once("? ")?;

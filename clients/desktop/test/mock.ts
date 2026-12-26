@@ -2,7 +2,8 @@
 // of it, for the tests and `npm run dev:mock`. Never part of the app. It is
 // the TUI's mock/server.ts with only what the page uses: threads, chats,
 // opening, live events, subagents and segments, messages with their queue,
-// stops and H7's commands, the models plugin's list, and the answers to what
+// stops and H7's commands, the models plugin's list, the other bundled
+// plugins' views (./mock_views.ts), and the answers to what
 // waits (./mock_gate.ts has the core's rules for those). A message starts a turn that runs until the
 // test or the scene ends it (`reply`), as Claude would.
 //
@@ -11,8 +12,9 @@
 import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
-import type { ApproveScope, Attachment, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp } from "../src/protocol"
+import type { ApproveScope, Attachment, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
 import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
+import { type Mount, PluginViews, type Tree, TREES, wtRule } from "./mock_views"
 import { withView } from "./tool_view"
 
 /** What the page asks of the system, answered as by a user who picks no folder. */
@@ -25,7 +27,6 @@ export const noNative: Native = {
 }
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>
-type Mount = Extract<ServerMessage, { type: "view.mount" }>
 
 /** What the core forwards of what the page asks (`Gate::rule` in src-tauri/src/gate.rs). */
 const FORWARDED = new Set<string>([
@@ -78,6 +79,7 @@ export const COMMANDS: readonly Command[] = [
   ).map(([name, description]): Command => ({ name, description, source: "h7", runs: true })),
   ...(
     [
+      ["backend", "backend", "Carry on with another coding agent: /backend [id] [--new]"],
       ["chats", "clear", "Start a new chat in this thread's folder"],
       ["fork", "fork", "Branch this thread into a new chat: /fork [name]"],
       ["groups", "group", "How threads are grouped: /group by repo|folder|tag|none"],
@@ -90,6 +92,7 @@ export const COMMANDS: readonly Command[] = [
       ["groups", "tag", "Tag this chat: /tag <name>, /tag -<name> removes it"],
       ["chats", "unpin", "Unpin this chat"],
       ["usage", "usage", "Tokens and costs by day, model, thread and plugin, and your plan's limits: /usage [days]"],
+      ["worktrees", "wt", "Start a thread in a git worktree, list worktrees or clean them up"],
     ] as const
   ).map(([plugin, name, description]): Command => ({ name, description, source: "script", detail: `${plugin}/src/init.luau`, runs: true })),
   { name: "review", description: "Review a pull request", source: "project", runs: true },
@@ -151,6 +154,8 @@ interface Waiting {
   waits: boolean
 }
 
+type Decoration = Extract<ViewSurface, { kind: "decoration" }>
+
 /** What the server grants to a client that asks. */
 const CAPS = ["images", "errors.v2", "lanes", "output.delta", "commands.claude", "view", "chips", "approvals.seen"]
 
@@ -195,8 +200,10 @@ interface Connection {
   asks: AskGate
   /** The folder of the last thread it opened: the server asks about trust only on the way to another. */
   folder?: string
-  /** The page says it draws floats: a plugin opens none without. */
-  floats: boolean
+  /** The surfaces the page says it draws: a plugin opens no other. */
+  surfaces: readonly string[]
+  /** The bundled plugins' floats and screens, but for the models' list. */
+  plugins: PluginViews
   pick?: Pick
   /** What it is sent next, all in one task: as messages that come in one chunk. */
   out: ServerMessage[]
@@ -264,6 +271,10 @@ export class MockServer {
   readonly untrusted = new Set<string>()
   /** Threads whose agent cannot run a changed input, as Codex. */
   readonly fixedInput = new Set<string>()
+  /** The worktrees of every repository. */
+  trees: readonly Tree[] = TREES
+  /** What decorates rows, by view id up to `#w` and row. */
+  private readonly decorations = new Map<string, { name: string; surface: Decoration; tree: ViewNode }>()
   private readonly now: () => number
   private readonly dialogs: Dialogs
   /** The threads in bypass mode that the user said may be written to. */
@@ -294,7 +305,8 @@ export class MockServer {
   readonly open: OpenTransport = async (declared, handlers) => {
     if (this.down) throw this.down
     const caps = (this.options.caps ?? CAPS).filter((cap) => declared.caps.includes(cap))
-    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), asks: new AskGate(this.now), floats: caps.includes("view") && declared.view?.surfaces.includes("float") === true, out: [], over: false, deaf: false }
+    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), asks: new AskGate(this.now), surfaces: caps.includes("view") ? (declared.view?.surfaces ?? []) : [], plugins: undefined!, out: [], over: false, deaf: false }
+    c.plugins = this.pluginsOf(c)
     this.connections.add(c)
     this.write(c, { type: "sessions_changed", sessions: this.records(), full: true })
     for (const [name, segment] of this.segments) this.mount(c, name, segment)
@@ -506,6 +518,30 @@ export class MockServer {
     }
   }
 
+  /** Plugin `name` (`<plugin>/<id>`) decorates `row` of thread `id`, or draws it anew; without a tree it no longer does. */
+  decorate(id: string, row: string, name: string, place: "replace" | "below" | "label" | "gutter", tree: ViewNode | undefined) {
+    const key = `${name}#${row}`
+    if (tree) this.decorations.set(key, { name, surface: { kind: "decoration", session_id: id, row, place }, tree })
+    else this.decorations.delete(key)
+    for (const c of this.on(id)) {
+      const view = `${name}#w${c.id}#d:${row}`
+      if (!tree) this.closeView(c, view)
+      else if (c.views.has(view)) this.redraw(c, view, tree)
+      else this.mountView(c, view, { kind: "decoration", session_id: id, row, place }, tree)
+    }
+  }
+
+  /** A plugin opens a view in the windows on `id`: one this window may not know. */
+  openView(id: string, name: string, surface: ViewSurface, tree: ViewNode) {
+    for (const c of this.on(id)) this.mountView(c, `${name}#w${c.id}#float`, surface, tree)
+  }
+
+  /** The views of plugins a window has open, by id up to `#w`: floats, splits and screens. */
+  opened(window = 0): string[] {
+    const c = [...this.connections][window]
+    return [...(c?.views.values() ?? [])].filter(({ surface }) => ["float", "split", "screen"].includes(surface.kind)).map(({ view }) => view.split("#w", 1)[0]!)
+  }
+
   /** Cuts every window off; new ones connect at once, unless `down`. */
   drop(error?: Error) {
     for (const c of [...this.connections]) {
@@ -627,31 +663,59 @@ export class MockServer {
     this.write(c, mount)
   }
 
-  private mountFloat(c: Connection, view: string, tree: ViewNode) {
-    if (!c.floats) return
+  private mountView(c: Connection, view: string, surface: ViewSurface, tree: ViewNode) {
+    if (!c.surfaces.includes(surface.kind)) return
     // The server takes an open one away first.
-    this.closeFloat(c, view)
-    const surface = { kind: "float" as const, anchor: "center", width: 64, footer: "↑↓ or 1-9 choose · enter apply · esc cancel", focus: true, keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "enter"] }
+    this.closeView(c, view)
     const mount: Mount = { type: "view.mount", view, window: c.id, surface, rev: 1, tree }
     c.views.set(view, mount)
     this.write(c, mount)
   }
 
-  private closeFloat(c: Connection, view: string) {
+  private closeView(c: Connection, view: string) {
     if (c.views.delete(view)) this.write(c, { type: "view.unmount", view })
+  }
+
+  private redraw(c: Connection, view: string, tree: ViewNode) {
+    const shown = c.views.get(view)
+    if (!shown) return
+    const rev = shown.rev + 1
+    c.views.set(view, { ...shown, rev, tree })
+    this.write(c, { type: "view.patch", view, rev, ops: [{ op: "replace", path: [], node: tree }] })
+  }
+
+  /** The bundled plugins, for window `c`. */
+  private pluginsOf(c: Connection): PluginViews {
+    const act = (name: "toast" | "open_session", arg: string, about?: string) => this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, ...(about ? { session_id: about } : {}), piece: { kind: "action", name, arg } })
+    const host = {
+      window: c.id,
+      mount: (view: string, surface: ViewSurface, tree: ViewNode) => this.mountView(c, view, surface, tree),
+      redraw: (view: string, tree: ViewNode) => this.redraw(c, view, tree),
+      close: (view: string) => this.closeView(c, view),
+      toast: (text: string, about?: string) => act("toast", text, about),
+      openThread: (id: string) => act("open_session", id),
+      threads: () => this.records(),
+      update: (id: string, change: Partial<SessionInfo>) => this.threads.has(id) && this.update(id, change),
+      fork: (from: string, agent: string) => {
+        const { cwd, title } = this.record(from)
+        return this.thread({ cwd, title: `${title} · ${agent}` })
+      },
+      notice: (id: string, text: string) => this.threads.has(id) && this.play(id, { kind: "notice", text, level: "info" }),
+    }
+    return new PluginViews(host, () => this.trees)
   }
 
   private openPick(c: Connection, pick: Pick) {
     c.pick = pick
-    this.mountFloat(c, pickView(c), pickTree(pick))
+    this.mountView(c, pickView(c), { kind: "float", anchor: "center", width: 64, footer: "↑↓ or 1-9 choose · enter apply · esc cancel", focus: true, keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "enter"] }, pickTree(pick))
   }
 
-  /** `view.event` on a float: the models plugin's list, or Esc on any. */
+  /** `view.event`: on the models plugin's list, on another plugin's view, or Esc on any. */
   private viewEvent(c: Connection, m: Extract<Asked, { type: "view.event" }>) {
     const shown = c.views.get(m.view)
     if (!shown) return this.write(c, { type: "error", id: m.id, code: "not_found", message: `no view ${m.view}` })
-    // One on a node of the tree counts only for the tree the window sees; a key is the whole float's.
-    const stale = m.node.length > 0 && m.rev < shown.rev
+    // One on a node of the tree counts only for the tree the window sees; a key is the whole view's.
+    const stale = m.event !== "key" && m.rev < shown.rev
     this.write(c, { type: "ok", id: m.id, result: stale ? { stale } : {} })
     if (stale) return
     if (m.event === "key" && m.value === "esc") {
@@ -660,8 +724,14 @@ export class MockServer {
       if (m.view === pickView(c)) c.pick = undefined
       return
     }
+    const { surface } = shown
+    if (surface.kind === "decoration") {
+      // The approvals plugin says which rule asked.
+      return this.toast("asked by your rule: Bash(git push:*)", surface.session_id)
+    }
     const { pick } = c
-    if (!pick || m.view !== pickView(c)) return
+    if (m.view !== pickView(c)) return c.plugins.event(m.view, m.node, m.event, m.value)
+    if (!pick) return
     if (m.event === "select") {
       pick.selected = String(m.value)
       const rev = shown.rev + 1
@@ -672,7 +742,7 @@ export class MockServer {
     const chosen = m.value === "enter" ? pick.choices.find((choice) => choice.id === pick.selected) : pick.choices[Number(m.value) - 1]
     if (!chosen) return
     c.pick = undefined
-    this.closeFloat(c, m.view)
+    this.closeView(c, m.view)
     // The thread may have ended meanwhile.
     if (this.threads.has(pick.session_id)) this.chose(c, pick, chosen.id)
   }
@@ -965,6 +1035,7 @@ export class MockServer {
     if (!this.commands.some((one) => one.name === m.name && (one.source === "h7" || one.source === "script"))) return false
     const thread = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     const args = m.args.trim()
+    if (c.plugins.command(m.name, args, thread?.info)) return true
     const act = (name: "toast" | "open_session" | "resume", arg?: string) =>
       this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, ...(thread ? { session_id: thread.info.session_id } : {}), piece: { kind: "action", name, ...(arg !== undefined ? { arg } : {}) } })
     if (m.name === "resume") act("resume")
@@ -1046,6 +1117,9 @@ export class MockServer {
       if (agreed === dialog.about) this.bypass.add(id)
       return this.bypass.has(id) ? undefined : dialog
     }
+    const titled = (id: string) => ({ id, title: this.threads.get(id)?.info.title || "a thread without a title", folder: c.sessions.get(id) ?? "" })
+    if (m.type === "command.run" && m.name === "wt") return wtRule(m.args.trim(), m.session_id === undefined ? undefined : titled(m.session_id))
+    if (m.type === "view.event") return this.viewRule(c, m)
     if (m.type === "session.set_mode") return modeRule(m.mode, this.threads.get(m.session_id)?.info.title || "a thread without a title", c.sessions.get(m.session_id) ?? "")
     return undefined
   }
@@ -1073,7 +1147,7 @@ export class MockServer {
       if (!(m.session_id !== undefined && c.sessions.get(m.session_id) === m.cwd) && !knows(m.cwd)) return no("not a folder you picked, or one of a known thread or chat")
     }
     if (m.type === "command.run") {
-      const why = notRun(m.name, m.args)
+      const why = notRun(m.name, m.args) ?? (m.name === "backend" && m.session_id === undefined ? "/backend needs a thread" : undefined)
       if (why !== undefined) return no(why)
     }
     if (m.type === "session.send") {
@@ -1090,8 +1164,22 @@ export class MockServer {
         if (data === "" || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return bad(`image #${i + 1} is not base64`)
       }
     }
-    if (m.type === "view.event" && !choosesModel(c, m)) return no("only Esc, or a choice in the list of models")
     return undefined
+  }
+
+  /** `view.event`: Esc on what this window has open, what the table says for the bundled plugins, a press on a mark. */
+  private viewRule(c: Connection, m: Extract<Asked, { type: "view.event" }>): Refused | Dialog | undefined {
+    const no = (message: string) => ({ code: "forbidden" as const, message })
+    const shown = c.views.get(m.view)
+    if (!shown || shown.surface.kind === "segment" || shown.surface.kind === "row") return no("the app has no such float")
+    if (shown.surface.kind === "decoration") {
+      const mark = m.view.startsWith(`approvals/matched#w${c.id}#d:`) && c.opened.has(shown.surface.session_id)
+      return mark && m.event === "activate" && m.node.length === 0 && (m.value ?? null) === null ? undefined : no("the app may only press this mark")
+    }
+    if (m.event === "key" && m.node.length === 0 && m.value === "esc") return undefined
+    if (m.view === pickView(c)) return choosesModel(c, m) ? undefined : no("only Esc, or a choice in the list of models")
+    const { title = "", cwd = "" } = c.on === undefined ? {} : (this.threads.get(c.on)?.info ?? {})
+    return c.plugins.rule(shown, m, { title, folder: cwd })
   }
 
   private serve(c: Connection, m: Asked) {
@@ -1136,7 +1224,7 @@ export class MockServer {
       case "session.detach":
         if (!this.threads.has(m.session_id)) return error("not_found", `no session ${m.session_id}`)
         // Another thread opened in its place leaves the list open, for the thread it was asked in.
-        if (c.pick) this.closeFloat(c, pickView(c))
+        if (c.pick) this.closeView(c, pickView(c))
         c.pick = undefined
         ok()
         if (c.on === m.session_id) this.leave(c)
@@ -1224,6 +1312,11 @@ export class MockServer {
     }
     c.opened.add(session_id)
     this.inParts(c, id, session_id, "transcript", { session: thread.info, seq: thread.seq }, again && !full ? [] : thread.log)
+    // As the server: a window has only the decorations of the thread it is on.
+    if (!again) {
+      for (const [view, { surface }] of [...c.views]) if (surface.kind === "decoration") this.closeView(c, view)
+      for (const { name, surface, tree } of this.decorations.values()) if (surface.session_id === session_id) this.mountView(c, `${name}#w${c.id}#d:${surface.row}`, surface, tree)
+    }
     const after = this.after.shift()
     if (after) this.play(session_id, ...after)
     if (again) return
@@ -1270,14 +1363,13 @@ function pickTree(pick: Pick): ViewNode {
   return { t: "Column", p: {}, c: [text(pick.title, "t2"), list] }
 }
 
-/** The core's rule for `view.event`: Esc on a float this window has, or a choice in the list of models or efforts. */
+/** The core's rule for the models plugin's float: a choice in the list of models or efforts. */
 function choosesModel(c: Connection, m: Extract<Asked, { type: "view.event" }>): boolean {
   const shown = c.views.get(m.view)
   if (shown?.surface.kind !== "float") return false
   const whole = m.node.length === 0
-  if (whole && m.event === "key" && m.value === "esc") return true
   const title = shown.tree.c?.[0]?.p?.text
-  if (m.view !== pickView(c) || (title !== "model" && title !== "effort")) return false
+  if (title !== "model" && title !== "effort") return false
   // No digits: the server takes a key for whatever list is open by then.
   if (whole) return m.event === "key" && m.value === "enter"
   const items = shown.tree.c?.[1]?.p?.items as { id: string }[] | undefined
@@ -1317,7 +1409,11 @@ function notRun(name: string, given: string): string | undefined {
     case "fork":
     case "tag":
     case "group":
+    // It has a rule of its own (`wtRule`): some of it is asked first.
+    case "wt":
       return undefined
+    case "backend":
+      return args === "" ? undefined : "/backend takes nothing after it here: choose in its list"
     case "usage":
       return /^\d{0,4}$/.test(args) ? undefined : "/usage takes a number of days"
     case "model": {
