@@ -80,6 +80,24 @@ pub struct OptionChoice {
     pub help: String,
 }
 
+/// The id of the effort option, the same for every provider.
+pub const EFFORT: &str = "effort";
+
+/// The effort option of a model, with the same id and wording for every
+/// backend: `choices` are the levels the provider lists, `default` its
+/// default level when it says. `None` when the provider lists no level,
+/// so no backend guesses one.
+pub fn effort_option(choices: Vec<OptionChoice>, default: Option<String>) -> Option<ModelOption> {
+    (!choices.is_empty()).then(|| ModelOption {
+        id: EFFORT.into(),
+        label: "Reasoning effort".into(),
+        help: "How long the model thinks before it answers.".into(),
+        kind: OptionKind::Choice,
+        choices,
+        default,
+    })
+}
+
 /// A slash command the provider offers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderCommand {
