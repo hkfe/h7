@@ -1,6 +1,7 @@
 // The server's feature capabilities (client parity, design section 4): the
-// hello reply lists them and a client shows only listed features. Until the
-// schema carries an app capability list, the list is the Welcome's features.
+// hello reply lists them and a client shows only listed features. Build it
+// from `Peer.offered` (every feature the server listed), never from
+// `Peer.features`, which is only what both sides offer.
 
 export class Capabilities {
   private readonly set: ReadonlySet<string>
@@ -18,11 +19,15 @@ export class Capabilities {
     return this.set.has(id)
   }
 
-  /** Keeps items whose capability id is listed; items with no id are not gated and stay. */
-  filter<T>(items: readonly T[], idOf: (t: T) => string | undefined): T[] {
+  /**
+   * Keeps items whose capability id is listed. `idOf` returns null for an item
+   * that is not gated; any other value (undefined from a typo, say) is an id
+   * that must be listed, so a mistake hides the item instead of showing it.
+   */
+  filter<T>(items: readonly T[], idOf: (t: T) => string | null): T[] {
     return items.filter((item) => {
       const id = idOf(item)
-      return id === undefined || this.set.has(id)
+      return id === null || this.set.has(id)
     })
   }
 

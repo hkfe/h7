@@ -49,7 +49,10 @@ export interface Peer {
   node: Address
   key: Uint8Array
   ver: number
+  /** The features both sides offer: what the link may use. */
   features: Set<string>
+  /** Every feature the peer listed, in its order: for a server, its capabilities (client parity, design section 4). */
+  offered: readonly string[]
 }
 
 export function clientHello(addr: Address, signer: Signer): LocalHello {
@@ -61,19 +64,24 @@ export function nodeHello(node: Address, signer: Signer, features: string[] = [.
 }
 
 /** Whether envelopes from `addr` may arrive over a link to `peer` (Plan 3 decisions 12 and 14). */
-export function speaksFor(peer: Peer, addr: Address): boolean {
+export function speaksFor(peer: Pick<Peer, "kind" | "addr">, addr: Address): boolean {
   return peer.kind === "node" ? addr.nodeAddress().equals(peer.addr) : addr.isWithin(peer.addr)
 }
 
 /** What a Refusal for an error carries on the wire, when it is not the error's message (Rust's `refuse`). */
 const WIRE_DETAIL = new WeakMap<H7Error, { detail: string; refuserLacks: boolean }>()
 
+/** A version Refusal's detail, as the Rust side sends it: the refuser's range, then the refused side's. */
+export function versionDetail(ours: [number, number], theirs: [number, number]): string {
+  return `ours=${ours[0]}-${ours[1]};theirs=${theirs[0]}-${theirs[1]}`
+}
+
 export function pickVersion(ours: [number, number], theirs: [number, number]): number {
   const lo = Math.max(ours[0], theirs[0])
   const hi = Math.min(ours[1], theirs[1])
   if (lo > hi) {
     const err = new H7Error("h7/wire_version", `no common ProtoWire version: ours ${ours[0]}..${ours[1]}, theirs ${theirs[0]}..${theirs[1]}`, { next: SAME_VERSION })
-    WIRE_DETAIL.set(err, { detail: `${ours[0]}-${ours[1]}`, refuserLacks: false })
+    WIRE_DETAIL.set(err, { detail: versionDetail(ours, theirs), refuserLacks: false })
     throw err
   }
   return hi
@@ -180,20 +188,32 @@ function nextFor(code: string): string {
   return "check that the server runs and that this client is paired"
 }
 
+const VERSION_DETAIL = /^ours=(\d+)-(\d+);theirs=(\d+)-(\d+)$/
+
 /**
- * Refusals that tell an old client to upgrade (client parity, design section 4).
- * The server's detail is the user-facing text, so it becomes the message as is.
+ * A version refusal whose detail gives both ranges names the side to upgrade:
+ * the one with the older newest version (client parity, design section 4).
+ * The detail stays data; it is never shown as the message.
  */
-const UPGRADE_CODES: ReadonlySet<string> = new Set(["h7/wire_version"])
+function versionRefused(r: Refusal, by: string, me: string): H7Error | undefined {
+  const m = VERSION_DETAIL.exec(r.detail)
+  if (!m) return undefined
+  const [lo, hi, theirLo, theirHi] = [m[1], m[2], m[3], m[4]].map(Number) as [number, number, number, number]
+  if (hi === theirHi) return undefined
+  const older = theirHi < hi ? me : by
+  const message = `${by} speaks ProtoWire ${lo}..${hi} and ${me} speaks ${theirLo}..${theirHi}`
+  return new H7Error(r.code, message, { next: `upgrade ${older}`, cause: r.detail })
+}
 
 /**
  * The error a peer's Refusal stands for. Only an h7/wire_* code is kept: any
  * other (an h7/sdk_* code that retry logic treats as transient, say) becomes
  * h7/sdk_refused with the peer's code as the cause, like Rust's from_refusal.
- * A version refusal with a detail carries the server's text unchanged.
+ * `by` names the refuser and `me` this side, for a version refusal's next step.
  */
-function refused(r: Refusal, by: string): H7Error {
-  if (UPGRADE_CODES.has(r.code) && r.detail !== "") return new H7Error(r.code, r.detail, { next: nextFor(r.code), cause: r.detail })
+function refused(r: Refusal, by: string, me: string): H7Error {
+  const version = r.code === "h7/wire_version" ? versionRefused(r, by, me) : undefined
+  if (version) return version
   const message = `${by} refused the link: ${r.detail || r.code || "no reason given"}`
   if (r.code.startsWith("h7/wire_")) return new H7Error(r.code, message, { next: nextFor(r.code), cause: r.detail })
   return new H7Error("h7/sdk_refused", message, { next: nextFor(""), cause: r.code || r.detail })
@@ -231,14 +251,14 @@ function checkWelcome(local: LocalHello, w: Extract<HandshakeMsg["msg"], { case:
   checkKey(w.nodeKey)
   if (w.ver < MIN_VER || w.ver > MAX_VER) {
     const err = new H7Error("h7/wire_version", `the server chose ProtoWire ${w.ver}, this client speaks ${MIN_VER}..${MAX_VER}`, { next: SAME_VERSION })
-    WIRE_DETAIL.set(err, { detail: `${MIN_VER}-${MAX_VER}`, refuserLacks: false })
+    WIRE_DETAIL.set(err, { detail: versionDetail([MIN_VER, MAX_VER], [w.ver, w.ver]), refuserLacks: false })
     throw err
   }
   checkNonce(w.nonce)
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: w.features, required: w.required })
   const [kind, node, addr] = claimed(w.kind, w.node, w.addr)
   if (kind !== "node") throw broke("h7/wire_handshake", "only a node accepts a link")
-  return { kind, node, addr, key: w.nodeKey, ver: w.ver, features }
+  return { kind, node, addr, key: w.nodeKey, ver: w.ver, features, offered: Object.freeze([...w.features]) }
 }
 
 async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer> {
@@ -263,7 +283,7 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
     gen,
   )
   const [first, welcomeEnv] = await recvMsg(conn)
-  if (first.case === "refusal") throw refused(first.value, "the server")
+  if (first.case === "refusal") throw refused(first.value, "the server", `this ${local.kind}`)
   if (first.case !== "welcome") throw broke("h7/wire_handshake", `expected a welcome, got a ${first.case}`)
   let peer: Peer
   try {
@@ -273,7 +293,7 @@ async function dial(conn: Conn, local: LocalHello, gen: MsgIdGen): Promise<Peer>
   }
   const welcome = welcomeEnv.payload
   const [proofMsg] = await recvMsg(conn)
-  if (proofMsg.case === "refusal") throw refused(proofMsg.value, "the server")
+  if (proofMsg.case === "refusal") throw refused(proofMsg.value, "the server", `this ${local.kind}`)
   if (proofMsg.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${proofMsg.case}`)
   if (!(await verify(peer.key, transcript("/acceptor", hello, welcome), proofMsg.value.proof))) {
     const sent = broke("h7/wire_bad_proof", "the acceptor's proof does not verify")
@@ -296,7 +316,7 @@ function checkHello(local: LocalHello, h: Extract<HandshakeMsg["msg"], { case: "
   const features = checkFeatures({ offer: local.features, required: local.required }, { offer: h.features, required: h.required })
   const [kind, node, addr] = claimed(h.kind, h.node, h.addr)
   if (kind !== "node" && !node.equals(local.node)) throw broke("h7/wire_handshake", `${addr} is not a client or agent of ${local.node}`)
-  const peer: Peer = { kind, node, addr, key: h.nodeKey, ver, features }
+  const peer: Peer = { kind, node, addr, key: h.nodeKey, ver, features, offered: Object.freeze([...h.features]) }
   if (!admit(peer)) {
     const err = new H7Error("h7/wire_not_admitted", `${addr} is not admitted`, { next: nextFor("h7/wire_not_admitted") })
     WIRE_DETAIL.set(err, { detail: addr.toString(), refuserLacks: false })
@@ -338,7 +358,7 @@ async function accept(conn: Conn, local: LocalHello, admit: (peer: Peer) => bool
   const proof = await proofSigner.sign(transcript("/acceptor", hello, welcome))
   await sendMsg(conn, local.addr, "event", { case: "proof", value: { proof } }, gen)
   const [last] = await recvMsg(conn)
-  if (last.case === "refusal") throw refused(last.value, "the dialer")
+  if (last.case === "refusal") throw refused(last.value, "the dialer", `this ${local.kind}`)
   if (last.case !== "proof") throw broke("h7/wire_handshake", `expected a proof, got a ${last.case}`)
   if (!(await verify(peer.key, transcript("/dialer", hello, welcome), last.value.proof))) {
     return refuse(conn, local.addr, broke("h7/wire_bad_proof", "the dialer's proof does not verify"), gen)
