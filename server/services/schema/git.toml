@@ -1,0 +1,98 @@
+#:schema ./schema.json
+# Git in a workspace folder. Runs the git program (never a console window).
+# A repository's config can name programs git runs: credential helpers,
+# ssh, hooks, fsmonitor and filter drivers (smudge on checkout, clean on
+# status). So calls that check files out or reach a remote are I0, and at
+# I1 files.write and files.remove refuse any path with a .git component
+# (see files.toml), so an I1 caller can never author repository config.
+[service]
+name = "Git"
+key = "git"
+version = "1.0.0"
+doc = "Git status and worktrees in the caller's workspace."
+
+[types.GitStatus]
+doc = "A repository's state."
+fields = { branch = { n = 1, type = "string?" }, ahead = { n = 2, type = "u32" }, behind = { n = 3, type = "u32" }, staged = { n = 4, type = "u32" }, unstaged = { n = 5, type = "u32" }, untracked = { n = 6, type = "u32" }, conflicted = { n = 7, type = "u32" }, detached = { n = 8, type = "bool" } }
+
+[types.Worktree]
+doc = "One worktree of a repository."
+fields = { path = { n = 1, type = "string" }, branch = { n = 2, type = "string?" }, head = { n = 3, type = "string?" }, bare = { n = 4, type = "bool" }, locked = { n = 5, type = "bool" } }
+
+[calls.status]
+doc = "The repository's status, or none outside a repository."
+args = { folder = { n = 1, type = "string" } }
+returns = { status = { n = 1, type = "GitStatus?" } }
+requires = { tool = "git:read", workspace = "read" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[calls.watch]
+doc = "Streams the status whenever it changes, polled every interval_ms (default 2000, at least 250)."
+args = { folder = { n = 1, type = "string" }, interval_ms = { n = 2, type = "u32?" } }
+returns = { status = { n = 1, type = "GitStatus?" } }
+stream = true
+requires = { tool = "git:read", workspace = "read" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[calls.worktrees]
+doc = "The repository's worktrees."
+args = { folder = { n = 1, type = "string" } }
+returns = { worktrees = { n = 1, type = "list<Worktree>" } }
+requires = { tool = "git:read", workspace = "read" }
+errors = ["h7/git_failed", "h7/git_not_repo", "h7/git_missing"]
+
+[calls.add_worktree]
+doc = "Adds a worktree at path on a new branch (from `from`, default HEAD)."
+args = { folder = { n = 1, type = "string" }, branch = { n = 2, type = "string" }, path = { n = 3, type = "string" }, from = { n = 4, type = "string?" } }
+returns = { worktree = { n = 1, type = "Worktree" } }
+# I0: checking files out runs the filter drivers the repository's config names.
+requires = { tool = "git:write", workspace = "write", isolation = "I0" }
+errors = ["h7/git_failed", "h7/git_not_repo", "h7/git_missing"]
+
+[calls.remove_worktree]
+doc = "Removes a worktree."
+args = { folder = { n = 1, type = "string" }, path = { n = 2, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "git:write", workspace = "write" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[calls.prune_worktrees]
+doc = "Prunes worktrees whose folders are gone."
+args = { folder = { n = 1, type = "string" } }
+returns = { pruned = { n = 1, type = "bool" } }
+requires = { tool = "git:write", workspace = "write" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[calls.delete_branch]
+doc = "Deletes a branch (force: even if not merged)."
+args = { folder = { n = 1, type = "string" }, branch = { n = 2, type = "string" }, force = { n = 3, type = "bool" } }
+returns = { deleted = { n = 1, type = "bool" } }
+requires = { tool = "git:write", workspace = "write" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[calls.fetch]
+doc = "Fetches a remote (default: all remotes)."
+args = { folder = { n = 1, type = "string" }, remote = { n = 2, type = "string?" } }
+returns = { fetched = { n = 1, type = "bool" } }
+# I0: a fetch runs the repository's credential helpers and ssh command,
+# which its config can point at any program.
+requires = { tool = "git:write", workspace = "write", isolation = "I0" }
+errors = ["h7/git_failed", "h7/git_missing"]
+
+[errors.git_failed]
+doc = "git exited with an error. stderr has credentials in URLs (user:token@) redacted."
+message = "{command} failed: {stderr}"
+next = "run the same git command in the folder to see why"
+fields = { command = { n = 1, type = "string" }, stderr = { n = 2, type = "string" } }
+
+[errors.git_not_repo]
+doc = "The folder is not in a repository."
+message = "{folder} is not in a git repository"
+next = "pick a folder inside a repository"
+fields = { folder = { n = 1, type = "string" } }
+
+[errors.git_missing]
+doc = "The git program was not found."
+message = "git was not found: {hint}"
+next = "install git and make sure it is on PATH"
+fields = { hint = { n = 1, type = "string" } }
