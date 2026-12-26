@@ -30,10 +30,9 @@ use h7_kernel::{AddrPattern, Address};
 use h7_statetree::Value;
 use h7_statetree::image::{Mark, Src};
 use h7_statetree::tree::{Change, StateTree};
-use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
-use proptest::test_runner::{Config, TestRunner};
+use proptest::test_runner::TestRunner;
 use replica_model::*;
 
 // ------------------------------------------------------------- the world
@@ -745,7 +744,7 @@ fn schedule() -> impl Strategy<Value = (usize, Vec<Step>)> {
 }
 
 proptest! {
-    #![proptest_config(Config { failure_persistence: None, ..Config::with_cases(cases(32)) })]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn replicas_converge_under_random_schedules((cap, steps) in schedule()) {

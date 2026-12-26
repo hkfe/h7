@@ -78,6 +78,8 @@ pub struct TreeSub {
     pending: Option<TreeBatch>,
     /// Threads that sourced something since the last marks went out.
     touched: HashSet<Address>,
+    /// The last batch sent was not live: the client still waits for one.
+    owes_live: bool,
 }
 
 /// How many scans of `4 * page` version slots one live batch may take.
@@ -108,6 +110,7 @@ impl TreeSub {
             renew: HashSet::new(),
             pending: None,
             touched: HashSet::new(),
+            owes_live: false,
         };
         let mut resume = open.resume && open.rules == rules;
         if resume {
@@ -299,6 +302,7 @@ impl TreeSub {
                 if batch.live {
                     batch.marks = self.take_marks(tree);
                 }
+                self.owes_live = !batch.live;
                 Some(batch)
             }
             Phase::Live => {
@@ -321,7 +325,18 @@ impl TreeSub {
                     }
                 };
                 if changes.is_empty() {
-                    return None;
+                    // The last batch filled up just before the head: the
+                    // client still gets one live batch, with its marks,
+                    // before `None` means caught up.
+                    if !self.owes_live {
+                        return None;
+                    }
+                    self.owes_live = false;
+                    return Some(TreeBatch {
+                        marks: self.take_marks(tree),
+                        live: true,
+                        ..TreeBatch::default()
+                    });
                 }
                 self.note_sources(&changes);
                 let marks = if live {
@@ -329,6 +344,7 @@ impl TreeSub {
                 } else {
                     Vec::new()
                 };
+                self.owes_live = !live;
                 Some(TreeBatch {
                     changes,
                     marks,

@@ -479,10 +479,7 @@ async fn run(ops: Vec<Op>, first_page: usize) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig {
-        failure_persistence: None,
-        ..ProptestConfig::with_cases(cases(32))
-    })]
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn pages_build_exactly_the_shown_chain(ops in prop::collection::vec(op(), 0..80), page in 1usize..=32) {
