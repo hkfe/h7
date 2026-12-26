@@ -27,7 +27,8 @@ on:
 permissions:
   contents: write # push the release branch
   pull-requests: write # open the release pull request
-  actions: write # start CI on the release branch
+  actions: write # start CI and the release checks on the release branch
+  issues: read # the nightly block lists open `nightly` issues
 
 concurrency:
   group: prepare-release
@@ -45,6 +46,20 @@ jobs:
         with:
           ref: ${{ inputs.from }}
           fetch-depth: 0 # full history and tags, for the changelog
+
+      # A red nightly opens an issue labelled `nightly`, and blocks the next
+      # release until it is fixed (RELEASING.md, "Release checks (layer 3)").
+      - name: No open nightly issue
+        run: |
+          set -euo pipefail
+          open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
+            --json number,title,url --jq '.[] | "#\(.number) \(.title) \(.url)"')"
+          if [ -n "$open" ]; then
+            echo "::error::A red nightly blocks the release. Open issues labelled nightly:"
+            echo "$open"
+            exit 1
+          fi
+          echo "No open issue is labelled nightly."
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -170,4 +185,17 @@ jobs:
           # master) has no Parity to start.
           if ! gh workflow run parity.yml --ref "$branch"; then
             echo "::warning::Could not start Parity on $branch: start it by hand."
+          fi
+          # Layer 3 (e2e, soaks, installers on Linux, Windows and macOS, and
+          # the nightly block again), the same way. A branch cut before
+          # release-checks.yml existed has none to start.
+          # The dispatch needs release-checks.yml on the default branch too;
+          # until it is there, it fails, and the release checks are started
+          # by hand.
+          if [ -f .github/workflows/release-checks.yml ]; then
+            if ! gh workflow run release-checks.yml --ref "$branch" -f ref="$branch"; then
+              echo "::warning::Could not start Release checks on $branch: start it by hand."
+            fi
+          else
+            echo "::warning::$branch has no release-checks.yml: it predates the release checks."
           fi

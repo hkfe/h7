@@ -18,7 +18,7 @@ tools/plugin-toolchain/** text eol=lf
 *.luau text eol=lf
 # Signed bytes: the signatures cover them byte for byte.
 qa/fixtures/signed-index/** -text
-# Generator fixtures, golden outputs and the format's JSON Schema are compared byte for byte.
+# Generator fixtures and the format's JSON Schema are compared byte for byte.
 server/services/gen/tests/** text eol=lf
 server/services/schema/schema.json text eol=lf
 server/services/schema/fields.lock text eol=lf
@@ -28,3 +28,10 @@ sdk/ts/src/gen/** text eol=lf
 sdk/ts/scripts/*.sh text eol=lf
 # The TUI's devbox script runs on Linux: a CRLF line breaks `set -euo pipefail`.
 clients/tui/scripts/*.sh text eol=lf
+# Backend manifest fixtures: tests edit them with LF-only patterns.
+server/backends/contract/tests/fixtures/manifest/** text eol=lf
+server/*/tests/golden/** text eol=lf
+# Bench and sanitizer tooling runs on the nightly-deep Linux runner: a CRLF
+# line breaks bash and the tests.
+bench/** text eol=lf
+devtools/sanitizers/** text eol=lf

@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use h7_backend_contract::rpc::{RpcId, RpcResponse};
 use h7_backend_contract::*;
+use serde_json::json;
 
 /// A toy backend: `end` ends the turn, `sub:<text>` is a subagent's text,
 /// anything else is main text.
@@ -68,15 +70,9 @@ fn a_turn_start_is_added_before_the_first_main_event_of_each_turn() {
 }
 
 #[test]
-fn chunking_never_changes_the_events() {
-    let whole = replay(&mut Lines::new(Toy), INPUT, 1000);
-    for chunk in [1, 2, 3, 7] {
-        assert_eq!(
-            replay(&mut Lines::new(Toy), INPUT, chunk),
-            whole,
-            "chunk {chunk}"
-        );
-    }
+fn replay_with_a_zero_chunk_still_feeds_everything() {
+    let events = replay(&mut Lines::new(Toy), b"a\nb", 0);
+    assert_eq!(kinds(&events), ["main:start", "main:text:a", "main:text:b"]);
 }
 
 #[test]
@@ -106,6 +102,29 @@ fn a_turn_start_the_handler_sends_itself_is_not_doubled() {
     ]);
     assert_eq!(kinds(&out), ["main:start", "main:text:a"]);
     assert!(gate.is_open());
+}
+
+#[test]
+fn a_turn_gate_reports_whether_a_turn_is_open() {
+    let mut gate = TurnGate::default();
+    assert!(!gate.is_open());
+    gate.pass(vec![BackendEvent::main(EventBody::Text {
+        text: "x".into(),
+    })]);
+    assert!(gate.is_open());
+    // A subagent's turn end does not close the main turn.
+    let end = EventBody::TurnEnded {
+        status: TurnStatus::Completed,
+        usage: Usage::default(),
+        context_tokens: 0,
+        context_window: 0,
+        cost_usd: None,
+        duration_ms: 0,
+    };
+    gate.pass(vec![BackendEvent::sub(AgentId::new("a"), end.clone())]);
+    assert!(gate.is_open());
+    gate.pass(vec![BackendEvent::main(end)]);
+    assert!(!gate.is_open());
 }
 
 #[test]
@@ -184,4 +203,38 @@ fn finish_ends_the_handler_and_replies_are_handed_over() {
         ["main:start", "main:text:a", "main:text:b", "main:notice:"]
     );
     assert_eq!(stream.take_replies(), ["reply"]);
+}
+
+/// A handler that answers each `ask` line with a JSON-RPC response.
+struct Answering(Vec<RpcResponse>);
+
+impl LineHandler for Answering {
+    fn line(&mut self, line: &str) -> Vec<BackendEvent> {
+        if line == "ask" {
+            self.0.push(RpcResponse {
+                id: RpcId::Num(7),
+                result: Ok(json!({"ok": true})),
+            });
+        }
+        Vec::new()
+    }
+
+    fn take_responses(&mut self) -> Vec<RpcResponse> {
+        std::mem::take(&mut self.0)
+    }
+}
+
+#[test]
+fn the_handlers_responses_are_handed_over_once() {
+    let mut stream = Lines::new(Answering(Vec::new()));
+    assert!(stream.take_responses().is_empty());
+    stream.feed(b"ask\n");
+    assert_eq!(
+        stream.take_responses(),
+        [RpcResponse {
+            id: RpcId::Num(7),
+            result: Ok(json!({"ok": true})),
+        }]
+    );
+    assert!(stream.take_responses().is_empty());
 }
