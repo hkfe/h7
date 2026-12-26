@@ -2,14 +2,16 @@
 
 use std::sync::Arc;
 
+use h7_identity::Level;
 use h7_kernel::Address;
 use h7_services_api::pb::{search as s, thread as t};
-use h7_services_api::registry;
-use h7_services_host::follow::Follower;
+use h7_services_api::{registry, rt};
+use h7_services_host::follow::{FollowError, FollowSink, Follower};
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted, check_requires};
-use h7_store::Store;
+use h7_store::frame::StoredEntry;
 use h7_store::log::NewEntry;
+use h7_store::store::Store;
 use h7_svc_search::{MAX_TEXT, Search, SearchSink, text_of};
 use prost::Message;
 
@@ -146,7 +148,7 @@ fn only_readable_kinds_have_text() {
 async fn finds_what_threads_said_and_reindexes() {
     let env = TestEnv::new();
     let (store, follower, svc) = setup(&env);
-    let thread = env.addr("thread/1");
+    let thread = env.addr("thread/t1");
     append(
         &store,
         &thread,
@@ -182,7 +184,8 @@ async fn finds_what_threads_said_and_reindexes() {
     )
     .unwrap();
     assert_eq!(r.threads, 1);
-    follower.step().await.unwrap();
+    assert_eq!(follower.position(&thread).unwrap().0, 0, "reindex resets");
+    assert_eq!(follower.step().await.unwrap(), 2, "reindex re-feeds");
     let again = query(&svc, &ctx, q).await.unwrap();
     assert_eq!(again.len(), 2, "reindexing does not duplicate");
 }
@@ -191,7 +194,7 @@ async fn finds_what_threads_said_and_reindexes() {
 async fn reindex_of_one_thread_is_checked() {
     let env = TestEnv::new();
     let (store, follower, svc) = setup(&env);
-    let thread = env.addr("thread/1");
+    let thread = env.addr("thread/t1");
     said(&store, &thread, "a parser").await;
     follower.appended(&thread);
     follower.step().await.unwrap();
@@ -206,6 +209,7 @@ async fn reindex_of_one_thread_is_checked() {
         .await
         .unwrap();
     assert_eq!(s::ReindexReply::decode(r.as_slice()).unwrap().threads, 1);
+    assert_eq!(follower.position(&thread).unwrap().0, 0, "reindex resets");
     let code = |r: Result<Vec<u8>, h7_services_api::rt::ServiceError>| r.unwrap_err().code;
     assert_eq!(
         code(unary(svc.dispatch(&admin, "reindex", &reindex("nope"))).await),
@@ -220,7 +224,7 @@ async fn reindex_of_one_thread_is_checked() {
         code(unary(svc.dispatch(&admin, "reindex", &reindex(&not_thread))).await),
         "h7/bad_argument"
     );
-    follower.step().await.unwrap();
+    assert_eq!(follower.step().await.unwrap(), 1, "reindex re-feeds");
     let ctx = env.i1(&["search:query"]);
     assert_eq!(
         query(&svc, &ctx, find("parser", None, None))
@@ -244,7 +248,8 @@ async fn query_is_scoped_to_one_thread_and_its_node() {
     follower.appended(&one);
     follower.appended(&two);
     follower.step().await.unwrap();
-    let ctx = env.i1(&["search:query"]);
+    // Node-wide search is for I0 callers (see `i1_sees_only_its_own_thread`).
+    let ctx = env.i0(&["search:query"]);
 
     let all = query(&svc, &ctx, find("needle", None, None)).await.unwrap();
     assert_eq!(all.len(), 20, "unset limit means 20");
@@ -255,7 +260,7 @@ async fn query_is_scoped_to_one_thread_and_its_node() {
     let wide = query(&svc, &ctx, find("needle", None, Some(5000)))
         .await
         .unwrap();
-    assert_eq!(wide.len(), 26, "every hit, the cap is 200");
+    assert_eq!(wide.len(), 26, "every hit, under the cap");
     let three = query(&svc, &ctx, find("needle", None, Some(3)))
         .await
         .unwrap();
@@ -273,6 +278,7 @@ async fn query_is_scoped_to_one_thread_and_its_node() {
     let still_two = query(&svc, &ctx, find(&escape, Some(&two.to_string()), None))
         .await
         .unwrap();
+    assert_eq!(still_two.len(), 1);
     assert!(still_two.iter().all(|h| h.thread == two.to_string()));
 
     assert_eq!(
@@ -309,7 +315,7 @@ async fn query_is_scoped_to_one_thread_and_its_node() {
 async fn created_and_renamed_titles_are_found() {
     let env = TestEnv::new();
     let (store, follower, svc) = setup(&env);
-    let thread = env.addr("thread/1");
+    let thread = env.addr("thread/t1");
     let created = t::CreatedEvent {
         title: Some("Tokenizer cleanup".into()),
         backend: "claude".into(),
@@ -360,7 +366,7 @@ async fn created_and_renamed_titles_are_found() {
 async fn rounds_with_nothing_searchable_still_finish() {
     let env = TestEnv::new();
     let (store, follower, svc) = setup(&env);
-    let thread = env.addr("thread/1");
+    let thread = env.addr("thread/t1");
     append(&store, &thread, "thread.turn_started", Vec::new()).await;
     follower.appended(&thread);
     follower.step().await.unwrap();
@@ -394,4 +400,129 @@ async fn reindex_needs_admin_at_i0() {
         check_requires(&query.requires, admin.limits(), admin.runs_as()).is_err(),
         "query needs search:query"
     );
+}
+
+/// Forwards to a [`SearchSink`] under another name, so a second follower
+/// re-feeds entries the first already indexed: the at-least-once replay a
+/// crash between `done` and the position save causes.
+struct Replay(Arc<SearchSink>);
+
+impl FollowSink for Replay {
+    fn name(&self) -> &'static str {
+        "replay"
+    }
+
+    fn entries<'a>(
+        &'a self,
+        thread: &'a Address,
+        entries: &'a [StoredEntry],
+    ) -> rt::BoxFuture<'a, Result<(), FollowError>> {
+        self.0.entries(thread, entries)
+    }
+
+    fn reset<'a>(&'a self, thread: &'a Address) -> rt::BoxFuture<'a, Result<(), FollowError>> {
+        self.0.reset(thread)
+    }
+
+    fn done<'a>(&'a self) -> rt::BoxFuture<'a, Result<(), FollowError>> {
+        self.0.done()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replayed_rounds_do_not_double_hits() {
+    let env = TestEnv::new();
+    let (store, follower, svc) = setup(&env);
+    let thread = env.addr("thread/t1");
+    for i in 0..25 {
+        said(&store, &thread, &format!("needle number {i}")).await;
+    }
+    follower.appended(&thread);
+    assert_eq!(follower.step().await.unwrap(), 25);
+    let replay = Follower::new(
+        env.node.clone(),
+        store.clone(),
+        Arc::new(Replay(SearchSink::new(store.clone()))),
+    );
+    replay.appended(&thread);
+    assert_eq!(replay.step().await.unwrap(), 25, "every entry indexed again");
+    let ctx = env.i1(&["search:query"]);
+    let seqs = |hits: &[s::Hit]| {
+        let mut seqs: Vec<u64> = hits.iter().map(|h| h.seq).collect();
+        seqs.sort_unstable();
+        seqs
+    };
+    let all = query(&svc, &ctx, find("needle", None, Some(200)))
+        .await
+        .unwrap();
+    assert_eq!(seqs(&all), (1..=25).collect::<Vec<u64>>());
+    let some = query(&svc, &ctx, find("needle", None, None)).await.unwrap();
+    let mut distinct = seqs(&some);
+    distinct.dedup();
+    assert_eq!(distinct.len(), 20, "the limit counts distinct hits");
+    let one = query(&svc, &ctx, find("needle", Some(&thread.to_string()), Some(200)))
+        .await
+        .unwrap();
+    assert_eq!(one.len(), 25);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1_sees_only_its_own_thread() {
+    let env = TestEnv::new();
+    let (store, follower, svc) = setup(&env);
+    let own = env.addr("thread/t1");
+    let child = env.addr("thread/t1/agent/2");
+    let other = env.addr("thread/2");
+    said(&store, &own, "a needle here").await;
+    said(&store, &child, "a needle in the agent").await;
+    for i in 0..30 {
+        said(&store, &other, &format!("needle needle needle {i}")).await;
+    }
+    for t in [&own, &child, &other] {
+        follower.appended(t);
+    }
+    follower.step().await.unwrap();
+    let threads = |hits: &[s::Hit]| {
+        let mut threads: Vec<String> = hits.iter().map(|h| h.thread.clone()).collect();
+        threads.sort_unstable();
+        threads
+    };
+    let mine = [own.to_string(), child.to_string()];
+
+    let i1 = env.i1(&["search:query"]);
+    let hits = query(&svc, &i1, find("needle", None, Some(200)))
+        .await
+        .unwrap();
+    assert_eq!(threads(&hits), mine, "no hits from thread/2");
+    // Other threads' hits do not use up the limit.
+    let two = query(&svc, &i1, find("needle", None, Some(2)))
+        .await
+        .unwrap();
+    assert_eq!(threads(&two), mine);
+    assert_eq!(
+        query(&svc, &i1, find("needle", Some(&other.to_string()), None))
+            .await
+            .unwrap_err(),
+        "h7/denied"
+    );
+    let in_child = query(&svc, &i1, find("needle", Some(&child.to_string()), None))
+        .await
+        .unwrap();
+    assert_eq!(threads(&in_child), [child.to_string()]);
+
+    // An agent of thread/t1 searches all of thread/t1.
+    let agent = env.ctx(
+        "thread/t1/agent/2",
+        env.limits(Level::I1, &["search:query"], false),
+    );
+    let hits = query(&svc, &agent, find("needle", None, Some(200)))
+        .await
+        .unwrap();
+    assert_eq!(threads(&hits), mine);
+
+    let i0 = env.i0(&["search:query"]);
+    let hits = query(&svc, &i0, find("needle", None, Some(200)))
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 32, "I0 searches the whole node");
 }

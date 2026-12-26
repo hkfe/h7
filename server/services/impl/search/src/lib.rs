@@ -4,9 +4,15 @@
 //!
 //! Indexed kinds: `thread.user_message` and `thread.text` (their text),
 //! `thread.tool_result` (its output, cut to [`MAX_TEXT`] bytes),
-//! `thread.created` and `thread.renamed` (the title). A caller sees hits only
-//! from threads under its own node.
+//! `thread.created` and `thread.renamed` (the title). An I0 caller sees hits
+//! from every thread on its node; any other caller only from its own thread
+//! subtree (see [`scope_of`]).
+//!
+//! The follower delivers at least once (it saves positions after `done`), so
+//! a replayed round can index an entry twice; `search.query` drops repeated
+//! (thread, seq) hits until the store can replace a thread's docs from a seq.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -17,10 +23,11 @@ use h7_services_api::rt;
 use h7_services_api::search::{self, SearchService};
 use h7_services_host::follow::{FollowError, FollowSink, Follower};
 use h7_services_host::{CallCtx, Hosted, bad_argument, denied};
-use h7_store::Store;
+use h7_identity::Level;
 use h7_store::error::StoreError;
 use h7_store::frame::StoredEntry;
-use h7_store::search::SearchDoc;
+use h7_store::search::{SearchDoc, SearchHit};
+use h7_store::store::Store;
 use prost::Message;
 
 /// The most bytes of one entry's text that go into the index.
@@ -30,6 +37,9 @@ pub const MAX_TEXT: usize = 4096;
 const DEFAULT_LIMIT: u32 = 20;
 /// The most hits one query returns.
 const MAX_LIMIT: u32 = 200;
+/// The most hits one query asks the store for while it drops repeats and
+/// hits outside the caller's scope.
+const MAX_FETCH: usize = 2_000;
 
 /// Address kinds that have a thread log (the same as `HostClassify`).
 const THREAD_KINDS: [&str; 3] = ["thread", "agent", "workflow"];
@@ -158,10 +168,54 @@ impl Search {
     }
 }
 
-fn failed(why: impl ToString) -> SearchError {
-    SearchError::SearchFailed {
-        why: why.to_string(),
+/// `h7/search_failed` with only an error code: the detail (paths under the
+/// H7 home, tantivy and redb text) goes to the log, not to the caller.
+fn failed(code: &str, detail: &dyn std::fmt::Display) -> SearchError {
+    tracing::warn!(code, %detail, "search failed");
+    SearchError::SearchFailed { why: code.into() }
+}
+
+fn store_failed(e: StoreError) -> SearchError {
+    failed(e.code(), &e)
+}
+
+fn follow_failed(e: FollowError) -> SearchError {
+    failed(e.code(), &e)
+}
+
+fn task_failed(e: tokio::task::JoinError) -> SearchError {
+    failed("h7/internal", &e)
+}
+
+/// Hits a query returns: unset or 0 means [`DEFAULT_LIMIT`], at most
+/// [`MAX_LIMIT`].
+fn limit_of(limit: Option<u32>) -> usize {
+    let limit = match limit.unwrap_or(0) {
+        0 => DEFAULT_LIMIT,
+        n => n.min(MAX_LIMIT),
+    };
+    usize::try_from(limit).unwrap_or(usize::MAX)
+}
+
+/// The threads a caller may search: the whole node at I0; else the subtree
+/// of the outermost thread, agent or workflow in its own address (an agent
+/// of `thread/t1` searches all of `thread/t1`), or only its own address when
+/// it has none. Fails closed until the owner settles I1 search scope.
+pub fn scope_of(caller: &Address, runs_as: Level, node: &Address) -> Address {
+    if runs_as == Level::I0 {
+        return node.clone();
     }
+    let mut at = caller.node_address();
+    for (kind, id) in caller.pairs() {
+        at = match at.child(kind, id) {
+            Ok(a) => a,
+            Err(_) => return caller.clone(),
+        };
+        if THREAD_KINDS.contains(&kind) {
+            return at;
+        }
+    }
+    caller.clone()
 }
 
 /// `thread` parsed, and on the caller's node.
@@ -177,6 +231,46 @@ fn own(ctx: &CallCtx, thread: &str) -> Result<Address, SearchError> {
     Ok(addr)
 }
 
+/// Up to `limit` hits within `scope`, each (thread, seq) once. Asks the
+/// store for more while repeats or out-of-scope hits leave it short, up to
+/// [`MAX_FETCH`].
+async fn scoped_hits(
+    store: &Arc<Store>,
+    text: String,
+    thread: Option<String>,
+    scope: &Address,
+    limit: usize,
+) -> Result<Vec<SearchHit>, SearchError> {
+    let text = Arc::new(text);
+    let thread = Arc::new(thread);
+    let mut fetch = limit.min(MAX_FETCH);
+    loop {
+        let (st, tx, th) = (Arc::clone(store), Arc::clone(&text), Arc::clone(&thread));
+        let raw = tokio::task::spawn_blocking(move || {
+            st.search().search(&tx, th.as_deref(), fetch)
+        })
+        .await
+        .map_err(task_failed)?
+        .map_err(store_failed)?;
+        let exhausted = raw.len() < fetch;
+        let mut seen = HashSet::new();
+        let kept: Vec<SearchHit> = raw
+            .into_iter()
+            .filter(|h| {
+                h.thread
+                    .parse::<Address>()
+                    .is_ok_and(|a| a.is_within(scope))
+            })
+            .filter(|h| seen.insert((h.thread.clone(), h.seq)))
+            .take(limit)
+            .collect();
+        if kept.len() >= limit || exhausted || fetch >= MAX_FETCH {
+            return Ok(kept);
+        }
+        fetch = fetch.saturating_mul(4).min(MAX_FETCH);
+    }
+}
+
 fn is_thread(addr: &Address) -> bool {
     addr.kind().is_some_and(|k| THREAD_KINDS.contains(&k))
 }
@@ -188,34 +282,25 @@ impl SearchService<CallCtx> for Search {
         req: s::QueryRequest,
     ) -> rt::BoxFuture<'a, Result<s::QueryReply, SearchError>> {
         Box::pin(async move {
-            // The store filters by the thread term, so query text cannot widen it.
-            let thread = req
-                .thread
-                .as_deref()
-                .map(|thread| own(ctx, thread))
-                .transpose()?
-                .map(|a| a.to_string());
-            let limit = match req.limit.unwrap_or(0) {
-                0 => DEFAULT_LIMIT,
-                n => n.min(MAX_LIMIT),
+            let scope = scope_of(ctx.caller(), ctx.runs_as(), &ctx.node());
+            // The store filters by the thread term, so query text cannot
+            // widen it; hits are also kept to the caller's scope.
+            let thread = match req.thread.as_deref() {
+                Some(thread) => {
+                    let addr = own(ctx, thread)?;
+                    if !addr.is_within(&scope) {
+                        return Err(SearchError::Other(denied(format!(
+                            "{addr} is outside {scope}"
+                        ))));
+                    }
+                    Some(addr.to_string())
+                }
+                None => None,
             };
-            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let store = Arc::clone(&self.store);
-            let text = req.text;
-            let hits = tokio::task::spawn_blocking(move || {
-                store.search().search(&text, thread.as_deref(), limit)
-            })
-            .await
-            .map_err(failed)?
-            .map_err(failed)?;
-            let node = ctx.node();
-            let hits = hits
+            let limit = limit_of(req.limit);
+            let hits = scoped_hits(&self.store, req.text, thread, &scope, limit)
+                .await?
                 .into_iter()
-                .filter(|h| {
-                    h.thread
-                        .parse::<Address>()
-                        .is_ok_and(|a| a.is_within(&node))
-                })
                 .map(|h| s::Hit {
                     thread: h.thread,
                     seq: h.seq,
@@ -227,6 +312,11 @@ impl SearchService<CallCtx> for Search {
         })
     }
 
+    /// Resets threads one by one (a tantivy delete and a redb write each),
+    /// so on a node with thousands of threads it can outlast the host's
+    /// call timeout: the caller sees `h7/svc_call_timeout`, the threads reset
+    /// so far are re-fed, the rest keep their docs. Batch once the follower
+    /// offers a batch reset.
     fn reindex<'a>(
         &'a self,
         ctx: &'a CallCtx,
@@ -247,7 +337,12 @@ impl SearchService<CallCtx> for Search {
                     // From the log files, not the thread index: index rows
                     // trail appends by the sync window.
                     let node = ctx.node();
-                    let heads = self.store.logs().durable_heads().await.map_err(failed)?;
+                    let heads = self
+                        .store
+                        .logs()
+                        .durable_heads()
+                        .await
+                        .map_err(store_failed)?;
                     heads
                         .into_iter()
                         .map(|h| h.address)
@@ -256,7 +351,7 @@ impl SearchService<CallCtx> for Search {
                 }
             };
             for thread in &threads {
-                self.follower.reset(thread).await.map_err(failed)?;
+                self.follower.reset(thread).await.map_err(follow_failed)?;
             }
             Ok(s::ReindexReply {
                 threads: u32::try_from(threads.len()).unwrap_or(u32::MAX),
@@ -291,6 +386,31 @@ mod tests {
         assert_eq!(cut("a".repeat(MAX_TEXT + 1)).len(), MAX_TEXT);
         let s = cut(format!("{}é", "a".repeat(MAX_TEXT - 1)));
         assert_eq!(s.len(), MAX_TEXT - 1);
+    }
+
+    #[test]
+    fn limits_default_and_cap() {
+        assert_eq!(limit_of(None), 20);
+        assert_eq!(limit_of(Some(0)), 20);
+        assert_eq!(limit_of(Some(3)), 3);
+        assert_eq!(limit_of(Some(200)), 200);
+        assert_eq!(limit_of(Some(5000)), 200);
+        assert_eq!(limit_of(Some(u32::MAX)), 200);
+    }
+
+    #[test]
+    fn scope_is_the_node_at_i0_else_the_callers_thread() {
+        let a = |s: &str| s.parse::<Address>().unwrap();
+        let node = a("h7://you/laptop");
+        let t1 = a("h7://you/laptop/thread/t1");
+        let agent = a("h7://you/laptop/thread/t1/agent/2");
+        assert_eq!(scope_of(&agent, Level::I0, &node), node);
+        assert_eq!(scope_of(&t1, Level::I1, &node), t1);
+        assert_eq!(scope_of(&agent, Level::I1, &node), t1);
+        let plugin_agent = a("h7://you/laptop/plugin/notes/agent/2");
+        assert_eq!(scope_of(&plugin_agent, Level::I1, &node), plugin_agent);
+        let plugin = a("h7://you/laptop/plugin/notes");
+        assert_eq!(scope_of(&plugin, Level::I2, &node), plugin);
     }
 
     #[test]
