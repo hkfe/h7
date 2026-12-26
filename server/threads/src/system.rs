@@ -26,10 +26,10 @@ use crate::ThreadError;
 use crate::actor::{ThreadDeps, ThreadFactory, thread_pattern};
 use crate::approval::kept::{ApprovalsConfig, KeptRules};
 use crate::codes;
-use crate::grants::NodeGrants;
+use crate::grants::{GRANT_DAYS, NodeGrants, RENEW_WITHIN_SECS};
 use crate::keeper::{
-    Keeper, KeeperActions, KeeperConfig, KeeperHandle, KeeperTask, KernelActions, MemoryProbe,
-    limits_address,
+    GrantSource, Keeper, KeeperActions, KeeperConfig, KeeperHandle, KeeperTask, KernelActions,
+    MemoryProbe, limits_address,
 };
 use crate::msg::{CreateThread, ThreadMsg, ThreadReply};
 use crate::signals::AppendHook;
@@ -131,6 +131,97 @@ pub fn system_grant(
     Ok(Grant::Token(Bytes::from(issued.token.as_bytes().to_vec())))
 }
 
+const DAY_SECS: u64 = 86_400;
+
+fn wall_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// The system caller's grant (spec 8, Decision 5), renewed before it
+/// expires: the system runs longer than one token lives. A token with
+/// `RENEW_WITHIN_SECS` or less left is issued again for
+/// `caller_address(home)`, with the same scope and `expires_at` moved to
+/// `now + GRANT_DAYS` days. The keeper's letters use the same source.
+pub struct SystemGrant {
+    grants: Arc<NodeGrants>,
+    holder: Address,
+    limits: Limits,
+    clock: fn() -> u64,
+    current: Mutex<Option<(Grant, u64)>>,
+}
+
+impl SystemGrant {
+    /// Issues the first token at once, so a bad key or limits fail here.
+    pub fn new(
+        grants: Arc<NodeGrants>,
+        home: &Address,
+        limits: Limits,
+    ) -> Result<SystemGrant, SystemError> {
+        let holder = caller_address(home)?;
+        let source = SystemGrant {
+            grants,
+            holder,
+            limits,
+            clock: wall_secs,
+            current: Mutex::new(None),
+        };
+        source.refresh()?;
+        Ok(source)
+    }
+
+    /// The clock in seconds; give it the same clock as the `NodeGrants`.
+    pub fn with_clock(mut self, now_secs: fn() -> u64) -> SystemGrant {
+        self.clock = now_secs;
+        *self
+            .current
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        self
+    }
+
+    /// The current token, issued again when it is near its expiry.
+    pub fn refresh(&self) -> Result<Grant, SystemError> {
+        let now = (self.clock)();
+        let renew_by = now.saturating_add(RENEW_WITHIN_SECS);
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((grant, expires_at)) = current.as_ref()
+            && *expires_at > renew_by
+        {
+            return Ok(grant.clone());
+        }
+        let mut limits = self.limits.clone();
+        if limits.expires_at <= renew_by {
+            limits.expires_at = now.saturating_add(GRANT_DAYS * DAY_SECS);
+        }
+        let issued = self.grants.issue(&self.holder, &limits)?;
+        let grant = Grant::Token(Bytes::from(issued.token.as_bytes().to_vec()));
+        *current = Some((grant.clone(), issued.verified.effective.expires_at));
+        Ok(grant)
+    }
+}
+
+impl GrantSource for SystemGrant {
+    fn grant(&self) -> Grant {
+        match self.refresh() {
+            Ok(grant) => grant,
+            Err(e) => {
+                // The old token (or none) goes out, so the Warden refuses
+                // with its own code and the caller sees the refusal.
+                tracing::warn!(holder = %self.holder, error = %e, "the system grant was not renewed");
+                self.current
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .map(|(grant, _)| grant.clone())
+                    .unwrap_or(Grant::None)
+            }
+        }
+    }
+}
+
 type Waiting = Arc<Mutex<HashMap<MsgId, oneshot::Sender<Body>>>>;
 
 /// Calls from the server itself: replies come back to `me` and are matched
@@ -199,7 +290,8 @@ impl Caller {
 
     /// Sends `body` as a call and waits for its reply. A busy mailbox is
     /// waited out (spec 10.1); a refusal keeps its code; no route, a stopped
-    /// kernel or no reply within `timeout` is `NoReply`.
+    /// kernel or no reply within `timeout` is `NoReply`. One deadline
+    /// covers the whole call: waiting out a busy mailbox counts too.
     pub async fn call(
         &self,
         to: &Address,
@@ -214,20 +306,21 @@ impl Caller {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(id, tx);
-        if let Err(e) = self.router.send_waiting(env).await {
-            self.forget(&id);
-            return Err(match e {
+        let no_reply = || SystemError::NoReply { to: to.clone() };
+        let call = async {
+            self.router.send_waiting(env).await.map_err(|e| match e {
                 SendError::Refused { code, message } => SystemError::Refused { code, message },
-                _ => SystemError::NoReply { to: to.clone() },
-            });
+                _ => no_reply(),
+            })?;
+            rx.await.map_err(|_| no_reply())
+        };
+        let outcome = tokio::time::timeout(timeout, call)
+            .await
+            .unwrap_or_else(|_| Err(no_reply()));
+        if outcome.is_err() {
+            self.forget(&id);
         }
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(body)) => Ok(body),
-            _ => {
-                self.forget(&id);
-                Err(SystemError::NoReply { to: to.clone() })
-            }
-        }
+        outcome
     }
 
     fn forget(&self, id: &MsgId) {
@@ -240,21 +333,35 @@ impl Caller {
 
 /// `limits/main`'s inbox: the keeper's letters are calls (so the Warden
 /// admits them), and their replies land here and are dropped. Delivering
-/// them closes each call in the Warden's table of open calls.
-struct DropReplies;
+/// them closes each call in the Warden's table of open calls. A call to
+/// `limits/main` gets a coded refusal, so its sender does not wait out
+/// its whole timeout.
+struct LimitsInbox(Address);
 
-impl Behaviour for DropReplies {
+impl Behaviour for LimitsInbox {
     fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async { Ok(()) })
     }
 
     fn handle<'a>(
         &'a mut self,
-        _ctx: &'a Ctx,
+        ctx: &'a Ctx,
         letter: Letter,
     ) -> BoxFuture<'a, Result<(), ActorFault>> {
-        if letter.kind != Kind::Reply {
-            tracing::debug!(from = %letter.from, kind = ?letter.kind, "letter to limits/main dropped");
+        match letter.kind {
+            Kind::Reply => {}
+            Kind::Call => {
+                let e = ThreadError::BadMessage {
+                    addr: self.0.clone(),
+                    what: "limits/main takes no letters",
+                };
+                if let Err(err) = ctx.reply(&letter, Body::local(ThreadReply::failed(&e))) {
+                    tracing::warn!(addr = %self.0, error = %err, "reply not delivered");
+                }
+            }
+            _ => {
+                tracing::debug!(from = %letter.from, kind = ?letter.kind, "letter to limits/main dropped")
+            }
         }
         Box::pin(async { Ok(()) })
     }
@@ -284,8 +391,10 @@ pub struct SystemConfig {
     pub limits: h7_config::Limits,
     pub keeper: KeeperConfig,
     /// The system's own grant for creates, keeper letters and placement
-    /// calls (`system_grant`); a `Create` without a verified grant is refused.
-    pub grant: Grant,
+    /// calls, asked at every send (`SystemGrant` renews it; a fixed
+    /// `system_grant` token also works for short runs). A `Create` without
+    /// a verified grant is refused.
+    pub grant: Arc<dyn GrantSource>,
     pub call_timeout: Duration,
     /// `[approvals]` (Decision 16): config rules and the prompt timeout.
     pub approvals: ApprovalsConfig,
@@ -296,9 +405,10 @@ pub struct ThreadSystem {
     home: Address,
     keeper: KeeperHandle,
     caller: Caller,
-    grant: Grant,
+    grant: Arc<dyn GrantSource>,
     timeout: Duration,
-    keeper_task: KeeperTask,
+    /// `None` only after `shutdown` took it.
+    keeper_task: Option<KeeperTask>,
 }
 
 impl ThreadSystem {
@@ -340,7 +450,7 @@ impl ThreadSystem {
         // Set once, here: the cell is new.
         let _ = late.0.set(handle.clone());
         let limits_inbox: Arc<dyn Factory> =
-            Arc::new(|_a: &Address| -> Box<dyn Behaviour> { Box::new(DropReplies) });
+            Arc::new(|a: &Address| -> Box<dyn Behaviour> { Box::new(LimitsInbox(a.clone())) });
         kernel.register(AddrPattern::exact(&limits_address(&home)), limits_inbox);
 
         // [approvals]: each bad spec, and a rules file that cannot be read,
@@ -381,7 +491,7 @@ impl ThreadSystem {
             caller,
             grant: cfg.grant,
             timeout: cfg.call_timeout,
-            keeper_task,
+            keeper_task: Some(keeper_task),
         })
     }
 
@@ -397,7 +507,7 @@ impl ThreadSystem {
         let to = placement_address(&self.home);
         let body = self
             .caller
-            .call(&to, Body::local(msg), self.grant.clone(), self.timeout)
+            .call(&to, Body::local(msg), self.grant.grant(), self.timeout)
             .await?;
         body.take::<PlacementReply>()
             .map_err(|_| SystemError::bad_reply(&to, "not a placement reply"))
@@ -405,13 +515,16 @@ impl ThreadSystem {
 
     /// Places the thread (home unless `node` names another node; another
     /// node is `h7/placement_remote` in 0.6.0), then creates it at
-    /// `<node>/thread/<id>`.
+    /// `<node>/thread/<id>`. A bad `id` is refused before any letter.
     pub async fn create(
         &self,
         node: Option<String>,
         id: &str,
         msg: CreateThread,
     ) -> Result<Address, SystemError> {
+        if self.home.child("thread", id).is_err() {
+            return Err(SystemError::bad_reply(&self.home, "not a valid thread id"));
+        }
         let req = PlaceRequest {
             node,
             backend: msg.backend.clone(),
@@ -441,7 +554,7 @@ impl ThreadSystem {
     pub async fn call(&self, thread: &Address, msg: ThreadMsg) -> Result<ThreadReply, SystemError> {
         let body = self
             .caller
-            .call(thread, Body::local(msg), self.grant.clone(), self.timeout)
+            .call(thread, Body::local(msg), self.grant.grant(), self.timeout)
             .await?;
         body.take::<ThreadReply>()
             .map_err(|_| SystemError::bad_reply(thread, "not a thread reply"))
@@ -451,7 +564,20 @@ impl ThreadSystem {
     /// would only detach its inner task). The kernel stops when the last
     /// `Arc<Kernel>` drops; the keeper's actions hold one, so the keeper
     /// goes first.
-    pub async fn shutdown(self) {
-        self.keeper_task.stop().await;
+    pub async fn shutdown(mut self) {
+        if let Some(task) = self.keeper_task.take() {
+            task.stop().await;
+        }
+    }
+}
+
+/// Dropped without `shutdown` (an error path, a panic): the keeper is told
+/// to stop, so it lets go of the kernel. Without this, the kernel and the
+/// keeper hold each other and run for the rest of the process.
+impl Drop for ThreadSystem {
+    fn drop(&mut self) {
+        if let Some(task) = &self.keeper_task {
+            task.signal();
+        }
     }
 }

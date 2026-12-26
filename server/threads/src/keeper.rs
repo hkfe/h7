@@ -144,6 +144,21 @@ pub trait KeeperActions: Send + Sync + 'static {
     fn advertise(&self, advert: NodeAdvert);
 }
 
+/// Where a sender's grant comes from, asked again at every send. The
+/// thread system's grant is renewed before it expires
+/// (`system::SystemGrant`), so a sender that runs longer than
+/// `grants::GRANT_DAYS` never sends with an expired token.
+pub trait GrantSource: Send + Sync + 'static {
+    fn grant(&self) -> Grant;
+}
+
+/// A fixed token, for tests and senders that live shorter than their grant.
+impl GrantSource for Grant {
+    fn grant(&self) -> Grant {
+        self.clone()
+    }
+}
+
 /// `h7://<owner>/<node>/limits/main`.
 pub fn limits_address(home: &Address) -> Address {
     // "limits" and "main" are valid segments, so this cannot fail; fall
@@ -167,15 +182,20 @@ pub struct KernelActions {
     store: Arc<dyn ActorStore>,
     me: Address,
     placement: Address,
-    grant: Grant,
+    grant: Arc<dyn GrantSource>,
 }
 
 impl KernelActions {
+    /// The caller must register an inbox at `limits_address(&home)` on
+    /// `kernel` (`ThreadSystem::start` does): the replies to the keeper's
+    /// calls go there, and without it each one is a `NoRoute` warning.
+    /// `grant` is asked at every send, so a renewing source keeps the
+    /// keeper's letters admitted past the first token's expiry.
     pub fn new(
         kernel: Arc<Kernel>,
         store: Arc<dyn ActorStore>,
         home: Address,
-        grant: Grant,
+        grant: Arc<dyn GrantSource>,
     ) -> KernelActions {
         KernelActions {
             kernel,
@@ -194,7 +214,7 @@ impl KernelActions {
     /// replaces it, and resends would pile up and land stale, out of order.
     fn send(&self, to: &Address, body: Body, retry: bool) {
         let env = Envelope::new(Kind::Call, self.me.clone(), to.clone(), body)
-            .with_grant(self.grant.clone());
+            .with_grant(self.grant.grant());
         match self.kernel.router().send(env) {
             Ok(()) => {}
             Err(SendError::Busy { .. }) if !retry => {
@@ -696,6 +716,13 @@ pub struct KeeperTask {
 }
 
 impl KeeperTask {
+    /// Tells the keeper to stop without waiting for it (for `Drop`, where
+    /// nothing can be awaited). `stop` is the waiting variant.
+    pub fn signal(&self) {
+        // An error only means the loop already ended and dropped its receiver.
+        let _ = self.stop.send(true);
+    }
+
     pub async fn stop(self) {
         // An error only means the loop already ended and dropped its receiver.
         let _ = self.stop.send(true);

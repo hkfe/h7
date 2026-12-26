@@ -9,14 +9,18 @@
 mod support;
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use h7_config::{Config, Host, Layer};
 use h7_identity::{KeyKind, Keypair, Keyring, TrustedIssuers};
 use h7_kernel::gate::Gate;
-use h7_kernel::store::ActorStore;
-use h7_kernel::{Address, Body, Envelope, Presence};
+use h7_kernel::store::{ActorStore, BoxFuture};
+use h7_kernel::{
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Factory, Kernel,
+    KernelConfig, Letter, Presence,
+};
 use h7_placement::{NodeAdvert, PlacementMsg, PlacementReply};
 use h7_services_api::pb;
 use h7_store::StoreConfig;
@@ -32,7 +36,7 @@ use h7_threads::keeper::{KeeperConfig, MemoryProbe, limits_address};
 use h7_threads::kinds::{limits as limits_kinds, tree};
 use h7_threads::msg::{ChildAsk, Say, SpawnChild, ThreadKind, ThreadMsg, ThreadReply, Tier};
 use h7_threads::signals::{AppendHook, NotifyingStore};
-use h7_threads::system::{SystemConfig, ThreadSystem, caller_address, system_grant};
+use h7_threads::system::{Caller, SystemConfig, SystemGrant, ThreadSystem, caller_address};
 use h7_warden::{Action, Classify, NullAudit, StaticWorkspaces, Warden, WardenConfig, WardenGate};
 use prost::Message;
 use support::{AllowAll, FakeHost, a, create, grants, home, iso, now_secs};
@@ -123,13 +127,24 @@ async fn system(keeper: KeeperConfig) -> Sys {
 }
 
 async fn system_with(keeper: KeeperConfig, warden: bool, approvals: ApprovalsConfig) -> Sys {
+    system_on(keeper, warden, approvals, grants(), now_secs).await
+}
+
+/// `system_with` over the given grants, whose clock is `clock` (the
+/// system grant uses the same clock).
+async fn system_on(
+    keeper: KeeperConfig,
+    warden: bool,
+    approvals: ApprovalsConfig,
+    g: Arc<NodeGrants>,
+    clock: fn() -> u64,
+) -> Sys {
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(StoreConfig::new(dir.path())).unwrap());
     let hook = Arc::new(RecHook::default());
     let logs: Arc<dyn ActorStore> = Arc::new(store.logs().clone());
     let actor_store: Arc<dyn ActorStore> = Arc::new(NotifyingStore::new(logs, hook.clone()));
     let host = Arc::new(FakeHost::new(actor_store.clone()));
-    let g = grants();
     let budgets = Arc::new(LogBudgets::new());
     let mut deps = ThreadDeps::new(store.clone(), dir.path(), g.clone(), host.clone())
         .with_budgets(budgets.clone())
@@ -142,13 +157,15 @@ async fn system_with(keeper: KeeperConfig, warden: bool, approvals: ApprovalsCon
     } else {
         Arc::new(AllowAll)
     };
-    let wide = root_limits("you", None, &iso(), now_secs()).unwrap();
-    let grant = system_grant(&g, &home(), &wide).unwrap();
+    let wide = root_limits("you", None, &iso(), clock()).unwrap();
+    let grant = SystemGrant::new(g.clone(), &home(), wide)
+        .unwrap()
+        .with_clock(clock);
     let cfg = SystemConfig {
         home: home(),
         limits: limits(),
         keeper,
-        grant,
+        grant: Arc::new(grant),
         // Virtual time: a lost reply fails the test after 60 s of the
         // paused clock, which costs no real time.
         call_timeout: Duration::from_secs(60),
@@ -223,6 +240,16 @@ async fn limits_entries(store: &Store) -> Vec<(String, Vec<u8>)> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Every `limits.changed` in `limits/main`, oldest first.
+async fn changed_events(store: &Store) -> Vec<pb::limits::ChangedEvent> {
+    limits_entries(store)
+        .await
+        .iter()
+        .filter(|(kind, _)| kind == limits_kinds::CHANGED)
+        .map(|(_, payload)| pb::limits::ChangedEvent::decode(payload.as_slice()).unwrap())
+        .collect()
 }
 
 async fn tier_of(s: &Sys, t: &Address) -> Option<Tier> {
@@ -313,13 +340,22 @@ async fn a_bad_thread_id_is_refused_before_any_letter() {
         .await
         .unwrap_err();
     assert_eq!(err.code(), codes::THREAD_BAD_MESSAGE);
+    // An unknown node would fail at placement: the id is checked first.
+    let err = s
+        .sys
+        .create(Some("desk".into()), "not/an id", create_msg("x"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), codes::THREAD_BAD_MESSAGE);
     s.sys.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn the_keeper_cools_over_budget_and_tells_clients() {
+    // Every change is recorded at once, so the hot moment shows too.
     let s = system(KeeperConfig {
         budget_bytes: MB,
+        limits_every: Duration::from_millis(1),
         ..quick()
     })
     .await;
@@ -329,11 +365,12 @@ async fn the_keeper_cools_over_budget_and_tells_clients() {
         tier_of(&s, &t).await == Some(Tier::Warm)
     })
     .await;
-    until("limits.changed", async || {
-        limits_entries(&s.store)
-            .await
-            .iter()
-            .any(|(kind, _)| kind == limits_kinds::CHANGED)
+    // Clients saw the thread hot, then the cool: the last numbers show it warm.
+    until("limits.changed after the cool", async || {
+        let all = changed_events(&s.store).await;
+        let was_hot = all.iter().any(|e| e.hot == 1);
+        let last = all.last().map(|e| (e.hot, e.warm));
+        was_hot && last == Some((0, 1))
     })
     .await;
     let mut ads = None;
@@ -509,4 +546,147 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
+}
+
+/// Clocks the tests move, one per test (tests run in parallel).
+static CLOCK: AtomicU64 = AtomicU64::new(0);
+static SYSTEM_CLOCK: AtomicU64 = AtomicU64::new(0);
+
+fn moved_clock() -> u64 {
+    CLOCK.load(Ordering::SeqCst)
+}
+
+fn system_clock() -> u64 {
+    SYSTEM_CLOCK.load(Ordering::SeqCst)
+}
+
+fn grants_on(clock: fn() -> u64) -> Arc<NodeGrants> {
+    let key = Keypair::from_seed(KeyKind::Node, &[9; 32]);
+    let mut issuers = TrustedIssuers::new();
+    issuers.trust(key.public());
+    Arc::new(NodeGrants::new(key, issuers).with_clock(clock))
+}
+
+fn token(grant: &h7_kernel::Grant) -> Vec<u8> {
+    match grant {
+        h7_kernel::Grant::Token(bytes) => bytes.to_vec(),
+        _ => panic!("a token"),
+    }
+}
+
+#[test]
+fn the_system_grant_is_renewed_before_it_expires() {
+    let g = grants_on(moved_clock);
+    CLOCK.store(now_secs(), Ordering::SeqCst);
+    let wide = root_limits("you", None, &iso(), moved_clock()).unwrap();
+    let source = SystemGrant::new(g.clone(), &home(), wide)
+        .unwrap()
+        .with_clock(moved_clock);
+    let first = source.refresh().unwrap();
+    assert!(g.verify_letter(&first).is_some());
+    assert_eq!(
+        token(&source.refresh().unwrap()),
+        token(&first),
+        "a fresh token is reused"
+    );
+    CLOCK.fetch_add(31 * 86_400, Ordering::SeqCst);
+    assert!(g.verify_letter(&first).is_none(), "the first token expired");
+    let second = source.refresh().unwrap();
+    let verified = g
+        .verify_letter(&second)
+        .expect("the renewed token verifies");
+    assert!(verified.effective.expires_at > moved_clock() + 29 * 86_400);
+}
+
+/// The system outlives one grant: 31 days on, creates still pass.
+#[tokio::test(start_paused = true)]
+async fn creates_still_work_after_the_first_grant_expired() {
+    SYSTEM_CLOCK.store(now_secs(), Ordering::SeqCst);
+    let s = system_on(
+        quick(),
+        false,
+        ApprovalsConfig::default(),
+        grants_on(system_clock),
+        system_clock,
+    )
+    .await;
+    s.sys.create(None, "1", create_msg("x")).await.unwrap();
+    SYSTEM_CLOCK.fetch_add(31 * 86_400, Ordering::SeqCst);
+    let t = s.sys.create(None, "2", create_msg("y")).await.unwrap();
+    assert_eq!(t, a("h7://you/laptop/thread/2"));
+    s.sys.shutdown().await;
+}
+
+/// Never drains: `handle` waits forever.
+struct Stuck;
+
+impl Behaviour for Stuck {
+    fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        _ctx: &'a Ctx,
+        _letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// One deadline covers the whole call: a mailbox that stays full is
+/// `h7/thread_no_reply` after the timeout, not a wait without end.
+#[tokio::test(start_paused = true)]
+async fn a_call_to_a_full_mailbox_gives_up_at_the_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(StoreConfig::new(dir.path())).unwrap();
+    let logs: Arc<dyn ActorStore> = Arc::new(store.logs().clone());
+    let kernel =
+        Kernel::start(KernelConfig::new(logs, Arc::new(AllowAll)).with_mailbox(1)).unwrap();
+    let stuck = a("h7://you/laptop/stuck/1");
+    let factory: Arc<dyn Factory> =
+        Arc::new(|_a: &Address| -> Box<dyn Behaviour> { Box::new(Stuck) });
+    kernel.register(AddrPattern::exact(&stuck), factory);
+    let caller = Caller::register(&kernel, caller_address(&home()).unwrap());
+    // The first is taken and never answered, the next fill the mailbox,
+    // and the last ones meet a full mailbox for the whole timeout.
+    for _ in 0..4 {
+        let err = caller
+            .call(
+                &stuck,
+                Body::local(ThreadMsg::Status),
+                h7_kernel::Grant::None,
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), codes::THREAD_NO_REPLY);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_call_to_limits_main_gets_a_coded_refusal() {
+    let s = system(quick()).await;
+    let reply = s
+        .sys
+        .call(&limits_address(&home()), ThreadMsg::Status)
+        .await
+        .unwrap();
+    let ThreadReply::Failed { code, .. } = reply else {
+        panic!("a refusal: {reply:?}")
+    };
+    assert_eq!(code, codes::THREAD_BAD_MESSAGE);
+    s.sys.shutdown().await;
+}
+
+/// Dropped without `shutdown`: the keeper stops and lets go of the kernel.
+#[tokio::test(start_paused = true)]
+async fn dropping_the_system_stops_the_keeper() {
+    let s = system(quick()).await;
+    let kernel = Arc::downgrade(s.sys.kernel());
+    drop(s);
+    until("the kernel to be dropped", async || {
+        kernel.upgrade().is_none()
+    })
+    .await;
 }
