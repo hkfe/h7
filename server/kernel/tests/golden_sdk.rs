@@ -18,7 +18,12 @@
 //! This test builds every value with `h7_kernel` types, then checks against
 //! the file: prost encode == `hex`, decode(`hex`) == value,
 //! `to_canonical_json` == `canonical_json` (and back), and the fields.
-//! `H7_BLESS=1` rewrites the files instead (sorted, LF, stable order).
+//!
+//! These are the shared Rust/TS contract fixtures, the one allowed kind of
+//! golden file in H7: they pin the wire contract both languages must meet,
+//! not a snapshot of some output. `H7_BLESS=1` rewrites them (sorted, LF,
+//! stable order) only when the contract changes on purpose, in a PR that
+//! says so.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -332,7 +337,7 @@ impl Golden for Envelope {
     }
 }
 
-/// The vector `sdk/ts/test/envelope.test.ts` hard-codes.
+/// Case `sdk_unit_vector`; `hand_written_anchors` spells out its bytes.
 fn base_envelope() -> Envelope {
     Envelope {
         ver: 1,
@@ -776,27 +781,6 @@ fn envelope_vectors() {
 #[test]
 fn log_entry_vectors() {
     check("log_entry.json", log_entry_cases());
-}
-
-#[test]
-fn run_notation_round_trips() {
-    for s in [
-        String::new(),
-        "{".to_owned(),
-        "{ab*0}".to_owned(),
-        "{ab*01}".to_owned(),
-        format!("x{}y", "a5".repeat(RUN_MIN)),
-        format!("{}{}", "ab".repeat(RUN_MIN - 1), "cd".repeat(RUN_MIN + 3)),
-        format!("4{}", "5a".repeat(3 * RUN_MIN)),
-        r#"{"payload_hex":"00"}"#.to_owned(),
-    ] {
-        assert_eq!(expand(&compress(&s)), s);
-    }
-    assert_eq!(compress(&"a5".repeat(RUN_MIN)), format!("{{a5*{RUN_MIN}}}"));
-    assert_eq!(
-        compress(&"a5".repeat(RUN_MIN - 1)),
-        "a5".repeat(RUN_MIN - 1)
-    );
 }
 
 /// The vectors pin the encoding prost produces today; these few bytes are

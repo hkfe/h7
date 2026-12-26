@@ -17,8 +17,13 @@
 //! `RR`), so the 16 MiB frame stays small on disk.
 //!
 //! This test builds every value with `h7_wire` types and checks prost
-//! encode == `hex`, decode(`hex`) == value and the fields. `H7_BLESS=1`
-//! rewrites the files instead (sorted, LF, stable order).
+//! encode == `hex`, decode(`hex`) == value and the fields.
+//!
+//! These are the shared Rust/TS contract fixtures, the one allowed kind of
+//! golden file in H7: they pin the wire contract both languages must meet,
+//! not a snapshot of some output. `H7_BLESS=1` rewrites them (sorted, LF,
+//! stable order) only when the contract changes on purpose, in a PR that
+//! says so.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
