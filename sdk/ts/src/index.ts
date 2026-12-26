@@ -43,3 +43,20 @@ export {
 // Client parity: warnings and tolerant readers (the client decides how to show a warning).
 export * as read from "./client/tolerant.js"
 export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
+// Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
+export {
+  type ChangeResult,
+  type ChoiceResult,
+  ChoiceList,
+  type Choosable,
+  editable,
+  knownKind,
+  type ListChoice,
+  type ModelLike,
+  type OptionChange,
+  OptionForm,
+  type OptionFormOptions,
+  type Refusal,
+  saveSettings,
+  selectOptions,
+} from "./client/form.js"
