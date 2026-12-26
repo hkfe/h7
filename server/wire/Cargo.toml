@@ -7,11 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
-[lib]
-# No #[bench] functions here; `cargo bench -p h7-wire -- <criterion args>`
-# would hand the criterion flags to the libtest harness, which refuses them.
-bench = false
-
 [lints]
 workspace = true
 
@@ -24,6 +19,7 @@ testing = []
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 interprocess.workspace = true
@@ -50,7 +46,6 @@ protox.workspace = true
 
 [dev-dependencies]
 arbitrary.workspace = true
-criterion.workspace = true
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true
@@ -59,15 +54,3 @@ serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-
-# Benches run nightly only (criterion against a baseline), never as tests:
-# the PR gate only compiles them (clippy --all-targets).
-[[bench]]
-name = "codec"
-harness = false
-test = false
-
-[[bench]]
-name = "transport"
-harness = false
-test = false
