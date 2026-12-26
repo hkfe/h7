@@ -1470,6 +1470,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-services-api"
+version = "0.5.0"
+dependencies = [
+ "futures-core",
+ "h7-errors",
+ "h7-services-gen",
+ "h7-services-gen-sample",
+ "heck",
+ "miette",
+ "mlua",
+ "prost",
+ "prost-reflect",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "h7-services-gen"
 version = "0.5.0"
 dependencies = [
@@ -1494,6 +1511,7 @@ dependencies = [
 name = "h7-services-gen-sample"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "futures-core",
  "h7-services-gen",
  "miette",
@@ -1567,6 +1585,7 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "lru",
  "tempfile",
  "thiserror",
