@@ -123,7 +123,6 @@ fn a_stored_chat_lists_reads_and_scans() {
     assert!(!scanned.items.is_empty());
     assert!(scanned.items.iter().all(|i| i.chat_id == ID));
     assert!(!scanned.cursor.is_empty());
-
 }
 
 #[test]
@@ -144,7 +143,10 @@ fn usage_rows_keep_every_count() {
     let rows = h.usage(None).unwrap();
     assert_eq!(rows.len(), 1);
     let r = &rows[0];
-    assert_eq!((r.day.as_str(), r.model.as_str()), ("2026-12-03", "claude-opus-5-5"));
+    assert_eq!(
+        (r.day.as_str(), r.model.as_str()),
+        ("2026-12-03", "claude-opus-5-5")
+    );
     assert_eq!(
         (
             r.input_tokens,

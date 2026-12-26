@@ -35,7 +35,11 @@ fn a_manifest_becomes_catalog_data() {
     let m = BackendManifest::parse(MANIFEST).unwrap();
     let info = backend_info(&m);
     assert_eq!(
-        (info.id.as_str(), info.kind.as_str(), info.subagents.as_str()),
+        (
+            info.id.as_str(),
+            info.kind.as_str(),
+            info.subagents.as_str()
+        ),
         ("claude", "cli", "mirrored")
     );
     assert!(info.fork && info.resume && info.images && !info.steer);
@@ -86,7 +90,10 @@ hint = "Set an API key in the vault"
 fn an_api_manifest_keeps_prices_modes_and_the_install_hint() {
     let m = BackendManifest::parse(API).unwrap();
     let info = backend_info(&m);
-    assert_eq!((info.kind.as_str(), info.name.as_str()), ("api", "Claude API"));
+    assert_eq!(
+        (info.kind.as_str(), info.name.as_str()),
+        ("api", "Claude API")
+    );
     // No [capabilities]: every capability is off, subagents none.
     assert_eq!(info.subagents, "none");
     assert!(!info.fork && !info.resume && !info.images && !info.steer);
@@ -101,7 +108,11 @@ fn an_api_manifest_keeps_prices_modes_and_the_install_hint() {
     assert!(model.hidden && !model.default && !model.images);
     let mode = &info.modes[0];
     assert_eq!(
-        (mode.id.as_str(), mode.name.as_str(), mode.description.as_str()),
+        (
+            mode.id.as_str(),
+            mode.name.as_str(),
+            mode.description.as_str()
+        ),
         ("yolo", "Bypass", "Skips approvals")
     );
     assert!(mode.bypass);
@@ -122,7 +133,11 @@ fn the_catalog_keeps_manifest_order() {
         BackendManifest::parse(API).unwrap(),
         BackendManifest::parse(MANIFEST).unwrap(),
     ];
-    let ids: Vec<String> = catalog(&both).backends().into_iter().map(|b| b.id).collect();
+    let ids: Vec<String> = catalog(&both)
+        .backends()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
     assert_eq!(ids, ["api", "claude"]);
     assert!(catalog(&[]).backends().is_empty());
 }

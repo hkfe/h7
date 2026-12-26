@@ -326,7 +326,9 @@ fn event(body: &EventBody) -> Result<Vec<u8>, CodecError> {
             model: model.clone(),
         }
         .encode_to_vec(),
-        EventBody::ModeChanged { mode } => t::ModeChangedEvent { mode: mode.clone() }.encode_to_vec(),
+        EventBody::ModeChanged { mode } => {
+            t::ModeChangedEvent { mode: mode.clone() }.encode_to_vec()
+        }
         EventBody::Goal {
             condition,
             state,
@@ -385,7 +387,10 @@ fn folded(body: &EventBody) -> Option<t::AgentProgressEvent> {
             id,
             total_tokens,
             duration_ms,
-        } => (id, format!("used {total_tokens} tokens in {duration_ms} ms")),
+        } => (
+            id,
+            format!("used {total_tokens} tokens in {duration_ms} ms"),
+        ),
         _ => return None,
     };
     Some(t::AgentProgressEvent {

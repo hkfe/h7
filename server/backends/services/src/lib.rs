@@ -2,6 +2,10 @@
 //! names an agent (spec 15), so what turns backend data into service
 //! messages lives here, never in `services/impl`.
 
+mod catalog;
 mod codec;
+mod history;
 
+pub use catalog::{ManifestCatalog, backend_info, catalog, claude_model_label};
 pub use codec::SchemaCodec;
+pub use history::{ClaudeHistory, entry};
