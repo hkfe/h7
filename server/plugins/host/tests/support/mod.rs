@@ -206,7 +206,7 @@ pub fn node() -> Address {
 }
 
 pub struct Fx {
-    pub kernel: Kernel,
+    pub kernel: Arc<Kernel>,
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
     pub shared: Arc<Shared>,
@@ -240,10 +240,11 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
     let notices = Arc::new(Notices::default());
     let books = Books::default();
     let plugin_notices = PluginNotices::new(notices.clone(), books.clone());
-    let kernel =
+    let kernel = Arc::new(
         Kernel::start(KernelConfig::new(store.clone(), gate).with_notices(plugin_notices.clone()))
-            .unwrap();
-    plugin_notices.attach(kernel.clone());
+            .unwrap(),
+    );
+    plugin_notices.attach(&kernel);
     let mut specs = BTreeMap::new();
     for n in names {
         let dir = fixture(n);
@@ -277,6 +278,7 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
         specs: Arc::new(RwLock::new(specs)),
         books,
         appended: Arc::new(|_| {}),
+        life: Arc::new(|_, _, _| {}),
         about,
         grant_lifetime,
     });
@@ -422,4 +424,146 @@ pub async fn vm_freed(pool: &Arc<Pool>) -> bool {
     })
     .await
     .unwrap()
+}
+
+// Plan 10 Task 16: the plugin host over the fixtures.
+
+/// A host and what the tests read: the kernel, the store and the notices.
+pub struct Host {
+    pub kernel: Arc<Kernel>,
+    pub host: h7_plugins_host::host::PluginHost,
+    pub store: Arc<MemStore>,
+    pub notices: Arc<Notices>,
+    _dirs: Vec<tempfile::TempDir>,
+}
+
+/// A short hold list for tests (review I4): real time, 400 ms holds,
+/// which the kernel clamps to `MIN_HOLD` (1 s).
+pub fn quick_policy() -> RestartPolicy {
+    RestartPolicy {
+        holds: vec![Duration::from_millis(400), Duration::from_millis(400)],
+        ..RestartPolicy::plugin()
+    }
+}
+
+/// A host over the fixture folders as dev plugins, an empty home, and a
+/// Folder registry that has `later 1.0.0` (Task 15's test registry).
+pub async fn start_host(dev: &[&str], policy: RestartPolicy) -> Host {
+    use h7_plugins_host::host::{PluginHost, PluginHostConfig};
+    use h7_plugins_host::packages::Folder;
+    use h7_services_host::subscribe::Subscriptions;
+
+    let home = tempfile::tempdir().unwrap();
+    let reg = tempfile::tempdir().unwrap();
+    let later = std::fs::read_to_string(fixture("later").join("plugin.toml")).unwrap();
+    let keys = crate::registry::Registry::new(reg.path())
+        .add(
+            "later",
+            "1.0.0",
+            &[],
+            &[("plugin.toml", later), ("src/init.luau", String::new())],
+        )
+        .write();
+    let key = Arc::new(Keypair::generate(KeyKind::Node).unwrap());
+    let store = Arc::new(MemStore::default());
+    let notices = Arc::new(Notices::default());
+    let books = Books::default();
+    let plugin_notices = PluginNotices::new(notices.clone(), books.clone());
+    let kernel = Arc::new(
+        Kernel::start(
+            KernelConfig::new(store.clone(), Arc::new(AllowAll))
+                .with_notices(plugin_notices.clone()),
+        )
+        .unwrap(),
+    );
+    plugin_notices.attach(&kernel);
+    let subs = Arc::new(Subscriptions::default());
+    subs.attach(kernel.router());
+    let cfg = PluginHostConfig {
+        home: home.path().to_path_buf(),
+        dev: dev.iter().map(|d| fixture(d)).collect(),
+        node: node(),
+        owner: "you".into(),
+        key,
+        plugin_agents: 3,
+        workers: 1,
+        budgets: Budgets::default(),
+        books,
+        notices: plugin_notices,
+        appended: Arc::new(|_| {}),
+        source: Arc::new(Folder::new(reg.path())),
+        keys,
+        h7: semver::Version::new(0, 6, 0),
+        about: About {
+            version: "0.6.0".into(),
+            channel: "dev".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            home: "/tmp/h7".into(),
+        },
+        grant: Grant::None,
+        subs,
+        policy,
+        grant_lifetime: h7_plugins_host::grant::GRANT_LIFETIME,
+    };
+    let host = PluginHost::start(Arc::clone(&kernel), cfg).await.unwrap();
+    Host {
+        kernel,
+        host,
+        store,
+        notices,
+        _dirs: vec![home, reg],
+    }
+}
+
+/// Sends `call` from a fresh client/test-<n> (one route per call, so
+/// calls never share a waiter) and returns a handle to its reply.
+pub fn call_later(
+    kernel: &Kernel,
+    to: &str,
+    call: Call,
+) -> tokio::task::JoinHandle<h7_services_api::pb::common::Reply> {
+    use h7_services_api::pb::common::Reply;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let me: Address = format!(
+        "h7://you/laptop/client/test-{}",
+        N.fetch_add(1, Ordering::SeqCst)
+    )
+    .parse()
+    .unwrap();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let slot = Arc::new(Mutex::new(Some(tx)));
+    let f: Handler = Arc::new(move |_, letter| {
+        if letter.kind != Kind::Reply {
+            return;
+        }
+        let Body::Wire(b) = &letter.payload else {
+            return;
+        };
+        if let Ok(r) = Reply::decode(b.as_ref())
+            && let Some(tx) = slot.lock().unwrap().take()
+        {
+            let _ = tx.send(r);
+        }
+    });
+    kernel.register(AddrPattern::exact(&me), Arc::new(StandFactory(f)));
+    let letter = Envelope::new(
+        Kind::Call,
+        me,
+        to.parse().unwrap(),
+        Body::wire(call.encode_to_vec()),
+    );
+    kernel.router().send(letter).unwrap();
+    tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(10), rx)
+            .await
+            .expect("a reply")
+            .expect("the client stayed")
+    })
+}
+
+pub async fn call(kernel: &Kernel, to: &str, call: Call) -> h7_services_api::pb::common::Reply {
+    call_later(kernel, to, call).await.unwrap()
 }

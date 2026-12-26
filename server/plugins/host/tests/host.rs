@@ -1,0 +1,161 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+//! The plugin host (Plan 10 Task 16): start, broken manifests, holds,
+//! reload, log and the restarter.
+
+mod registry;
+mod support;
+
+use h7_kernel::Presence;
+use h7_kernel::budget::RestartPolicy;
+use h7_plugins_host::host::HostError;
+use support::{addr, quick_policy, start_host, until};
+
+fn stops(h: &support::Host, name: &str) -> usize {
+    h.store
+        .kinds(&addr(name))
+        .iter()
+        .filter(|k| *k == "plugins.stopped")
+        .count()
+}
+
+/// Waits until the kernel holds `name` (past the moment the dying
+/// incarnation still answers `Live`).
+async fn held(h: &support::Host, name: &str) {
+    until("held", || {
+        matches!(h.kernel.presence(&addr(name)), Presence::Cold { .. }).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn start_runs_eager_dev_plugins_and_lists_them() {
+    let h = start_host(&["hello"], RestartPolicy::plugin()).await;
+    until("started", || {
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let list = h.host.list();
+    assert_eq!(list.len(), 1, "{list:?}");
+    assert_eq!(
+        (
+            list[0].name.as_str(),
+            list[0].status.as_str(),
+            list[0].origin.as_str()
+        ),
+        ("hello", "running", "dev")
+    );
+    assert_eq!(h.host.node_address(), &support::node());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_manifest_is_listed_with_its_code_and_does_not_stop_the_others() {
+    let h = start_host(&["hello", "broken"], RestartPolicy::plugin()).await;
+    until("started", || {
+        h.store.last(&addr("hello"), "plugins.started")
+    })
+    .await;
+    let broken = h
+        .host
+        .list()
+        .into_iter()
+        .find(|p| p.status == "broken")
+        .unwrap();
+    assert_eq!(
+        (broken.name.as_str(), broken.code.as_str()),
+        ("broken", "h7/manifest_invalid")
+    );
+    assert!(!broken.message.is_empty());
+    assert!(
+        h.notices
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n.code == "h7/manifest_invalid"),
+        "a broken plugin raises a notice"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stopped_plugin_lists_its_hold_and_next_step() {
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    let p = until("the hold", || {
+        h.host.list().into_iter().find(|p| p.status == "stopped")
+    })
+    .await;
+    assert!(
+        p.retry_ms.is_some_and(|ms| ms <= 30_000 && ms > 25_000),
+        "{p:?}"
+    );
+    assert!(p.next.starts_with("it restarts in 30 s"), "{}", p.next);
+    assert_eq!((p.code.as_str(), p.restarts), ("h7/plugin_error", 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_revives_a_stopped_plugin_and_its_hold_starts_over() {
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    held(&h, "crash").await;
+    h.host.reload("crash").await.unwrap();
+    // It fails again at load, and the notice names the first hold again.
+    until("a second stop", || (stops(&h, "crash") == 2).then_some(())).await;
+    let notices = until("two notices", || {
+        let n: Vec<_> = (h.notices.0.lock().unwrap().iter())
+            .filter(|n| n.code == "h7/plugin_error")
+            .cloned()
+            .collect();
+        (n.len() == 2).then_some(n)
+    })
+    .await;
+    assert!(
+        notices[1].detail.contains("it restarts in 30 s"),
+        "{}",
+        notices[1].detail
+    );
+    assert!(matches!(
+        h.host.reload("nope").await,
+        Err(HostError::Unknown(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn log_shows_the_lines_and_revives() {
+    let h = start_host(&["crash"], RestartPolicy::plugin()).await;
+    until("stopped", || {
+        h.store.last(&addr("crash"), "plugins.stopped")
+    })
+    .await;
+    held(&h, "crash").await;
+    let lines = h.host.log("crash").unwrap();
+    assert!(
+        lines.iter().any(|l| l.text.contains("src/init.luau:4")),
+        "{lines:?}"
+    );
+    // No await since `log`: the restarter has not woken it yet.
+    assert!(
+        !matches!(h.kernel.presence(&addr("crash")), Presence::Cold { .. }),
+        "log revives it"
+    );
+    assert!(matches!(h.host.log("nope"), Err(HostError::Unknown(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_restarter_wakes_an_eager_plugin_after_its_hold() {
+    // Real time with 400 ms holds (review I4), clamped to the kernel's
+    // 1 s minimum: the kernel's hold and the book both use
+    // std::time::Instant, which paused tokio time does not move.
+    let h = start_host(&["crash"], quick_policy()).await;
+    until("first stop", || (stops(&h, "crash") >= 1).then_some(())).await;
+    until("a stop after the hold", || {
+        (stops(&h, "crash") >= 2).then_some(())
+    })
+    .await;
+}
