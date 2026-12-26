@@ -35,5 +35,9 @@ toml.workspace = true
 name = "types"
 harness = false
 
+[[bench]]
+name = "latency"
+harness = false
+
 [lints]
 workspace = true

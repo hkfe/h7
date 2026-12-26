@@ -4,6 +4,10 @@
 //! `call` to an echo actor by address; the echo replies by address; the
 //! pinger times each round trip. Everything goes through the router (gate,
 //! admission, ractor mailbox), with local values and no encoding.
+//!
+//! These tests count operations only; no `#[test]` asserts a time (Global
+//! Constraints). The spec 1.2 timing (< 20 µs) is the criterion bench
+//! `kernel.runtime/actor_to_actor_rtt` in `benches/latency.rs`.
 
 mod common;
 
@@ -19,7 +23,6 @@ use h7_kernel::{
 use tokio::sync::oneshot;
 
 const WARMUP: usize = 1_000;
-const ROUNDS: usize = 20_000;
 /// A batch that has not finished by then is a failure, not a hang.
 const DEADLINE: Duration = Duration::from_secs(30);
 
@@ -197,20 +200,10 @@ async fn try_round_trips(
     Ok(samples)
 }
 
-/// Nearest-rank percentile of sorted samples.
-fn pct(sorted: &[Duration], p: usize) -> Duration {
-    sorted[(sorted.len() * p).div_ceil(100).saturating_sub(1)]
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actor_to_actor_round_trips_work_in_debug() {
     let s = round_trips(2_000).await;
-    assert_eq!(s.len(), 2_000);
-    assert!(
-        pct(&s, 50) < Duration::from_millis(1),
-        "debug p50 {:?}",
-        pct(&s, 50)
-    );
+    assert_eq!(s.len(), 2_000, "every ping got its reply");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -232,20 +225,4 @@ async fn zero_rounds_finish_at_once_with_no_samples() {
         .await
         .unwrap();
     assert_eq!(s.len(), 3);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "latency gate: cargo test -p h7-kernel --release --test latency -- --ignored --nocapture"]
-async fn actor_to_actor_round_trip_is_under_20_us() {
-    let s = round_trips(ROUNDS).await;
-    let (p50, p99) = (pct(&s, 50), pct(&s, 99));
-    println!(
-        "{{\"actor_to_actor_rtt_us_p50\":{:.2},\"actor_to_actor_rtt_us_p99\":{:.2},\"rounds\":{ROUNDS}}}",
-        p50.as_secs_f64() * 1e6,
-        p99.as_secs_f64() * 1e6
-    );
-    assert!(
-        p50 < Duration::from_micros(20),
-        "spec 1.2: round trip p50 {p50:?}"
-    );
 }
