@@ -1543,11 +1543,14 @@ dependencies = [
  "h7-backend-contract",
  "h7-errors",
  "h7-kernel",
+ "h7-warden",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1686,8 +1689,11 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "governor",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-services-api",
+ "h7-services-gen",
  "h7-statetree",
  "prost",
  "serde",
@@ -1735,6 +1741,7 @@ dependencies = [
  "criterion",
  "dashmap",
  "futures",
+ "h7-kernel",
  "hex",
  "proptest",
  "prost",
@@ -1755,6 +1762,7 @@ name = "h7-lints"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
  "regex",
  "serde_json",
  "walkdir",
@@ -1864,10 +1872,17 @@ dependencies = [
 name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "h7-config",
  "h7-errors",
+ "h7-kernel",
  "h7-services-api",
  "h7-trace",
+ "h7-warden",
+ "h7-wire",
+ "hex",
+ "prost",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2007,7 +2022,9 @@ name = "h7-warden"
 version = "0.5.0"
 dependencies = [
  "criterion",
+ "junction",
  "lru",
+ "proptest",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2636,6 +2653,16 @@ dependencies = [
  "num-traits",
  "serde_json",
  "zmij",
+]
+
+[[package]]
+name = "junction"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cfc352a66ba903c23239ef51e809508b6fc2b0f90e3476ac7a9ff47e863ae95"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
