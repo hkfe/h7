@@ -1,6 +1,6 @@
 //! Test support shared by this crate's tests and other crates' tests (only
 //! with feature `testing`): a fake bounded mailbox, numbered envelopes,
-//! lane checks and peers. Task 13 adds the QUIC mesh harness here.
+//! lane checks, peers and the QUIC mesh harness (`Mesh`, nightly tests).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::missing_panics_doc)]
 
 use std::collections::{HashMap, HashSet};
@@ -12,10 +12,12 @@ use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind, MsgId, PROTOWIRE_VERSION};
 use tokio::sync::Notify;
 
-use crate::WireError;
 use crate::handshake::{FEATURES, Peer, PeerKind};
 use crate::inbox::{Deliver, Refused};
 use crate::link::LinkCtx;
+use crate::node::{NodeConfig, WireNode};
+use crate::transport::quic::QuicTransport;
+use crate::{WireConfig, WireError};
 
 type RefusePred = Box<dyn Fn(&Envelope) -> bool + Send + Sync>;
 
@@ -104,6 +106,33 @@ impl Collect {
             }
         }
     }
+
+    /// Waits, with no deadline, until at least `n` envelopes are held;
+    /// returns a snapshot. A hang shows as the test job's timeout.
+    pub async fn wait_until(&self, n: usize) -> Vec<Envelope> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.len() >= n {
+                return self.snapshot();
+            }
+            notified.await;
+        }
+    }
+
+    /// Waits, with no deadline, until at least `n` deliveries were refused.
+    pub async fn wait_refused(&self, n: u64) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.refusals() >= n {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl Deliver for Collect {
@@ -115,6 +144,8 @@ impl Deliver for Collect {
                 && inner.refused_ids.insert(env.id));
         if refuse {
             inner.refusals += 1;
+            drop(inner);
+            self.notify.notify_waiters();
             return Err(Refused {
                 env,
                 retry_after: RETRY_AFTER,
@@ -180,4 +211,88 @@ pub fn node_ctx(local: &str, peer: &str) -> LinkCtx {
         local.parse().expect("a test address"),
         node_peer(&peer.parse().expect("a test address")),
     )
+}
+
+/// One node of a `Mesh`.
+pub struct MeshNode {
+    pub wire: WireNode,
+    /// `h7://mesh/n<i>`.
+    pub addr: Address,
+    /// The bound `quic:127.0.0.1:<port>`.
+    pub endpoint: String,
+    pub inbox: Arc<Collect>,
+    pub key: Arc<Keypair>,
+}
+
+/// The test mesh (spec 18): nodes on one box over loopback QUIC, full mesh.
+pub struct Mesh {
+    pub nodes: Vec<MeshNode>,
+}
+
+impl Mesh {
+    /// `n` nodes `h7://mesh/n0..`, each listening on QUIC 127.0.0.1:0, node
+    /// i dialing every j > i. Returns once every node lists the n - 1 others.
+    pub async fn start(n: usize) -> Result<Mesh, WireError> {
+        Mesh::start_with(n, WireConfig::default(), |_| Collect::new()).await
+    }
+
+    /// `start` with this wire config, and `inbox(i)` as node i's mailbox.
+    pub async fn start_with(
+        n: usize,
+        wire: WireConfig,
+        inbox: impl Fn(usize) -> Arc<Collect>,
+    ) -> Result<Mesh, WireError> {
+        let mut nodes = Vec::with_capacity(n);
+        for i in 0..n {
+            let key = Arc::new(Keypair::generate(KeyKind::Node).map_err(|_| WireError::BadKey)?);
+            let addr =
+                Address::new("mesh", &format!("n{i}")).map_err(|_| WireError::BadEndpoint {
+                    endpoint: format!("h7://mesh/n{i}"),
+                })?;
+            let mut cfg = NodeConfig::new(addr.clone(), key.clone(), Arc::new(|_: &Peer| true));
+            cfg.wire = wire.clone();
+            let inbox = inbox(i);
+            let node = WireNode::new(cfg, inbox.clone());
+            node.add_transport(Arc::new(QuicTransport::new(&key, wire.max_frame)?));
+            let endpoint = node.listen("quic:127.0.0.1:0").await?;
+            nodes.push(MeshNode {
+                wire: node,
+                addr,
+                endpoint,
+                inbox,
+                key,
+            });
+        }
+        let endpoints: Vec<String> = nodes.iter().map(|m| m.endpoint.clone()).collect();
+        for (i, m) in nodes.iter().enumerate() {
+            for ep in &endpoints[i + 1..] {
+                m.wire.connect(ep).await?;
+            }
+        }
+        // The accepting side attaches its link after `connect` returns on the
+        // dialer. WireNode has no peer-change signal and real QUIC cannot run
+        // on a paused clock, so poll; no deadline (a hang is the job timeout).
+        let want = n.saturating_sub(1);
+        while nodes.iter().any(|m| m.wire.peers().len() < want) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        Ok(Mesh { nodes })
+    }
+
+    pub async fn shutdown(self) {
+        for m in &self.nodes {
+            m.wire.shutdown().await;
+        }
+    }
+}
+
+/// Sends `env`, waiting out `WireError::Busy` (its `retry_after`) and trying
+/// again; any other result is returned.
+pub async fn send_retrying(node: &WireNode, env: Envelope) -> Result<(), WireError> {
+    loop {
+        match node.send(env.clone()) {
+            Err(WireError::Busy { retry_after }) => tokio::time::sleep(retry_after).await,
+            other => return other,
+        }
+    }
 }
