@@ -1481,6 +1481,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-wire-chaos"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "h7-kernel",
+ "h7-wire",
+ "tokio",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
