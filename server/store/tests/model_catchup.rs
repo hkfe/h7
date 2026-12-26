@@ -12,8 +12,7 @@
 //! answers `Fork` exactly at the seqs past the shared prefix, so a replica
 //! can bisect to the fork point and repair from there.
 //!
-//! `PROPTEST_CASES` sets the case count (default 24: each case fsyncs real
-//! files; the devbox runs 2000 with `TMPDIR=/dev/shm`).
+//! Cases: `PROPTEST_CASES` when set (nightly), else 32.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
@@ -25,15 +24,17 @@ use h7_store::kernel::{Address, Hash, genesis_hash};
 use h7_store::log::{LogOptions, LogStore, NewEntry};
 use proptest::prelude::*;
 use proptest::sample::Index;
+use proptest::test_runner::Config;
 
 const THREADS: usize = 2;
 const KIND: &str = "model";
 
-fn cases() -> u32 {
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly sets 20000), else `n`.
+fn cases(n: u32) -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(24)
+        .unwrap_or(n)
 }
 
 fn addr(t: usize) -> Address {
@@ -482,7 +483,7 @@ impl World {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(cases()))]
+    #![proptest_config(Config::with_cases(cases(32)))]
 
     /// Random histories on two threads: every catch-up answer matches the
     /// model (entries k+1..min(k+max, head) with the model's hashes and a
@@ -636,7 +637,7 @@ async fn bisect(source: &Side, replica: &Side, a: &Address) -> u64 {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(cases()))]
+    #![proptest_config(Config::with_cases(cases(32)))]
 
     /// Two dirs share a prefix (a byte copy) and then diverge: each answers
     /// the other's diverged points with `Fork` at exactly the seq named,
