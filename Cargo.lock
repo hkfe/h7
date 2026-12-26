@@ -907,6 +907,8 @@ name = "fake-claude"
 version = "0.5.0"
 dependencies = [
  "h7-backend",
+ "h7-backend-codex",
+ "h7-backend-contract",
  "h7-claude",
  "h7-codex",
  "serde",
