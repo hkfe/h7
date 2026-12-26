@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use h7_services_gen::emit::rust::{self, RustOptions};
-use h7_services_gen::emit::{OutFile, dluau, proto, ts};
+use h7_services_gen::emit::{OutFile, dluau, proto, rust_luau, ts};
 use h7_services_gen::error::{Diag, GenError};
 use h7_services_gen::ir::{self, Ir};
 use h7_services_gen::types::parse_type;
@@ -333,4 +333,23 @@ fn types_inside_lists_and_maps_import_their_service() {
         assert!(alpha.contains("import \"h7/svc/beta.proto\";"), "{ty}: {alpha}");
         rust::emit(&ir, &RustOptions { luau: false }).unwrap();
     }
+}
+
+/// The Rust Luau bindings give a service a table when it has a call or an
+/// event, the same rule as the `.d.luau` overloads.
+#[test]
+fn luau_tables_exist_for_calls_or_events() {
+    let ir = valid_ir(&[
+        ("a.toml", format!("{}{CALL}", head("Alpha", "alpha"))),
+        (
+            "c.toml",
+            format!("{}{SERVER_EVENT}", head("Gamma", "gamma")),
+        ),
+        ("d.toml", format!("{}{TYPE_ONLY}", head("Delta", "delta"))),
+    ]);
+    let src = rust_luau::emit(&ir);
+    assert!(src.contains("\"Alpha\" => alpha_table(lua, bridge).map(Some),"));
+    assert!(src.contains("\"Gamma\" => gamma_table(lua, bridge).map(Some),"));
+    assert!(!src.contains("\"Delta\" =>"));
+    assert!(!src.contains("fn delta_table("));
 }
