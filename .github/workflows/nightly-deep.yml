@@ -257,9 +257,12 @@ jobs:
         with:
           cache-key: nightly-models
           save-if: ${{ github.event_name != 'pull_request' }}
-      # Each crate's whole suite with its model cfg on: the loom and
-      # shuttle tests only build then. Release, so the models explore
-      # enough schedules in the slice.
+      # The model tests of each crate, with its model cfg on: they only
+      # build then. Only tests whose path names the model (`loom_tests::`,
+      # `shuttle_...`) run, because under the cfg the crate's sync types are
+      # the model's, and a plain threaded test panics outside a model. A
+      # crate where no model test ran is red. Release, so the models
+      # explore enough schedules in the slice.
       - name: Concurrency models
         run: |
           set -euo pipefail
@@ -272,8 +275,15 @@ jobs:
           echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
           while read -r cfg package; do
             echo "::group::$package with --cfg $cfg"
-            if RUSTFLAGS="--cfg $cfg" cargo test --locked --release -p "$package"; then
-              result=pass
+            log="$RUNNER_TEMP/models-$package-$cfg.log"
+            if RUSTFLAGS="--cfg $cfg" cargo test --locked --release -p "$package" -- "$cfg" 2>&1 | tee "$log"; then
+              ran=$(grep -Ec "^test .*${cfg}.* \.\.\. ok$" "$log" || true)
+              if [ "$ran" -gt 0 ]; then
+                result="pass ($ran tests)"
+              else
+                result="FAIL (no test path names $cfg)"
+                failed+=("$package ($cfg)")
+              fi
             else
               result=FAIL
               failed+=("$package ($cfg)")
