@@ -14,6 +14,7 @@ pub mod rpc;
 pub use agents::{AgentTree, SpawnRequest};
 pub use catalog::{
     CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel,
+    effort_option,
 };
 pub use event::*;
 pub use lines::{Line, LineBuffer};

@@ -20,7 +20,7 @@ const ASK: &str = include_str!("../../tests/fixtures/ask_user_question.jsonl");
 const CONTROL: &str = include_str!("../../tests/fixtures/control_responses.jsonl");
 const COMPACT: &str = include_str!("../../tests/fixtures/compact.jsonl");
 const SLASH: &str = include_str!("../../tests/fixtures/slash_command.jsonl");
-const MODELS: &str = include_str!("../../tests/fixtures/initialize_models.jsonl");
+const CATALOG: &str = include_str!("../../tests/fixtures/initialize_catalog.jsonl");
 const GOAL_MET: &str = include_str!("../../tests/fixtures/goal_met.jsonl");
 const GOAL_UNMET: &str = include_str!("../../tests/fixtures/goal_unmet.jsonl");
 
@@ -234,14 +234,6 @@ fn malformed_lines_omit_excerpts_while_initialize_is_pending() {
     ));
 }
 
-/// The models a parser that sent `initialize` reports for `line` (0.5
-/// learned them into a registry; now they are an event).
-fn listed_after(_program: &str, line: &str) -> Vec<ProviderModel> {
-    let mut parser = Parser::new();
-    parser.initialize(&[]);
-    offered(parser.bodies(line))
-}
-
 fn offered(events: Vec<Event>) -> Vec<ProviderModel> {
     events
         .into_iter()
@@ -284,12 +276,12 @@ fn a_refused_initialize_says_so_without_its_payload() {
 fn only_the_awaited_answer_offers_models() {
     // Never asked.
     let mut parser = Parser::new();
-    assert_eq!(offered(parser.bodies(MODELS.trim())), []);
+    assert_eq!(offered(parser.bodies(CATALOG.trim())), []);
     // Another request's answer.
     let mut parser = Parser::new();
     parser.initialize(&[]);
     assert_eq!(
-        offered(parser.bodies(&MODELS.trim().replace("h7-initialize", "h7-1"))),
+        offered(parser.bodies(&CATALOG.trim().replace("h7-initialize", "h7-1"))),
         []
     );
 }
@@ -300,10 +292,20 @@ fn account_details_in_the_initialize_answer_go_nowhere() {
         "account": {"email": "PRIVATE_SENTINEL"},
         "model": "PRIVATE_SENTINEL", "mode": "PRIVATE_SENTINEL",
         "models": [{"value": "kept", "PRIVATE_SENTINEL": "PRIVATE_SENTINEL"}],
+        "commands": [{"name": "kept", "PRIVATE_SENTINEL": "PRIVATE_SENTINEL"}],
     }));
-    let models = listed_after("parse-tests/private", &answer);
-    assert_eq!(models.len(), 1);
-    assert!(!format!("{models:?}").contains("PRIVATE_SENTINEL"));
+    let mut parser = Parser::new();
+    parser.initialize(&[]);
+    let events = parser.bodies(&answer);
+    assert!(
+        matches!(
+            events.as_slice(),
+            [Event::ModelsOffered { models }, Event::CommandsOffered { commands }]
+                if models.len() == 1 && commands.len() == 1
+        ),
+        "{events:?}"
+    );
+    assert!(!format!("{events:?}").contains("PRIVATE_SENTINEL"));
 
     // The debug tap is told which lines to leave out, broken ones too.
     let mut parser = Parser::new();

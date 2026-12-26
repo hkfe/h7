@@ -8,7 +8,7 @@ use h7_backend_contract::*;
 use serde_json::{Value, json};
 
 const CATALOG: &str = include_str!("fixtures/initialize_catalog.jsonl");
-const ALL_HIDDEN: &str = include_str!("fixtures/initialize_all_hidden.jsonl");
+const ONLY_DEFAULT: &str = include_str!("fixtures/initialize_only_default.jsonl");
 
 /// The events a parser that sent `initialize` gives for `line`.
 fn after_initialize(line: &str) -> Vec<EventBody> {
@@ -24,22 +24,17 @@ fn answer(response: Value) -> String {
     .to_string()
 }
 
-fn effort(levels: &[&str]) -> ModelOption {
-    ModelOption {
-        id: "effort".into(),
-        label: "Effort".into(),
-        help: "How hard the model works on each answer.".into(),
-        kind: OptionKind::Choice,
-        choices: levels
-            .iter()
-            .map(|level| OptionChoice {
-                value: (*level).into(),
-                label: (*level).into(),
-                help: String::new(),
-            })
-            .collect(),
-        default: None,
-    }
+/// The effort option listing `levels`, or none when there are none.
+fn effort(levels: &[&str]) -> Vec<ModelOption> {
+    let choices = levels
+        .iter()
+        .map(|level| OptionChoice {
+            value: (*level).into(),
+            label: (*level).into(),
+            help: String::new(),
+        })
+        .collect();
+    effort_option(choices, None).into_iter().collect()
 }
 
 fn model(id: &str, label: &str, help: &str, levels: &[&str]) -> ProviderModel {
@@ -47,15 +42,11 @@ fn model(id: &str, label: &str, help: &str, levels: &[&str]) -> ProviderModel {
         id: id.into(),
         label: label.into(),
         help: help.into(),
-        hidden: id == "default",
+        hidden: false,
         images: true,
-        is_default: false,
+        is_default: id == "default",
         context_window: None,
-        options: if levels.is_empty() {
-            Vec::new()
-        } else {
-            vec![effort(levels)]
-        },
+        options: effort(levels),
     }
 }
 
@@ -103,9 +94,17 @@ fn the_initialize_answer_becomes_whole_model_and_command_lists() {
             ],
         ),
         (
-            "only default listed: an empty model list",
-            ALL_HIDDEN.trim().to_owned(),
-            vec![models(Vec::new()), commands(Vec::new())],
+            "only default listed: a list of that one model",
+            ONLY_DEFAULT.trim().to_owned(),
+            vec![
+                models(vec![model(
+                    "default",
+                    "Default",
+                    "The recommended model",
+                    &["low"],
+                )]),
+                commands(Vec::new()),
+            ],
         ),
         (
             "a model needs only a value; odd entries are skipped",
@@ -201,32 +200,4 @@ fn repeated_or_nameless_entries_are_dropped_with_a_coded_warning() {
         assert_eq!(offered, lists, "{name}");
         assert_eq!(warning_codes(&events), warnings, "{name}");
     }
-}
-
-#[test]
-fn a_refused_initialize_offers_no_lists() {
-    let refused = json!({"type": "control_response", "response": {
-        "subtype": "error", "request_id": "h7-initialize", "error": "unsupported",
-        "response": {"models": [{"value": "ghost"}], "commands": [{"name": "ghost"}]}}});
-    let events = after_initialize(&refused.to_string());
-    assert!(
-        events.iter().all(|event| !matches!(
-            event,
-            EventBody::ModelsOffered { .. } | EventBody::CommandsOffered { .. }
-        )),
-        "{events:?}"
-    );
-}
-
-#[test]
-fn only_models_and_commands_are_read_from_the_answer() {
-    let line = answer(json!({
-        "account": {"email": "PRIVATE_SENTINEL"},
-        "model": "PRIVATE_SENTINEL", "mode": "PRIVATE_SENTINEL",
-        "models": [{"value": "kept", "PRIVATE_SENTINEL": "PRIVATE_SENTINEL"}],
-        "commands": [{"name": "kept", "PRIVATE_SENTINEL": "PRIVATE_SENTINEL"}],
-    }));
-    let events = after_initialize(&line);
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert!(!format!("{events:?}").contains("PRIVATE_SENTINEL"));
 }

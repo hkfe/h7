@@ -7,9 +7,12 @@
 
 use h7_backend_contract::EventBody;
 use h7_backend_contract::catalog::{
-    self, CommandSource, ModelOption, OptionChoice, OptionKind, ProviderCommand, ProviderModel,
+    self, CommandSource, OptionChoice, ProviderCommand, ProviderModel,
 };
 use serde_json::Value;
+
+/// The id under which the CLI lists its default model.
+const DEFAULT: &str = "default";
 
 /// The events in a successful `initialize` answer (its `response`): the
 /// whole model list, then the whole command list, each followed by the
@@ -30,15 +33,11 @@ pub(crate) fn offered(answer: &Value) -> Vec<EventBody> {
     events
 }
 
-/// The models of the answer. `default` is hidden: `/model` has a row of
-/// its own for it. A list with no other model offers none. An entry with
+/// The models of the answer, each as the CLI lists it. `default` is a
+/// model like any other, marked as the provider's default. An entry with
 /// no `value` is skipped.
 fn models(entries: &[Value]) -> Vec<ProviderModel> {
-    let models: Vec<ProviderModel> = entries.iter().filter_map(model).collect();
-    if models.iter().all(|model| model.hidden) {
-        return Vec::new();
-    }
-    models
+    entries.iter().filter_map(model).collect()
 }
 
 fn model(entry: &Value) -> Option<ProviderModel> {
@@ -55,26 +54,16 @@ fn model(entry: &Value) -> Option<ProviderModel> {
             value: level,
         })
         .collect();
-    let options = if choices.is_empty() {
-        Vec::new()
-    } else {
-        vec![ModelOption {
-            id: "effort".into(),
-            label: "Effort".into(),
-            help: "How hard the model works on each answer.".into(),
-            kind: OptionKind::Choice,
-            choices,
-            default: None,
-        }]
-    };
     Some(ProviderModel {
         label: text(&entry["displayName"]).unwrap_or_else(|| id.clone()),
         help: text(&entry["description"]).unwrap_or_default(),
-        hidden: id == "default",
+        hidden: false,
+        // The answer does not say; every model Claude Code offers takes
+        // images.
         images: true,
-        is_default: false,
+        is_default: id == DEFAULT,
         context_window: None,
-        options,
+        options: catalog::effort_option(choices, None).into_iter().collect(),
         id,
     })
 }
