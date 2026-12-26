@@ -122,7 +122,7 @@ fn display_round_trips() {
 }
 
 #[test]
-fn many_globs_stay_fast() {
+fn deep_globs_do_not_backtrack() {
     // Exponential backtracking would hang here; the matcher is O(pattern x depth).
     let pattern = abs(&format!("h7://*/*/{}x/y", "**/a/".repeat(20)));
     let deep = (0..40).fold(a("h7://you/laptop"), |x, i| {

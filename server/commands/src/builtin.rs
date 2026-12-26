@@ -13,10 +13,26 @@ pub struct Builtin {
 
 /// Every built-in command, in the order /help shows them.
 pub const COMMANDS: &[Builtin] = &[
-    Builtin { name: "help", summary: "Keys and commands", usage: "/help" },
-    Builtin { name: "quit", summary: "Leave H7 (the server keeps running)", usage: "/quit" },
-    Builtin { name: "version", summary: "H7's version and debug details", usage: "/version" },
-    Builtin { name: "plugin", summary: "List, install, update, reload plugins and read their logs", usage: crate::plugin::USAGE },
+    Builtin {
+        name: "help",
+        summary: "Keys and commands",
+        usage: "/help",
+    },
+    Builtin {
+        name: "quit",
+        summary: "Leave H7 (the server keeps running)",
+        usage: "/quit",
+    },
+    Builtin {
+        name: "version",
+        summary: "H7's version and debug details",
+        usage: "/version",
+    },
+    Builtin {
+        name: "plugin",
+        summary: "List, install, update, reload plugins and read their logs",
+        usage: crate::plugin::USAGE,
+    },
 ];
 
 /// What /version says about the server.
@@ -47,7 +63,11 @@ pub fn list() -> ListReply {
     ListReply {
         commands: COMMANDS
             .iter()
-            .map(|c| Command { name: c.name.to_string(), summary: c.summary.to_string(), usage: c.usage.to_string() })
+            .map(|c| Command {
+                name: c.name.to_string(),
+                summary: c.summary.to_string(),
+                usage: c.usage.to_string(),
+            })
             .collect(),
     }
 }
@@ -61,7 +81,10 @@ fn reply(text: String, action: Action) -> RunReply {
 /// `/help`: the command table; the client adds its own keys.
 pub fn help() -> RunReply {
     let width = COMMANDS.iter().map(|c| c.usage.len()).max().unwrap_or(0);
-    let lines: Vec<String> = COMMANDS.iter().map(|c| format!("{:width$}  {}", c.usage, c.summary)).collect();
+    let lines: Vec<String> = COMMANDS
+        .iter()
+        .map(|c| format!("{:width$}  {}", c.usage, c.summary))
+        .collect();
     reply(lines.join("\n"), Action::Help)
 }
 
@@ -81,7 +104,10 @@ pub fn version(about: &About, client: Option<&Client>, thread: Option<&str>) -> 
     if about.build_ref.is_empty() {
         lines.push(format!("H7 {}", about.version));
     } else {
-        lines.push(format!("H7 {} (built from {})", about.version, about.build_ref));
+        lines.push(format!(
+            "H7 {} (built from {})",
+            about.version, about.build_ref
+        ));
     }
     lines.push(format!("System: {} {}", about.os, about.arch));
     if let Some(c) = client {

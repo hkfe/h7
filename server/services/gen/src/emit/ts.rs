@@ -118,6 +118,42 @@ fn js(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+/// Every member name `service` gives its client class, with the schema path
+/// that makes it, in the order the class declares them. Validation uses it to
+/// refuse two members with one name (a TS duplicate-member error).
+pub fn members(s: &Service) -> Vec<(String, String)> {
+    let mut out = vec![
+        ("transport".to_string(), "service".to_string()),
+        ("constructor".to_string(), "service".to_string()),
+    ];
+    for c in &s.calls {
+        out.push((c.name.to_lower_camel_case(), format!("calls.{}", c.name)));
+    }
+    for e in s
+        .events
+        .iter()
+        .filter(|e| e.visibility == Visibility::Replicated)
+    {
+        let p = e.name.to_upper_camel_case();
+        out.push((format!("on{p}"), format!("events.{}", e.name)));
+    }
+    for r in &s.remotes {
+        let p = r.name.to_upper_camel_case();
+        let at = format!("remotes.{}", r.name);
+        if r.kind == RemoteKind::Function {
+            out.push((format!("invoke{p}"), at));
+            continue;
+        }
+        if matches!(r.direction, Direction::ClientToServer | Direction::Both) {
+            out.push((format!("fire{p}"), at.clone()));
+        }
+        if matches!(r.direction, Direction::ServerToClient | Direction::Both) {
+            out.push((format!("listen{p}"), at));
+        }
+    }
+    out
+}
+
 fn has_client(s: &Service) -> bool {
     !s.calls.is_empty()
         || !s.remotes.is_empty()
