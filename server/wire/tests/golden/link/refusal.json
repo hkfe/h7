@@ -1,0 +1,47 @@
+[
+  {
+    "name": "code_only",
+    "fields": {
+      "code": "h7/wire_version",
+      "detail": "",
+      "refuser_lacks": false
+    },
+    "hex": "0a0f68372f776972655f76657273696f6e"
+  },
+  {
+    "name": "detail_300_chars",
+    "fields": {
+      "code": "h7/wire_feature_missing",
+      "detail": "d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~d-_.~",
+      "refuser_lacks": false
+    },
+    "hex": "0a1768372f776972655f666561747572655f6d697373696e6712ac02642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e642d5f2e7e"
+  },
+  {
+    "name": "empty",
+    "fields": {
+      "code": "",
+      "detail": "",
+      "refuser_lacks": false
+    },
+    "hex": ""
+  },
+  {
+    "name": "feature_missing",
+    "fields": {
+      "code": "h7/wire_feature_missing",
+      "detail": "lanes",
+      "refuser_lacks": false
+    },
+    "hex": "0a1768372f776972655f666561747572655f6d697373696e6712056c616e6573"
+  },
+  {
+    "name": "refuser_lacks",
+    "fields": {
+      "code": "h7/wire_feature_missing",
+      "detail": "lanes",
+      "refuser_lacks": true
+    },
+    "hex": "0a1768372f776972655f666561747572655f6d697373696e6712056c616e65731801"
+  }
+]
