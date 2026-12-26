@@ -445,7 +445,7 @@ fn planted_codes_are_found_in_every_core_file() {
                     .collect()
             };
             let plant = |line: &str| {
-                let mut v: Vec<&str> = lines.iter().copied().collect();
+                let mut v: Vec<&str> = lines.to_vec();
                 v.insert(k, line);
                 v.join("\n")
             };
