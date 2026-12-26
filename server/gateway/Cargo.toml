@@ -16,9 +16,11 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

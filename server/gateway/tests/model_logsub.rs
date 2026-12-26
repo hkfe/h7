@@ -20,19 +20,22 @@
 //! 4. `check_marks` returns exactly the marks on the chain, keyed by the
 //!    whole mark.
 //!
-//! Cases default to 256; set `PROPTEST_CASES` for a soak.
+//! The PR gate runs 32 cases; nightly sets `PROPTEST_CASES` for a soak.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
 use h7_gateway::logsub::{LogFilter, LogPage, LogSub, check_marks};
 use h7_kernel::{Address, Hash, LogEntry, entry_hash, genesis_hash};
+use h7_statetree::TreeError;
 use h7_statetree::image::Mark;
-use h7_statetree::source::{EntrySource, MemSource};
+use h7_statetree::source::{EntrySource, MemSource, Page};
+use h7_statetree::traits::BoxFuture;
 use h7_store::log::{LogOptions, LogStore, NewEntry};
 use proptest::prelude::*;
 
@@ -475,8 +478,20 @@ async fn run(ops: Vec<Op>, first_page: usize) {
     assert_eq!(fresh.resets, 0, "nothing resets a client that starts empty");
 }
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly uses 20000), else `n`.
+// TODO(test-support): use `h7_test_support::cases` once that crate lands.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::default())]
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases(32))
+    })]
 
     #[test]
     fn pages_build_exactly_the_shown_chain(ops in prop::collection::vec(op(), 0..80), page in 1usize..=32) {
@@ -484,7 +499,7 @@ proptest! {
     }
 }
 
-// ---- targeted cases (also the shapes the property found worth pinning) ----
+// ---- rules ----
 
 #[tokio::test]
 async fn a_server_only_tail_moves_the_head_and_a_resume_gets_nothing() {
@@ -555,6 +570,55 @@ async fn check_marks_keys_by_the_whole_mark() {
     assert_eq!(ok, HashSet::from([(t3.clone(), Mark::genesis(&t3))]));
 }
 
+/// A source that appends one more entry to the thread right after its
+/// first read, so the append lands while `next()` is still running.
+struct AppendsDuringPoll {
+    inner: Arc<MemSource>,
+    armed: AtomicBool,
+}
+
+impl EntrySource for AppendsDuringPoll {
+    fn catch_up<'a>(
+        &'a self,
+        thread: &'a Address,
+        have: Mark,
+        max: usize,
+    ) -> BoxFuture<'a, Result<Page, TreeError>> {
+        Box::pin(async move {
+            let page = self.inner.catch_up(thread, have, max).await;
+            if self.armed.swap(false, Ordering::SeqCst) {
+                self.inner.append(thread, "a.x", "late", 99);
+            }
+            page
+        })
+    }
+
+    fn head<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Result<Mark, TreeError>> {
+        self.inner.head(thread)
+    }
+}
+
+#[tokio::test]
+async fn a_log_append_during_a_poll_is_delivered() {
+    let mem = MemSource::new();
+    let t = a(T1);
+    mem.append(&t, "a.x", "1", 1);
+    mem.append(&t, "a.y", "2", 2);
+    let src = Arc::new(AppendsDuringPoll {
+        inner: mem.clone(),
+        armed: AtomicBool::new(true),
+    });
+    let mut sub = LogSub::new(t.clone(), None, filter(), src, 32);
+    let mut seqs = Vec::new();
+    while let Some(p) = sub.next().await.unwrap() {
+        assert!(!p.reset);
+        seqs.extend(p.entries.iter().map(|b| decode(b).seq));
+        assert!(seqs.len() <= 3, "no entry twice: {seqs:?}");
+    }
+    assert_eq!(seqs, vec![1, 2, 3], "the late entry arrives, once");
+    assert_eq!(sub.have().seq, mem.len(&t));
+}
+
 // ---- concurrent writer and a slow reader with random pauses ----
 
 /// xorshift64*: deterministic per seed, no extra dev-dependency.
@@ -568,7 +632,28 @@ impl Rng {
     }
 }
 
-async fn concurrent_case(seed: u64) {
+/// How the writer and reader pause. The PR gate runs on one thread with a
+/// paused clock (yields plus `advance`, no real time passes); nightly races
+/// them on worker threads with real sleeps.
+#[derive(Clone, Copy)]
+enum Pauses {
+    Paused,
+    Real,
+}
+
+async fn pause(how: Pauses, micros: u64) {
+    match how {
+        Pauses::Paused => {
+            for _ in 0..=(micros % 8) {
+                tokio::task::yield_now().await;
+            }
+            tokio::time::advance(Duration::from_micros(micros)).await;
+        }
+        Pauses::Real => tokio::time::sleep(Duration::from_micros(micros)).await,
+    }
+}
+
+async fn concurrent_case(seed: u64, how: Pauses) {
     let src = MemSource::new();
     let t = a(T1);
     let writer = {
@@ -586,7 +671,7 @@ async fn concurrent_case(seed: u64) {
                 let kind = KINDS[rng.below(3) as usize];
                 chain.append(&src, kind, rng.below(4) as u8);
                 if rng.below(4) == 0 {
-                    tokio::time::sleep(Duration::from_micros(rng.below(300))).await;
+                    pause(how, rng.below(300)).await;
                 } else {
                     tokio::task::yield_now().await;
                 }
@@ -625,7 +710,7 @@ async fn concurrent_case(seed: u64) {
                 page = 1 + rng.below(32) as usize;
                 sub = LogSub::new(t.clone(), Some(sub.have()), filter(), src.clone(), page);
             }
-            1..=3 => tokio::time::sleep(Duration::from_micros(rng.below(500))).await,
+            1..=3 => pause(how, rng.below(500)).await,
             _ => {
                 if let Some(p) = sub.next().await.unwrap() {
                     check(p, &mut got);
@@ -647,18 +732,175 @@ async fn concurrent_case(seed: u64) {
     assert_eq!(sub.have(), chain.head(), "seed {seed}");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_slow_reader_beside_a_writer_converges() {
-    let cases: u64 = std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(256);
-    for seed in 0..(cases / 8).max(16) {
-        concurrent_case(seed).await;
+    for seed in 0..8 {
+        concurrent_case(seed, Pauses::Paused).await;
     }
 }
 
-// ---- a real store, restarted between two subscriptions ----
+/// The same rule with real threads and real sleeps, over many seeds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
+async fn a_slow_reader_beside_a_writer_converges_on_worker_threads() {
+    let seeds = u64::from(cases(256) / 8).max(16);
+    for seed in 0..seeds {
+        concurrent_case(seed, Pauses::Real).await;
+    }
+}
+
+// ---- a store restarted between two subscriptions ----
+
+/// An in-memory log store that keeps only flushed entries across a reopen.
+// TODO(store fake): switch to `h7_store::testing::fake_log_store()` once the
+// store track lands it.
+struct FakeLogStore {
+    src: Arc<MemSource>,
+    flushed: Mutex<HashMap<Address, u64>>,
+}
+
+fn fake_log_store() -> FakeLogStore {
+    FakeLogStore {
+        src: MemSource::new(),
+        flushed: Mutex::new(HashMap::new()),
+    }
+}
+
+impl FakeLogStore {
+    fn source(&self) -> Arc<dyn EntrySource> {
+        self.src.clone()
+    }
+
+    fn append(&self, thread: &Address, kind: &str, payload: Bytes, time_ms: u64) -> Mark {
+        self.flushed
+            .lock()
+            .unwrap()
+            .entry(thread.clone())
+            .or_insert(0);
+        self.src.append(thread, kind, payload, time_ms)
+    }
+
+    fn flush(&self, thread: &Address) {
+        let len = self.src.len(thread);
+        self.flushed.lock().unwrap().insert(thread.clone(), len);
+    }
+
+    /// A restart: every thread loses what was appended after its last flush.
+    fn reopen(&self) {
+        for (thread, keep) in self.flushed.lock().unwrap().iter() {
+            self.src.truncate(thread, *keep);
+        }
+    }
+}
+
+/// Appends `n` entries numbered from `from`, tagged `tag` (so entries
+/// written after a restart never hash like the ones it lost).
+fn fake_append(
+    store: &FakeLogStore,
+    t: &Address,
+    from: u64,
+    n: u64,
+    tag: &str,
+    all: &mut Vec<Got>,
+) {
+    for i in from..from + n {
+        let kind = kind_for(i);
+        let payload = Bytes::from(format!("{tag} {i}"));
+        let m = store.append(t, kind, payload.clone(), i);
+        let prev = all.last().map_or_else(|| genesis_hash(t), |g| g.hash);
+        assert_eq!(m.seq, all.len() as u64 + 1);
+        all.push(Got {
+            seq: m.seq,
+            hash: m.hash,
+            prev,
+            kind: kind.to_owned(),
+            payload,
+        });
+    }
+}
+
+/// Reads pages until caught up (or `until` is reached); returns the reset
+/// pages seen. A reset drops what the client held.
+async fn read_resetting(sub: &mut LogSub, until: Option<u64>, out: &mut Vec<Got>) -> u64 {
+    let mut resets = 0;
+    for _ in 0..10_000 {
+        if until.is_some_and(|u| sub.have().seq >= u) {
+            return resets;
+        }
+        let Some(p) = sub.next().await.unwrap() else {
+            return resets;
+        };
+        if p.reset {
+            assert!(p.entries.is_empty());
+            out.clear();
+            resets += 1;
+        }
+        out.extend(p.entries.iter().map(decode));
+        assert_eq!(sub.have(), p.head);
+    }
+    panic!("no end");
+}
+
+/// `first` entries flushed, the client reads up to `split`; then `lost`
+/// unflushed entries (the client reads them too) that the restart drops;
+/// then `more` entries after the restart. Resuming from the client's head
+/// sends the rest once and in order; when the client held lost entries it
+/// gets exactly one reset and the whole log again.
+async fn fake_restart_case(page: usize, first: u64, split: u64, lost: u64, more: u64) {
+    let store = fake_log_store();
+    let t = a(T1);
+    let mut all: Vec<Got> = Vec::new();
+    let mut got: Vec<Got> = Vec::new();
+
+    fake_append(&store, &t, 0, first, "entry", &mut all);
+    let mut sub = LogSub::new(t.clone(), None, filter(), store.source(), page);
+    read_resetting(&mut sub, Some(split), &mut got).await;
+    store.flush(&t);
+    fake_append(&store, &t, first, lost, "lost", &mut all);
+    if lost > 0 {
+        read_resetting(&mut sub, None, &mut got).await;
+    }
+    let have = sub.have();
+    drop(sub);
+
+    store.reopen();
+    all.truncate(first as usize);
+    fake_append(&store, &t, first, more, "after", &mut all);
+    let mut sub = LogSub::new(t.clone(), Some(have), filter(), store.source(), page);
+    let resets = read_resetting(&mut sub, None, &mut got).await;
+
+    let case = format!("page {page} first {first} split {split} lost {lost} more {more}");
+    let want: Vec<Got> = all.iter().filter(|g| g.kind != SECRET).cloned().collect();
+    assert_eq!(got, want, "{case}: once, in order");
+    assert_eq!(resets, u64::from(have.seq > first), "{case}: resets");
+    let head = all.last().map_or_else(
+        || Mark::genesis(&t),
+        |g| Mark {
+            seq: g.seq,
+            hash: g.hash,
+        },
+    );
+    assert_eq!(sub.have(), head, "{case}");
+    assert_eq!(sub.next().await.unwrap(), None, "{case}: caught up");
+}
+
+#[tokio::test]
+async fn a_restarted_store_sends_the_rest_once_and_in_order() {
+    for (page, first, split, lost, more) in [
+        (7, 40, 20, 0, 0),
+        (7, 40, 20, 0, 9),
+        (1, 13, 6, 0, 3),
+        (32, 50, 25, 0, 10),
+        (4, 16, 16, 0, 4),
+        (5, 10, 0, 0, 0),
+        (3, 21, 11, 4, 0),
+        (2, 9, 9, 3, 7),
+    ] {
+        fake_restart_case(page, first, split, lost, more).await;
+    }
+}
+
+// ---- the real store, restarted between two subscriptions (nightly) ----
 
 fn actor() -> Address {
     a("h7://you/laptop/user/1")
@@ -808,8 +1050,11 @@ async fn restart_case(page: usize, first: u64, more: u64, split: u64) {
     }
 }
 
+/// The restart rule on the real `LogStore` in a temp dir, with sidecar
+/// checkpoints and an unsynced tail.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_store_sends_the_rest_once_and_in_order() {
+#[ignore = "nightly"]
+async fn a_restarted_real_store_sends_the_rest_once_and_in_order() {
     for (page, first, more, split) in [
         (7, 40, 0, 20),
         (7, 40, 9, 20),
