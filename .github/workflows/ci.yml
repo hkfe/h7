@@ -371,7 +371,8 @@ jobs:
   # some of them against the real h7-server with fake-claude as `claude`;
   # its Rust core, a Cargo workspace of its own; and the built app, started
   # once with --smoke, where the page connects through the Rust core to a
-  # server the app starts, and the app exits 0 when that worked.
+  # server the app starts, writes a message and waits for the reply, and the
+  # app exits 0 when that worked.
   desktop:
     name: desktop (${{ matrix.os }})
     needs: changes
@@ -458,6 +459,8 @@ jobs:
           mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
           # A TOML literal string: a Windows path has backslashes.
           echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+          # The folder it may write its one message in.
+          (cd clients/desktop && node_modules/.bin/bun scripts/smoke_chat.ts)
           app=clients/desktop/src-tauri/target/debug/h7-desktop
           if [ "$RUNNER_OS" = Linux ]; then
             xvfb-run -a "$app" --smoke

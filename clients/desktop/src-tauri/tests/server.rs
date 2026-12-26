@@ -80,7 +80,9 @@ impl Stage {
             .await
             .unwrap();
         let declared = Declared {
-            caps: vec!["errors.v2".into(), "view".into(), "debug".into()],
+            caps: ["images", "errors.v2", "commands.claude", "view", "debug"]
+                .map(String::from)
+                .into(),
             view: Some(ViewCaps {
                 components: vec!["Text".into(), "Row".into()],
                 surfaces: vec!["segment".into()],
@@ -342,13 +344,11 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
         thread["session_id"]
     );
 
-    // The first thread runs, which the page may not start yet, asks and is
-    // answered, and its `claude` never saw the page's environment.
+    // The first thread runs, asks and is answered, and its `claude` never saw
+    // the page's environment.
     let send = json!({"id":8,"type":"session.send","session_id":thread["session_id"],
                       "text":"list the files"});
-    let said = answer(&first, one, &mut heard, &send, Reach::Page).await;
-    assert_eq!(said["code"], "forbidden");
-    first.send(one, &send.to_string(), Reach::Later);
+    first.send(one, &send.to_string(), Reach::Page);
     let asked = until(&mut heard, |m| {
         m["message"]["event"]["kind"] == "approval_needed"
     })
@@ -363,6 +363,277 @@ async fn a_window_opens_the_threads_there_are_and_new_ones_only_where_it_may() {
     assert_eq!(said["type"], "ok", "{said}");
     let log = std::fs::read_to_string(folder.join("fake-claude.log")).unwrap();
     assert!(log.contains(r#"{"env":{"VIRTUAL_ENV":null}}"#), "{log}");
+}
+
+/// A turn that says `text` and ends.
+fn turn(text: &str) -> String {
+    [
+        json!({"type":"assistant","message":{"role":"assistant","content":[
+               {"type":"text","text":text}]},"session_id":"c"}),
+        json!({"type":"result","subtype":"success","is_error":false,"result":text,
+               "session_id":"c"}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat()
+}
+
+/// `fake-claude`'s lines in `folder`, stopped in its first turn until it
+/// may [`go`].
+fn slow_turns(folder: &Path, turns: usize) {
+    let init = json!({"type":"system","subtype":"init","cwd":"/","session_id":"c","tools":[],
+                      "model":"fake","permissionMode":"default"});
+    let turns: String = (0..turns).map(|n| turn(&format!("reply {n}"))).collect();
+    std::fs::write(folder.join("fake-claude.jsonl"), format!("{init}\n{turns}")).unwrap();
+    let pause = json!({"pause_after_lines":1});
+    std::fs::write(folder.join("fake-claude.chaos.json"), pause.to_string()).unwrap();
+}
+
+fn go(folder: &Path) {
+    std::fs::write(folder.join("fake-claude.go"), "").unwrap();
+}
+
+/// Waits until `done` is true of what `claude` was told in `folder`.
+async fn told(folder: &Path, done: impl Fn(&str) -> bool) -> String {
+    let reading = async {
+        loop {
+            let log = std::fs::read(folder.join("fake-claude.log")).unwrap_or_default();
+            let log = String::from_utf8_lossy(&log).into_owned();
+            if done(&log) {
+                return log;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(WAIT, reading).await.unwrap()
+}
+
+/// The queue a `session_updated` tells of, once `wanted` is true of it.
+async fn queue_when(
+    got: &mut mpsc::UnboundedReceiver<Value>,
+    wanted: impl Fn(&[Value]) -> bool,
+) -> Vec<Value> {
+    let queue = |m: &Value| {
+        let event = &m["message"]["event"];
+        (event["kind"] == "session_updated")
+            .then(|| (event["session"]["queued"].as_array().cloned()).unwrap_or_default())
+    };
+    let message = until(got, |m| queue(m).is_some_and(|q| wanted(&q))).await;
+    queue(&message).unwrap()
+}
+
+#[tokio::test]
+async fn a_window_writes_queues_and_stops_in_its_own_thread() {
+    let Some(stage) = Stage::new() else { return };
+    let folder = stage.temp.path().join("chat");
+    slow_turns(&folder, 3);
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    links.picked().add(folder.to_str().unwrap().into());
+    let (link, _, mut got) = stage.open(&links).await;
+    let mut id = 1;
+    let mut ask = |mut request: Value| {
+        id += 1;
+        request["id"] = json!(id);
+        request
+    };
+    macro_rules! say {
+        ($request:expr) => {
+            answer(&links, link, &mut got, &ask($request), Reach::Page).await
+        };
+    }
+    let made = say!(json!({"type":"session.open","cwd":folder}));
+    let thread = made["result"]["session"]["session_id"].clone();
+    let cwd = made["result"]["session"]["cwd"].clone();
+    let send = |text: &str, send_id: &str| json!({"type":"session.send","session_id":thread,"text":text,"send_id":send_id});
+
+    // The first starts a turn, with its picture; the next ones wait.
+    let mut first = send("look [Image #1]", "w-1");
+    first["attachments"] = json!([{"kind":"image","media_type":"image/png","data":"aGVsbG8="}]);
+    let said = say!(first.clone());
+    assert_eq!(said["type"], "ok", "{said}");
+    assert_eq!(said["result"]["send_id"], "w-1");
+    for (text, send_id) in [("two", "w-2"), ("three", "w-3"), ("four", "w-4")] {
+        let said = say!(send(text, send_id));
+        assert_eq!(said["result"]["state"], "queued", "{said}");
+    }
+    // Sent again, as after a reply that was lost, it does not go twice.
+    let again = say!(send("two", "w-2"));
+    assert_eq!(again["result"]["duplicate"], true, "{again}");
+
+    let list = json!({"type":"sessions.list"});
+    let listed = say!(list);
+    let queued = (listed["result"]["sessions"][0]["queued"]
+        .as_array()
+        .unwrap())
+    .clone();
+    assert_eq!(queued.len(), 3, "{listed}");
+    let change = |item: &Value, op: Value| {
+        json!({"type":"session.queue","session_id":thread,"item":item["id"],"rev":item["rev"],
+               "op":op})
+    };
+    let [two, three, four] = &queued[..] else {
+        panic!("{queued:?}");
+    };
+    let said = say!(change(two, json!({"kind":"edit","text":"two, but better"})));
+    assert_eq!(said["type"], "ok", "{said}");
+    // By the rev from before the edit: another's change is not run over.
+    let said = say!(change(two, json!({"kind":"edit","text":"mine"})));
+    assert_eq!(said["code"], "bad_request", "{said}");
+    let said = say!(change(three, json!({"kind":"withdraw"})));
+    assert_eq!(said["type"], "ok", "{said}");
+    let said = say!(change(three, json!({"kind":"withdraw"})));
+    assert_eq!(said["code"], "not_found", "{said}");
+    let said = say!(change(four, json!({"kind":"move","to":0})));
+    assert_eq!(said["type"], "ok", "{said}");
+    let said = say!(change(four, json!({"kind":"get"})));
+    assert_eq!(said["result"]["text"], "four", "{said}");
+    let said = say!(change(four, json!({"kind":"send_now"})));
+    assert_eq!(said["type"], "ok", "{said}");
+
+    // Commands: those that may, by the plugin that has them.
+    let run = |name: &str, args: &str| json!({"type":"command.run","session_id":thread,"cwd":cwd,"name":name,"args":args});
+    let said = say!(run("rename", "A better name"));
+    assert_eq!(said["result"]["handled"], true, "{said}");
+    for request in [
+        run("mode", "bypassPermissions"),
+        run("plugin", "list"),
+        run("rename", "a\n/mode auto"),
+        json!({"type":"session.send","session_id":thread,"text":"steered in","steer":true}),
+        json!({"type":"session.send","session_id":"no-such","text":"lost"}),
+        json!({"type":"command.run","session_id":thread,"cwd":"/evil","name":"pin","args":""}),
+    ] {
+        let said = say!(request.clone());
+        assert_eq!(said["code"], "forbidden", "{request}: {said}");
+    }
+    let listed = say!(json!({"type":"sessions.list"}));
+    let session = &listed["result"]["sessions"][0];
+    assert_ne!(session["mode"], "bypassPermissions", "{session}");
+
+    // The turn goes on, and what waited goes in its new order.
+    go(&folder);
+    let log = told(&folder, |log| log.contains("two, but better")).await;
+    let at = |text: &str| log.find(text).unwrap_or_else(|| panic!("{text}: {log}"));
+    assert!(at("aGVsbG8=") < at("four") && at("four") < at("two, but better"));
+    for never in ["three", "mine", "steered in", "lost", "/mode"] {
+        assert!(!log.contains(never), "{never}: {log}");
+    }
+    assert_eq!(log.matches("two").count(), 1, "{log}");
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_turn_and_holds_the_queue() {
+    let Some(stage) = Stage::new() else { return };
+    let folder = stage.temp.path().join("chat");
+    slow_turns(&folder, 2);
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    links.picked().add(folder.to_str().unwrap().into());
+    let (link, _, mut got) = stage.open(&links).await;
+    let open = json!({"id":2,"type":"session.open","cwd":folder});
+    let made = answer(&links, link, &mut got, &open, Reach::Page).await;
+    let thread = made["result"]["session"]["session_id"].clone();
+    for (id, text) in [(3, "one"), (4, "two")] {
+        let send = json!({"id":id,"type":"session.send","session_id":thread,"text":text,
+                          "send_id":format!("w-{id}")});
+        let said = answer(&links, link, &mut got, &send, Reach::Page).await;
+        assert_eq!(said["type"], "ok", "{said}");
+    }
+    let stop = json!({"id":5,"type":"session.interrupt","session_id":thread});
+    let said = answer(&links, link, &mut got, &stop, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    // It reads on only once its pause is over.
+    go(&folder);
+    told(&folder, |log| log.contains("interrupt")).await;
+    let queued = queue_when(&mut got, |q| q.first().is_some_and(|q| q["waits"] == true)).await;
+    assert_eq!(queued[0]["text"], "two");
+    assert!(!told(&folder, |_| true).await.contains("two"));
+    // Sent now, it goes on.
+    let now = json!({"id":6,"type":"session.queue","session_id":thread,"item":queued[0]["id"],
+                     "rev":queued[0]["rev"],"op":{"kind":"send_now"}});
+    let said = answer(&links, link, &mut got, &now, Reach::Page).await;
+    assert_eq!(said["type"], "ok", "{said}");
+    told(&folder, |log| log.contains("two")).await;
+}
+
+// The page sends its message again when the link went before the reply.
+#[tokio::test]
+async fn a_message_whose_link_dropped_goes_once_when_sent_again() {
+    let Some(stage) = Stage::new() else { return };
+    let folder = stage.temp.path().join("chat");
+    slow_turns(&folder, 1);
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    links.picked().add(folder.to_str().unwrap().into());
+    let (link, _, mut got) = stage.open(&links).await;
+    let open = json!({"id":2,"type":"session.open","cwd":folder});
+    let made = answer(&links, link, &mut got, &open, Reach::Page).await;
+    let thread = made["result"]["session"].clone();
+    let send = json!({"id":3,"type":"session.send","session_id":thread["session_id"],
+                      "text":"only once","send_id":"w-1"});
+    links.send(link, &send.to_string(), Reach::Page);
+    links.close(link);
+    told(&folder, |log| log.contains("only once")).await;
+
+    let (link, _, mut got) = stage.open(&links).await;
+    // The new link knows no thread until it has opened it.
+    let said = answer(&links, link, &mut got, &send, Reach::Page).await;
+    assert_eq!(said["code"], "forbidden", "{said}");
+    let list = json!({"id":4,"type":"sessions.list"});
+    answer(&links, link, &mut got, &list, Reach::Page).await;
+    let open = json!({"id":5,"type":"session.open","session_id":thread["session_id"],
+                      "cwd":thread["cwd"],"full":true});
+    let opened = answer(&links, link, &mut got, &open, Reach::Page).await;
+    assert_eq!(opened["type"], "ok", "{opened}");
+    let said = answer(&links, link, &mut got, &send, Reach::Page).await;
+    assert_eq!(said["result"]["duplicate"], true, "{said}");
+    go(&folder);
+    until(&mut got, |m| m["message"]["event"]["kind"] == "turn_ended").await;
+    let log = told(&folder, |_| true).await;
+    assert_eq!(log.matches("only once").count(), 1, "{log}");
+}
+
+#[tokio::test]
+async fn the_largest_message_reaches_claude_whole_and_in_its_order() {
+    let Some(stage) = Stage::new() else { return };
+    let folder = stage.temp.path().join("chat");
+    slow_turns(&folder, 2);
+    let links = Arc::new(Links::new(Arc::new(NoDialogs)));
+    links.picked().add(folder.to_str().unwrap().into());
+    let (link, _, mut got) = stage.open(&links).await;
+    let open = json!({"id":2,"type":"session.open","cwd":folder});
+    let made = answer(&links, link, &mut got, &open, Reach::Page).await;
+    let thread = made["result"]["session"]["session_id"].clone();
+    // 12 MiB as the page counts: the text as JSON, and the pictures.
+    let image =
+        |c: &str, n: usize| json!({"kind":"image","media_type":"image/png","data":c.repeat(n)});
+    let (five, mib) = (5 * 1024 * 1024, 1024 * 1024);
+    let text = "x".repeat(mib - 2);
+    let send = |id: u64, text: &str| {
+        json!({"id":id,"type":"session.send","session_id":thread,"text":text,
+               "send_id":format!("w-{id}"),
+               "attachments":[image("A", five), image("B", five), image("C", mib)]})
+    };
+    // One small right behind it does not pass it by.
+    links.send(link, &send(3, &text).to_string(), Reach::Page);
+    let small = json!({"id":4,"type":"session.send","session_id":thread,"text":"behind it",
+                       "send_id":"w-4"});
+    links.send(link, &small.to_string(), Reach::Page);
+    for id in [3, 4] {
+        let said = until(&mut got, |m| m["message"]["id"].is_u64()).await;
+        assert_eq!(said["message"]["id"], id);
+        assert_eq!(said["message"]["type"], "ok", "{said}");
+    }
+    go(&folder);
+    let log = told(&folder, |log| log.contains("behind it")).await;
+    for (letter, n) in [("A", five), ("B", five), ("C", mib), ("x", mib - 2)] {
+        assert!(log.contains(&letter.repeat(n)), "{letter}");
+    }
+    assert!(log.find(&text) < log.find("behind it"));
+
+    // A little more than that is refused here, and the link goes on.
+    let over = send(5, &"x".repeat(mib + 64 * 1024));
+    let said = answer(&links, link, &mut got, &over, Reach::Page).await;
+    assert_eq!(said["code"], "too_large");
+    let list = json!({"id":6,"type":"sessions.list"});
+    let said = answer(&links, link, &mut got, &list, Reach::Page).await;
+    assert_eq!(said["type"], "ok");
 }
 
 // The gate knows the server's trust questions by their words
@@ -534,7 +805,7 @@ impl Window {
         request
     }
 
-    /// Starts the script. The page may not send yet: its rule passes it.
+    /// Starts the script. Its rule passes it.
     fn start(&mut self) {
         let send = self.mine("session.send", &json!({"text":"go"}));
         self.send_as(send, Reach::Later);
@@ -980,6 +1251,20 @@ async fn a_mode_is_set_and_one_that_asks_less_only_with_a_yes() {
     shows(&mut window, "bypassPermissions").await;
     let again = mode(&window, "bypassPermissions");
     window.refuses(again).await;
+    // There the first message asks, and after a yes no other does.
+    let send = window.mine("session.send", &json!({"text":"go"}));
+    let (id, question, tell) = window.held(send.clone()).await;
+    assert!(question.text.contains("bypass mode"), "{}", question.text);
+    tell.send(Answer::No).unwrap();
+    assert_eq!(window.told(id).await["code"], "forbidden");
+    let log = window.folder.join("fake-claude.log");
+    let said = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(!said.contains(r#""type":"user""#), "{said}");
+    let (id, _, tell) = window.held(send.clone()).await;
+    tell.send(YES).unwrap();
+    assert_eq!(window.told(id).await["type"], "ok");
+    window.event(|e| e["kind"] == "turn_ended").await;
+    window.passes(send).await;
     let out = mode(&window, "default");
     window.send(out);
     shows(&mut window, "default").await;

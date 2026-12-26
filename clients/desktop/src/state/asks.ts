@@ -215,10 +215,11 @@ export class Asks {
     return true
   }
 
-  /** No, with the reason written, if one was. */
+  /** No, with the reason written, if one was. Without one the turn stops too, as in the TUI; not for a subagent, whose main chat goes on. */
   deny(card: Approval) {
     const reason = this.of(card).reason.trim()
-    this.approve(card, "deny", { reason: reason ? `The user said no, and what to do instead: ${reason}` : "The user said no. Stop here: they will say what to do instead." })
+    const stops = reason === "" && card.agentId === undefined && this.session.info?.busy === true
+    this.approve(card, "deny", { reason: reason ? `The user said no, and what to do instead: ${reason}` : "The user said no. Stop here: they will say what to do instead." }, stops)
   }
 
   /** Allows `card` with the fields as written; as it is when none is another. */
@@ -245,11 +246,13 @@ export class Asks {
     this.approve(card, "always", option.scope && option.scope !== "session" ? { scope: option.scope } : {})
   }
 
-  private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }) {
+  private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }, stops = false) {
     const { requestId: request_id } = card
-    this.send(card, more.input !== undefined || more.scope !== undefined ? "dialog" : "sending", (session_id) =>
-      this.link.request({ type: "session.approve", session_id, request_id, decision, ...more }),
-    )
+    this.send(card, more.input !== undefined || more.scope !== undefined ? "dialog" : "sending", async (session_id) => {
+      await this.link.request({ type: "session.approve", session_id, request_id, decision, ...more })
+      // Only once the no counts: another window may have said yes. If it cannot be stopped, Claude still knows to stop.
+      if (stops) this.link.request({ type: "session.interrupt", session_id }).catch(() => {})
+    })
   }
 
   /** Why nothing can be answered now; none if it can. */

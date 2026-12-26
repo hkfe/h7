@@ -16,6 +16,7 @@ import { approvalOptions } from "../src/state/cards"
 import { modeSays } from "../src/ui/says"
 import { freshHome, type Reply, sessionInfo, TestServer, waitFor } from "./helpers"
 import { trustPick } from "./mock_gate"
+import { noNative } from "./mock"
 import { socketTransport } from "./socket"
 
 type Asked = Exclude<ClientMessage, { type: "hello" }>
@@ -63,7 +64,7 @@ async function window(...events: Event[]) {
   const connect = () => Client.connect(socketTransport(server.home))
   const link = new Link(await connect(), { connect, sleep: () => Bun.sleep(1) })
   let time = 1_000_000
-  const app = new App(link, { openLink: async () => {} }, () => time)
+  const app = new App(link, noNative, () => time)
   end = async () => {
     link.close()
     await server.close()
@@ -420,7 +421,7 @@ test("a window connected by hand after the link was given up keeps what was writ
   await old.sync()
   const connect = () => Client.connect(socketTransport(old.server.home))
   const link = new Link(await connect(), { connect })
-  const app = new App(link, { openLink: async () => {} })
+  const app = new App(link, noNative)
   app.session.takeOver(old.session)
   app.asks.takeOver(old.asks)
   old.app.link.close()

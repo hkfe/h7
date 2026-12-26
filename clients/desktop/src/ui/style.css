@@ -26,6 +26,7 @@
                .answer-buttons .answer-said[data-kind] .card-keys
    question    .steps > .step[aria-current][data-answered] > .step-mark .step-name; .review
    menu        .menu-root .menu[data-side=below] .menu-item > .menu-label .menu-note; .mode-said
+    writing     ./write.css says its own
    anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
 
 @import "./tokens.css";
@@ -36,3 +37,4 @@
 @import "./approve.css";
 @import "./question.css";
 @import "./menu.css";
+@import "./write.css";

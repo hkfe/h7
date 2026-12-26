@@ -9,9 +9,9 @@ import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
-const native: Native = { openLink: async () => {} }
+const native: Native = noNative
 let start: Start | undefined
 
 afterEach(() => {

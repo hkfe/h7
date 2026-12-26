@@ -14,8 +14,9 @@ import type { Card } from "../state/cards"
 import { MORE_ROWS, type Page } from "../state/page"
 import { batchLine, type Bit, type Body, kindColour, liveRows, OPEN_ROWS, outcome, type Row, running, toolView } from "../view/tools"
 import type { Block, Item, ItemOf } from "../view/transcript"
-import { clock, dur } from "../view/words"
+import { clock, count, dur } from "../view/words"
 import { oneLine, revealed, straight } from "../view/unseen"
+import { Pictures } from "./attachments"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
 import { Revealed } from "./marks"
@@ -32,8 +33,6 @@ export interface BlockProps {
 
 /** The most of one row that is drawn; a file on one line may have millions. */
 const ROW_CHARS = 5000
-
-const count = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`
 
 /** One block: an item's row, or a batch of tools, folded into one line or not. */
 export function BlockView(props: BlockProps) {
@@ -104,10 +103,11 @@ const Bits = (props: { bits: readonly Bit[] }) => <For each={props.bits}>{(bit) 
 
 // Your message: a band; a long one shows its first lines until it is opened.
 function UserRow(props: ItemProps<ItemOf<"user">>) {
-  const { page, item } = props
+  const { app, page, item } = props
   const rev = tick(item.watch)
   const open = read(page.watch, () => page.isOpen(item.key))
   const folded = createMemo(() => (rev(), foldMessage(item.text)))
+  const pictures = read(app.sends.watch, () => app.sends.picturesOf(item))
   return (
     <div class="user" role="group" aria-label="You">
       <div class="user-text" data-copy="pre">
@@ -118,6 +118,7 @@ function UserRow(props: ItemProps<ItemOf<"user">>) {
           {open() ? "Show less" : `Show ${count(folded().more, "more line")}`}
         </div>
       </Show>
+      <Pictures pictures={pictures()} />
       <Show when={(rev(), item.context?.length)}>
         <div class="context">
           <For each={(rev(), item.context)}>{(source) => <span>{source}</span>}</For>

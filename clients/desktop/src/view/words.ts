@@ -17,6 +17,9 @@ export function clock(ms: number): string {
   return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`
 }
 
+/** `1 more line`, `1,204 more lines`. */
+export const count = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`
+
 /** `292`, `1.5k`. */
 export function tokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n)

@@ -13,7 +13,7 @@ import { App } from "../src/state/app"
 import { GUARD_MS } from "../src/state/asks"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
 import { waitFor } from "./helpers"
-import { type Answered, MockServer } from "./mock"
+import { type Answered, MockServer, noNative } from "./mock"
 
 const user = (text: string): Event => ({ kind: "user", text })
 const busy: Event = { kind: "status", mode: "default", busy: true }
@@ -196,7 +196,7 @@ async function sample(id: string) {
   const clock = () => now
   const mock = new MockServer({ now: clock })
   fill(mock)
-  const app = new App(new Link(await Client.connect(mock.open), { connect: () => Client.connect(mock.open) }), { openLink: async () => {} }, clock)
+  const app = new App(new Link(await Client.connect(mock.open), { connect: () => Client.connect(mock.open) }), noNative, clock)
   await app.list()
   const { session_id, cwd, title } = mock.record(id)
   await app.session.open({ session_id, cwd, title })

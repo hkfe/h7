@@ -62,6 +62,14 @@ export function tauriTransport(start: boolean): OpenTransport {
       drop()
       take({ type: "closed", error: said(error) })
     }
+    /** What waits for the line before it: each goes in a call of its own, and a large one may arrive after a small one made later. */
+    const waiting: string[] = []
+    let sending = false
+    const next = () => {
+      const line = over ? undefined : waiting.shift()
+      sending = line !== undefined
+      if (sending) invoke("link_send", { link, line }).then(next, fail)
+    }
     // A task of its own: every `await` on this promise has gone on by then.
     setTimeout(() => {
       const early = held ?? []
@@ -72,7 +80,8 @@ export function tauriTransport(start: boolean): OpenTransport {
       hello,
       send(line) {
         if (over) return
-        invoke("link_send", { link, line }).catch(fail)
+        waiting.push(line)
+        if (!sending) next()
       },
       close() {
         if (over) return

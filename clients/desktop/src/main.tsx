@@ -10,6 +10,7 @@ import { tauriTransport } from "./connection/tauri"
 import { smoke } from "./smoke"
 import { App } from "./state/app"
 import { Start } from "./state/start"
+import { change } from "./ui/attachments"
 import "./ui/style.css"
 import { Window } from "./ui/window"
 
@@ -26,6 +27,9 @@ const start = new Start(
 
 render(() => <Window start={start} />, document.getElementById("root")!)
 void start.begin()
+// What was typed last, before the window goes or loads again.
+window.addEventListener("pagehide", () => void start.app?.composer.flush())
+window.addEventListener("blur", () => void start.app?.composer.flush())
 
 /** The families of tokens.css that are bundled, each of which must load. */
 const FONTS = ["Geist", "JetBrains Mono"]
@@ -36,6 +40,13 @@ void invoke<{ version: string; smoke: boolean }>("app_info").then((info) => {
     app: () => start.app,
     failed: () => start.failed,
     text: (selector) => document.querySelector(selector)?.textContent ?? undefined,
+    write: (message, app) => {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Message"]')
+      // Without one nothing is sent, and the smoke run says so.
+      if (!box) return
+      change(app, box, 0, box.value.length, message)
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }))
+    },
     font: async () => {
       for (const family of FONTS) {
         // Nothing comes back for a family no rule names; one that cannot be read rejects.

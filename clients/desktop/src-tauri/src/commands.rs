@@ -11,7 +11,9 @@ use tokio::sync::oneshot;
 use crate::address::Address;
 use crate::app::{Smoke, VERSION, say};
 use crate::bridge::{self, CAUGHT_UP, Declared, HelloOk, Links, Page};
+use crate::drafts::{Draft, Drafts};
 use crate::error::OpenError;
+use crate::files::Listed;
 use crate::gate::Reach;
 use crate::start;
 
@@ -131,6 +133,39 @@ pub fn link_close(links: State<'_, Arc<Links>>, link: u32) {
 #[tauri::command]
 pub async fn pick_folder(links: State<'_, Arc<Links>>) -> Result<Option<String>, OpenError> {
     links.pick_folder().await.map_err(OpenError::failed)
+}
+
+/// The names of the files below a folder that a new thread may use, for
+/// `@`: never their contents.
+#[tauri::command]
+pub async fn list_files(links: State<'_, Arc<Links>>, folder: String) -> Result<Listed, OpenError> {
+    links.list_files(folder).await.map_err(OpenError::failed)
+}
+
+/// What was written and not sent when the last window closed.
+#[tauri::command]
+pub async fn drafts_load(drafts: State<'_, Arc<Drafts>>) -> Result<Vec<Draft>, OpenError> {
+    let drafts = drafts.inner().clone();
+    on_disk(move || drafts.load()).await
+}
+
+/// Keeps a draft in place of what it was; without a text, it goes.
+#[tauri::command]
+pub async fn drafts_keep(
+    drafts: State<'_, Arc<Drafts>>,
+    name: String,
+    text: Option<String>,
+) -> Result<(), OpenError> {
+    let drafts = drafts.inner().clone();
+    on_disk(move || drafts.keep(&name, text.as_deref())).await
+}
+
+async fn on_disk<T: Send + 'static>(
+    act: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, OpenError> {
+    let done = tauri::async_runtime::spawn_blocking(act).await;
+    done.map_err(|e| OpenError::failed(e.to_string()))?
+        .map_err(|e| OpenError::failed(e.to_string()))
 }
 
 /// Opens a web or mail address in the user's browser or mail app.

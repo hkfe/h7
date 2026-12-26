@@ -63,7 +63,7 @@ test("an approval shows, and its rows take the keys once its first second is ove
   for (const key of ["y", "1", "Enter", "n"]) w.press(key)
   w.row(1).click()
   expect(await w.sent()).toEqual([])
-  expect(w.has("textarea")).toBe(false)
+  expect(w.has(".card textarea")).toBe(false)
   w.pass()
   expect(w.off()).toBe(false)
   w.press("y")
@@ -249,7 +249,7 @@ test("a step pressed while Other is open keeps what was typed", async () => {
   w.press("3")
   w.write("teal, but light")
   w.all(".step")[1]!.click()
-  expect(w.has("textarea")).toBe(false)
+  expect(w.has(".card textarea")).toBe(false)
   w.all(".step")[0]!.click()
   expect(w.get("textarea").value).toBe("teal, but light")
   expect(w.focused()).toBe(w.get("textarea"))
@@ -359,7 +359,7 @@ test("under the sidebar of a narrow window no key reaches the card, and Esc only
     // Pressed twice: the second is not for the card that comes to sight.
     w.press("Escape")
     expect(await w.sent()).toEqual([])
-    expect(w.has("textarea")).toBe(false)
+    expect(w.has(".card textarea")).toBe(false)
     expect(w.off()).toBe(true)
     w.end()
     end = undefined
@@ -387,7 +387,7 @@ test("while another chat opens, the card of the one shown takes nothing", async 
   for (const key of ["Enter", "y", "1", "n"]) w.press(key)
   w.row(1).click()
   expect(await w.sent()).toEqual([])
-  expect(w.has("textarea")).toBe(false)
+  expect(w.has(".card textarea")).toBe(false)
 })
 
 test("a thread pressed in the sidebar gives its card the keys, also where a pressed button has the focus", async () => {
@@ -403,13 +403,13 @@ test("a thread pressed in the sidebar gives its card the keys, also where a pres
   expect(await w.sent()).toEqual([{ ...YES, session_id: "s3", request_id: "r3" }])
 })
 
-test("a thread opened with the keys leaves them on the list", async () => {
+test("a thread opened with the keys gives them to its text box, as in the TUI", async () => {
   const w = await on([])
   w.thread("two").focus()
   w.press("Enter")
   await w.settle()
   expect(w.app.session.info?.session_id).toBe("s2")
-  expect(w.focused()).toBe(w.thread("two"))
+  expect(w.focused()).toBe(w.get("textarea.composer-text"))
 })
 
 test("the mode's menu sets the mode pressed, takes no key of the card, and leaves the card its letters", async () => {
@@ -425,7 +425,7 @@ test("the mode's menu sets the mode pressed, takes no key of the card, and leave
   expect(w.focused()).toBe(w.get("button.mode"))
   // Its own keys stay the button's.
   w.press("Escape")
-  expect(w.has("textarea")).toBe(false)
+  expect(w.has(".card textarea")).toBe(false)
   w.press("y")
   expect(await w.sent()).toEqual([YES])
 })

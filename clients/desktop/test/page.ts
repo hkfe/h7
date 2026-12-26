@@ -10,7 +10,7 @@ import { Link } from "../src/connection/link"
 import { App } from "../src/state/app"
 import { Start } from "../src/state/start"
 import { waitFor } from "./helpers"
-import { MockServer } from "./mock"
+import { MockServer, noNative } from "./mock"
 
 type Handler = (event: Happened) => void
 type Listener = { type: string; handler: Handler; capture: boolean }
@@ -236,6 +236,7 @@ function browser(narrow: boolean): () => void {
     document: page,
     window: screen,
     Node,
+    Element,
     HTMLElement: Element,
     ResizeObserver: noWatch,
     matchMedia: () => media,
@@ -272,7 +273,7 @@ export async function openWindow(mock: MockServer, clock: Clock, id?: string, { 
   const connect = () => Client.connect(mock.open)
   const start = new Start(
     async () => new Link(await connect(), { connect, sleep: () => Bun.sleep(1) }),
-    (link) => new App(link, { openLink: async () => {} }, clock.now),
+    (link) => new App(link, noNative, clock.now),
   )
   await start.begin()
   const app = start.app!

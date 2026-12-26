@@ -4,7 +4,7 @@ import { expect, test } from "bun:test"
 
 import type { Agent } from "../src/protocol"
 import type { Card } from "../src/state/cards"
-import { beside, closesPicker, type Pressed, reloads, windowKey } from "../src/ui/keys"
+import { beside, boxKey, closesPicker, composes, menuKey, outsideKey, type Pressed, reloads, repeats, windowKey } from "../src/ui/keys"
 import { agentSays, agentState, linkSays, shortPath, titleOf, waitSays } from "../src/ui/says"
 
 const press = (key: string, more: Partial<Pressed> = {}): Pressed => ({ key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
@@ -49,6 +49,63 @@ test("a bracket typed with AltGr counts, one with ctrl alone or in a word being 
   expect(windowKey(press("[", { ctrlKey: true }), true)).toBeUndefined()
   expect(windowKey(press("[", { metaKey: true }), true)).toBeUndefined()
   expect(windowKey(press("Escape", { isComposing: true }), true)).toBeUndefined()
+})
+
+const CTRL = { ctrlKey: true }
+const META = { metaKey: true }
+const ALT = { altKey: true }
+const SHIFT = { shiftKey: true }
+
+test("the text box's keys", () => {
+  for (const more of [{}, CTRL, META]) expect(boxKey(press("Enter", more))).toBe("send")
+  expect(boxKey(press("Enter", ALT))).toBe("line")
+  // The box's own line.
+  expect(boxKey(press("Enter", SHIFT))).toBeUndefined()
+  expect(boxKey(press("j", CTRL))).toBe("line")
+  expect(boxKey(press("Escape"))).toBe("leave")
+  expect(boxKey(press("ArrowUp"))).toBe("up")
+  expect(boxKey(press("ArrowDown"))).toBe("down")
+  for (const key of ["Escape", "ArrowUp", "ArrowDown"]) for (const more of [CTRL, META, ALT, SHIFT]) expect(boxKey(press(key, more))).toBeUndefined()
+  for (const key of ["j", "a", "Tab", "Backspace"]) expect(boxKey(press(key))).toBeUndefined()
+})
+
+test("an open menu has its keys first, ctrl+Enter and cmd+Enter too; the arrows are the box's when it has no rows", () => {
+  for (const more of [{}, CTRL, META]) expect(menuKey(press("Enter", more), 3)).toBe("choose")
+  for (const more of [SHIFT, ALT]) expect(menuKey(press("Enter", more), 3)).toBeUndefined()
+  expect(menuKey(press("Tab"), 3)).toBe("complete")
+  expect(menuKey(press("Escape"), 0)).toBe("close")
+  expect([menuKey(press("ArrowUp"), 3), menuKey(press("ArrowDown"), 3)]).toEqual(["up", "down"])
+  expect([menuKey(press("ArrowUp"), 0), menuKey(press("ArrowDown"), 0)]).toEqual([undefined, undefined])
+  for (const key of ["Tab", "Escape", "ArrowUp"]) for (const more of [CTRL, META, ALT, SHIFT]) expect(menuKey(press(key, more), 3)).toBeUndefined()
+  expect(menuKey(press("a"), 3)).toBeUndefined()
+})
+
+test("Enter and Esc held down act once; a held shift+Enter makes lines", () => {
+  const held = (key: string, more: Partial<Pressed> = {}, repeat = true) => repeats({ ...press(key, more), repeat })
+  expect([held("Enter"), held("Enter", CTRL), held("Escape")]).toEqual([true, true, true])
+  expect([held("Enter", SHIFT), held("Enter", ALT), held("ArrowUp"), held("a")]).toEqual([false, false, false, false])
+  expect([held("Enter", {}, false), held("Escape", {}, false)]).toEqual([false, false])
+})
+
+test("the Enter that ends an IME's word is the IME's", () => {
+  expect(composes({ isComposing: true, keyCode: 13 })).toBe(true)
+  expect(composes({ isComposing: false, keyCode: 229 })).toBe(true)
+  expect(composes({ isComposing: false, keyCode: 13 })).toBe(false)
+})
+
+test("a character typed outside the box goes in, with option on a Mac and AltGr elsewhere; a space and a shortcut do not", () => {
+  for (const mac of [true, false]) {
+    expect(outsideKey(press("x"), false, mac)).toBe("type")
+    expect(outsideKey(press("X", SHIFT), false, mac)).toBe("type")
+    expect(outsideKey(press("Dead"), false, mac)).toBe("type")
+    expect(outsideKey(press("@", { ctrlKey: true, altKey: true }), true, mac)).toBe("type")
+    for (const more of [CTRL, META, { altKey: true, metaKey: true }]) expect(outsideKey(press("x", more), false, mac)).toBeUndefined()
+    for (const key of [" ", "Enter", "ArrowUp", "F5"]) expect(outsideKey(press(key), false, mac)).toBeUndefined()
+    expect(outsideKey(press("Escape"), false, mac)).toBe("leave")
+    expect(outsideKey(press("Escape", CTRL), false, mac)).toBeUndefined()
+  }
+  expect(outsideKey(press("@", ALT), false, true)).toBe("type")
+  expect(outsideKey(press("f", ALT), false, false)).toBeUndefined()
 })
 
 test("the subagents beside one, none past either end or beside one that is gone", () => {

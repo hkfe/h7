@@ -5,12 +5,14 @@
 //
 // In the address: `?thread=<id>` opens a thread (the ids are in
 // ./scenes.ts), `?agent=<id>` its subagent, `?answer=<state>` puts its
-// card or mode in a state (`ANSWERS` in ./scenes.ts; those that a system
-// dialog comes before are there after a second), `?link=reconnecting`,
-// `stopped` or `gone` shows the window without a server, and `?still`
-// keeps everything from moving, for a screenshot. The browser's own
-// question stands in for the system's dialog. In the console, `mock` is the
-// server (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
+// card or mode in a state (`ANSWERS` there; those that a system dialog comes
+// before are there after a second), `?show=<name>` a state that comes of
+// writing (`SHOWS` there), `?link=reconnecting`, `stopped` or `gone` shows
+// the window without a server, and `?still` keeps everything from moving,
+// for a screenshot. What is written is answered, unless `still`: `ask` with
+// an approval, `fail` with a failure. The browser's own question stands in
+// for the system's dialog. In the console, `mock` is the server
+// (`mock.kill()`, `mock.start()`, `mock.answer(..)`,
 // `mock.trust("/a/folder")`) and `start.app` the window's state.
 
 import { render } from "solid-js/web"
@@ -23,7 +25,7 @@ import { Start } from "../src/state/start"
 import "../src/ui/style.css"
 import { Window } from "../src/ui/window"
 import { MockServer } from "../test/mock"
-import { ANSWERS, fill, run } from "./scenes"
+import { ANSWERS, fill, run, SHOWS, systemOf } from "./scenes"
 
 const asked = new URLSearchParams(location.search)
 const down = asked.get("link")
@@ -42,6 +44,7 @@ mock.confirm = async ({ title, text, yes }) => {
 }
 
 const native: Native = {
+  ...systemOf(mock),
   openLink: async (url) => void window.open(url, "_blank", "noopener,noreferrer"),
 }
 
@@ -63,12 +66,14 @@ Object.assign(window, { mock, start })
 async function show() {
   await start.begin()
   const app = start.app!
-  const wanted = app.sessions.find((s) => s.session_id === asked.get("thread"))
+  const state = SHOWS[asked.get("show") ?? ""]
+  const wanted = app.sessions.find((s) => s.session_id === (asked.get("thread") ?? state?.thread))
   if (wanted) {
     const { session_id, chat_id, cwd, title } = wanted
     await app.session.open({ session_id, chat_id, cwd, title })
     app.session.view(asked.get("agent") ?? undefined)
   }
+  await state?.act(app, mock)
   const answer = asked.get("answer") as keyof typeof ANSWERS | null
   if (answer && Object.hasOwn(ANSWERS, answer)) {
     // Only this one is to come in a card's first second.

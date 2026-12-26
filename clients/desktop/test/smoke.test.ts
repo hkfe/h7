@@ -2,8 +2,23 @@
 
 import { expect, test } from "bun:test"
 
-import { smoke, type SmokeOptions, STATUS_SEGMENT } from "../src/smoke"
+import { ANSWER, smoke, SMOKE_CHAT, SMOKE_MESSAGE, type SmokeOptions, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
 import type { App } from "../src/state/app"
+
+/** What of the app the smoke run looks at. */
+type Fake = FakeApp & {
+  serverVersion: string
+  protocol: number
+  sessions: object[]
+  views: { segments: () => { view: string }[] }
+  threads: { chats: { title: string; cwd: string }[]; loadChats: () => Promise<void> }
+  folder: string
+  folders: { choose: (folder: string) => void }
+  written: string[]
+  composer: { said: { text: string; level: string } | undefined; type: (text: string) => void; enter: () => Promise<void> }
+  session: { problem: string | undefined; info: { busy: boolean } | undefined; page: { transcript: { items: object[] } } | undefined }
+  sends: { onTheWay: number; shown: () => unknown[] }
+}
 
 interface FakeApp {
   status: string
@@ -12,10 +27,14 @@ interface FakeApp {
   mounted: boolean
   opened: number
   openForSmoke: () => Promise<void>
+  /** The titles of the stored chats. */
+  chats: string[]
+  /** What becomes of the message, as the steps of the clock go by. */
+  sent: (app: Fake) => void
 }
 
 function fakeApp(more: Partial<FakeApp> = {}) {
-  const app = {
+  const app: Fake = {
     status: "connected",
     listed: true,
     mounted: true,
@@ -25,9 +44,32 @@ function fakeApp(more: Partial<FakeApp> = {}) {
     protocol: 8,
     sessions: [{}],
     views: { segments: () => (app.mounted ? [{ view: "status/status#w1" }] : []) },
+    chats: ["another chat", SMOKE_CHAT],
+    threads: { chats: [], loadChats: async () => void (app.threads.chats = app.chats.map((title) => ({ title, cwd: `/work/${title}` }))) },
+    folder: "",
+    folders: { choose: (folder: string) => void (app.folder = folder) },
+    written: [],
+    composer: { said: undefined, type: (text: string) => void app.written.push(text), enter: async () => app.sent(app) },
+    session: { problem: undefined, info: undefined, page: undefined },
+    sends: { onTheWay: 0, shown: () => Array.from({ length: app.sends.onTheWay }) },
+    sent: () => answer(app, "pong"),
     ...more,
   }
   return app
+}
+
+/** The new thread, with the message and `reply` in it. */
+function answer(app: Fake, reply: string, done = true) {
+  app.session.info = { busy: !done }
+  app.session.page = { transcript: { items: [{ kind: "user", text: SMOKE_MESSAGE }, { kind: "assistant", text: reply, done }] } }
+}
+
+/** A page that draws all there is. */
+const page = (app: Fake, lacks?: string) => (selector: string) => {
+  if (selector === lacks) return undefined
+  if (selector === STATUS_SEGMENT) return "opus"
+  const kind = { [WRITTEN]: "user", [ANSWER]: "assistant" }[selector]
+  return (app.session.page?.transcript.items as { kind: string; text: string }[] | undefined)?.find((item) => item.kind === kind)?.text
 }
 
 /** Runs the smoke on a clock of its own; `each` runs at every wait. */
@@ -51,19 +93,20 @@ async function run(options: Partial<SmokeOptions>, each: (now: number) => void =
   return { ok: results[0]![0], detail: results[0]![1] }
 }
 
-const as = (app: ReturnType<typeof fakeApp>) => () => app as unknown as App
+const as = (app: Fake) => () => app as unknown as App
 
 test("it passes once connected, listed, on a thread and the segment is drawn, opening one thread", async () => {
   const app = fakeApp({ listed: false })
   let drawn: string | undefined
   const asked = new Set<string>()
-  const result = await run({ app: as(app), text: (selector) => (asked.add(selector), drawn) }, (now) => {
+  const result = await run({ app: as(app), text: (selector) => (asked.add(selector), selector === STATUS_SEGMENT ? drawn : page(app)(selector)) }, (now) => {
     if (now >= 200) app.listed = true
     if (now >= 400) drawn = "opus"
   })
-  expect(result).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, status segment "opus"' })
+  expect(result).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, status segment "opus", reply "pong"' })
   expect(app.opened).toBe(1)
-  expect([...asked]).toEqual([STATUS_SEGMENT])
+  expect([...asked]).toEqual([STATUS_SEGMENT, WRITTEN, ANSWER])
+  expect([app.folder, app.written]).toEqual([`/work/${SMOKE_CHAT}`, [SMOKE_MESSAGE]])
 })
 
 test("a segment drawn before sessions.list is answered is not enough", async () => {
@@ -99,4 +142,42 @@ test("it tells a segment never mounted from one not drawn and one drawn empty", 
 test("a font that does not load fails it, with the reason", async () => {
   const result = await run({ app: as(fakeApp()), text: () => "opus", font: () => Promise.reject(new Error("no Geist")) })
   expect(result).toEqual({ ok: false, detail: "a font did not load: no Geist" })
+})
+
+test("without a folder made for it nothing is written", async () => {
+  const app = fakeApp({ chats: ["another chat"] })
+  const { ok, detail } = await run({ app: as(app), text: page(app) })
+  expect([ok, app.folder, app.written]).toEqual([false, "", []])
+  expect(detail).toContain("scripts/smoke_chat.ts")
+})
+
+test("a reply that comes in time passes, and what is still missing is said", async () => {
+  const slow = fakeApp({ sent: (app) => answer(app, "po", false) })
+  expect(await run({ app: as(slow), text: page(slow) }, (now) => now >= 500 && answer(slow, "pong"))).toMatchObject({ ok: true })
+  const lacking = async (app: Fake, lacks?: string) => (await run({ app: as(app), text: page(app, lacks) })).detail
+  expect(await lacking(fakeApp({ sent: () => {} }))).toBe("after 1 s: no new thread")
+  expect(await lacking(fakeApp({ sent: (app) => answer(app, "po", false) }))).toBe("after 1 s: the reply does not end")
+  expect(await lacking(fakeApp(), WRITTEN)).toBe("after 1 s: the message is not in the page")
+  expect(await lacking(fakeApp(), ANSWER)).toBe("after 1 s: the reply is not in the page")
+  const twice = fakeApp()
+  twice.sends.onTheWay = 1
+  expect(await lacking(twice)).toBe("after 1 s: the message still shows as on its way")
+})
+
+test("a message that is refused ends it at once, with the reason", async () => {
+  const refused = fakeApp({ sent: (app) => void (app.composer.said = { text: "Could not send to x: no", level: "error" }) })
+  expect(await run({ app: as(refused), text: page(refused) })).toEqual({ ok: false, detail: "could not send a message: Could not send to x: no" })
+  const folder = fakeApp({ sent: (app) => void (app.session.problem = "Could not start a thread: gone") })
+  expect(await run({ app: as(folder), text: page(folder) })).toEqual({ ok: false, detail: "could not send a message: Could not start a thread: gone" })
+})
+
+test("with a page the message is written in its text box, not told to the state", async () => {
+  const app = fakeApp()
+  const typed: string[] = []
+  const write = (text: string) => {
+    typed.push(text)
+    answer(app, "pong")
+  }
+  expect(await run({ app: as(app), text: page(app), write })).toMatchObject({ ok: true })
+  expect([typed, app.written]).toEqual([[SMOKE_MESSAGE], []])
 })

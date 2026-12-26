@@ -16,7 +16,7 @@ use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
-use h7_protocol::{ClientMessage, ErrorCode};
+use h7_protocol::{ClientMessage, ErrorCode, QueueOp};
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -27,6 +27,8 @@ mod asks;
 mod settings;
 mod text;
 mod threads;
+
+pub(crate) use threads::UNKNOWN_FOLDER;
 
 /// The longest line the page may send: no request but a message (sent, or
 /// edited in the queue) is near it.
@@ -118,14 +120,23 @@ impl Refusal {
 /// A rule's answer: pass, or pass once the user says yes to the question.
 type Ruling = Result<Option<Question>, Refusal>;
 
-/// The folders the user picked in the system's dialog, as the page was
-/// given them. Every link has the same ones: they outlive a reconnect.
+/// What the user said yes to in the system's dialogs that lasts as long as
+/// the app. Every link has the same: it outlives a reconnect.
 #[derive(Debug, Default)]
-pub struct Picked(Mutex<HashSet<String>>);
+pub struct Picked {
+    /// The folders picked, as the page was given them.
+    folders: Mutex<HashSet<String>>,
+    /// The threads in bypass mode that the page may write to, by id.
+    bypass: Mutex<HashSet<String>>,
+}
 
 impl Picked {
     fn folders(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.folders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bypass(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.bypass.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn add(&self, folder: String) {
@@ -175,6 +186,11 @@ impl Gate {
         let answers = self.answered(message);
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
+    }
+
+    /// Whether a new thread may use `folder` on this link.
+    pub fn knows_folder(&self, folder: &str) -> bool {
+        self.threads.knows_folder(folder)
     }
 
     /// The request `message` answers. One whose answer comes in parts waits
@@ -268,7 +284,14 @@ impl Gate {
             .map_err(|e| (ErrorCode::BadRequest, not_a_message(&e)))?;
         match self.rule(&message, reach, now) {
             Ok(None) => Ok(()),
-            Ok(Some(asked)) if asked.about == question.about => Ok(()),
+            Ok(Some(asked)) if asked.about == question.about => {
+                if let ClientMessage::SessionSend { session_id, .. }
+                | ClientMessage::SessionQueue { session_id, .. } = &message
+                {
+                    self.threads.may_write(session_id);
+                }
+                Ok(())
+            }
             Ok(Some(_)) => Err((
                 ErrorCode::Forbidden,
                 "what the user said yes to has changed".into(),
@@ -298,7 +321,7 @@ impl Gate {
     /// field in the protocol does not build until someone has decided on it.
     fn rule(&self, request: &ClientMessage, reach: Reach, now: Instant) -> Ruling {
         use ClientMessage as M;
-        use Reach::{Later, Page, Smoke};
+        use Reach::{Page, Smoke};
         let on = |from: Reach| if from <= reach { Ok(()) } else { Err(never()) };
         let threads = &self.threads;
         match request {
@@ -355,10 +378,11 @@ impl Gate {
                 send_id,
                 steer,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)
+                threads::send(attachments, send_id.as_deref(), *steer)?;
+                Ok(threads.unasked(session_id))
             }
             M::SessionQueue {
                 id: _,
@@ -367,12 +391,20 @@ impl Gate {
                 rev: _,
                 op,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)?;
-                threads::queue(op)
+                // Each is about a message of the thread's own queue, and none
+                // does more than sending one: a new op is decided on here.
+                // `SendNow` may still put it into a turn that waits on an
+                // approval, which it does not answer: that is the server's to
+                // say, one message at a time.
+                match op {
+                    QueueOp::Edit { text: _ } | QueueOp::SendNow => Ok(threads.unasked(session_id)),
+                    QueueOp::Withdraw | QueueOp::Move { to: _ } | QueueOp::Get => Ok(None),
+                }
             }
             M::SessionInterrupt { id: _, session_id } => {
-                on(Later)?;
+                on(Page)?;
                 threads.mine(session_id)
             }
             M::SessionApprove {
@@ -439,7 +471,7 @@ impl Gate {
                 name,
                 args,
             } => {
-                on(Later)?;
+                on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
                 settings::command(name, args)
             }

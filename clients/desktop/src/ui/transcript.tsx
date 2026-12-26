@@ -20,6 +20,7 @@ import { pendingCalls } from "../state/calls"
 import type { Page, Place } from "../state/page"
 import type { Block } from "../view/transcript"
 import { clock } from "../view/words"
+import { SendingRows } from "./attachments"
 import { copied } from "./copy"
 import { apart, Heights, type Range } from "./heights"
 import { BlockView } from "./rows"
@@ -424,6 +425,13 @@ export function TranscriptView(props: TranscriptProps) {
         </div>
         <div ref={below} aria-hidden="true" />
         <Show when={worked()}>{(ms) => <p class="worked">{`Worked for ${clock(ms())}`}</p>}</Show>
+        {/* Watched as the blocks are: a message that comes or goes here moves the end. */}
+        <Show when={props.agent === undefined}>
+          <div class="on-the-way" ref={(element) => sizes.observe(element)}>
+            {/* Once Solid's effects are over (see above). */}
+            <SendingRows app={app} sent={() => queueMicrotask(() => !gone && toEnd())} />
+          </div>
+        </Show>
       </div>
       <Show when={away()}>
         <div class="below" data-copy="none">
