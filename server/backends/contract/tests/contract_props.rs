@@ -23,11 +23,13 @@ fn cases(n: u32) -> u32 {
         .unwrap_or(n)
 }
 
-/// A few cases with a fixed seed in the PR gate; `PROPTEST_CASES` and
-/// `PROPTEST_RNG_SEED` widen it for long runs.
+/// A few cases with a fixed seed in the PR gate. A long run (`PROPTEST_CASES`
+/// set) keeps a random seed so each night explores new cases, unless
+/// `PROPTEST_RNG_SEED` pins one.
 fn config() -> ProptestConfig {
+    let long_run = std::env::var_os("PROPTEST_CASES").is_some();
     let rng_seed = match ProptestConfig::default().rng_seed {
-        RngSeed::Random => RngSeed::Fixed(7),
+        RngSeed::Random if !long_run => RngSeed::Fixed(7),
         seed => seed,
     };
     ProptestConfig {
@@ -503,9 +505,7 @@ proptest! {
         prop_assert_eq!(rpc::key("p", &a) == rpc::key("p", &b), a == b);
     }
 
-    // The table in tests/event.rs covers every variant in the PR gate.
     #[test]
-    #[ignore = "nightly"]
     fn events_read_back_through_json(
         agent in prop::option::of("\\PC{0,4}"),
         body in event_body(),

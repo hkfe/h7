@@ -213,26 +213,29 @@ fn long_results_and_summaries_are_cut_on_a_char_boundary() {
     let accented = format!("a{}", "é".repeat(150));
     let plain = "x".repeat(500);
     let max = agents::MAX_RESULT;
+    // (via, runs in the background, text, expected length). A foreground
+    // agent ends with its call result; progress and task ends come from
+    // background agents.
     let cases = [
-        ("result", &accented, 199),
-        ("result", &plain, max),
-        ("progress", &accented, 199),
-        ("progress", &plain, max),
-        ("task end", &accented, 199),
-        ("task end", &plain, max),
+        ("result", false, &accented, 199),
+        ("result", false, &plain, max),
+        ("progress", true, &accented, 199),
+        ("progress", true, &plain, max),
+        ("task end", true, &accented, 199),
+        ("task end", true, &plain, max),
     ];
-    for (via, long, len) in cases {
+    for (via, background, long, len) in cases {
         let mut tree = AgentTree::new();
-        tree.spawn(task("t", None, false));
+        tree.spawn(task("t", None, background));
         let events = match via {
             "result" => tree.call_result(&id("t"), long, false),
             "progress" => tree.progress(&id("t"), long),
             _ => tree.task_ended(&id("t"), SubagentStatus::Completed, long),
         };
-        let cut = match &events.last().unwrap().body {
-            EventBody::SubagentFinished { result, .. } => result.clone(),
-            EventBody::SubagentProgress { summary, .. } => summary.clone(),
-            other => panic!("{via}: {other:?}"),
+        let cut = match (via, &events.last().unwrap().body) {
+            ("progress", EventBody::SubagentProgress { summary, .. }) => summary.clone(),
+            ("result" | "task end", EventBody::SubagentFinished { result, .. }) => result.clone(),
+            (_, other) => panic!("{via}: {other:?}"),
         };
         assert_eq!(cut.len(), len, "{via}");
         assert!(long.starts_with(&cut), "{via}");
