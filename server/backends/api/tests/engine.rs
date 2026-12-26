@@ -162,8 +162,10 @@ async fn until(
     }
 }
 
-/// Lets every other task run until it waits. On the paused clock a sleep
-/// returns only when the runtime is idle, and no real time passes.
+/// Lets every other task run until it waits. On the paused clock the runtime
+/// jumps to the earliest pending timer only when it is idle, and no real time
+/// passes. An engine timer shorter than 60 s fires first, so callers check the
+/// outcome after this call, not that every task is parked.
 async fn until_idle() {
     tokio::time::sleep(Duration::from_secs(60)).await;
 }
@@ -556,7 +558,7 @@ async fn an_unknown_model_refuses_to_start() {
 // and an interrupt ends the waiting turn. The gate's own rules are in
 // `runtime/tests/rate.rs`.
 #[tokio::test(start_paused = true)]
-async fn a_request_waits_in_the_rate_gate_until_it_may_go() {
+async fn an_interrupt_ends_a_turn_that_waits_in_the_rate_gate() {
     let key = RateKey::new("work", MODEL);
     let gate = Arc::new(
         RateGate::new([(
@@ -591,10 +593,13 @@ async fn a_request_waits_in_the_rate_gate_until_it_may_go() {
     ));
     engine.send(user("two")).await.unwrap();
     until(&mut events, |b| matches!(b, EventBody::TurnStarted)).await;
-    while gate.waiting(&key) == 0 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(mock.requests().len(), 1, "the second request waits");
+    until_idle().await;
+    assert_eq!(
+        gate.waiting(&key),
+        1,
+        "the second request waits in the gate"
+    );
+    assert_eq!(mock.requests().len(), 1, "the second request is not sent");
     engine.send(Input::Interrupt).await.unwrap();
     let second = turn(&mut events).await;
     assert!(matches!(
