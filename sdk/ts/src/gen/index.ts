@@ -2,3 +2,4 @@
 export * from "./transport.js";
 export * from "./errors.js";
 export * as catalog from "./catalog.js";
+export * as commands from "./commands.js";
