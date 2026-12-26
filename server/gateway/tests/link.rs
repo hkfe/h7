@@ -2,6 +2,8 @@
 
 mod warden_support;
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use bytes::Bytes;
 use h7_gateway::grants::{client_limits, gateway_limits};
 use h7_gateway::link::{NoClassify, Outbound};
@@ -46,7 +48,8 @@ fn a_reply_closes_the_call() {
         .unwrap();
     let reply = || Envelope::new(Kind::Reply, a(GATEWAY), a(CLIENT), Bytes::new()).caused_by(id);
     out.check(reply(), NOW_MS).unwrap();
-    assert!(out.check(reply(), NOW_MS).is_err());
+    let err = out.check(reply(), NOW_MS).unwrap_err();
+    assert_eq!(err.code(), "h7/unknown_cause", "the call is closed");
 }
 
 #[test]
@@ -71,11 +74,11 @@ fn stamping_only_touches_ungranted_client_calls_and_opens() {
 #[test]
 fn an_unstamped_client_call_is_refused() {
     let w = warden();
-    assert!(
-        w.warden
-            .check_envelope(from_client(Kind::Call), Origin::Local, &NoClassify, NOW_MS)
-            .is_err()
-    );
+    let err = w
+        .warden
+        .check_envelope(from_client(Kind::Call), Origin::Local, &NoClassify, NOW_MS)
+        .unwrap_err();
+    assert_eq!(err.code(), "h7/grant_missing");
 }
 
 #[test]
@@ -139,4 +142,48 @@ fn gateway_limits_are_prompt_reply_at_i0() {
     assert_eq!(c.isolation, Level::I1);
     assert_eq!(c.tools, Tools::All);
     assert_eq!(c.expires_at, 0);
+}
+
+/// A `set_template` (or `forget`) that runs while a token is being minted
+/// from the old template must not let that token be cached afterwards:
+/// the narrowing would be lost until the stale token is half used up.
+#[test]
+fn a_mint_in_flight_never_outlives_a_narrower_template() {
+    let w = warden();
+    let issuers = issuers(&w.node_key);
+    let me = a(CLIENT);
+    let narrow = Tools::only(["Read"]);
+    for round in 0..40 {
+        let g = grants(&w, Tools::All);
+        let stop = AtomicBool::new(false);
+        let minted = AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !stop.load(Ordering::Relaxed) {
+                        g.renew(&me, NOW_MS).unwrap();
+                        minted.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            while minted.load(Ordering::Relaxed) < 8 {
+                std::thread::yield_now();
+            }
+            if round % 2 == 0 {
+                g.set_template(&me, client_limits(OWNER, narrow.clone()));
+            } else {
+                g.forget(&me);
+                g.set_template(&me, client_limits(OWNER, narrow.clone()));
+            }
+            // Stop at once: the mints still in flight began from the old
+            // template, and none of them may be the one left cached.
+            stop.store(true, Ordering::Relaxed);
+        });
+        let tok = g.token(&me, NOW_MS).unwrap();
+        let v = verify(&tok, &issuers, NOW_MS / 1000).unwrap();
+        assert_eq!(
+            v.effective.tools, narrow,
+            "round {round}: stale grant cached"
+        );
+    }
 }

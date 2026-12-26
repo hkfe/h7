@@ -74,6 +74,7 @@ impl ClientGrants {
     /// Gives `holder` its own limits (a paired client) and drops its
     /// cached token so the next one uses them.
     pub fn set_template(&self, holder: &Address, limits: Limits) {
+        // Not nested: `templates` is released before `tokens` is taken.
         self.templates
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -81,7 +82,11 @@ impl ClientGrants {
         self.tokens().remove(holder);
     }
 
-    /// Mints a fresh token for `holder`. Holds no lock while signing.
+    /// Mints a fresh token for `holder`. Callers hold the `tokens` guard
+    /// across this call and the insert, so a `set_template` or `forget`
+    /// that runs meanwhile waits and then removes what was minted from
+    /// the old template. Lock order is `tokens` then `templates`;
+    /// `set_template` takes them one after the other, never nested.
     fn mint_for(&self, holder: &Address, now_s: u64) -> Result<(Bytes, u64), GatewayError> {
         let mut limits = self
             .templates
@@ -104,15 +109,14 @@ impl ClientGrants {
     ) -> Result<(Bytes, u64), GatewayError> {
         let now_s = now_ms / 1000;
         let fresh_until = now_s.saturating_add(self.ttl_s() / 2);
-        let cached = self.tokens().get(holder).cloned();
-        if let Some((tok, expires)) = cached
-            && expires > fresh_until
+        let mut tokens = self.tokens();
+        if let Some((tok, expires)) = tokens.get(holder)
+            && *expires > fresh_until
         {
-            return Ok((tok, expires.saturating_mul(1000)));
+            return Ok((tok.clone(), expires.saturating_mul(1000)));
         }
         let (bytes, expires) = self.mint_for(holder, now_s)?;
-        self.tokens()
-            .insert(holder.clone(), (bytes.clone(), expires));
+        tokens.insert(holder.clone(), (bytes.clone(), expires));
         Ok((bytes, expires.saturating_mul(1000)))
     }
 
@@ -123,9 +127,9 @@ impl ClientGrants {
 
     /// Always mints a fresh token and caches it. Expiry in unix milliseconds.
     pub fn renew(&self, holder: &Address, now_ms: u64) -> Result<(Bytes, u64), GatewayError> {
+        let mut tokens = self.tokens();
         let (bytes, expires) = self.mint_for(holder, now_ms / 1000)?;
-        self.tokens()
-            .insert(holder.clone(), (bytes.clone(), expires));
+        tokens.insert(holder.clone(), (bytes.clone(), expires));
         Ok((bytes, expires.saturating_mul(1000)))
     }
 
