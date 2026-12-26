@@ -68,6 +68,10 @@ pub const REGISTRY_INVALID: Code = Code::new("h7/registry_invalid");
 const INTERNAL: Code = Code::new("h7/internal");
 
 /// H7's own base errors, until the generator emits the schema's list.
+///
+/// The first entries are this plan's (plan 11a Decision 8). The rest are the
+/// codes other 0.6 core crates already use, grouped by crate; any new
+/// `h7/...` code in the core needs its spec here (h7-lints checks it).
 pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: INTERNAL,
@@ -149,11 +153,804 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "server.log could not be opened, the log filter is not valid, or an exporter \
               named in H7_TRACE could not start.",
     },
+    // The server binary's codes (h7_server_06::error::codes).
+    ErrorSpec {
+        code: Code::new("h7/server_usage"),
+        title: "h7-server-06 was given arguments it does not know",
+        next: "run h7-server-06 --help for the commands",
+        doc: "The server binary's command line did not parse.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_start"),
+        title: "The server could not start",
+        next: "read the cause; server.log in the home's logs folder has the details",
+        doc: "A part the server needs (store, keys, wire listener, kernel) failed to open.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_old_home"),
+        title: "This home holds H7 0.5 data",
+        next: "point H7_HOME at a new folder for 0.6; the 0.5 importer comes with the 0.6.0 \
+               release",
+        doc: "The 0.6 server never opens a home a 0.5 server wrote (chats.json or server.lock), \
+              so the two never mix.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/pair_invalid"),
+        title: "The pairing is not valid",
+        next: "give a client name and its 64-hex public key: h7-server-06 pair <name> <key>",
+        doc: "h7-server-06 pair or unpair got a bad name, key, tool list or isolation level, or \
+              clients.toml could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/server_unencodable"),
+        title: "A message could not be put on the wire",
+        next: "it was logged in server.log; /log h7/server_unencodable shows it, attach those \
+               lines to a bug report",
+        doc: "An actor sent a client a local value the server cannot encode. It is a bug in H7.",
+    },
     ErrorSpec {
         code: REGISTRY_INVALID,
         title: "Two errors share a code",
         next: "rename one in the schema and regenerate",
         doc: "Every error code is declared once across H7 and its schemas.",
+    },
+    // Backends (Plan 6, backends/contract and backends/api).
+    ErrorSpec {
+        code: Code::new("h7/backend_api_request"),
+        title: "A request to the model API could not be built",
+        next: "fix the turn: a first user message, no empty message, max_tokens above zero, png, \
+              jpeg, gif or webp images, valid tool schemas",
+        doc: "H7 checks a turn before it sends it to the model API, and this one would be refused: \
+              it has no messages, does not start with the user, has an empty message, sets \
+              max_tokens to zero, has an image type the API does not take, or a tool with a bad \
+              input schema.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_bad_line"),
+        title: "A backend sent a line H7 cannot read",
+        next: "update the backend CLI; if it keeps happening, h7 bug --with-log reports it",
+        doc: "A line from the backend is not what its format says: it is not JSON, or it is too \
+              long.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_bad_default"),
+        title: "A backend option's default is not one of its choices",
+        next: "nothing to do; H7 cleared the default. Update the backend if it keeps happening",
+        doc: "A backend listed a choice option whose default is not among its choices; H7 cleared \
+              the default.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_duplicate"),
+        title: "A backend listed a model or option twice",
+        next: "nothing to do; H7 kept the first one. Update the backend if it keeps happening",
+        doc: "A backend listed the same model, or the same option of one model, twice; H7 kept \
+              the first one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_empty_id"),
+        title: "A backend listed a model or option with no id",
+        next: "nothing to do; H7 left it out. Update the backend if it keeps happening",
+        doc: "A backend listed a model or an option with an empty id; H7 left it out.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_many_defaults"),
+        title: "A backend marked more than one model as the default",
+        next: "nothing to do; H7 kept the first default. Update the backend if it keeps happening",
+        doc: "A backend marked more than one model as its default; only the first one stays the \
+              default.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_no_label"),
+        title: "A backend listed a model with no name",
+        next: "nothing to do; H7 shows the model's id instead",
+        doc: "A backend listed a model with no display name; H7 shows its id instead.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_declined"),
+        title: "H7 declined a request of the backend",
+        next: "check the thread's grant and isolation level",
+        doc: "H7 declined something the backend asked for on its own, for example a tool or a path \
+              the thread's grant does not allow.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_error"),
+        title: "The backend reported an error",
+        next: "read the cause; the backend CLI's own log may say more",
+        doc: "The CLI or API behind the thread reported an error of its own.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_manifest"),
+        title: "A backend.toml does not load",
+        next: "fix the backend.toml named in the message",
+        doc: "A backend's manifest is missing, is not valid TOML, or has a field H7 cannot use.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_refused"),
+        title: "The backend refused a request",
+        next: "read the cause; the backend said why",
+        doc: "The backend refused a request H7 made, for example a turn while it was still busy \
+              with another.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_turn_failed"),
+        title: "The backend reported a failed turn",
+        next: "read the cause, then retry the turn or switch backend",
+        doc: "The CLI or API behind the thread reported that the turn failed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_turn_stopped"),
+        title: "A turn stopped early",
+        next: "continue the turn, or raise its token limit",
+        doc: "The turn ended early without failing, for example on a refusal or on max tokens.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_unsupported"),
+        title: "The backend asked for something H7 does not support",
+        next: "update H7, or turn the feature off in the backend",
+        doc: "The backend asked for something this build of H7 does not support.",
+    },
+    // Warden refusals (Plan 4, warden/src/refusal.rs).
+    ErrorSpec {
+        code: Code::new("h7/budget_concurrency"),
+        title: "Too many children at once",
+        next: "the thread queues children over the limit; seeing this is a bug in the caller, run \
+              /log",
+        doc: "A thread tried to run more children at once than its grant allows.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/budget_tokens"),
+        title: "The token budget is used up",
+        next: "raise the budget or start a new thread",
+        doc: "The thread's grant allows a number of tokens, and they are spent.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/budget_wall"),
+        title: "The wall-clock budget is used up",
+        next: "raise the budget or start a new thread",
+        doc: "The thread's grant allows a length of time, and it has passed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_expired"),
+        title: "The grant has expired",
+        next: "ask the parent thread or the owner for a fresh grant",
+        doc: "Grants carry an expiry time; this one is past it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_invalid"),
+        title: "The grant is not valid",
+        next: "ask the owner for a new grant",
+        doc: "The grant token does not verify: it is malformed, tampered with or attenuated \
+              wrongly.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_missing"),
+        title: "No grant on this envelope",
+        next: "send the full grant token on this link first",
+        doc: "Every envelope that crosses the Warden carries a grant, or a reference to one sent \
+              earlier on the link.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_owner_mismatch"),
+        title: "The grant belongs to another owner",
+        next: "use a grant from the receiver's owner",
+        doc: "A grant only works for actors of the owner that issued it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_sender_mismatch"),
+        title: "The sender is not the node this link authenticated",
+        next: "send from the node this link belongs to; relaying is not supported in 0.6.0",
+        doc: "The envelope claims a sender node other than the one the link's handshake proved.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_unknown_ref"),
+        title: "The grant reference is unknown",
+        next: "send the full grant token on this link first",
+        doc: "The envelope refers to a grant this sender never presented on this link.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_untrusted"),
+        title: "The grant's issuer is not trusted",
+        next: "trust the issuing node's key, or ask this node for a grant",
+        doc: "The grant was issued by a key this node does not trust.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/link_control"),
+        title: "Link control reached the Warden",
+        next: "fix the sender: this is a bug, run /log for details",
+        doc: "Ack and busy frames are link control; one reaching the Warden is a bug in the sender. \
+              Ack and busy frames are link control; one reaching the Warden is a bug in the sender.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/no_workspace"),
+        title: "The grant gives no workspace",
+        next: "open the thread in a workspace on this node",
+        doc: "The call touches files, and the grant names no workspace.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/path_outside_workspace"),
+        title: "A path is outside the workspace",
+        next: "use a path inside the workspace",
+        doc: "The folder jail (isolation I1) refuses any path outside the grant's workspace.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/read_only"),
+        title: "A path is read-only under this grant",
+        next: "ask for a grant without read-only",
+        doc: "The grant allows reading this workspace but not writing it.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tool_not_granted"),
+        title: "The tool is not in the grant",
+        next: "ask for a grant that lists this tool",
+        doc: "At isolation I1 and above, a thread may only use the tools its grant lists.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tool_paths_unknown"),
+        title: "The tool's paths cannot be listed",
+        next: "run this tool at I0, or use a tool whose paths the approval hook can list",
+        doc: "At isolation I1 the folder jail must see every path a tool touches; this tool touches \
+              files it cannot list.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unknown_cause"),
+        title: "The cause is not a call this Warden admitted",
+        next: "fix the sender: this is a bug, run /log for details",
+        doc: "A reply or stream message names a cause the Warden never admitted between these \
+              actors.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/workspace_unknown"),
+        title: "The workspace is not on this node",
+        next: "open the thread in a workspace on this node",
+        doc: "The grant names a workspace this node does not have.",
+    },
+    // Store (Plan 2, store/src/error.rs).
+    ErrorSpec {
+        code: Code::new("h7/store_bad_chain"),
+        title: "Entries break the hash chain",
+        next: "rebuild the entries: seqs run 1, 2, 3 and each prev_hash is the previous entry's \
+              hash",
+        doc: "An append or import holds entries whose seqs or prev_hash values do not follow on.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_blob_corrupt"),
+        title: "A blob is corrupt",
+        next: "the blob file was changed outside H7; write it again from its source",
+        doc: "A blob's content no longer matches its hash.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_busy"),
+        title: "The log is busy",
+        next: "retry after the given delay; the disk is slower than the writes",
+        doc: "Writes arrive faster than the disk takes them; the writer waits instead of refusing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_corrupt"),
+        title: "A thread's log is corrupt",
+        next: "the thread's log was changed outside H7; restore it from the backup",
+        doc: "A log file has bytes that do not decode as entries.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_hash_mismatch"),
+        title: "A log entry's hash does not match",
+        next: "the thread's log was changed outside H7; restore it from the backup",
+        doc: "An entry's stored hash differs from the hash of its content.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_index"),
+        title: "The store index failed",
+        next: "the index is derived from the logs; delete store/index.redb and restart to rebuild \
+              it",
+        doc: "The index over the logs could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_io"),
+        title: "Reading or writing the store failed",
+        next: "check free disk space and permissions for H7_HOME",
+        doc: "The operating system refused a store read or write.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_locked"),
+        title: "The store is in use by another server",
+        next: "stop the other H7 server using this home, or set H7_HOME to another folder",
+        doc: "Only one H7 server may open a store at a time.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_not_empty"),
+        title: "The thread already has entries",
+        next: "import only into a thread that has no entries",
+        doc: "An import writes a whole log, so it needs an empty thread.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_search"),
+        title: "The search index failed",
+        next: "the search index is derived; delete store/search and restart",
+        doc: "The full-text search index could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_seq_ahead"),
+        title: "A seq is past the log's head",
+        next: "catch up from the start: send seq 0 with the zero hash",
+        doc: "A replica asked for or sent entries after the last one this log has.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_task"),
+        title: "A store worker stopped",
+        next: "a store worker stopped; restart the server",
+        doc: "A background store task panicked or was cancelled.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_too_large"),
+        title: "A log entry is too large",
+        next: "store the payload as a blob and log its hash",
+        doc: "Log entries have a size limit; large payloads go in blobs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/store_workspace_mismatch"),
+        title: "The blob folder belongs to another workspace",
+        next: "the blob folder was written for another workspace; move it out of H7_HOME/blobs and \
+              restart",
+        doc: "The blob folder's marker names a different workspace than the store opening it.",
+    },
+    // State tree (Plan 2, statetree/src/error.rs).
+    ErrorSpec {
+        code: Code::new("h7/tree_bad_checkpoint"),
+        title: "The state tree checkpoint is damaged",
+        next: "nothing to do: the tree rebuilds itself from the logs",
+        doc: "The saved checkpoint does not decode; the tree is derived, so it is rebuilt.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_checkpoint_version"),
+        title: "The state tree checkpoint is from another version",
+        next: "nothing to do: the tree rebuilds itself from the logs",
+        doc: "The checkpoint was written by a build with another format; the tree is rebuilt from \
+              the logs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_deriver"),
+        title: "A deriver failed",
+        next: "a deriver bug: the entry's changes were skipped; fix the deriver and bump its rules",
+        doc: "A deriver could not turn a log entry into tree changes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_duplicate_kind"),
+        title: "Two node types share an address kind",
+        next: "give every node type in the schema its own path kind",
+        doc: "Every node type in the tree schema needs its own address kind.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_not_ephemeral"),
+        title: "Only the log may change this node",
+        next: "append an entry to the owner's log; the replicator derives the change",
+        doc: "Durable nodes change only through their owner's log; direct writes are for ephemeral \
+              nodes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_source"),
+        title: "Reading the log for the state tree failed",
+        next: "it retries with backoff; check server.log if it keeps failing",
+        doc: "The replicator could not read entries from the store.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_stopped"),
+        title: "The state tree replicator stopped",
+        next: "restart the server",
+        doc: "The replicator task ended, so the tree no longer follows the logs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_unknown_prop"),
+        title: "A node type has no such property",
+        next: "a deriver wrote something the schema does not declare: fix the deriver or \
+              server/services/schema/tree.toml",
+        doc: "A deriver set a property the tree schema does not declare.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_unknown_type"),
+        title: "No node type for an address",
+        next: "a deriver wrote something the schema does not declare: fix the deriver or \
+              server/services/schema/tree.toml",
+        doc: "A deriver wrote a node whose address kind the tree schema does not declare.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/tree_wrong_kind"),
+        title: "A property holds the wrong kind of value",
+        next: "a deriver wrote something the schema does not declare: fix the deriver or \
+              server/services/schema/tree.toml",
+        doc: "A deriver set a property to a value of another kind than the schema declares.",
+    },
+    // Wire (Plan 3, wire/src/error.rs).
+    ErrorSpec {
+        code: Code::new("h7/wire_bad_envelope"),
+        title: "An envelope has a bad field",
+        next: "the peer speaks another protocol or version; check `h7 wire dump`",
+        doc: "A frame decoded, but a field of its envelope has a value H7 refuses.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_bad_frame"),
+        title: "A frame is not valid ProtoWire",
+        next: "the peer speaks another protocol or version; check `h7 wire dump`",
+        doc: "A frame's length prefix or protobuf body does not decode.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_bad_key"),
+        title: "A node key is not valid",
+        next: "the peer is not who it claims to be; check its node key",
+        doc: "A node key is not a valid ed25519 public key.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_bad_proof"),
+        title: "The peer's handshake proof does not verify",
+        next: "the peer is not who it claims to be; check its node key",
+        doc: "The peer could not prove it holds the key it claims.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_busy"),
+        title: "The link is busy",
+        next: "wait retry_after, then send again",
+        doc: "The peer's lane is full; the sender waits and sends again.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_closed"),
+        title: "The connection is closed",
+        next: "the link reconnects by itself; nothing is lost",
+        doc: "The connection ended; queued envelopes go out once it is back.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_credit_exceeded"),
+        title: "The peer ignored busy",
+        next: "the peer is buggy or hostile; update it or revoke its key",
+        doc: "The peer kept sending on lanes it was told are busy.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_duplicate_link"),
+        title: "A link to this peer already exists",
+        next: "nothing to do; the other connection carries the link",
+        doc: "Two connections to the same peer raced; the preferred one keeps the link.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_endpoint"),
+        title: "An endpoint is not valid",
+        next: "use scheme:address, e.g. quic:127.0.0.1:4433",
+        doc: "An endpoint must be a scheme and an address.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_entropy"),
+        title: "The OS random source failed",
+        next: "the OS random source is broken; restart the machine",
+        doc: "H7 could not get random bytes for keys or nonces.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_feature_missing"),
+        title: "A required feature is missing on one side",
+        next: "update the side that lacks the feature",
+        doc: "The link needs a feature one side does not have.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_frame_too_large"),
+        title: "A frame is over the size limit",
+        next: "send large data as a blob or a stream of chunks",
+        doc: "Frames have a size limit; large data goes as a blob or a stream.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_handshake"),
+        title: "The peer broke the handshake",
+        next: "the peer broke the handshake; update it",
+        doc: "The peer sent a handshake message out of order.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_io"),
+        title: "Network I/O failed",
+        next: "check the address and that the peer is listening",
+        doc: "The operating system refused a network read, write or connect.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_no_route"),
+        title: "No link to that node",
+        next: "connect to that node first",
+        doc: "An envelope is addressed to a node this node has no link to.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_not_admitted"),
+        title: "The node is not admitted",
+        next: "grant that node access, then reconnect",
+        doc: "A node connected that this node has not admitted.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_peer_down"),
+        title: "The link to that node is down and its queue is full",
+        next: "wait for the link to come back; the node keeps redialing",
+        doc: "The link is down and its outgoing queue is full.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_peer_key"),
+        title: "The TLS key and the handshake key differ",
+        next: "the peer is not who it claims to be; check its node key",
+        doc: "The key the TLS session proved is not the key the handshake named.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_protocol"),
+        title: "The peer broke the link protocol",
+        next: "the peer is buggy or hostile; update it or revoke its key",
+        doc: "The peer sent something the link protocol does not allow.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_public_listen"),
+        title: "A listen address is not loopback",
+        next: "listen on 127.0.0.1 or ::1 and put the gateway's TLS in front",
+        doc: "This listener only binds loopback addresses; the gateway serves the outside.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_quic"),
+        title: "QUIC failed",
+        next: "check both node keys and that UDP is allowed",
+        doc: "A QUIC connect or connection failed, or the TLS provider has no QUIC cipher suite.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_refused"),
+        title: "The peer refused the link",
+        next: "read the code; the peer said why",
+        doc: "The peer refused the link and sent a code and a reason.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_spoofed"),
+        title: "The peer sent for someone it does not speak for",
+        next: "the peer is buggy or hostile; update it or revoke its key",
+        doc: "An envelope's sender is not an actor the peer's node may speak for.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_text_frame"),
+        title: "A WebSocket text message arrived",
+        next: "the peer speaks another protocol or version; check `h7 wire dump`",
+        doc: "ProtoWire uses binary WebSocket messages only.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_timeout"),
+        title: "A link step timed out",
+        next: "check that the peer is running and reachable",
+        doc: "A handshake or a reply did not arrive in time.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_tls"),
+        title: "TLS failed",
+        next: "check both node keys and that UDP is allowed",
+        doc: "The TLS session could not be set up or broke.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_version"),
+        title: "No common ProtoWire version",
+        next: "update the older side so both share a ProtoWire version",
+        doc: "The two sides share no protocol version.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/wire_ws"),
+        title: "WebSocket failed",
+        next: "check the WebSocket URL and that the gateway is listening",
+        doc: "A WebSocket connect, read or write failed.",
+    },
+    // Identity (Plan 1, identity/src/error.rs and limits.rs).
+    ErrorSpec {
+        code: Code::new("h7/identity_io"),
+        title: "Reading or writing a key file failed",
+        next: "check that H7_HOME is writable and the key file is readable",
+        doc: "A node or plugin key file could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_bad_key"),
+        title: "A key file is not an ed25519 key",
+        next: "remove the bad key file and let H7 make a new one, or restore it from a backup",
+        doc: "The file is not a 32-byte ed25519 secret key.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_bad_name"),
+        title: "A key name H7 cannot use",
+        next: "use 1 to 64 of a-z 0-9 - _, and not a Windows device name",
+        doc: "Key names become file names, so they are kept short and portable.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_bad_public_key"),
+        title: "Not an ed25519 public key",
+        next: "check the public key you pasted or were sent",
+        doc: "The bytes given as a public key are not a valid ed25519 point.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_bad_signature"),
+        title: "A signature does not verify",
+        next: "check that the sender's key is the one you trust",
+        doc: "The signature does not match the message and the sender's public key.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_encode"),
+        title: "A key could not be encoded",
+        next: "it was logged; h7 bug --with-log reports it",
+        doc: "Encoding a key for storage failed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_rng"),
+        title: "No system randomness",
+        next: "check that the OS random source works",
+        doc: "H7 needs the operating system's random source to make keys.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_bad_keyring"),
+        title: "The keyring file is broken",
+        next: "fix or remove the keyring file shown",
+        doc: "The list of known keys could not be read.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_petname_taken"),
+        title: "A petname already names another key",
+        next: "pick another petname, or forget the old key first",
+        doc: "Each petname names one key.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/identity_key_kind_changed"),
+        title: "A known key came back as another kind",
+        next: "forget the old key first if the change is meant",
+        doc: "A key known as one kind (node, plugin, client) cannot change kind.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_workspace_handle"),
+        title: "Not a workspace handle",
+        next: "write it as ws://owner/node/name[@rev]",
+        doc: "A workspace handle names an owner, a node, a name and an optional revision.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_workspace_subdir"),
+        title: "Not a workspace folder",
+        next: "use plain folder names joined by /",
+        doc: "A workspace folder may not hold .., absolute parts or drive letters.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_tool_name"),
+        title: "Not a tool name",
+        next: "check the tool's name in the grant",
+        doc: "A tool name in a grant is not one H7 can match.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_no_owner"),
+        title: "A grant with no owner",
+        next: "give the grant an owner",
+        doc: "Every grant names who it is for.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_bad_owner"),
+        title: "A grant owner H7 cannot use",
+        next: "use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..",
+        doc: "Grant owners are kept to a URL-safe set.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_value_too_large"),
+        title: "A grant value is too large",
+        next: "use a value at most i64::MAX",
+        doc: "Grant counters and times are stored as signed 64-bit numbers.",
+    },
+    // Vault (Plan 4, warden/src/vault.rs).
+    ErrorSpec {
+        code: Code::new("h7/vault_bad_name"),
+        title: "A secret name H7 cannot use",
+        next: "use 1 to 64 of A-Z a-z 0-9 _ - .",
+        doc: "Secret names are kept short and portable.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/vault_bad_env_key"),
+        title: "Not an environment variable name",
+        next: "use a plain environment variable name",
+        doc: "A secret can only be passed to a child under a valid variable name.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/vault_missing"),
+        title: "No secret by that name",
+        next: "add it with h7 vault set, or check its name",
+        doc: "The secret is not in the vault.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/vault_io"),
+        title: "Reading or writing the vault failed",
+        next: "check that H7_HOME is writable",
+        doc: "The vault file could not be read or written.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/vault_parse"),
+        title: "The vault file is broken",
+        next: "fix the vault file, or restore it from a backup",
+        doc: "The vault file could not be parsed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/vault_too_open"),
+        title: "The vault can be read by other users",
+        next: "chmod 600 the vault file",
+        doc: "H7 refuses a vault other users can read.",
+    },
+    // Gateway (Plan 7, gateway/src/error.rs CODES; h7/busy is above).
+    ErrorSpec {
+        code: Code::new("h7/gateway_bad_request"),
+        title: "The client sent something the server does not understand",
+        next: "update the client: it sent something this server does not understand",
+        doc: "A request could not be decoded or is not valid here.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_unknown_remote"),
+        title: "No such remote",
+        next: "check the remote's name and direction in server/services/schema",
+        doc: "The client named a remote the schema does not declare.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_wrong_direction"),
+        title: "A remote used the wrong way",
+        next: "check the remote's name and direction in server/services/schema",
+        doc: "The remote exists but goes the other way.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_no_handler"),
+        title: "Nothing answers this remote",
+        next: "the service that answers it is not running; check /plugin or server.log",
+        doc: "No running service handles the remote.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_not_granted"),
+        title: "The grant does not allow this",
+        next: "ask for a grant that names this tool",
+        doc: "The client's grant does not cover the call.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_too_many_subs"),
+        title: "Too many subscriptions",
+        next: "close subscriptions you no longer draw",
+        doc: "A connection holds a bounded number of subscriptions.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_already_attached"),
+        title: "Already attached",
+        next: "attach once per connection",
+        doc: "A connection attaches once.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_not_attached"),
+        title: "Not attached",
+        next: "open the attach stream before firing remote events",
+        doc: "Remote events need an attached connection.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/prompt_answered"),
+        title: "The prompt was already answered",
+        next: "nothing to do: the prompt is closed for every client",
+        doc: "Another client answered the prompt first.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/prompt_expired"),
+        title: "The prompt timed out",
+        next: "nothing to do: the prompt is closed for every client",
+        doc: "The prompt closed before an answer came.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/prompt_unknown"),
+        title: "No such open prompt",
+        next: "nothing to do: the prompt is closed for every client",
+        doc: "The prompt is not open (it never was, or it closed).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_client_gone"),
+        title: "The client is not connected",
+        next: "nothing to do: the client resumes from its marks when it reconnects",
+        doc: "The target client left.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_grant"),
+        title: "The gateway could not make a client grant",
+        next: "the gateway could not mint the client grant; check server.log",
+        doc: "Minting the grant for a client failed.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_refused"),
+        title: "The warden refused it",
+        next: "see the warden's code for what the grant lacks",
+        doc: "A refusal with no warden code to forward.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/gateway_session_failed"),
+        title: "A client session failed",
+        next: "the client reconnects and resumes; send server.log if it repeats",
+        doc: "A client session broke.",
     },
 ];
 
