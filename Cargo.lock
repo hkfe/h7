@@ -1425,7 +1425,10 @@ dependencies = [
 name = "h7-backend-acp"
 version = "0.5.0"
 dependencies = [
+ "h7-acp",
+ "h7-backend",
  "h7-backend-contract",
+ "proptest",
  "serde_json",
 ]
 
