@@ -102,41 +102,6 @@ fn sent_counts_only_taken_envelopes_and_resend_keeps_the_msg_id() {
 }
 
 #[test]
-fn a_longer_busy_than_min_pause_is_honoured() {
-    let mut q = SendQueue::new(4, Duration::from_millis(5));
-    q.push(env(0));
-    let t0 = Instant::now();
-    assert_eq!(
-        q.flush(t0, &mut |_| Err(LinkError::Busy(Duration::from_millis(20)))),
-        Flush::Stalled(t0 + Duration::from_millis(20))
-    );
-    assert_eq!(q.stalled_until(), Some(t0 + Duration::from_millis(20)));
-}
-
-#[test]
-fn zero_min_pause_is_floored_so_a_zero_busy_cannot_spin() {
-    let mut q = SendQueue::new(4, Duration::ZERO);
-    q.push(env(0));
-    let t0 = Instant::now();
-    assert_eq!(
-        q.flush(t0, &mut |_| Err(LinkError::Busy(Duration::ZERO))),
-        Flush::Stalled(t0 + Duration::from_millis(1))
-    );
-    assert_eq!(
-        q.flush(t0, &mut |_| panic!("must not resend at the same instant")),
-        Flush::Stalled(t0 + Duration::from_millis(1))
-    );
-}
-
-#[test]
-fn zero_cap_has_room_for_one() {
-    let mut q = SendQueue::new(0, Duration::from_millis(5));
-    assert!(q.has_room());
-    q.push(env(0));
-    assert!(!q.has_room());
-}
-
-#[test]
 fn down_mid_drain_keeps_the_rest_and_resumes_from_the_front() {
     let mut q = SendQueue::new(4, Duration::from_millis(5));
     for n in 0..3 {
@@ -184,13 +149,72 @@ fn down_keeps_the_queue_and_room_is_bounded() {
 }
 
 #[test]
-fn huge_busy_does_not_panic() {
-    let mut q = SendQueue::new(4, Duration::from_millis(5));
-    q.push(env(0));
-    let t0 = Instant::now();
-    assert_eq!(
-        q.flush(t0, &mut |_| Err(LinkError::Busy(Duration::MAX))),
-        Flush::Stalled(t0 + Duration::from_secs(60))
-    );
-    assert_eq!(q.len(), 1);
+fn limits_are_clamped() {
+    struct Row {
+        name: &'static str,
+        cap: usize,
+        min_pause: Duration,
+        busy: Duration,
+        /// Room left after one push.
+        room_after_one: bool,
+        /// How long after the refusal the queue stays stalled.
+        stall: Duration,
+    }
+    let ms = Duration::from_millis;
+    let rows = [
+        Row {
+            name: "zero cap has room for one",
+            cap: 0,
+            min_pause: ms(5),
+            busy: ms(1),
+            room_after_one: false,
+            stall: ms(5),
+        },
+        Row {
+            name: "a busy longer than min_pause is honoured",
+            cap: 4,
+            min_pause: ms(5),
+            busy: ms(20),
+            room_after_one: true,
+            stall: ms(20),
+        },
+        Row {
+            name: "zero min_pause is floored so a zero busy cannot spin",
+            cap: 4,
+            min_pause: Duration::ZERO,
+            busy: Duration::ZERO,
+            room_after_one: true,
+            stall: ms(1),
+        },
+        Row {
+            name: "a huge busy is capped at 60 s",
+            cap: 4,
+            min_pause: ms(5),
+            busy: Duration::MAX,
+            room_after_one: true,
+            stall: Duration::from_secs(60),
+        },
+    ];
+    for row in rows {
+        let mut q = SendQueue::new(row.cap, row.min_pause);
+        assert!(q.has_room(), "{}: room for the first", row.name);
+        q.push(env(0));
+        assert_eq!(q.has_room(), row.room_after_one, "{}: room", row.name);
+        let t0 = Instant::now();
+        let until = t0 + row.stall;
+        assert_eq!(
+            q.flush(t0, &mut |_| Err(LinkError::Busy(row.busy))),
+            Flush::Stalled(until),
+            "{}",
+            row.name
+        );
+        assert_eq!(q.stalled_until(), Some(until), "{}", row.name);
+        assert_eq!(
+            q.flush(t0, &mut |_| panic!("{}: resent while stalled", row.name)),
+            Flush::Stalled(until),
+            "{}",
+            row.name
+        );
+        assert_eq!(q.len(), 1, "{}: nothing dropped", row.name);
+    }
 }
