@@ -15,13 +15,19 @@ fn parses_porcelain_v2_status() {
     let s = parse_status(text);
     assert_eq!(s.branch.as_deref(), Some("main"));
     assert_eq!((s.ahead, s.behind), (2, 1));
-    assert_eq!((s.staged, s.unstaged, s.untracked, s.conflicted), (2, 2, 1, 1));
+    assert_eq!(
+        (s.staged, s.unstaged, s.untracked, s.conflicted),
+        (2, 2, 1, 1)
+    );
     assert!(!s.detached);
     let d = parse_status("# branch.oid 1234\n# branch.head (detached)\n");
     assert!(d.detached && d.branch.is_none());
     // A repository with no commit yet still names its branch.
     let initial = parse_status("# branch.oid (initial)\n# branch.head main\n? a.txt\n");
-    assert_eq!((initial.branch.as_deref(), initial.untracked), (Some("main"), 1));
+    assert_eq!(
+        (initial.branch.as_deref(), initial.untracked),
+        (Some("main"), 1)
+    );
     // Ignored files (`!`) count as nothing.
     assert_eq!(parse_status("! target/\n"), g::GitStatus::default());
 }
@@ -31,7 +37,14 @@ fn parses_worktree_list() {
     let text = "worktree /r/main\nHEAD abc\nbranch refs/heads/main\n\nworktree /r/wt\nHEAD def\ndetached\nlocked\n\nworktree /r/old\nHEAD 123\nbranch refs/heads/old\nlocked moved to a usb disk\nprunable gitdir file points to non-existent location\n\nworktree /r/bare\nbare\n";
     let w = parse_worktrees(text);
     assert_eq!(w.len(), 4);
-    assert_eq!((w[0].path.as_str(), w[0].branch.as_deref(), w[0].head.as_deref()), ("/r/main", Some("main"), Some("abc")));
+    assert_eq!(
+        (
+            w[0].path.as_str(),
+            w[0].branch.as_deref(),
+            w[0].head.as_deref()
+        ),
+        ("/r/main", Some("main"), Some("abc"))
+    );
     assert!(w[1].branch.is_none() && w[1].locked && !w[1].bare);
     assert_eq!((w[2].branch.as_deref(), w[2].locked), (Some("old"), true));
     assert!(w[3].bare && w[3].head.is_none());
@@ -40,11 +53,26 @@ fn parses_worktree_list() {
 
 #[test]
 fn redacts_credentials_in_urls() {
-    assert_eq!(redact("fatal: unable to access 'https://u:tok@host/x.git/': 403"), "fatal: unable to access 'https://***@host/x.git/': 403");
-    assert_eq!(redact("https://ghp_secret@github.com"), "https://***@github.com");
-    assert_eq!(redact("from https://a:b@h1/x to http://c@h2/y"), "from https://***@h1/x to http://***@h2/y");
+    assert_eq!(
+        redact("fatal: unable to access 'https://u:tok@host/x.git/': 403"),
+        "fatal: unable to access 'https://***@host/x.git/': 403"
+    );
+    assert_eq!(
+        redact("https://ghp_secret@github.com"),
+        "https://***@github.com"
+    );
+    assert_eq!(
+        redact("from https://a:b@h1/x to http://c@h2/y"),
+        "from https://***@h1/x to http://***@h2/y"
+    );
     assert_eq!(redact("https://u:p@ss@host/x"), "https://***@host/x");
-    for plain in ["git@github.com:o/r.git", "https://github.com/o/r", "no url here", "", "a://"] {
+    for plain in [
+        "git@github.com:o/r.git",
+        "https://github.com/o/r",
+        "no url here",
+        "",
+        "a://",
+    ] {
         assert_eq!(redact(plain), plain);
     }
 }
@@ -54,7 +82,14 @@ fn git_here(root: &Path, args: &[&str]) {
     let ok = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])
+        .args([
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .status()
@@ -64,7 +99,10 @@ fn git_here(root: &Path, args: &[&str]) {
 }
 
 fn have_git() -> bool {
-    let found = Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success());
+    let found = Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
     if !found {
         eprintln!("git is not installed; skipped");
     }
@@ -80,7 +118,12 @@ fn repo(env: &TestEnv, commit: bool) {
     }
 }
 
-async fn call<R: Message + Default>(svc: &Git, ctx: &h7_services_host::CallCtx, method: &str, args: impl Message) -> Result<R, h7_services_api::rt::ServiceError> {
+async fn call<R: Message + Default>(
+    svc: &Git,
+    ctx: &h7_services_host::CallCtx,
+    method: &str,
+    args: impl Message,
+) -> Result<R, h7_services_api::rt::ServiceError> {
     let bytes = unary(svc.dispatch(ctx, method, &args.encode_to_vec())).await?;
     Ok(R::decode(bytes.as_slice()).unwrap())
 }
@@ -95,11 +138,27 @@ async fn status_of_a_real_repository() {
     std::fs::write(env.root().join("a.txt"), "x").unwrap();
     let svc = Git;
     let ctx = env.i1(&["git:read"]);
-    let r: g::StatusReply = call(&svc, &ctx, "status", g::StatusRequest { folder: ".".into() }).await.unwrap();
+    let r: g::StatusReply = call(
+        &svc,
+        &ctx,
+        "status",
+        g::StatusRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap();
     let s = r.status.unwrap();
     assert_eq!((s.branch.as_deref(), s.untracked), (Some("main"), 1));
-    let outside = g::StatusRequest { folder: "..".into() }.encode_to_vec();
-    assert_eq!(unary(svc.dispatch(&ctx, "status", &outside)).await.unwrap_err().code, "h7/path_outside_workspace");
+    let outside = g::StatusRequest {
+        folder: "..".into(),
+    }
+    .encode_to_vec();
+    assert_eq!(
+        unary(svc.dispatch(&ctx, "status", &outside))
+            .await
+            .unwrap_err()
+            .code,
+        "h7/path_outside_workspace"
+    );
 }
 
 #[tokio::test]
@@ -110,7 +169,14 @@ async fn status_outside_a_repository_is_none() {
     let env = TestEnv::new();
     let svc = Git;
     let ctx = env.i1(&["git:read"]);
-    let r: g::StatusReply = call(&svc, &ctx, "status", g::StatusRequest { folder: ".".into() }).await.unwrap();
+    let r: g::StatusReply = call(
+        &svc,
+        &ctx,
+        "status",
+        g::StatusRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap();
     assert!(r.status.is_none());
 }
 
@@ -121,7 +187,14 @@ async fn worktrees_outside_a_repository_is_not_a_repo() {
     }
     let env = TestEnv::new();
     let ctx = env.i1(&["git:read"]);
-    let err = call::<g::WorktreesReply>(&Git, &ctx, "worktrees", g::WorktreesRequest { folder: ".".into() }).await.unwrap_err();
+    let err = call::<g::WorktreesReply>(
+        &Git,
+        &ctx,
+        "worktrees",
+        g::WorktreesRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.code, "h7/git_not_repo");
 }
 
@@ -131,8 +204,18 @@ async fn watch_is_a_stream_and_fetch_reads_the_web() {
     assert!(svc.web("fetch") && !svc.web("status"));
     let env = TestEnv::new();
     let ctx = env.i1(&["git:read"]);
-    let args = g::WatchRequest { folder: "..".into(), interval_ms: Some(250) }.encode_to_vec();
-    assert_eq!(collect(svc.dispatch(&ctx, "watch", &args)).await.unwrap_err().code, "h7/path_outside_workspace");
+    let args = g::WatchRequest {
+        folder: "..".into(),
+        interval_ms: Some(250),
+    }
+    .encode_to_vec();
+    assert_eq!(
+        collect(svc.dispatch(&ctx, "watch", &args))
+            .await
+            .unwrap_err()
+            .code,
+        "h7/path_outside_workspace"
+    );
 }
 
 #[tokio::test]
@@ -145,14 +228,21 @@ async fn watch_sends_the_first_status_then_each_change() {
     repo(&env, false);
     let svc = Git;
     let ctx = env.i1(&["git:read"]);
-    let args = g::WatchRequest { folder: ".".into(), interval_ms: Some(10) }.encode_to_vec();
-    let Ok(h7_services_api::rt::Dispatched::Stream(mut items)) = svc.dispatch(&ctx, "watch", &args) else {
+    let args = g::WatchRequest {
+        folder: ".".into(),
+        interval_ms: Some(10),
+    }
+    .encode_to_vec();
+    let Ok(h7_services_api::rt::Dispatched::Stream(mut items)) = svc.dispatch(&ctx, "watch", &args)
+    else {
         panic!("watch is a stream");
     };
     let first = g::WatchReply::decode(items.next().await.unwrap().unwrap().as_slice()).unwrap();
     assert_eq!(first.status.unwrap().untracked, 0);
     std::fs::write(env.root().join("b.txt"), "x").unwrap();
-    let next = tokio::time::timeout(std::time::Duration::from_secs(20), items.next()).await.unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(20), items.next())
+        .await
+        .unwrap();
     let next = g::WatchReply::decode(next.unwrap().unwrap().as_slice()).unwrap();
     assert_eq!(next.status.unwrap().untracked, 1);
 }
@@ -166,41 +256,107 @@ async fn adds_lists_and_removes_a_worktree() {
     repo(&env, true);
     let svc = Git;
     let ctx = env.i0(&["git:read", "git:write"]);
-    let add = g::AddWorktreeRequest { folder: ".".into(), branch: "feat".into(), path: "wt".into(), from: Some("main".into()) };
+    let add = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "feat".into(),
+        path: "wt".into(),
+        from: Some("main".into()),
+    };
     let added: g::AddWorktreeReply = call(&svc, &ctx, "add_worktree", add).await.unwrap();
     let tree = added.worktree.unwrap();
     assert_eq!(tree.branch.as_deref(), Some("feat"));
     assert!(tree.head.is_some());
     assert!(env.root().join("wt").is_dir());
 
-    let list: g::WorktreesReply = call(&svc, &ctx, "worktrees", g::WorktreesRequest { folder: ".".into() }).await.unwrap();
+    let list: g::WorktreesReply = call(
+        &svc,
+        &ctx,
+        "worktrees",
+        g::WorktreesRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap();
     assert_eq!(list.worktrees.len(), 2);
 
     // A worktree inside a git folder could put files in .git/hooks.
-    let into_git = g::AddWorktreeRequest { folder: ".".into(), branch: "x".into(), path: ".git/x".into(), from: None };
-    assert_eq!(call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", into_git).await.unwrap_err().code, "h7/bad_argument");
+    let into_git = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "x".into(),
+        path: ".git/x".into(),
+        from: None,
+    };
+    assert_eq!(
+        call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", into_git)
+            .await
+            .unwrap_err()
+            .code,
+        "h7/bad_argument"
+    );
     // A revision that is an option.
-    let option = g::AddWorktreeRequest { folder: ".".into(), branch: "y".into(), path: "wt2".into(), from: Some("--orphan".into()) };
-    assert_eq!(call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", option).await.unwrap_err().code, "h7/bad_argument");
+    let option = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "y".into(),
+        path: "wt2".into(),
+        from: Some("--orphan".into()),
+    };
+    assert_eq!(
+        call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", option)
+            .await
+            .unwrap_err()
+            .code,
+        "h7/bad_argument"
+    );
     // A branch that already exists: the schema says a new branch.
-    let again = g::AddWorktreeRequest { folder: ".".into(), branch: "feat".into(), path: "wt3".into(), from: None };
-    assert_eq!(call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", again).await.unwrap_err().code, "h7/git_failed");
+    let again = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "feat".into(),
+        path: "wt3".into(),
+        from: None,
+    };
+    assert_eq!(
+        call::<g::AddWorktreeReply>(&svc, &ctx, "add_worktree", again)
+            .await
+            .unwrap_err()
+            .code,
+        "h7/git_failed"
+    );
 
-    let remove = g::RemoveWorktreeRequest { folder: ".".into(), path: "wt".into() };
-    let removed: g::RemoveWorktreeReply = call(&svc, &ctx, "remove_worktree", remove).await.unwrap();
+    let remove = g::RemoveWorktreeRequest {
+        folder: ".".into(),
+        path: "wt".into(),
+    };
+    let removed: g::RemoveWorktreeReply =
+        call(&svc, &ctx, "remove_worktree", remove).await.unwrap();
     assert!(removed.removed);
     assert!(!env.root().join("wt").exists());
-    let pruned: g::PruneWorktreesReply = call(&svc, &ctx, "prune_worktrees", g::PruneWorktreesRequest { folder: ".".into() }).await.unwrap();
+    let pruned: g::PruneWorktreesReply = call(
+        &svc,
+        &ctx,
+        "prune_worktrees",
+        g::PruneWorktreesRequest { folder: ".".into() },
+    )
+    .await
+    .unwrap();
     assert!(pruned.pruned);
 
-    let delete = |branch: &str| g::DeleteBranchRequest { folder: ".".into(), branch: branch.into(), force: false };
-    let deleted: g::DeleteBranchReply = call(&svc, &ctx, "delete_branch", delete("feat")).await.unwrap();
+    let delete = |branch: &str| g::DeleteBranchRequest {
+        folder: ".".into(),
+        branch: branch.into(),
+        force: false,
+    };
+    let deleted: g::DeleteBranchReply = call(&svc, &ctx, "delete_branch", delete("feat"))
+        .await
+        .unwrap();
     assert!(deleted.deleted);
     // Gone already: false, not an error (0.5 kept this).
-    let again: g::DeleteBranchReply = call(&svc, &ctx, "delete_branch", delete("feat")).await.unwrap();
+    let again: g::DeleteBranchReply = call(&svc, &ctx, "delete_branch", delete("feat"))
+        .await
+        .unwrap();
     assert!(!again.deleted);
     for bad in ["", "-D", "a..b", "a b", "x@{1}", "a~1"] {
-        let err = call::<g::DeleteBranchReply>(&svc, &ctx, "delete_branch", delete(bad)).await.unwrap_err();
+        let err = call::<g::DeleteBranchReply>(&svc, &ctx, "delete_branch", delete(bad))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, "h7/bad_argument", "{bad:?}");
     }
 }
@@ -216,11 +372,31 @@ async fn fetch_takes_only_a_named_remote() {
     let ctx = env.i0(&["git:write"]);
     // A URL is not a remote: it would fetch from anywhere with the user's credential helpers.
     for remote in ["https://example.invalid/r.git", "--upload-pack=x", "origin"] {
-        let req = g::FetchRequest { folder: ".".into(), remote: Some(remote.into()) };
-        assert_eq!(call::<g::FetchReply>(&svc, &ctx, "fetch", req).await.unwrap_err().code, "h7/bad_argument", "{remote}");
+        let req = g::FetchRequest {
+            folder: ".".into(),
+            remote: Some(remote.into()),
+        };
+        assert_eq!(
+            call::<g::FetchReply>(&svc, &ctx, "fetch", req)
+                .await
+                .unwrap_err()
+                .code,
+            "h7/bad_argument",
+            "{remote}"
+        );
     }
     // No remotes at all: fetching all of them is nothing to do.
-    let all: g::FetchReply = call(&svc, &ctx, "fetch", g::FetchRequest { folder: ".".into(), remote: None }).await.unwrap();
+    let all: g::FetchReply = call(
+        &svc,
+        &ctx,
+        "fetch",
+        g::FetchRequest {
+            folder: ".".into(),
+            remote: None,
+        },
+    )
+    .await
+    .unwrap();
     assert!(all.fetched);
 }
 
@@ -228,12 +404,34 @@ async fn fetch_takes_only_a_named_remote() {
 fn paths_name_every_folder_a_call_touches() {
     use h7_warden::{PathAccess, Paths};
     let svc = Git;
-    let status = g::StatusRequest { folder: "src".into() }.encode_to_vec();
-    assert_eq!(svc.paths("status", &status), Paths::Listed(vec![PathAccess::read("src")]));
-    let add = g::AddWorktreeRequest { folder: ".".into(), branch: "b".into(), path: "wt".into(), from: None }.encode_to_vec();
-    assert_eq!(svc.paths("add_worktree", &add), Paths::Listed(vec![PathAccess::write("."), PathAccess::write("wt")]));
-    let fetch = g::FetchRequest { folder: ".".into(), remote: None }.encode_to_vec();
-    assert_eq!(svc.paths("fetch", &fetch), Paths::Listed(vec![PathAccess::write(".")]));
+    let status = g::StatusRequest {
+        folder: "src".into(),
+    }
+    .encode_to_vec();
+    assert_eq!(
+        svc.paths("status", &status),
+        Paths::Listed(vec![PathAccess::read("src")])
+    );
+    let add = g::AddWorktreeRequest {
+        folder: ".".into(),
+        branch: "b".into(),
+        path: "wt".into(),
+        from: None,
+    }
+    .encode_to_vec();
+    assert_eq!(
+        svc.paths("add_worktree", &add),
+        Paths::Listed(vec![PathAccess::write("."), PathAccess::write("wt")])
+    );
+    let fetch = g::FetchRequest {
+        folder: ".".into(),
+        remote: None,
+    }
+    .encode_to_vec();
+    assert_eq!(
+        svc.paths("fetch", &fetch),
+        Paths::Listed(vec![PathAccess::write(".")])
+    );
     assert_eq!(svc.paths("status", &[0xff, 0xff]), Paths::Unknown);
     assert_eq!(svc.paths("nope", &status), Paths::Unknown);
 }

@@ -17,8 +17,14 @@ pub fn parse_status(text: &str) -> g::GitStatus {
             }
         } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
             let mut parts = ab.split_whitespace();
-            s.ahead = parts.next().and_then(|a| a.trim_start_matches('+').parse().ok()).unwrap_or(0);
-            s.behind = parts.next().and_then(|b| b.trim_start_matches('-').parse().ok()).unwrap_or(0);
+            s.ahead = parts
+                .next()
+                .and_then(|a| a.trim_start_matches('+').parse().ok())
+                .unwrap_or(0);
+            s.behind = parts
+                .next()
+                .and_then(|b| b.trim_start_matches('-').parse().ok())
+                .unwrap_or(0);
         } else if line.starts_with("1 ") || line.starts_with("2 ") {
             let xy = line.as_bytes().get(2..4).unwrap_or(b"..");
             if xy.first().is_some_and(|&x| x != b'.') {
@@ -45,12 +51,20 @@ pub fn parse_worktrees(text: &str) -> Vec<g::Worktree> {
     for line in text.lines() {
         if let Some(path) = line.strip_prefix("worktree ") {
             out.extend(cur.take());
-            cur = Some(g::Worktree { path: path.to_owned(), ..Default::default() });
+            cur = Some(g::Worktree {
+                path: path.to_owned(),
+                ..Default::default()
+            });
         } else if let Some(w) = cur.as_mut() {
             if let Some(head) = line.strip_prefix("HEAD ") {
                 w.head = Some(head.to_owned());
             } else if let Some(branch) = line.strip_prefix("branch ") {
-                w.branch = Some(branch.strip_prefix("refs/heads/").unwrap_or(branch).to_owned());
+                w.branch = Some(
+                    branch
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(branch)
+                        .to_owned(),
+                );
             } else if line == "bare" {
                 w.bare = true;
             } else if line == "locked" || line.starts_with("locked ") {
