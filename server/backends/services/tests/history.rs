@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use h7_backend_claude::history::{Entry, project_key};
-use h7_backend_services::{ClaudeHistory, entry};
+use h7_backend_services::{ClaudeHistory, TEXT_MAX, entry};
 use h7_svc_history::HistorySource;
 use serde_json::json;
 
@@ -55,6 +55,38 @@ fn every_entry_kind_has_its_text() {
         ("task_ended", "completed: built it")
     );
     assert_eq!(entry(&Entry::Compacted).text, "");
+}
+
+#[test]
+fn long_entry_text_is_cut_on_a_char_boundary() {
+    // 4095 ASCII bytes then 2-byte chars: byte 4096 falls inside one.
+    let output = format!("{}{}", "a".repeat(TEXT_MAX - 1), "\u{e9}".repeat(50_000));
+    let res = entry(&Entry::ToolResult {
+        id: "1".into(),
+        output: output.clone(),
+        is_error: false,
+    });
+    assert!(res.text.len() <= TEXT_MAX);
+    assert_eq!(res.text, "a".repeat(TEXT_MAX - 1));
+    assert!(output.starts_with(&res.text));
+
+    // A `Write` input carries a whole file.
+    let call = entry(&Entry::ToolCall {
+        id: "2".into(),
+        name: "Write".into(),
+        input: json!({"file_path": "a.txt", "content": "x".repeat(100 * 1024)}),
+    });
+    assert_eq!(call.text.len(), TEXT_MAX);
+    assert!(call.text.starts_with("{"));
+
+    for e in [
+        Entry::User("u".repeat(100 * 1024)),
+        Entry::Text("t".repeat(100 * 1024)),
+    ] {
+        assert_eq!(entry(&e).text.len(), TEXT_MAX);
+    }
+    // Short text is untouched.
+    assert_eq!(entry(&Entry::User("hi".into())).text, "hi");
 }
 
 #[test]

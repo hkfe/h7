@@ -8,4 +8,4 @@ mod history;
 
 pub use catalog::{ManifestCatalog, backend_info, catalog, claude_model_label};
 pub use codec::SchemaCodec;
-pub use history::{ClaudeHistory, entry};
+pub use history::{ClaudeHistory, TEXT_MAX, entry};

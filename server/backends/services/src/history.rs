@@ -36,11 +36,29 @@ fn chat(c: ChatSummary) -> h::HistoryChat {
     }
 }
 
-/// A stored entry as the history service shows it.
+/// The most bytes of text one entry carries. A `history.read` reply is one
+/// wire frame (16 MiB) and may hold thousands of entries, so tool inputs
+/// and outputs (a whole file for `Read` or `Write`) are cut, as in 0.5.
+pub const TEXT_MAX: usize = 4096;
+
+/// `text` cut to at most `max` bytes, on a char boundary.
+fn cut(text: &str, max: usize) -> String {
+    if text.len() <= max {
+        return text.to_string();
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_string()
+}
+
+/// A stored entry as the history service shows it. Text is cut to
+/// [`TEXT_MAX`] bytes.
 pub fn entry(e: &Entry) -> h::HistoryEntry {
     let plain = |kind: &str, text: String| h::HistoryEntry {
         kind: kind.into(),
-        text,
+        text: cut(&text, TEXT_MAX),
         tool: None,
         is_error: false,
     };
@@ -49,7 +67,7 @@ pub fn entry(e: &Entry) -> h::HistoryEntry {
         Entry::Text(text) => plain("text", text.clone()),
         Entry::ToolCall { name, input, .. } => h::HistoryEntry {
             kind: "tool_call".into(),
-            text: input.to_string(),
+            text: cut(&input.to_string(), TEXT_MAX),
             tool: Some(name.clone()),
             is_error: false,
         },
@@ -57,7 +75,7 @@ pub fn entry(e: &Entry) -> h::HistoryEntry {
             output, is_error, ..
         } => h::HistoryEntry {
             kind: "tool_result".into(),
-            text: output.clone(),
+            text: cut(output, TEXT_MAX),
             tool: None,
             is_error: *is_error,
         },
@@ -164,7 +182,16 @@ impl HistorySource for ClaudeHistory {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{ms, plain};
+    use super::{cut, ms, plain};
+
+    #[test]
+    fn cuts_stop_on_a_char_boundary() {
+        assert_eq!(cut("abc", 3), "abc");
+        assert_eq!(cut("abcd", 3), "abc");
+        // `é` is 2 bytes at 1..3: a cut at 2 falls inside it.
+        assert_eq!(cut("aé", 2), "a");
+        assert_eq!(cut("", 0), "");
+    }
 
     #[test]
     fn verbatim_prefixes_are_dropped() {

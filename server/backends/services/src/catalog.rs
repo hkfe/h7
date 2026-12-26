@@ -35,7 +35,16 @@ pub fn backend_info(m: &BackendManifest) -> b::BackendInfo {
                 description: x.description.clone(),
                 context: x.context,
                 max_output: x.max_output,
-                efforts: x.efforts.clone(),
+                // The backend's efforts first, then the model's own.
+                efforts: c.efforts.iter().chain(&x.efforts).fold(
+                    Vec::new(),
+                    |mut all: Vec<String>, e| {
+                        if !all.contains(e) {
+                            all.push(e.clone());
+                        }
+                        all
+                    },
+                ),
                 default_effort: x.default_effort.clone(),
                 images: x.images,
                 default: x.default,
@@ -122,11 +131,12 @@ pub fn claude_model_label(model: &str) -> String {
     name.to_string()
 }
 
-/// `model` without a trailing `[...]` (`opus[1m]` -> `opus`).
+/// `model` without a trailing `[...]` (`opus[1m]` -> `opus`). A model
+/// that is all suffix (`[x]`) is kept, as the backends service does.
 fn without_suffix(model: &str) -> &str {
     match model.strip_suffix(']').and_then(|m| m.rfind('[')) {
-        Some(at) => &model[..at],
-        None => model,
+        Some(at) if at > 0 => &model[..at],
+        _ => model,
     }
 }
 
@@ -139,6 +149,6 @@ mod tests {
         assert_eq!(without_suffix("opus[1m]"), "opus");
         assert_eq!(without_suffix("opus"), "opus");
         assert_eq!(without_suffix("a[b]c"), "a[b]c");
-        assert_eq!(without_suffix("[x]"), "");
+        assert_eq!(without_suffix("[x]"), "[x]");
     }
 }

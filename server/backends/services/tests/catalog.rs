@@ -172,3 +172,43 @@ fn the_catalog_labels_claude_models_only() {
     assert_eq!(c.model_label("api", "claude-opus-5-6"), None);
     assert_eq!(c.model_label("claude", "  "), None);
 }
+
+const EFFORTS: &str = r#"
+[backend]
+id = "claude"
+name = "Claude Code"
+kind = "cli"
+protocol = "claude-stream-json"
+
+[capabilities]
+efforts = ["low", "high"]
+
+[[models]]
+id = "opus"
+name = "Opus"
+context = 200000
+max_output = 32000
+efforts = ["max", "high"]
+default_effort = "max"
+
+[[models]]
+id = "haiku"
+name = "Haiku"
+context = 200000
+max_output = 32000
+default_effort = "low"
+"#;
+
+#[test]
+fn models_take_the_backend_efforts_plus_their_own() {
+    let info = backend_info(&BackendManifest::parse(EFFORTS).unwrap());
+    // Backend efforts first, then the model's own, no duplicates.
+    assert_eq!(info.models[0].efforts, ["low", "high", "max"]);
+    assert_eq!(info.models[1].efforts, ["low", "high"]);
+    assert_eq!(info.models[1].default_effort.as_deref(), Some("low"));
+}
+
+#[test]
+fn a_model_that_is_all_suffix_keeps_its_name() {
+    assert_eq!(claude_model_label("[x]"), "[x]");
+}

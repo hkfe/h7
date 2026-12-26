@@ -176,7 +176,10 @@ fn live_only_bodies_are_refused() {
         },
         EventBody::ModelsOffered { models: Vec::new() },
     ] {
-        assert!(codec.encode(&RecordBody::Event(body.clone())).is_err(), "{body:?}");
+        assert!(
+            codec.encode(&RecordBody::Event(body.clone())).is_err(),
+            "{body:?}"
+        );
     }
 }
 
@@ -257,11 +260,9 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
             }),
             |b| t::SessionStartedEvent::decode(b).is_ok_and(|e| e.session_id == "s1"),
         ),
-        row(
-            kinds::TURN_STARTED,
-            ev(EventBody::TurnStarted),
-            |b| t::TurnStartedEvent::decode(b).is_ok(),
-        ),
+        row(kinds::TURN_STARTED, ev(EventBody::TurnStarted), |b| {
+            t::TurnStartedEvent::decode(b).is_ok()
+        }),
         row(
             kinds::TURN_ENDED,
             ev(EventBody::TurnEnded {
@@ -276,7 +277,9 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
         ),
         row(
             kinds::TEXT,
-            ev(EventBody::Text { text: "hello".into() }),
+            ev(EventBody::Text {
+                text: "hello".into(),
+            }),
             |b| t::TextEvent::decode(b).is_ok_and(|e| e.text == "hello"),
         ),
         row(
@@ -428,12 +431,16 @@ fn table() -> Vec<(&'static str, RecordBody, Check)> {
         ),
         row(
             kinds::MODEL_CHANGED,
-            ev(EventBody::ModelChanged { model: "opus".into() }),
+            ev(EventBody::ModelChanged {
+                model: "opus".into(),
+            }),
             |b| t::ModelChangedEvent::decode(b).is_ok_and(|e| e.model == "opus"),
         ),
         row(
             kinds::MODE_CHANGED,
-            ev(EventBody::ModeChanged { mode: "plan".into() }),
+            ev(EventBody::ModeChanged {
+                mode: "plan".into(),
+            }),
             |b| t::ModeChangedEvent::decode(b).is_ok_and(|e| e.mode == "plan"),
         ),
         row(
@@ -503,7 +510,10 @@ fn every_logged_body_decodes_as_its_kinds_message() {
             "{kind} has no schema event"
         );
         let bytes = codec.encode_as(kind, &body).unwrap();
-        assert!(check(bytes.as_ref()), "{kind}: stored bytes do not decode as its message");
+        assert!(
+            check(bytes.as_ref()),
+            "{kind}: stored bytes do not decode as its message"
+        );
         assert_eq!(bytes, codec.encode(&body).unwrap(), "{kind}");
     }
 }
