@@ -8,27 +8,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use h7_store::StoreError;
 use h7_store::blob::{BlobSpace, BlobStore};
 use h7_store::frame::{ChainStart, MAX_ENTRY, encode_header, header_len, verify_chain};
 use h7_store::index::Index;
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, genesis_hash, hash_entry};
-use h7_store::log::{LogOptions, LogStore, NewEntry, SyncHook, SyncedHead};
-use h7_store::search::TantivySearch;
+use h7_store::log::{Appended, LogOptions, LogStore, NewEntry, SyncHook, SyncedHead};
+use h7_store::search::{NullSearch, TantivySearch};
+use h7_store::store::Store;
+use h7_store::{StoreConfig, StoreError};
 use std::sync::Arc;
 use tokio::runtime::Runtime;
 
-/// Codes no public call can raise yet: `seq_ahead` comes with catch-up
-/// (#1121) and `not_empty` with `import_thread` (#1113). Each moves into the
-/// table when its producer lands.
-const NOT_YET_REACHABLE: [&str; 2] = ["h7/store_seq_ahead", "h7/store_not_empty"];
-
-/// Codes reached by a real failure in another test, kept out of the table
-/// because causing them here would cost layer 1 a wall-clock wait.
+/// Codes reached by a real failure in another test, kept out of the table.
 /// `h7/store_locked`: the lock wait (2 s) runs on the wall clock, and
 /// `tests/log.rs` `second_store_on_the_same_dir_is_refused` already pays it
-/// and checks the path.
-const REACHED_ELSEWHERE: [&str; 1] = ["h7/store_locked"];
+/// and checks the path. `h7/store_not_empty`: `tests/import.rs`
+/// `refuses_a_thread_that_has_entries` owns the import contract.
+const REACHED_ELSEWHERE: [&str; 2] = ["h7/store_locked", "h7/store_not_empty"];
 
 fn addr(i: usize) -> Address {
     format!("h7://you/laptop/thread/{i}").parse().unwrap()
@@ -268,6 +264,25 @@ fn rows() -> Vec<Row> {
             fields: |e: &StoreError, _: &Path| matches!(e, StoreError::TooLarge { max, .. } if *max == usize::from(u16::MAX)),
         },
         Row {
+            code: "h7/store_seq_ahead",
+            failure: "a snapshot past the durable head",
+            cause: |rt: &Runtime, dir: &Path| {
+                rt.block_on(async {
+                    let cfg = StoreConfig::new(dir).with_sync_window_ms(3_600_000);
+                    let s = Store::open_with_search(cfg, Arc::new(NullSearch)).unwrap();
+                    let a = addr(41);
+                    let at = Appended {
+                        seq: 1,
+                        hash: genesis_hash(&a),
+                    };
+                    s.put_snapshot(&a, at, Vec::new()).await.unwrap_err()
+                })
+            },
+            fields: |e: &StoreError, _: &Path| {
+                matches!(e, StoreError::SeqAhead { seq: 1, head: 0 })
+            },
+        },
+        Row {
             code: "h7/store_blob_corrupt",
             failure: "a blob changed in place to bytes of the same length",
             cause: |_: &Runtime, dir: &Path| {
@@ -388,7 +403,7 @@ fn every_error_code_is_reached_by_a_real_failure() {
         );
         reached.insert(row.code);
     }
-    for code in NOT_YET_REACHABLE.into_iter().chain(REACHED_ELSEWHERE) {
+    for code in REACHED_ELSEWHERE {
         assert!(
             !reached.contains(code),
             "{code} has a row now: take it out of its list"
@@ -397,7 +412,7 @@ fn every_error_code_is_reached_by_a_real_failure() {
     }
     assert_eq!(
         reached, codes,
-        "a code is neither reached nor listed as not yet reachable"
+        "a code is neither reached here nor listed as reached elsewhere"
     );
 }
 
