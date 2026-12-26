@@ -64,7 +64,9 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
-        "plugin" | "plugins" => crate::plugin::parse_words(&rest).map(Line::Plugin).map_err(ParseError::Usage),
+        "plugin" | "plugins" => crate::plugin::parse_words(&rest)
+            .map(Line::Plugin)
+            .map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }
 }

@@ -2,8 +2,8 @@
 
 use h7_services_api::errors::CommandsError;
 use h7_services_api::pb::plugins::{
-    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo, ReloadReply, ReloadRequest,
-    RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
+    InstallReply, InstallRequest, ListReply, ListRequest, LogReply, LogRequest, PluginInfo,
+    ReloadReply, ReloadRequest, RemoveReply, RemoveRequest, UpdateReply, UpdateRequest,
 };
 use prost::Message;
 
@@ -17,50 +17,83 @@ pub const MAX_LOG_LINES: u32 = 1000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PluginVerb {
     List,
-    Install { name: String, version: Option<String> },
+    Install {
+        name: String,
+        version: Option<String>,
+    },
     Update(Option<String>),
     Remove(String),
     Reload(String),
-    Log { name: String, lines: u32 },
+    Log {
+        name: String,
+        lines: u32,
+    },
 }
 
 pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
     let verb = words.first().map(|w| w.to_ascii_lowercase());
     match (verb.as_deref(), &words[words.len().min(1)..]) {
         (None, _) | (Some("list"), []) => Ok(PluginVerb::List),
-        (Some("install"), [name]) => Ok(PluginVerb::Install { name: name.to_string(), version: None }),
-        (Some("install"), [name, v]) => Ok(PluginVerb::Install { name: name.to_string(), version: Some(v.to_string()) }),
+        (Some("install"), [name]) => Ok(PluginVerb::Install {
+            name: name.to_string(),
+            version: None,
+        }),
+        (Some("install"), [name, v]) => Ok(PluginVerb::Install {
+            name: name.to_string(),
+            version: Some(v.to_string()),
+        }),
         (Some("update"), []) => Ok(PluginVerb::Update(None)),
         (Some("update"), [name]) => Ok(PluginVerb::Update(Some(name.to_string()))),
         (Some("remove"), [name]) => Ok(PluginVerb::Remove(name.to_string())),
         (Some("reload"), [name]) => Ok(PluginVerb::Reload(name.to_string())),
-        (Some("log"), [name]) => Ok(PluginVerb::Log { name: name.to_string(), lines: LOG_LINES }),
+        (Some("log"), [name]) => Ok(PluginVerb::Log {
+            name: name.to_string(),
+            lines: LOG_LINES,
+        }),
         (Some("log"), [name, n]) => match n.parse::<u32>() {
             Ok(0) | Err(_) => Err(USAGE),
-            Ok(n) => Ok(PluginVerb::Log { name: name.to_string(), lines: n.min(MAX_LOG_LINES) }),
+            Ok(n) => Ok(PluginVerb::Log {
+                name: name.to_string(),
+                lines: n.min(MAX_LOG_LINES),
+            }),
         },
         _ => Err(USAGE),
     }
 }
 
 fn decode<M: Message + Default>(bytes: &[u8], method: &str) -> Result<M, CommandsError> {
-    M::decode(bytes).map_err(|_| CommandsError::CommandFailed { what: format!("plugins.{method}") })
+    M::decode(bytes).map_err(|_| CommandsError::CommandFailed {
+        what: format!("plugins.{method}"),
+    })
 }
 
-async fn call<C: Caller + ?Sized, M: Message + Default>(caller: &C, method: &str, args: impl Message) -> Result<M, CommandsError> {
-    let bytes = caller.call("plugins", method, args.encode_to_vec()).await.map_err(CommandsError::Other)?;
+async fn call<C: Caller + ?Sized, M: Message + Default>(
+    caller: &C,
+    method: &str,
+    args: impl Message,
+) -> Result<M, CommandsError> {
+    let bytes = caller
+        .call("plugins", method, args.encode_to_vec())
+        .await
+        .map_err(CommandsError::Other)?;
     decode(&bytes, method)
 }
 
 /// Plugin-authored text as plain text: control characters (ANSI escapes included) become spaces,
 /// so a plugin cannot drive the client terminal (spec 10: replies are plain text).
 pub fn plain(s: &str) -> String {
-    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn row(p: &PluginInfo, name_w: usize, status_w: usize) -> String {
     let base = format!("{:name_w$}  {}  {:status_w$}", p.name, p.version, p.status);
-    if p.code.is_empty() { base.trim_end().to_string() } else { format!("{base}  {}", p.code) }
+    if p.code.is_empty() {
+        base.trim_end().to_string()
+    } else {
+        format!("{base}  {}", p.code)
+    }
 }
 
 /// Plugins as aligned rows: name, version, status, last error code.
@@ -68,32 +101,61 @@ pub fn table(plugins: &[PluginInfo]) -> String {
     if plugins.is_empty() {
         return "no plugins installed".to_string();
     }
-    let name_w = plugins.iter().map(|p| p.name.chars().count()).max().unwrap_or(0);
-    let status_w = plugins.iter().map(|p| p.status.chars().count()).max().unwrap_or(0);
-    plugins.iter().map(|p| row(p, name_w, status_w)).collect::<Vec<_>>().join("\n")
+    let name_w = plugins
+        .iter()
+        .map(|p| p.name.chars().count())
+        .max()
+        .unwrap_or(0);
+    let status_w = plugins
+        .iter()
+        .map(|p| p.status.chars().count())
+        .max()
+        .unwrap_or(0);
+    plugins
+        .iter()
+        .map(|p| row(p, name_w, status_w))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Runs one verb and returns the text to show.
-pub async fn run<C: Caller + ?Sized>(verb: PluginVerb, caller: &C) -> Result<String, CommandsError> {
+pub async fn run<C: Caller + ?Sized>(
+    verb: PluginVerb,
+    caller: &C,
+) -> Result<String, CommandsError> {
     match verb {
         PluginVerb::List => {
             let r: ListReply = call(caller, "list", ListRequest {}).await?;
             Ok(table(&r.plugins))
         }
         PluginVerb::Install { name, version } => {
-            let r: InstallReply = call(caller, "install", InstallRequest { name: name.clone(), version }).await?;
+            let r: InstallReply = call(
+                caller,
+                "install",
+                InstallRequest {
+                    name: name.clone(),
+                    version,
+                },
+            )
+            .await?;
             Ok(format!("{name} {} installed", r.version))
         }
         PluginVerb::Update(name) => {
             let r: UpdateReply = call(caller, "update", UpdateRequest { name }).await?;
-            Ok(if r.updated.is_empty() { "everything is up to date".to_string() } else { format!("updated: {}", r.updated.join(", ")) })
+            Ok(if r.updated.is_empty() {
+                "everything is up to date".to_string()
+            } else {
+                format!("updated: {}", r.updated.join(", "))
+            })
         }
         PluginVerb::Remove(name) => {
-            let _: RemoveReply = call(caller, "remove", RemoveRequest { name: name.clone() }).await?;
+            let _: RemoveReply =
+                call(caller, "remove", RemoveRequest { name: name.clone() }).await?;
             Ok(format!("{name} removed"))
         }
         PluginVerb::Reload(name) => {
-            let _: ReloadReply = call(caller, "reload", ReloadRequest { name: name.clone() }).await?;
+            let _: ReloadReply =
+                call(caller, "reload", ReloadRequest { name: name.clone() }).await?;
             Ok(format!("{name} reloaded"))
         }
         PluginVerb::Log { name, lines } => {
@@ -102,7 +164,11 @@ pub async fn run<C: Caller + ?Sized>(verb: PluginVerb, caller: &C) -> Result<Str
                 return Ok(format!("{name} has logged nothing"));
             }
             let start = r.lines.len().saturating_sub(lines as usize);
-            Ok(r.lines[start..].iter().map(|l| format!("{}  {}  {}", l.at, plain(&l.level), plain(&l.text))).collect::<Vec<_>>().join("\n"))
+            Ok(r.lines[start..]
+                .iter()
+                .map(|l| format!("{}  {}  {}", l.at, plain(&l.level), plain(&l.text)))
+                .collect::<Vec<_>>()
+                .join("\n"))
         }
     }
 }
