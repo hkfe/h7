@@ -70,6 +70,9 @@ pub struct Inbox {
     dedupe: DedupeWindow,
     blocked: HashMap<(Address, Address), Block>,
     block_ttl: Duration,
+    /// The sender clamps a busy's `retry_after` to this, so the early-resend
+    /// check below must judge against the clamped value too.
+    max_retry_after: Duration,
     peer_window_limit: usize,
     max_blocked_lanes: usize,
     stats: InboxStats,
@@ -81,6 +84,7 @@ impl Inbox {
             dedupe: DedupeWindow::new(cfg.dedupe_window, cfg.dedupe_senders),
             blocked: HashMap::new(),
             block_ttl: cfg.lane_block_ttl,
+            max_retry_after: cfg.max_retry_after,
             peer_window_limit: cfg.peer_window_limit.max(1),
             max_blocked_lanes: cfg.max_blocked_lanes.max(1),
             stats: InboxStats::default(),
@@ -157,9 +161,12 @@ impl Inbox {
                         return (busy, Outcome::Overrun);
                     }
                 }
+                // A compliant sender waits min(retry_after, max_retry_after);
+                // judging it by the unclamped hint would count every resend
+                // of the head as early and close the link with Overrun.
                 let block = Block {
                     id,
-                    retry_after,
+                    retry_after: retry_after.min(self.max_retry_after),
                     since: now,
                     refused: carried,
                 };

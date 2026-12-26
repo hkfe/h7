@@ -129,10 +129,11 @@ fn line(n: usize) -> String {
 }
 
 // file-rotate asserts when a rotated log is on disk but not in its cached
-// list (a delete that failed, another writer). That must not panic the
-// writer thread: the write fails with an Err, and logging goes on.
+// list (a delete that failed, another writer). Each rotation rescans the
+// folder first, so a stray one is shifted like the others: no panic (even
+// a caught one runs the panic hook) and no lost line.
 #[test]
-fn a_stray_rotated_log_is_an_error_not_a_panic() {
+fn a_stray_rotated_log_is_shifted_not_a_panic() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = RotatingLog::open(
         dir.path(),
@@ -146,9 +147,7 @@ fn a_stray_rotated_log_is_an_error_not_a_panic() {
     log.write_all(line(2).as_bytes()).unwrap();
     std::fs::write(dir.path().join("server.log.1"), b"stray\n").unwrap();
 
-    assert!(log.write_all(line(3).as_bytes()).is_err());
-    log.write_all(line(4).as_bytes()).unwrap();
-    log.write_all(line(5).as_bytes()).unwrap();
+    log.write_all(line(3).as_bytes()).unwrap();
     log.flush().unwrap();
 
     assert_eq!(
@@ -158,11 +157,70 @@ fn a_stray_rotated_log_is_an_error_not_a_panic() {
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     assert_eq!(read("server.log.2"), "stray\n");
     assert_eq!(read("server.log.1"), line(1) + &line(2));
-    assert_eq!(read("server.log"), line(4) + &line(5));
+    assert_eq!(read("server.log"), line(3));
+}
+
+// The same after a restart: the reopened log lists the folder at open, so
+// a stray rotated log that turns up after the reopen is not in its list.
+// The next rotation still shifts it: no panic and no lost line. (The
+// trace_rotating_log_faults fuzz target found this one.)
+#[test]
+fn a_stray_rotated_log_found_after_reopen_is_shifted_not_a_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let rotation = LogRotation {
+        max_bytes: 100,
+        files: 2,
+    };
+    let mut log = RotatingLog::open(dir.path(), rotation).unwrap();
+    log.write_all(line(1).as_bytes()).unwrap();
+    log.write_all(line(2).as_bytes()).unwrap();
+    log.flush().unwrap();
+    drop(log);
+
+    let mut log = RotatingLog::open(dir.path(), rotation).unwrap();
+    std::fs::write(dir.path().join("server.log.1"), b"stray\n").unwrap();
+    log.write_all(line(3).as_bytes()).unwrap();
+    log.flush().unwrap();
+
+    assert_eq!(
+        names(dir.path()),
+        ["server.log", "server.log.1", "server.log.2"]
+    );
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.2"), "stray\n");
+    assert_eq!(read("server.log.1"), line(1) + &line(2));
+    assert_eq!(read("server.log"), line(3));
+}
+
+// A rotated log deleted behind the log's back (a user cleaning up): the
+// next rotation does not trip on it.
+#[test]
+fn a_deleted_rotated_log_is_not_an_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 2,
+        },
+    )
+    .unwrap();
+    for n in 1..=3 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    std::fs::remove_file(dir.path().join("server.log.1")).unwrap();
+    for n in 4..=5 {
+        log.write_all(line(n).as_bytes()).unwrap();
+    }
+    log.flush().unwrap();
+    assert_eq!(names(dir.path()), ["server.log", "server.log.1"]);
+    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
+    assert_eq!(read("server.log.1"), line(3) + &line(4));
+    assert_eq!(read("server.log"), line(5));
 }
 
 // Two writers on one folder (a second server on the same H7_HOME): the
-// one whose cached list went stale gets an Err once, then writes again.
+// one whose view of the folder went stale rescans it and keeps writing.
 #[test]
 fn a_second_writer_on_the_folder_does_not_panic() {
     let dir = tempfile::tempdir().unwrap();
@@ -176,10 +234,9 @@ fn a_second_writer_on_the_folder_does_not_panic() {
         a.write_all(line(n).as_bytes()).unwrap();
     }
     assert!(dir.path().join("server.log.1").exists());
-    let results: Vec<bool> = (10..14)
-        .map(|n| b.write_all(line(n).as_bytes()).is_ok())
-        .collect();
-    assert_eq!(results, [true, true, false, true]);
+    for n in 10..14 {
+        b.write_all(line(n).as_bytes()).unwrap();
+    }
     b.write_all(line(20).as_bytes()).unwrap();
     b.flush().unwrap();
     for name in names(dir.path()) {
@@ -260,4 +317,46 @@ fn an_old_full_log_is_rotated_on_the_first_write() {
     let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
     assert_eq!(read("server.log.1"), line(0).repeat(3));
     assert_eq!(read("server.log"), line(1));
+}
+
+// No silent failures (spec 1.2): a failed rotation is an Err from the write
+// it came from, and the next write reported Ok is really on disk. Here the
+// rotation restarts on a fresh, empty server.log (as after another writer
+// rotated it) and cannot move it to server.log.1, which is a folder.
+#[test]
+fn a_failed_rotation_is_an_err_and_the_next_ok_write_is_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = RotatingLog::open(
+        dir.path(),
+        LogRotation {
+            max_bytes: 100,
+            files: 3,
+        },
+    )
+    .unwrap();
+    // Past max_bytes: the next write rotates first.
+    log.write_all(line(0).repeat(2).as_bytes()).unwrap();
+    log.flush().unwrap();
+    std::fs::remove_file(dir.path().join("server.log")).unwrap();
+    let blocker = dir.path().join("server.log.1");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("keep"), b"x").unwrap();
+
+    assert!(
+        log.write_all(line(1).as_bytes()).is_err(),
+        "a failed rotation was reported Ok"
+    );
+    let now = std::fs::read(dir.path().join("server.log")).unwrap_or_default();
+    assert!(now.is_empty(), "the failed write is on disk: {now:?}");
+
+    // The fresh server.log is below max_bytes, so this write needs no
+    // rotation: it must land.
+    log.write_all(line(2).as_bytes()).unwrap();
+    log.flush().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("server.log")).unwrap(),
+        line(2),
+        "a write after a failed rotation was reported Ok and is not on disk"
+    );
+    assert!(blocker.join("keep").exists());
 }
