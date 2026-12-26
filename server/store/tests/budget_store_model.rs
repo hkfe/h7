@@ -172,6 +172,15 @@ async fn group_commit_syncs_per_window_is_o1() {
         );
         rows.push(l);
     }
+    // A disk whose fsync takes longer than a window caps syncs per window
+    // at any N, so the ratio below would pass without measuring anything.
+    let slowest = rows.iter().map(|l| l.flush_p50).max().unwrap();
+    assert!(
+        slowest < WINDOW,
+        "not a measurement: flush p50 {:.3}ms >= sync window {:.0}ms (the disk is the bottleneck)",
+        ms(slowest),
+        ms(WINDOW)
+    );
     let one = rows[0].per_window;
     let hundred = rows[3].per_window;
     let limit = f64::max(4.0, 2.0 * one);
