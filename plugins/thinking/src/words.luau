@@ -36,12 +36,27 @@ local function firstWords(line: string, most: number): string
 	return table.concat(out, " ")
 end
 
---- The first sentence's first 6 words, without "I need to" and the like,
---- lowercased at the start: "parsing argv first". "" for no text.
+-- The most words of a thought that are shown.
+local MOST = 8
+
+-- Words a cut sentence does not end with.
+local LOOSE: { [string]: boolean } = {}
+for word in string.gmatch("a an and as at but by for from in is it its of on or so that the to was with", "%a+") do
+	LOOSE[word] = true
+end
+
+-- The first line's first sentence. A dot in a word ends none: "parse.rs".
+local function sentence(text: string): string
+	local line = string.match(text, "^%s*([^\n]*)") or ""
+	line = string.gsub(line, "%s+", " ")
+	return string.match(line, "^(.-)[%.!?]+ ") or line
+end
+
+--- The first sentence's first words, without "I need to" and the like,
+--- lowercased at the start: "parsing argv first". One that goes on ends
+--- in "…". "" for no text.
 function M.visible(text: string): string
-	local first = string.match(text, "^%s*(.-)[%.!?\n]") or text
-	first = string.gsub(first, "%s+", " ")
-	first = string.gsub(first, "^ ", "")
+	local first = sentence(text)
 	local lower = string.lower(first)
 	for _, lead in LEADS do
 		if string.sub(lower, 1, #lead) == lead then
@@ -49,9 +64,21 @@ function M.visible(text: string): string
 			lower = string.lower(first)
 		end
 	end
-	local summary = firstWords(first, 6)
-	summary = string.gsub(summary, "%p+$", "")
-	return string.lower(string.sub(summary, 1, 1)) .. string.sub(summary, 2)
+	first = string.gsub(first, " +$", "")
+	local summary = firstWords(first, MOST)
+	local cut = #summary < #first
+	if cut then
+		local last = string.match(summary, " (%S+)$")
+		while last ~= nil and LOOSE[string.lower(last)] do
+			summary = string.sub(summary, 1, #summary - #last - 1)
+			last = string.match(summary, " (%S+)$")
+		end
+	end
+	summary = string.gsub(summary, if cut then "[%.!?:;,]+$" else "%p+$", "")
+	if summary == "" then
+		return ""
+	end
+	return string.lower(string.sub(summary, 1, 1)) .. string.sub(summary, 2) .. if cut then "…" else ""
 end
 
 --- A model's answer: its first line, no quotes or end punctuation, at most

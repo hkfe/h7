@@ -1,6 +1,6 @@
 --!strict
 -- thinking: a few words after each finished thinking block's line, so it
--- reads "thought for 7s about parsing argv". The words fade in.
+-- reads "thought for 7s · parsing argv". The words fade in.
 --
 -- summary = "visible" (default): the first words of the thinking text.
 -- summary = "model": a few words from a small model (setting model), one
@@ -66,7 +66,7 @@ UI:Decorate({
 			if words == "" then
 				return nil
 			end
-			return UI.Text({ Text = "about " .. words, Anim = "fade_in" })
+			return UI.Text({ Text = "· " .. words, Anim = "fade_in" })
 		end)
 	end,
 })

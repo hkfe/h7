@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1
+
+- The words read well after a whole sentence too: a dot goes before them instead of "about", and a sentence that goes on ends in "…", not in the middle of "at the".
+- A dot in a word, as in `parse.rs`, does not end the sentence.
+
 ## 0.5.0
 
 - Plugin API v2: schema 3 manifest, `src/` layout and specs.

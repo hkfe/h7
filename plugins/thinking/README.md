@@ -1,6 +1,6 @@
 # thinking
 
-A few words after each finished thinking block's line in the chat, so it reads "thought for 7s about parsing argv". The words fade in. Rows of a reopened chat get them too.
+A few words after each finished thinking block's line in the chat, so it reads "thought for 7s · parsing argv". The words fade in. Rows of a reopened chat get them too.
 
 | Setting | Default | What it does |
 |---|---|---|

@@ -1,6 +1,6 @@
 schema = 3
 name = "thinking"
-version = "0.5.0"
+version = "0.5.1"
 description = "A few words about each finished thinking block"
 authors = ["h7"]
 license = "MIT"

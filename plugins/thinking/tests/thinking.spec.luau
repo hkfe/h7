@@ -5,9 +5,24 @@ describe("words", function()
 	it("takes the first sentence's first words, without the lead-in", function()
 		expect(Words.visible("I need to parse argv first. Then the flags.")):toBe("parse argv first")
 		expect(Words.visible("Let me look at the parser and the lexer and the tests")):toBe(
-			"look at the parser and the"
+			"look at the parser and the lexer…"
 		)
 		expect(Words.visible("")):toBe("")
+		expect(Words.visible("Fix it")):toBe("fix it")
+	end)
+
+	it("says that a sentence goes on, and does not end it on a loose word", function()
+		expect(Words.visible("The reproduction shows 34 failures in 300 runs, always at one spot.")):toBe(
+			"the reproduction shows 34 failures in 300 runs…"
+		)
+		expect(Words.visible("The staging test fails at the same rate without my change.")):toBe(
+			"the staging test fails at the same rate…"
+		)
+		expect(Words.visible("Look at what was said and so to the end")):toBe("look at what was said…")
+	end)
+
+	it("takes a dot in a word as part of it", function()
+		expect(Words.visible("Reading parse.rs next. Then more.")):toBe("reading parse.rs next")
 	end)
 
 	it("cleans a model's answer", function()
@@ -40,7 +55,7 @@ describe("the plugin", function()
 	-- parity: P-THINKING-01
 	it("labels a thinking row with its first words", function()
 		think("th1", "I need to parse argv first.\nThen the flags.")
-		expect(w:Transcript()):toBe("Thinking  about parse argv first")
+		expect(w:Transcript()):toBe("Thinking  · parse argv first")
 		expect(#h.Model.Calls):toBe(0)
 	end)
 
@@ -78,7 +93,7 @@ describe("the plugin", function()
 		-- The newest block that waited is asked for when the call returns.
 		expect(h.Model.Calls[2].Prompt):toContain("Now I should run the tests.")
 		expect(w:Transcript()):toBe(
-			"Thinking  about Parsing the command line\nThinking  about check the flags too\nThinking  about Checking the tests"
+			"Thinking  · Parsing the command line\nThinking  · check the flags too\nThinking  · Checking the tests"
 		)
 	end)
 
@@ -89,7 +104,7 @@ describe("the plugin", function()
 			return "!unavailable"
 		end)
 		think("th1", "I need to parse argv first.")
-		expect(w:Transcript()):toBe("Thinking  about parse argv first")
+		expect(w:Transcript()):toBe("Thinking  · parse argv first")
 		think("th2", "Let me check the flags too.")
 		expect(#h.Model.Calls):toBe(2)
 	end)
@@ -97,6 +112,6 @@ describe("the plugin", function()
 	it("labels the rows of a reopened chat", function()
 		think("th1", "I need to parse argv first.")
 		h:Restart()
-		expect(w:Transcript()):toBe("Thinking  about parse argv first")
+		expect(w:Transcript()):toBe("Thinking  · parse argv first")
 	end)
 end)
