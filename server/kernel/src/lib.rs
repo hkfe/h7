@@ -26,3 +26,4 @@ pub use log_entry::{
 pub use msgid::{MsgId, MsgIdError, MsgIdGen};
 pub use pattern::{AddrPattern, PatternError, PatternSegment};
 pub use workspace::{WS_SCHEME, WorkspaceError, WorkspaceRef};
+// CI zone probe: a 0.6-only change.
