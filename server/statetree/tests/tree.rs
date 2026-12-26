@@ -404,3 +404,118 @@ fn zero_max_scan_still_makes_progress() {
     assert_eq!(rest.cursor, 2);
     assert_eq!(rest.changes.len(), 1);
 }
+
+#[test]
+fn drop_thread_removes_in_key_order_every_run() {
+    let build = || {
+        let mut t = StateTree::new(types());
+        for i in [7u64, 3, 12, 1, 9, 30, 4, 22, 15, 2, 18, 11] {
+            t.set(
+                &a(&format!("{T1}/agent/{i}")),
+                "tokens",
+                Value::U64(i),
+                src(T1, i),
+            )
+            .unwrap();
+        }
+        t.drop_thread(&a(T1))
+    };
+    let first = build();
+    assert_eq!(first.len(), 12);
+    let in_order: Vec<String> = first.iter().map(|c| c.addr().to_string()).collect();
+    let mut keys = in_order.clone();
+    keys.sort();
+    assert_eq!(in_order, keys, "removals follow node key order");
+    for _ in 0..8 {
+        assert_eq!(build(), first, "same tree, same changes");
+    }
+}
+
+#[test]
+fn server_only_removals_stay_hidden_from_clients() {
+    let mut t = StateTree::new(types());
+    let vault = a("h7://you/laptop/vault/v");
+    let agent = a(&format!("{T1}/agent/7"));
+    let other = a(&format!("{T2}/agent/1"));
+    t.set(&vault, "key", "k".into(), src(T1, 1)).unwrap();
+    t.set(&agent, "status", "running".into(), src(T1, 2))
+        .unwrap();
+    t.set(&other, "status", "running".into(), src(T2, 1))
+        .unwrap();
+    let v = t.version();
+    t.remove(&vault, src(T1, 3));
+    t.remove(&agent, src(T1, 4));
+    t.remove(&other, src(T2, 2));
+    let all = pat("h7://you/laptop/**");
+    let addrs = |cs: &[Change]| cs.iter().map(|c| c.addr().clone()).collect::<Vec<_>>();
+
+    let client = t.changes_after(v, &all, View::Client, usize::MAX);
+    assert_eq!(addrs(&client.changes), vec![agent.clone(), other.clone()]);
+    let server = t.changes_after(v, &all, View::Server, usize::MAX);
+    assert_eq!(
+        addrs(&server.changes),
+        vec![vault.clone(), agent.clone(), other.clone()]
+    );
+
+    assert_eq!(
+        addrs(&t.tombstones_since(&all, View::Client, &a(T1), 0)),
+        vec![agent.clone()]
+    );
+    assert_eq!(
+        addrs(&t.tombstones_since(&all, View::Server, &a(T1), 0)),
+        vec![vault.clone(), agent.clone()]
+    );
+
+    let t1 = a(T1);
+    let t2 = a(T2);
+    assert_eq!(
+        addrs(&t.tombstones_where(&all, View::Client, &|th| *th == t1)),
+        vec![agent.clone()]
+    );
+    assert_eq!(
+        addrs(&t.tombstones_where(&all, View::Server, &|th| *th == t1)),
+        vec![vault.clone(), agent.clone()]
+    );
+    assert_eq!(
+        addrs(&t.tombstones_where(&all, View::Server, &|th| *th == t2)),
+        vec![other.clone()],
+        "only T2 tombstones"
+    );
+
+    t.set(&vault, "key", "k2".into(), src(T1, 5)).unwrap();
+    let mut seen = Vec::new();
+    t.visit(&all, View::Client, &mut |n| seen.push(n.addr.clone()));
+    assert!(seen.is_empty(), "a server-only node is never visited by clients");
+    t.visit(&all, View::Server, &mut |n| seen.push(n.addr.clone()));
+    assert_eq!(seen, vec![vault.clone()]);
+}
+
+#[test]
+fn floats_compare_by_bits_for_no_change() {
+    let mut t = StateTree::new(types());
+    let agent = a(&format!("{T1}/agent/7"));
+    assert!(
+        t.set(&agent, "load", Value::F64(f64::NAN), src(T1, 1))
+            .unwrap()
+            .is_some()
+    );
+    let v = t.version();
+    assert_eq!(
+        t.set(&agent, "load", Value::F64(f64::NAN), src(T1, 2))
+            .unwrap(),
+        None,
+        "re-setting NaN is no change"
+    );
+    assert_eq!(t.version(), v);
+    t.set(&agent, "load", Value::F64(0.0), src(T1, 3)).unwrap();
+    assert!(
+        t.set(&agent, "load", Value::F64(-0.0), src(T1, 4))
+            .unwrap()
+            .is_some(),
+        "0.0 -> -0.0 is a change"
+    );
+    assert!(matches!(
+        t.get(&agent, "load"),
+        Some(Value::F64(x)) if x.is_sign_negative()
+    ));
+}

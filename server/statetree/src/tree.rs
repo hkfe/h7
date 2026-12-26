@@ -2,7 +2,7 @@
 //! the tree version of its last change and the log entry that set it.
 //! Pure and synchronous; the replicator owns it behind a lock.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ops::Bound;
 
 use h7_kernel::{AddrPattern, Address};
@@ -221,7 +221,7 @@ impl StateTree {
             props: BTreeMap::new(),
         });
         if let Some(old) = node.props.get(def.name) {
-            if old.value == value {
+            if same(&old.value, &value) {
                 return Ok(None);
             }
             self.by_ver.remove(&old.ver);
@@ -266,10 +266,6 @@ impl StateTree {
 
     /// Removes exactly one node (not the nodes below it), leaving a tombstone.
     /// The caller trims tombstones.
-    fn remove_one(&mut self, addr: &Address, src: Option<Src>) -> Option<Change> {
-        self.remove_key(&addr.to_string(), src)
-    }
-
     fn remove_key(&mut self, key: &str, src: Option<Src>) -> Option<Change> {
         let node = self.nodes.remove(key)?;
         for p in node.props.values() {
@@ -309,8 +305,10 @@ impl StateTree {
 
     pub fn drop_thread(&mut self, thread: &Address) -> Vec<Change> {
         let mut hits: Vec<(Address, &'static str)> = Vec::new();
-        let mut emptied: HashSet<Address> = HashSet::new();
-        for node in self.nodes.values() {
+        // Node keys, so removal order (tombstone versions, the returned
+        // changes, which tombstones are trimmed first) is deterministic.
+        let mut emptied: BTreeSet<String> = BTreeSet::new();
+        for (key, node) in &self.nodes {
             let mut mine = 0;
             let mut rest_null = true;
             for (name, p) in &node.props {
@@ -324,12 +322,12 @@ impl StateTree {
             // Emptied: the thread set something here and every other
             // property is already absent (Null), so no all-Null node is left.
             if mine > 0 && rest_null {
-                emptied.insert(node.addr.clone());
+                emptied.insert(key.clone());
             }
         }
         let mut out = Vec::new();
         for (addr, prop) in hits {
-            if emptied.contains(&addr) {
+            if emptied.contains(&addr.to_string()) {
                 continue;
             }
             // Clearing a prop removes it from the node and from `by_ver`
@@ -348,8 +346,8 @@ impl StateTree {
             thread: thread.clone(),
             seq: 0,
         });
-        for addr in emptied {
-            out.extend(self.remove_one(&addr, src.clone()));
+        for key in emptied {
+            out.extend(self.remove_key(&key, src.clone()));
         }
         self.trim_tombs();
         out
@@ -673,5 +671,24 @@ impl TreeRead for StateTree {
 
     fn exists(&self, addr: &Address) -> bool {
         self.nodes.contains_key(&addr.to_string())
+    }
+}
+
+/// "Same value, no change": like `==`, but floats compare by bits, so a
+/// re-set NaN is not a change and `0.0 -> -0.0` is.
+fn same(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::F64(x), Value::F64(y)) => x.to_bits() == y.to_bits(),
+        (Value::List(x), Value::List(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same(x, y))
+        }
+        (Value::Map(x), Value::Map(y)) => {
+            x.len() == y.len()
+                && x
+                    .iter()
+                    .zip(y)
+                    .all(|((kx, vx), (ky, vy))| kx == ky && same(vx, vy))
+        }
+        _ => a == b,
     }
 }

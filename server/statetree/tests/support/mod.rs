@@ -44,7 +44,7 @@ pub static THREAD: NodeType = NodeType {
     props: &THREAD_PROPS,
 };
 
-pub static AGENT_PROPS: [PropDef; 3] = [
+pub static AGENT_PROPS: [PropDef; 4] = [
     PropDef {
         name: "status",
         n: 1,
@@ -63,6 +63,12 @@ pub static AGENT_PROPS: [PropDef; 3] = [
         name: "delta",
         n: 3,
         kind: ValueKind::I64,
+        visibility: Visibility::Replicated,
+        coalesce: false,
+    },    PropDef {
+        name: "load",
+        n: 4,
+        kind: ValueKind::F64,
         visibility: Visibility::Replicated,
         coalesce: false,
     },
