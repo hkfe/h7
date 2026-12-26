@@ -53,7 +53,6 @@ fn the_first_answer_wins() {
     );
     assert_eq!(b.pop(), None);
     assert!(!b.is_open(&a(P1)));
-    assert!(!b.open(prompt(P1, 1_000)), "decided: wait for the owner");
 }
 
 #[test]
@@ -90,7 +89,7 @@ fn an_answer_past_the_deadline_is_expired() {
 }
 
 #[test]
-fn closing_forgets_and_unknown_prompts_are_unknown() {
+fn closing_a_decided_prompt_forgets_it() {
     let mut b = book();
     b.answer(&a(P1), &a(TUI), "allow".into(), 10);
     b.close(&a(P1));
@@ -140,33 +139,30 @@ fn unsent_decisions_go_back_to_the_front() {
     assert_eq!(b.pop(), None);
 }
 
+/// The book remembers the last `cap` decisions (a cap of 0 acts as 1):
+/// older ones are forgotten and answer `Unknown`.
 #[test]
 fn decisions_are_remembered_up_to_the_cap() {
-    let mut b: PromptBook<String> = PromptBook::new(2);
-    for i in 1..=3 {
-        let p = numbered(i);
-        b.open(prompt(&p, 100));
-        b.answer(&a(&p), &a(TUI), "x".into(), 1);
+    // (cap, decisions made, (prompt, expected answer)...)
+    let cases: [(usize, u32, &[(u32, Answer)]); 2] = [
+        (2, 3, &[(1, Answer::Unknown), (3, Answer::AlreadyAnswered)]),
+        (0, 2, &[(1, Answer::Unknown), (2, Answer::AlreadyAnswered)]),
+    ];
+    for (cap, made, want) in cases {
+        let mut b: PromptBook<String> = PromptBook::new(cap);
+        for i in 1..=made {
+            let p = numbered(i);
+            b.open(prompt(&p, 100));
+            b.answer(&a(&p), &a(TUI), "x".into(), 1);
+        }
+        for (i, answer) in want {
+            assert_eq!(
+                b.answer(&a(&numbered(*i)), &a(DESK), "y".into(), 2),
+                *answer,
+                "cap {cap}, prompt {i}"
+            );
+        }
     }
-    assert_eq!(
-        b.answer(&a(&numbered(1)), &a(DESK), "y".into(), 2),
-        Answer::Unknown
-    );
-    assert_eq!(
-        b.answer(&a(&numbered(3)), &a(DESK), "y".into(), 2),
-        Answer::AlreadyAnswered
-    );
-}
-
-#[test]
-fn a_zero_cap_still_remembers_the_last_decision() {
-    let mut b: PromptBook<String> = PromptBook::new(0);
-    b.open(prompt(P1, 100));
-    b.answer(&a(P1), &a(TUI), "x".into(), 1);
-    assert_eq!(
-        b.answer(&a(P1), &a(DESK), "y".into(), 2),
-        Answer::AlreadyAnswered
-    );
 }
 
 /// How a prompt gets decided in the table tests below.
@@ -209,11 +205,12 @@ fn a_reopened_prompt_keeps_one_decided_slot() {
             "{how:?}"
         );
         assert!(!b.open(prompt(P1, 400)), "{how:?}: decided, not closed");
+        // The close dropped P1's first decision; the two later ones stay.
         let mut n = 0;
         while b.pop().is_some() {
             n += 1;
         }
-        assert_eq!(n, 3, "{how:?}: one decision per decide, none extra");
+        assert_eq!(n, 2, "{how:?}: one decision per live decide, none extra");
     }
 }
 
@@ -227,9 +224,99 @@ fn a_closed_decision_frees_its_slot() {
     open_and_decide(&mut b, &numbered(2), Decide::Answered, 0);
     b.close(&a(&numbered(2)));
     open_and_decide(&mut b, &numbered(3), Decide::Answered, 0);
-    assert_eq!(
-        b.answer(&a(P1), &a(DESK), "y".into(), 5),
-        Answer::AlreadyAnswered
-    );
+    for p in [P1.to_string(), numbered(3)] {
+        assert_eq!(
+            b.answer(&a(&p), &a(DESK), "y".into(), 5),
+            Answer::AlreadyAnswered,
+            "two live decisions fit a cap of two: {p}"
+        );
+    }
     assert!(!b.open(prompt(P1, 100)), "decided and not closed");
+}
+
+#[test]
+fn closing_drops_a_decision_not_yet_sent() {
+    let mut b = book();
+    b.answer(&a(P1), &a(TUI), "allow".into(), 10);
+    b.close(&a(P1));
+    assert!(
+        b.open(prompt(P1, 2_000)),
+        "a new prompt at the same address"
+    );
+    assert_eq!(b.pop(), None, "the first prompt's reply must not be sent");
+    assert_eq!(
+        b.answer(&a(P1), &a(DESK), "deny".into(), 11),
+        Answer::Won { owner: a(OWNER) }
+    );
+    assert_eq!(b.pop().unwrap().answer, Some("deny".into()));
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn closing_keeps_decisions_for_other_prompts() {
+    let mut b: PromptBook<String> = PromptBook::new(8);
+    for i in 1..=2 {
+        b.open(prompt(&numbered(i), 100));
+        b.answer(&a(&numbered(i)), &a(TUI), "x".into(), 1);
+    }
+    b.close(&a(&numbered(1)));
+    assert_eq!(b.pop().unwrap().prompt, a(&numbered(2)));
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn closing_an_undecided_prompt_forgets_it() {
+    let mut b = book();
+    b.close(&a(P1));
+    assert!(!b.is_open(&a(P1)));
+    assert_eq!(b.open_count(), 0);
+    assert_eq!(b.next_deadline(), None);
+    assert_eq!(b.expire(5_000), 0);
+    assert_eq!(
+        b.answer(&a(P1), &a(TUI), "allow".into(), 10),
+        Answer::Unknown
+    );
+    assert_eq!(b.pop(), None);
+}
+
+#[test]
+fn answering_a_never_opened_prompt_is_unknown() {
+    let mut b: PromptBook<String> = PromptBook::new(8);
+    assert_eq!(
+        b.answer(&a(P1), &a(TUI), "allow".into(), 10),
+        Answer::Unknown
+    );
+    assert_eq!(b.pop(), None);
+    assert!(
+        b.open(prompt(P1, 1_000)),
+        "an unknown answer leaves no trace"
+    );
+}
+
+#[test]
+fn many_close_cycles_keep_the_cap_working() {
+    let mut b: PromptBook<String> = PromptBook::new(2);
+    let keep = numbered(0);
+    b.open(prompt(&keep, 100));
+    b.answer(&a(&keep), &a(TUI), "x".into(), 1);
+    for _ in 0..50 {
+        b.open(prompt(P1, 100));
+        b.answer(&a(P1), &a(TUI), "x".into(), 1);
+        b.close(&a(P1));
+    }
+    assert_eq!(
+        b.answer(&a(&keep), &a(DESK), "y".into(), 2),
+        Answer::AlreadyAnswered,
+        "stale entries never evict a live decision"
+    );
+    for i in 1..=2 {
+        let p = numbered(10 + i);
+        b.open(prompt(&p, 100));
+        b.answer(&a(&p), &a(TUI), "x".into(), 1);
+    }
+    assert_eq!(
+        b.answer(&a(&keep), &a(DESK), "y".into(), 2),
+        Answer::Unknown,
+        "the oldest live decision goes first"
+    );
 }

@@ -48,11 +48,9 @@ enum Outcome {
 /// sent.
 pub struct PromptBook<A> {
     open: BTreeMap<Address, OpenPrompt>,
-    /// Each decision carries the generation it was made in, so an
-    /// `order` entry can only evict the decision it was made for.
-    decided: HashMap<Address, (Outcome, u64)>,
-    order: VecDeque<(Address, u64)>,
-    next_gen: u64,
+    /// `order` holds the same addresses as `decided`, oldest first.
+    decided: HashMap<Address, Outcome>,
+    order: VecDeque<Address>,
     cap: usize,
     outbox: VecDeque<Decided<A>>,
 }
@@ -63,7 +61,6 @@ impl<A: Clone> PromptBook<A> {
             open: BTreeMap::new(),
             decided: HashMap::new(),
             order: VecDeque::new(),
-            next_gen: 0,
             cap: decided_cap.max(1),
             outbox: VecDeque::new(),
         }
@@ -71,6 +68,8 @@ impl<A: Clone> PromptBook<A> {
 
     /// Tracks an open prompt node. Returns false when it was already
     /// decided here and is waiting for its owner to close it.
+    /// Re-feeding a prompt that is still open replaces its owner and
+    /// deadline (the desk re-feeds nodes as the tree changes).
     pub fn open(&mut self, p: OpenPrompt) -> bool {
         if self.decided.contains_key(&p.addr) {
             return false;
@@ -79,27 +78,28 @@ impl<A: Clone> PromptBook<A> {
         true
     }
 
-    /// The owner closed the prompt (the tree says so): forget it. Its
-    /// `order` entry goes too, so a closed decision never holds one of
-    /// the `cap` slots and pushes a live decision out early. O(cap).
+    /// The owner closed the prompt (the tree says so): forget it, and
+    /// drop any decision for it not yet sent, so a reply never reaches
+    /// a later prompt at the same address. Its `order` entry goes too,
+    /// so a closed decision never holds one of the `cap` slots. O(cap).
     pub fn close(&mut self, addr: &Address) {
         self.open.remove(addr);
         if self.decided.remove(addr).is_some() {
-            self.order.retain(|(a, _)| a != addr);
+            self.order.retain(|a| a != addr);
         }
+        self.outbox.retain(|d| d.prompt != *addr);
     }
 
+    /// Remembers the last `cap` decisions. Never called for an address
+    /// already in `decided`: `open` refuses it and `answer` returns early.
     fn remember(&mut self, addr: Address, outcome: Outcome) {
-        let generation = self.next_gen;
-        self.next_gen = self.next_gen.wrapping_add(1);
-        self.decided.insert(addr.clone(), (outcome, generation));
-        self.order.push_back((addr, generation));
-        while self.order.len() > self.cap {
-            if let Some((old, old_gen)) = self.order.pop_front()
-                && self.decided.get(&old).is_some_and(|(_, g)| *g == old_gen)
-            {
-                self.decided.remove(&old);
-            }
+        self.decided.insert(addr.clone(), outcome);
+        self.order.push_back(addr);
+        while self.decided.len() > self.cap {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.decided.remove(&old);
         }
     }
 
@@ -117,8 +117,8 @@ impl<A: Clone> PromptBook<A> {
     /// A client's answer. The first one before the deadline wins.
     pub fn answer(&mut self, addr: &Address, by: &Address, answer: A, now_ms: u64) -> Answer {
         match self.decided.get(addr) {
-            Some((Outcome::Answered, _)) => return Answer::AlreadyAnswered,
-            Some((Outcome::TimedOut, _)) => return Answer::Expired,
+            Some(Outcome::Answered) => return Answer::AlreadyAnswered,
+            Some(Outcome::TimedOut) => return Answer::Expired,
             None => {}
         }
         let Some(p) = self.open.remove(addr) else {
@@ -167,7 +167,10 @@ impl<A: Clone> PromptBook<A> {
         self.outbox.pop_front()
     }
 
-    /// Could not send it now: it goes back to the front.
+    /// Could not send it now: it goes back to the front. Call it only
+    /// right after the failed send. If the prompt was closed between
+    /// `pop` and `unpop`, the old reply is queued again and can reach a
+    /// later prompt at the same address.
     pub fn unpop(&mut self, d: Decided<A>) {
         self.outbox.push_front(d);
     }
