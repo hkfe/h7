@@ -19,6 +19,10 @@
 //!
 //! Async work runs on a multi-thread tokio runtime and is timed with
 //! `iter_custom`. Every store lives in a temp dir on the local disk.
+//!
+//! These benches never gate a PR: `cargo test` does not run benches. The
+//! nightly job runs them and fills `bench/baselines/h7-store.json`; until it
+//! has, there is no baseline and nothing is compared.
 
 use std::hint::black_box;
 use std::sync::Arc;
