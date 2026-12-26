@@ -2713,7 +2713,7 @@ fn asked_as(asked: &[&str], question: String) -> String {
 /// The subagents and todos a stored chat had, each event folded at the
 /// time of its line (else the last line's before it that had one). One
 /// that never finished there is stopped at the chat's last time.
-fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
+pub(crate) fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
     let mut agents = Agents::new(cwd);
     let mut at = 0;
     for (time, event) in history {

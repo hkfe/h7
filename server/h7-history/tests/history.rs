@@ -1034,3 +1034,39 @@ fn a_background_task_without_a_note_ended_where_it_last_wrote() {
     let times: Vec<u64> = entries.iter().filter_map(|(at, _)| *at).collect();
     assert!(times.is_sorted(), "{times:?}");
 }
+
+// Of calls made together Claude Code goes on from the last one's answer: the
+// others are on branches of their own, and those calls seemed to go on.
+#[test]
+fn each_of_several_calls_made_together_has_its_answer() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("chat.jsonl");
+    let call = |uuid: &str, parent: Option<&str>, id: &str| {
+        json!({"type":"assistant","uuid":uuid,"parentUuid":parent,
+               "message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Task","input":{}}]}})
+    };
+    let answer = |uuid: &str, parent: &str, id: &str, text: &str| {
+        json!({"type":"user","uuid":uuid,"parentUuid":parent,
+               "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":id,"content":text}]}})
+    };
+    let lines = [
+        call("c1", None, "one"),
+        call("c2", Some("c1"), "two"),
+        answer("r1", "c1", "one", "first"),
+        answer("r2", "c2", "two", "second"),
+        // A turn that was rewound: it is not part of the chat.
+        call("c3", Some("r2"), "gone"),
+        answer("r3", "c3", "gone", "rewound"),
+        json!({"type":"user","uuid":"u1","parentUuid":"r2","message":{"role":"user","content":"go on"}}),
+    ];
+    fs::write(&path, lines.map(|l| l.to_string()).join("\n")).unwrap();
+    let told: Vec<String> = (load_transcript(&path).unwrap().into_iter())
+        .map(|entry| match entry {
+            Entry::ToolCall { id, .. } => id,
+            Entry::ToolResult { output, .. } => output,
+            Entry::User(text) => text,
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(told, ["one", "two", "first", "second", "go on"]);
+}

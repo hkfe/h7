@@ -474,7 +474,8 @@ impl Core {
 
     /// Restores a thread that changed agent, asleep, on the agent it is on
     /// (configured or not enabled: sending says so), with its memory. Its
-    /// history is H7's own transcript, so its agent's files are never read.
+    /// history is H7's own transcript: its agent's files are read only for an
+    /// end of a subagent that cannot be right.
     /// The caller sets its rules, cost, model, mode and effort as for
     /// [`Core::restore_thread`], and the handoff of a pending swap with
     /// [`Session::renew_handoff`].
@@ -496,7 +497,11 @@ impl Core {
             let mode = self.start_mode(backend.as_ref());
             (backend, mode)
         };
-        let agents = Agents::restored(&thread.cwd, thread.agents, thread.todos, thread.since_ms);
+        let earlier = thread.memory.earlier.iter().map(|e| e.chat_id.as_str());
+        let chats = std::iter::once(thread.chat_id.as_str()).chain(earlier);
+        let mut thread_agents = thread.agents;
+        self.mend_ends(chats, &mut thread_agents);
+        let agents = Agents::restored(&thread.cwd, thread_agents, thread.todos, thread.since_ms);
         let session = Session::on(
             backend,
             thread.cwd,
@@ -510,6 +515,37 @@ impl Core {
         .with_swap(thread.memory, agents);
         session.doze();
         Ok(session)
+    }
+
+    /// Ends each stopped agent that seems to have run for hours when Claude's
+    /// file of one of `chats` says that it ended. H7 0.5.0 kept such a one
+    /// as at work until the chat's last line. The files are read only if
+    /// there is one: a chat may be long.
+    fn mend_ends<'a>(&self, chats: impl Iterator<Item = &'a str>, agents: &mut [Agent]) {
+        const LONG_MS: u64 = 3_600_000;
+        let late = |a: &Agent| {
+            a.state == AgentState::Failed
+                && a.result.as_deref() == Some("stopped")
+                && (a.ended_at).is_some_and(|end| end.saturating_sub(a.started_at) > LONG_MS)
+        };
+        for chat in chats {
+            if !agents.iter().any(late) {
+                return;
+            }
+            let Ok(stored) = load_chat(&self.claude_dir, chat) else {
+                continue;
+            };
+            let told = session::stored_agents(Path::new(""), &stored.history);
+            for agent in agents.iter_mut().filter(|a| late(a)) {
+                if let Some((was, _)) = told.get(&agent.id)
+                    && was.ended_at < agent.ended_at
+                {
+                    agent.state = was.state;
+                    agent.ended_at = was.ended_at;
+                    agent.result = was.result;
+                }
+            }
+        }
     }
 
     /// What backend `id` can do, as configured (enabled or not); `None`

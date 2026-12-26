@@ -1494,3 +1494,97 @@ fn a_swap_ends_the_wait_for_the_old_agents_limit() {
     assert_eq!(told("resumes at"), 1);
     assert_eq!(sent(&b).len(), 1);
 }
+
+/// H7's own copy of a chat had the end that an earlier H7 made up for a
+/// background task of which Claude's file does not tell the end.
+#[test]
+fn a_restored_agent_that_ran_for_days_ended_as_claudes_file_says() {
+    const HOUR: u64 = 3_600_000;
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("claude/projects/p");
+    std::fs::create_dir_all(project.join("c1/subagents")).unwrap();
+    let start = h7_history::rfc3339_ms("2026-01-01T10:00:00Z").unwrap();
+    let line = |minute: u32, kind: &str, more: serde_json::Value, content: serde_json::Value| {
+        let mut line = serde_json::json!({"type":kind,"timestamp":format!("2026-01-01T10:{minute:02}:00Z"),
+            "message":{"role":kind,"content":content}});
+        line.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        line.to_string()
+    };
+    let none = || serde_json::json!({});
+    let calls = ["silent", "known", "short"].map(|id| {
+        serde_json::json!({"type":"tool_use","id":id,"name":"Task","input":{"description":id}})
+    });
+    let launched = |id: &str| {
+        line(
+            1,
+            "user",
+            serde_json::json!({"toolUseResult":{"status":"async_launched","agentId":id}}),
+            serde_json::json!([{"type":"tool_result","tool_use_id":id,"content":"Async agent launched"}]),
+        )
+    };
+    let mut lines = vec![line(0, "assistant", none(), serde_json::json!(calls))];
+    lines.extend(["silent", "known", "short"].map(launched));
+    lines.push(line(59, "user", none(), serde_json::json!("go on")));
+    std::fs::write(project.join("c1.jsonl"), lines.join("\n")).unwrap();
+    for id in ["silent", "known", "short"] {
+        let file = project.join(format!("c1/subagents/agent-{id}.jsonl"));
+        std::fs::write(&file, "{}").unwrap();
+        let wrote = std::time::UNIX_EPOCH + Duration::from_millis(start + 20 * 60_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(wrote)
+            .unwrap();
+    }
+    let core = crate::Core::new(
+        home.path().join("h7"),
+        home.path().join("claude"),
+        std::sync::Arc::new(crate::backend_tests::Drivers),
+    )
+    .unwrap();
+    let kept = |id: &str, result: &str, ran: u64| Agent {
+        result: Some(result.into()),
+        started_at: start,
+        ended_at: Some(start + ran),
+        tools: 7,
+        ..agent(id, AgentState::Failed)
+    };
+    let session = core
+        .restore_swapped(SwappedThread {
+            backend: "claude".into(),
+            chat_id: "c1".into(),
+            cwd: home.path().into(),
+            memory: SwapMemory::default(),
+            agents: vec![
+                kept("silent", "stopped", 50 * HOUR),
+                kept("known", "no runner", 50 * HOUR),
+                kept("short", "stopped", HOUR / 2),
+                kept("elsewhere", "stopped", 50 * HOUR),
+            ],
+            todos: Vec::new(),
+            since_ms: start + 50 * HOUR,
+        })
+        .unwrap();
+    let ran: Vec<_> = (session.agents().iter())
+        .map(|a| {
+            (
+                a.id.clone(),
+                (a.ended_at.unwrap() - start) / 60_000,
+                a.tools,
+            )
+        })
+        .collect();
+    let ran: Vec<_> = ran.iter().map(|(id, m, t)| (id.as_str(), *m, *t)).collect();
+    assert_eq!(
+        ran,
+        [
+            ("silent", 20, 7),
+            ("known", 3000, 7),
+            ("short", 30, 7),
+            ("elsewhere", 3000, 7)
+        ]
+    );
+}
