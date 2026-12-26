@@ -5,11 +5,20 @@
 //! [`entry_source_contract`], as the `LogStore` implementation, so a test
 //! that uses the fake does not need to re-test the source. `MemSource` is
 //! compiled only for this crate's tests and with this feature.
+//!
+//! `fake_state_store()` is the in-memory [`StateStore`] for checkpoint
+//! tests. It passes [`state_store_contract`], as the redb `Index` and the
+//! whole `Store` do.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker};
 
 use h7_kernel::Address;
+use tokio::sync::watch;
 
+use crate::TreeError;
+use crate::checkpoint::StateStore;
 use crate::image::Mark;
 use crate::source::{EntrySource, Page};
 use crate::traits::BoxFuture;
@@ -245,5 +254,175 @@ pub async fn entry_source_contract<H: EntrySourceHarness>(
         head(s, unknown).await,
         Mark::genesis(unknown),
         "other threads stay empty"
+    );
+}
+
+/// A [`StateStore`] in memory: a key-value map, and a list of indexed
+/// threads whose heads come from a [`MemSource`], as the real index's heads
+/// come from the logs. Every successful put moves a counter, so tests wait
+/// on [`FakeStateStore::puts`] instead of sleeping.
+pub struct FakeStateStore {
+    kv: Mutex<HashMap<String, Vec<u8>>>,
+    src: Arc<MemSource>,
+    threads: Mutex<Vec<Address>>,
+    puts: watch::Sender<u64>,
+}
+
+/// An empty state store that lists no threads; heads are read from `src`.
+pub fn fake_state_store(src: Arc<MemSource>) -> Arc<FakeStateStore> {
+    Arc::new(FakeStateStore {
+        kv: Mutex::default(),
+        src,
+        threads: Mutex::default(),
+        puts: watch::Sender::new(0),
+    })
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl FakeStateStore {
+    /// The threads the index lists from now on, in this order.
+    pub fn set_threads(&self, threads: &[Address]) {
+        *lock(&self.threads) = threads.to_vec();
+    }
+
+    /// Lists `thread` too, if it is not listed yet.
+    pub fn add_thread(&self, thread: &Address) {
+        let mut threads = lock(&self.threads);
+        if !threads.contains(thread) {
+            threads.push(thread.clone());
+        }
+    }
+
+    /// The number of successful puts. Subscribe before the action, then
+    /// `wait_for` the state you expect.
+    pub fn puts(&self) -> watch::Receiver<u64> {
+        self.puts.subscribe()
+    }
+}
+
+impl StateStore for FakeStateStore {
+    fn put(&self, key: &str, bytes: &[u8]) -> Result<(), TreeError> {
+        lock(&self.kv).insert(key.to_owned(), bytes.to_vec());
+        self.puts.send_modify(|n| *n += 1);
+        Ok(())
+    }
+
+    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, TreeError> {
+        Ok(lock(&self.kv).get(key).cloned())
+    }
+
+    fn heads(&self) -> Result<Vec<(Address, Mark)>, TreeError> {
+        let threads = lock(&self.threads).clone();
+        let mut cx = Context::from_waker(Waker::noop());
+        threads
+            .into_iter()
+            .map(|t| {
+                // `MemSource::head` is ready at once.
+                let head = match self.src.head(&t).as_mut().poll(&mut cx) {
+                    Poll::Ready(m) => m?,
+                    Poll::Pending => {
+                        return Err(TreeError::Source("the MemSource head is pending".into()));
+                    }
+                };
+                Ok((t, head))
+            })
+            .collect()
+    }
+}
+
+/// What the state store contract needs beyond [`StateStore`]: a way to
+/// move a thread's head.
+pub trait StateStoreHarness {
+    /// The store under test, as the checkpointer holds it.
+    fn store(&self) -> Arc<dyn StateStore>;
+
+    /// Moves `thread`'s head one entry on, as an append and a sync would,
+    /// and returns the new head once `heads` can see it.
+    fn advance<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Mark>;
+}
+
+impl StateStoreHarness for Arc<FakeStateStore> {
+    fn store(&self) -> Arc<dyn StateStore> {
+        self.clone()
+    }
+
+    fn advance<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Mark> {
+        let mark = self.src.append(thread, "c.entry", Vec::<u8>::new(), 0);
+        self.add_thread(thread);
+        Box::pin(async move { mark })
+    }
+}
+
+fn sorted(mut heads: Vec<(Address, Mark)>) -> Vec<(Address, Mark)> {
+    heads.sort_by(|x, y| x.0.cmp(&y.0));
+    heads
+}
+
+/// The rules every [`StateStore`] keeps. Panics on the first broken one.
+/// `one` and `two` are threads the store does not list yet.
+///
+/// - a value put is the value got back;
+/// - a key never put is `None`;
+/// - a second put to a key replaces the value, and leaves other keys alone;
+/// - a store with no threads lists no heads;
+/// - `heads` lists each indexed thread once, with its latest head mark.
+pub async fn state_store_contract<H: StateStoreHarness>(h: &H, one: &Address, two: &Address) {
+    const KEY: &str = "statetree/contract";
+    const OTHER: &str = "statetree/contract-other";
+    let s = h.store();
+    let get = |key: &str| match s.get(key) {
+        Ok(v) => v,
+        Err(e) => panic!("get({key}) failed: {e}"),
+    };
+    let put = |key: &str, bytes: &[u8]| {
+        if let Err(e) = s.put(key, bytes) {
+            panic!("put({key}) failed: {e}");
+        }
+    };
+    let heads = || match s.heads() {
+        Ok(v) => sorted(v),
+        Err(e) => panic!("heads() failed: {e}"),
+    };
+
+    assert_eq!(get(KEY), None, "a key never put is None");
+    put(KEY, b"first");
+    assert_eq!(get(KEY), Some(b"first".to_vec()), "put then get");
+    assert_eq!(get(OTHER), None, "another key is still None");
+    put(KEY, b"second value");
+    assert_eq!(
+        get(KEY),
+        Some(b"second value".to_vec()),
+        "a second put replaces the value"
+    );
+    put(OTHER, b"other");
+    assert_eq!(get(KEY), Some(b"second value".to_vec()), "keys are apart");
+    assert_eq!(get(OTHER), Some(b"other".to_vec()));
+
+    assert_eq!(
+        heads(),
+        Vec::new(),
+        "a store with no threads lists no heads"
+    );
+    let one_head = h.advance(one).await;
+    assert_eq!(
+        heads(),
+        sorted(vec![(one.clone(), one_head)]),
+        "an indexed thread is listed with its head"
+    );
+    let first_two = h.advance(two).await;
+    let two_head = h.advance(two).await;
+    assert_ne!(first_two, two_head, "advance moves the head");
+    assert_eq!(
+        heads(),
+        sorted(vec![(one.clone(), one_head), (two.clone(), two_head)]),
+        "each indexed thread is listed once, with its latest head"
+    );
+    assert_eq!(
+        get(KEY),
+        Some(b"second value".to_vec()),
+        "heads do not touch values"
     );
 }
