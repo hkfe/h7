@@ -17,6 +17,8 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@bufbuild/protobuf": "2.17.0",
+    "@h7/client": "file:../../sdk/ts",
     "@opentui/core": "^0.9.17",
     "@opentui/solid": "^0.9.17",
     "solid-js": "^1.9.21"

@@ -1,5 +1,5 @@
 --!strict
--- Type-checks plugin code against the golden sample definitions.
+-- Type-checks plugin code against the generated sample definitions.
 local function use()
 	local sample = h7:GetService("Sample")
 	local item: SampleItem? = sample:Get("a"):Await()

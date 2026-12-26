@@ -3,6 +3,7 @@
 //! Plan 6B starts the process and answers its requests.
 
 mod backend;
+mod catalog;
 mod limits;
 mod map;
 mod parse;

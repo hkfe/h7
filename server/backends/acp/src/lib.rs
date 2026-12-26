@@ -2,6 +2,7 @@
 //! the fixtures are synthetic, see `tests/fixtures/acp-v1/README.md`).
 //! Pure: Plan 6B starts the agent and answers its permission requests.
 
+mod catalog;
 pub mod map;
 mod parse;
 
