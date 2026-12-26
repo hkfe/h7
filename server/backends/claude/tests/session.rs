@@ -161,7 +161,7 @@ async fn a_task_subagent_is_mirrored_approved_recorded_and_resumable() {
     );
     assert_eq!(
         *seen.0.lock().unwrap(),
-        [child.clone()],
+        std::slice::from_ref(&child),
         "the child was registered once, before its first entry"
     );
     let in_child = store.kinds(&child);
