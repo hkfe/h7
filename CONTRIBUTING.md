@@ -301,6 +301,7 @@ cancelled one fails it.
 | a plugin's folder that a Rust file under `server/` names as `plugins/<name>` (its tests read it) | rust too |
 | `plugin-registry/` (the frozen v1 indexes) | index |
 | `devtools/registry/` | python, index |
+| `devtools/test-rules/` (the testing rules check) | python (its unittests); the `test-rules` job runs the check itself on every change |
 | `devtools/registry/gates.py`, `devtools/registry/fixture/`, `plugins.yml` | plugins too (on the fixture plugin) |
 | `.github/CODEOWNERS` (the gates read the maintainers from it) | python |
 | `plugins/approvals/src/match.luau`, `plugins/discord/plugin.toml`, `plugins/dispatch/src/agent.luau`, `plugins/working/plugin.toml`, `plugins/worktrees/init.luau`, `server/h7-lua/src/harness/fake.luau` (`tools/test_apis_bundle.py` reads them) | python too |

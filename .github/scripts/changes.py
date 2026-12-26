@@ -139,6 +139,9 @@ GROUPS = {
         "install.py",
         "tools/*",
         "devtools/drift/*",
+        # The testing rules check and its tests (the test-rules job runs the
+        # check itself on every change).
+        "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",

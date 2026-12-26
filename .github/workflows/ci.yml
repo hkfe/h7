@@ -678,6 +678,7 @@ jobs:
           python-version: ${{ matrix.oldest }}
       - run: python -m unittest discover -s tools/h7up -t tools -v
       - run: python -m unittest discover -s devtools/drift -p "test_*.py" -v
+      - run: python -m unittest discover -s devtools/test-rules -p "test_*.py" -v
       # The docs generator runs on Vercel's Python 3.9.
       - name: The docs generator on the oldest Python
         run: python -m unittest discover -s devtools/docs -t devtools/docs -v
@@ -701,6 +702,21 @@ jobs:
         run: python -m unittest discover -s devtools/apigen/tests -t devtools/apigen -v
       - name: devtools (the snapshot comment's checks)
         run: python -m unittest discover -s devtools/h7-snap -p "test_*.py" -v
+
+  # The layer-1 testing rules (devtools/test-rules): no sleeps, no real
+  # network, no agent CLIs, no snapshot files, low proptest case counts,
+  # `#[ignore = "nightly"]` only. Hits fail the job in the crates listed in
+  # devtools/test-rules/enforced.txt and are warnings elsewhere. Runs on
+  # every pull request: it needs no build and takes seconds.
+  test-rules:
+    name: test-rules
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 devtools/test-rules/check.py
 
   # Lints the workflow files themselves (and their shell, with shellcheck).
   actionlint:
@@ -1008,7 +1024,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, perf, snap, python, actionlint, index, luau, plugins, apis, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, perf, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
