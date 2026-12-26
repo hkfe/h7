@@ -7,6 +7,7 @@ import { createEffect, createMemo, createSignal, For, Match, on, onMount, Show, 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
 import { swarmOf, type SwarmRow, type Under } from "../state/swarm"
+import { endsSay, wasStopped } from "../state/tasks"
 import { oneLine } from "../view/unseen"
 import { clock } from "../view/words"
 import { foldKey, stepped } from "./keys"
@@ -21,12 +22,13 @@ const DEEPEST = 5
 function noteOf(agent: Agent, under?: Under): string {
   if (agent.state === "waiting") return "Waits for your answer"
   if (agent.state === "running") return oneLine(agent.action ?? "") || (under ? "Working" : "Starting")
+  if (wasStopped(agent)) return "Stopped"
   return oneLine(agent.result ?? "") || (agent.state === "failed" ? "Failed" : "Done")
 }
 
-/** `2 of 5 done · 1 failed`, of the agents under one. */
-function underSays({ all, left, waits, failed }: Under): string {
-  return [`${all - left - failed} of ${all} done`, waits > 0 && `${waits} waiting`, failed > 0 && `${failed} failed`].filter(Boolean).join(" · ")
+/** `2 of 5 done · 1 failed · 1 stopped`, of the agents under one. */
+function underSays({ all, left, waits, failed, stopped }: Under): string {
+  return [`${all - left - failed - stopped} of ${all} done`, waits > 0 && `${waits} waiting`, failed > 0 && `${failed} failed`, stopped > 0 && `${stopped} stopped`].filter(Boolean).join(" · ")
 }
 
 /** Shows the sidebar, which has its own button to go: while it shows, this one is away, as in a thread without subagents. */
@@ -62,6 +64,7 @@ export function SwarmPanel(props: {
   let list: HTMLUListElement | undefined
   const agents = read(session.watch, () => session.agents)
   const viewing = read(session.watch, () => session.viewing)
+  const past = read(session.watch, () => session.past)
   const busy = read(session.watch, () => session.info?.busy === true)
   const asks = read(session.watch, () => session.cards.some((card) => card.agentId === undefined))
   const inList = () => list?.contains(document.activeElement) ?? false
@@ -69,7 +72,7 @@ export function SwarmPanel(props: {
   const swarm = createMemo(() => {
     // Before the rows move: one that moves or goes loses the focus.
     wasInList = inList()
-    return swarmOf(agents(), props.chosen, viewing())
+    return swarmOf(agents(), props.chosen, viewing(), past())
   })
   const byKey = createMemo(() => new Map(swarm().rows.map((row) => [row.key, row])))
   const now = nowEvery()
@@ -92,8 +95,12 @@ export function SwarmPanel(props: {
   createEffect(on(viewing, () => list?.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" })))
 
   const counts = () => {
-    const { working, waiting, failed, done } = swarm()
-    return [working > 0 && `${working} working`, waiting > 0 && `${waiting} waiting`, failed > 0 && `${failed} failed`, done > 0 && `${done} done`].filter(Boolean).join(" · ")
+    const { working, waiting, failed, stopped, done } = swarm()
+    return [working > 0 && `${working} working`, waiting > 0 && `${waiting} waiting`, failed > 0 && `${failed} failed`, stopped > 0 && `${stopped} stopped`, done > 0 && `${done} done`]
+      .filter((part) => part !== false)
+      // A number and its word stay on one line.
+      .map((part) => part.replace(" ", "\u00a0"))
+      .join(" · ")
   }
 
   const onKey = (event: KeyboardEvent) => {
@@ -132,7 +139,7 @@ export function SwarmPanel(props: {
                 onClick={() => props.choose(row.key, !one().open)}
               >
                 <Chevron open={one().open} />
-                {one().count} done
+                {endsSay(one())}
               </button>
             )}
           </Match>
@@ -156,14 +163,14 @@ export function SwarmPanel(props: {
                   class="swarm-agent button-row"
                   data-row={row.key}
                   data-mark={one().mark}
-                  data-state={one().agent.state}
+                  data-state={wasStopped(one().agent) ? "stopped" : one().agent.state}
                   aria-current={one().agent.id === viewing() ? "true" : undefined}
                   tabindex={stop() === row.key ? 0 : -1}
                   title={oneLine(one().agent.name)}
                   onFocus={() => setCursor(row.key)}
                   onClick={() => view(one().agent.id)}
                 >
-                  <span class="mark" role="img" aria-label={STATES[one().agent.state]} />
+                  <span class="mark" role="img" aria-label={wasStopped(one().agent) ? "stopped" : STATES[one().agent.state]} />
                   <span class="swarm-body">
                     <span class="swarm-name">{oneLine(one().agent.name) || "agent"}</span>
                     <span class="swarm-note">{noteOf(one().agent, one().under)}</span>

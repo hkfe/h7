@@ -460,9 +460,9 @@ function decorated(mock: MockServer) {
 
 /** Puts every sample thread and chat on `mock`. */
 export function fill(mock: MockServer) {
-  const segment = (order: number, said: string) => ({ bar: "status", order, tree: { t: "Text", p: { text: said, dim: true } } })
-  mock.segment("status/model", segment(0, "opus"))
-  mock.segment("status/context", segment(1, "23%"))
+  // As the status plugin has it: the model first, which the window leaves out.
+  const said = (text: string, color: string) => ({ t: "Text", p: { text, color } })
+  mock.segment("status/status", { bar: "status", order: 0, tree: { t: "Row", p: { gap: 0 }, c: [said("opus", "t2"), said(" · ", "t4"), said("─", "meter_on"), said("─────", "meter_off"), said(" 23%", "t2"), said(" · ", "t4"), said("$1.84", "t2")] } })
   mock.segment("git/branch", { bar: "top", order: 0, tree: { t: "Text", p: { text: "main +2" } } })
 
   mock.thread({ session_id: "live", chat_id: "chat-live", cwd: PARSER, model: "opus" }, turn("What is in this folder?", ...tool("v0", "Bash", { command: "ls" }, "Cargo.toml\nsrc\ntests"), text("A small CSV parser and its tests.")))

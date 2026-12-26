@@ -7,6 +7,7 @@ import type { Transcript } from "../view/transcript"
 import { oneLine } from "../view/unseen"
 import { dur } from "../view/words"
 import type { Card } from "./cards"
+import { wasStopped } from "./tasks"
 
 /** The backend's tool that asks the user questions. */
 const QUESTION_TOOL = "AskUserQuestion"
@@ -63,7 +64,7 @@ export function callState(tool: Tool, agent: Agent | undefined, card: Card | und
 export function agentOutcome(agent: Agent): { right: Bit[]; time?: string } {
   const said = oneLine(agent.result ?? "").trim()
   return {
-    right: [{ text: said ? cutTo(said, 40) : agent.state, tone: agent.state === "failed" ? "err" : "plain" }],
+    right: [{ text: said ? cutTo(said, 40) : agent.state, tone: agent.state === "failed" && !wasStopped(agent) ? "err" : "plain" }],
     time: agent.ended_at === undefined ? undefined : dur(agent.ended_at - agent.started_at),
   }
 }

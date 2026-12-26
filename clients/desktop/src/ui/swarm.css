@@ -132,7 +132,7 @@
   font-size: var(--text-xs);
 }
 
-.swarm-agent[data-state="done"] .swarm-name {
+.swarm-agent:is([data-state="done"], [data-state="stopped"]) .swarm-name {
   color: var(--color-t1);
 }
 

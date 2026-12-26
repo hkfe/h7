@@ -24,6 +24,7 @@ const MARKS: Record<Mark, string> = {
   done: "done",
   idle: "idle",
   failed: "failed",
+  stopped: "stopped",
   dormant: "dormant",
 }
 

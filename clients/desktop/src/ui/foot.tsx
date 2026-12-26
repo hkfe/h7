@@ -2,8 +2,8 @@
 // `session.cards`, or a quiet line (what the turn does). Then the composer
 // (./composer.tsx), and as its foot, that the link is down, or the model and
 // the mode; under the box, the folder and the plugins' segments: the status
-// plugin says the model, the context and the cost, and the window says them
-// itself without it, and the git plugin the branch; last, the coding agent.
+// plugin says the context and the cost (the model stands in the box), and the
+// window says them itself without it, and the git plugin the branch; last, the coding agent.
 // The `status` bar is there on every screen: the smoke run waits for it
 // with no thread shown.
 
@@ -13,7 +13,7 @@ import { activityOf } from "../state/activity"
 import type { App } from "../state/app"
 import type { Start } from "../state/start"
 import { agentName } from "../state/threads"
-import { clock, shortModel, tokens } from "../view/words"
+import { clock, tokens } from "../view/words"
 import { AskCard } from "./ask"
 import { Composer, SendButton, StopButton } from "./composer"
 import { Folder } from "./folders"
@@ -68,16 +68,14 @@ function Working(props: { app: App; started: number }) {
   )
 }
 
-/** The model, the context and the cost, when no plugin says them. */
+/** The context and the cost, when no plugin says them. */
 function Own(props: { app: App }) {
   const { session } = props.app
-  const info = read(session.watch, () => session.info)
   const context = read(session.watch, () => session.context)
   const cost = read(session.watch, () => session.cost)
   const full = () => (context().window > 0 ? Math.min(100, Math.round((context().used * 100) / context().window)) : undefined)
   return (
     <span class="own">
-      <span>{shortModel(info()?.model)}</span>
       <Show when={full() !== undefined}>
         <span class="meter">
           <i style={{ width: `${full()}%` }} />

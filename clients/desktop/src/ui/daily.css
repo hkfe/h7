@@ -146,7 +146,7 @@
   white-space: nowrap;
 }
 
-.task-agent:is([data-mark="done"], [data-mark="failed"]) .task-name {
+.task-agent:is([data-mark="done"], [data-mark="failed"], [data-mark="stopped"]) .task-name {
   color: var(--color-t2);
 }
 

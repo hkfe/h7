@@ -356,6 +356,28 @@ if (process.platform === "darwin") {
       expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
     })
 
+    test("old failures fold away with the next message, stopped ones are grey, the line under the box leaves the model to the box, and a table cuts no word", async () => {
+      const { get, until } = await open("thread=swarm", 1360, 860)
+      const play = (...events: object[]) => get(`(mock.play("swarm", ...${JSON.stringify(events)}), 0)`)
+      const agent = (n: number, more: object) => ({ kind: "agent", agent: { id: `x${n}`, n: 100 + n, name: `x${n}`, kind: "", started_at: 0, ended_at: 1000, tools: 0, tokens: 0, todos: [], ...more } })
+      const [failed, stopped] = [{ state: "failed", result: "It broke" }, { state: "failed", result: "stopped" }]
+      await play(...[1, 2, 3, 4].map((n) => agent(n, { state: "done" })), agent(5, failed), agent(6, stopped))
+      await until(`$('[data-row="x6"]')`)
+      const colour = (id: string) => get<string>(`getComputedStyle($('[data-row="${id}"] .swarm-note')).color`)
+      expect(await get(`$('[data-row="x6"] .swarm-note').textContent`)).toBe("Stopped")
+      expect(await colour("x6")).toBe(await colour("x1"))
+      expect(await colour("x5")).not.toBe(await colour("x1"))
+      const table = "| Audit | What it checks |\n|---|---|\n| Connection | " + "Reconnecting and everything that the server says of a thread. ".repeat(6) + "|"
+      await play({ kind: "user", text: "Go on" }, { kind: "text", text: table }, agent(7, failed))
+      await until(`$('[data-row="x7"]') && $(".md table")`)
+      expect(await get<string[]>(ROWS)).toEqual(expect.arrayContaining(["x7", "5 done, 1 failed, 1 stopped"]))
+      expect(await get<string[]>(ROWS)).not.toContain("x5")
+      // One line high: the word is whole.
+      expect(await get<number>(`(() => { const range = document.createRange(); range.selectNodeContents($(".md td")); return range.getClientRects().length })()`)).toBe(1)
+      const bar = `$('.under [data-view^="status/"]')`
+      expect(await get(`${bar}.innerText.replace(/\\s+/g, " ").trim()`)).toMatch(/^[─ ]*\d+%/)
+    })
+
     test("without the room the agents wait for their button, lie over the chat, and go with a press or Esc; nothing of the top bar is cut", async () => {
       for (const width of [320, 700, 900, 1100, 1300]) {
         const { page, get, until, key } = await open("thread=swarm&agent=api-tests", width, 600)

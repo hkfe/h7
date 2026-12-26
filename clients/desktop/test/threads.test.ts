@@ -133,6 +133,8 @@ test("subagents at work come first, and many finished ones fold into one line", 
   const folded = linesOf(groups, shown({ sessionId: "a", agents: many }))
   expect(keys(folded).slice(2)).toEqual(["agent:a2", "agent:a4", "finished"])
   expect(folded.at(-1)).toMatchObject({ title: "3 done, 1 failed", mark: "failed", open: false })
+  const cut = many.map((a) => (a.state === "failed" ? { ...a, result: "stopped" } : a))
+  expect(linesOf(groups, shown({ sessionId: "a", agents: cut })).at(-1)).toMatchObject({ title: "3 done, 1 stopped", mark: "done" })
   expect(keys(linesOf(groups, shown({ sessionId: "a", agents: many, viewing: "a5" }))).slice(4)).toEqual(["finished", "agent:a5*"])
   expect(keys(linesOf(groups, shown({ sessionId: "a", agents: many, unfolded: true }))).slice(4)).toEqual(["finished", "agent:a3", "agent:a1", "agent:a6", "agent:a5"])
 })

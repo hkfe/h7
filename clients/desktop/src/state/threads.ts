@@ -4,9 +4,10 @@
 
 import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, AgentState, BackendTag, Chat, SessionInfo } from "../protocol"
+import type { Agent, BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"
+import { agentMark, endsOf, endsSay } from "./tasks"
 import { Watch } from "./watch"
 
 /** What a thread is called in lists: its name (a plugin's, for one it runs in the background), or its chat's title. */
@@ -25,7 +26,7 @@ export const agentName = (info: { backend?: BackendTag; model?: string | null })
   backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : "Claude Code")
 
 /** What the mark before a thread's row says; a subagent's row uses the same. */
-export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "dormant"
+export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "stopped" | "dormant"
 
 export interface ThreadRow {
   /** The session id: stable while the thread lives. */
@@ -206,15 +207,13 @@ export function groupsOf(sessions: readonly SessionInfo[], chats: readonly Chat[
   return groups.filter((group) => group.rows.length > 0)
 }
 
-const AGENT_MARKS: Record<AgentState, Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
-
 function agentLine(agent: Agent, viewing: string | undefined): Line {
   return {
     kind: "agent",
     key: `agent:${agent.id}`,
     current: agent.id === viewing,
     id: agent.id,
-    mark: AGENT_MARKS[agent.state],
+    mark: agentMark(agent),
     title: oneLine(agent.name),
     note: revealed((agent.ended_at === undefined ? agent.action : agent.result) ?? ""),
     since: agent.ended_at ?? agent.started_at,
@@ -228,10 +227,8 @@ function agentLines({ agents, viewing, unfolded }: Shown): Line[] {
   const finished = agents.filter((agent) => !live(agent)).sort((a, b) => (b.ended_at ?? 0) - (a.ended_at ?? 0) || b.n - a.n)
   const lines = working.map((agent) => agentLine(agent, viewing))
   if (finished.length <= FINISHED) return [...lines, ...finished.map((agent) => agentLine(agent, viewing))]
-  const failed = finished.filter((agent) => agent.state === "failed").length
-  const done = finished.length - failed
-  const title = [done > 0 && `${done} done`, failed > 0 && `${failed} failed`].filter(Boolean).join(", ")
-  lines.push({ kind: "finished", key: "finished", open: unfolded, mark: failed > 0 ? "failed" : "done", title })
+  const ends = endsOf(finished)
+  lines.push({ kind: "finished", key: "finished", open: unfolded, mark: ends.failed > 0 ? "failed" : ends.done > 0 ? "done" : "stopped", title: endsSay(ends) })
   // The one whose page is shown stays in sight.
   const seen = unfolded ? finished : finished.filter((agent) => agent.id === viewing)
   return [...lines, ...seen.map((agent) => agentLine(agent, viewing))]
