@@ -395,6 +395,31 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "trust the issuing node's key, or ask this node for a grant",
         doc: "The grant was issued by a key this node does not trust.",
     },
+    // Grant format (Plan 4 Task 10, identity/src/grant.rs).
+    ErrorSpec {
+        code: Code::new("h7/grant_unknown_version"),
+        title: "The grant uses an unknown format",
+        next: "update H7 on this node, or ask for a grant in a format it knows",
+        doc: "A block of the grant is written in a grant format this H7 does not know.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_widens"),
+        title: "The attenuation would widen the grant",
+        next: "ask for limits within the parent grant's",
+        doc: "An attenuated grant may only narrow its parent's limits, never widen them.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_owner_changed"),
+        title: "The attenuation would change the owner",
+        next: "keep the parent grant's owner",
+        doc: "A grant's owner is set when it is minted and never changes.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/grant_too_large"),
+        title: "The grant is too large",
+        next: "start from a shorter grant with fewer attenuations",
+        doc: "A grant may hold at most 16 KiB and 32 blocks.",
+    },
     ErrorSpec {
         code: Code::new("h7/link_control"),
         title: "Link control reached the Warden",
