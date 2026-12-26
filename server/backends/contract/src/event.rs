@@ -188,9 +188,9 @@ pub enum EventBody {
     ModelsOffered {
         models: Vec<ProviderModel>,
     },
-    /// The commands the provider offers for this session. Always the
-    /// WHOLE current list: receivers replace what they had with it, never
-    /// merge.
+    /// The commands the provider offers for this session, after
+    /// [`crate::catalog::tidy_commands`]. Always the WHOLE current list:
+    /// receivers replace what they had with it, never merge.
     CommandsOffered {
         commands: Vec<ProviderCommand>,
     },

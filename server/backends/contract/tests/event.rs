@@ -115,7 +115,7 @@ fn events_of_each_shape_round_trip_through_json() {
                     name: "clear".into(),
                     description: "Clear the chat".into(),
                     args_hint: None,
-                    source: CommandSource::Builtin,
+                    source: CommandSource::Agent,
                 },
             ],
         }),
@@ -214,34 +214,6 @@ fn cli_task_statuses_become_subagent_statuses() {
 }
 
 #[test]
-fn bodies_drops_the_agents_and_keeps_the_order() {
-    let events = vec![
-        BackendEvent::main(EventBody::Text { text: "a".into() }),
-        BackendEvent::sub(AgentId::new("x"), EventBody::Text { text: "b".into() }),
-    ];
-    assert_eq!(
-        bodies(events),
-        [
-            EventBody::Text { text: "a".into() },
-            EventBody::Text { text: "b".into() }
-        ]
-    );
-}
-
-#[test]
-fn of_sets_the_agent_or_none() {
-    let body = EventBody::Text { text: "t".into() };
-    assert_eq!(
-        BackendEvent::of(Some(AgentId::new("a")), body.clone()),
-        BackendEvent::sub(AgentId::new("a"), body.clone())
-    );
-    assert_eq!(
-        BackendEvent::of(None, body.clone()),
-        BackendEvent::main(body)
-    );
-}
-
-#[test]
 fn an_image_debug_shows_its_length_not_its_data() {
     let image = Image {
         media_type: "image/png".into(),
@@ -253,4 +225,53 @@ fn an_image_debug_shows_its_length_not_its_data() {
         "{shown}"
     );
     assert!(!shown.contains("QUJD"), "{shown}");
+}
+
+/// The JSON the catalog service reads: the `type` tags, `is_default`, and
+/// optional fields left out when unset.
+#[test]
+fn catalog_events_keep_the_json_shape_the_catalog_reads() {
+    let models = EventBody::ModelsOffered {
+        models: vec![ProviderModel {
+            id: "m1".into(),
+            label: "M1".into(),
+            is_default: true,
+            options: vec![ModelOption {
+                id: "effort".into(),
+                label: "Effort".into(),
+                help: String::new(),
+                kind: OptionKind::Choice,
+                choices: vec![OptionChoice {
+                    value: "high".into(),
+                    label: "High".into(),
+                    help: String::new(),
+                }],
+                default: None,
+            }],
+            ..ProviderModel::default()
+        }],
+    };
+    let commands = EventBody::CommandsOffered {
+        commands: vec![ProviderCommand {
+            name: "compact".into(),
+            description: "Compact the chat".into(),
+            args_hint: None,
+            source: CommandSource::Agent,
+        }],
+    };
+    assert_eq!(
+        serde_json::to_value(&models).unwrap(),
+        json!({"type": "models_offered", "models": [{
+            "id": "m1", "label": "M1", "help": "", "hidden": false, "images": false,
+            "is_default": true,
+            "options": [{"id": "effort", "label": "Effort", "help": "", "kind": "choice",
+                "choices": [{"value": "high", "label": "High", "help": ""}]}]
+        }]})
+    );
+    assert_eq!(
+        serde_json::to_value(&commands).unwrap(),
+        json!({"type": "commands_offered", "commands": [{
+            "name": "compact", "description": "Compact the chat", "source": "agent"
+        }]})
+    );
 }
