@@ -104,6 +104,7 @@ class ZoneTest(unittest.TestCase):
         self.assertEqual(check.zone_of("server/h7-core/Cargo.toml"), "server")
         self.assertEqual(check.zone_of("clients/tui/src/main.tsx"), "client:tui")
         self.assertEqual(check.zone_of("devtools/fake-claude/"), "devtools")
+        self.assertEqual(check.zone_of("tests/e2e-06/Cargo.toml"), "tests")
         self.assertIsNone(check.zone_of("tools/h7up/core.py"))
         self.assertEqual(check.zone_of("apis/tasks/Tasks.d.luau"), "apis")
 
@@ -157,6 +158,16 @@ class RustTest(Base):
         crates["clients/qa"] = crate("h7-qa")
         crates["devtools/fake-claude"] = crate("fake-claude", 'h7-qa = { path = "../../clients/qa" }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R5")
+
+    def test_r5_tests_crates(self):
+        # A cross-crate test crate under tests/ is a member like devtools.
+        crates = dict(BASE)
+        crates["tests/e2e"] = crate("h7-e2e", 'h7-core = { path = "../../server/h7-core" }\n')
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["clients/qa"] = crate("h7-qa")
+        crates["tests/e2e"] = crate("h7-e2e", 'h7-qa = { path = "../../clients/qa" }\n')
+        self.assertRule(self.tree(crates=crates).rust(), "R5")
+        self.assertRule(self.tree(crates=crates, members=[m for m in crates if m != "tests/e2e"]).rust(), "R8")
 
     def test_r6_only_devtools_use_h7_server(self):
         crates = dict(BASE)
@@ -303,18 +314,23 @@ class RustTest(Base):
         self.assertRule(problems, "R8")
         self.assertIn("crates/old/Cargo.toml", problems[0])
 
-    def test_r8_only_cargo_fuzz_can_be_excluded(self):
-        tree = self.tree()
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R8")
-        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
-        tree.write("Cargo.toml", root + 'exclude = ["devtools/fuzz", "devtools/other"]\n')
-        self.assertEqual(tree.rust(), [])
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", 'h7-core = "0.2"\n', "\n[workspace]\n"))
-        self.assertRule(tree.rust(), "R7")
-        tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
-        tree.write("devtools/other/Cargo.toml", crate("other"))
-        self.assertRule(tree.rust(), "R8")
+    def test_r8_only_the_standalone_workspaces_can_be_excluded(self):
+        # cargo-fuzz's devtools/fuzz and the benches' devtools/bench.
+        for path in check.STANDALONE:
+            with self.subTest(path=path):
+                tree = self.tree()
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", extra="\n[workspace]\n"))
+                self.assertRule(tree.rust(), "R8")
+                root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+                tree.write("Cargo.toml", root + f'exclude = ["{path}", "devtools/other"]\n')
+                self.assertEqual(tree.rust(), [])
+                # Its dependencies are still checked.
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", 'h7-core = "0.2"\n', "\n[workspace]\n"))
+                self.assertRule(tree.rust(), "R7")
+                # Excluding another folder does not make it standalone.
+                tree.write(f"{path}/Cargo.toml", crate("h7-own", extra="\n[workspace]\n"))
+                tree.write("devtools/other/Cargo.toml", crate("other"))
+                self.assertRule(tree.rust(), "R8")
 
     def test_r8_excluded_spike_workspace_is_allowed(self):
         tree = self.tree()

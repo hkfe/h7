@@ -106,6 +106,11 @@ fn node_literal_with_many_still_parses() {
     assert!(rel("thread/node").matches(&a("h7://you/laptop/thread/node")));
     assert!(rel("**/node/**").matches(&a("h7://you/laptop/host/node/x/1")));
     assert!(rel("thread/*/**/node").matches(&a("h7://you/laptop/thread/1/host/node")));
+    // Same parity in one run: both land on ids.
+    let both = a("h7://you/laptop/x/node/y/node");
+    assert!(abs("h7://*/*/**/node/*/node/**").matches(&both));
+    // A `**` between them lets each pick its own parity.
+    assert!(abs("h7://*/*/**/node/**/node/**").matches(&both));
 }
 
 #[test]
@@ -122,7 +127,7 @@ fn display_round_trips() {
 }
 
 #[test]
-fn many_globs_stay_fast() {
+fn deep_globs_do_not_backtrack() {
     // Exponential backtracking would hang here; the matcher is O(pattern x depth).
     let pattern = abs(&format!("h7://*/*/{}x/y", "**/a/".repeat(20)));
     let deep = (0..40).fold(a("h7://you/laptop"), |x, i| {
@@ -160,6 +165,13 @@ fn rejects_bad() {
         ("h7://*/*/thread/*/node/*", PatternError::NodeKind),
         ("h7://*/*/**/node/x", PatternError::NodeKind),
         ("h7://*/*/node/x/**/y/*", PatternError::NodeKind),
+        // Between two `**` a run of segments shifts by one as a whole, so
+        // `node` at both an even and an odd offset in one run always puts
+        // one of them on a kind position.
+        ("h7://a/a/**/node/node/**", PatternError::NodeKind),
+        ("h7://*/*/**/node/*/*/node/**", PatternError::NodeKind),
+        ("h7://*/*/x/**/node/node/**/y/z", PatternError::NodeKind),
+        ("h7://*/*/**/a/**/node/node/**/b/**", PatternError::NodeKind),
     ];
     for (s, err) in absolute {
         assert_eq!(s.parse::<AddrPattern>(), Err(err), "{s:?}");

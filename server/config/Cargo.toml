@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-errors.workspace = true
 serde.workspace = true
 sysinfo.workspace = true
 thiserror.workspace = true
