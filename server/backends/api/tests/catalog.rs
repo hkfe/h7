@@ -55,10 +55,17 @@ fn offered(pages: &[Page<ModelInfo>]) -> (Vec<ProviderModel>, Vec<String>) {
     (models, codes)
 }
 
+/// (pages, kept ids, warning codes, label of the first kept model)
+type PagesCase = (
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static str,
+);
+
 #[tokio::test]
 async fn the_pages_of_a_listing_join_into_one_whole_list() {
-    // (pages, kept ids, warning codes, label of the first kept model)
-    let cases: [(&[&str], &[&str], &[&str], &str); 2] = [
+    let cases: [PagesCase; 2] = [
         (
             &["models_page_one.json"],
             &["claude-test-e", "claude-test-f"],
