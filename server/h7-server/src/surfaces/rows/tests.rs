@@ -197,20 +197,30 @@ fn refresh_renders_a_decoration_again_with_a_patch() {
     let n = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&n);
     let mut status = decoration("p", "d", &["tool"], "label", "");
-    status.render = Arc::new(move |_, _| Some(text(&count.load(Ordering::SeqCst).to_string())));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let asks = Arc::clone(&asked);
+    status.render = Arc::new(move |_, _| {
+        asks.fetch_add(1, Ordering::SeqCst);
+        Some(text(&count.load(Ordering::SeqCst).to_string()))
+    });
     surfaces.decorate(status).unwrap();
     let (conn, mut lines) = window(1);
     surfaces.attach(&conn);
-    surfaces.thread(1, thread("s", 1, vec![tool("t1", "Bash", false)]));
+    let rows = (1..=50).map(|n| tool(&format!("t{n}"), "Bash", false));
+    surfaces.thread(1, thread("s", 1, rows.collect()));
     lines.take();
     n.fetch_add(1, Ordering::SeqCst);
-    surfaces.refresh_decoration("p", "d");
+    asked.store(0, Ordering::SeqCst);
+    let of = |id: &str| ("p".to_string(), id.to_string());
+    surfaces.refresh_row_decorations(&of("d"), "s", "t1");
+    // Only that row: a long chat has thousands.
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
     let sent = lines.take();
     assert_eq!(types(&sent), ["view.patch"]);
     assert_eq!(sent[0]["ops"][0]["node"]["p"]["text"], "1");
     // Unchanged, or not a decoration: nothing sent.
-    surfaces.refresh_decoration("p", "d");
-    surfaces.refresh_decoration("p", "nope");
+    surfaces.refresh_row_decorations(&of("d"), "s", "t1");
+    surfaces.refresh_row_decorations(&of("nope"), "s", "t1");
     assert!(lines.take().is_empty());
 }
 
