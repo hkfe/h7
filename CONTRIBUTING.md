@@ -284,7 +284,7 @@ node_modules\.bin\bun scripts\render-readme-images.tsx
 ## CI
 
 `.github/workflows/ci.yml` runs on every pull request, in the merge
-queue, and on pushes to `staging` and `master`. Its first job,
+queue, and on pushes to `staging`, `master` and `v2`. Its first job,
 `changes`, reads the pull request's changed paths
 (`.github/scripts/changes.py`) and the other jobs run only when the
 change needs them. Its last job, **`ci`**, is one of the two required
@@ -294,9 +294,11 @@ cancelled one fails it.
 
 | Change | Jobs that run |
 | --- | --- |
-| `protocol/`, `server/`, `devtools/fake-claude/`, `devtools/h7-qa/`, `devtools/h7-snap/`, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
-| `protocol/`, `server/`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
-| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust, e2e, qa, snap |
+| a crate under `server/`, `protocol/` or `devtools/` that the 0.5 app (`h7-server`, `fake-claude`, `h7-qa`, `h7-snap`) does not reach: the 0.6 crates | rust |
+| a crate the 0.5 app reaches, a `Cargo.toml` or `Cargo.lock` change that changes what it builds, `qa/scenarios/`, `qa/fixtures/*.jsonl`, `rust-toolchain.toml`, `.cargo/`, `clippy.toml`, `.config/nextest.toml` | rust, e2e, qa, snap |
+| the same under `server/` or `protocol/`, the same `Cargo.toml` or `Cargo.lock` change, `rust-toolchain.toml`, `.cargo/` (the server and Luau runtime the plugins run on) | luau too |
+| any other `Cargo.toml` or `Cargo.lock` change (a new 0.6 crate's members line and lock entries) | rust, every crate |
+| `devtools/h7-fuzz-targets/`, `devtools/fuzz/regressions/` | rust (e2e, qa, snap when they reach the 0.5 app) |
 | `protocol/rust/` | rust, e2e, qa, snap, tui |
 | `clients/tui/` | tui, e2e, snap (`clients/tui/src/protocol.ts`, `clients/tui/src/connection/declare.ts` and `clients/tui/src/connection/env.ts`: rust too; `src/view/palette.ts`: python too) |
 | `qa/golden/` | rust, tui, e2e, qa, snap |
@@ -327,29 +329,52 @@ cancelled one fails it.
 | label `build` | build |
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
-
-Rust tests run only for the crates a change touches and the crates that
-depend on them (`.github/scripts/affected.py`); a change to
-`h7-protocol`, `fake-claude`, the workspace `Cargo.toml` or `Cargo.lock`
-tests them all. The TUI always runs all its tests: they are fast.
+| `tests/e2e-06/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
+| `bench/` (the bench baselines) | none here: the nightly benches compare against them |
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
+
+Zones. Rust tests run only for the crates a change touches and every
+crate that depends on them (`.github/scripts/affected.py`). Docs run
+nothing. CI's own files, the workspace `Cargo.toml` and `Cargo.lock`, the
+toolchain and cargo settings test every crate. The 0.5 app jobs (e2e, qa,
+snap, luau) run for a crate, `Cargo.toml` or `Cargo.lock` change only
+when it reaches `h7-server`, `fake-claude`, `h7-qa` or `h7-snap`
+(`affected.py --touches --base`, the plan's `legacy` output). A manifest
+or lock change reaches them only when it changes a lock entry they
+resolve to, a workspace dependency they use, or anything in the root
+manifest but `members`. So a 0.6 pull request that adds a crate, its
+members line and its lock entries runs rust only (every crate, as for
+any manifest or lock change); one that bumps a dependency the 0.5 app
+uses runs the 0.5 app jobs too. The rust job then skips the
+`fake-claude` and `h7-server` build and the `h7-server
+--no-default-features` clippy. Clippy covers the whole workspace on
+Linux; on Windows and macOS it covers the tested crates. The `changes`
+job also checks that `ci.yml` agrees with `changes.py` (`changes.py
+check-workflow`: every gated job is in `ci`'s needs, every plan key is
+an output, every macOS leg and the python job's Windows leg follow the
+plan). The TUI always runs all its tests: they are fast. The plugin
+startup budget (`h7-qa perf`, `h7-qa startup`) is a wall-clock budget, so
+it runs nightly (`.github/workflows/startup-budget.yml`), not here.
 
 On a pull request, `rust`, `qa` and `snap` run on macOS only when the
 change can behave differently there: a build, toolchain, packaging or
-updater input (`Cargo.toml`, `Cargo.lock`, `build.rs`, `scripts/build*`,
-`rust-toolchain.toml`, `.cargo/`, `.config/nextest.toml`, `packaging/`,
-`HomebrewFormula/`, `install.py`, `tools/h7up/`, `ci.yml`, `changes.py`),
-a diff that branches on the platform (`cfg(unix)`, `cfg!(windows)`,
-`target_os`, `std::os::`, `libc::`, `process.platform`, `sys.platform`
-and the like, in its changed or context lines), a source file named for
-processes, pipes, sockets, signals, locks or file watching, a pull
-request into `master` or from a `release/` branch, or the `ci:full` or
-`ci:macos` label. The plan's summary says whether macOS runs (`macos`)
+updater input (`build.rs`, `scripts/build*`, `rust-toolchain.toml`,
+`.cargo/`, `packaging/`, `HomebrewFormula/`, `install.py`,
+`tools/h7up/`), a diff that branches on the platform (`cfg(unix)`,
+`cfg!(windows)`, `target_os`, `std::os::`, `libc::`, `process.platform`,
+`sys.platform` and the like, in its changed or context lines), a source
+file or folder named `unix`, `macos`, `darwin`, `windows`, `platform`,
+`sys` or `os`, a pull request into `master` or from a `release/` branch,
+or the `ci:full` or `ci:macos` label. The manifests, `Cargo.lock`,
+`.config/nextest.toml` and CI's own files do not run macOS. The plan's summary says whether macOS runs (`macos`)
 and the `changes` job's log says why. The `python` job runs on Windows
 only when Python code changes (`.py`, `.cmd`, `.ps1`, `tools/h7up/`,
 `tools/h7pkg/`, `devtools/dev/`, `scripts/dev`), not when only what its
 tests read changes. Pushes run every system, so staging still checks
-macOS and Windows after every merge.
+macOS and Windows after every merge. `core-0.6` has no push run: there a
+macOS-only break that these rules miss (an edit deep inside a `cfg`
+block, a lock bump) shows first on a release pull request, where macOS
+runs (the release layer).
 
 Pushes to `staging` and `master`, the merge queue, a manual run
 (*Run workflow*) and the `ci:full` label run everything, the build too;

@@ -65,12 +65,20 @@ jobs:
       actionlint: ${{ steps.plan.outputs.actionlint }}
       build: ${{ steps.plan.outputs.build }}
       upload: ${{ steps.plan.outputs.upload }}
+      coverage: ${{ steps.plan.outputs.coverage }}
       macos: ${{ steps.plan.outputs.macos }}
       python_windows: ${{ steps.plan.outputs.python_windows }}
+      # Whether the change reaches the 0.5 app's packages (h7-server,
+      # fake-claude, h7-qa, h7-snap): true on full runs.
+      legacy: ${{ steps.plan.outputs.legacy }}
       rust_packages: ${{ steps.packages.outputs.packages }}
     steps:
-      # The whole tree (shallow): cargo metadata reads every manifest.
+      # The whole tree (shallow): cargo metadata reads every manifest. Two
+      # commits deep: on a pull request HEAD^1 is the base side of the
+      # merge commit, whose manifest and lock affected.py compares.
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Changed files and labels
         if: github.event_name == 'pull_request'
         env:
@@ -93,6 +101,39 @@ jobs:
       # every pull request is checked, whatever it changes.
       - name: Dependency rules
         run: python3 scripts/check-deps.py
+      # ci.yml agrees with changes.py: every gated job is in `ci.needs`,
+      # every plan key is an output here, every macOS leg follows the plan.
+      - name: Workflow lint
+        run: python3 .github/scripts/changes.py check-workflow .github/workflows/ci.yml
+      # The Rust packages a pull request affects: the changed crates and
+      # every crate that depends on them (.github/scripts/affected.py), and
+      # whether that reaches the 0.5 app (`legacy`), which the plan needs.
+      # A root Cargo.toml or Cargo.lock change counts for `legacy` only when
+      # it changes what the 0.5 app builds (compared with HEAD^1); it still
+      # tests every package. Other events test everything.
+      - name: Affected Rust packages
+        id: affected
+        env:
+          EVENT: ${{ github.event_name }}
+          # The runner's stable cargo: metadata needs no pinned toolchain.
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          set -euo pipefail
+          touch "$RUNNER_TEMP/files"
+          if [ "$EVENT" = pull_request ]; then
+            cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
+            packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
+            mkdir -p "$RUNNER_TEMP/base"
+            git show HEAD^1:Cargo.toml > "$RUNNER_TEMP/base/Cargo.toml"
+            git show HEAD^1:Cargo.lock > "$RUNNER_TEMP/base/Cargo.lock"
+            legacy="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files" \
+              --touches h7-server,fake-claude,h7-qa,h7-snap --base "$RUNNER_TEMP/base")"
+          else
+            packages=all
+            legacy=true
+          fi
+          echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
+          echo "legacy=$legacy" | tee -a "$GITHUB_OUTPUT"
       - name: Plan
         id: plan
         env:
@@ -100,31 +141,25 @@ jobs:
           REF: ${{ github.ref }}
           BASE: ${{ github.base_ref }}
           HEAD: ${{ github.head_ref }}
+          LEGACY: ${{ steps.affected.outputs.legacy }}
         run: |
           set -euo pipefail
           touch "$RUNNER_TEMP/files" "$RUNNER_TEMP/labels" "$RUNNER_TEMP/patch" "$RUNNER_TEMP/unpatched"
           python3 .github/scripts/changes.py plan --event "$EVENT" --ref "$REF" --base "$BASE" --head "$HEAD" \
-            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" \
+            --files "$RUNNER_TEMP/files" --labels "$RUNNER_TEMP/labels" --legacy "$LEGACY" \
             --patch "$RUNNER_TEMP/patch" --unpatched "$RUNNER_TEMP/unpatched" | tee -a "$GITHUB_OUTPUT"
-      # The Rust packages to test: the changed crates and every crate that
-      # depends on them (.github/scripts/affected.py), or all of them.
-      - name: Affected Rust packages
+      # The packages the rust job tests: the affected ones, or all of them
+      # on a full run or when Rust runs with none affected (a CI file).
+      - name: Rust packages
         id: packages
         env:
           FULL: ${{ steps.plan.outputs.full }}
           RUST: ${{ steps.plan.outputs.rust }}
-          # The runner's stable cargo: metadata needs no pinned toolchain.
-          RUSTUP_TOOLCHAIN: stable
+          AFFECTED: ${{ steps.affected.outputs.packages }}
         run: |
           set -euo pipefail
-          if [ "$FULL" = true ] || [ "$RUST" != true ]; then
-            packages=all
-          else
-            cargo metadata --no-deps --format-version 1 > "$RUNNER_TEMP/metadata.json"
-            packages="$(python3 .github/scripts/affected.py --metadata "$RUNNER_TEMP/metadata.json" --files "$RUNNER_TEMP/files")"
-            # Rust runs but no crate is affected (a CI file changed): test all.
-            if [ -z "$packages" ]; then packages=all; fi
-          fi
+          packages="$AFFECTED"
+          if [ "$FULL" = true ] || [ "$RUST" != true ] || [ -z "$packages" ]; then packages=all; fi
           echo "packages=$packages" | tee -a "$GITHUB_OUTPUT"
           echo "Rust packages to test: \`$packages\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -142,6 +177,7 @@ jobs:
     timeout-minutes: 40
     env:
       PACKAGES: ${{ needs.changes.outputs.rust_packages }}
+      LEGACY: ${{ needs.changes.outputs.legacy }}
     steps:
       - uses: actions/checkout@v4
       # A backstop: chat locks of a harness that forgot its own lock dir
@@ -162,9 +198,24 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      # The server builds without Discord too (NP-31): once, on Linux.
-      - if: matrix.os == 'ubuntu-latest'
+      # Workspace-wide on Linux, where it is cheap. On Windows and macOS
+      # (several minutes there) only the affected packages, unless all are.
+      - name: Clippy
+        shell: bash
+        env:
+          OS: ${{ matrix.os }}
+        run: |
+          if [ "$OS" = ubuntu-latest ] || [ "$PACKAGES" = all ]; then
+            cargo clippy --locked --workspace --all-targets -- -D warnings
+          else
+            read -ra pkgs <<< "$PACKAGES"
+            args=()
+            for pkg in "${pkgs[@]}"; do args+=(-p "$pkg"); done
+            cargo clippy --locked "${args[@]}" --all-targets -- -D warnings
+          fi
+      # The server builds without Discord too (NP-31): once, on Linux, when
+      # the change reaches it.
+      - if: matrix.os == 'ubuntu-latest' && env.LEGACY == 'true'
         run: cargo clippy --locked -p h7-server --no-default-features -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
@@ -178,16 +229,25 @@ jobs:
         shell: bash
         run: |
           read -ra pkgs <<< "$PACKAGES"
-          if [ "$PACKAGES" = all ]; then args="--workspace"; else args="$(printf -- '-p %s ' "${pkgs[@]}")"; fi
+          # The release layer's packages (tests/e2e-06) never run here:
+          # affected.py leaves them out of a package list, and `all` excludes them.
+          if [ "$PACKAGES" = all ]; then
+            if python3 -c "" > /dev/null 2>&1; then py=python3; else py=python; fi
+            args="--workspace"
+            for pkg in $("$py" .github/scripts/affected.py --release-only); do args="$args --exclude $pkg"; done
+          else
+            args="$(printf -- '-p %s ' "${pkgs[@]}")"
+          fi
           if [ "$PACKAGES" = all ] || [[ " $PACKAGES " == *" h7-server "* ]]; then
             args="$args --features h7-server/testkit"
           fi
           echo "NEXTEST_PACKAGES=$args" >> "$GITHUB_ENV"
           echo "Testing: $args"
-      # The tests start fake-claude, and h7-qa's start h7-server. A test
+      # The 0.5 tests start fake-claude, and h7-qa's start h7-server. A test
       # build of the workspace makes both (their crates have tests/); a
-      # build of some packages may not.
-      - if: env.PACKAGES != 'all'
+      # build of some packages may not. Changes that do not reach the 0.5
+      # app (`legacy`) need neither.
+      - if: env.PACKAGES != 'all' && env.LEGACY == 'true'
         run: cargo build --locked -p fake-claude -p h7-server
       # The tiers (.config/nextest.toml): unit = tests in src/, integration =
       # each crate's tests/. A failing test is retried once; a pass on retry
@@ -447,59 +507,6 @@ jobs:
           else
             pkill -9 -x h7-server || true
             pkill -9 -x fake-claude || true
-          fi
-
-  # The plugin startup budget (design spec 7.1): making a VM at most 2 ms
-  # p95, and the 20 defaults' eager load at most 60 ms p95, timed by
-  # `h7-qa perf` (the plugin runtime alone) and `h7-qa startup` (a real
-  # server's cold and warm start, with the seeded defaults, to its first
-  # frame) on a release build. One runner, so the times compare from run
-  # to run. It runs whenever the qa job does.
-  perf:
-    name: perf
-    needs: changes
-    if: needs.changes.outputs.qa == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/rust
-        with:
-          cache-key: perf
-          save-if: ${{ github.ref == 'refs/heads/staging' }}
-      - run: cargo build --locked --release -p h7-qa -p h7-server -p fake-claude -j 2
-      - name: Startup budget
-        run: |
-          set -o pipefail
-          target/release/h7-qa perf --rounds 30 --json | tee "$RUNNER_TEMP/perf.json"
-      - name: Server start budget
-        if: ${{ !cancelled() }}
-        run: |
-          set -o pipefail
-          target/release/h7-qa startup --server target/release/h7-server --rounds 10 --json | tee "$RUNNER_TEMP/startup.json"
-      - name: Summary
-        if: ${{ !cancelled() }}
-        run: |
-          if [ -s "$RUNNER_TEMP/perf.json" ]; then
-            {
-              echo "### Plugin startup budget"
-              echo
-              echo '```json'
-              cat "$RUNNER_TEMP/perf.json"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -s "$RUNNER_TEMP/startup.json" ]; then
-            {
-              echo "### Server start budget"
-              echo
-              echo '```json'
-              cat "$RUNNER_TEMP/startup.json"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
   # The TUI's snapshot scenes (clients/tui/snap) drawn now and compared
@@ -992,8 +999,12 @@ jobs:
       - name: Tests with coverage
         run: |
           set -euo pipefail
-          # With the chaos hooks, as the rust job tests.
-          cargo llvm-cov nextest --locked --workspace --features h7-server/testkit --profile ci-coverage \
+          # With the chaos hooks, as the rust job tests, and without the
+          # release layer's packages (tests/e2e-06), as the rust job does.
+          read -ra release <<< "$(python3 .github/scripts/affected.py --release-only)"
+          excludes=()
+          for pkg in "${release[@]}"; do excludes+=(--exclude "$pkg"); done
+          cargo llvm-cov nextest --locked --workspace "${excludes[@]}" --features h7-server/testkit --profile ci-coverage \
             --ignore-run-fail --no-report
           cargo llvm-cov report --lcov --output-path lcov.info
           cargo llvm-cov report --html
@@ -1024,7 +1035,7 @@ jobs:
   # a cancelled one fails.
   ci:
     name: ci
-    needs: [changes, rust, tui, e2e, qa, perf, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report]
+    needs: [changes, rust, tui, e2e, qa, snap, python, test-rules, actionlint, index, luau, plugins, apis, build, coverage, report]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
