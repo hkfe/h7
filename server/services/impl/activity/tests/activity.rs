@@ -84,7 +84,11 @@ async fn set_clear_status() {
             .code,
         "h7/activity_bad_app_id"
     );
-    assert_eq!(fake.log.lock().unwrap().len(), 2, "a refused set reaches no sink");
+    assert_eq!(
+        fake.log.lock().unwrap().len(),
+        2,
+        "a refused set reaches no sink"
+    );
 }
 
 #[tokio::test]
@@ -116,12 +120,18 @@ async fn a_blank_app_id_means_the_default() {
 #[test]
 fn converts_and_runs_without_discord() {
     let d = to_discord(activity());
-    assert_eq!((d.details.as_deref(), d.start, d.buttons.len()), (Some("Coding"), Some(1), 1));
-    assert_eq!((d.buttons[0].label.as_str(), d.buttons[0].url.as_str()), ("H7", "https://example.com"));
+    assert_eq!(
+        (d.details.as_deref(), d.start, d.buttons.len()),
+        (Some("Coding"), Some(1), 1)
+    );
+    assert_eq!(
+        (d.buttons[0].label.as_str(), d.buttons[0].url.as_str()),
+        ("H7", "https://example.com")
+    );
     let mut options = h7_discord::Options::new(Arc::new(String::new));
     options.endpoints = vec![];
     let sink = DiscordSink::start(options);
     let (word, sentence) = sink.status();
-    assert!(!word.is_empty());
+    assert_eq!(word, "unused", "the sink stays idle until the first set");
     assert!(!sentence.is_empty());
 }

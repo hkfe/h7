@@ -15,11 +15,17 @@ pub trait ActivitySink: Send + Sync + 'static {
     /// Shows `activity` under `app_id` (`None`: H7's own app).
     fn set(&self, app_id: Option<&str>, activity: h7_discord::Activity);
     fn clear(&self);
-    /// `(word, sentence)`: the status word and a line for people.
+    /// `(word, sentence)`: the status word and a line for people. With
+    /// [`DiscordSink`] the word is one of `unused` (nothing shown yet),
+    /// `no_client_id`, `waiting` (Discord not running), `connected`,
+    /// `refused` (Discord refused the app id) or `stopped` (cleared).
     fn status(&self) -> (String, String);
 }
 
 /// The [`ActivitySink`] over one [`h7_discord::Presence`].
+///
+/// Dropping it stops the presence thread and waits up to one second for
+/// it, so drop it at shutdown or off the async workers.
 pub struct DiscordSink {
     presence: h7_discord::Presence,
 }
