@@ -5,6 +5,8 @@
 
 import { afterEach, expect, test } from "bun:test"
 
+import { GATEWAY_REFUSALS } from "@h7/client/testing"
+
 import { GUARD_MS } from "../src/state/app"
 import { hasText, press, type, waitFor } from "./helpers"
 import { say, sdkWorld, T1 } from "./sdk_fakes"
@@ -39,17 +41,110 @@ test("approve: an approval card answered with y is thread.approve allow", async 
   expect(w.app.cards).toEqual([])
 })
 
-test("prompt: a Prompt node is a pick, and choosing answers it through the gateway", async () => {
+const T2 = "h7://you/laptop/thread/2"
+
+type World = NonNullable<typeof w>
+
+/** Resolves once `done` holds, checked after each App change: a signal, not a poll. */
+function untilApp(app: World["app"], done: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    if (done()) return resolve()
+    app.onChange(() => {
+      if (done()) resolve()
+    })
+  })
+}
+
+/** The App's ui.reply requests, as promises the test can await. */
+function replies(world: World): Promise<unknown>[] {
+  const sent: Promise<unknown>[] = []
+  const request = world.server.request.bind(world.server)
+  world.server.request = ((r, attached) => {
+    const out = request(r, attached)
+    if (r.type === "ui.reply") sent.push(out.catch(() => undefined))
+    return out
+  }) as typeof world.server.request
+  return sent
+}
+
+/** An open prompt with two choices, once the App shows it as its pick (it shows once its choices come, so they go last). */
+async function openPrompt(world: World, address = `${T1}/prompt/1`, thread = T1): Promise<string> {
+  world.gw.set(address, "Prompt", "status", "open", thread)
+  world.gw.set(address, "Prompt", "question", "Deploy?", thread)
+  world.gw.set(address, "Prompt", "choices", ["yes", "no"], thread)
+  await untilApp(world.app, () => world.app.picker?.kind === "pick" && world.app.picker.uiId === address)
+  return address
+}
+
+/** Chooses the pick's first choice and waits for the reply. */
+async function choose(world: World): Promise<void> {
+  const sent = replies(world)
+  world.advance(GUARD_MS)
+  press(world.app, "enter")
+  await Promise.all(sent)
+  expect(sent.length).toBe(1)
+}
+
+function notices(world: World): string[] {
+  return world.app.transcript.items.flatMap((i) => (i.kind === "notice" ? [i.text] : []))
+}
+
+const expired = GATEWAY_REFUSALS.expired
+
+test("prompt: choosing a pick sends one answer_prompt with that choice", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w)
+  await choose(w)
+  expect(w.gw.answers.map((a) => [a.prompt, a.answer])).toEqual([[p, "yes"]])
+})
+
+test("prompt: a lost answer shows the server's message and next step once, and the pick closes", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w)
+  w.gw.expirePrompt(p)
+  const before = notices(w).length
+  await choose(w)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+  expect(w.app.picker).toBeUndefined()
+  expect(w.gw.answers).toEqual([])
+  // The server then closes the prompt, as the real gateway does: no second notice, no pick again.
+  w.gw.set(p, "Prompt", "status", "timed_out", T1)
+  const q = await openPrompt(w, `${T1}/prompt/2`)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+  expect(w.app.picker?.kind === "pick" ? w.app.picker.uiId : undefined).toBe(q)
+})
+
+test("prompt: a lost answer to another thread's prompt shows the server's message in this window", async () => {
+  w = await sdkWorld()
+  const p = await openPrompt(w, `${T2}/prompt/1`, T2)
+  w.gw.expirePrompt(p)
+  const before = notices(w).length
+  await choose(w)
+  expect(w.app.session?.session_id).toBe(T1)
+  expect(notices(w).slice(before)).toEqual([`${expired.message()}\n${expired.next}`])
+})
+
+test("prompt: an answer the server refuses with an error shows its words with nothing added", async () => {
+  w = await sdkWorld()
+  await openPrompt(w)
+  const failure = GATEWAY_REFUSALS.noHandler
+  w.gw.answerFailure = { code: failure.code, message: failure.message("gateway.answer_prompt"), next: failure.next }
+  const before = notices(w).length
+  await choose(w)
+  expect(notices(w).slice(before)).toEqual([`${failure.message("gateway.answer_prompt")}\n${failure.next}`])
+})
+
+test("prompt: a reply to a prompt the server shows closed sends nothing and shows no words", async () => {
   w = await sdkWorld()
   const p = `${T1}/prompt/1`
-  w.gw.set(p, "Prompt", "question", "Deploy?", T1)
+  w.gw.set(p, "Prompt", "status", "timed_out", T1)
   w.gw.set(p, "Prompt", "choices", ["yes", "no"], T1)
-  w.gw.set(p, "Prompt", "status", "open", T1)
-  await waitFor(() => w!.app.picker?.kind === "pick", "the pick")
-  w.advance(GUARD_MS)
-  press(w.app, "enter")
-  await waitFor(() => w!.gw.answers.length === 1, "the answer")
-  expect(w.gw.answers[0]).toMatchObject({ prompt: p, answer: "yes" })
+  // A later prompt on the same stream: once it shows, the closed one is in the replica.
+  await openPrompt(w, `${T1}/prompt/2`)
+  const before = notices(w).length
+  await w.server.request({ type: "ui.reply", ui_id: p, value: 0 })
+  expect(w.gw.answers).toEqual([])
+  expect(notices(w).slice(before)).toEqual([])
 })
 
 test("view: a plugin's View node mounts in the window and unmounts when it goes", async () => {
