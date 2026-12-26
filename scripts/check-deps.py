@@ -8,6 +8,8 @@ standard library only; reads files (and `git ls-files`), runs apigen's
 Prints one `check-deps: ...` line per problem, each saying what to do, and
 exits 1; prints `check-deps: ok ...` and exits 0 when there is none. CI runs
 it in the `changes` job, so every pull request is checked.
+0.6 crates (server/kernel, server/store, ...) are checked by
+server/lints/tests/imports.rs, not here.
 
 Zones, by path prefix (ZONES):
 

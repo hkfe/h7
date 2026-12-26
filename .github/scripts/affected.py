@@ -117,6 +117,9 @@ EXTRA = {
     "server/config/*": ["h7-lints"],
     "server/errors/*": ["h7-lints"],
     "server/trace/*": ["h7-lints"],
+    # Plan 11b: the import-rules lint (imports.rs) also covers these.
+    "server/threads/*": ["h7-lints"],
+    "server/server-06/*": ["h7-lints"],
 }
 
 # Release-layer packages: never in a package list (tests/e2e-06).

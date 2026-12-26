@@ -1887,13 +1887,13 @@ class CiPlanTest(unittest.TestCase):
         return [job.name for job in ci.plan(self.changes, files, **kw)[0]]
 
     def test_the_plan_follows_changes_py(self):
-        self.assertEqual(self.names(["README.md"]), ["deps"])
-        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "python"])
+        self.assertEqual(self.names(["README.md"]), ["deps", "test-rules"])
+        self.assertEqual(self.names(["tools/devbox/ci.py"]), ["deps", "test-rules", "python"])
         # A server change runs luau too: the server seeds the default plugins.
         self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
-                         ["deps", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
-        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "tui", "e2e", "snap"])
-        self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "desktop"])
+                         ["deps", "test-rules", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
+        self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "tui", "e2e", "snap"])
+        self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "test-rules", "desktop"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])
         self.assertEqual(self.names([], run_all=True), ci.JOB_NAMES)
@@ -1982,7 +1982,7 @@ class CiRunTest(RepoCase):
         self.assertEqual(self.run_cli("ci", "--plan", cwd=self.work), 0)
         self.assertEqual(self.ssh.runs, [])
         err = self.err.getvalue()
-        self.assertIn("jobs: deps, python", err)
+        self.assertIn("jobs: deps, test-rules, python", err)
         self.assertIn("1 changed file(s) since origin/master", err)
         self.assertIn("build: release archives", err)
 
@@ -1995,7 +1995,7 @@ class CiRunTest(RepoCase):
         })
         code = self.run_cli("ci", cwd=self.work)
         self.assertEqual(code, 1)
-        self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["deps", "python"])
+        self.assertEqual(sorted(name for name, _, _ in self.ssh.runs), ["deps", "python", "test-rules"])
         script = [s for name, s, _ in self.ssh.runs if name == "python"][0]
         self.assertIn("tools/x.py\nDEVBOX_CI_FILES", script)
         self.assertIn("python -m unittest discover -s tools -v", script)
@@ -2009,7 +2009,7 @@ class CiRunTest(RepoCase):
         table = self.out.getvalue().decode()
         self.assertRegex(table, r"deps\s+pass")
         self.assertRegex(table, r"python\s+FAIL\s+\S+\s+\S+\s+tools \(exit 1\)")
-        self.assertIn("1 of 2 job(s) failed", table)
+        self.assertIn("1 of 3 job(s) failed", table)
 
     def test_every_job_passing_exits_zero(self):
         self.ssh = CiSsh({})
