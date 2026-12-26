@@ -1,4 +1,6 @@
-"""Writes server/h7-manifest/src/gen/services.rs: what plugin.toml's
+"""Writes server/h7-manifest/src/gen/services.rs, and the same file in the
+0.6 plugin host (server/plugins/host/src/manifest/gen/services.rs, a port of
+h7-manifest until the 0.5 crate goes): what plugin.toml's
 `[services]` may say. The keys, scopes (with what they imply, their tier
 limits and whether they load a plugin eagerly) and parameters (with the
 tokens only some tiers may use). It replaces
@@ -14,6 +16,8 @@ from emit_common import PARAM_TYPES, RUST_HEADER, one_of, rust_str, rust_strs, t
 from gen import Api, Service
 
 PATH = "server/h7-manifest/src/gen/services.rs"
+#: The 0.6 plugin host's copy of h7-manifest reads the same table.
+HOST_PATH = "server/plugins/host/src/manifest/gen/services.rs"
 
 PREAMBLE = """\
 //! The services a plugin may declare under `[services]` in `plugin.toml`,
@@ -123,4 +127,5 @@ def emit(api: Api) -> dict[str, str]:
     for svc in api.services:
         lines += _service(svc)
     lines.append("];")
-    return {PATH: "\n".join(lines) + "\n"}
+    text = "\n".join(lines) + "\n"
+    return {PATH: text, HOST_PATH: text}
