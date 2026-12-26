@@ -94,7 +94,9 @@ As the owner, with `az` and `gh`:
 - Entra apps with GitHub OIDC credentials:
   `h7-devbox-eu-1-github-deploy` (environment `devbox-eu-1`; Contributor and
   a conditioned User Access Administrator on the resource group, Storage
-  Blob Data Contributor on the state container) and
+  Blob Data Contributor on the state container, plus Storage Blob, Queue
+  and File data roles on the resource group, which the azurerm provider
+  needs to read a storage account that allows no shared keys) and
   `h7-devbox-eu-1-github-cache` (environment `devbox-eu-1-cache`; Terraform
   gives it Storage Blob Data Contributor on `nix-cache` only).
 - GitHub environments `devbox-eu-1` (the owner reviews, staging only) with
