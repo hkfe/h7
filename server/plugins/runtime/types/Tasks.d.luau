@@ -4,9 +4,12 @@
 -- task under the plugin's budgets; Await yields only the task. A wait (ms)
 -- is clamped to at most a day; a negative one is 0. A plugin holds at most
 -- 32 spawned tasks, 64 timers (Delay, Every and a pending Debounce) and 256
--- pending sleeps; one more is h7/too_many. 0.6.0 has no wall cap on a task:
--- one parked on a Future that never settles keeps its place until the
--- plugin restarts. Timer comes from Core.d.luau.
+-- pending sleeps; one more is h7/too_many. 0.6.0 has no wall cap on a task
+-- and no cap on tasks waiting at once (only the heap bounds them): a task
+-- parked on a Future that never settles keeps its place until the plugin
+-- restarts. A cancelled Spawn that has not run never runs, one running
+-- stops at its next Await, and a cancelled Sleep gives its place back.
+-- Timer comes from Core.d.luau.
 
 declare extern type Tasks with
 	--- Once, after ms.
@@ -35,7 +38,7 @@ declare extern type Tasks with
 	--- plugin holds 64 timers already.
 	--- @since 2.0
 	function Debounce(self, ms: number, fn: () -> ()): () -> ()
-	--- Server time, Unix milliseconds.
+	--- Server time, Unix milliseconds (the fake clock in tests).
 	--- @since 2.0
 	function Now(self): number
 end

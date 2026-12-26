@@ -4,6 +4,8 @@
 //! milliseconds), timers as `Outgoing::Timer` that the host wakes with
 //! `tasks::fire`.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,17 +17,39 @@ use h7_plugins_runtime::{future, tasks};
 const TASKS_D_LUAU: &str = include_str!("../types/Tasks.d.luau");
 
 fn vm() -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
+    vm_with(Budgets::default(), None)
+}
+
+fn vm_with(
+    budgets: Budgets,
+    clock: Option<tasks::Clock>,
+) -> (Vm, tokio::sync::mpsc::Receiver<Outgoing>) {
     let locals: Vec<(&'static str, LocalFn)> = vec![("Tasks", Arc::new(tasks::tasks_table))];
-    let config = VmConfig::new(Budgets::default())
-        .with_get_service(bridge::get_service(Default::default(), locals));
+    let config =
+        VmConfig::new(budgets).with_get_service(bridge::get_service(Default::default(), locals));
     let mut vm = Vm::new("p", config).unwrap();
     let (outbox, rx) = Outbox::channel(64);
     vm.run(Entry::Load, |lua| {
         outbox.install(lua);
+        if let Some(clock) = clock {
+            tasks::set_clock(lua, clock);
+        }
         future::install(lua)
     })
     .unwrap();
     (vm, rx)
+}
+
+/// Delivers until nothing is queued; returns every fault.
+fn deliver_all(vm: &mut Vm) -> Vec<Fault> {
+    let mut faults = Vec::new();
+    for _ in 0..64 {
+        faults.extend(vm.deliver());
+        if !vm.has_work() {
+            return faults;
+        }
+    }
+    panic!("still work after 64 deliveries");
 }
 
 fn exec(vm: &mut Vm, source: &str) {
@@ -113,6 +137,26 @@ fn a_remove_inside_the_every_callback_stops_it() {
     deliver_clean(&mut vm);
     assert_eq!(eval::<i64>(&mut vm, "return N"), 1);
     assert!(eval::<bool>(&mut vm, "return H:Next() == nil"));
+}
+
+#[test]
+fn now_and_next_read_the_fake_clock() {
+    let t = Rc::new(Cell::new(5_000.0));
+    let clock: tasks::Clock = {
+        let t = Rc::clone(&t);
+        Rc::new(move || t.get())
+    };
+    let (mut vm, _rx) = vm_with(Budgets::default(), Some(clock));
+    assert_eq!(
+        eval::<f64>(&mut vm, "return h7:GetService('Tasks'):Now()"),
+        5_000.0
+    );
+    t.set(7_000.0);
+    let next: f64 = eval(
+        &mut vm,
+        "return h7:GetService('Tasks'):Delay(500, function() end):Next()",
+    );
+    assert_eq!(next, 7_500.0);
 }
 
 #[test]
@@ -386,10 +430,11 @@ fn a_removed_timer_frees_its_place() {
         "local T = h7:GetService('Tasks')
          for i = 1, {} do Last = T:Delay(1000, function() end) end
          Last:Remove()
-         T:Delay(1000, function() end)",
+         Again = T:Delay(1000, function() end)",
         tasks::MAX_TIMERS
     );
     exec(&mut vm, &src);
+    assert!(eval::<bool>(&mut vm, "return Again:Next() ~= nil"));
 }
 
 #[test]
@@ -428,6 +473,156 @@ fn too_many_spawns_throws_too_many_until_they_finish() {
     deliver_clean(&mut vm);
     exec(&mut vm, "h7:GetService('Tasks'):Spawn(function() end)");
     deliver_clean(&mut vm);
+}
+
+/// Source that spawns as many tasks as a plugin may hold, then one more
+/// that must succeed only if every earlier place was freed.
+fn spawn_max(extra: &str) -> String {
+    format!(
+        "local T = h7:GetService('Tasks')
+         for i = 1, {} do T:Spawn(function() end) end
+         {extra}",
+        tasks::MAX_TASKS
+    )
+}
+
+#[test]
+fn an_overrun_in_a_spawn_fails_its_future_and_frees_its_place() {
+    let (mut vm, _rx) = vm_with(Budgets::scaled(50), None);
+    exec(
+        &mut vm,
+        "local T = h7:GetService('Tasks')
+         F = T:Spawn(function() while true do end end)
+         T:Spawn(function() local _, e = F:Await(); Code = e.code end)",
+    );
+    let faults = deliver_all(&mut vm);
+    assert!(
+        faults.iter().any(|f| matches!(f, Fault::Timeout { .. })),
+        "the overrun is still a fault: {faults:?}"
+    );
+    assert_eq!(eval::<String>(&mut vm, "return F:State()"), "failed");
+    assert_eq!(eval::<String>(&mut vm, "return Code"), "h7/task_failed");
+    // Its place is free: a full set of spawns fits again.
+    exec(&mut vm, &spawn_max(""));
+    deliver_clean(&mut vm);
+}
+
+#[test]
+fn a_bad_yield_in_a_spawn_fails_its_future_and_frees_its_place() {
+    let (mut vm, _rx) = vm();
+    exec(
+        &mut vm,
+        "local T = h7:GetService('Tasks')
+         F = T:Spawn(function() coroutine.yield() end)
+         F:Then(function(_, e) Code = e.code end)",
+    );
+    let faults = deliver_all(&mut vm);
+    assert_eq!(faults.len(), 1, "the bad yield is a fault: {faults:?}");
+    assert!(faults[0].to_string().contains("h7/not_async"), "{faults:?}");
+    assert_eq!(eval::<String>(&mut vm, "return F:State()"), "failed");
+    assert_eq!(eval::<String>(&mut vm, "return Code"), "h7/not_async");
+    exec(&mut vm, &spawn_max(""));
+    deliver_clean(&mut vm);
+}
+
+#[test]
+fn a_failure_awaited_after_another_future_is_not_a_fault() {
+    let (mut vm, _rx) = vm();
+    exec(
+        &mut vm,
+        "local T = h7:GetService('Tasks')
+         T:Spawn(function()
+             local a = T:Spawn(function() return 1 end)
+             local b = T:Spawn(function() error('demo/later: handled') end)
+             a:Await()
+             local _, e = b:Await()
+             Code = e.code
+         end)",
+    );
+    deliver_clean(&mut vm);
+    assert_eq!(eval::<String>(&mut vm, "return Code"), "demo/later");
+}
+
+#[test]
+fn each_unobserved_failure_counts_once() {
+    let (mut vm, _rx) = vm();
+    exec(
+        &mut vm,
+        "local T = h7:GetService('Tasks')
+         T:Spawn(function() error('demo/one: a') end)
+         T:Spawn(function() error('demo/two: b') end)",
+    );
+    let faults = deliver_all(&mut vm);
+    assert_eq!(faults.len(), 2, "{faults:?}");
+    let text = format!("{faults:?}");
+    assert!(
+        text.contains("demo/one") && text.contains("demo/two"),
+        "{text}"
+    );
+    deliver_clean(&mut vm);
+}
+
+#[test]
+fn a_cancelled_spawn_never_runs_and_frees_its_place() {
+    let (mut vm, _rx) = vm();
+    let src = format!(
+        "local T = h7:GetService('Tasks')
+         for i = 1, {} do T:Spawn(function() end) end
+         Ran = false
+         F = T:Spawn(function() Ran = true end)",
+        tasks::MAX_TASKS - 1
+    );
+    exec(&mut vm, &src);
+    exec(&mut vm, "F:Cancel()");
+    // The cancelled one gives its place back before it would have run.
+    exec(&mut vm, "G = h7:GetService('Tasks'):Spawn(function() end)");
+    deliver_clean(&mut vm);
+    assert!(!eval::<bool>(&mut vm, "return Ran"));
+    assert_eq!(eval::<String>(&mut vm, "return F:State()"), "cancelled");
+    assert_eq!(eval::<String>(&mut vm, "return G:State()"), "done");
+    exec(&mut vm, &spawn_max(""));
+    deliver_clean(&mut vm);
+}
+
+#[test]
+fn a_cancelled_running_spawn_stops_at_its_next_await() {
+    let (mut vm, mut rx) = vm();
+    exec(
+        &mut vm,
+        "local T = h7:GetService('Tasks')
+         Steps = 0
+         F = T:Spawn(function()
+             Steps += 1
+             T:Sleep(100):Await()
+             Steps += 1
+         end)",
+    );
+    deliver_clean(&mut vm);
+    let (id, _) = next_timer(&mut rx);
+    exec(&mut vm, "F:Cancel()");
+    vm.run(Entry::Event, |lua| {
+        tasks::fire(lua, id)?;
+        future::settle(lua, id, Ok(mlua::Value::Nil))
+    })
+    .unwrap();
+    deliver_clean(&mut vm);
+    assert_eq!(eval::<i64>(&mut vm, "return Steps"), 1);
+    assert_eq!(eval::<String>(&mut vm, "return F:State()"), "cancelled");
+    exec(&mut vm, &spawn_max(""));
+    deliver_clean(&mut vm);
+}
+
+#[test]
+fn cancelled_sleeps_give_their_places_back() {
+    let (mut vm, _rx) = vm();
+    let src = format!(
+        "local T = h7:GetService('Tasks')
+         for i = 1, {} do T:Sleep(1000):Cancel() end
+         Last = T:Sleep(1000)",
+        tasks::MAX_SLEEPS
+    );
+    exec(&mut vm, &src);
+    assert_eq!(eval::<String>(&mut vm, "return Last:State()"), "pending");
 }
 
 #[test]
