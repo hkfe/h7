@@ -1718,12 +1718,11 @@ async fn random_case(rig: &mut Rig, rng: &mut Rng, iteration: usize) {
 
 /// Random faults for `H7_CHAOS_SECS` (default 30) on four rigs at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-#[ignore = "soak: run with H7_CHAOS_SECS=<secs> cargo test -p h7-wire --test chaos_transports -- --ignored"]
 async fn random_faults_soak() {
     let secs: u64 = std::env::var("H7_CHAOS_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .unwrap_or(30);
+        .unwrap_or(200);
     let seed = seed_from_env();
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut workers = JoinSet::new();
