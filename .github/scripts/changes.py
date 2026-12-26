@@ -218,6 +218,7 @@ GROUPS = {
         "devtools/apigen/*",
         "server/h7-api/*",
         "server/h7-manifest/src/gen/*",
+        "server/plugins/host/src/manifest/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
         "docs/plugins/api/*",
@@ -287,6 +288,7 @@ GROUPS = {
         "server/h7-api/src/gen/*",
         "server/h7-api/types/*",
         "server/h7-manifest/src/gen/*",
+        "server/plugins/host/src/manifest/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
         "docs/plugins/api/*",
@@ -379,6 +381,8 @@ NO_JOB = [
     "devtools/bench/*",
     # Bench baselines: the nightly benches compare against them (layer 2).
     "bench/*",
+    # The sanitizer runner and suppressions: only nightly-deep.yml runs them.
+    "devtools/sanitizers/*",
     *SPIKE,
     *RELEASE_LAYER,
 ]
