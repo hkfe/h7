@@ -373,6 +373,19 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The folder jail (isolation I1) refuses any path outside the grant's workspace.",
     },
     ErrorSpec {
+        code: Code::new("h7/jail_root"),
+        title: "The workspace folder is missing",
+        next: "check that the workspace folder exists and is a folder",
+        doc: "The folder jail (isolation I1) needs the workspace root to be an existing folder.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/bad_path"),
+        title: "A path H7 cannot check",
+        next: "use a plain path inside the workspace",
+        doc: "The folder jail refuses paths it cannot check safely: a NUL byte, a drive-relative \
+              path, or a path the system cannot look up.",
+    },
+    ErrorSpec {
         code: Code::new("h7/read_only"),
         title: "A path is read-only under this grant",
         next: "ask for a grant without read-only",
