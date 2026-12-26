@@ -4,6 +4,7 @@
 
 mod error;
 mod grant;
+mod keyring;
 mod keys;
 mod limits;
 mod store;
@@ -14,6 +15,7 @@ pub use grant::{
     TrustedIssuers, VerifiedGrant, attenuate, biscuit_public, encode_context, grant_ref, mint,
     root_key_id, verify,
 };
+pub use keyring::{Keyring, KnownKey};
 pub use keys::{Fingerprint, KeyKind, Keypair, PublicKey, SIGNATURE_LEN};
 pub use limits::{
     ALL_LEVELS, ALL_TOOLS, Effective, Enforce, Level, Limits, LimitsError, Tools, WorkspaceScope,
