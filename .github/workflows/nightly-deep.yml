@@ -1,0 +1,456 @@
+name: Nightly deep
+
+# Layer 2 of the tests, the deep half (nightly-tests.yml has the rest):
+# sanitizers, concurrency models, mutation testing and benches. Never part
+# of the pull request gate. Each suite has a fixed time slice, its job's
+# timeout-minutes, and a suite that runs out of time is red.
+# .github/scripts/nightly_plan.py picks tonight's crates from the date.
+#
+#   asan     one 0.6 crate a night under ASan + LSan              60 min
+#   tsan     the same crate under TSan                             60 min
+#   models   every crate with cfg(loom) or cfg(shuttle) deps      60 min
+#   mutants  cargo mutants on one 0.6 crate a night               150 min
+#   bench    every crate with benches/, vs bench/baselines         60 min
+#
+# A red suite opens or updates the issue "Nightly red: <suite>" (labels
+# `nightly` and `nightly:<suite>`); its next green run closes it, a
+# skipped run never does (nightly_issue.py). An open `nightly` issue
+# blocks the next release. Missed mutants go to the job summary and the
+# mutants issue. A bench ratio regression alarms only when it repeats on
+# two nights in a row (the previous run's bench-results artifact); an
+# absolute ceiling in bench/alarms.toml alarms at once.
+#
+# Bench baselines are written only here: a manual run with `update` ticked
+# uploads bench/baselines as the bench-baselines artifact, for a human to
+# commit (bench/README.md, "Baselines").
+#
+# GitHub starts schedules only from the default branch. A manual run can
+# pick suites and a crate; another workflow can call this one
+# (workflow_call) and must grant it `actions: read` and `issues: write`.
+# A pull request that changes this workflow or its tools runs every suite
+# in smoke mode: one small crate, a slice of the mutants, one quick bench
+# run, and no issue changes.
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "Suites to run: all, or a list (asan,tsan,models,mutants,bench)"
+        type: string
+        default: all
+      crate:
+        description: "Crate for asan, tsan and mutants instead of tonight's"
+        type: string
+        default: ""
+      update:
+        description: "bench: write new baselines and upload them as the bench-baselines artifact"
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      suites:
+        type: string
+        default: all
+      crate:
+        type: string
+        default: ""
+      update:
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/nightly-deep.yml
+      - .cargo/mutants.toml
+      - bench/**
+      - devtools/sanitizers/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-deep-${{ github.event_name == 'pull_request' && github.ref || 'night' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      smoke: ${{ steps.plan.outputs.smoke }}
+      suites: ${{ steps.plan.outputs.suites }}
+      crate: ${{ steps.plan.outputs.crate }}
+      mutants: ${{ steps.plan.outputs.mutants }}
+      models: ${{ steps.plan.outputs.models }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      # A smoke run (this workflow's own pull request) takes h7-errors, the
+      # smallest 0.6 crate, for every crate suite.
+      - name: Tonight's plan
+        id: plan
+        env:
+          SUITES: ${{ inputs.suites || 'all' }}
+          CRATE: ${{ github.event_name == 'pull_request' && 'h7-errors' || inputs.crate || '' }}
+          SMOKE: ${{ github.event_name == 'pull_request' }}
+        run: |
+          set -euo pipefail
+          all=(asan tsan models mutants bench)
+          if [ "$SUITES" = all ]; then
+            chosen=("${all[@]}")
+          else
+            IFS=', ' read -r -a chosen <<< "$SUITES"
+            for s in "${chosen[@]}"; do
+              case " ${all[*]} " in *" $s "*) ;; *) echo "::error::unknown suite $s: one of ${all[*]}"; exit 2 ;; esac
+            done
+          fi
+          args=(--sanitizer "$CRATE" --mutants "$CRATE")
+          if [ "$SMOKE" = true ]; then args+=(--smoke); fi
+          plan=$(python .github/scripts/nightly_plan.py "${args[@]}")
+          python -m json.tool <<< "$plan"
+          {
+            echo "smoke=$SMOKE"
+            echo "suites=$(printf '%s\n' "${chosen[@]}" | jq -R . | jq -cs .)"
+            echo "crate=$(jq -r .sanitizer.package <<< "$plan")"
+            echo "mutants=$(jq -r .mutants.package <<< "$plan")"
+            echo "models=$(jq -c '[(.loom[] | {cfg: "loom", package}), (.shuttle[] | {cfg: "shuttle", package})]' <<< "$plan")"
+          } >> "$GITHUB_OUTPUT"
+
+  asan:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'asan')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CRATE: ${{ needs.plan.outputs.crate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # rust-src for -Zbuild-std, llvm-tools for llvm-symbolizer (readable
+      # stacks, and suppressions that can match).
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target-asan"
+          key: asan
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: asan on ${{ needs.plan.outputs.crate }}
+        env:
+          SAN_LOG_DIR: ${{ runner.temp }}/san-logs
+        run: |
+          set -euo pipefail
+          devtools/sanitizers/run.sh asan "$CRATE"
+          cat "$SAN_LOG_DIR/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the logs (7 days)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-asan
+          path: ${{ runner.temp }}/san-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  tsan:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'tsan')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CRATE: ${{ needs.plan.outputs.crate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src, llvm-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target-tsan"
+          key: tsan
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: tsan on ${{ needs.plan.outputs.crate }}
+        env:
+          SAN_LOG_DIR: ${{ runner.temp }}/san-logs
+        run: |
+          set -euo pipefail
+          devtools/sanitizers/run.sh tsan "$CRATE"
+          cat "$SAN_LOG_DIR/summary.txt" >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the logs (7 days)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-tsan
+          path: ${{ runner.temp }}/san-logs
+          retention-days: 7
+          if-no-files-found: ignore
+
+  models:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'models')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MODELS: ${{ needs.plan.outputs.models }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: nightly-models
+          save-if: ${{ github.event_name != 'pull_request' }}
+      # Each crate's whole suite with its model cfg on: the loom and
+      # shuttle tests only build then. Release, so the models explore
+      # enough schedules in the slice.
+      - name: Concurrency models
+        run: |
+          set -euo pipefail
+          if [ "$(jq length <<< "$MODELS")" -eq 0 ]; then
+            echo "No crate has cfg(loom) or cfg(shuttle) dependencies." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          failed=()
+          echo "| Crate | Model | Result |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---|---|" >> "$GITHUB_STEP_SUMMARY"
+          while read -r cfg package; do
+            echo "::group::$package with --cfg $cfg"
+            if RUSTFLAGS="--cfg $cfg" cargo test --locked --release -p "$package"; then
+              result=pass
+            else
+              result=FAIL
+              failed+=("$package ($cfg)")
+            fi
+            echo "::endgroup::"
+            echo "| $package | $cfg | $result |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[] | "\(.cfg) \(.package)"' <<< "$MODELS")
+          if [ "${#failed[@]}" -ne 0 ]; then
+            echo "::error::models failed: ${failed[*]}"
+            exit 1
+          fi
+
+  mutants:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'mutants')
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    outputs:
+      missed: ${{ steps.missed.outputs.missed }}
+    env:
+      CRATE: ${{ needs.plan.outputs.mutants }}
+      SMOKE: ${{ needs.plan.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: nightly-mutants
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      # Settings (excluded files) are in .cargo/mutants.toml. Exit 2 means
+      # missed mutants, 3 timeouts. A smoke run tests one shard in eight and
+      # checks the tooling, not the crate: missed mutants pass there.
+      - name: cargo mutants on ${{ needs.plan.outputs.mutants }}
+        run: |
+          set -uo pipefail
+          args=(-p "$CRATE" --no-shuffle --jobs 2 --output "$RUNNER_TEMP")
+          if [ "$SMOKE" = true ]; then args+=(--shard 0/8); fi
+          cargo mutants "${args[@]}"
+          code=$?
+          echo "cargo mutants exited $code"
+          if [ "$SMOKE" = true ] && { [ "$code" -eq 2 ] || [ "$code" -eq 3 ]; }; then
+            exit 0
+          fi
+          exit "$code"
+      - name: Missed mutants
+        id: missed
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/mutants.out"
+          for f in caught missed timeout unviable; do
+            touch "$out/$f.txt"
+          done
+          {
+            echo "### cargo mutants: $CRATE"
+            echo
+            echo "caught $(wc -l < "$out/caught.txt"), missed $(wc -l < "$out/missed.txt"), timeout $(wc -l < "$out/timeout.txt"), unviable $(wc -l < "$out/unviable.txt")"
+            if [ -s "$out/missed.txt" ]; then
+              echo
+              echo "Missed (a test should fail for each):"
+              echo
+              sed 's/^/- /' "$out/missed.txt"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          # At most 50 lines go to the issue; the artifact has them all.
+          {
+            echo "missed<<MISSED_EOF"
+            echo "Crate tonight: $CRATE."
+            if [ -s "$out/missed.txt" ]; then
+              echo
+              echo "Missed mutants (a test should fail for each):"
+              echo
+              head -n 50 "$out/missed.txt" | sed 's/^/- /'
+            fi
+            echo "MISSED_EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Keep mutants.out (14 days)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: ${{ runner.temp }}/mutants.out
+          retention-days: 14
+          if-no-files-found: ignore
+
+  bench:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.suites), 'bench')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    env:
+      SMOKE: ${{ needs.plan.outputs.smoke }}
+      UPDATE: ${{ inputs.update == true }}
+      BENCH_BOX: GitHub ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Bench tooling tests
+        run: python -m unittest bench/test_compare.py -v
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: nightly-bench
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - name: Crates with benches
+        id: crates
+        run: |
+          set -euo pipefail
+          n=$(cargo metadata --format-version 1 --no-deps --locked | python -c '
+          import json, os, sys
+          meta = json.load(sys.stdin)
+          members = set(meta["workspace_members"])
+          print(sum(1 for p in meta["packages"] if p["id"] in members and any(
+              "bench" in t["kind"] and t["src_path"].startswith(os.path.join(os.path.dirname(p["manifest_path"]), "benches") + os.sep)
+              for t in p["targets"])))')
+          echo "count=$n" >> "$GITHUB_OUTPUT"
+          if [ "$n" -eq 0 ]; then
+            echo "No workspace crate has a benches/ target yet." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+      # The previous run's results, from whichever workflow ran this one:
+      # a ratio regression alarms only when it repeats on two nights.
+      - name: The previous night's results
+        if: steps.crates.outputs.count != '0' && env.UPDATE != 'true' && env.SMOKE != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prev="$RUNNER_TEMP/bench-previous"
+          mkdir -p "$prev"
+          echo "BENCH_PREVIOUS=$prev" >> "$GITHUB_ENV"
+          run=$(gh api "repos/$REPO/actions/artifacts?name=bench-results&per_page=10" \
+            --jq "[.artifacts[] | select(.expired | not) | select(.workflow_run.head_branch == \"$BRANCH\")
+                   | select(.workflow_run.id != $RUN_ID)][0].workflow_run.id // empty")
+          if [ -z "$run" ]; then
+            echo "No previous bench-results artifact: a ratio regression only warns tonight."
+            exit 0
+          fi
+          gh run download "$run" --repo "$REPO" --name bench-results --dir "$prev"
+          echo "Previous night: run $run"
+          find "$prev" -name '*.json' -printf '  %f\n'
+      - name: Benches
+        if: steps.crates.outputs.count != '0'
+        run: |
+          set -euo pipefail
+          if [ "$SMOKE" = true ]; then
+            export BENCH_RUNS=1
+            export BENCH_ARGS="--warm-up-time 0.1 --measurement-time 0.2 --sample-size 10 --noplot"
+          fi
+          if [ "$UPDATE" = true ]; then
+            bench/run.sh --update
+          else
+            bench/run.sh
+          fi
+      - name: Keep the results (30 days)
+        if: ${{ !cancelled() && steps.crates.outputs.count != '0' && env.SMOKE != 'true' && env.UPDATE != 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: |
+            bench/results/*.json
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Keep the new baselines for a human to commit
+        if: ${{ success() && env.UPDATE == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-baselines
+          path: bench/baselines/*.json
+          retention-days: 30
+          if-no-files-found: error
+
+  report:
+    needs: [plan, asan, tsan, models, mutants, bench]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Summary, and an issue per red suite
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          CRATE: ${{ needs.plan.outputs.crate }}
+          PLAN: ${{ needs.plan.result }}
+          ASAN: ${{ needs.asan.result }}
+          TSAN: ${{ needs.tsan.result }}
+          MODELS: ${{ needs.models.result }}
+          MUTANTS: ${{ needs.mutants.result }}
+          MISSED: ${{ needs.mutants.outputs.missed }}
+          BENCH: ${{ needs.bench.result }}
+        run: |
+          set -euo pipefail
+          python .github/scripts/nightly_issue.py --repo "$REPO" --branch "$BRANCH" \
+            --default-branch "$DEFAULT_BRANCH" --run-url "$RUN" \
+            --result "deep-plan=$PLAN" --result "asan=$ASAN" --result "tsan=$TSAN" \
+            --result "models=$MODELS" --result "mutants=$MUTANTS" --result "bench=$BENCH" \
+            --note "asan=Crate tonight: ${CRATE:-none}" --note "tsan=Crate tonight: ${CRATE:-none}" \
+            --note "mutants=${MISSED:-}"
