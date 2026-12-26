@@ -1,9 +1,10 @@
 //! The harness the H7 0.6 release scenarios share.
 //!
-//! These scenarios run in the release layer only: every test in this crate
-//! is `#[ignore = "nightly"]`, so the PR gate never runs it, and the
-//! release job runs `cargo test -p h7-e2e -- --ignored` after it builds
-//! `fake-claude`. A test makes a throwaway [`Home`] (never the owner's
+//! These scenarios run in the release layer only. Every test in this crate
+//! is `#[ignore = "nightly"]`, so the PR gate never runs it. This crate is
+//! the one exception to "the nightly job runs the ignored tests": the
+//! nightly suite runs with `--exclude h7-e2e`, and the release job runs
+//! `cargo test -p h7-e2e -- --ignored` after it builds `fake-claude`. A test makes a throwaway [`Home`] (never the owner's
 //! `~/.h7`), finds the fake CLI with [`fake_claude`], copies a recorded
 //! [`scenario`] into a chat folder and drives processes through [`Proc`].
 //!
@@ -158,12 +159,15 @@ pub fn agent(parent: &Address, id: &str) -> Result<Address, AddressError> {
 /// A child process with piped stdin, stdout and stderr, never in a console
 /// window of its own, killed when dropped. Its stderr is read in the
 /// background (so a chatty child cannot block on a full pipe); see
-/// [`Proc::stderr`].
+/// [`Proc::stderr`]. [`Proc::wait`] reads the rest of stdout while it
+/// waits; see [`Proc::rest`].
 pub struct Proc {
     name: String,
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
+    /// The stdout bytes [`Proc::wait`] read after the last line the test took.
+    rest: Vec<u8>,
     stderr: Arc<Mutex<Vec<u8>>>,
     /// The stderr reader; it ends when the child closes stderr.
     stderr_done: Option<JoinHandle<()>>,
@@ -226,6 +230,7 @@ impl Proc {
             child,
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
+            rest: Vec::new(),
             stderr,
             stderr_done: Some(stderr_done),
         })
@@ -253,20 +258,43 @@ impl Proc {
         self.stdin = None;
     }
 
-    /// Kills the child and waits for it to exit.
+    /// Kills the child, waits for it to exit and for its stderr to be read
+    /// to the end, so [`Proc::stderr`] then holds all of it.
     pub async fn kill(&mut self) -> io::Result<()> {
-        self.child.kill().await
+        self.child.kill().await?;
+        self.join_stderr().await
     }
 
-    /// Closes stdin, waits for the child to exit and for its stderr to be
-    /// read to the end, so [`Proc::stderr`] then holds all of it.
+    /// Closes stdin and waits for the child to exit. While it waits it reads
+    /// the rest of stdout (see [`Proc::rest`]), so a child that writes more
+    /// than one pipe buffer after the test stopped reading cannot block on
+    /// the write. Then it waits for stderr to be read to the end, so
+    /// [`Proc::stderr`] holds all of it.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.close_stdin();
-        let status = self.child.wait().await?;
+        let mut rest = Vec::new();
+        let (status, read) = tokio::join!(
+            self.child.wait(),
+            self.stdout.get_mut().read_to_end(&mut rest)
+        );
+        self.rest.extend_from_slice(&rest);
+        let status = status?;
+        read?;
+        self.join_stderr().await?;
+        Ok(status)
+    }
+
+    async fn join_stderr(&mut self) -> io::Result<()> {
         if let Some(reader) = self.stderr_done.take() {
             reader.await.map_err(io::Error::other)?;
         }
-        Ok(status)
+        Ok(())
+    }
+
+    /// The stdout that [`Proc::wait`] read after the last line taken with
+    /// [`Proc::next_line`].
+    pub fn rest(&self) -> String {
+        String::from_utf8_lossy(&self.rest).into_owned()
     }
 
     /// What the child has written to stderr so far.

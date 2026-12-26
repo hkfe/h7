@@ -8,7 +8,9 @@ layers.
 - **PR gate (layer 1)** builds and lints this crate but runs none of its
   tests: every test is `#[ignore = "nightly"]`.
 - **Nightly (layer 2)** skips it too: the nightly suite runs with
-  `--exclude h7-e2e`.
+  `--exclude h7-e2e`. This crate is the one exception to "the nightly
+  runs every `#[ignore = "nightly"]` test"; its ignored tests run at
+  release.
 - **Release (layer 3)**: the release-checks job builds the fake and runs
   every scenario on Linux, Windows and macOS.
 
@@ -36,8 +38,7 @@ fake fails the test with the command that builds it. Nothing is skipped.
 
 ## Scenarios
 
+Each scenario PR adds its row here.
+
 | File | Scenario |
 |---|---|
-| `tests/record_reopen.rs` | a message is recorded in the thread log and survives a store reopen, a park and wake, a failed turn and a backend that dies mid-turn |
-| `tests/approval_warden.rs` | approvals decided by the Warden's Jail and budgets take effect in the Codex fake; a vault secret reaches the process and no event |
-| `tests/wire_resume.rs` | a WebSocket link dropped mid-stream resumes exactly once and in order per lane |
