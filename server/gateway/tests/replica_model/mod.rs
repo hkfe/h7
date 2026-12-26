@@ -22,9 +22,27 @@ use h7_statetree::{Value, ValueKind};
 // ---------------------------------------------------------------- node types
 
 pub static THREAD_PROPS: [PropDef; 3] = [
-    PropDef { name: "status", n: 1, kind: ValueKind::Str, visibility: Visibility::Replicated, coalesce: false },
-    PropDef { name: "tokens", n: 2, kind: ValueKind::U64, visibility: Visibility::Replicated, coalesce: true },
-    PropDef { name: "secret", n: 3, kind: ValueKind::Str, visibility: Visibility::ServerOnly, coalesce: false },
+    PropDef {
+        name: "status",
+        n: 1,
+        kind: ValueKind::Str,
+        visibility: Visibility::Replicated,
+        coalesce: false,
+    },
+    PropDef {
+        name: "tokens",
+        n: 2,
+        kind: ValueKind::U64,
+        visibility: Visibility::Replicated,
+        coalesce: true,
+    },
+    PropDef {
+        name: "secret",
+        n: 3,
+        kind: ValueKind::Str,
+        visibility: Visibility::ServerOnly,
+        coalesce: false,
+    },
 ];
 pub static THREAD: NodeType = NodeType {
     name: "Thread",
@@ -35,8 +53,20 @@ pub static THREAD: NodeType = NodeType {
 };
 
 pub static AGENT_PROPS: [PropDef; 2] = [
-    PropDef { name: "status", n: 1, kind: ValueKind::Str, visibility: Visibility::Replicated, coalesce: false },
-    PropDef { name: "note", n: 2, kind: ValueKind::Str, visibility: Visibility::ServerOnly, coalesce: false },
+    PropDef {
+        name: "status",
+        n: 1,
+        kind: ValueKind::Str,
+        visibility: Visibility::Replicated,
+        coalesce: false,
+    },
+    PropDef {
+        name: "note",
+        n: 2,
+        kind: ValueKind::Str,
+        visibility: Visibility::ServerOnly,
+        coalesce: false,
+    },
 ];
 pub static AGENT: NodeType = NodeType {
     name: "Agent",
@@ -47,8 +77,13 @@ pub static AGENT: NodeType = NodeType {
 };
 
 /// A server-only node type: neither it nor its props may reach a client.
-pub static JOB_PROPS: [PropDef; 1] =
-    [PropDef { name: "state", n: 1, kind: ValueKind::Str, visibility: Visibility::Replicated, coalesce: false }];
+pub static JOB_PROPS: [PropDef; 1] = [PropDef {
+    name: "state",
+    n: 1,
+    kind: ValueKind::Str,
+    visibility: Visibility::Replicated,
+    coalesce: false,
+}];
 pub static JOB: NodeType = NodeType {
     name: "Job",
     kind: "job",
@@ -57,8 +92,13 @@ pub static JOB: NodeType = NodeType {
     props: &JOB_PROPS,
 };
 
-pub static PRESENCE_PROPS: [PropDef; 1] =
-    [PropDef { name: "typing", n: 1, kind: ValueKind::Bool, visibility: Visibility::Replicated, coalesce: true }];
+pub static PRESENCE_PROPS: [PropDef; 1] = [PropDef {
+    name: "typing",
+    n: 1,
+    kind: ValueKind::Bool,
+    visibility: Visibility::Replicated,
+    coalesce: true,
+}];
 pub static PRESENCE: NodeType = NodeType {
     name: "Presence",
     kind: "client",
@@ -72,7 +112,10 @@ pub fn types() -> NodeTypes {
 }
 
 pub fn type_named(name: &str) -> &'static NodeType {
-    [&THREAD, &AGENT, &JOB, &PRESENCE].into_iter().find(|t| t.name == name).unwrap()
+    [&THREAD, &AGENT, &JOB, &PRESENCE]
+        .into_iter()
+        .find(|t| t.name == name)
+        .unwrap()
 }
 
 /// Whether a client may see this change, judged from this file's own
@@ -117,7 +160,12 @@ pub struct Chain<E> {
 impl<E: Clone> Chain<E> {
     pub fn new(thread: Address) -> Chain<E> {
         let g = genesis_hash(&thread);
-        Chain { thread, hashes: vec![g], entries: Vec::new(), branch: 0 }
+        Chain {
+            thread,
+            hashes: vec![g],
+            entries: Vec::new(),
+            branch: 0,
+        }
     }
 
     pub fn head(&self) -> u64 {
@@ -126,7 +174,10 @@ impl<E: Clone> Chain<E> {
 
     pub fn mark(&self) -> Mark {
         let s = self.head();
-        Mark { seq: s, hash: self.hashes[s as usize] }
+        Mark {
+            seq: s,
+            hash: self.hashes[s as usize],
+        }
     }
 
     fn link(&self, seq: u64) -> Hash {
@@ -183,11 +234,18 @@ impl Replica {
             self.props.retain(|_, (_, src)| src.is_some());
         }
         for t in &b.resets {
-            self.props.retain(|_, (_, src)| src.as_ref().is_none_or(|s| &s.thread != t));
+            self.props
+                .retain(|_, (_, src)| src.as_ref().is_none_or(|s| &s.thread != t));
         }
         for c in &b.changes {
             match c {
-                Change::Set { addr, prop, value, src, .. } => {
+                Change::Set {
+                    addr,
+                    prop,
+                    value,
+                    src,
+                    ..
+                } => {
                     let key = (addr.to_string(), *prop);
                     if value.is_null() {
                         self.props.remove(&key);
@@ -221,7 +279,8 @@ impl Replica {
         let mut out = self.marks.clone();
         for (_, src) in self.props.values() {
             if let Some(s) = src {
-                out.entry(s.thread.clone()).or_insert_with(|| Mark::genesis(&s.thread));
+                out.entry(s.thread.clone())
+                    .or_insert_with(|| Mark::genesis(&s.thread));
             }
         }
         out.into_iter().collect()
@@ -233,7 +292,13 @@ impl Replica {
 pub fn expected(tree: &StateTree, pattern: &AddrPattern) -> BTreeMap<Key, (Value, Option<Src>)> {
     let mut out = BTreeMap::new();
     for c in tree.subtree(pattern, View::Client) {
-        if let Change::Set { addr, prop, value, src, .. } = c
+        if let Change::Set {
+            addr,
+            prop,
+            value,
+            src,
+            ..
+        } = c
             && !value.is_null()
         {
             out.insert((addr.to_string(), prop), (value, src));
