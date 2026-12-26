@@ -194,7 +194,6 @@ impl State {
 }
 
 /// A read view of one thread for catch-up and snapshots.
-#[allow(dead_code)] // `idx`, `first`, `head` and `mark` are read by catch-up (Task 8)
 pub(crate) struct View {
     pub path: PathBuf,
     pub idx: PathBuf,
