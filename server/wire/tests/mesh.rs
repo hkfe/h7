@@ -1,6 +1,6 @@
 //! The test mesh (spec 18): nodes on one box over loopback QUIC, full mesh.
 //! Heavy, so nightly only (`--run-ignored all`); layer 1 keeps the
-//! two-endpoint QUIC contract in `quic.rs` and `conformance.rs`. No
+//! two-endpoint QUIC contract in `quic.rs` and `transport_contract.rs`. No
 //! deadlines: a hang shows as the job timeout.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
