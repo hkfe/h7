@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use mlua::{Function, Lua, LuaOptions, StdLib, Table, Value};
+use thiserror::Error;
 
-use super::budget::{Budgets, Entry, Gate, check_heap};
+use super::budget::{Budgets, Entry, Gate, HeapError, check_heap};
 use super::lazy::Cause;
 use super::profile::{Profile, Report};
 use super::reactive;
@@ -210,30 +211,56 @@ pub struct Vm {
     profile: Profile,
 }
 
+/// Why a plugin's VM could not be made.
+#[derive(Debug, Error)]
+pub enum VmError {
+    /// The heap budget is out of range.
+    #[error("{name}: heap {source}")]
+    Heap {
+        /// The plugin.
+        name: String,
+        /// Which bound it passes.
+        source: HeapError,
+    },
+    /// Luau refused a setup step.
+    #[error("{name}: {source}")]
+    Lua {
+        /// The plugin.
+        name: String,
+        /// Luau's error.
+        source: mlua::Error,
+    },
+}
+
 impl Vm {
     /// A fresh VM for the plugin `name`.
-    pub fn new(name: &str, config: VmConfig) -> Result<Vm, String> {
+    pub fn new(name: &str, config: VmConfig) -> Result<Vm, VmError> {
         let started = Instant::now();
-        let heap = check_heap(config.budgets.heap).map_err(|err| format!("{name}: heap {err}"))?;
+        let lua_err = |source: mlua::Error| VmError::Lua {
+            name: name.to_string(),
+            source,
+        };
+        let heap = check_heap(config.budgets.heap).map_err(|source| VmError::Heap {
+            name: name.to_string(),
+            source,
+        })?;
         let gate = Rc::new(Gate::default());
         let oom = Rc::new(Cell::new(false));
         // Luau's own `pcall` and `xpcall` stay (mlua's panic-safe ones
         // cannot be yielded across): the guards raise a host panic they
         // catch again, so it reaches `run` and kills the VM.
-        let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new())
-            .map_err(|err| format!("{name}: {err}"))?;
-        reactive::install(&lua, heap).map_err(|err| format!("{name}: {err}"))?;
+        let lua = Lua::new_with(StdLib::ALL_SAFE, LuaOptions::new()).map_err(lua_err)?;
+        reactive::install(&lua, heap).map_err(lua_err)?;
         if let Some(seed) = config.seed {
-            seed_random(&lua, seed).map_err(|err| format!("{name}: {err}"))?;
+            seed_random(&lua, seed).map_err(lua_err)?;
         }
-        base(&lua, &gate, &oom, &config).map_err(|err| format!("{name}: {err}"))?;
-        signal::install(&lua).map_err(|err| format!("{name}: {err}"))?;
+        base(&lua, &gate, &oom, &config).map_err(lua_err)?;
+        signal::install(&lua).map_err(lua_err)?;
         Gate::install(&gate, &lua);
         lua.set_app_data(OomMark(Rc::clone(&oom)));
         let excused = Rc::new(Cell::new(false));
         lua.set_app_data(CallMark(Rc::clone(&excused)));
-        lua.set_memory_limit(heap)
-            .map_err(|err| format!("{name}: {err}"))?;
+        lua.set_memory_limit(heap).map_err(lua_err)?;
         Ok(Vm {
             name: name.to_string(),
             budgets: config.budgets,

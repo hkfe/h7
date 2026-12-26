@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use mlua::Lua;
+use thiserror::Error;
 use tokio::sync::oneshot;
 
 use super::budget::Entry;
@@ -28,6 +29,30 @@ const WORKER_STACK: usize = 8 << 20;
 /// A job's answer: await it, or `blocking_recv` it outside a runtime.
 pub type Answer<T> = oneshot::Receiver<T>;
 
+/// Why [`Pool::spawn`] made no VM.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SpawnError {
+    /// The pool has no worker.
+    #[error("{name}: no plugin worker is running")]
+    NoWorker {
+        /// The plugin.
+        name: String,
+    },
+    /// The worker thread is gone.
+    #[error("{name}: its plugin worker stopped")]
+    Stopped {
+        /// The plugin.
+        name: String,
+    },
+    /// [`Vm::new`] failed on the worker. `mlua::Error` is not `Send`, so
+    /// the [`super::VmError`] crosses back to the caller as its text.
+    #[error("{reason}")]
+    Vm {
+        /// The `VmError`'s text, which starts with the plugin's name.
+        reason: String,
+    },
+}
+
 type Job = Box<dyn FnOnce(Option<&mut Vm>) + Send>;
 
 enum Msg {
@@ -35,7 +60,7 @@ enum Msg {
         id: u64,
         name: String,
         config: VmConfig,
-        reply: Sender<Result<(), String>>,
+        reply: Sender<Result<(), SpawnError>>,
     },
     Run {
         id: u64,
@@ -117,12 +142,12 @@ impl Pool {
     }
 
     /// Makes the plugin `name`'s VM on the worker with the fewest VMs.
-    pub fn spawn(&self, name: &str, config: VmConfig) -> Result<VmHandle, String> {
+    pub fn spawn(&self, name: &str, config: VmConfig) -> Result<VmHandle, SpawnError> {
         let worker = {
             let mut load = self.load.lock().unwrap_or_else(|e| e.into_inner());
             let (worker, count) = (load.counts.iter_mut().enumerate())
                 .min_by_key(|(_, count)| **count)
-                .ok_or_else(|| format!("{name}: no plugin worker is running"))?;
+                .ok_or_else(|| SpawnError::NoWorker { name: name.into() })?;
             *count += 1;
             worker
         };
@@ -135,11 +160,10 @@ impl Pool {
             config,
             reply,
         });
+        let stopped = || SpawnError::Stopped { name: name.into() };
         let made = match sent {
-            Ok(()) => answer
-                .recv()
-                .unwrap_or_else(|_| Err(format!("{name}: its plugin worker stopped"))),
-            Err(_) => Err(format!("{name}: its plugin worker stopped")),
+            Ok(()) => answer.recv().unwrap_or_else(|_| Err(stopped())),
+            Err(_) => Err(stopped()),
         };
         match made {
             Ok(()) => {
@@ -205,9 +229,15 @@ fn serve(rx: Receiver<Msg>) {
                 config,
                 reply,
             } => {
-                let made = Vm::new(&name, config).map(|vm| {
-                    vms.insert(id, vm);
-                });
+                let made = match Vm::new(&name, config) {
+                    Ok(vm) => {
+                        vms.insert(id, vm);
+                        Ok(())
+                    }
+                    Err(err) => Err(SpawnError::Vm {
+                        reason: err.to_string(),
+                    }),
+                };
                 let _ = reply.send(made);
             }
             Msg::Run { id, job } => job(vms.get_mut(&id)),
