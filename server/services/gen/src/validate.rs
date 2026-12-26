@@ -29,6 +29,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
         service(ir, s, &mut d);
     }
     cycles(ir, &mut d);
+    actions(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
@@ -666,6 +667,41 @@ fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
                 format!("nodes.{}.path", n.name),
                 format!("`{{{p}}}` appears twice in `{}`", n.path),
             ));
+        }
+    }
+}
+
+/// Actions (`[actions.<name>]`): a snake_case name, a label, and an id
+/// `<key>.<name>` no other service's action has.
+fn actions(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for a in &s.actions {
+            let at = format!("actions.{}", a.name);
+            if !is_snake(&a.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "action names are snake_case",
+                ));
+            }
+            if a.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "an action needs a label: what clients show for it",
+                ));
+            }
+            match seen.get(a.id.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("action id `{}` is already declared in `{prev}`", a.id),
+                )),
+                None => {
+                    seen.insert(a.id.as_str(), s.file.as_str());
+                }
+            }
         }
     }
 }
