@@ -77,7 +77,7 @@ async fn lists_what_claude_offers(server: Server) {
     // No `claude` has run yet: H7's own list.
     let id = open(&mut client, &first).await;
     let list = model_list(&mut client, window, &id, &first).await;
-    assert_eq!(list.ids(), ["default", "opus", "sonnet", "haiku", "fable"]);
+    assert_eq!(list.ids(), ["opus", "sonnet", "haiku", "fable"]);
     list.press(&mut client, "esc").await;
 
     client
@@ -86,7 +86,7 @@ async fn lists_what_claude_offers(server: Server) {
         .unwrap();
     let events = client.events_until("turn_ended").await;
     let list = model_list(&mut client, window, &id, &first).await;
-    assert_eq!(list.ids(), ["default", "model-large", "model-small"]);
+    assert_eq!(list.ids(), ["model-large", "model-small"]);
     assert!(
         list.texts().iter().any(|t| t == "For complex work"),
         "{:?}",
@@ -95,7 +95,7 @@ async fn lists_what_claude_offers(server: Server) {
     // Then the efforts: those Claude's models take (the plugin API v2
     // gives a backend one list of efforts, not one per model), `default`'s
     // included though its entry is hidden.
-    list.press(&mut client, "2").await;
+    list.press(&mut client, "1").await;
     let efforts = support::float(&mut client, "models", "pick", window).await;
     assert_eq!(efforts.texts()[0], "effort");
     assert_eq!(efforts.ids(), ["default", "low", "max", "high"]);
@@ -104,7 +104,7 @@ async fn lists_what_claude_offers(server: Server) {
     // Another chat has them before its own `claude` starts.
     let id = open(&mut client, &second).await;
     let list = model_list(&mut client, window, &id, &second).await;
-    assert_eq!(list.ids(), ["default", "model-large", "model-small"]);
+    assert_eq!(list.ids(), ["model-large", "model-small"]);
     list.press(&mut client, "esc").await;
     assert!(!second.join("fake-claude.log").exists());
 
