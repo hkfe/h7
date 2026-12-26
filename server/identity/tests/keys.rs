@@ -80,7 +80,9 @@ fn signature_verification() {
     flipped[10] ^= 1;
     let zeros = [0u8; SIGNATURE_LEN];
     let long = [sig.as_slice(), &[0u8][..]].concat();
-    let rows: &[(&str, &[u8], &[u8], &PublicKey, bool)] = &[
+    // (name, message, signature, key, verifies?)
+    type Row<'a> = (&'a str, &'a [u8], &'a [u8], &'a PublicKey, bool);
+    let rows: &[Row] = &[
         (
             "its own message and key",
             b"hello",
