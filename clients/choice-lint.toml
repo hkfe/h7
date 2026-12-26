@@ -8,12 +8,6 @@
 # matches anything prints a warning: delete it then.
 
 [[allow]]
-file = "clients/tui/src/ui/chrome.ts"
-category = "mode"
-values = ["acceptEdits", "plan", "auto", "bypassPermissions"]
-reason = "0.5 TUI code; the tui track replaces it with catalog modes"
-
-[[allow]]
 file = "clients/tui/src/protocol.ts"
 category = "command"
 values = ["resume", "help", "quit"]
