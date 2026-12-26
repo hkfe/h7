@@ -5,9 +5,11 @@
 //! catch-ups and ephemeral writes over 1 to 6 threads, and checks after a
 //! final `queue_all` + `drain`:
 //!
-//! 1. the image, cleared (Null) props aside, equals a fresh replicator's
-//!    built over the same logs (derived state can be rebuilt from the
-//!    logs, spec 2.1);
+//! 1. the image equals a fresh replicator's built over the same logs
+//!    (derived state can be rebuilt from the logs, spec 2.1), with Null
+//!    props left out: Null is absent by the tree's rule (a fork clears the
+//!    forked thread's props to Null, a rebuild never set them), and the
+//!    node sets must match, so no all-Null node is left;
 //! 2. every thread's position is its log head;
 //! 3. `forks` counts exactly the truncations that cut below the position;
 //! 4. bad and panicking entries are counted in `errors`, never applied,
@@ -21,6 +23,19 @@
 //! yield points, so a run is deterministic. The same schedules on a
 //! 4-worker runtime are a nightly suite. `PROPTEST_CASES` overrides the
 //! case count (32 by default).
+//!
+//! Layer 1 cannot reach the publish race behind (7): every publisher reads
+//! the tree version and sends it with no `.await` in between, so on one
+//! thread two publishers never interleave there. A signal that sent the
+//! last value instead of the highest would pass layer 1. The race is
+//! guarded only by the nightly suites on real worker threads
+//! (`..._on_parallel_workers` and
+//! `the_changed_signal_ends_at_the_tree_version_under_parallel_catch_ups`).
+//!
+//! The nightly job runs only the ignored tests, so the deterministic
+//! current-thread model does not run at the nightly case count. A nightly
+//! failure that does not need real parallelism replays on the layer-1 test
+//! with the reported `PROPTEST_RNG_SEED` and `PROPTEST_CASES`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -34,8 +49,8 @@ use h7_kernel::{Address, LogEntry};
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::image::{Image, Mark};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
-use h7_statetree::source::{EntrySource, MemSource, Page};
-use h7_statetree::testing::fake_entry_source;
+use h7_statetree::source::{EntrySource, Page};
+use h7_statetree::testing::{MemSource, fake_entry_source};
 use h7_statetree::traits::{BoxFuture, TreeRead};
 use h7_statetree::{TreeError, Value};
 use proptest::prelude::*;
@@ -460,10 +475,12 @@ fn check_signal(rep: &Replicator, last: &mut u64, after: &str) -> Result<(), Tes
     Ok(())
 }
 
-/// The image with cleared (Null) properties left out. A Null property is an
-/// absent one: a fork clears the forked thread's properties to Null, so the
-/// tree can send the clear to subscribers, while a rebuild never set them.
-/// Nodes stay, so a node left with nothing but Nulls still shows.
+/// The image with cleared (Null) properties left out. Null is absent by the
+/// tree's rule (tests/tree.rs `drop_thread_removes_what_only_the_thread_set`):
+/// a fork clears the forked thread's properties to Null, so the tree can
+/// send the clear to subscribers, while a rebuild never set them. The image
+/// itself keeps Null props so a checkpoint restores exactly. Nodes stay, so
+/// a node left with nothing but Nulls still shows and fails the compare.
 fn live(image: &Image) -> Image {
     let mut image = image.clone();
     for node in &mut image.nodes {
@@ -493,7 +510,10 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
         ..Model::default()
     };
 
-    // (7) Watch the changed signal for the whole run.
+    // (7) Watch the changed signal for the whole run. On the current-thread
+    // runtime the watcher sees only coalesced values and adds nothing to
+    // `check_signal`; it can catch the publish race only in the nightly
+    // 4-worker variant.
     let backwards = Arc::new(AtomicBool::new(false));
     let stop = Arc::new(tokio::sync::Notify::new());
     let watcher = {
@@ -837,23 +857,39 @@ async fn applied_counts_each_entry_once() {
     }
 }
 
-/// A fork of one thread leaves a shared node exactly as a rebuild from the
-/// logs would: the forked thread's property reads as absent, the other
-/// thread's is kept.
+/// A fork of one thread leaves shared nodes as a rebuild from the logs
+/// would: the forked thread's property reads as absent (Null, which the
+/// tree treats as absent), the other thread's is kept, and a node only the
+/// forked thread wrote is gone, not left holding Nulls.
 #[tokio::test(start_paused = true)]
 async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     let (src, _counts, rep) = small(256);
-    // Thread 0 owns `status` and thread 1 owns `tokens` on agent/sh0_0.
+    // Thread 0 owns `status` and thread 1 owns `tokens` on agent/sh0_0;
+    // agent/sh0_1 holds only thread 0's `status`.
     push(&src, 0, &Entry::SetShared { j: 0, seed: 1 }, 1);
     push(&src, 1, &Entry::SetShared { j: 0, seed: 2 }, 2);
+    push(&src, 0, &Entry::SetShared { j: 1, seed: 1 }, 3);
     rep.queue_all([thread_addr(0), thread_addr(1)]);
     rep.drain().await.unwrap();
     // Thread 0 forks to a log that no longer touches the shared node.
     src.truncate(&thread_addr(0), 0);
-    push(&src, 0, &set_own(0, 0), 3);
+    push(&src, 0, &set_own(0, 0), 4);
     rep.appended(&thread_addr(0));
     rep.drain().await.unwrap();
     assert_eq!(rep.stats().forks, 1);
+    {
+        let tree = rep.read();
+        let shared = shared_addr(0, 0);
+        assert!(
+            tree.get(&shared, "status").is_none_or(Value::is_null),
+            "the forked thread's property is absent"
+        );
+        assert_eq!(tree.get(&shared, "tokens"), Some(&Value::from(2u64)));
+        assert!(
+            !tree.exists(&shared_addr(0, 1)),
+            "a node only the forked thread wrote is gone"
+        );
+    }
 
     let fresh = Replicator::new(
         types(),
@@ -876,7 +912,9 @@ fn six_threads(src: &MemSource) {
 }
 
 /// Catch-ups of many threads at once, plus an ephemeral write among them,
-/// leave the changed signal at the tree version.
+/// leave the changed signal at the tree version. On one thread this cannot
+/// reach the publish race (see the module doc); the nightly
+/// `..._under_parallel_catch_ups` variant does.
 #[tokio::test(start_paused = true)]
 async fn the_changed_signal_ends_at_the_tree_version() {
     let (src, _counts, rep) = small(1);
@@ -895,10 +933,12 @@ async fn the_changed_signal_ends_at_the_tree_version() {
     assert_eq!(*rep.subscribe().borrow(), rep.read().version());
 }
 
-/// Every value the changed signal shows is at least the one before, through
-/// interleaved catch-ups, ephemeral writes and a fork.
+/// Interleaved catch-ups, ephemeral writes and a fork (which drops and
+/// replays a thread) only move the tree version, and so the changed signal,
+/// forward, and the signal equals the version after them. This does not
+/// reach the publish race between two writers (see the module doc).
 #[tokio::test(start_paused = true)]
-async fn the_changed_signal_never_goes_backwards() {
+async fn forks_and_ephemeral_writes_never_move_the_signal_back() {
     let (src, _counts, rep) = small(1);
     six_threads(&src);
     let rx = rep.subscribe();

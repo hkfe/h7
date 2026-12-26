@@ -9,7 +9,8 @@ use h7_kernel::{Address, LogEntry};
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx, child};
 use h7_statetree::image::Mark;
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
-use h7_statetree::source::{EntrySource, MemSource, Page};
+use h7_statetree::source::{EntrySource, Page};
+use h7_statetree::testing::{MemSource, fake_entry_source};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::{TreeError, Value};
 use support::*;
@@ -53,7 +54,7 @@ impl Deriver for Test {
 const T1: &str = "h7://you/laptop/thread/1";
 
 fn setup(page: usize) -> (Arc<MemSource>, Replicator) {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let mut d = Derivers::new();
     d.add(Arc::new(Test));
     let cfg = ReplicatorConfig {
@@ -219,7 +220,7 @@ impl EntrySource for Yielding {
 
 #[tokio::test]
 async fn one_thread_is_caught_up_by_one_run_at_a_time() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t = a(T1);
     for _ in 0..20 {
         src.append(&t, "usage", 1i64.to_le_bytes().to_vec(), 1);
@@ -282,7 +283,7 @@ impl EntrySource for Flaky {
 
 #[tokio::test(start_paused = true)]
 async fn a_failing_source_is_retried_without_a_new_append() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t = a(T1);
     src.append(&t, "status", "running", 1);
     let mut d = Derivers::new();
@@ -395,7 +396,7 @@ impl EntrySource for Bad {
 }
 
 fn with_bad(mode: Mode, bad: u32, cfg: ReplicatorConfig) -> (Arc<MemSource>, Arc<Bad>, Replicator) {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let bad = Arc::new(Bad {
         inner: src.clone(),
         mode,

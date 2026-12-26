@@ -19,7 +19,7 @@ fn a(s: &str) -> Address {
 const THREAD: &str = "h7://you/laptop/thread/1";
 const UNKNOWN: &str = "h7://you/laptop/thread/9";
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn the_fake_entry_source_keeps_the_contract() {
     entry_source_contract(&*fake_entry_source(), &a(THREAD), &a(UNKNOWN)).await;
 }

@@ -3,7 +3,8 @@
 //! `fake_entry_source()` is the in-memory [`EntrySource`] other crates'
 //! tests use instead of a log store. It passes the same contract suite,
 //! [`entry_source_contract`], as the `LogStore` implementation, so a test
-//! that uses the fake does not need to re-test the source.
+//! that uses the fake does not need to re-test the source. `MemSource` is
+//! compiled only for this crate's tests and with this feature.
 
 use std::sync::Arc;
 
@@ -78,13 +79,15 @@ async fn head<S: EntrySource>(s: &S, thread: &Address) -> Mark {
 }
 
 /// Reads `thread` from `have` to the end in pages of `max`, checking each
-/// page's size and that every entry continues the chain. Returns the marks.
+/// page's size, that every entry continues the chain, and that `more` is
+/// exact: true only while the page ends before the head. Returns the marks.
 async fn read_all<S: EntrySource>(
     s: &S,
     thread: &Address,
     mut have: Mark,
     max: usize,
 ) -> Vec<Mark> {
+    let end = head(s, thread).await;
     let mut marks = Vec::new();
     loop {
         match page(s, thread, have, max).await {
@@ -107,6 +110,13 @@ async fn read_all<S: EntrySource>(
                     };
                     marks.push(have);
                 }
+                assert_eq!(
+                    more,
+                    have.seq < end.seq,
+                    "`more` after #{} with the head at #{} (max {max})",
+                    have.seq,
+                    end.seq
+                );
                 if !more {
                     return marks;
                 }
@@ -125,10 +135,14 @@ async fn read_all<S: EntrySource>(
 ///   the page size;
 /// - the head moves with every append, and a catch-up from the old head
 ///   returns only the new entries;
-/// - a mark that is not on the chain gets `Fork` at its seq, and one past the
-///   head gets `Ahead` with the head;
+/// - `more` is exact: a page that ends at the head says it is the last;
+/// - a mark that is not on the chain gets `Fork` at its seq (a seq-0 mark
+///   with another hash than the thread's genesis hash included), and one
+///   past the head gets `Ahead` with the head;
 /// - after a truncate (when the source has one), the old head is ahead, the
 ///   new head is the kept entry, and a mark from the old branch is a fork.
+///   Only the fake truncates (`LogStore` is append-only), so these rules are
+///   not checked against a real implementation.
 pub async fn entry_source_contract<H: EntrySourceHarness>(
     h: &H,
     thread: &Address,
@@ -187,6 +201,17 @@ pub async fn entry_source_contract<H: EntrySourceHarness>(
     assert!(
         matches!(page(s, thread, off_chain, 10).await, Page::Fork { seq: 3 }),
         "a mark not on the chain is a fork at its seq"
+    );
+    let wrong_genesis = Mark {
+        seq: 0,
+        hash: Mark::genesis(unknown).hash,
+    };
+    assert!(
+        matches!(
+            page(s, thread, wrong_genesis, 10).await,
+            Page::Fork { seq: 0 }
+        ),
+        "a seq-0 mark with another thread's genesis hash is a fork"
     );
     let past = Mark {
         seq: 99,
