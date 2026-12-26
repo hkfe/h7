@@ -211,14 +211,13 @@ fn a_typed_cause_is_kept_as_its_whole_chain() {
     let e = H7Error::new(PLUGIN_ERROR, "stopped")
         .with_cause("first")
         .with_source(Middle(std::io::Error::other("disk")));
-    // The later of with_cause and with_source wins.
+    // The later of with_cause and with_source wins; the cause line is the
+    // whole chain, and the typed source stays reachable.
     assert_eq!(e.cause_text().as_deref(), Some("middle: disk"));
     let source = std::error::Error::source(&e).unwrap();
-    assert_eq!(source.to_string(), "middle: disk");
-    assert!(
-        std::error::Error::source(source).is_none(),
-        "kept as text, one level"
-    );
+    assert_eq!(source.to_string(), "middle");
+    let deeper = std::error::Error::source(source).map(ToString::to_string);
+    assert_eq!(deeper.as_deref(), Some("disk"));
     let e = e.with_cause("text again");
     assert_eq!(e.cause_text().as_deref(), Some("text again"));
 }
