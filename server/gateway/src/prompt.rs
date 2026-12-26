@@ -48,9 +48,8 @@ enum Outcome {
 /// sent.
 pub struct PromptBook<A> {
     open: BTreeMap<Address, OpenPrompt>,
-    /// Each decision carries the generation it was made in, so a stale
-    /// `order` entry left by `close` never evicts a later decision at
-    /// the same address.
+    /// Each decision carries the generation it was made in, so an
+    /// `order` entry can only evict the decision it was made for.
     decided: HashMap<Address, (Outcome, u64)>,
     order: VecDeque<(Address, u64)>,
     next_gen: u64,
@@ -80,10 +79,14 @@ impl<A: Clone> PromptBook<A> {
         true
     }
 
-    /// The owner closed the prompt (the tree says so): forget it.
+    /// The owner closed the prompt (the tree says so): forget it. Its
+    /// `order` entry goes too, so a closed decision never holds one of
+    /// the `cap` slots and pushes a live decision out early. O(cap).
     pub fn close(&mut self, addr: &Address) {
         self.open.remove(addr);
-        self.decided.remove(addr);
+        if self.decided.remove(addr).is_some() {
+            self.order.retain(|(a, _)| a != addr);
+        }
     }
 
     fn remember(&mut self, addr: Address, outcome: Outcome) {
