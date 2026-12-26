@@ -1,0 +1,203 @@
+name: Regen
+
+# Regenerates the committed generated files of a pull request and commits
+# them back to its branch, so nobody has to run cargo on their own machine
+# for them:
+#
+#   - server/services/schema/fields.lock (the generator CLI, --write-lock);
+#   - the H7_BLESS fixtures: server/kernel/tests/golden, server/wire/tests/golden,
+#     server/services/gen/tests/golden, the sample schema's
+#     server/services/gen/tests/fixtures/sample/fields.lock and
+#     server/services/schema/schema.json;
+#   - sdk/ts/src/gen (H7_BLESS sdk_ts_fresh for the .ts half, then
+#     sdk/ts/scripts/gen.sh for both halves, pb/ included).
+#
+# Start it with the `regen` label on the pull request, or by hand:
+#   gh workflow run regen.yml -R hkfe/h7 --ref core-0.6 -f pr=N
+#
+# Only those paths are ever committed; anything else the generators touch
+# is left out and listed in the run's summary. The label is removed when the
+# run ends and a new comment on the pull request says what happened.
+#
+# The push uses a token of the H7 Dispatch App (DISPATCH_APP_ID and
+# DISPATCH_APP_PRIVATE_KEY): a push with this workflow's GITHUB_TOKEN would
+# start no workflows, so `ci` would never rerun on the new commit. The App's
+# token is minted only after the generators have run, so no code from the
+# pull request runs while it exists. The commit's author is hkfe.
+#
+# Pull requests from forks are skipped: `pull_request` gives them no secrets,
+# and a dispatch for one stops before checking anything out.
+on:
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: regen-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  regen:
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event.label.name == 'regen'
+          && github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write # the label and the comment
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+    steps:
+      - name: The pull request
+        id: pr
+        run: |
+          case "$PR" in ''|*[!0-9]*) echo "::error::not a pull request number: $PR"; exit 1;; esac
+          gh api "repos/$REPO/pulls/$PR" > "$RUNNER_TEMP/pr.json"
+          head_repo=$(jq -r '.head.repo.full_name // ""' "$RUNNER_TEMP/pr.json")
+          state=$(jq -r .state "$RUNNER_TEMP/pr.json")
+          if [ "$head_repo" != "$REPO" ]; then
+            echo "::error::#$PR is from a fork ($head_repo); regen only runs on branches of $REPO"
+            exit 1
+          fi
+          if [ "$state" != open ]; then
+            echo "::error::#$PR is $state"
+            exit 1
+          fi
+          {
+            echo "ref=$(jq -r .head.ref "$RUNNER_TEMP/pr.json")"
+            echo "sha=$(jq -r .head.sha "$RUNNER_TEMP/pr.json")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.pr.outputs.sha }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/rust
+
+      # Every generator runs even when one before it failed; the failures are
+      # listed in the comment, and what did regenerate is still committed.
+      - name: Regenerate
+        run: |
+          # shellcheck disable=SC2016 # each step's command expands in its own bash
+          : > "$RUNNER_TEMP/failed"
+          step() {
+            echo "::group::$1"
+            if ! bash -c "$2"; then echo "$1" >> "$RUNNER_TEMP/failed"; fi
+            echo "::endgroup::"
+          }
+          step "fields.lock" \
+            'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out "$RUNNER_TEMP/schema-out" --write-lock'
+          step "h7-kernel golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-kernel --test golden_sdk'
+          step "h7-wire golden_sdk" 'H7_BLESS=1 cargo test -q -p h7-wire --test golden_sdk'
+          step "h7-services-gen goldens and sdk_ts_fresh" 'H7_BLESS=1 cargo test -q -p h7-services-gen --no-fail-fast'
+          step "sdk/ts gen.sh" 'bash sdk/ts/scripts/gen.sh'
+
+      - name: Commit the generated paths only
+        id: commit
+        run: |
+          paths=(
+            server/services/schema/fields.lock
+            server/services/schema/schema.json
+            server/services/gen/tests/fixtures/sample/fields.lock
+            server/kernel/tests/golden
+            server/wire/tests/golden
+            server/services/gen/tests/golden
+            sdk/ts/src/gen
+          )
+          existing=()
+          for p in "${paths[@]}"; do
+            if [ -e "$p" ] || git ls-files --error-unmatch "$p" >/dev/null 2>&1; then existing+=("$p"); fi
+          done
+          if [ "${#existing[@]}" -gt 0 ]; then git add -A -- "${existing[@]}"; fi
+          git diff --cached --name-only > "$RUNNER_TEMP/changed"
+          git status --porcelain --untracked-files=all | grep -v '^[AMDR] ' > "$RUNNER_TEMP/ignored" || true
+          if [ -s "$RUNNER_TEMP/ignored" ]; then
+            {
+              echo "### Changes outside the generated paths, not committed"
+              echo '```'
+              cat "$RUNNER_TEMP/ignored"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ ! -s "$RUNNER_TEMP/changed" ]; then
+            echo "changed=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=$(wc -l < "$RUNNER_TEMP/changed")" >> "$GITHUB_OUTPUT"
+          git config user.name hkfe
+          git config user.email 186154690+hkfe@users.noreply.github.com
+          {
+            echo "Regenerate generated files"
+            echo
+            echo "The regen workflow reran the generators on this branch."
+            echo
+            echo "Co-authored-by: h7-agent[bot] <371237253+h7-agent[bot]@users.noreply.github.com>"
+          } > "$RUNNER_TEMP/message"
+          git commit -q -F "$RUNNER_TEMP/message"
+
+      - name: The App's secrets are set
+        if: steps.commit.outputs.changed != '0'
+        env:
+          APP_ID: ${{ secrets.DISPATCH_APP_ID }}
+          APP_KEY: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$APP_ID" ] || [ -z "$APP_KEY" ]; then
+            echo "::error::DISPATCH_APP_ID or DISPATCH_APP_PRIVATE_KEY is not set (docs/dispatch.md); nothing pushed"
+            exit 1
+          fi
+
+      - name: The App's token
+        id: app
+        if: steps.commit.outputs.changed != '0'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.DISPATCH_APP_ID }}
+          private-key: ${{ secrets.DISPATCH_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      # A plain push (no force): if the branch moved since the run began it
+      # fails, and the label can be added again.
+      - name: Push
+        if: steps.commit.outputs.changed != '0'
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          REF: ${{ steps.pr.outputs.ref }}
+        run: git push "https://x-access-token:${APP_TOKEN}@github.com/${REPO}.git" "HEAD:refs/heads/${REF}"
+
+      - name: Remove the label and comment
+        if: always() && steps.pr.outputs.sha != ''
+        env:
+          OUTCOME: ${{ job.status }}
+          CHANGED: ${{ steps.commit.outputs.changed }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api -X DELETE "repos/$REPO/issues/$PR/labels/regen" >/dev/null 2>&1 || true
+          failed=""
+          if [ -s "$RUNNER_TEMP/failed" ]; then failed=$(paste -sd ',' "$RUNNER_TEMP/failed" | sed 's/,/, /g'); fi
+          if [ "$OUTCOME" != success ]; then
+            body="Regen failed before it could push. [Run]($RUN_URL)"
+          elif [ "${CHANGED:-0}" = 0 ]; then
+            body="Regen: the generated files are already current. [Run]($RUN_URL)"
+          else
+            body="Regen: committed $CHANGED regenerated file(s); \`ci\` reruns on the new commit. [Run]($RUN_URL)"
+          fi
+          if [ -n "$failed" ]; then body="$body"$'\n\n'"These generators failed: $failed. Their files were not refreshed; see the run."; fi
+          gh api "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
