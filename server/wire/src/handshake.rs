@@ -179,7 +179,10 @@ fn version_detail(ours: (u32, u32), theirs: (u32, u32)) -> String {
     )
 }
 
-fn parse_range(s: &str) -> Option<(u32, u32)> {
+/// A ProtoWire version range, `(min, max)`.
+type Range = (u32, u32);
+
+fn parse_range(s: &str) -> Option<Range> {
     let (a, b) = s.split_once('-')?;
     Some((a.parse().ok()?, b.parse().ok()?))
 }
@@ -205,7 +208,7 @@ fn version_message_for_peer(ours: (u32, u32), theirs: (u32, u32), client: Option
 /// Reads a version refusal's detail as (refuser's range, our range as the
 /// refuser saw it). Takes `ours=a-b;theirs=c-d` and the older bare `a-b`
 /// (the refuser's range only).
-fn parse_version_detail(detail: &str) -> Option<((u32, u32), Option<(u32, u32)>)> {
+fn parse_version_detail(detail: &str) -> Option<(Range, Option<Range>)> {
     match detail.split_once(';') {
         Some((refuser, us)) => Some((
             parse_range(refuser.strip_prefix("ours=")?)?,
