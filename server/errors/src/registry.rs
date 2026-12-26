@@ -178,6 +178,39 @@ pub const BUILTIN: &[ErrorSpec] = &[
               long.",
     },
     ErrorSpec {
+        code: Code::new("h7/backend_catalog_bad_default"),
+        title: "A backend option's default is not one of its choices",
+        next: "nothing to do; H7 cleared the default. Update the backend if it keeps happening",
+        doc: "A backend listed a choice option whose default is not among its choices; H7 cleared \
+              the default.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_duplicate"),
+        title: "A backend listed a model or option twice",
+        next: "nothing to do; H7 kept the first one. Update the backend if it keeps happening",
+        doc: "A backend listed the same model, or the same option of one model, twice; H7 kept \
+              the first one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_empty_id"),
+        title: "A backend listed a model or option with no id",
+        next: "nothing to do; H7 left it out. Update the backend if it keeps happening",
+        doc: "A backend listed a model or an option with an empty id; H7 left it out.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_many_defaults"),
+        title: "A backend marked more than one model as the default",
+        next: "nothing to do; H7 kept the first default. Update the backend if it keeps happening",
+        doc: "A backend marked more than one model as its default; only the first one stays the \
+              default.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/backend_catalog_no_label"),
+        title: "A backend listed a model with no name",
+        next: "nothing to do; H7 shows the model's id instead",
+        doc: "A backend listed a model with no display name; H7 shows its id instead.",
+    },
+    ErrorSpec {
         code: Code::new("h7/backend_declined"),
         title: "H7 declined a request of the backend",
         next: "check the thread's grant and isolation level",
