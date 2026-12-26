@@ -67,7 +67,10 @@ fn the_deriver_has_a_fixed_name() {
 
 #[test]
 fn started_clears_old_views_and_sets_the_node() {
-    let tree = Tree::default();
+    let mut tree = Tree::default();
+    let view: Address = "h7://you/laptop/plugin/manager/view/main".parse().unwrap();
+    tree.0
+        .insert((view.to_string(), "title".into()), Value::from("Manager"));
     let mut tx = Tx::new(&tree);
     let e = entry(
         "plugins.started",
@@ -81,6 +84,18 @@ fn started_clears_old_views_and_sets_the_node() {
     PluginDeriver.derive(&plugin(), &e, &mut tx).unwrap();
     let ops = tx.into_ops();
     assert_eq!(ops[0], Op::Remove { addr: plugin() });
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(op, Op::Remove { .. }))
+            .count(),
+        1,
+        "one remove, before every set: {ops:?}"
+    );
+    assert!(
+        ops.iter()
+            .all(|op| !matches!(op, Op::Set { addr, .. } if *addr == view)),
+        "the old view is not set again"
+    );
     assert!(ops.contains(&set("status", Value::from("running"))));
     assert!(ops.contains(&set("version", Value::from("1.2.0"))));
     assert!(ops.contains(&set("runs", Value::from("home"))));
@@ -116,6 +131,10 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
         (plugin().to_string(), "version".into()),
         Value::from("1.2.0"),
     );
+    tree.0.insert(
+        (plugin().to_string(), "runs".into()),
+        Value::from("with-thread"),
+    );
     let stop = StoppedEvent {
         name: "manager".into(),
         code: "h7/plugin_error".into(),
@@ -136,7 +155,7 @@ fn stopped_keeps_the_version_and_shows_code_message_cause_and_restarts() {
     );
     assert!(ops.contains(&set("status", Value::from("stopped"))));
     assert!(ops.contains(&set("version", Value::from("1.2.0"))));
-    assert!(ops.contains(&set("runs", Value::from("home"))));
+    assert!(ops.contains(&set("runs", Value::from("with-thread"))));
     assert!(ops.contains(&set("code", Value::from("h7/plugin_error"))));
     assert!(ops.contains(&set(
         "message",
@@ -203,6 +222,9 @@ fn view_numbers_map_to_int_uint_and_real() {
 #[test]
 fn view_payloads_decode_and_are_deterministic() {
     use h7_services_api::pb::tree::{ViewRemovedEvent, ViewSetEvent};
+    // Without serde_json's `preserve_order` both maps are already sorted, so
+    // this only bites when a workspace dependency unifies that feature on
+    // (it does in the full workspace via `indexmap`).
     let a = serde_json::json!({"z": 1, "a": 2, "m": {"y": true, "b": false}});
     let b = serde_json::json!({"a": 2, "m": {"b": false, "y": true}, "z": 1});
     let bytes = view_value::view_set("main", "Manager", "status", 10.0, &a);
@@ -217,4 +239,79 @@ fn view_payloads_decode_and_are_deterministic() {
     assert_eq!(e.body, Some(view_value::body("status", 10.0, &a)));
     let r = ViewRemovedEvent::decode(view_value::view_removed("main").as_slice()).unwrap();
     assert_eq!(r.surface, "main");
+}
+
+#[test]
+fn a_log_that_is_not_a_plugins_is_an_address_error_with_no_ops() {
+    let svc: Address = "h7://you/laptop/svc/plugins".parse().unwrap();
+    let tree = Tree::default();
+    let mut tx = Tx::new(&tree);
+    let e = entry(
+        "plugins.started",
+        StartedEvent {
+            name: "manager".into(),
+            version: "1.2.0".into(),
+            runs: "home".into(),
+        }
+        .encode_to_vec(),
+    );
+    let err = PluginDeriver.derive(&svc, &e, &mut tx).unwrap_err();
+    assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
+    assert!(
+        tx.into_ops().is_empty(),
+        "svc/plugins' subtree is untouched"
+    );
+}
+
+/// A plugin UI node `{t, p, c: [child]}`, `levels` deep, ending in a leaf.
+fn node_tree(levels: u32) -> serde_json::Value {
+    let mut tree = serde_json::json!({"t": "text", "p": {"text": "leaf"}});
+    for _ in 0..levels {
+        tree = serde_json::json!({"t": "box", "p": {}, "c": [tree]});
+    }
+    tree
+}
+
+fn nested_arrays(levels: u32) -> serde_json::Value {
+    let mut tree = serde_json::json!(1);
+    for _ in 0..levels {
+        tree = serde_json::json!([tree]);
+    }
+    tree
+}
+
+#[test]
+fn nesting_counts_prost_decode_levels() {
+    assert_eq!(view_value::nesting(&serde_json::json!("x")), 4);
+    assert_eq!(view_value::nesting(&serde_json::json!([1])), 6);
+    assert_eq!(view_value::nesting(&serde_json::json!({"a": 1})), 7);
+    // leaf {t, p: {..}} is 6; each node level adds 5 (object 3 + array 2).
+    assert_eq!(view_value::nesting(&node_tree(0)), 10);
+    assert_eq!(view_value::nesting(&node_tree(3)), 25);
+}
+
+#[test]
+fn a_view_at_the_nesting_limit_decodes() {
+    use h7_services_api::pb::tree::ViewSetEvent;
+    let exact = nested_arrays(46);
+    assert_eq!(view_value::nesting(&exact), view_value::MAX_NESTING);
+    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &exact);
+    let e = ViewSetEvent::decode(bytes.as_slice()).expect("decodes at the limit");
+    assert_eq!(e.body, Some(view_value::body("status", 1.0, &exact)));
+
+    let deepest_nodes = node_tree(17);
+    assert!(view_value::nesting(&deepest_nodes) <= view_value::MAX_NESTING);
+    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &deepest_nodes);
+    ViewSetEvent::decode(bytes.as_slice()).expect("a 17-level node tree decodes");
+}
+
+#[test]
+fn a_view_past_the_nesting_limit_is_reported() {
+    use h7_services_api::pb::tree::ViewSetEvent;
+    assert!(view_value::nesting(&node_tree(18)) > view_value::MAX_NESTING);
+    assert!(view_value::nesting(&nested_arrays(47)) > view_value::MAX_NESTING);
+    // What the check prevents: far enough past it, the reader cannot decode.
+    let too_deep = nested_arrays(60);
+    let bytes = view_value::view_set("main", "Deep", "status", 1.0, &too_deep);
+    assert!(ViewSetEvent::decode(bytes.as_slice()).is_err());
 }

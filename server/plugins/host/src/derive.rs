@@ -38,6 +38,14 @@ impl Deriver for PluginDeriver {
     }
 
     fn derive(&self, plugin: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        // Only a plugin's own log may shape a `Plugin` node: anything else
+        // carrying these kinds would wipe a foreign subtree.
+        if plugin.kind() != Some("plugin") {
+            return Err(DeriveError::Address(format!(
+                "{plugin}: {} on a log that is not a plugin's",
+                e.kind
+            )));
+        }
         // Reads come before the remove: `Tx::get` sees pending ops.
         match e.kind.as_str() {
             "plugins.started" => {
