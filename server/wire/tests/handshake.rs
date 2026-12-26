@@ -698,7 +698,8 @@ async fn a_version_refusal_message_is_shown_as_it_came() {
             .await
             .unwrap();
     };
-    let (pd, ()) = tokio::join!(dial_handshake(&mut cd, &client("tui-1"), T), fake);
+    let c = client("tui-1");
+    let (pd, ()) = tokio::join!(dial_handshake(&mut cd, &c, T), fake);
     let e = pd.unwrap_err();
     assert_eq!(e.code(), "h7/wire_version");
     assert_eq!(e.to_string(), "a newer server wrote this");
