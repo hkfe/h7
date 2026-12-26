@@ -18,7 +18,7 @@
 //! template (its tools and isolation) is installed on Task 12's
 //! `ClientGrants`; that half follows once `ClientGrants` is on core-0.6.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use h7_identity::{ALL_TOOLS, Enforce, Level, Limits, PublicKey, Tools};
@@ -152,7 +152,8 @@ impl ClientAdmission {
     }
 
     /// Reads `clients.toml`. A missing file pairs nobody. Anything the
-    /// file gets wrong (bad key, bad name, duplicate name, an isolation
+    /// file gets wrong (bad key, bad name, duplicate name, one key paired
+    /// under two names, an isolation
     /// level 0.6.0 cannot enforce, an unknown field, a `null` or `*`
     /// origin) is `BadRequest`, never silently skipped.
     pub fn load(path: &Path) -> Result<ClientAdmission, GatewayError> {
@@ -165,11 +166,20 @@ impl ClientAdmission {
         };
         let file: File = toml::from_str(&text).map_err(|e| bad(path, e))?;
         let mut names = BTreeSet::new();
+        let mut keys: BTreeMap<[u8; 32], String> = BTreeMap::new();
         let mut paired = Vec::with_capacity(file.client.len());
         for row in file.client {
             let p = parse_row(path, row)?;
             if !names.insert(p.name.clone()) {
                 return Err(bad(path, format!("client {} is paired twice", p.name)));
+            }
+            // One key, one address, one template: a key under two names
+            // could pick the wider template at link time.
+            if let Some(other) = keys.insert(p.key.to_bytes(), p.name.clone()) {
+                return Err(bad(
+                    path,
+                    format!("client {}: key is already paired as {other}", p.name),
+                ));
             }
             paired.push(p);
         }
@@ -196,6 +206,10 @@ impl ClientAdmission {
     /// True for a paired key linking as `client/<its name>` directly under
     /// a node. Pure, as Plan 3's `Admit` requires; Plan 3 already checks
     /// that the node is the acceptor's own.
+    ///
+    /// This does not check the owner or node segment: call it only from
+    /// the wire handshake's `Admit` callback, after `check_hello` has
+    /// refused a node that is not the acceptor's own.
     pub fn admit(&self, addr: &Address, key: &PublicKey) -> bool {
         addr.depth() == 1
             && addr.kind() == Some("client")

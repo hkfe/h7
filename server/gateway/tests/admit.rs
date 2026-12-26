@@ -176,6 +176,22 @@ fn load_refuses_bad_rows() {
             "duplicate name",
             format!("{}{}", row("tui-1", &h1, ""), row("tui-1", &h2, "")),
         ),
+        (
+            "one key under two names",
+            format!(
+                "{}{}",
+                row("tui-1", &h1, "tools = [\"gateway:read\"]"),
+                row("admin", &h1, "tools = [\"*\"]")
+            ),
+        ),
+        (
+            "one key under two names, hex case differs",
+            format!(
+                "{}{}",
+                row("tui-1", &h1, ""),
+                row("admin", &h1.to_ascii_uppercase(), "")
+            ),
+        ),
         ("name with a slash", row("a/b", &h1, "")),
         ("empty name", row("", &h1, "")),
         ("I3 cannot be enforced", row("x", &h1, "isolation = \"I3\"")),
@@ -212,6 +228,8 @@ fn origins_are_normalised_and_null_is_never_allowed() {
         "https://app.example.evil",
         "http://app.example",
         "http://localhost:5174",
+        "https://app.example:443",
+        "https://app.example/path",
     ] {
         assert_eq!(
             adm.check_origin(Some(refused)).unwrap_err().code(),
@@ -246,4 +264,45 @@ fn a_file_with_only_websocket_loads() {
 
     let empty = ClientAdmission::load(&write(dir.path(), "")).unwrap();
     assert!(empty.paired().is_empty());
+}
+
+#[test]
+fn origins_are_compared_exactly_not_by_default_port_or_path() {
+    let dir = tempfile::tempdir().unwrap();
+    // A listed origin with a path can never match a real Origin header
+    // (browsers send scheme://host[:port] only): it fails closed.
+    let adm = ClientAdmission::load(&write(
+        dir.path(),
+        "[websocket]\norigins = [\"https://app.example\", \"https://other.example/app\"]\n",
+    ))
+    .unwrap();
+    for refused in [
+        "https://app.example:443",
+        "https://other.example",
+        "https://other.example:443",
+    ] {
+        assert_eq!(
+            adm.check_origin(Some(refused)).unwrap_err().code(),
+            NOT_GRANTED,
+            "{refused:?}"
+        );
+    }
+    assert!(adm.check_origin(Some("https://app.example")).is_ok());
+}
+
+#[test]
+fn the_same_key_paired_once_links_only_under_that_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = key();
+    let text = format!(
+        "{}{}",
+        row("tui-1", &k.public().to_hex(), "tools = [\"gateway:read\"]"),
+        row("desk-1", &key().public().to_hex(), "tools = [\"*\"]"),
+    );
+    let adm = ClientAdmission::load(&write(dir.path(), &text)).unwrap();
+    assert!(adm.admit(&a(CLIENT), &k.public()));
+    assert!(
+        !adm.admit(&a("h7://you/laptop/client/desk-1"), &k.public()),
+        "a key cannot borrow another row's name and template"
+    );
 }
