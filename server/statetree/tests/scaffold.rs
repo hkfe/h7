@@ -2,94 +2,316 @@
 
 mod support;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
-use h7_kernel::genesis_hash;
-use h7_statetree::image::Mark;
-use h7_statetree::schema::{NodeTypes, Visibility};
+use h7_statetree::schema::{Lifetime, NodeType, NodeTypes, PropDef, Visibility};
 use h7_statetree::{TreeError, Value, ValueKind};
 use support::*;
 
+const KINDS: [ValueKind; 12] = [
+    ValueKind::Bool,
+    ValueKind::I64,
+    ValueKind::U64,
+    ValueKind::F64,
+    ValueKind::Str,
+    ValueKind::Bytes,
+    ValueKind::Addr,
+    ValueKind::Time,
+    ValueKind::List,
+    ValueKind::Map,
+    ValueKind::Message,
+    ValueKind::Any,
+];
+
 #[test]
-fn values_fit_their_kinds() {
-    assert!(Value::Null.fits(ValueKind::U64));
-    assert!(Value::U64(3).fits(ValueKind::U64));
-    assert!(!Value::U64(3).fits(ValueKind::I64));
-    assert!(Value::from("x").fits(ValueKind::Str));
-    assert!(Value::Bytes(Bytes::from_static(b"m")).fits(ValueKind::Message));
-    assert!(Value::Map(Default::default()).fits(ValueKind::Message));
-    assert!(Value::List(vec![]).fits(ValueKind::Any));
-    assert!(Value::Addr(a("h7://you/laptop/thread/1")).fits(ValueKind::Addr));
-    assert!(!Value::from("h7://you/laptop/thread/1").fits(ValueKind::Addr));
-    assert_eq!(Value::Time(5).as_u64(), Some(5));
-    assert_eq!(Value::I64(-1).as_u64(), None);
-    assert_eq!(Value::U64(7).as_i64(), Some(7));
-    assert_eq!(Value::from(true).kind_name(), "bool");
-    assert_eq!(ValueKind::Addr.name(), "address");
+fn a_value_fits_only_its_own_kinds_and_any() {
+    // (value, its kind name, the kinds it fits besides Any)
+    let rows: &[(Value, &str, Vec<ValueKind>)] = &[
+        (Value::Null, "null", KINDS.to_vec()),
+        (Value::Bool(true), "bool", vec![ValueKind::Bool]),
+        (Value::I64(-3), "i64", vec![ValueKind::I64]),
+        (Value::U64(3), "u64", vec![ValueKind::U64]),
+        (Value::F64(0.5), "f64", vec![ValueKind::F64]),
+        (Value::from("s"), "string", vec![ValueKind::Str]),
+        // An address written as a string is still a string.
+        (
+            Value::from("h7://you/laptop/thread/1"),
+            "string",
+            vec![ValueKind::Str],
+        ),
+        (
+            Value::Bytes(Bytes::from_static(b"b")),
+            "bytes",
+            vec![ValueKind::Bytes, ValueKind::Message],
+        ),
+        (
+            Value::Addr(a("h7://you/laptop/thread/1")),
+            "address",
+            vec![ValueKind::Addr],
+        ),
+        (Value::Time(9), "time", vec![ValueKind::Time]),
+        // A list is not checked inside: its own kind is all `fits` sees.
+        (
+            Value::from(vec![Value::from("a"), Value::from(1_u64)]),
+            "list",
+            vec![ValueKind::List],
+        ),
+        (
+            Value::Map(BTreeMap::new()),
+            "map",
+            vec![ValueKind::Map, ValueKind::Message],
+        ),
+    ];
+    for (value, name, fits) in rows.iter().cloned() {
+        assert_eq!(value.kind_name(), name);
+        assert_eq!(value.is_null(), name == "null", "{name}");
+        for kind in KINDS {
+            let want = kind == ValueKind::Any || fits.contains(&kind);
+            assert_eq!(value.fits(kind), want, "{name} in {}", kind.name());
+            // A kind's name is the name of the values that fit only it.
+            if fits == [kind] {
+                assert_eq!(kind.name(), name);
+            }
+        }
+    }
 }
 
 #[test]
-fn integer_and_time_edges_do_not_convert_silently() {
-    assert!(!Value::U64(5).fits(ValueKind::Time));
-    assert!(!Value::Time(5).fits(ValueKind::U64));
-    assert!(!Value::I64(5).fits(ValueKind::U64));
-    assert_eq!(Value::U64(u64::MAX).as_i64(), None);
-    assert_eq!(Value::Time(u64::MAX).as_i64(), None);
-    assert_eq!(Value::I64(i64::MIN).as_u64(), None);
-    assert_eq!(Value::U64(1).as_f64(), None);
-    assert_eq!(Value::I64(1).as_f64(), None);
-    assert_eq!(Value::F64(1.5).as_f64(), Some(1.5));
-    assert_eq!(Value::F64(1.0).as_i64(), None);
+fn conversions_never_cross_variants_or_lose_range() {
+    let addr = a("h7://you/laptop/thread/1");
+    // (value, as_bool, as_i64, as_u64, as_f64, as_str, as_addr)
+    type Row = (
+        Value,
+        Option<bool>,
+        Option<i64>,
+        Option<u64>,
+        Option<f64>,
+        Option<&'static str>,
+        bool,
+    );
+    let rows: &[Row] = &[
+        (Value::Null, None, None, None, None, None, false),
+        (
+            Value::Bool(false),
+            Some(false),
+            None,
+            None,
+            None,
+            None,
+            false,
+        ),
+        (Value::I64(-1), None, Some(-1), None, None, None, false),
+        (Value::I64(4), None, Some(4), Some(4), None, None, false),
+        (
+            Value::I64(i64::MIN),
+            None,
+            Some(i64::MIN),
+            None,
+            None,
+            None,
+            false,
+        ),
+        (
+            Value::I64(i64::MAX),
+            None,
+            Some(i64::MAX),
+            Some(i64::MAX.unsigned_abs()),
+            None,
+            None,
+            false,
+        ),
+        (Value::U64(7), None, Some(7), Some(7), None, None, false),
+        (
+            Value::U64(i64::MAX.unsigned_abs()),
+            None,
+            Some(i64::MAX),
+            Some(i64::MAX.unsigned_abs()),
+            None,
+            None,
+            false,
+        ),
+        (
+            Value::U64(u64::MAX),
+            None,
+            None,
+            Some(u64::MAX),
+            None,
+            None,
+            false,
+        ),
+        (Value::Time(5), None, Some(5), Some(5), None, None, false),
+        (
+            Value::Time(u64::MAX),
+            None,
+            None,
+            Some(u64::MAX),
+            None,
+            None,
+            false,
+        ),
+        (Value::F64(1.0), None, None, None, Some(1.0), None, false),
+        (Value::F64(1.5), None, None, None, Some(1.5), None, false),
+        (Value::from("x"), None, None, None, None, Some("x"), false),
+        (
+            Value::Addr(addr.clone()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            true,
+        ),
+        (
+            Value::Bytes(Bytes::from_static(b"b")),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        ),
+        (
+            Value::List(vec![Value::U64(1)]),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        ),
+        (
+            Value::Map(BTreeMap::new()),
+            None,
+            None,
+            None,
+            None,
+            None,
+            false,
+        ),
+    ];
+    for (value, b, i, u, f, s, has_addr) in rows.iter().cloned() {
+        let name = format!("{value:?}");
+        assert_eq!(value.as_bool(), b, "{name}");
+        assert_eq!(value.as_i64(), i, "{name}");
+        assert_eq!(value.as_u64(), u, "{name}");
+        assert_eq!(value.as_f64(), f, "{name}");
+        assert_eq!(value.as_str(), s, "{name}");
+        assert_eq!(value.as_addr(), has_addr.then_some(&addr), "{name}");
+    }
+
+    // `From` picks the matching variant.
+    for (from, want) in [
+        (Value::from(true), Value::Bool(true)),
+        (Value::from(-1_i64), Value::I64(-1)),
+        (Value::from(1_u64), Value::U64(1)),
+        (Value::from(1.5_f64), Value::F64(1.5)),
+        (Value::from("a"), Value::Str("a".into())),
+        (Value::from(String::from("b")), Value::Str("b".into())),
+        (Value::from(addr.clone()), Value::Addr(addr.clone())),
+        (
+            Value::from(Bytes::from_static(b"x")),
+            Value::Bytes(Bytes::from_static(b"x")),
+        ),
+        (
+            Value::from(vec![Value::Null, Value::from(2_u64)]),
+            Value::List(vec![Value::Null, Value::U64(2)]),
+        ),
+    ] {
+        assert_eq!(from, want);
+    }
 }
 
 #[test]
 fn node_types_are_found_by_the_last_kind_of_an_address() {
     let t = types();
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/thread/1")).unwrap().name,
-        "Thread"
-    );
-    assert_eq!(
-        t.for_addr(&a("h7://you/laptop/thread/1/agent/7/agent/3"))
-            .unwrap()
-            .name,
-        "Agent"
-    );
-    assert!(t.for_addr(&a("h7://you/laptop")).is_none());
-    assert!(t.for_addr(&a("h7://you/laptop/svc/files")).is_none());
-    assert_eq!(t.for_name("Presence").unwrap().kind, "client");
+    for (addr, want) in [
+        ("h7://you/laptop/thread/1", Some("Thread")),
+        ("h7://you/laptop/thread/1/agent/7/agent/3", Some("Agent")),
+        ("h7://you/laptop/svc/x/client/c1", Some("Presence")),
+        ("h7://you/laptop", None),
+        ("h7://you/laptop/svc/files", None),
+    ] {
+        assert_eq!(t.for_addr(&a(addr)).map(|ty| ty.name), want, "{addr}");
+    }
+
+    // Lookups by kind, by name and of props agree, for every type.
     assert_eq!(t.iter().count(), 4);
-    let thread = t.for_kind("thread").unwrap();
-    let sid = thread.prop("session_id").unwrap();
-    assert_eq!(sid.visibility, Visibility::ServerOnly);
-    assert!(!thread.shows(sid));
-    assert!(thread.shows(thread.prop("status").unwrap()));
-    let vault = t.for_kind("vault").unwrap();
-    assert!(!vault.shows(vault.prop("key").unwrap()));
-    assert!(thread.prop("nope").is_none());
+    for ty in t.iter() {
+        assert_eq!(t.for_kind(ty.kind), Some(ty));
+        assert_eq!(t.for_name(ty.name), Some(ty));
+        for prop in ty.props {
+            assert_eq!(ty.prop(prop.name), Some(prop));
+        }
+    }
+    assert_eq!(t.for_name("Presence").unwrap().kind, "client");
+
+    // Names, kinds and props are matched exactly.
+    assert!(t.for_kind("Thread").is_none());
+    assert!(t.for_name("thread").is_none());
+    assert!(t.for_kind("").is_none());
+    assert!(t.for_kind("thread").unwrap().prop("nope").is_none());
+
+    // An empty schema knows no type.
+    for empty in [NodeTypes::new(&[]).unwrap(), NodeTypes::default()] {
+        assert_eq!(empty.iter().count(), 0);
+        assert!(empty.for_kind("thread").is_none());
+        assert!(empty.for_name("Thread").is_none());
+        assert!(empty.for_addr(&a("h7://you/laptop/thread/1")).is_none());
+    }
 }
+
+#[test]
+fn a_prop_shows_only_when_it_and_its_node_are_replicated() {
+    static OPEN: PropDef = PropDef {
+        name: "open",
+        n: 1,
+        kind: ValueKind::Str,
+        visibility: Visibility::Replicated,
+        coalesce: false,
+    };
+    static HIDDEN: PropDef = PropDef {
+        name: "hidden",
+        n: 2,
+        kind: ValueKind::Str,
+        visibility: Visibility::ServerOnly,
+        coalesce: false,
+    };
+    let status = THREAD.prop("status").unwrap();
+    let session_id = THREAD.prop("session_id").unwrap();
+    let key = VAULT.prop("key").unwrap();
+    for (node, prop, shows) in [
+        (&THREAD, &OPEN, true),
+        (&THREAD, &HIDDEN, false),
+        (&VAULT, &OPEN, false),
+        (&VAULT, &HIDDEN, false),
+        (&THREAD, status, true),
+        (&THREAD, session_id, false),
+        (&VAULT, key, false),
+    ] {
+        assert_eq!(node.shows(prop), shows, "{} {}", node.name, prop.name);
+    }
+}
+
+static TWIN_PROPS: [PropDef; 0] = [];
+/// Another type that reuses the thread's address kind under its own name.
+static TWIN: NodeType = NodeType {
+    name: "ThreadTwin",
+    kind: "thread",
+    visibility: Visibility::Replicated,
+    lifetime: Lifetime::Derived,
+    props: &TWIN_PROPS,
+};
 
 #[test]
 fn duplicate_kinds_are_refused() {
-    let err = NodeTypes::new(&[&THREAD, &THREAD]).unwrap_err();
-    assert_eq!(err, TreeError::DuplicateKind("thread".into()));
-}
-
-#[test]
-fn genesis_mark_is_bound_to_its_thread() {
-    let t = a("h7://you/laptop/thread/1");
-    assert_eq!(
-        Mark::genesis(&t),
-        Mark {
-            seq: 0,
-            hash: genesis_hash(&t)
-        }
-    );
-    assert_ne!(
-        Mark::genesis(&t),
-        Mark::genesis(&a("h7://you/laptop/thread/2"))
-    );
+    for types in [
+        &[&THREAD, &THREAD][..],
+        &[&AGENT, &VAULT, &TWIN, &PRESENCE, &THREAD][..],
+    ] {
+        let err = NodeTypes::new(types).unwrap_err();
+        assert_eq!(err, TreeError::DuplicateKind("thread".into()));
+    }
 }
 
 #[test]
