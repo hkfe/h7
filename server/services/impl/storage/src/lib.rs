@@ -47,7 +47,12 @@ impl Storage {
 
     /// `new` with other limits (tests use small ones).
     pub fn with_limits(store: Arc<Store>, max_value: u64, max_plugin: u64) -> Storage {
-        Storage { store, max_value, max_plugin, writes: StdMutex::new(BTreeMap::new()) }
+        Storage {
+            store,
+            max_value,
+            max_plugin,
+            writes: StdMutex::new(BTreeMap::new()),
+        }
     }
 
     fn write_lock(&self, name: &str) -> Arc<Mutex<()>> {
@@ -56,8 +61,14 @@ impl Storage {
     }
 
     /// The map at the log's head.
-    async fn map(&self, name: &str, log: &Address) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
-        let state: s::StoreMap = folded(&self.store, log, &format!("storage/{name}"), apply).await.map_err(other)?;
+    async fn map(
+        &self,
+        name: &str,
+        log: &Address,
+    ) -> Result<BTreeMap<String, Vec<u8>>, StorageError> {
+        let state: s::StoreMap = folded(&self.store, log, &format!("storage/{name}"), apply)
+            .await
+            .map_err(other)?;
         Ok(state.entries)
     }
 }
@@ -87,13 +98,28 @@ fn other(e: rt::ServiceError) -> StorageError {
 
 /// The caller's plugin and its store's log.
 fn owner(ctx: &CallCtx) -> Result<(String, Address), StorageError> {
-    let name = ctx.plugin_name().ok_or_else(|| StorageError::StorageNoOwner { caller: ctx.caller().to_string() })?.to_owned();
-    let log = ctx.node().child("svc", KEY).and_then(|a| a.child("store", &name)).map_err(|e| other(internal(e.to_string())))?;
+    let name = ctx
+        .plugin_name()
+        .ok_or_else(|| StorageError::StorageNoOwner {
+            caller: ctx.caller().to_string(),
+        })?
+        .to_owned();
+    let log = ctx
+        .node()
+        .child("svc", KEY)
+        .and_then(|a| a.child("store", &name))
+        .map_err(|e| other(internal(e.to_string())))?;
     Ok((name, log))
 }
 
 fn key_ok(key: &str) -> Result<(), StorageError> {
-    if key.is_empty() || key.len() > MAX_KEY { Err(StorageError::StorageBadKey { key: key.to_owned() }) } else { Ok(()) }
+    if key.is_empty() || key.len() > MAX_KEY {
+        Err(StorageError::StorageBadKey {
+            key: key.to_owned(),
+        })
+    } else {
+        Ok(())
+    }
 }
 
 fn entry_bytes(key: &str, value: &[u8]) -> u64 {
@@ -105,21 +131,33 @@ fn map_bytes(map: &BTreeMap<String, Vec<u8>>) -> u64 {
 }
 
 impl StorageService<CallCtx> for Storage {
-    fn get<'a>(&'a self, ctx: &'a CallCtx, req: s::GetRequest) -> rt::BoxFuture<'a, Result<s::GetReply, StorageError>> {
+    fn get<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: s::GetRequest,
+    ) -> rt::BoxFuture<'a, Result<s::GetReply, StorageError>> {
         Box::pin(async move {
             let (name, log) = owner(ctx)?;
             key_ok(&req.key)?;
-            Ok(s::GetReply { value: self.map(&name, &log).await?.remove(&req.key) })
+            Ok(s::GetReply {
+                value: self.map(&name, &log).await?.remove(&req.key),
+            })
         })
     }
 
-    fn set<'a>(&'a self, ctx: &'a CallCtx, req: s::SetRequest) -> rt::BoxFuture<'a, Result<s::SetReply, StorageError>> {
+    fn set<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: s::SetRequest,
+    ) -> rt::BoxFuture<'a, Result<s::SetReply, StorageError>> {
         Box::pin(async move {
             let (name, log) = owner(ctx)?;
             key_ok(&req.key)?;
             let written = req.value.len() as u64;
             if written > self.max_value {
-                return Err(StorageError::StorageQuota { max: self.max_value });
+                return Err(StorageError::StorageQuota {
+                    max: self.max_value,
+                });
             }
             let lock = self.write_lock(&name);
             let _guard = lock.lock().await;
@@ -129,14 +167,33 @@ impl StorageService<CallCtx> for Storage {
             let new_total = total - old + entry_bytes(&req.key, &req.value);
             // As 0.5: a store over its quota (the limit was lowered) may still shrink.
             if new_total > self.max_plugin && new_total > total {
-                return Err(StorageError::StorageQuota { max: self.max_plugin });
+                return Err(StorageError::StorageQuota {
+                    max: self.max_plugin,
+                });
             }
-            append_event(&self.store, &log, ctx.caller(), STORED, &s::StoredEvent { key: req.key, value: req.value }, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(other)?;
+            append_event(
+                &self.store,
+                &log,
+                ctx.caller(),
+                STORED,
+                &s::StoredEvent {
+                    key: req.key,
+                    value: req.value,
+                },
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(other)?;
             Ok(s::SetReply { size: written })
         })
     }
 
-    fn remove<'a>(&'a self, ctx: &'a CallCtx, req: s::RemoveRequest) -> rt::BoxFuture<'a, Result<s::RemoveReply, StorageError>> {
+    fn remove<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: s::RemoveRequest,
+    ) -> rt::BoxFuture<'a, Result<s::RemoveReply, StorageError>> {
         Box::pin(async move {
             let (name, log) = owner(ctx)?;
             key_ok(&req.key)?;
@@ -145,24 +202,52 @@ impl StorageService<CallCtx> for Storage {
             if !self.map(&name, &log).await?.contains_key(&req.key) {
                 return Ok(s::RemoveReply { removed: false });
             }
-            append_event(&self.store, &log, ctx.caller(), REMOVED, &s::RemovedEvent { key: req.key }, Some(ctx.msg_id()), ctx.taint().bits()).await.map_err(other)?;
+            append_event(
+                &self.store,
+                &log,
+                ctx.caller(),
+                REMOVED,
+                &s::RemovedEvent { key: req.key },
+                Some(ctx.msg_id()),
+                ctx.taint().bits(),
+            )
+            .await
+            .map_err(other)?;
             Ok(s::RemoveReply { removed: true })
         })
     }
 
-    fn keys<'a>(&'a self, ctx: &'a CallCtx, req: s::KeysRequest) -> rt::BoxFuture<'a, Result<s::KeysReply, StorageError>> {
+    fn keys<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        req: s::KeysRequest,
+    ) -> rt::BoxFuture<'a, Result<s::KeysReply, StorageError>> {
         Box::pin(async move {
             let (name, log) = owner(ctx)?;
             let prefix = req.prefix.unwrap_or_default();
-            Ok(s::KeysReply { keys: self.map(&name, &log).await?.into_keys().filter(|k| k.starts_with(&prefix)).collect() })
+            Ok(s::KeysReply {
+                keys: self
+                    .map(&name, &log)
+                    .await?
+                    .into_keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .collect(),
+            })
         })
     }
 
-    fn usage<'a>(&'a self, ctx: &'a CallCtx, _req: s::UsageRequest) -> rt::BoxFuture<'a, Result<s::UsageReply, StorageError>> {
+    fn usage<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        _req: s::UsageRequest,
+    ) -> rt::BoxFuture<'a, Result<s::UsageReply, StorageError>> {
         Box::pin(async move {
             let (name, log) = owner(ctx)?;
             let map = self.map(&name, &log).await?;
-            Ok(s::UsageReply { bytes: map_bytes(&map), keys: u32::try_from(map.len()).unwrap_or(u32::MAX) })
+            Ok(s::UsageReply {
+                bytes: map_bytes(&map),
+                keys: u32::try_from(map.len()).unwrap_or(u32::MAX),
+            })
         })
     }
 }
@@ -172,7 +257,12 @@ impl Hosted for Storage {
         KEY
     }
 
-    fn dispatch<'a>(&'a self, ctx: &'a CallCtx, method: &str, args: &[u8]) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
+    fn dispatch<'a>(
+        &'a self,
+        ctx: &'a CallCtx,
+        method: &str,
+        args: &[u8],
+    ) -> Result<rt::Dispatched<'a>, rt::ServiceError> {
         storage::dispatch(self, ctx, method, args)
     }
 }
