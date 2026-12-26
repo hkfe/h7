@@ -9,9 +9,14 @@
 //!   is `h7/tools_taken`. Registering the same tool again changes nothing.
 //! - **Checks.** Names are `^[a-z0-9_-]{1,64}$`. The input schema is a JSON
 //!   Schema object of at most [`MAX_SCHEMA`] bytes, checked at every depth
-//!   (see `schema.rs`). An owner has at most [`MAX_TOOLS`] tools.
+//!   (see `schema.rs`), and stored in a canonical form (no spaces, keys
+//!   sorted), so the text agents get is the text that was checked and two
+//!   spellings of one schema are one tool. A description has at most
+//!   [`MAX_DESCRIPTION`] bytes. An owner has at most [`MAX_TOOLS`] tools.
 //! - **Running.** `invoke` runs a tool in its owner through the
 //!   [`ToolRunner`] port (Plan 10) and cuts its output to [`MAX_OUTPUT`].
+//!   A runner's error reaches the agent as its first line, at most
+//!   [`MAX_WHY`] characters.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -37,10 +42,14 @@ pub const UNREGISTERED: &str = "tools.tool_unregistered";
 pub const MAX_NAME: usize = 64;
 /// Bytes in a tool's input schema, as given.
 pub const MAX_SCHEMA: usize = 16 * 1024;
+/// Bytes in a tool's description.
+pub const MAX_DESCRIPTION: usize = 4 * 1024;
 /// Tools one owner may have.
 pub const MAX_TOOLS: usize = 32;
 /// Bytes of output an `invoke` returns, the cut note included.
 pub const MAX_OUTPUT: usize = 256 * 1024;
+/// Characters of a runner's error message that reach the agent.
+pub const MAX_WHY: usize = 300;
 
 /// Where the folded registrations are kept in the store's index.
 const FOLDED: &str = "tools/registered";
@@ -48,6 +57,11 @@ const FOLDED: &str = "tools/registered";
 /// Runs a tool in the actor that owns it (Plan 10 implements this).
 pub trait ToolRunner: Send + Sync + 'static {
     /// Runs `tool` in its owner; returns (output, is_error).
+    ///
+    /// Only `by` is authenticated: it is the caller the kernel delivered
+    /// the call from. `thread` is what the caller claimed and is not
+    /// checked here, so a runner must not grant anything on its strength
+    /// (Plan 10 checks it against `by`, or treats it as a hint).
     fn invoke<'a>(
         &'a self,
         tool: &'a t::ToolInfo,
@@ -173,6 +187,18 @@ fn cut(text: String) -> String {
     out
 }
 
+/// The first line of `message`, at most [`MAX_WHY`] characters: a
+/// runner's error can be a whole trace, and it goes into an agent's context.
+fn first_line(message: &str) -> String {
+    let line = message.lines().next().unwrap_or_default().trim_end();
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(MAX_WHY).collect();
+    if chars.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 impl ToolsService<CallCtx> for Tools {
     fn list<'a>(
         &'a self,
@@ -195,12 +221,18 @@ impl ToolsService<CallCtx> for Tools {
             if let Some(why) = name_problem(&req.name) {
                 return Err(bad(why));
             }
-            schema::check(&req.input_schema_json).map_err(bad)?;
+            if req.description.len() > MAX_DESCRIPTION {
+                return Err(bad(format!(
+                    "the description has {} bytes; a tool's description has at most {MAX_DESCRIPTION}",
+                    req.description.len()
+                )));
+            }
+            let input_schema_json = schema::check(&req.input_schema_json).map_err(bad)?;
             let owner = ctx.caller().to_string();
             let tool = t::ToolInfo {
                 name: req.name,
                 description: req.description,
-                input_schema_json: req.input_schema_json,
+                input_schema_json,
                 owner,
             };
             let _write = self.write.lock().await;
@@ -300,7 +332,7 @@ impl ToolsService<CallCtx> for Tools {
                 .await
                 .map_err(|e| ToolsError::ToolsFailed {
                     name: req.name,
-                    why: e.message,
+                    why: first_line(&e.message),
                 })?;
             Ok(t::InvokeReply {
                 output: cut(output),
@@ -338,6 +370,17 @@ mod tests {
         for bad in ["", "Bad", "has space", "dot.ted", "caf\u{e9}", &long] {
             assert!(name_problem(bad).is_some(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_runner_error_keeps_its_first_line_cut_short() {
+        assert_eq!(first_line("boom\n  at frame 1\n  at frame 2"), "boom");
+        assert_eq!(first_line(""), "");
+        let exact = "\u{e9}".repeat(MAX_WHY);
+        assert_eq!(first_line(&exact), exact);
+        let long = first_line(&"\u{e9}".repeat(MAX_WHY + 1));
+        assert_eq!(long.chars().count(), MAX_WHY + 3);
+        assert!(long.ends_with("\u{e9}..."));
     }
 
     #[test]

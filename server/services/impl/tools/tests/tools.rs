@@ -9,7 +9,10 @@ use h7_services_api::rt;
 use h7_services_host::own_log::{append_event, read_all};
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
-use h7_svc_tools::{MAX_OUTPUT, MAX_TOOLS, REGISTERED, ToolRunner, Tools, fold};
+use h7_svc_tools::{
+    MAX_DESCRIPTION, MAX_OUTPUT, MAX_SCHEMA, MAX_TOOLS, MAX_WHY, REGISTERED, ToolRunner, Tools,
+    fold,
+};
 use prost::Message;
 
 struct Echo;
@@ -39,7 +42,12 @@ impl ToolRunner for Odd {
             match tool.name.as_str() {
                 "fails" => Err(rt::ServiceError::new(
                     "h7/plugin_crashed",
-                    "the plugin stopped",
+                    "the plugin stopped\n  at plugin.luau:12\n  at plugin.luau:40",
+                    "",
+                )),
+                "rambles" => Err(rt::ServiceError::new(
+                    "h7/plugin_crashed",
+                    "y".repeat(10 * MAX_WHY),
                     "",
                 )),
                 "floods" => Ok(("x".repeat(2 * MAX_OUTPUT), true)),
@@ -59,6 +67,13 @@ async fn call<R: Message + Default>(
         .await
         .map(|b| R::decode(b.as_slice()).unwrap())
         .map_err(|e| e.code)
+}
+
+/// The error a call fails with, whole.
+async fn call_err(svc: &Tools, ctx: &CallCtx, method: &str, req: impl Message) -> rt::ServiceError {
+    unary(svc.dispatch(ctx, method, &req.encode_to_vec()))
+        .await
+        .unwrap_err()
 }
 
 fn reg(name: &str) -> t::RegisterRequest {
@@ -201,6 +216,75 @@ async fn long_names_and_schemas_are_refused() {
         "h7/tools_bad_tool"
     );
     assert_eq!(listed(&svc, &notes).await.len(), 1);
+    // A schema of exactly the limit is taken.
+    let wrapper = r#"{"type":"object","description":""}"#;
+    let exact = format!(
+        r#"{{"type":"object","description":"{}"}}"#,
+        "x".repeat(MAX_SCHEMA - wrapper.len())
+    );
+    assert_eq!(exact.len(), MAX_SCHEMA);
+    assert!(
+        registered(&svc, &notes, with_schema("exact", &exact))
+            .await
+            .unwrap()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn long_descriptions_are_refused() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let longest = t::RegisterRequest {
+        description: "d".repeat(MAX_DESCRIPTION),
+        ..reg("longest")
+    };
+    assert!(registered(&svc, &notes, longest).await.unwrap());
+    let over = t::RegisterRequest {
+        description: "d".repeat(MAX_DESCRIPTION + 1),
+        ..reg("over")
+    };
+    let err = call_err(&svc, &notes, "register", over).await;
+    assert_eq!(err.code, "h7/tools_bad_tool");
+    assert!(err.message.contains("description"), "{}", err.message);
+    assert_eq!(listed(&svc, &notes).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_spellings_of_one_schema_are_one_tool() {
+    let env = TestEnv::new();
+    let svc = Tools::new(env.store(), Arc::new(Echo));
+    let notes = plugin(&env, "notes");
+    let spaced = "{ \"type\": \"object\",\n  \"properties\": { \"q\": { \"type\": \"string\" } } }";
+    let reordered = r#"{"properties":{"q":{"type":"string"}},"type":"object"}"#;
+    assert!(
+        registered(&svc, &notes, with_schema("search", spaced))
+            .await
+            .unwrap()
+    );
+    assert!(
+        !registered(&svc, &notes, with_schema("search", reordered))
+            .await
+            .unwrap(),
+        "the same schema spelled another way changes nothing"
+    );
+    let tools = listed(&svc, &notes).await;
+    assert_eq!(tools[0].input_schema_json, reordered);
+    // A key given twice is stored as checked: the last one.
+    let twice = r#"{"type":"object","properties":{"a":42},"properties":{}}"#;
+    assert!(
+        registered(&svc, &notes, with_schema("twice", twice))
+            .await
+            .unwrap()
+    );
+    let tools = listed(&svc, &notes).await;
+    let stored = tools.iter().find(|t| t.name == "twice").unwrap();
+    assert_eq!(
+        stored.input_schema_json,
+        r#"{"properties":{},"type":"object"}"#
+    );
+    let entries = read_all(&env.store(), notes.service(), 1000).await.unwrap();
+    assert_eq!(entries.len(), 2, "one event per tool");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -386,13 +470,28 @@ async fn a_runner_error_is_tools_failed() {
     let svc = Tools::new(env.store(), Arc::new(Odd));
     let notes = plugin(&env, "notes");
     assert!(registered(&svc, &notes, reg("fails")).await.unwrap());
+    assert!(registered(&svc, &notes, reg("rambles")).await.unwrap());
     let agent = env.i1(&["tools:invoke"]);
-    assert_eq!(
-        call::<t::InvokeReply>(&svc, &agent, "invoke", invoke("fails", None))
-            .await
-            .unwrap_err(),
-        "h7/tools_failed"
+    let err = call_err(&svc, &agent, "invoke", invoke("fails", None)).await;
+    assert_eq!(err.code, "h7/tools_failed");
+    assert!(
+        err.message.contains("the plugin stopped"),
+        "the runner's message reaches the agent: {}",
+        err.message
     );
+    assert!(
+        !err.message.contains("plugin.luau"),
+        "only its first line: {}",
+        err.message
+    );
+    let err = call_err(&svc, &agent, "invoke", invoke("rambles", None)).await;
+    assert_eq!(err.code, "h7/tools_failed");
+    assert!(
+        err.message.contains(&format!("{}...", "y".repeat(MAX_WHY))),
+        "{}",
+        err.message
+    );
+    assert!(!err.message.contains(&"y".repeat(MAX_WHY + 1)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

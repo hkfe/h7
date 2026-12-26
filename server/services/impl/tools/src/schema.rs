@@ -15,8 +15,11 @@ pub(crate) const NOT_JSON: &str = "its input schema is not JSON";
 pub(crate) const NOT_OBJECT: &str = "its input schema must be an object with \"type\": \"object\"";
 pub(crate) const MALFORMED: &str = "its input schema is malformed: check type, properties, items, required and enum at every level";
 
-/// Checks a tool's input schema, given as JSON text.
-pub(crate) fn check(schema_json: &str) -> Result<(), &'static str> {
+/// Checks a tool's input schema, given as JSON text, and returns it in
+/// canonical form: no spaces, every object's keys sorted, and a key given
+/// twice kept once (the last, as the check saw it). What is stored is
+/// what was checked, whatever parser reads it later.
+pub(crate) fn check(schema_json: &str) -> Result<String, &'static str> {
     // Size first, so the checks below never parse or walk a huge schema.
     if schema_json.len() > MAX_SCHEMA {
         return Err(TOO_BIG);
@@ -29,7 +32,28 @@ pub(crate) fn check(schema_json: &str) -> Result<(), &'static str> {
     if !envelope_ok(&schema) || !schema_ok(&schema) {
         return Err(MALFORMED);
     }
-    Ok(())
+    serde_json::to_string(&canonical(schema)).map_err(|_| NOT_JSON)
+}
+
+/// `value` with every object's keys in sorted order. Built by inserting
+/// in order, so it holds with and without serde_json's `preserve_order`.
+/// The depth is bounded: the check refused anything nested deeper than
+/// [`MAX_DEPTH`] schemas, and serde_json refuses deep JSON when parsing.
+fn canonical(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(k, v)| (k, canonical(v)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(canonical).collect()),
+        other => other,
+    }
 }
 
 /// What MCP and the Messages API ask of `inputSchema`, beyond JSON
@@ -326,7 +350,39 @@ mod tests {
     use super::*;
 
     fn checked(schema: &Value) -> Result<(), &'static str> {
-        check(&schema.to_string())
+        check(&schema.to_string()).map(|_| ())
+    }
+
+    #[test]
+    fn the_checked_schema_is_returned_in_canonical_form() {
+        let spaced = "{ \"type\" : \"object\",\n  \"properties\": {\"b\": {\"type\":\"string\"}, \"a\": {}} }";
+        let packed = r#"{"properties":{"a":{},"b":{"type":"string"}},"type":"object"}"#;
+        assert_eq!(check(spaced).unwrap(), packed);
+        assert_eq!(check(packed).unwrap(), packed);
+        // A key given twice: what is stored is what was checked, the last.
+        let twice = r#"{"type":"object","properties":{"a":42},"properties":{}}"#;
+        assert_eq!(
+            check(twice).unwrap(),
+            r#"{"properties":{},"type":"object"}"#
+        );
+        let twice_bad = r#"{"type":"object","properties":{},"properties":{"a":42}}"#;
+        assert_eq!(check(twice_bad), Err(MALFORMED));
+    }
+
+    #[test]
+    fn a_schema_of_exactly_the_limit_is_taken() {
+        let wrapper = r#"{"type":"object","description":""}"#;
+        let exact = format!(
+            r#"{{"type":"object","description":"{}"}}"#,
+            "x".repeat(MAX_SCHEMA - wrapper.len())
+        );
+        assert_eq!(exact.len(), MAX_SCHEMA);
+        check(&exact).unwrap();
+        let over = format!(
+            r#"{{"type":"object","description":"{}"}}"#,
+            "x".repeat(MAX_SCHEMA - wrapper.len() + 1)
+        );
+        assert_eq!(check(&over), Err(TOO_BIG));
     }
 
     #[test]
