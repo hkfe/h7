@@ -38,7 +38,8 @@ impl Hub {
     /// agent gets the conversation with the user's next message. Refused,
     /// and nothing changed, while a turn, an approval, a queued message or a
     /// subagent is active (see [`SwapError`]). In a folder the user has not
-    /// trusted, where `backend` may not run, they are asked whether to.
+    /// trusted, where `backend` may not run, they are asked whether to: a yes
+    /// then changes it.
     ///
     /// It waits for the old agent to stop, up to a few seconds. Never call
     /// it with a lock of the hub or a transition of the session held.
@@ -62,7 +63,7 @@ impl Hub {
         let cwd = session.status().cwd;
         let target = self.core.swap_target(backend, &cwd).map_err(|e| {
             if let SwapError::Untrusted(agent) = &e {
-                self.ask_to_trust(session_id, cwd, agent.clone());
+                self.ask_to_trust(session_id, backend, cwd, agent.clone());
             }
             failure(e)
         })?;
@@ -92,10 +93,15 @@ impl Hub {
     }
 
     /// Asks the windows on thread `session_id` whether to trust its folder
-    /// `cwd`, so that `agent` may take the thread over: H7 asks by itself
+    /// `cwd`, so that `agent`, the
+    /// backend `backend`, may take the thread over, which a yes does: H7 asks by itself
     /// only about a folder with settings of its own.
-    fn ask_to_trust(&self, session_id: &str, cwd: PathBuf, agent: String) {
-        if let Some(ui) = (self.plugins).ask_agent_trust(cwd, agent, TrustFor::Thread) {
+    fn ask_to_trust(&self, session_id: &str, backend: &str, cwd: PathBuf, agent: String) {
+        let wanted = TrustFor::Thread {
+            session_id: session_id.into(),
+            backend: backend.into(),
+        };
+        if let Some(ui) = (self.plugins).ask_agent_trust(cwd, agent, wanted) {
             let shown = Shown {
                 session_id: Some(session_id.into()),
                 ui: vec![ui],
