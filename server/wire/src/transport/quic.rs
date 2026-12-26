@@ -42,6 +42,9 @@ struct QuicTx {
     inner: Box<dyn EnvelopeTx>,
     connection: Connection,
     linger: Duration,
+    /// Set by the first `close`: quinn refuses a second finish, but a
+    /// second close is not an error on any transport.
+    closed: bool,
 }
 
 impl EnvelopeTx for QuicTx {
@@ -51,6 +54,9 @@ impl EnvelopeTx for QuicTx {
 
     fn close(&mut self) -> BoxFut<'_, Result<(), WireError>> {
         Box::pin(async move {
+            if std::mem::replace(&mut self.closed, true) {
+                return Ok(());
+            }
             let r = self.inner.close().await;
             let _ = tokio::time::timeout(self.linger, self.connection.closed()).await;
             r
@@ -152,6 +158,7 @@ fn conn_of(
             inner: tx,
             connection: connection.clone(),
             linger,
+            closed: false,
         }),
         rx,
         info,
