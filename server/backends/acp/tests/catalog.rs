@@ -185,18 +185,18 @@ fn an_agent_listing_no_models_offers_the_one_it_runs() {
 #[test]
 fn only_a_session_answer_h7_asked_for_reports_models() {
     // Not asked: the answer goes to Plan 6B untouched.
-    let mut parser = Lines::new(AcpParser::new(None));
-    assert!(feed(&mut parser, CONFIG).is_empty());
-    assert_eq!(parser.take_responses().len(), 1);
+    let mut unasked = Lines::new(AcpParser::new(None));
+    assert!(feed(&mut unasked, CONFIG).is_empty());
+    assert_eq!(unasked.take_responses().len(), 1);
     // Asked: reported, and Plan 6B still gets the answer.
-    let mut parser = parser();
-    assert_eq!(feed(&mut parser, CONFIG).len(), 1);
-    assert_eq!(parser.take_responses()[0].id, RpcId::Num(1));
+    let mut asked = parser();
+    assert_eq!(feed(&mut asked, CONFIG).len(), 1);
+    assert_eq!(asked.take_responses()[0].id, RpcId::Num(1));
     // A failed answer reports nothing.
-    let mut parser = parser();
+    let mut refused = parser();
     let failed = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no"}}"#;
-    assert!(feed(&mut parser, failed).is_empty());
-    assert_eq!(parser.take_responses().len(), 1);
+    assert!(feed(&mut refused, failed).is_empty());
+    assert_eq!(refused.take_responses().len(), 1);
 }
 
 #[test]
