@@ -1,54 +1,28 @@
-//! The harness the H7 0.6 end-to-end tests share.
+//! The harness the H7 0.6 release scenarios share.
 //!
-//! A test makes a throwaway [`Home`] (never the owner's `~/.h7`), finds the
-//! fake CLI with [`fake_claude`], copies a recorded [`scenario`] into a
-//! chat folder and drives processes through [`Proc`], whose reads time out
-//! instead of hanging. A scenario that cannot run yet is [`skip`]ped with a
-//! reason, and every skip is logged to `<target>/e2e-skips.log`, so a green
-//! run still says what it did not cover. [`PENDING`] lists the scenarios
-//! that wait for a crate which is not merged yet.
+//! These scenarios run in the release layer only: every test in this crate
+//! is `#[ignore = "nightly"]`, so the PR gate never runs it, and the
+//! release job runs `cargo test -p h7-e2e -- --ignored` after it builds
+//! `fake-claude`. A test makes a throwaway [`Home`] (never the owner's
+//! `~/.h7`), finds the fake CLI with [`fake_claude`], copies a recorded
+//! [`scenario`] into a chat folder and drives processes through [`Proc`].
+//!
+//! Nothing here skips: a missing `fake-claude` build fails the test with
+//! the command that builds it. Nothing here times out either: the release
+//! job's time slice bounds a hang.
 
-use std::fmt;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use h7_kernel::{Address, AddressError};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinHandle;
 
-/// How long [`Proc::next_line`] and [`Proc::wait`] wait before they fail.
-pub const TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Why a scenario cannot run here, such as a binary that is not built.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Skip(pub String);
-
-impl fmt::Display for Skip {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Skip {}
-
-/// Skips a test: on `Err(Skip)` it logs the skip (see [`skip`]) and
-/// returns from the test; on `Ok(value)` it gives the value.
-#[macro_export]
-macro_rules! require {
-    ($scenario:expr, $result:expr) => {
-        match $result {
-            ::core::result::Result::Ok(value) => value,
-            ::core::result::Result::Err(skipped) => {
-                let skipped: $crate::Skip = skipped;
-                $crate::skip($scenario, &skipped.0);
-                return;
-            }
-        }
-    };
-}
+/// The command that builds the fake CLI the scenarios drive.
+pub const BUILD_FAKE: &str = "cargo build -p fake-claude";
 
 /// The workspace root: this crate lives at `tests/e2e-06`.
 pub fn workspace() -> PathBuf {
@@ -74,33 +48,6 @@ pub fn target_dir() -> PathBuf {
     }
 }
 
-/// The file every skip is appended to.
-pub fn skip_log() -> PathBuf {
-    target_dir().join("e2e-skips.log")
-}
-
-/// Logs that `scenario` did not run: `E2E-SKIP <scenario>: <reason>` on
-/// stderr and as a line of [`skip_log`].
-pub fn skip(scenario: &str, reason: &str) {
-    let line = format!("E2E-SKIP {scenario}: {reason}");
-    eprintln!("{line}");
-    let log = skip_log();
-    let written = log
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&log)
-        })
-        // One write per line, so lines from tests running at once do not mix.
-        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
-    if let Err(error) = written {
-        eprintln!("E2E-SKIP could not be logged to {}: {error}", log.display());
-    }
-}
-
 fn exe(name: &str) -> String {
     if cfg!(windows) {
         format!("{name}.exe")
@@ -111,24 +58,32 @@ fn exe(name: &str) -> String {
 
 /// The `fake-claude` binary: `H7_E2E_FAKE` if set, else the debug or the
 /// release build in [`target_dir`].
-pub fn fake_claude() -> Result<PathBuf, Skip> {
+///
+/// # Panics
+///
+/// When there is no such file: the message says how to build it.
+pub fn fake_claude() -> PathBuf {
     if let Some(path) = std::env::var_os("H7_E2E_FAKE").filter(|p| !p.is_empty()) {
         let path = PathBuf::from(path);
-        return if path.is_file() {
-            Ok(path)
-        } else {
-            Err(Skip(format!(
-                "H7_E2E_FAKE is {}, which is not a file",
-                path.display()
-            )))
-        };
+        assert!(
+            path.is_file(),
+            "H7_E2E_FAKE is {}, which is not a file; unset it or run `{BUILD_FAKE}`",
+            path.display()
+        );
+        return path;
     }
     let target = target_dir();
-    ["debug", "release"]
+    let found = ["debug", "release"]
         .iter()
         .map(|profile| target.join(profile).join(exe("fake-claude")))
-        .find(|path| path.is_file())
-        .ok_or_else(|| Skip("fake-claude not built: cargo build -p fake-claude".to_owned()))
+        .find(|path| path.is_file());
+    match found {
+        Some(path) => path,
+        None => panic!(
+            "fake-claude is not built in {}: run `{BUILD_FAKE}` first",
+            target.display()
+        ),
+    }
 }
 
 /// The recorded scenarios `fake-claude` replays.
@@ -210,6 +165,8 @@ pub struct Proc {
     stdin: Option<ChildStdin>,
     stdout: Lines<BufReader<ChildStdout>>,
     stderr: Arc<Mutex<Vec<u8>>>,
+    /// The stderr reader; it ends when the child closes stderr.
+    stderr_done: Option<JoinHandle<()>>,
 }
 
 impl Proc {
@@ -255,7 +212,7 @@ impl Proc {
         let mut stderr_pipe = child.stderr.take().ok_or_else(|| missing("stderr"))?;
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&stderr);
-        runtime.spawn(async move {
+        let stderr_done = runtime.spawn(async move {
             let mut chunk = [0u8; 4096];
             while let Ok(n) = stderr_pipe.read(&mut chunk).await {
                 if n == 0 {
@@ -270,24 +227,13 @@ impl Proc {
             stdin: Some(stdin),
             stdout: BufReader::new(stdout).lines(),
             stderr,
+            stderr_done: Some(stderr_done),
         })
     }
 
-    /// The next stdout line, `None` at the end of stdout. Fails with
-    /// `TimedOut` after [`TIMEOUT`] instead of hanging the test.
+    /// The next stdout line, `None` at the end of stdout.
     pub async fn next_line(&mut self) -> io::Result<Option<String>> {
-        self.next_line_within(TIMEOUT).await
-    }
-
-    /// [`Proc::next_line`] with another limit.
-    pub async fn next_line_within(&mut self, limit: Duration) -> io::Result<Option<String>> {
-        match tokio::time::timeout(limit, self.stdout.next_line()).await {
-            Ok(line) => line,
-            Err(_) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("no line from {} in {limit:?}", self.name),
-            )),
-        }
+        self.stdout.next_line().await
     }
 
     /// Writes `line` and a newline to stdin and flushes it.
@@ -312,20 +258,15 @@ impl Proc {
         self.child.kill().await
     }
 
-    /// Closes stdin and waits for the child to exit. After [`TIMEOUT`] it
-    /// kills the child and fails with `TimedOut`.
+    /// Closes stdin, waits for the child to exit and for its stderr to be
+    /// read to the end, so [`Proc::stderr`] then holds all of it.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         self.close_stdin();
-        match tokio::time::timeout(TIMEOUT, self.child.wait()).await {
-            Ok(status) => status,
-            Err(_) => {
-                self.child.kill().await?;
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("{} did not exit in {TIMEOUT:?}", self.name),
-                ))
-            }
+        let status = self.child.wait().await?;
+        if let Some(reader) = self.stderr_done.take() {
+            reader.await.map_err(io::Error::other)?;
         }
+        Ok(status)
     }
 
     /// What the child has written to stderr so far.
@@ -340,34 +281,3 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
-
-/// Scenarios not buildable yet, each with what it waits for: the crate,
-/// its plan and task, and the PR if there is one. `tests/matrix.rs` skips
-/// each, so every run logs them. A scenario leaves this list in the PR
-/// that adds its test.
-pub const PENDING: &[(&str, &str)] = &[
-    (
-        "claude-end-to-end",
-        "needs the h7-backend-claude stream-json parser (Plan 6A Task 10, no PR yet)",
-    ),
-    (
-        "approval-warden-gate",
-        "needs WardenGate in h7-warden (Plan 4 Task 12) and the kernel gate (Plan 1B Task 10, \
-         scaffold #1025), and the statetree PromptBook (Plan 8 Task 6)",
-    ),
-    (
-        "subagents-as-threads",
-        "needs mirrored subagents: Claude and Codex mirroring (Plan 6A Task 11 #1123, Task 15), \
-         the backend runtime mirror (Plan 6B Task 5) and child threads (Plan 9 Task 15)",
-    ),
-    (
-        "actor-park-wake",
-        "needs the kernel runtime park and lazy wake (Plan 1B Task 5 and Task 6, #1096)",
-    ),
-    (
-        "gateway-reconnect",
-        "needs h7-wire link and handshake (Plan 3) and the gateway (Plan 8 Task 18, scaffold #1036)",
-    ),
-    ("thread-system", "needs the thread system (Plan 9 Task 18)"),
-    ("serve", "needs h7-server-06 serve (Plan 11b Task 12)"),
-];

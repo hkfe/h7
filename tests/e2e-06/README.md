@@ -1,28 +1,43 @@
-# h7-e2e: H7 0.6 end-to-end tests
+# h7-e2e: H7 0.6 release scenarios
 
-Tests that wire the merged 0.6 crates together and drive them with the
-fake CLIs in `devtools/fake-claude`. The harness is `src/lib.rs`
-(`Home`, `fake_claude`, `scenario`, `Proc`, `skip`, `require!`, `PENDING`).
+Whole-app scenarios that wire the merged 0.6 crates together and drive
+them with the fake CLIs in `devtools/fake-claude`. They belong to the
+release layer (layer 3) only; see `docs/contributing/testing.md` for the
+layers.
 
-## Run
+- **PR gate (layer 1)** builds and lints this crate but runs none of its
+  tests: every test is `#[ignore = "nightly"]`.
+- **Nightly (layer 2)** skips it too: the nightly suite runs with
+  `--exclude h7-e2e`.
+- **Release (layer 3)**: the release-checks job builds the fake and runs
+  every scenario on Linux, Windows and macOS.
+
+The harness is `src/lib.rs`: `Home` (a throwaway `H7_HOME`, never the
+owner's `~/.h7`), `fake_claude()`, `scenario()`, the address helpers and
+`Proc`.
+
+## Run it locally
 
     cargo build -p fake-claude
-    cargo test -p h7-e2e -- --nocapture
+    cargo test -p h7-e2e -- --ignored
 
 `H7_E2E_FAKE=<path>` picks another `fake-claude`; otherwise the debug or
-release build in `CARGO_TARGET_DIR` (or `target/`) is used.
+release build in `CARGO_TARGET_DIR` (or `target/`) is used. A missing
+fake fails the test with the command that builds it. Nothing is skipped.
 
-## Skips
+## Rules for a scenario
 
-A test that cannot run (no `fake-claude` build, a crate not merged yet)
-does not fail: it prints `E2E-SKIP <scenario>: <reason>` to stderr and
-appends the line to `<target>/e2e-skips.log`. Read that file after a run
-to see what was not covered; delete it to start fresh.
+- One file per scenario under `tests/`, each test `#[ignore = "nightly"]`.
+- It drives real processes or real transports end to end. A rule one
+  crate owns is tested in that crate, not here.
+- No per-step timeouts and no sleeps: wait on the process's output, a
+  channel or a `Notify`. The release job's time slice bounds a hang.
+- No skips: a scenario whose crate is not merged yet is not added yet.
 
-## Moving a scenario out of PENDING
+## Scenarios
 
-1. Wait until the crates in its `PENDING` reason are on `core-0.6`.
-2. Add `tests/<scenario>.rs` (and `tests/fixtures/<scenario>/` if it needs
-   data); start each test with `require!` for the binaries it runs.
-3. Remove its entry from `PENDING` in `src/lib.rs` in the same PR.
-4. Run it 20 times on the devbox to show it is not flaky.
+| File | Scenario |
+|---|---|
+| `tests/record_reopen.rs` | a message is recorded in the thread log and survives a store reopen, a park and wake, a failed turn and a backend that dies mid-turn |
+| `tests/approval_warden.rs` | approvals decided by the Warden's Jail and budgets take effect in the Codex fake; a vault secret reaches the process and no event |
+| `tests/wire_resume.rs` | a WebSocket link dropped mid-stream resumes exactly once and in order per lane |
