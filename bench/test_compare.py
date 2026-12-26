@@ -290,6 +290,19 @@ class CollectTests(Tmp):
             self.assertFalse(rx.search(other), other)
         self.assertNotIn("\\ ", collect.id_filter(["a b"]))
 
+    def test_rerun_replaces_known_ids_and_ignores_new_ones(self):
+        res = self.path("res.json")
+        with open(res, "w") as f:
+            json.dump(doc({"hot/a": 150.0}, "c"), f)
+        snap = self.path("snap.json")
+        with open(snap, "w") as f:
+            json.dump({"hot/a": 105.0, "hot/new": 1.0}, f)
+        subprocess.check_output([sys.executable, os.path.join(HERE, "collect.py"), "rerun", res, snap])
+        m = load(res)["measures"]
+        self.assertEqual(sorted(m), ["hot/a"])
+        self.assertEqual(m["hot/a"]["median_ns"], 105.0)
+        self.assertEqual(m["hot/a"]["rerun_ns"], 105.0)
+
 
 @unittest.skipIf(shutil.which("bash") is None or os.name == "nt", "run.sh needs bash on Linux")
 class RunShTests(Tmp):
@@ -345,6 +358,28 @@ class RunShTests(Tmp):
         self.assertEqual(res["measures"]["hot/b"]["median_ns"], 5)
         self.assertEqual(r.stdout.count("=== RESULT fake-crate"), 2)
 
+    def test_rerun_snapshot_holds_only_filtered_ids(self):
+        self.baseline({"hot/a": 100.0, "hot/b": 5.0})
+        self.seed_stale("hot/b", 5.0)
+        r = self.run_sh({"hot/a": [150, 150, 150, 105], "hot/b": [5, 5, 5, 999]})
+        self.assertEqual(r.returncode, 0, r.stdout)
+        rerun = load(self.path("bench", "results", ".work", "fake-crate-rerun.json"))
+        self.assertEqual(rerun, {"hot/a": 105})
+        res = load(self.path("bench", "results", "fake-crate.json"))
+        self.assertNotIn("rerun_ns", res["measures"]["hot/b"])
+
+    def test_stale_failing_list_is_not_rerun(self):
+        self.baseline({"hot/a": 100.0})
+        os.makedirs(self.path("bench", "results", ".work"))
+        with open(self.path("bench", "results", ".work", "fake-crate-failing.txt"), "w") as f:
+            f.write("hot/stale\n")
+        with open(self.path("bench", "alarms.toml"), "w") as f:
+            f.write("this is [not toml\n")
+        r = self.run_sh({"hot/a": [100, 100, 100]})
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertEqual(len(self.calls()), 3)
+        self.assertNotIn("hot/stale", r.stdout)
+
     def test_real_regression_fails(self):
         self.baseline({"hot/a": 100.0, "hot/b": 5.0})
         r = self.run_sh({"hot/a": [150, 150, 150, 150], "hot/b": [5, 5, 5, 5]})
@@ -352,8 +387,20 @@ class RunShTests(Tmp):
         self.assertEqual(len(self.calls()), 4)
         self.assertIn("REGRESSED", r.stdout)
 
+    def seed_stale(self, full_id, ns):
+        """Leave a criterion result from an earlier invocation in target/."""
+        d = self.path("target", "criterion", "stale", "new")
+        os.makedirs(d)
+        with open(os.path.join(d, "benchmark.json"), "w") as f:
+            json.dump({"full_id": full_id}, f)
+        with open(os.path.join(d, "estimates.json"), "w") as f:
+            json.dump({"median": {"point_estimate": ns}}, f)
+
     def test_missing_id_fails_without_rerun(self):
         self.baseline({"hot/a": 100.0, "hot/gone": 5.0})
+        # A stale result for the deleted bench must not hide it: run.sh clears
+        # the criterion dir before every run.
+        self.seed_stale("hot/gone", 5.0)
         r = self.run_sh({"hot/a": [100, 100, 100]})
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertEqual(len(self.calls()), 3)

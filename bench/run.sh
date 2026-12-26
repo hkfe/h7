@@ -32,7 +32,12 @@ RUNS=${BENCH_RUNS:-3}
 read -r -a CRIT_ARGS <<< "${BENCH_ARGS:---warm-up-time 2 --measurement-time 5 --sample-size 50 --noplot}"
 SHA=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BOX="devbox $(nproc 2>/dev/null || echo '?')c $(uname -r)"
-CRIT_DIR=${CARGO_TARGET_DIR:-target}/criterion
+# criterion resolves a relative CARGO_TARGET_DIR from the bench's cwd (the
+# package dir), so pin it to an absolute path from the repo root.
+if [ -n "${CARGO_TARGET_DIR:-}" ] && [ "${CARGO_TARGET_DIR#/}" = "$CARGO_TARGET_DIR" ]; then
+  export CARGO_TARGET_DIR="$PWD/$CARGO_TARGET_DIR"
+fi
+CRIT_DIR=${CARGO_TARGET_DIR:-$PWD/target}/criterion
 WORK=bench/results/.work
 mkdir -p "$WORK"
 
@@ -103,6 +108,7 @@ for crate in "${crates[@]}"; do
   fi
 
   failing=$WORK/$crate-failing.txt
+  rm -f "$failing"
   if "$PY" bench/compare.py "$result" "$baseline" --failing-out "$failing"; then
     continue
   fi
