@@ -1,14 +1,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use h7_identity::Level;
 
 use h7_services_api::pb::history as h;
 use h7_services_api::{registry, rt};
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted, check_requires};
-use h7_svc_history::{DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_SCAN};
-use h7_warden::{PathAccess, Paths};
+use h7_svc_history::{
+    DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_LIST, MAX_SCAN, SOURCE_CALLS,
+};
+use h7_warden::{PathAccess, Paths, Taint};
 use prost::Message;
 
 fn chat(backend: &str, id: &str, here: bool, ms: u64) -> h::HistoryChat {
@@ -53,8 +59,20 @@ async fn call(
 }
 
 /// The plan's source: one backend, `claude`, whose usage always fails.
+/// It records the `cwd` each `list` was asked about.
 struct Fake {
-    root: PathBuf,
+    asked: Mutex<Vec<Option<PathBuf>>>,
+}
+
+impl Fake {
+    fn new() -> Fake {
+        Fake {
+            asked: Mutex::new(Vec::new()),
+        }
+    }
+    fn asked(&self) -> Vec<Option<PathBuf>> {
+        self.asked.lock().unwrap().clone()
+    }
 }
 
 impl HistorySource for Fake {
@@ -62,7 +80,7 @@ impl HistorySource for Fake {
         "claude"
     }
     fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
-        assert_eq!(cwd, Some(self.root.as_path()));
+        self.asked.lock().unwrap().push(cwd.map(Path::to_path_buf));
         Ok(vec![
             chat("claude", "old", false, 1),
             chat("claude", "here", true, 0),
@@ -87,14 +105,15 @@ impl HistorySource for Fake {
 #[tokio::test(flavor = "multi_thread")]
 async fn lists_reads_scans_through_the_source() {
     let env = TestEnv::new();
-    let svc = History::new(vec![Arc::new(Fake { root: env.root() })]);
+    let fake = Arc::new(Fake::new());
+    let svc = History::new(vec![fake.clone()]);
     let ctx = env.i1(&["history:read"]);
     let full = env.i0(&["history:read"]);
 
     let list = h::ListReply::decode(
         call(
             &svc,
-            &ctx,
+            &full,
             "list",
             h::ListRequest {
                 backend: None,
@@ -111,6 +130,7 @@ async fn lists_reads_scans_through_the_source() {
         list.chats.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
         ["here", "new", "old"]
     );
+    assert_eq!(fake.asked(), [Some(env.root())]);
 
     let read = h::ReadReply::decode(
         call(
@@ -357,7 +377,7 @@ async fn scan_bytes_are_capped() {
 #[tokio::test(flavor = "multi_thread")]
 async fn list_and_usage_merge_every_source() {
     let env = TestEnv::new();
-    let ctx = env.i1(&["history:read"]);
+    let ctx = env.i0(&["history:read"]);
     let mut claude = Rec::new("claude");
     claude.chats = vec![
         chat("claude", "a", false, 5),
@@ -539,7 +559,16 @@ async fn a_failing_or_panicking_source_is_history_failed() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "h7/history_failed");
-    assert!(err.message.contains("claude"), "{}", err.message);
+    assert!(
+        err.message.contains("claude: the history source panicked"),
+        "{}",
+        err.message
+    );
+    assert!(
+        !err.message.contains("source bug"),
+        "a panic's text stays on the server: {}",
+        err.message
+    );
 }
 
 #[test]
@@ -596,4 +625,189 @@ fn hosted_key_and_paths() {
     );
     assert_eq!(svc.paths("list", &[0xff, 0xff, 0xff]), Paths::Unknown);
     assert_eq!(svc.paths("read", &[]), Paths::None);
+}
+
+fn list_req(cwd: Option<&str>) -> Vec<u8> {
+    h::ListRequest {
+        backend: None,
+        cwd: cwd.map(str::to_owned),
+    }
+    .encode_to_vec()
+}
+
+fn list_ids(bytes: Vec<u8>) -> Vec<String> {
+    h::ListReply::decode(bytes.as_slice())
+        .unwrap()
+        .chats
+        .into_iter()
+        .map(|c| c.id)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i1_lists_only_its_own_folder() {
+    let env = TestEnv::new();
+    let ctx = env.i1(&["history:read"]);
+    let mut rec = Rec::new("claude");
+    rec.chats = vec![
+        h::HistoryChat {
+            cwd: Some("/elsewhere".into()),
+            ..chat("claude", "elsewhere", false, 9)
+        },
+        h::HistoryChat {
+            cwd: Some(env.root().display().to_string()),
+            ..chat("claude", "mine", true, 1)
+        },
+    ];
+    let rec = Arc::new(rec);
+    let svc = History::new(vec![rec.clone()]);
+
+    for cwd in [None, Some(".")] {
+        assert_eq!(
+            list_ids(call(&svc, &ctx, "list", list_req(cwd)).await.unwrap()),
+            ["mine"],
+            "cwd {cwd:?}"
+        );
+    }
+    assert_eq!(
+        rec.seen(),
+        ["list true", "list true"],
+        "an I1 caller with no cwd asks about its workspace"
+    );
+
+    // I0 still sees every chat.
+    let full = env.i0(&["history:read"]);
+    assert_eq!(
+        list_ids(call(&svc, &full, "list", list_req(None)).await.unwrap()),
+        ["mine", "elsewhere"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i0_list_cwd_goes_through_the_warden() {
+    let env = TestEnv::new();
+    let fake = Arc::new(Fake::new());
+    let svc = History::new(vec![fake.clone()]);
+
+    // An absolute folder outside the workspace passes at I0, tainted.
+    let ctx = env.i0(&["history:read"]);
+    let outside = env.dir.path().join("other");
+    std::fs::create_dir_all(&outside).unwrap();
+    let outside = std::fs::canonicalize(outside).unwrap();
+    let ids = list_ids(
+        call(
+            &svc,
+            &ctx,
+            "list",
+            list_req(Some(outside.to_str().unwrap())),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(ids.len(), 3, "I0 keeps chats from other folders");
+    assert!(
+        ctx.taint().contains(Taint::OUTSIDE_WORKSPACE),
+        "{:?}",
+        ctx.taint()
+    );
+    assert_eq!(fake.asked().len(), 1);
+
+    // A relative cwd with no workspace has nothing to resolve against.
+    let mut limits = env.limits(Level::I0, &["history:read"], false);
+    limits.workspace = None;
+    let bare = env.ctx("thread/t1", limits);
+    let err = call(&svc, &bare, "list", list_req(Some(".")))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "h7/no_workspace");
+    assert_eq!(
+        fake.asked().len(),
+        1,
+        "a refused cwd never reaches the source"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn list_is_capped_newest_kept() {
+    let env = TestEnv::new();
+    let ctx = env.i0(&["history:read"]);
+    let mut rec = Rec::new("claude");
+    rec.chats = (0..MAX_LIST as u64 + 5)
+        .map(|i| chat("claude", &format!("c{i}"), false, i))
+        .collect();
+    let svc = History::new(vec![Arc::new(rec)]);
+    let ids = list_ids(call(&svc, &ctx, "list", list_req(None)).await.unwrap());
+    assert_eq!(ids.len(), MAX_LIST);
+    assert_eq!(ids[0], format!("c{}", MAX_LIST + 4), "newest first");
+    assert!(!ids.contains(&"c0".to_string()), "oldest dropped");
+}
+
+/// A source whose `list` is slow and counts the calls running at once.
+struct Slow {
+    running: AtomicUsize,
+    most: AtomicUsize,
+    started: AtomicUsize,
+}
+
+impl HistorySource for Slow {
+    fn backend(&self) -> &str {
+        "claude"
+    }
+    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(300));
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+        Ok(None)
+    }
+    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, String> {
+        Ok(h::ScanReply::default())
+    }
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+        Ok(Vec::new())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_that_give_up_do_not_free_source_slots() {
+    let env = TestEnv::new();
+    let slow = Arc::new(Slow {
+        running: AtomicUsize::new(0),
+        most: AtomicUsize::new(0),
+        started: AtomicUsize::new(0),
+    });
+    let svc = Arc::new(History::new(vec![slow.clone()]));
+    let ctx = env.i0(&["history:read"]);
+
+    // Twice the slots, each caller giving up long before the source ends
+    // (as the host's call timeout does).
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..SOURCE_CALLS * 2 {
+        let (svc, ctx) = (Arc::clone(&svc), ctx.clone());
+        tasks.spawn(async move {
+            let gave_up = tokio::time::timeout(
+                Duration::from_millis(50),
+                call(&svc, &ctx, "list", list_req(None)),
+            )
+            .await
+            .is_err();
+            assert!(gave_up);
+        });
+    }
+    while let Some(done) = tasks.join_next().await {
+        done.unwrap();
+    }
+    // The started calls finish in the background, still holding their slots.
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(slow.running.load(Ordering::SeqCst), 0);
+    assert_eq!(slow.started.load(Ordering::SeqCst), SOURCE_CALLS);
+    assert!(slow.most.load(Ordering::SeqCst) <= SOURCE_CALLS);
+
+    // The slots come back once the work ends.
+    let ids = list_ids(call(&svc, &ctx, "list", list_req(None)).await.unwrap());
+    assert!(ids.is_empty());
 }

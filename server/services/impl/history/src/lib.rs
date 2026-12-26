@@ -5,11 +5,16 @@
 //! Ported from the 0.5 `h7-server` history service: the listing order,
 //! the read limit (default, cap, newest kept), the scan page cap, usage
 //! merged across backends, and a source's failure named by its backend.
+//!
+//! Below I0 (`list` and `usage` are open to I1) a caller sees only the
+//! chats that ran in its own folder: `list` asks about the workspace when
+//! no `cwd` is named and drops every chat the source did not mark `here`.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use h7_identity::Level;
 use h7_services_api::errors::HistoryError;
 use h7_services_api::history::{self, HistoryService};
 use h7_services_api::pb::history as h;
@@ -17,6 +22,7 @@ use h7_services_api::rt;
 use h7_services_host::{CallCtx, Hosted, bad_argument};
 use h7_warden::{PathAccess, Paths};
 use prost::Message;
+use tokio::sync::Semaphore;
 
 /// The most bytes one `scan` page reads, and its default.
 pub const MAX_SCAN: u64 = 4 * 1024 * 1024;
@@ -24,9 +30,19 @@ pub const MAX_SCAN: u64 = 4 * 1024 * 1024;
 pub const DEFAULT_LIMIT: u32 = 500;
 /// The most entries one `read` returns.
 pub const MAX_LIMIT: u32 = 5_000;
+/// The most chats one `list` returns (here first, then newest), so a reply
+/// stays well under the wire's frame cap. Paging comes later.
+pub const MAX_LIST: usize = 2_000;
+/// Calls into one source that may run at once. A caller that gives up (the
+/// host's call timeout) does not free its slot until the source call ends,
+/// so slow folder walks cannot pile up blocking threads.
+pub const SOURCE_CALLS: usize = 4;
 
 /// One agent CLI's stored chats. Blocking (file reads); the service calls
-/// it in `spawn_blocking`.
+/// it in `spawn_blocking`, at most [`SOURCE_CALLS`] at a time.
+///
+/// Replies travel in one wire frame (16 MiB): a source keeps each entry's
+/// text short (the 0.5 4 KiB cut) and a `scan` page within `max_bytes`.
 pub trait HistorySource: Send + Sync + 'static {
     /// The backend id these chats belong to (`claude`, `codex`...).
     fn backend(&self) -> &str;
@@ -43,18 +59,33 @@ pub trait HistorySource: Send + Sync + 'static {
 
 /// The `history` service over its sources, one per backend.
 pub struct History {
-    sources: Vec<Arc<dyn HistorySource>>,
+    sources: Vec<Source>,
+}
+
+/// A source and the slots its calls take.
+#[derive(Clone)]
+struct Source {
+    port: Arc<dyn HistorySource>,
+    slots: Arc<Semaphore>,
 }
 
 impl History {
     pub fn new(sources: Vec<Arc<dyn HistorySource>>) -> History {
-        History { sources }
+        History {
+            sources: sources
+                .into_iter()
+                .map(|port| Source {
+                    port,
+                    slots: Arc::new(Semaphore::new(SOURCE_CALLS)),
+                })
+                .collect(),
+        }
     }
 
-    fn source(&self, backend: &str) -> Result<Arc<dyn HistorySource>, HistoryError> {
+    fn source(&self, backend: &str) -> Result<Source, HistoryError> {
         self.sources
             .iter()
-            .find(|s| s.backend() == backend)
+            .find(|s| s.port.backend() == backend)
             .cloned()
             .ok_or_else(|| HistoryError::HistoryUnknownBackend {
                 backend: backend.to_owned(),
@@ -62,7 +93,7 @@ impl History {
     }
 
     /// One named source, or every source when none is named.
-    fn chosen(&self, backend: Option<&str>) -> Result<Vec<Arc<dyn HistorySource>>, HistoryError> {
+    fn chosen(&self, backend: Option<&str>) -> Result<Vec<Source>, HistoryError> {
         match backend {
             Some(b) => Ok(vec![self.source(b)?]),
             None => Ok(self.sources.clone()),
@@ -70,21 +101,36 @@ impl History {
     }
 }
 
-/// Runs one source call off the async threads. A failure or a panic is
-/// `h7/history_failed`, prefixed with the backend it came from.
+/// Runs one source call off the async threads, holding one of the source's
+/// slots until the call ends (even when the caller stops waiting). A
+/// failure or a panic is `h7/history_failed`, prefixed with the backend it
+/// came from; a panic's text stays in the server log.
 async fn blocking<T: Send + 'static>(
-    source: Arc<dyn HistorySource>,
+    source: Source,
     f: impl FnOnce(&dyn HistorySource) -> Result<T, String> + Send + 'static,
 ) -> Result<T, HistoryError> {
-    let backend = source.backend().to_owned();
-    match tokio::task::spawn_blocking(move || f(source.as_ref())).await {
+    let backend = source.port.backend().to_owned();
+    let failed = |why: &str| HistoryError::HistoryFailed {
+        why: format!("{backend}: {why}"),
+    };
+    let slot = Arc::clone(&source.slots)
+        .acquire_owned()
+        .await
+        .map_err(|_| failed("the history source is closed"))?;
+    let port = source.port;
+    let job = tokio::task::spawn_blocking(move || {
+        let out = f(port.as_ref());
+        drop(slot);
+        out
+    });
+    match job.await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(why)) => Err(HistoryError::HistoryFailed {
-            why: format!("{backend}: {why}"),
-        }),
-        Err(e) => Err(HistoryError::HistoryFailed {
-            why: format!("{backend}: {e}"),
-        }),
+        Ok(Err(why)) => Err(failed(&why)),
+        Err(e) if e.is_panic() => {
+            tracing::error!(backend = %backend, error = %e, "history source panicked");
+            Err(failed("the history source panicked"))
+        }
+        Err(_) => Err(failed("the history source call was cancelled")),
     }
 }
 
@@ -131,10 +177,17 @@ impl HistoryService<CallCtx> for History {
         req: h::ListRequest,
     ) -> rt::BoxFuture<'a, Result<h::ListReply, HistoryError>> {
         Box::pin(async move {
-            // Through the Warden first: an I1 caller asks only about its folder.
-            let cwd: Option<PathBuf> = req
-                .cwd
-                .as_deref()
+            // Through the Warden first. Below I0 the caller asks only about
+            // its own folder (the workspace when it names none) and sees
+            // only the chats that ran there: titles and folders of other
+            // chats stay outside its jail.
+            let jailed = ctx.runs_as() != Level::I0;
+            let asked = match req.cwd.as_deref() {
+                Some(c) => Some(c),
+                None if jailed => Some("."),
+                None => None,
+            };
+            let cwd: Option<PathBuf> = asked
                 .map(|c| ctx.resolve_one(c, false))
                 .transpose()
                 .map_err(HistoryError::Other)?;
@@ -143,7 +196,11 @@ impl HistoryService<CallCtx> for History {
                 let cwd = cwd.clone();
                 chats.extend(blocking(source, move |s| s.list(cwd.as_deref())).await?);
             }
+            if jailed {
+                chats.retain(|c| c.here);
+            }
             order_chats(&mut chats);
+            chats.truncate(MAX_LIST);
             Ok(h::ListReply { chats })
         })
     }
