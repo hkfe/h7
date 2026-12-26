@@ -1,10 +1,10 @@
 // The App's Server port over H7 0.6.0 (spec 9.4): the gateway's replica
 // and logs through @h7/client, other requests through the service ports.
 
-import type { Changes, H7Client, LinkStatus, LogSub, ReplicaNode, TreeSub } from "@h7/client"
+import { Catalog, type Changes, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, type TreeSub } from "@h7/client"
 
 import type { Event, SessionInfo, SessionResult } from "../../protocol"
-import type { Attached, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
+import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage, ViewMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
 import { agentInfo, noticePiece, promptPiece, sessionInfo, threadOf, toRecord, viewMount } from "./model"
@@ -12,6 +12,11 @@ import type { Decoders, Ports } from "./types"
 
 /** Where the window's nodes live (Plan 8 tree.toml, Plan 10 plugin nodes). */
 export const TREE_PATTERNS: readonly string[] = ["thread/**", "client/**", "plugin/**", "notice/**"]
+/**
+ * The catalog's tree: the SDK Catalog reads `catalog/**` and each thread's
+ * `selection/current` from one replica, so it takes the node's whole tree.
+ */
+export const CATALOG_PATTERN = "**"
 export const OPEN_TIMEOUT_MS = 10_000
 export const WAITING_UI = "h7:waiting"
 const TYPING_MS = 2_000
@@ -52,6 +57,9 @@ export class SdkServer implements LinkedServer {
   /** This window's id: views mount in window 0. */
   readonly conn = 0
   private readonly trees: TreeSub[]
+  private readonly catalogTree: TreeSub
+  /** The server's lists (models, options, commands, settings) and the threads' selections. */
+  readonly catalog: Catalog
   private readonly events = new Set<(m: EventMessage) => void>()
   private readonly uis = new Set<(m: UiMessage) => void>()
   private readonly sessionsFns = new Set<(m: SessionsChangedMessage) => void>()
@@ -93,6 +101,8 @@ export class SdkServer implements LinkedServer {
   ) {
     this.openTimeoutMs = options.openTimeoutMs ?? OPEN_TIMEOUT_MS
     this.trees = TREE_PATTERNS.map((p) => client.tree(p))
+    this.catalogTree = client.tree(CATALOG_PATTERN)
+    this.catalog = new Catalog(this.catalogTree.replica)
     for (const t of this.trees) {
       this.stops.push(t.replica.changed.connect((c) => this.treeChanged(c)))
       this.stops.push(t.failed.connect((e) => this.treeRefused(t.pattern, e)))
@@ -111,6 +121,16 @@ export class SdkServer implements LinkedServer {
         for (const fn of this.goneFns) fn(e)
       }),
     )
+  }
+
+  /** catalog.select: a pick from the catalog's lists for `thread`. */
+  select(thread: string, pick: CatalogPick): Promise<void> {
+    return this.ports.select({ thread, ...pick })
+  }
+
+  /** catalog.set: a setting's value. */
+  set(id: string, value: string): Promise<void> {
+    return this.ports.set(id, value)
   }
 
   get up(): boolean {
@@ -156,6 +176,8 @@ export class SdkServer implements LinkedServer {
     this.open.clear()
     this.shown = undefined
     for (const t of this.trees) t.close()
+    this.catalog.dispose()
+    this.catalogTree.close()
     void this.client.close()
   }
 
@@ -205,10 +227,6 @@ export class SdkServer implements LinkedServer {
         return p.interrupt(r.session_id).then(() => ({}))
       case "session.queue":
         return p.queue(r.session_id, r.item, r.rev, r.op)
-      case "session.set_model":
-        return p.setModel(r.session_id, r.model).then(() => ({}))
-      case "session.set_mode":
-        return p.setMode(r.session_id, r.mode).then(() => ({}))
       case "session.agent": {
         const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
@@ -216,8 +234,6 @@ export class SdkServer implements LinkedServer {
       }
       case "sessions.list":
         return { sessions: this.sessions() }
-      case "commands.list":
-        return { commands: await p.commands(r.cwd, r.session_id) }
       case "command.run":
         return p.runCommand({ cwd: r.cwd, name: r.name, args: r.args, ...(r.session_id ? { thread: r.session_id } : {}) })
       case "ui.reply": {
@@ -240,8 +256,6 @@ export class SdkServer implements LinkedServer {
           throw e
         }
         return {}
-      case "backends.list":
-        return { backends: await p.backends() }
       case "view.event":
         return p.viewEvent({ view: r.view, node: r.node, event: r.event, rev: r.rev, ...(r.value === undefined ? {} : { value: r.value }) })
       case "window.state": {

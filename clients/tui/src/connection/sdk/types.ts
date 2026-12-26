@@ -7,9 +7,7 @@
 import type {
   ApproveScope,
   Attachment,
-  BackendEntry,
   Chat,
-  Command,
   CommandRunResult,
   Decision,
   Event,
@@ -46,11 +44,11 @@ export interface Ports {
   answer(thread: string, requestId: string, answers: Record<string, string>): Promise<void>
   interrupt(thread: string): Promise<void>
   queue(thread: string, item: string, rev: number, op: QueueOp): Promise<QueueGetResult | Record<string, never>>
-  setModel(thread: string, model: string): Promise<void>
-  setMode(thread: string, mode: string): Promise<void>
-  commands(cwd: string, thread?: string): Promise<Command[]>
+  /** catalog.select: a thread's provider, model and model options ("" clears one). The model and mode lists are the catalog's. */
+  select(req: { thread: string; provider?: string; model?: string; options: Record<string, string> }): Promise<void>
+  /** catalog.set: one setting's value. */
+  set(id: string, value: string): Promise<void>
   runCommand(req: { cwd: string; thread?: string; name: string; args: string }): Promise<CommandRunResult>
-  backends(): Promise<BackendEntry[]>
   stop(): Promise<void>
   viewEvent(req: { view: string; node: number[]; event: ViewEventKind; value?: unknown; rev: number }): Promise<ViewEventResult>
   /** Live deltas for every thread; returns the stop function. */

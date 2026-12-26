@@ -1,14 +1,19 @@
-// The chat picker and the option pickers (a model, effort, mode): a rounded
-// box over the input, like the `/` menu. What is typed goes in the input and
-// filters the list. An option picker is `ui/options`' choice box: the
-// server's labels, help and reasons, drawn as sent.
+// The chat picker, the option pickers (a model, effort, mode) and a server's
+// question with choices: a rounded box over the input, like the `/` menu.
+// What is typed goes in the input and filters the list. An option picker is
+// `ui/options`' choice box; a question's choices are drawn as sent:
+//
+//   ╭─ Deploy? ───────────────────────────────────── 2 ─╮
+//   │ ❯ yes                                              │
+//   │   no                                               │
+//   ╰──────────────── ↑↓ select · enter answer · esc ─╯
 //
 //   ╭─ chats ─────────────────────────────────────── 4 ─╮
 //   │ ❯ fix login button                here    2m ago  │
 //   │   refactor parser                 h7-try  1d ago  │
 //   ╰──────────────── ↑↓ select · enter open · esc cancel ─╯
 
-import type { PickerState } from "../state/app"
+import type { PickerState, PromptPick } from "../state/app"
 import { choiceBox } from "./options"
 import { ago, chatTitle } from "../state/picker"
 import { type Line, type Style, cutTo, span, width } from "../view/text"
@@ -55,7 +60,8 @@ function tidy(slashed: string): string {
 
 /** The picker box, `columns` wide, showing at most `rows` entries. */
 export function pickerBox(state: PickerState, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS): Line[] {
-  if (state.kind === "option") return choiceBox(state.option, columns, rows, state.refusal)
+  if (state.kind === "option") return choiceBox(state.option, columns, rows)
+  if (state.kind === "pick") return promptBox(state, columns, rows)
   const picker = state.picker
   const inner = Math.max(8, columns - 4)
   const listRows = Math.max(1, Math.min(PICKER_ROWS, rows))
@@ -94,3 +100,26 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
   return box(lines, columns, options("chats", "↑↓ select · enter open · esc cancel"))
 }
 
+/** A server's question: its choices in its order, the highlighted one marked, each one's help beside it. */
+function promptBox(state: PromptPick, columns: number, rows: number): Line[] {
+  const list = state.list
+  const choices = list.choices
+  const listRows = Math.max(1, Math.min(PICKER_ROWS, rows))
+  const first = Math.max(0, list.selected - (listRows - 1))
+  const labels = Math.min(24, Math.max(0, ...choices.map((c) => width(c.label))))
+  const inner = Math.max(8, columns - 4)
+  const lines: Line[] = []
+  for (let i = first; i < Math.min(choices.length, first + listRows); i++) {
+    const on = i === list.selected
+    const choice = choices[i]!
+    const label = cutTo(choice.label, 24)
+    const line: Line = [span(on ? "❯ " : "  ", ACCENT), span(label, on ? { fg: "accent", bold: true } : { fg: "t1" })]
+    if (choice.help) line.push(span(" ".repeat(labels - width(label) + 2)), span(cutTo(choice.help, Math.max(0, inner - labels - 4)), { fg: "t3" }))
+    lines.push(line)
+  }
+  return box(lines, columns, {
+    title: [span(state.title, { bold: true })],
+    note: [span(String(choices.length), DIM)],
+    footer: [span("↑↓ select · enter answer · esc", DIM)],
+  })
+}

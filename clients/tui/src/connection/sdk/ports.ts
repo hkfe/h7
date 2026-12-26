@@ -1,16 +1,18 @@
 // The service ports: the TUI's requests as H7 0.6.0 service calls (Plan 12
 // Task 12). A thread is called at its own address (thread.toml); threads,
-// commands and backends at svc/<name>. Requests with no 0.6 service say so
-// with UNBOUND, so nothing pretends to work.
+// commands, backends and the catalog at svc/<name>. The model, mode and
+// commands lists are the catalog's, read through the SDK Catalog: a pick
+// is catalog.select, a setting catalog.set. Requests with no 0.6 service
+// say so with UNBOUND, so nothing pretends to work.
 
 import { posix, win32 } from "node:path"
 
 import { fromBinary } from "@bufbuild/protobuf"
 import { Address, type H7Client, serviceAddress } from "@h7/client"
-import { backends as backendsSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
+import { backends as backendsSvc, catalog as catalogSvc, commands as commandsSvc, threads as threadsSvc, thread as threadSvc, type Transport } from "@h7/client/gen"
 import { CreatedEventSchema } from "@h7/client/pb/h7/svc/thread_pb"
 
-import type { BackendEntry, Chat, Command, SendResult } from "../../protocol"
+import type { Chat, SendResult } from "../../protocol"
 import { CLIENT_VERSION } from "../client"
 import { ServerError } from "../port"
 import type { Ports } from "./types"
@@ -104,6 +106,7 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
   const threads = new threadsSvc.ThreadsClient(t)
   const commands = new commandsSvc.CommandsClient(t)
   const backends = new backendsSvc.BackendsClient(t)
+  const catalog = new catalogSvc.CatalogClient(t)
   const thread = (address: string) => new threadSvc.ThreadClient(at(t, address))
   const info = opts.clientInfo ?? { name: "tui", version: CLIENT_VERSION }
   let firstBackend: Promise<string> | undefined
@@ -200,14 +203,12 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
     },
     // 0.6 queues sends on the server and has no edit or move.
     queue: unbound("editing the send queue"),
-    setModel: async (address, model) => {
-      await thread(address).setModel({ model })
+    select: async (req) => {
+      await catalog.select(req)
     },
-    setMode: async (address, mode) => {
-      await thread(address).setMode({ mode })
+    set: async (id, value) => {
+      await catalog.set({ id, value })
     },
-    commands: async (): Promise<Command[]> =>
-      (await commands.list({})).commands.map((c) => ({ name: c.name, description: c.summary, source: "h7", runs: true, detail: c.usage })),
     runCommand: async (req) => {
       try {
         await commands.run({
@@ -222,7 +223,6 @@ export function portsOver(t: Transport, opts: { clientInfo?: ClientInfo } = {}):
         throw e
       }
     },
-    backends: async (): Promise<BackendEntry[]> => (await backends.list({})).backends.map((b) => ({ id: b.id, name: b.name, enabled: true, experimental: false })),
     // No 0.6 service stops the node yet.
     stop: unbound("stopping the server"),
     // A plugin does not describe UI in 0.6 (spec 9.3).

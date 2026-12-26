@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, actionInfo, type CapabilitySet, isActionId, type Refusal } from "@h7/client"
+import { type ActionId, type CapabilitySet, ChoiceList, isActionId, type PickRequest } from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -166,9 +166,15 @@ const MODEL = "model"
 const EFFORT = "effort"
 const MODE = "mode"
 
-/** A choice the catalog offers for the thread (a model, or one of its options); `refusal`: the last pick refused, with the server's reason. */
-export type OptionPick = { kind: "option"; option: OptionPicker; refusal?: Refusal }
-export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick
+/** A choice the catalog offers for the thread: a model, or one of its options (`state/options`). */
+export type OptionPick = { kind: "option"; option: OptionPicker }
+/**
+ * A question the server asks with choices (a 0.6 Prompt node): its choices
+ * in an SDK ChoiceList, each valued by its place. Enter answers it once its
+ * guard, from `at`, is over; another window's answer closes it.
+ */
+export type PromptPick = { kind: "pick"; uiId: string; title: string; list: ChoiceList; at: number }
+export type PickerState = { kind: "chats"; picker: Picker<Chat> } | OptionPick | PromptPick
 
 export interface AppOptions {
   cwd: string
@@ -2193,6 +2199,25 @@ export class App {
       case "words":
         this.words = piece.words.length > 0 ? { words: piece.words, everyMs: piece.every_ms, style: pluginStyle(piece.style) } : undefined
         break
+      case "pick":
+        // A question with choices: shown once (a second piece with its ui_id is a replay).
+        if (this.picker?.kind === "pick" && this.picker.uiId === message.ui_id) break
+        this.picker = {
+          kind: "pick",
+          uiId: message.ui_id,
+          title: piece.title,
+          list: new ChoiceList({
+            id: message.ui_id,
+            enabled: true,
+            choices: piece.options.map((o, i) => ({ value: String(i), label: o.label, help: o.description ?? "" })),
+            ...(piece.options.some((o) => o.current) ? { value: String(piece.options.findIndex((o) => o.current)) } : {}),
+          }),
+          at: this.now(),
+        }
+        break
+      case "answered":
+        if (this.picker?.kind === "pick" && this.picker.uiId === piece.ui_id) this.closePicker()
+        break
       default:
         break
     }
@@ -2371,12 +2396,8 @@ export class App {
     const catalog = this.server.catalog
     const thread = this.thread()
     if (!catalog || thread === undefined) return
-    if (option === MODEL) {
-      this.picker = { kind: "option", option: OptionPicker.forModels(catalog.models({ thread }), thread, catalog.selection(thread)) }
-      return
-    }
-    const found = catalog.effortOptions(thread).find((o) => o.id === option)
-    if (found) this.picker = { kind: "option", option: OptionPicker.forThreadOption(found, thread) }
+    const picker = OptionPicker.open(catalog, option === MODEL ? { kind: "model", thread } : { kind: "option", thread, id: option })
+    if (picker) this.picker = { kind: "option", option: picker }
   }
 
   /** The settings form over the catalog's settings, the whole window, until it closes. */
@@ -2387,31 +2408,37 @@ export class App {
 
   /**
    * What a key in an option picker or the settings form did: a refusal
-   * shows the server's reason; a pick or a save goes to the server as the
-   * catalog calls it means. A picker closes once its pick is sent; the form
-   * stays, and marks what the server took (the next list drops those edits).
+   * shows the server's reason (the picker or form keeps it until the next
+   * key); a pick goes to the server as the catalog call it means and closes
+   * the picker; a save sends each change with `catalog.set`, and the form
+   * marks what the server took (its next list drops those edits).
    */
-  private optionStep(step: OptionStep, where: OptionPick | SettingsForm) {
-    if (step.kind === "none" || step.kind === "refused") return
+  private optionStep(step: OptionStep, where: OptionPicker | SettingsForm) {
     if (step.kind === "close") {
       if (where instanceof SettingsForm) this.settings = undefined
       else this.closePicker()
-      return
+    } else if (step.kind === "pick" && where instanceof OptionPicker) {
+      const call = where.pick.request(step.value)
+      this.closePicker()
+      if (call) this.catalogCall(call)?.catch((error) => this.fail("could not pick", error))
+    } else if (step.kind === "save" && where instanceof SettingsForm) {
+      for (const change of where.form.changes()) {
+        this.server
+          .set?.(change.id, change.value)
+          .then(() => {
+            where.form.accept([change])
+            this.changed()
+          })
+          .catch((error) => this.fail("could not save the setting", error))
+      }
     }
-    if (!(where instanceof SettingsForm)) this.closePicker()
-    for (const call of step.calls) {
-      const sent =
-        call.method === "select"
-          ? this.server.select?.(call.request.thread, { ...(call.request.provider !== undefined ? { provider: call.request.provider } : {}), ...(call.request.model !== undefined ? { model: call.request.model } : {}), options: call.request.options ?? {} })
-          : this.server.set?.(call.request.id, call.request.value)
-      sent
-        ?.then(() => {
-          if (!(where instanceof SettingsForm)) return
-          where.form.accept(call.method === "set" ? [call.request] : Object.entries(call.request.options ?? {}).map(([id, value]) => ({ id, value })))
-          this.changed()
-        })
-        .catch((error) => this.fail(call.method === "set" ? "could not save the setting" : "could not pick", error))
-    }
+  }
+
+  /** A pick's catalog call, through the port's `select` or `set`. */
+  private catalogCall(call: PickRequest): Promise<void> | undefined {
+    if (call.method === "set") return this.server.set?.(call.request.id ?? "", call.request.value ?? "")
+    const r = call.request
+    return this.server.select?.(r.thread ?? "", { ...(r.provider !== undefined ? { provider: r.provider } : {}), ...(r.model !== undefined ? { model: r.model } : {}), options: { ...r.options } })
   }
 
   /** Keys of the settings form. */
@@ -2458,6 +2485,8 @@ export class App {
     // The settings form takes the server's whole list again, keeping the edits it does not hold yet.
     const catalog = this.server.catalog
     if (this.settings && catalog) this.settings.form.adopt(catalog.settings())
+    // An open picker takes the new list; its option gone, it closes.
+    if (this.picker?.kind === "option" && catalog && !this.picker.option.adopt(catalog)) this.closePicker()
     // The menu as last worked out for what is typed: undefined when it was
     // not (a card hid it), empty when no command matched.
     const before = this.menuLast
@@ -2612,7 +2641,7 @@ export class App {
       return
     }
     if (this.picker) {
-      const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.option.list
+      const list = this.picker.kind === "chats" ? this.picker.picker : this.picker.kind === "option" ? this.picker.option.pick.list : this.picker.list
       for (const c of text) if (!/\p{Cc}/u.test(c)) list.typeChar(c)
       return
     }
@@ -3566,14 +3595,24 @@ export class App {
       .catch((error) => this.unanswered("could not answer", error, session.session_id, questions.requestId))
   }
 
+  /** Keys of a server's question: move, filter, Enter answers (`ui.reply` with the choice's place), Esc leaves it unanswered. */
+  private promptKey(state: PromptPick, key: Key) {
+    const list = state.list
+    if (key.name === "escape") return this.closePicker()
+    if (key.name === "up" || key.name === "down") return list.moveBy(key.name === "up" ? -1 : 1)
+    if (key.name === "backspace") return list.backspace()
+    if (key.name === "char" && key.char && !key.ctrl && !key.alt) return list.typeChar(key.char)
+    if (key.name !== "enter" || this.now() - state.at < GUARD_MS) return
+    const result = list.enter()
+    if (result?.kind !== "chosen") return
+    this.closePicker()
+    this.server.request({ type: "ui.reply", ui_id: state.uiId, value: Number(result.value) }).catch((error) => this.fail("could not answer", error))
+  }
+
   private pickerKey(key: Key) {
     const state = this.picker!
-    if (state.kind === "option") {
-      const step = state.option.key(key)
-      // A refusal shows until the next key.
-      state.refusal = step.kind === "refused" ? step : undefined
-      return this.optionStep(step, state)
-    }
+    if (state.kind === "option") return this.optionStep(state.option.key(key), state.option)
+    if (state.kind === "pick") return this.promptKey(state, key)
     const picker = state.picker
     switch (key.name) {
       case "escape":
