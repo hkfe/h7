@@ -622,14 +622,39 @@ fn feature_list_costs() {
         let (_, took, heap) =
             measure(|| check_features((&ours, &[]), (&h.features, &h.required)).is_ok());
         println!("COST check_features on it: {took:?}, peak heap {heap} B");
-        let required = h.features;
-        let (_, took, heap) = measure(|| check_features((&ours, &[]), (&ours, &required)).is_ok());
-        println!("COST check_features with {n} required: {took:?}, peak heap {heap} B");
     }
-    let n = 64 * 1024;
-    let names: Vec<String> = (0..255).map(|i| format!("{i:0>n$}")).collect();
+    // A peer that requires a feature we offer, as many times as fit in
+    // one frame (9 bytes each): every name is looked up in our offer.
+    let n = (16 << 20) / 9;
+    let hello = pb::HandshakeMsg {
+        msg: Some(Msg::Hello(pb::Hello {
+            required: vec!["lane.v1".to_owned(); n],
+            ..Default::default()
+        })),
+    }
+    .encode_to_vec();
+    let (msg, took, heap) = measure(|| pb::HandshakeMsg::decode(hello.as_slice()).unwrap());
+    println!(
+        "COST decode hello with {n} required lane.v1 ({} B on the wire): {took:?}, peak heap {heap} B",
+        hello.len()
+    );
+    let Some(Msg::Hello(h)) = msg.msg else {
+        panic!("hello")
+    };
+    let (_, took, heap) = measure(|| check_features((&ours, &[]), (&ours, &h.required)).is_ok());
+    println!("COST check_features with {n} required: {took:?}, peak heap {heap} B");
+    // 255 distinct names of 64 KiB each (16 MiB), all offered and required.
+    let names: Vec<String> = (0..255u8)
+        .map(|i| {
+            let mut s = i.to_string();
+            s.push_str(&"x".repeat(64 * 1024 - s.len()));
+            s
+        })
+        .collect();
     let (_, took, heap) = measure(|| check_features((&ours, &[]), (&names, &names)).is_ok());
     println!("COST check_features 255 names of 64 KiB, all required: {took:?}, peak heap {heap} B");
+    let (_, took, heap) = measure(|| check_features((&names, &names), (&names, &names)).is_ok());
+    println!("COST check_features 255 names of 64 KiB on both sides: {took:?}, peak heap {heap} B");
 }
 
 // ---- seeds, corpora and regressions ---------------------------------------------
