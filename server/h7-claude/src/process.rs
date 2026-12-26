@@ -156,6 +156,9 @@ enum Queue {
     Input,
     /// Interrupts go here too so a later approval cannot overtake them.
     Reply,
+    /// A reply that does not overtake the input before it: an interrupt
+    /// that drops steered messages, which must have come.
+    InOrder,
 }
 
 /// One wakeup for either queue. Never hold the lock during pipe I/O.
@@ -172,7 +175,8 @@ struct Stdin {
 #[derive(Default)]
 struct Queues {
     input: VecDeque<String>,
-    replies: VecDeque<String>,
+    /// Each with whether it is a line of input ([`Queue::InOrder`]).
+    replies: VecDeque<(String, bool)>,
     /// When the writer began its current line, for STALL.
     writing: Option<Instant>,
     /// Lines of input queued so far, taken by the writer so far, and
@@ -227,8 +231,12 @@ impl Stdin {
                 queues.queued += 1;
                 false
             }
-            Queue::Reply => {
-                queues.replies.push_back(line);
+            Queue::Reply | Queue::InOrder => {
+                if matches!(queue, Queue::InOrder) {
+                    let Queues { input, replies, .. } = &mut *queues;
+                    replies.extend(input.drain(..).map(|line| (line, true)));
+                }
+                queues.replies.push_back((line, false));
                 queues.replies.len() == REPLY_BACKLOG + 1
             }
         };
@@ -248,7 +256,7 @@ impl Stdin {
         let mut queues = self.lock();
         loop {
             let line = match queues.replies.pop_front() {
-                Some(reply) => Some((reply, false)),
+                Some(reply) => Some(reply),
                 None => queues.input.pop_front().map(|line| (line, true)),
             };
             if let Some((_, true)) = line {
@@ -381,9 +389,12 @@ impl Claude {
             stdin
                 .lock()
                 .replies
-                .push_back(parser.initialize(crate::wire::HookEvent::ALL));
+                .push_back((parser.initialize(crate::wire::HookEvent::ALL), false));
         } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_none_or(|v| v != "0") {
-            stdin.lock().replies.push_back(parser.initialize(&[]));
+            stdin
+                .lock()
+                .replies
+                .push_back((parser.initialize(&[]), false));
         }
         let claude = Claude {
             stdin: Arc::clone(&stdin),
@@ -492,11 +503,15 @@ impl Claude {
     }
 
     pub fn interrupt(&mut self) -> io::Result<()> {
-        let mut request = json!({"subtype": "interrupt"});
-        if self.steering.drops_now() {
-            request["cancel_queued"] = json!(true);
-        }
-        self.request(Queue::Reply, request)
+        // Dropped only if it came: with no overtaking.
+        let (queue, request) = match self.steering.drops_now() {
+            true => (
+                Queue::InOrder,
+                json!({"subtype": "interrupt", "cancel_queued": true}),
+            ),
+            false => (Queue::Reply, json!({"subtype": "interrupt"})),
+        };
+        self.request(queue, request)
     }
 
     pub fn set_model(&mut self, model: &str) -> io::Result<()> {
@@ -1127,6 +1142,36 @@ mod tests {
             ]
         );
         assert!(stdin.lock().replies.is_empty());
+    }
+
+    // A stop right after a steered message: it must not come first, or
+    // Claude goes on with the message.
+    #[test]
+    fn an_interrupt_that_drops_messages_goes_after_them() {
+        let stdin = Stdin::default();
+        for (queue, line) in [
+            (Queue::Input, "steered"),
+            (Queue::Reply, "reply"),
+            (Queue::InOrder, "interrupt"),
+            (Queue::Input, "next"),
+            (Queue::Reply, "approval"),
+        ] {
+            stdin.enqueue(queue, line.into()).unwrap();
+        }
+        stdin.close();
+        let sent: Vec<(String, bool)> = std::iter::from_fn(|| stdin.next()).collect();
+        let sent: Vec<(&str, bool)> = sent.iter().map(|(line, i)| (line.as_str(), *i)).collect();
+        assert_eq!(
+            sent,
+            [
+                ("reply", false),
+                ("steered", true),
+                ("interrupt", false),
+                ("approval", false),
+                ("next", true),
+            ]
+        );
+        assert_eq!(stdin.lock().taken, 2);
     }
 
     #[test]

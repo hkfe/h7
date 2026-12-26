@@ -465,8 +465,8 @@ async function playing(stage: Stage, fixture: string, pause?: number) {
 }
 
 staged("a turn another window sends shows live, the same as a window that comes in the middle or after it", async (stage) => {
-  // After line 32 part of the answer has streamed, and none of it is whole.
-  const { id, send, approve } = await playing(stage, "steer.jsonl", 32)
+  // After line 33 part of the answer has streamed, and none of it is whole.
+  const { id, send, approve } = await playing(stage, "steer.jsonl", 33)
   const live = await stage.window()
   await show(live, id)
   await send("write one.txt")
