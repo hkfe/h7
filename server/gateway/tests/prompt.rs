@@ -143,8 +143,9 @@ fn unsent_decisions_go_back_to_the_front() {
 /// older ones are forgotten and answer `Unknown`.
 #[test]
 fn decisions_are_remembered_up_to_the_cap() {
-    // (cap, decisions made, (prompt, expected answer)...)
-    let cases: [(usize, u32, &[(u32, Answer)]); 2] = [
+    /// (cap, decisions made, (prompt, expected answer)...)
+    type Row<'a> = (usize, u32, &'a [(u32, Answer)]);
+    let cases: [Row; 2] = [
         (2, 3, &[(1, Answer::Unknown), (3, Answer::AlreadyAnswered)]),
         (0, 2, &[(1, Answer::Unknown), (2, Answer::AlreadyAnswered)]),
     ];
