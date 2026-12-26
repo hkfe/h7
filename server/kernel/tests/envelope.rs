@@ -6,6 +6,14 @@ use bytes::Bytes;
 use h7_kernel::{Address, DecodeError, Envelope, Grant, Kind, MsgId, PROTOWIRE_VERSION, pb};
 use proptest::prelude::*;
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(n)
+}
+
 fn a(s: &str) -> Address {
     s.parse().unwrap()
 }
@@ -21,6 +29,8 @@ fn new_fills_defaults() {
     assert_eq!(e.ver, PROTOWIRE_VERSION);
     assert_eq!(e.ver, 1);
     assert!(!e.id.is_nil());
+    let other = Envelope::new(Kind::Call, e.from.clone(), e.to.clone(), Bytes::new());
+    assert_ne!(other.id, e.id, "each new envelope gets a fresh id");
     assert_eq!(e.grant, Grant::None);
     assert_eq!(e.cause, None);
     let cause = MsgId::generate();
@@ -141,6 +151,8 @@ fn envelope() -> impl Strategy<Value = Envelope> {
 }
 
 proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(cases(32)))]
+
     #[test]
     fn protobuf_round_trips(e in envelope()) {
         prop_assert_eq!(Envelope::decode(&e.encode_to_vec()).unwrap(), e);
