@@ -186,6 +186,7 @@ export type Agent = {
   todos: Array<Todo>,
   result?: string,
   todo?: string,
+  parent?: string,
 };
 
 export type AgentState = "running" | "waiting" | "done" | "failed";
