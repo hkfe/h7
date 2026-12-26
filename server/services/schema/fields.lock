@@ -76,6 +76,14 @@ description = "string"
 name = "string"
 source = "string"
 
+[messages."h7.svc.catalog.CommandsSetEvent".live]
+commands = 1
+
+[messages."h7.svc.catalog.CommandsSetEvent".retired]
+
+[messages."h7.svc.catalog.CommandsSetEvent".types]
+commands = "list<Command>"
+
 [messages."h7.svc.catalog.ModelNode".live]
 context_window = 8
 default = 4
@@ -216,6 +224,30 @@ model = "string"
 options = "map<string, string>"
 provider = "string"
 
+[messages."h7.svc.catalog.SetPluginCommandsReply".live]
+
+[messages."h7.svc.catalog.SetPluginCommandsReply".retired]
+
+[messages."h7.svc.catalog.SetPluginCommandsRequest".live]
+commands = 1
+
+[messages."h7.svc.catalog.SetPluginCommandsRequest".retired]
+
+[messages."h7.svc.catalog.SetPluginCommandsRequest".types]
+commands = "list<Command>"
+
+[messages."h7.svc.catalog.SetPluginOptionsReply".live]
+
+[messages."h7.svc.catalog.SetPluginOptionsReply".retired]
+
+[messages."h7.svc.catalog.SetPluginOptionsRequest".live]
+options = 1
+
+[messages."h7.svc.catalog.SetPluginOptionsRequest".retired]
+
+[messages."h7.svc.catalog.SetPluginOptionsRequest".types]
+options = "list<Option>"
+
 [messages."h7.svc.catalog.SetReply".live]
 
 [messages."h7.svc.catalog.SetReply".retired]
@@ -229,6 +261,14 @@ value = 2
 [messages."h7.svc.catalog.SetRequest".types]
 id = "string"
 value = "string"
+
+[messages."h7.svc.catalog.SettingsSetEvent".live]
+settings = 1
+
+[messages."h7.svc.catalog.SettingsSetEvent".retired]
+
+[messages."h7.svc.catalog.SettingsSetEvent".types]
+settings = "list<Option>"
 
 [enums."h7.svc.catalog.OptionKind".live]
 choice = 1
