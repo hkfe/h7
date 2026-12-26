@@ -319,7 +319,7 @@ struct Link {
     /// Data frames, sender to receiver, with the virtual ms they were written.
     s2r: VecDeque<(Envelope, u64)>,
     /// Acks and busies, receiver to sender.
-    r2s: VecDeque<Envelope>,
+    r2s: VecDeque<(Envelope, u64)>,
     up: bool,
     up_at: u64,
     /// Envelopes not yet submitted to the Outbox.
@@ -343,7 +343,7 @@ struct Report {
     drain_bound: u64,
     kills: u64,
     timeouts: u64,
-    /// Connections closed because a frame was older than lane_block_ttl.
+    /// Connections closed because a frame was older than lane_block_ttl / 2.
     stale: u64,
     refused: u64,
 }
@@ -456,6 +456,15 @@ impl Sim {
         }
     }
 
+    /// The modelled transport carries a frame within lane_block_ttl / 2 or
+    /// the connection is gone. Then a follower written before the busy
+    /// reached the sender is read within lane_block_ttl of the refusal, so it
+    /// never meets an expired block; a slower link breaks lane order (see
+    /// `ttl_expiry_with_frames_in_flight`).
+    fn is_stale(&self, written_ms: u64) -> bool {
+        2 * (self.now_ms - written_ms) >= u64::from(self.plan.lane_block_ttl_ms)
+    }
+
     fn now(&self) -> Instant {
         self.base + Duration::from_millis(self.now_ms)
     }
@@ -496,10 +505,7 @@ impl Sim {
         let Some((env, written)) = self.links[l].s2r.pop_front() else {
             return false;
         };
-        if self.now_ms - written >= u64::from(self.plan.lane_block_ttl_ms) {
-            // The modelled transport delivers a frame within lane_block_ttl
-            // or the connection is gone: a later frame could pass a block
-            // that expired meanwhile (see `ttl_expiry_with_frames_in_flight`).
+        if self.is_stale(written) {
             self.report.stale += 1;
             self.close(l, 1);
             return false;
@@ -531,16 +537,22 @@ impl Sim {
             self.close(l, 1);
             return false;
         }
-        self.links[l].r2s.push_back(reply);
+        let at = self.now_ms;
+        self.links[l].r2s.push_back((reply, at));
         true
     }
 
     /// The sender reads one ack or busy.
     fn reply_one(&mut self, l: usize) -> bool {
         let now = self.now();
-        let Some(reply) = self.links[l].r2s.pop_front() else {
+        let Some((reply, written)) = self.links[l].r2s.pop_front() else {
             return false;
         };
+        if self.is_stale(written) {
+            self.report.stale += 1;
+            self.close(l, 1);
+            return false;
+        }
         let cause = reply.cause.unwrap();
         match reply.kind {
             Kind::Ack => self.links[l].out.on_ack(cause),
