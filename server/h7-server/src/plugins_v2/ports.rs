@@ -343,18 +343,26 @@ fn ms(time: std::time::SystemTime) -> u64 {
 impl ChatPort for HubChats {
     fn get(&self, chat_id: &str) -> Option<ChatRecord> {
         let hub = hub(&self.me)?;
-        // A Claude file, else a closed thread whose chat only H7 keeps
-        // (Codex, ACP).
-        let found = hub.core.chat(chat_id).or_else(|| {
-            let all = h7_core::Scope::All(PathBuf::new());
-            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
-        });
-        let Some((summary, extras)) = found else {
-            // An open thread's chat with neither (another backend's, or a
-            // first turn not written yet) is what chats.json and the thread
-            // know of it.
-            return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
+        // A Claude file first.
+        let found = match hub.core.chat(chat_id) {
+            Some(found) => found,
+            None => {
+                // An open thread's chat with no file (another backend's, or
+                // a first turn not written yet) is what chats.json and the
+                // thread know of it. Asked before the closed threads, which
+                // never hold an open thread's chat: their list waits for
+                // the hub's memory, which a save holds while it writes (half
+                // a second on a slow Windows disk), and the plugin's slice
+                // with it.
+                if let Some(record) = live_record(chat_id, &hub.infos(), &hub.core.chat_extras()) {
+                    return Some(record);
+                }
+                // A closed thread whose chat only H7 keeps (Codex, ACP).
+                let all = h7_core::Scope::All(PathBuf::new());
+                (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)?
+            }
         };
+        let (summary, extras) = found;
         Some(ChatRecord {
             id: summary.id,
             name: extras.name,
