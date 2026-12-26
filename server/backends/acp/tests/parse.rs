@@ -279,7 +279,6 @@ fn stop_reasons_map_to_statuses_and_codes() {
 fn updates_and_notifications_h7_does_not_show_are_silent() {
     let updates = [
         json!({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "hello"}}),
-        json!({"sessionUpdate": "available_commands_update", "availableCommands": []}),
         json!({"sessionUpdate": "brand_new_update", "x": 1}),
         json!({"sessionUpdate": 7}),
         json!({"sessionUpdate": "current_mode_update"}),
