@@ -5,7 +5,8 @@
 // it, as a `view.event` names the node.
 //
 // This draws the TUI's wave A: the layout components, Text, Badge,
-// KeyHint, Time, Spinner and Progress. A component it does not draw, or
+// KeyHint, Time, Spinner and Progress; and of its collections the List
+// (./list), which the models plugin's float needs. A component it does not draw, or
 // one the client did not declare, is drawn as its `fallback` text, its own
 // `text`, or its children's text. Props arrive from a plugin, so every one
 // is checked: a wrong type is ignored, never thrown on. Colours are theme
@@ -14,11 +15,12 @@
 
 import type { ViewNode } from "../protocol"
 import { drawnAs } from "./components"
+import { type Entry, entriesOf, selectedAt } from "./list"
 import { MAX_VIEW_ROWS, type Style, alignOf, cells, claimOf, columns, fixedHeight, inColumn, inRow, inStack, length, num, rows as rowsHigh } from "./layout"
 import { colorVar, own } from "./palette"
 
 /** What this renderer draws; the rest of the schemas' components fall back. */
-export const DRAWN: readonly string[] = ["Row", "Column", "Stack", "Box", "Spacer", "Text", "Badge", "KeyHint", "Time", "Spinner", "Progress"]
+export const DRAWN: readonly string[] = ["Row", "Column", "Stack", "Box", "Spacer", "Text", "Badge", "KeyHint", "Time", "Spinner", "Progress", "List"]
 
 /** The most elements one view draws: once used, the nodes left are not drawn. */
 export const MAX_VIEW_ELEMENTS = 5000
@@ -36,6 +38,10 @@ export interface DrawOptions {
   components?: readonly string[]
   /** Now, in Unix ms, for `Time`. Default `Date.now()`. */
   now?: number
+  /** What the elements' ids begin with, one of its own for each view on the page. Without it a List says its selected row only on the row. */
+  ids?: string
+  /** What a List is called, for a screen reader. */
+  label?: string
 }
 
 /** An element to make. `text` comes before `children`. */
@@ -44,6 +50,10 @@ export interface Drawn {
   class?: string
   style?: Style
   text?: string
+  /** What it is to a screen reader (`role`, `aria-*`), its id, and whether it can have the focus. Names and roles are only ever this file's own. */
+  attrs?: Record<string, string>
+  /** A List's row that can be chosen: its item's id. `path` is the List's. */
+  item?: string
   /** The node that drew it. */
   path: number[]
   children: Drawn[]
@@ -61,6 +71,8 @@ interface Ctx {
   next?: number
   /** The background things are drawn on: the page's, or that of the Box around them. */
   ground: string
+  ids: string | undefined
+  label: string | undefined
   /** In a Stack's upper layer: text hides what is under it, as a terminal's cell does. */
   covers: boolean
 }
@@ -73,6 +85,8 @@ export function draw(tree: ViewNode, options: DrawOptions = {}): Drawn {
     elements: MAX_VIEW_ELEMENTS,
     chars: MAX_VIEW_CHARS,
     ground: colorVar("bg")!,
+    ids: options.ids,
+    label: options.label,
     covers: false,
   }
   const rows = options.rows === undefined ? undefined : cells(options.rows)
@@ -227,6 +241,8 @@ function drawNode(node: ViewNode, path: number[], rows: number, ctx: Ctx): Drawn
       return drawText("view-spinner", stillFrame(p), { color: p.color }, path, rows, ctx)
     case "Progress":
       return el({ display: "flex", "align-items": "center", overflow: "hidden", "min-height": "1lh" }, progress(p, path, ctx))
+    case "List":
+      return drawList(node, p, path, rows, ctx, el)
     case "Text":
       return drawText("view-text", str(p.text) ?? "", p, path, rows, ctx)
     default:
@@ -250,6 +266,45 @@ function drawKids(node: ViewNode, path: number[], rows: number, ctx: Ctx, size: 
   }
   ctx.covers = covers
   return out
+}
+
+/** A List: a row for each item, child i its content. All of them: what holds the view scrolls, not the List. */
+function drawList(node: ViewNode, p: Props, path: number[], rows: number, ctx: Ctx, el: (style: Style, kids: Drawn[]) => Drawn): Drawn {
+  const items = entriesOf(p.items)
+  const list = (kids: Drawn[]) => el({ ...COLUMN, overflow: "hidden" }, kids)
+  if (items.length === 0) return list(part("div", path, str(p.empty) ?? "", { ...ROWS, color: token("t3")! }, ctx))
+  const selected = selectedAt(items, p.selected)
+  // As it is on the wire: a child's place is its item's, also when one before it is no node.
+  const c: unknown = (node as { c?: unknown }).c
+  const contents: unknown[] = Array.isArray(c) ? c : []
+  const id = (entry: Entry) => `${ctx.ids}-${[...path, entry.index].join("-")}`
+  const out: Drawn[] = []
+  for (const [i, entry] of items.entries()) {
+    if (ctx.elements <= 0) break
+    ctx.elements -= 1
+    const style: Style = { display: "flex", flex: "0 0 auto", "min-height": "1lh", "padding-left": columns(2 * entry.depth) }
+    const { ground } = ctx
+    if (i === selected) style["background-color"] = ctx.ground = token("sel_bg")!
+    const content = contents[entry.index]
+    const known = content !== null && typeof content === "object" && visible(content as ViewNode)
+    const kids = known ? one(drawNode(content as ViewNode, [...path, entry.index], rows, ctx), { flex: "1 1 auto", "min-width": "0" }) : []
+    ctx.ground = ground
+    if (entry.dim) kids.forEach(dimmed)
+    const attrs: Record<string, string> = entry.heading ? { role: "presentation" } : { role: "option", "aria-selected": String(i === selected) }
+    if (ctx.ids !== undefined) attrs.id = id(entry)
+    out.push({ tag: "div", class: "view-item", style, attrs, ...(entry.heading ? {} : { item: entry.id }), path, children: kids })
+  }
+  const attrs: Record<string, string> = { role: "listbox", tabindex: "0" }
+  if (ctx.label) attrs["aria-label"] = ctx.label
+  const at = items[selected]
+  if (at && ctx.ids !== undefined) attrs["aria-activedescendant"] = id(at)
+  return { ...list(out), attrs }
+}
+
+/** A dim item's text, whatever colours it has. */
+function dimmed(drawn: Drawn) {
+  if (drawn.text) drawn.style = { ...drawn.style, color: token("t4")! }
+  drawn.children.forEach(dimmed)
 }
 
 function drawText(name: string, text: string, p: Props, path: number[], rows: number, ctx: Ctx): Drawn {

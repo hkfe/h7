@@ -12,7 +12,7 @@
 // written: `[label]: address` references and footnotes.
 
 import { type Inline, inline } from "./inline"
-import { straight } from "./unseen"
+import { clean } from "./tools"
 
 export type { Inline }
 
@@ -176,8 +176,8 @@ export class Markdown {
   // ---- lines
 
   private line(source: string) {
-    // Nothing in it turns the order of what follows: it reads as it copies.
-    const line = new Cursor(straight(source.replaceAll("\r", "")))
+    // Nothing in it turns the order of what follows, and no terminal hears a command in a copy of it.
+    const line = new Cursor(clean(source))
     const { holders } = this
     // Which of the open holders the line is still in.
     let inside = 1

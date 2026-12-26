@@ -177,7 +177,7 @@
 
 .foot[data-offline] .send {
   background: none;
-  color: var(--color-t3);
+  color: var(--color-t2);
 }
 
 /* With no plugin and no thread nothing else pushes it to the end. */
@@ -265,7 +265,7 @@
 .queue-n {
   flex: none;
   min-width: 1ch;
-  color: var(--color-t3);
+  color: var(--color-t2);
   font: var(--text-xs) / 1 var(--font-mono);
 }
 

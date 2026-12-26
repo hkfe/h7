@@ -79,7 +79,7 @@ const HERE: Record<string, "none" | "some" | "needed"> = {
   group: "some",
   rename: "needed",
   tag: "some",
-  model: "needed",
+  model: "some",
 }
 
 /** Commands H7 runs itself; the others are Claude Code's. */
@@ -171,7 +171,7 @@ export function routeOf(text: string, commands: readonly Command[], home = false
   if (words === undefined) return { kind: "refused", why: `/${name} runs in the terminal window only` }
   if (home && !offered(runs, home)) return { kind: "refused", why: `/${name} needs a thread: write a message first` }
   if (words === "none" && args !== "") return { kind: "refused", why: `/${name} takes nothing after it` }
-  if (words === "needed" && args === "") return { kind: "refused", why: name === "model" ? "Write the model after /model, as in /model opus" : `Write the new name after /${name}` }
+  if (words === "needed" && args === "") return { kind: "refused", why: `Write the new name after /${name}` }
   return { kind: "run", name, args }
 }
 

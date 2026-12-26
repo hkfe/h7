@@ -85,7 +85,7 @@ button.mode[aria-expanded="true"] {
 }
 
 button.mode[aria-disabled="true"] {
-  color: var(--color-accent-dim);
+  color: var(--color-t2);
 }
 
 /* It says it whole, on a second line where one is too short. */

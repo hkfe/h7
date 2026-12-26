@@ -7,6 +7,7 @@
 // that streams in redraws one row. The transcript's own watch says only
 // that `blocks()` is another list.
 
+import { atOnce, type Pace } from "../state/pace"
 import { Watch } from "../state/watch"
 import type { Event, Level } from "../protocol"
 import { type Tool, running, serverCut } from "./tools"
@@ -78,6 +79,8 @@ export type OwnItems = { after: number; item: Item }[]
 
 /** The longest a running tool's line grows: past it, more output starts a new line. */
 const LINE_MAX = 64 * 1024
+/** They come many times a frame. */
+const STREAMS = new Set<Event["kind"]>(["text_delta", "thinking_delta", "tool_output"])
 /** How many lines of a running tool's output are kept. */
 const LIVE_KEPT = 20
 
@@ -135,9 +138,13 @@ export class Transcript {
   /**
    * `delta`: the server sends tool output as what it adds, which may end
    * mid-line (`output.delta`), asked on each event; else each event is
-   * whole lines.
+   * whole lines. `pace`: when the rows hear of what streams in; of the
+   * rest they always hear at once.
    */
-  constructor(private readonly delta: () => boolean = () => true) {}
+  constructor(
+    private readonly delta: () => boolean = () => true,
+    private readonly pace: Pace = atOnce,
+  ) {}
 
   /** Applies a server event; `now` when it comes live, to time tools and thoughts. */
   apply(event: Event, now?: number) {
@@ -242,7 +249,8 @@ export class Transcript {
         // Nothing of the chat (a status, usage), or an event from a newer server.
         return
     }
-    this.tell()
+    if (STREAMS.has(event.kind) && !this.moved) this.pace(this.late)
+    else this.tell()
   }
 
   /** The blocks that draw something, top to bottom (not a thought still streaming). */
@@ -311,6 +319,9 @@ export class Transcript {
     this.finish(now)
     this.tell()
   }
+
+  /** `tell`, once for all that streamed in until then. */
+  private readonly late = () => this.tell()
 
   /** The step is done: tells what it changed, each once. */
   private tell() {

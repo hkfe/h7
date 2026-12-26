@@ -61,6 +61,7 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
             commands::drafts_load,
             commands::drafts_keep,
             commands::open_link,
+            commands::zoom,
             commands::smoke_done,
         ])
         // A page that loads again knows nothing of the links it had.

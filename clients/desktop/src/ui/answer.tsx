@@ -68,9 +68,9 @@ export function AnswersBody(props: { of: unknown; more: string; name?: string; c
   )
 }
 
-/** Fields take what is typed; a menu or a list over the card has the keys while it is open. */
+/** Fields take what is typed; a menu, a list or a panel over the card has the keys while it is open. */
 const FIELD = "input, textarea, select, [contenteditable]"
-const OVER = '.picker, [role="menu"]'
+const OVER = '.picker, [role="menu"], [role="dialog"]'
 
 function focusOf(target: HTMLElement, card: Element | null | undefined): Focus {
   const inside = !!card?.contains(target)

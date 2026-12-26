@@ -21,6 +21,12 @@ const TURNS = "\\u202a-\\u202e\\u2066-\\u2069"
 const TURNING = new RegExp(`[${TURNS}]`, "gu")
 const NOT_IN_A_LINE = new RegExp(`[\\p{Cc}${TURNS}]`, "gu")
 
+/** Those that go into a copy without a sign of them. Not white space, the end of a keycap, or a joiner in a script whose letters it shapes (Persian, Hindi). */
+const HIDDEN = new RegExp(`(?![\\t\\n\\r]|\\uFE0F\\u20E3|(?<=(?!\\p{Script=Latin})[\\p{L}\\p{M}])[\\u200c\\u200d])${UNSEEN.source}`, "u")
+
+/** Whether `text` holds a character that does not show. */
+export const hidesSome = (text: string): boolean => HIDDEN.test(text)
+
 /** `text` read in the order it is written: what is seen is what is copied. */
 export const straight = (text: string): string => text.replace(TURNING, "")
 
@@ -40,6 +46,8 @@ export function lineEndings(text: string): "LF" | `CRLF${string}` | undefined {
 export interface Seen {
   text: string
   escape: boolean
+  /** Of an escape: the characters it stands for, which is what a copy of it gives. */
+  was?: string
 }
 
 const escapeOf = (c: string) =>
@@ -54,26 +62,27 @@ const escapeOf = (c: string) =>
 export function reveal(text: string, exact = false): Seen[] {
   const unseen = exact ? UNSEEN_EXACT : UNSEEN
   const out: Seen[] = []
-  const add = (piece: string, escape: boolean) => {
+  const add = (piece: string, was?: string) => {
     const last = out.at(-1)
     if (piece === "") return
-    if (last?.escape === escape) last.text += piece
-    else out.push({ text: piece, escape })
+    if (last?.escape !== (was !== undefined)) return void out.push(was === undefined ? { text: piece, escape: false } : { text: piece, escape: true, was })
+    last.text += piece
+    if (was !== undefined) last.was += was
   }
   const lines = (exact ? text : text.replace(/\r\n/g, "\n")).split("\n")
   lines.forEach((line, i) => {
-    if (i > 0) add("\n", false)
+    if (i > 0) add("\n")
     // From the end: a regex looks through the rest of a long run of spaces for each of them.
     let end = line.length
     while (end > 0 && line[end - 1] === " ") end--
     let from = 0
     for (const found of line.slice(0, end).matchAll(unseen)) {
-      add(line.slice(from, found.index), false)
-      add(escapeOf(found[0]), true)
+      add(line.slice(from, found.index))
+      add(escapeOf(found[0]), found[0])
       from = found.index + found[0].length
     }
-    add(line.slice(from, end), false)
-    add("<U+0020>".repeat(line.length - end), true)
+    add(line.slice(from, end))
+    add("<U+0020>".repeat(line.length - end), line.slice(end))
   })
   return out
 }

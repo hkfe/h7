@@ -10,10 +10,6 @@
   overflow-anchor: none;
 }
 
-.transcript:focus-visible {
-  outline-color: var(--color-t4);
-}
-
 .column {
   max-width: calc(768px + 2 * 24px);
   margin: 0 auto;
@@ -257,7 +253,8 @@
 .chevron {
   flex: none;
   margin-left: 8px;
-  color: var(--color-t3);
+  /* A sign: it needs 3:1. */
+  color: var(--color-t2);
 }
 
 .chevron[data-open="true"] {

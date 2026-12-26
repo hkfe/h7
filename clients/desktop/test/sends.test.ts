@@ -758,7 +758,7 @@ test("what H7's commands do shows in their own thread only: a toast, the chat li
   let lists = 0
   w.app.pickChat = () => void lists++
   await w.enter("/pin")
-  await waitFor(() => w.said() === "pinned", "the toast")
+  await waitFor(() => w.app.tells.now?.text === "pinned", "the toast")
   await w.enter("/resume")
   await waitFor(() => lists === 1, "the chat list")
   w.mock.slow.set("command.run", 20)
@@ -766,7 +766,7 @@ test("what H7's commands do shows in their own thread only: a toast, the chat li
   await w.open("t2")
   await waitFor(() => w.app.sends.all.length === 0 && w.mock.record("t1").pinned === false, "the command")
   await settle()
-  expect(w.said()).toBe("")
+  expect(w.app.tells.now?.text).not.toBe("unpinned")
   const app = w.app as unknown as { act(message: unknown): void }
   app.act({ ...act("clear_screen"), session_id: "t1" })
   expect(w.app.session.info?.session_id).toBe("t2")

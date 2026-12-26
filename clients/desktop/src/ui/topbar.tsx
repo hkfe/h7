@@ -10,6 +10,7 @@ import { label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
 import { Key } from "./marks"
+import { ModelButton } from "./model"
 import { agentState, shortPath } from "./says"
 import { Segments } from "./segments"
 import { nowEvery, read } from "./watch"
@@ -47,6 +48,7 @@ export function TopBar(props: BarProps) {
         )}
       </Show>
       <Segments app={props.app} bar="top" />
+      <ModelButton app={props.app} />
     </header>
   )
 }
@@ -88,7 +90,14 @@ export function AgentBar(props: BarProps & { id: string }) {
       </button>
       <span class="slash">/</span>
       <h1 class="title">{oneLine(agent()?.name ?? "agent")}</h1>
-      <Show when={agent()}>{(a) => <State agent={a()} />}</Show>
+      <Show when={agent()}>
+        {(a) => (
+          <>
+            <span class="agent-n">{`agent ${a().n}/${agents().length}`}</span>
+            <State agent={a()} />
+          </>
+        )}
+      </Show>
       <span class="topbar-end">
         <Show when={waiting() > 0}>
           <span class="waiting">{waiting()} waiting</span>

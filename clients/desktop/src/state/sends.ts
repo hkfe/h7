@@ -9,6 +9,7 @@ import type { Command, Event, Queued, SessionInfo } from "../protocol"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
 import { parseCommand, routeOf } from "./complete"
+import { pickModel } from "./models"
 import { label } from "./threads"
 import { Watch } from "./watch"
 
@@ -161,6 +162,12 @@ export class Sends {
           if (route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
             this.forget(f)
             if (this.app.session.info?.session_id === session_id) this.app.newThread(cwd)
+            return
+          }
+          if (route.name === "model" && route.args === "") {
+            this.forget(f)
+            // As the button does: the list is for the thread it was asked in.
+            if (this.app.session.info?.session_id === session_id) void pickModel(this.app)
             return
           }
           const { handled } = await link.request({ type: "command.run", session_id, cwd, name: route.name, args: route.args })

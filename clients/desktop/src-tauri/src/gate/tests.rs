@@ -57,7 +57,6 @@ fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
         json!({"id":2,"type":"ui.load","cwd":"/a"}),
         json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
         json!({"id":2,"type":"backends.list"}),
-        json!({"id":2,"type":"view.event","view":"v","node":[0],"event":"press","rev":1}),
         json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
         json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
         json!({"id":2,"type":"window.state","window":1}),
@@ -701,6 +700,53 @@ fn the_table_holds_a_request_to_its_rule() {
     let early = now.checked_sub(std::time::Duration::from_millis(1));
     let verdict = gate.check(&answer.to_string(), Reach::Later, early.unwrap());
     assert!(forbidden(&verdict), "{verdict:?}");
+}
+
+#[test]
+fn a_float_is_answered_only_while_the_server_shows_it_and_only_in_part() {
+    let (mut gate, now) = everything_open();
+    let view = "models/pick#w3#float";
+    let event = |kind: &str, node: Value, value: &str| {
+        json!({"id":2,"type":"view.event","view":view,"node":node,"event":kind,
+               "value":value,"rev":1})
+    };
+    let (choose, enter, esc) = (
+        event("select", json!([1]), "opus"),
+        event("key", json!([]), "enter"),
+        event("key", json!([]), "esc"),
+    );
+    let refused = |gate: &Gate, request: &Value| {
+        forbidden(&gate.check(&request.to_string(), Reach::Later, now))
+    };
+    for request in [&choose, &enter, &esc] {
+        assert!(refused(&gate, request), "{request}");
+    }
+    let tree = json!({"t":"Column","p":{},"c":[{"t":"Text","p":{"text":"model"}},
+        {"t":"List","p":{"items":[{"id":"default"},{"id":"opus"}]}}]});
+    gate.heard(
+        &json!({"type":"view.mount","view":view,"window":3,"rev":1,
+                "surface":{"kind":"float","focus":true},"tree":tree}),
+        now,
+    );
+    for request in [&choose, &enter, &esc] {
+        assert_eq!(passed(&gate, request).value, *request);
+    }
+    for request in [
+        event("select", json!([1]), "haiku"),
+        event("activate", json!([1]), "opus"),
+        event("press", json!([1]), "opus"),
+        event("key", json!([]), "2"),
+    ] {
+        assert!(refused(&gate, &request), "{request}");
+    }
+    let ops = json!([{"op":"set","path":[0],"props":{"text":"permission mode"}}]);
+    gate.heard(
+        &json!({"type":"view.patch","view":view,"rev":2,"ops":ops}),
+        now,
+    );
+    assert!(refused(&gate, &choose));
+    assert!(refused(&gate, &enter));
+    passed(&gate, &esc);
 }
 
 #[test]

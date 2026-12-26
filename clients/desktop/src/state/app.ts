@@ -12,8 +12,10 @@ import { Asks } from "./asks"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
 import { Folders } from "./folders"
+import { ModelPicker } from "./models"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
+import { Tells } from "./tells"
 import { Threads } from "./threads"
 import { Watch } from "./watch"
 
@@ -54,6 +56,10 @@ export class App {
   pickChat: (() => void) | undefined
   /** A thread a plugin asked to show before the server listed it (`/fork`). */
   private wanted: string | undefined
+  /** What the window says for a moment. */
+  readonly tells = new Tells()
+  /** The list of models and efforts, while it is open. */
+  readonly models: ModelPicker
   status: LinkStatus = "connected"
   /** Why the link is gone. */
   reason: string | undefined
@@ -89,6 +95,7 @@ export class App {
       this.sends.left()
       this.shows(undefined)
     }
+    this.models = new ModelPicker(this)
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
@@ -146,6 +153,11 @@ export class App {
   async openForSmoke() {
     const { session } = await this.link.request({ type: "session.open", cwd: SMOKE_FOLDER })
     await this.link.request({ type: "session.set_model", session_id: session.session_id, model: SMOKE_MODEL })
+    // Shown as the user would see it: the page is checked too, not only the link.
+    // Only a thread in the list opens, and the list may come after the reply.
+    await this.list()
+    await this.session.open({ session_id: session.session_id, cwd: SMOKE_FOLDER, title: "" })
+    if (this.session.problem) throw new Error(this.session.problem)
   }
 
   /** The home screen, to write the first message of a new thread in `cwd`; none: in the folder of the thread shown. */
@@ -180,7 +192,7 @@ export class App {
     const { arg } = piece
     switch (piece.name) {
       case "toast":
-        return void (arg && this.composer.toast(arg))
+        return void (arg && this.tells.toast(arg))
       case "clear_screen":
         return this.newThread()
       case "resume":
@@ -256,6 +268,7 @@ export class App {
       // A failure leaves the view as it was: a later patch asks again.
       this.link.request({ type: "view.resync", view: resync }).catch(() => this.views.resyncFailed(resync))
     }
+    this.models.viewed(message)
     this.viewsWatch.changed()
   }
 }

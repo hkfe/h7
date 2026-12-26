@@ -647,13 +647,6 @@ export class Composer {
     this.watch.changed()
   }
 
-  /** Says a plugin's words, a few of them, and never in place of what went wrong. */
-  toast(text: string) {
-    if (this.said && this.said.level !== "info") return
-    const words = oneLine(text).trim()
-    if (words !== "") this.say(words.length > TOAST ? `${[...words].slice(0, TOAST).join("")}…` : words)
-  }
-
   /** The user goes to another thread, or home: what was said about this one goes. */
   leaves() {
     if (!this.anywhere) this.hush()

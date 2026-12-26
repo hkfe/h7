@@ -7,7 +7,9 @@
 // ./scenes.ts), `?agent=<id>` its subagent, `?answer=<state>` puts its
 // card or mode in a state (`ANSWERS` there; those that a system dialog comes
 // before are there after a second), `?show=<name>` a state that comes of
-// writing (`SHOWS` there), `?link=reconnecting`, `stopped` or `gone` shows
+// writing (`SHOWS` there) or what lies over a
+// thread (`tasks`, `keys`, `model`, `effort`, `modes`, the list this window
+// must close at once, `lacks` or `tell`), `?link=reconnecting`, `stopped` or `gone` shows
 // the window without a server, and `?still` keeps everything from moving,
 // for a screenshot. What is written is answered, unless `still`: `ask` with
 // an approval, `fail` with a failure. The browser's own question stands in
@@ -62,6 +64,46 @@ const start = new Start(
 render(() => <Window start={start} />, document.getElementById("root")!)
 Object.assign(window, { mock, start })
 
+/** Long enough to draw; no animation frame, as a window that is out of sight gets none. */
+const drawn = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
+const press = (key: string, more: KeyboardEventInit = {}) => void document.body.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }))
+
+/** Waits for the plugin's list with `title`; not for ever, as it may be closed at once. */
+async function listed(app: App, title: string) {
+  for (let i = 0; i < 100; i++, await drawn()) {
+    const float = app.views.floats()[0]
+    if (float?.tree.c?.[0]?.p?.text === title) return float
+  }
+}
+
+/** Opens `what` as the user would, over what is shown. */
+async function lay(app: App, what: string | null) {
+  await drawn()
+  const id = app.session.info?.session_id
+  switch (what) {
+    case "tasks":
+      return press("t", { ctrlKey: true })
+    case "keys":
+      return press("F1")
+    case "lacks":
+      return start.lacking(["claude"])
+    case "tell":
+      app.tells.tell("Copied")
+      // A picture may take longer than it shows.
+      if (asked.has("still")) setInterval(() => app.tells.tell("Copied"), 3000)
+      return
+    case "modes":
+      if (id) mock.openModes(id)
+      return
+    case "model":
+    case "effort": {
+      document.querySelector<HTMLElement>("button.model")?.click()
+      const float = await listed(app, "model")
+      if (float && what === "effort") await app.link.request({ type: "view.event", view: float.view, node: [], event: "key", value: "enter", rev: float.rev })
+    }
+  }
+}
+
 /** Shows what the address asks for. */
 async function show() {
   await start.begin()
@@ -80,6 +122,7 @@ async function show() {
     if (answer !== "early") await sleep(1100)
     ANSWERS[answer](mock, app)
   }
+  if (!state) await lay(app, asked.get("show"))
   if (down === "stopped") mock.stop()
   else if (down) mock.kill()
 }

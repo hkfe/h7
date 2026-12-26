@@ -10,10 +10,11 @@
 
 import type { EventMessage, SessionsChangedMessage, UiMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, Event, Level, SessionInfo } from "../protocol"
+import type { Agent, Event, Level, SessionInfo, Todo } from "../protocol"
 import { Transcript } from "../view/transcript"
 import { AgentTranscripts } from "./agents"
 import type { Card } from "./cards"
+import { atOnce, type Pace } from "./pace"
 import { Page } from "./page"
 import { label, sameFolder, type Threads } from "./threads"
 import { Watch } from "./watch"
@@ -41,6 +42,9 @@ export interface Notice {
   level: Level
 }
 
+/** Events that come many times a second, or a frame with many subagents. */
+const OFTEN = new Set<Event["kind"]>(["agent", "usage"])
+
 /** The most notices kept while no thread shows. */
 const MOST_NOTICES = 20
 
@@ -50,6 +54,8 @@ export class Session {
    * a word that streams in changes is not here: it is in the item.
    */
   readonly watch = new Watch()
+  /** When what draws hears of what comes often; the drawing sets it. */
+  pace: Pace = atOnce
   /** The thread shown, its newest record; none on the home screen. */
   info: SessionInfo | undefined
   /** Its chat; there whenever `info` is. Another object each time the thread is opened. */
@@ -64,6 +70,8 @@ export class Session {
   cards: readonly Card[] = []
   /** The thread's subagents, by their number. */
   agents: readonly Agent[] = []
+  /** Claude's todo list of the main chat, the latest. */
+  todos: readonly Todo[] = []
   /** The subagent whose page is shown in place of the chat. */
   viewing: string | undefined
   turn: Turn = { tokens: 0 }
@@ -251,8 +259,12 @@ export class Session {
   event(message: EventMessage) {
     // While `behind`, the whole thread is on its way again, this event with it.
     if (message.session_id !== this.info?.session_id || this.behind) return
-    if (this.follow(message.event, true)) this.watch.changed()
+    if (!this.follow(message.event, true)) return
+    if (OFTEN.has(message.event.kind)) this.pace(this.late)
+    else this.watch.changed()
   }
+
+  private readonly late = () => this.watch.changed()
 
   /**
    * A piece of the `ui` channel: a notice for this thread shows in its chat;
@@ -317,6 +329,7 @@ export class Session {
     this.problem = old.problem
     this.cards = old.cards
     this.agents = old.agents
+    this.todos = old.todos
     this.viewing = old.viewing
     this.turn = old.turn
     this.context = old.context
@@ -464,6 +477,7 @@ export class Session {
   private empty() {
     this.cards = []
     this.agents = []
+    this.todos = []
     this.context = { used: 0, window: 0 }
     this.cost = 0
     this.agentTranscripts.clear()
@@ -541,6 +555,9 @@ export class Session {
       case "agent":
         this.keepAgent(event.agent)
         return true
+      case "todos":
+        this.todos = event.todos
+        return true
       case "agent_event":
         // Its page hears of it by itself.
         this.agentTranscripts.add(event, live ? this.now() : undefined)
@@ -558,7 +575,7 @@ export class Session {
       // The reply's record is the newest: a replay's older ones say nothing.
       case "status":
         if (!live || !info) return false
-        this.info = { ...info, model: event.model, mode: event.mode, busy: event.busy }
+        this.info = { ...info, model: event.model, mode: event.mode, effort: event.effort, busy: event.busy }
         this.setBusy(event.busy)
         return true
       case "session_updated":
@@ -585,7 +602,8 @@ export class Session {
   }
 
   private keepAgent(agent: Agent) {
-    this.agents = [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
+    const at = this.agents.findIndex((a) => a.id === agent.id)
+    this.agents = at >= 0 && this.agents[at]!.n === agent.n ? this.agents.with(at, agent) : [...this.agents.filter((a) => a.id !== agent.id), agent].sort((a, b) => a.n - b.n)
   }
 
   private setBusy(busy: boolean) {
@@ -596,7 +614,10 @@ export class Session {
 
   /** A transcript: tool output as deltas only from a server that grants `output.delta`, asked on each event (a reconnect may reach another server). */
   private newTranscript(): Transcript {
-    return new Transcript(() => this.link.caps.includes("output.delta"))
+    return new Transcript(
+      () => this.link.caps.includes("output.delta"),
+      (run) => this.pace(run),
+    )
   }
 
   /** Fetches subagent `id`'s whole transcript. */

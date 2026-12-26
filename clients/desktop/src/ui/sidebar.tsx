@@ -4,15 +4,17 @@
 // not work yet are left out.
 //
 // The list is one stop for Tab. In it the arrows, Home and End move and
-// Enter opens; ctrl+b goes to it from anywhere and back, as the TUI's list.
+// Enter opens; ctrl+b (./window.tsx) goes to it from anywhere and back, as
+// the TUI's list.
 
 import { createEffect, createMemo, createSignal, For, Match, on, onCleanup, onMount, Show, Switch } from "solid-js"
 
 import type { App } from "../state/app"
 import { type Line, linesOf, type Mark, moved, nextTick, since, startOf } from "../state/threads"
 import { oneLine } from "../view/unseen"
-import { NEW_THREAD } from "./keys"
+import { listStep, NEW_THREAD } from "./keys"
 import { Key, Logo } from "./marks"
+import { PANEL } from "./panel"
 import { read } from "./watch"
 
 /** What each mark says to a screen reader. */
@@ -32,6 +34,10 @@ export interface SidebarProps {
   chosen: (pressed: boolean) => void
   /** Given a function that puts the keys on the list: on the current row, or where ctrl+b starts. */
   reach: (focus: (on: "current" | "start") => void) => void
+  /** Opens or closes the list of keys. */
+  showKeys: () => void
+  /** It is open. */
+  keysShown: boolean
 }
 
 export function Sidebar(props: SidebarProps) {
@@ -122,23 +128,12 @@ export function Sidebar(props: SidebarProps) {
   }
 
   const onListKey = (event: KeyboardEvent) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-    const steps: Record<string, number> = { ArrowDown: 1, ArrowUp: -1, Home: -Infinity, End: Infinity }
-    const step = steps[event.key]
+    const step = listStep(event)
     if (step === undefined) return
     event.preventDefault()
     event.stopPropagation()
     focus(moved(lines(), stop(), step))
   }
-
-  const onKey = (event: KeyboardEvent) => {
-    if (event.key.toLowerCase() !== "b" || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.defaultPrevented) return
-    event.preventDefault()
-    if (inList()) (document.activeElement as HTMLElement).blur()
-    else focus(startOf(lines()))
-  }
-  onMount(() => window.addEventListener("keydown", onKey))
-  onCleanup(() => window.removeEventListener("keydown", onKey))
 
   /** One line, by its key: the element stays while what it says changes. */
   const Row = (row: { key: string }) => {
@@ -231,7 +226,7 @@ export function Sidebar(props: SidebarProps) {
           <Key name="ctrl+r" />
         </button>
       </div>
-      <nav class="side-list" aria-label="Threads" aria-keyshortcuts="Control+B" ref={list} onKeyDown={onListKey}>
+      <nav class="side-list" aria-label="Threads" aria-keyshortcuts="Control+B Meta+B" ref={list} onKeyDown={onListKey}>
         <For each={lines().map((line) => line.key)}>{(key) => <Row key={key} />}</For>
         <Show when={listed() && lines().length === 0}>
           <p class="quiet">No threads yet</p>
@@ -239,7 +234,10 @@ export function Sidebar(props: SidebarProps) {
       </nav>
       <footer class="side-foot" data-link={status()}>
         <span class="link-dot" role="img" aria-label={status()} />
-        <span>h7-server {version()}</span>
+        <span class="side-version">h7-server {version()}</span>
+        <button type="button" class="key" aria-label="Keys" title="Keys" aria-haspopup="dialog" aria-controls={PANEL} aria-expanded={props.keysShown} onClick={() => props.showKeys()}>
+          ?
+        </button>
       </footer>
     </aside>
   )

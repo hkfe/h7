@@ -17,9 +17,10 @@ import type { Block, Item, ItemOf } from "../view/transcript"
 import { clock, count, dur } from "../view/words"
 import { oneLine, revealed, straight } from "../view/unseen"
 import { Pictures } from "./attachments"
+import { answerOf, copyAndTell, outputOf, over, ROW_CHARS, rowsShown } from "./copy"
 import { foldMessage } from "./heights"
 import { MarkdownView } from "./markdown"
-import { Revealed } from "./marks"
+import { CopyButton, Revealed } from "./marks"
 import { nowEvery, read, tick } from "./watch"
 
 export interface BlockProps {
@@ -30,9 +31,6 @@ export interface BlockProps {
   /** The card each call waits on, by the call's id. */
   asked: ReadonlyMap<string, Card>
 }
-
-/** The most of one row that is drawn; a file on one line may have millions. */
-const ROW_CHARS = 5000
 
 /** One block: an item's row, or a batch of tools, folded into one line or not. */
 export function BlockView(props: BlockProps) {
@@ -120,7 +118,7 @@ function UserRow(props: ItemProps<ItemOf<"user">>) {
       </Show>
       <Pictures pictures={pictures()} />
       <Show when={(rev(), item.context?.length)}>
-        <div class="context">
+        <div class="context" data-copy="line">
           <For each={(rev(), item.context)}>{(source) => <span>{source}</span>}</For>
         </div>
       </Show>
@@ -132,8 +130,12 @@ function AnswerRow(props: ItemProps<ItemOf<"assistant">>) {
   const { app, item } = props
   const rev = tick(item.watch)
   return (
-    <div class="answer">
-      <MarkdownView text={(rev(), item.text)} open={(rev(), !item.done)} openLink={app.native.openLink} />
+    <div class="answer copy-box" role="group" aria-label="Answer">
+      {/* As it was written: its lists, tables and code can be put in any other text. */}
+      <Show when={(rev(), item.done)}>
+        <CopyButton name="Copy answer" copy={() => copyAndTell(app.tells, answerOf(item.text))} />
+      </Show>
+      <MarkdownView text={(rev(), item.text)} open={(rev(), !item.done)} openLink={app.native.openLink} tells={app.tells} />
     </div>
   )
 }
@@ -327,7 +329,20 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
       </Show>
       <Show when={came()?.shown}>{(body) => <BodyView body={body()} />}</Show>
       <Show when={open() ? came()?.open : undefined}>
-        {(body) => <BodyView body={body()} limit={limit()} more={() => page.showMore(item.key)} />}
+        {(body) => (
+          <div class="copy-box">
+            <CopyButton
+              name={body().kind === "diff" ? "Copy diff" : "Copy output"}
+              copy={() => {
+                const { text, cut } = outputOf(tool)
+                copyAndTell(app.tells, text, cut)
+              }}
+            />
+            <div>
+              <BodyView body={body()} limit={limit()} more={() => page.showMore(item.key)} />
+            </div>
+          </div>
+        )}
       </Show>
     </div>
   )
@@ -335,11 +350,7 @@ function ToolRow(props: ItemProps<ItemOf<"tool">>) {
 
 /** The rows under a tool: at most `limit` of them, and `more` to see others. */
 function BodyView(props: { body: Body; limit?: number; more?: () => void }) {
-  const rows = createMemo(() => {
-    const { rows, hiddenAt } = props.body
-    const limit = props.limit ?? rows.length
-    return rows.length <= limit ? rows : hiddenAt === "start" ? rows.slice(-limit) : rows.slice(0, limit)
-  })
+  const rows = createMemo(() => rowsShown(props.body, props.limit))
   const hidden = () => props.body.hidden + props.body.rows.length - rows().length
   const More = () => (
     <Show when={hidden() > 0 && props.more}>
@@ -355,7 +366,7 @@ function BodyView(props: { body: Body; limit?: number; more?: () => void }) {
       <Show when={props.body.hiddenAt === "start"}>
         <More />
       </Show>
-      <div class="body" data-kind={props.body.kind}>
+      <div class="body" data-kind={props.body.kind} data-block="">
         <For each={rows()}>{(row) => <BodyRow row={row} />}</For>
       </div>
       <Show when={props.body.hiddenAt === "end"}>
@@ -370,7 +381,7 @@ const SIGNS = { "+": "add", "-": "del", " ": undefined } as const
 /** `whole`: for a card, where all of it shows, and what draws as nothing too. */
 export function BodyRow(props: { row: Row; whole?: boolean }) {
   const { row } = props
-  const over = props.whole ? 0 : row.text.length - ROW_CHARS
+  const more = props.whole ? undefined : over(row)
   return (
     <div class="row" data-sign={row.sign && SIGNS[row.sign]} data-cut={row.cut ?? (row.note ? "note" : undefined)}>
       <span class="row-n" data-copy="none" aria-hidden="true">
@@ -380,10 +391,10 @@ export function BodyRow(props: { row: Row; whole?: boolean }) {
         {row.sign === " " ? undefined : row.sign}
       </span>
       <span class="row-text" data-copy="pre">
-        {props.whole ? <Revealed text={row.text} /> : over > 0 ? row.text.slice(0, ROW_CHARS) : row.text}
+        {props.whole ? <Revealed text={row.text} /> : more ? row.text.slice(0, ROW_CHARS) : row.text}
       </span>
-      <Show when={over > 0}>
-        <span class="row-over">{`… ${count(over, "more character")}`}</span>
+      <Show when={more}>
+        <span class="row-over">{more}</span>
       </Show>
     </div>
   )

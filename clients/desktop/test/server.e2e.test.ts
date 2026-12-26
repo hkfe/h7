@@ -18,7 +18,9 @@ import { pictured } from "../src/state/attachments"
 import { ANSWER, smoke, SMOKE_MESSAGE, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
 import { agentOutcome, callState, launched, pendingCalls } from "../src/state/calls"
 import { type Approval, approvalOptions, type Asking } from "../src/state/cards"
+import { MODEL_FLOAT, pickModel } from "../src/state/models"
 import type { Target } from "../src/state/session"
+import { taskList } from "../src/state/tasks"
 import { type Drawn, draw } from "../src/view/node"
 import type { Item, Transcript } from "../src/view/transcript"
 import { noNative } from "./mock"
@@ -652,6 +654,97 @@ staged("switching threads and back misses nothing, and a thread closed elsewhere
   expect(app.session.page).toBeUndefined()
   expect(app.session.problem).toBeTruthy()
   expect(app.threads.get(id)).toBeUndefined()
+})
+
+/** The models plugin's list in this window, its title and its rows' ids; none while it is closed. */
+function list(app: App) {
+  const view = app.views.floats().find((v) => v.view.startsWith(MODEL_FLOAT))
+  const [title, rows] = view?.tree.c ?? []
+  if (!view) return undefined
+  const ids = (rows?.p?.items as { id: string }[]).map((item) => item.id)
+  return { title: title?.p?.text, ids, selected: rows?.p?.selected }
+}
+
+staged("the model and the effort are chosen from the models plugin's list, and every window and a later one has them", async (stage) => {
+  const { id } = await playing(stage, "text.jsonl")
+  const app = await stage.window()
+  const other = await stage.window()
+  await show(app, id)
+  await show(other, id)
+  await pickModel(app)
+  await until(() => list(app)?.title === "model", "the models")
+  expect(list(app)!.ids).toEqual(expect.arrayContaining(["default", "opus", "sonnet"]))
+  // Only the window that asked has it.
+  expect(list(other)).toBeUndefined()
+
+  await app.models.choose("sonnet")
+  await until(() => list(app)?.title === "effort", "the efforts")
+  await until(() => app.session.info?.model === "sonnet" && other.session.info?.model === "sonnet", "the model, in both windows")
+  expect(list(app)!.ids).toContain("high")
+  await app.models.choose("high")
+  await until(() => list(app) === undefined && other.session.info?.effort === "high" && app.session.info?.effort === "high", "the effort, in both windows")
+  await until(() => app.tells.now !== undefined, "what the plugin says of it")
+  expect(app.tells.now?.text).toContain("effort high")
+  expect(other.tells.now).toBeUndefined()
+  await until(() => statusText(app) === "sonnet high", "the status bar")
+
+  const late = await stage.window()
+  await show(late, id)
+  expect(late.session.info).toMatchObject({ model: "sonnet", effort: "high", mode: "default" })
+  // The list opens on what is set.
+  await pickModel(late)
+  await until(() => list(late)?.selected === "sonnet", "the list, on the model it has")
+})
+
+staged("the list of modes has the model list's id: the window closes it and the mode stays", async (stage) => {
+  const { id } = await playing(stage, "text.jsonl")
+  const app = await stage.window()
+  await show(app, id)
+  // The Rust core refuses this one; here nothing stands between.
+  await app.link.request({ type: "command.run", session_id: id, cwd: stage.cwd, name: "mode", args: "" })
+  await until(() => app.tells.now !== undefined && list(app) === undefined, "the window to close it")
+  expect(app.session.info?.mode).toBe("default")
+  // The next one is the model's again.
+  await pickModel(app)
+  await until(() => list(app)?.title === "model", "the models")
+})
+
+staged("the tasks and what a subagent did are the same live and in a window that comes late", async (stage) => {
+  const { id, send, approve } = await playing(stage, "subagents.jsonl")
+  const live = await stage.window()
+  await show(live, id)
+  const tasks = (app: App) => {
+    const { rows, done, all } = taskList(app.session.todos, app.session.agents)
+    return { done, all, rows: rows.map((row) => (row.kind === "agent" ? `${row.mark} ${row.agent.name}` : row.kind === "todo" ? `${row.status} ${row.text}` : row.kind)) }
+  }
+  expect(tasks(live)).toEqual({ done: 0, all: 0, rows: [] })
+  await send("audit it")
+  await until(() => live.session.cards.length === 1 && live.session.agents[0]?.state === "waiting", "the subagent's approval")
+  const waiting = { done: 0, all: 2, rows: ["in_progress Auditing the auth module", "needs audit the auth module", "pending write the release notes"] }
+  expect(tasks(live)).toEqual(waiting)
+  const late = await stage.window()
+  await show(late, id)
+  expect(tasks(late)).toEqual(waiting)
+  expect(late.session.agents[0]!.todos.map((todo) => todo.status)).toEqual(["completed", "in_progress", "pending"])
+
+  await approve(live.session.cards[0]!.requestId)
+  await until(() => [live, late].every((app) => !busy(app) && app.session.agents[0]?.state === "done"), "the end of the turn")
+  const after = await stage.window()
+  await show(after, id)
+  for (const app of [live, late, after]) {
+    const [agent] = app.session.agents
+    // Its own todos and the calls it made, not the main chat's.
+    expect(agent).toMatchObject({ n: 1, state: "done", tools: 2 })
+    expect(agent!.result).toMatch(/^The auth module is fine[^\n]*$/)
+    expect(agent!.tokens).toBeGreaterThan(0)
+    expect(agent).toEqual(live.session.agents[0]!)
+    expect(tasks(app)).toEqual({ ...waiting, rows: waiting.rows.with(1, "done audit the auth module") })
+    app.session.view(agent!.id)
+  }
+  const own = (app: App) => app.session.agentPage(live.session.agents[0]!.id)?.transcript
+  await until(() => [live, late, after].every((app) => (own(app)?.items.length ?? 0) > 0), "the subagent's page")
+  expect(plainly(own(after)!)).toEqual(plainly(own(live)!))
+  expect(plainly(own(late)!)).toEqual(plainly(own(live)!))
 })
 
 // Writing. What the user does goes through the composer, as in the page.

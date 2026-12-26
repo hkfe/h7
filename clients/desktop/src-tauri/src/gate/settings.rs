@@ -59,6 +59,21 @@ pub(super) fn mode(mode: &str, thread: &str, folder: &str) -> Ruling {
     }))
 }
 
+/// Whether `id` names a permission mode that no list of models or efforts
+/// may have (`default` they have too). The models plugin finds a choice by
+/// its id in any case.
+pub(super) fn is_mode(id: &str) -> bool {
+    [
+        "acceptEdits",
+        "auto",
+        "bypassPermissions",
+        "dontAsk",
+        "plan",
+    ]
+    .iter()
+    .any(|mode| id.eq_ignore_ascii_case(mode))
+}
+
 /// `command.run`, by the command's exact name. Those here are of H7's own
 /// plugins, each read for what it does and what its arguments reach. Left
 /// out on purpose:

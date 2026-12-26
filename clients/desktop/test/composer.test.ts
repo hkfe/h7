@@ -893,14 +893,3 @@ test("what is said goes when the user writes, and one word takes the place of an
   expect(shown(app)).toBe("")
 })
 
-test("a plugin's toast is a few words in one line, and takes the place of no error", async () => {
-  const { app } = await world()
-  app.composer.toast(`pinned\u202e\nyes ${"x".repeat(20_000)}`)
-  expect(said(app)).toStartWith("pinned yes xxx")
-  expect(said(app)).toHaveLength(301)
-  app.composer.toast("renamed")
-  expect(app.composer.said).toEqual({ text: "renamed", level: "info" })
-  app.composer.say("A message was not sent", "error")
-  app.composer.toast("hello")
-  expect(said(app)).toBe("A message was not sent")
-})

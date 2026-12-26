@@ -28,8 +28,8 @@ function openError(error: unknown): OpenError {
   return new OpenError(KINDS.has(kind) ? (kind as OpenErrorKind) : "failed", said(error))
 }
 
-/** Reaches h7-server through the Rust core; `start`: starts it when none listens. */
-export function tauriTransport(start: boolean): OpenTransport {
+/** Reaches h7-server through the Rust core; `start`: starts it when none listens, and `lacking` hears which programs that server will not find. */
+export function tauriTransport(start: boolean, lacking: (programs: string[]) => void = () => {}): OpenTransport {
   return async (declared, handlers) => {
     /** What came before the caller has gone on; undefined once it has. */
     let held: FromCore[] | undefined = []
@@ -45,14 +45,15 @@ export function tauriTransport(start: boolean): OpenTransport {
       handlers.closed(piece.error == null ? undefined : new Error(piece.error))
     }
     const onMessage = new Channel<FromCore>(take)
-    let opened: { link: number; hello: HelloOk }
+    let opened: { link: number; hello: HelloOk; lacks?: string[] }
     try {
       opened = await invoke("link_open", { start, declared, onMessage })
     } catch (error) {
       over = true
       throw openError(error)
     }
-    const { link, hello } = opened
+    const { link, hello, lacks } = opened
+    if (lacks) lacking(lacks)
     // Unanswered, the link would stay silent for good: one that cannot answer ends.
     caughtUp = () => void invoke("link_caught_up", { link }).catch(fail)
     // Closing a link that is gone already is not news.

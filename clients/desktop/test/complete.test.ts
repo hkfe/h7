@@ -155,7 +155,8 @@ test("H7's other commands stay here with why, and never go to Claude as words", 
     expect(routeOf(`/${name} x`, [command(name, "script")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })
   }
   expect(routeOf("/rename", LIST)).toEqual({ kind: "refused", why: "Write the new name after /rename" })
-  expect(routeOf("/model", LIST)).toMatchObject({ kind: "refused" })
+  // Alone it opens the list (sends.ts).
+  expect(routeOf("/model", LIST)).toEqual({ kind: "run", name: "model", args: "" })
   expect(routeOf("/model opus high", LIST)).toEqual({ kind: "run", name: "model", args: "opus high" })
 })
 

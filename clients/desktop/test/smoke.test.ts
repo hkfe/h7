@@ -2,8 +2,9 @@
 
 import { expect, test } from "bun:test"
 
-import { ANSWER, smoke, SMOKE_CHAT, SMOKE_MESSAGE, type SmokeOptions, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
+import { ANSWER, COPIED, smoke, SMOKE_CHAT, SMOKE_MESSAGE, type SmokeHands, type SmokeOptions, STATUS_SEGMENT, WRITTEN } from "../src/smoke"
 import type { App } from "../src/state/app"
+import { Tells } from "../src/state/tells"
 
 /** What of the app the smoke run looks at. */
 type Fake = FakeApp & {
@@ -142,6 +143,73 @@ test("it tells a segment never mounted from one not drawn and one drawn empty", 
 test("a font that does not load fails it, with the reason", async () => {
   const result = await run({ app: as(fakeApp()), text: () => "opus", font: () => Promise.reject(new Error("no Geist")) })
   expect(result).toEqual({ ok: false, detail: "a font did not load: no Geist" })
+})
+
+/** A window that does what the real one does; `broken` leaves one thing out. */
+function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean } = {}) {
+  const { broken, seen = true } = options
+  let dialog: string | undefined
+  let notice: string | undefined
+  const tells = new Tells()
+  const models = { float: undefined as object | undefined }
+  let width = 1200
+  let at: "chat" | "dialog" | "nowhere" = "chat"
+  const app = Object.assign(fakeApp(), {
+    tells,
+    native: { zoom: async (percent: number) => void (broken !== "size" && (width = (1200 * 100) / percent)) },
+    models,
+    session: { problem: undefined, info: undefined, page: { transcript: { items: [], notice: (text: string) => void (notice = text) } } },
+  })
+  const hands: SmokeHands = {
+    press: (key, ctrl) => {
+      if (key === "t" && ctrl && broken !== "tasks") [dialog, at] = ["Tasks No plan yet", "dialog"]
+      if (key === "F1") [dialog, at] = ["Keys", "dialog"]
+      if (key !== "Escape" || broken === "esc" || (broken === "outside" && at === "nowhere")) return
+      dialog = models.float = undefined
+      at = broken === "focus" ? "nowhere" : "chat"
+    },
+    leave: () => void (at = "nowhere"),
+    inChat: () => at === "chat",
+    click: () => {
+      if (broken === "button") return false
+      if (options.models) tells.tell(options.models)
+      else if (broken !== "list") [dialog, models.float] = ["model 1. default 2. opus", {}]
+      return true
+    },
+    copy: () => (broken === "copy" ? `1${notice}` : notice),
+    width: () => width,
+    seen: () => seen,
+  }
+  const drawn = page(app as unknown as Fake)
+  const text = (selector: string) => (selector === ".notice" ? notice : selector === '[role="dialog"]' ? dialog : drawn(selector))
+  return run({ app: as(app), text, hands }).finally(() => tells.clear())
+}
+
+test("it opens and closes the panels, copies a line and lists the models", async () => {
+  expect(await handled()).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, status segment "opus", copy works, models listed, reply "pong"' })
+  // A window nobody can see draws no new line.
+  expect((await handled({ seen: false })).detail).toEndWith("copy not tried in a hidden window, models listed, reply \"pong\"")
+})
+
+test("a list of models that does not come fails it, with the reason", async () => {
+  const failed = "Could not list the models: no such thread"
+  expect(await handled({ models: failed })).toEqual({ ok: false, detail: failed })
+})
+
+test("each thing that does not work in the window fails it, by name", async () => {
+  const fails = async (broken: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list") => {
+    const { ok, detail } = await handled({ broken })
+    expect(ok).toBe(false)
+    return detail
+  }
+  expect(await fails("tasks")).toBe('the panel "Tasks" did not open')
+  expect(await fails("esc")).toBe('Esc did not close the panel "Tasks"')
+  expect(await fails("outside")).toBe('Esc did not close the panel "Keys"')
+  expect(await fails("focus")).toBe('the keys did not go back to the chat from the panel "Tasks"')
+  expect(await fails("copy")).toBe(`a copy gave ${JSON.stringify(`1${COPIED}`)}`)
+  expect(await fails("size")).toBe("the text did not change its size")
+  expect(await fails("button")).toBe("no button for the model")
+  expect(await fails("list")).toBe("the list of models did not open")
 })
 
 test("without a folder made for it nothing is written", async () => {

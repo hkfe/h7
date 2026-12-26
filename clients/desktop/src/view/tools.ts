@@ -149,8 +149,8 @@ export function stripAnsi(t: string): string {
 /** Control characters but tab and newline, and the bidi controls that reorder what follows. */
 const CONTROLS = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g
 
-/** Text safe to draw: no escapes, no control characters. */
-const clean = (text: string) => stripAnsi(text).replace(CONTROLS, "")
+/** Text safe to draw and to copy: no escapes, no control characters. */
+export const clean = (text: string): string => stripAnsi(text).replace(CONTROLS, "")
 
 /** At most `max` characters, with `…` when cut. */
 export function cutTo(text: string, max: number): string {

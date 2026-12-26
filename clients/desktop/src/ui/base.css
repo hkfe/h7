@@ -235,7 +235,7 @@ button.key:disabled {
 
 /* With no server what the sidebar says may be old. */
 .window:not([data-link="connected"]) .side-list {
-  opacity: 0.75;
+  opacity: 0.9;
 }
 
 .window:not([data-link="connected"]) .side-list .mark::before {

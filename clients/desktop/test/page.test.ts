@@ -437,3 +437,21 @@ test("a menu opened in one thread does not set the mode of the next", async () =
   await w.open("s2")
   expect(w.has(".menu")).toBe(false)
 })
+
+test("under the tasks, the keys and the list of models a card hears nothing, and waits again once they close", async () => {
+  const w = await on([bash("r1")])
+  for (const open of ["t", "/"]) {
+    w.press(open, { ctrlKey: true })
+    expect(w.has('[role="dialog"]')).toBe(true)
+    for (const key of ["y", "1", "n"]) w.press(key)
+    w.press("Escape")
+    expect(w.has('[role="dialog"]')).toBe(false)
+    // Meant for what has just closed.
+    w.press("y")
+    expect(await w.sent()).toEqual([])
+    expect(w.has(".card textarea")).toBe(false)
+    w.pass()
+  }
+  w.press("y")
+  expect(await w.sent()).toHaveLength(1)
+})

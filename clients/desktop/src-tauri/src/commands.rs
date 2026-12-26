@@ -1,11 +1,12 @@
 //! The commands the page may call (build.rs and capabilities/main.json
 //! list them too). Which requests it may send with them is `gate`'s.
 
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Serialize;
-use tauri::State;
 use tauri::ipc::{Channel, InvokeResponseBody};
+use tauri::{State, WebviewWindow};
 use tokio::sync::oneshot;
 
 use crate::address::Address;
@@ -27,6 +28,10 @@ pub struct AppInfo {
 pub struct Opened {
     link: u32,
     hello: HelloOk,
+    /// The programs that a server started just now will not find; left out
+    /// if this call started none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lacks: Option<Vec<&'static str>>,
 }
 
 /// The page a link's messages go to: the channel it opened the link with.
@@ -85,28 +90,34 @@ pub async fn link_open(
     declared: Declared,
     on_message: Channel<InvokeResponseBody>,
 ) -> Result<Opened, OpenError> {
-    let page_load = links.page_load();
-    let address =
-        Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
-    let client = if start {
-        let server = || {
-            let path = start::server_path(&address.home)?;
-            Ok(start::command(&path, &address.home))
-        };
-        start::connect_or_start(&address, server, start::START_TIMEOUT).await?
-    } else {
-        start::connect(&address).await?
-    };
-    let again = || start::connect(&address);
-    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
     let page = WebPage {
         channel: on_message,
         tell: Mutex::new(None),
     };
+    open(&links, start, declared, page).await
+}
+
+/// `link_open` without the window, as a test calls it.
+pub async fn open(
+    links: &Arc<Links>,
+    start: bool,
+    declared: Declared,
+    page: impl Page,
+) -> Result<Opened, OpenError> {
+    let page_load = links.page_load();
+    let address =
+        Address::find().map_err(|e| OpenError::failed(format!("cannot use the H7 home: {e}")))?;
+    let (client, lacks) = if start {
+        start::connect_or_launch(&address).await?
+    } else {
+        (start::connect(&address).await?, None)
+    };
+    let again = || start::connect(&address);
+    let (client, hello) = bridge::hello(client, &address, declared, again).await?;
     let link = links
         .add(page_load, client, page)
         .ok_or_else(|| OpenError::failed("the page that asked for the link is gone"))?;
-    Ok(Opened { link, hello })
+    Ok(Opened { link, hello, lacks })
 }
 
 // Not async: Tauri runs such a command where it arrives, one after the
@@ -179,11 +190,44 @@ pub async fn open_link(links: State<'_, Arc<Links>>, url: String) -> Result<(), 
         .map_err(OpenError::failed)
 }
 
+/// The sizes the page may ask for, in percent. At the largest, the smallest
+/// window still has room for a thread; at the smallest, a card can be read.
+const SIZES: RangeInclusive<u32> = 80..=200;
+
+/// `percent` as the window takes it, if the page may ask for it.
+fn factor(percent: u32) -> Result<f64, OpenError> {
+    if !SIZES.contains(&percent) {
+        return Err(OpenError::failed("not a size the app has"));
+    }
+    Ok(f64::from(percent) / 100.0)
+}
+
+/// Shows the page larger or smaller, for whoever needs larger text.
+#[tauri::command]
+pub fn zoom(window: WebviewWindow, percent: u32) -> Result<(), OpenError> {
+    (window.set_zoom(factor(percent)?)).map_err(|e| OpenError::failed(e.to_string()))
+}
+
 /// The page's report under `--smoke`; does nothing otherwise.
 #[tauri::command]
 pub fn smoke_done(smoke: State<'_, Smoke>, ok: bool, detail: String) {
     if smoke.0 {
         say(&detail);
         std::process::exit(if ok { 0 } else { 1 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_page_gets_only_the_sizes_the_app_has() {
+        for (percent, size) in [(80, 0.8), (100, 1.0), (200, 2.0)] {
+            assert_eq!(factor(percent), Ok(size));
+        }
+        for percent in [0, 79, 201, u32::MAX] {
+            assert!(factor(percent).is_err(), "{percent}");
+        }
     }
 }

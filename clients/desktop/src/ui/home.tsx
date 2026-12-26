@@ -36,7 +36,8 @@ export function Home(props: { app: App; pickChat: () => void }) {
   }
 
   const onKey = (event: KeyboardEvent) => {
-    const at = event.defaultPrevented ? undefined : recentAt(event, composer.draft.text !== "")
+    // As in the TUI, not once something is written.
+    const at = event.defaultPrevented || composer.draft.text !== "" ? undefined : recentAt(event)
     if (at === undefined) return
     event.preventDefault()
     open(at)

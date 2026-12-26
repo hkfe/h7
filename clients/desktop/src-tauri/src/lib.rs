@@ -11,4 +11,5 @@ pub mod drafts;
 pub mod error;
 pub mod files;
 pub mod gate;
+mod search_path;
 pub mod start;

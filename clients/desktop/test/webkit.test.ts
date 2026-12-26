@@ -289,20 +289,20 @@ if (process.platform === "darwin") {
     expect(seen).toEqual({ opened: true, typed: [true, true, false, false], card: false })
   })
 
-  page("on the home screen option and a digit type; cmd and a digit open a recent chat while nothing is written", async () => {
+  page("on the home screen option and a digit type; with cmd too they open a recent chat while nothing is written", async () => {
     const seen = await inPage("", async ({ start, box, type, key, count, $ }) => {
       box().focus()
       const hint = $(".recent header .key").textContent
       const opens = count("session.open")
       const taken = [await key("@", { code: "Digit2", altKey: true })]
       await type("look at ")
-      taken.push(await key("@", { code: "Digit2", altKey: true }), await key("2", { code: "Digit2", metaKey: true }))
+      taken.push(await key("@", { code: "Digit2", altKey: true }), await key("2", { code: "Digit2", altKey: true, metaKey: true }))
       const none = count("session.open") - opens
       start.app!.composer.put({ text: "", chips: [] })
-      taken.push(await key("2", { code: "Digit2", metaKey: true }))
+      taken.push(await key("2", { code: "Digit2", altKey: true, metaKey: true }))
       return { taken, none, one: count("session.open") - opens, hint }
     })
-    expect(seen).toMatchObject({ taken: [false, false, false, true], none: 0, one: 1, hint: expect.stringMatching(/^cmd\+1/) })
+    expect(seen).toMatchObject({ taken: [false, false, false, true], none: 0, one: 1, hint: expect.stringMatching(/^cmd\+alt\+1/) })
   })
 
   page("the folder cannot be changed while the first message is looked at", async () => {

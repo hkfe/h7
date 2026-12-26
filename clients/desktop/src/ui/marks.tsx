@@ -9,9 +9,25 @@ export function Key(props: { name: string }) {
   return <kbd class="key">{props.name}</kbd>
 }
 
-/** Text with what does not show drawn as escapes; `exact`: a command or a path (see `reveal`). */
+/**
+ * Text with what does not show drawn as escapes; `exact`: a command or a
+ * path (see `reveal`). `data-was`: what a copy gives in place of one (./copy.ts).
+ */
 export function Revealed(props: { text: string; exact?: boolean }) {
-  return <For each={reveal(props.text, props.exact)}>{(piece) => (piece.escape ? <span class="escape">{piece.text}</span> : piece.text)}</For>
+  return <For each={reveal(props.text, props.exact)}>{(piece) => (piece.escape ? <span class="escape" data-was={piece.was}>{piece.text}</span> : piece.text)}</For>
+}
+
+/** A copy button, in the corner of the `.copy-box` it is the first part of. It shows with the pointer over that, or the focus on it. */
+export function CopyButton(props: { name: string; copy: () => void }) {
+  return (
+    <div class="copy-at" data-copy="none">
+      <button type="button" class="copy" aria-label={props.name} title={props.name} onClick={() => props.copy()}>
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
+          <path d="M4.5 4.5h7v7h-7zM9.5 4.5v-2h-7v7h2" />
+        </svg>
+      </button>
+    </div>
+  )
 }
 
 /** The mark's squares, a row of the 13 by 8 grid at a time: `h`, then `7`, each its own colour from top to bottom. */

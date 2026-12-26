@@ -62,7 +62,7 @@ test("two tries at once are one", async () => {
 
 test("trying again keeps the thread in sight until the server is back, then opens it again", async () => {
   const mock = new MockServer()
-  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }])
+  const id = mock.thread({ title: "one", chat_id: "c1" }, [{ kind: "user", text: "hello" }, { kind: "todos", todos: [{ content: "Read", status: "pending" }] }])
   const s = on(mock)
   await s.begin()
   await s.app!.session.open({ session_id: id, chat_id: "c1", cwd: "/work/demo", title: "one" })
@@ -82,10 +82,15 @@ test("trying again keeps the thread in sight until the server is back, then open
 
   mock.start()
   const pages = new Set<unknown>()
-  s.watch.on(() => pages.add(s.app!.session.page))
+  const plans = new Set<number>()
+  s.watch.on(() => {
+    pages.add(s.app!.session.page)
+    plans.add(s.app!.session.todos.length)
+  })
   await s.begin()
-  // It never left the screen.
+  // It never left the screen, nor did its tasks.
   expect([...pages]).toEqual([page])
+  expect([...plans]).toEqual([1])
   expect(s.app).not.toBe(first)
   expect(s.app!.session.info?.chat_id).toBe("c1")
   const again = s.app!.session.page!

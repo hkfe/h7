@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 
-import { copied, type Node } from "../src/ui/copy"
+import { choices, copied, menuAt, type Node } from "../src/ui/copy"
 
 type Child = Node | string
 
 const text = (value: string): Node => ({ nodeType: 3, nodeName: "#text", nodeValue: value, childNodes: [] })
+const was = (of: string): Node => ({ nodeType: 1, nodeName: "SPAN", nodeValue: null, childNodes: [text("<U+....>")], getAttribute: (key) => (key === "data-was" ? of : null) })
 function el(name: string, copy: string | undefined, ...children: Child[]): Node {
   return {
     nodeType: 1,
@@ -48,10 +49,38 @@ describe("what a selection copies", () => {
     expect(copied(div(p("see"), el("pre", undefined, el("code", undefined, "x\n  y\n")), p("end")))).toBe("see\n\nx\n  y\n\nend")
   })
 
+  test("an ordered list has its numbers", () => {
+    const item = (n: string, said: string): Node => ({ ...el("li", undefined, said), getAttribute: (key) => (key === "data-n" ? n : null) })
+    expect(copied(el("ol", undefined, item("9", "nine"), item("10", "ten")))).toBe("9. nine\n10. ten")
+  })
+
+  test("what was written out is as it was, white space at the end too", () => {
+    expect(copied(el("pre", undefined, "rm", was("\u202e"), " x", was("\t"), "y", was("  ")))).toBe("rm\u202e x\ty  ")
+    expect(copied(div("a ", was("\u200b"), " b  "))).toBe("a \u200b b")
+    expect(copied(div(el("div", "line", el("span", undefined, "Run"), el("bdi", undefined, "a", was("\t"))), p("next")))).toBe("Run a\t\n\nnext")
+    expect(copied(div(el("div", "line", el("span", undefined, "Run"), el("bdi", undefined, "a", was(" ")))))).toBe("Run a ")
+  })
+
   test("ten thousand rows take no time", () => {
     const start = performance.now()
     const all = copied(div(...Array.from({ length: 10_000 }, (_, i) => row(String(i), "+", `line ${i}`))))
     expect(all.split("\n")).toHaveLength(10_000)
     expect(performance.now() - start).toBeLessThan(1000)
+  })
+})
+
+describe("the context menu", () => {
+  test("it offers what works where it was asked for, and nothing where nothing does", () => {
+    expect(choices({ selected: true, url: "https://x.dev", chat: true })).toEqual(["copy", "link", "all"])
+    expect(choices({ selected: false, chat: true })).toEqual(["all"])
+    expect(choices({ selected: true, chat: false })).toEqual(["copy"])
+    expect(choices({ selected: false, chat: false })).toEqual([])
+  })
+
+  test("it stays in the window", () => {
+    expect(menuAt(100, 160, 800)).toBe(100)
+    expect(menuAt(700, 160, 800)).toBe(540)
+    expect(menuAt(20, 160, 100)).toBe(0)
+    expect(menuAt(900, 160, 800)).toBe(640)
   })
 })

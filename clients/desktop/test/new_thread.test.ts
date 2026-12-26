@@ -10,7 +10,7 @@ import { Client } from "../src/connection/client"
 import { Link } from "../src/connection/link"
 import type { Native } from "../src/connection/native"
 import { App } from "../src/state/app"
-import { type Pressed, recentAt, recentName, startsThread, stepped } from "../src/ui/keys"
+import { type Pressed, recentAt, recentName, windowKey, stepped } from "../src/ui/keys"
 import { waitFor } from "./helpers"
 import { MockServer, noNative } from "./mock"
 import { socketTransport } from "./socket"
@@ -275,33 +275,28 @@ test("the home screen lists the chats of the folder chosen", async () => {
   expect(app.threads.recent()).toMatchObject({ inFolder: true, chats: [{ id: "b" }] })
 })
 
-test("cmd+n on a Mac, ctrl+shift+n elsewhere; ctrl+n is nobody's here", () => {
+test("cmd+n on a Mac and ctrl+shift+n elsewhere start a thread, also while something is written; ctrl+n does not", () => {
   const press = (more: Partial<Pressed> = {}): Pressed => ({ key: "n", ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
-  expect(startsThread(press({ metaKey: true }), true)).toBe(true)
-  expect(startsThread(press({ metaKey: true }), false)).toBe(false)
-  expect(startsThread(press({ key: "N", ctrlKey: true, shiftKey: true }), false)).toBe(true)
-  expect(startsThread(press({ key: "N", ctrlKey: true, shiftKey: true }), true)).toBe(false)
-  for (const mac of [true, false]) {
-    expect(startsThread(press(), mac)).toBe(false)
-    expect(startsThread(press({ ctrlKey: true }), mac)).toBe(false)
-    expect(startsThread(press({ metaKey: mac, ctrlKey: !mac, shiftKey: !mac, isComposing: true }), mac)).toBe(false)
-    expect(startsThread(press({ metaKey: mac, ctrlKey: !mac, shiftKey: !mac, altKey: true }), mac)).toBe(false)
+  for (const typing of [true, false]) {
+    const does = (more: Partial<Pressed>) => windowKey(press(more), false, typing)
+    expect([does({ metaKey: true }), does({ key: "N", ctrlKey: true, shiftKey: true })]).toEqual(["new-thread", "new-thread"])
+    expect(does({ ctrlKey: true })).toBe("waiting")
+    for (const more of [{}, { metaKey: true, isComposing: true }, { metaKey: true, altKey: true }, { metaKey: true, ctrlKey: true }]) expect(does(more)).toBeUndefined()
   }
 })
 
-test("alt and a digit open a recent chat, cmd on a Mac, where option types # and @; neither once something is written", () => {
-  const key = (code: string, more: Partial<Pressed> = {}) => ({ code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
-  expect(recentAt(key("Digit2", { altKey: true }), false, false)).toBe(1)
-  expect(recentAt(key("Digit2", { altKey: true }), false, true)).toBeUndefined()
-  expect(recentAt(key("Digit4", { metaKey: true }), false, true)).toBe(3)
-  expect(recentAt(key("Digit4", { metaKey: true }), false, false)).toBeUndefined()
-  expect(recentAt(key("Digit2", { altKey: true }), true, false)).toBeUndefined()
-  expect(recentAt(key("Digit2", { metaKey: true }), true, true)).toBeUndefined()
+test("alt and a digit open a recent chat, with cmd too on a Mac, where option types # and @", () => {
+  const key = (code: string, more: Partial<Pressed> = {}): Pressed => ({ key: "", code, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false, ...more })
+  expect(recentAt(key("Digit2", { altKey: true }), false)).toBe(1)
+  expect(recentAt(key("Digit2", { altKey: true }), true)).toBeUndefined()
+  expect(recentAt(key("Digit4", { altKey: true, metaKey: true }), true)).toBe(3)
+  expect(recentAt(key("Digit4", { altKey: true, metaKey: true }), false)).toBeUndefined()
   for (const mac of [true, false]) {
-    for (const more of [{}, { altKey: true, ctrlKey: true }, { altKey: true, metaKey: true }, { metaKey: true, shiftKey: true }]) expect(recentAt(key("Digit1", more), false, mac)).toBeUndefined()
-    expect(recentAt(key("Digit5", { altKey: true, metaKey: false }), false, mac)).toBeUndefined()
+    // cmd or ctrl alone is a thread by its place.
+    for (const more of [{}, { metaKey: true }, { ctrlKey: true }, { altKey: true, ctrlKey: true }]) expect(recentAt(key("Digit1", more), mac)).toBeUndefined()
+    expect(recentAt(key("Digit5", { altKey: true, metaKey: mac }), mac)).toBeUndefined()
   }
-  expect([recentName(1, false), recentName(3, false), recentName(4, true)]).toEqual(["alt+1", "alt+1-3", "cmd+1-4"])
+  expect([recentName(1, false), recentName(3, false), recentName(4, true)]).toEqual(["alt+1", "alt+1-3", "cmd+alt+1-4"])
 })
 
 test("the arrows go round the folder menu, Home and End to its ends", () => {

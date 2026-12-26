@@ -87,6 +87,8 @@ export class Element extends Node {
   readonly style = Object.assign(Object.create({ setProperty() {}, removeProperty() {} }), {}) as Record<string, string>
   value = ""
   scrollTop = 0
+  readonly isContentEditable = false
+  readonly type = ""
   selectionEnd = 0
   readonly scrollHeight = 0
   readonly clientHeight = 0
@@ -226,6 +228,9 @@ const noWatch = class {
   disconnect() {}
 }
 
+/** What `instanceof` a kind of element asks. */
+const tagged = (tag: string) => ({ [Symbol.hasInstance]: (one: unknown) => one instanceof Element && one.tag === tag })
+
 /** Puts `Page` where the components look for the browser's; the function returned puts back what was there. */
 function browser(narrow: boolean): () => void {
   page = new Page()
@@ -238,6 +243,8 @@ function browser(narrow: boolean): () => void {
     Node,
     Element,
     HTMLElement: Element,
+    HTMLInputElement: tagged("input"),
+    HTMLTextAreaElement: tagged("textarea"),
     ResizeObserver: noWatch,
     matchMedia: () => media,
     requestAnimationFrame: (run: () => void) => setTimeout(run, 0),

@@ -2,8 +2,8 @@
 // of it, for the tests and `npm run dev:mock`. Never part of the app. It is
 // the TUI's mock/server.ts with only what the page uses: threads, chats,
 // opening, live events, subagents and segments, messages with their queue,
-// stops and H7's commands, and the answers to what waits (./mock_gate.ts has
-// the core's rules for those). A message starts a turn that runs until the
+// stops and H7's commands, the models plugin's list, and the answers to what
+// waits (./mock_gate.ts has the core's rules for those). A message starts a turn that runs until the
 // test or the scene ends it (`reply`), as Claude would.
 //
 // It uses nothing of Bun or Node: dev:mock runs it inside the browser.
@@ -44,6 +44,7 @@ const FORWARDED = new Set<string>([
   "session.answer",
   "session.set_mode",
   "ui.reply",
+  "view.event",
 ])
 
 /** Those that are about a thread this connection opened, and nothing else. */
@@ -102,6 +103,43 @@ export const COMMANDS: readonly Command[] = [
   { name: "claude:model", description: "Set the AI model for Claude Code", source: "claude", runs: true, sends: "model" },
 ]
 
+/** What the models plugin offers for a Claude thread, as h7-server 0.5 mounts it. */
+const MODELS: Choice[] = [
+  { id: "default", about: "The agent's own default" },
+  { id: "opus", about: "The most capable, for complex work" },
+  { id: "sonnet", about: "Fast and capable, for everyday tasks" },
+  { id: "haiku", about: "The fastest, for quick answers" },
+]
+const EFFORTS: Choice[] = [
+  { id: "default", about: "What the CLI picks for the model" },
+  { id: "low", about: "Quick answers, little thinking" },
+  { id: "medium", about: "Some thinking, for everyday tasks" },
+  { id: "high", about: "Thinks it through" },
+  { id: "xhigh", about: "Thinks hard, for tricky problems" },
+  { id: "max", about: "Thinks as long as it needs" },
+]
+/** The other list with the same view id (`/mode`): the core lets nothing of it by but Esc. */
+const MODES: Choice[] = [
+  { id: "default", about: "Ask before edits and commands" },
+  { id: "acceptEdits", about: "Make edits without asking; ask before commands" },
+  { id: "plan", about: "Read and plan only; change nothing" },
+  { id: "bypassPermissions", about: "Never ask (only where the CLI allows it)" },
+]
+
+interface Choice {
+  id: string
+  about: string
+}
+
+/** The list the models plugin has open in one window. */
+interface Pick {
+  session_id: string
+  title: "model" | "effort" | "permission mode"
+  choices: Choice[]
+  current: string
+  selected: string
+}
+
 /** A queued message, whole. */
 interface Waiting {
   id: string
@@ -157,6 +195,9 @@ interface Connection {
   asks: AskGate
   /** The folder of the last thread it opened: the server asks about trust only on the way to another. */
   folder?: string
+  /** The page says it draws floats: a plugin opens none without. */
+  floats: boolean
+  pick?: Pick
   /** What it is sent next, all in one task: as messages that come in one chunk. */
   out: ServerMessage[]
   /** The connection ended; `deaf`: the page closed it, so it hears nothing more. */
@@ -194,6 +235,8 @@ export class MockServer {
   readonly slow = new Map<string, number>()
   /** Types refused, and why. */
   readonly refuse = new Map<string, { code: ErrorCode; message: string }>()
+  /** Commands whose plugin the user turned off: they are answered `handled: false`. */
+  readonly off = new Set<string>()
   /** Types that get no answer. */
   readonly silent = new Set<string>()
   /** Events each coming open plays right after its reply, in the same chunk; first in, first out. */
@@ -251,7 +294,7 @@ export class MockServer {
   readonly open: OpenTransport = async (declared, handlers) => {
     if (this.down) throw this.down
     const caps = (this.options.caps ?? CAPS).filter((cap) => declared.caps.includes(cap))
-    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), asks: new AskGate(this.now), out: [], over: false, deaf: false }
+    const c: Connection = { id: ++this.connected, handlers, caps, sessions: new Map(), chats: new Map(), folders: new Set(), opened: new Set(), views: new Map(), asks: new AskGate(this.now), floats: caps.includes("view") && declared.view?.surfaces.includes("float") === true, out: [], over: false, deaf: false }
     this.connections.add(c)
     this.write(c, { type: "sessions_changed", sessions: this.records(), full: true })
     for (const [name, segment] of this.segments) this.mount(c, name, segment)
@@ -435,6 +478,16 @@ export class MockServer {
     for (const c of id ? this.on(id) : [...this.connections]) this.write(c, message)
   }
 
+  /** A plugin's toast: in the windows on `id`, about thread `about`; null for none. */
+  toast(text: string, id: string, about: string | null = id) {
+    for (const c of this.on(id)) this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, ...(about === null ? {} : { session_id: about }), piece: { kind: "action", name: "toast", arg: text } })
+  }
+
+  /** `/mode` ran for the windows on `id`, as no page can ask: its list has the model picker's view id. */
+  openModes(id: string) {
+    for (const c of this.on(id)) this.openPick(c, { session_id: id, title: "permission mode", choices: MODES, current: this.record(id).mode, selected: this.record(id).mode })
+  }
+
   /** Registers or replaces segment `name` (`<plugin>/<id>`) in every window that draws views. */
   segment(name: string, segment: MockSegment) {
     this.segments.set(name, segment)
@@ -574,6 +627,71 @@ export class MockServer {
     this.write(c, mount)
   }
 
+  private mountFloat(c: Connection, view: string, tree: ViewNode) {
+    if (!c.floats) return
+    // The server takes an open one away first.
+    this.closeFloat(c, view)
+    const surface = { kind: "float" as const, anchor: "center", width: 64, footer: "↑↓ or 1-9 choose · enter apply · esc cancel", focus: true, keys: ["1", "2", "3", "4", "5", "6", "7", "8", "9", "enter"] }
+    const mount: Mount = { type: "view.mount", view, window: c.id, surface, rev: 1, tree }
+    c.views.set(view, mount)
+    this.write(c, mount)
+  }
+
+  private closeFloat(c: Connection, view: string) {
+    if (c.views.delete(view)) this.write(c, { type: "view.unmount", view })
+  }
+
+  private openPick(c: Connection, pick: Pick) {
+    c.pick = pick
+    this.mountFloat(c, pickView(c), pickTree(pick))
+  }
+
+  /** `view.event` on a float: the models plugin's list, or Esc on any. */
+  private viewEvent(c: Connection, m: Extract<Asked, { type: "view.event" }>) {
+    const shown = c.views.get(m.view)
+    if (!shown) return this.write(c, { type: "error", id: m.id, code: "not_found", message: `no view ${m.view}` })
+    // One on a node of the tree counts only for the tree the window sees; a key is the whole float's.
+    const stale = m.node.length > 0 && m.rev < shown.rev
+    this.write(c, { type: "ok", id: m.id, result: stale ? { stale } : {} })
+    if (stale) return
+    if (m.event === "key" && m.value === "esc") {
+      // As the server does: the window closes it itself and hears no unmount.
+      c.views.delete(m.view)
+      if (m.view === pickView(c)) c.pick = undefined
+      return
+    }
+    const { pick } = c
+    if (!pick || m.view !== pickView(c)) return
+    if (m.event === "select") {
+      pick.selected = String(m.value)
+      const rev = shown.rev + 1
+      const tree = pickTree(pick)
+      c.views.set(m.view, { ...shown, rev, tree })
+      return this.write(c, { type: "view.patch", view: m.view, rev, ops: [{ op: "replace", path: [], node: tree }] })
+    }
+    const chosen = m.value === "enter" ? pick.choices.find((choice) => choice.id === pick.selected) : pick.choices[Number(m.value) - 1]
+    if (!chosen) return
+    c.pick = undefined
+    this.closeFloat(c, m.view)
+    // The thread may have ended meanwhile.
+    if (this.threads.has(pick.session_id)) this.chose(c, pick, chosen.id)
+  }
+
+  /** What the plugin does with a choice: the model, then how hard it thinks. */
+  private chose(c: Connection, { session_id, title, current }: Pick, id: string) {
+    const { model, mode, effort, busy } = this.record(session_id)
+    const status = (change: { model?: string; effort?: string }): Event => ({ kind: "status", model, mode, effort, busy, ...change })
+    if (title === "effort") {
+      if (id === current) return
+      this.toast(`effort ${id}: from your next message`, session_id)
+      return this.play(session_id, status({ effort: id === "default" ? undefined : id }))
+    }
+    if (title !== "model") return
+    if (id !== current) this.play(session_id, status({ model: id }))
+    const at = effort ?? "default"
+    this.openPick(c, { session_id, title: "effort", choices: EFFORTS, current: at, selected: at })
+  }
+
   /** The window is gone: it leaves its thread, which ends if nobody used it. */
   private end(c: Connection) {
     if (c.over) return
@@ -640,7 +758,7 @@ export class MockServer {
         change({ chat_id: thread.info.chat_id ?? event.session_id, model: event.model })
         break
       case "status":
-        change({ busy: event.busy, mode: event.mode, model: event.model ?? thread.info.model, since_ms: event.busy === thread.info.busy ? thread.info.since_ms : Date.now() })
+        change({ busy: event.busy, mode: event.mode, model: event.model ?? thread.info.model, effort: event.effort, since_ms: event.busy === thread.info.busy ? thread.info.since_ms : Date.now() })
         break
       case "tool_call":
         change({ action: event.view?.summary })
@@ -843,6 +961,7 @@ export class MockServer {
 
   /** Runs one of H7's commands as the default plugins do; false: it is not H7's. What it shows comes before the reply. */
   private command(c: Connection, m: Extract<Asked, { type: "command.run" }>): boolean {
+    if (this.off.has(m.name)) return false
     if (!this.commands.some((one) => one.name === m.name && (one.source === "h7" || one.source === "script"))) return false
     const thread = m.session_id === undefined ? undefined : this.threads.get(m.session_id)
     const args = m.args.trim()
@@ -857,7 +976,12 @@ export class MockServer {
       act("open_session", id)
       this.thread({ session_id: id, cwd, model })
     } else if (m.name === "model") {
-      if (args !== "") this.play(thread.info.session_id, { kind: "status", model: args.split(" ")[0], mode: thread.info.mode, busy: thread.info.busy })
+      if (args === "") {
+        const { session_id, model } = thread.info
+        // A full id is none of the list's: then `default` is marked, as in the plugin.
+        const at = MODELS.find((choice) => choice.id === model)?.id ?? "default"
+        this.openPick(c, { session_id, title: "model", choices: MODELS, current: at, selected: at })
+      } else this.play(thread.info.session_id, { kind: "status", model: args.split(" ")[0], mode: thread.info.mode, busy: thread.info.busy })
     } else if (m.name === "tag") act("toast", args === "" ? "no tags" : args.startsWith("-") ? `untagged ${args.slice(1)}` : `tagged ${args}`)
     else if (m.name === "group") act("toast", args === "" ? "grouped by default" : `grouped ${args}`)
     else if (!thread.info.chat_id) act("toast", "send a message first: the chat has no id yet")
@@ -966,6 +1090,7 @@ export class MockServer {
         if (data === "" || data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) return bad(`image #${i + 1} is not base64`)
       }
     }
+    if (m.type === "view.event" && !choosesModel(c, m)) return no("only Esc, or a choice in the list of models")
     return undefined
   }
 
@@ -1010,6 +1135,9 @@ export class MockServer {
       }
       case "session.detach":
         if (!this.threads.has(m.session_id)) return error("not_found", `no session ${m.session_id}`)
+        // Another thread opened in its place leaves the list open, for the thread it was asked in.
+        if (c.pick) this.closeFloat(c, pickView(c))
+        c.pick = undefined
         ok()
         if (c.on === m.session_id) this.leave(c)
         return
@@ -1058,6 +1186,8 @@ export class MockServer {
         const text = m.value === 0 ? `trusted ${folder}: its Claude settings load when Claude next starts there` : `not loading ${folder}/.claude until H7 restarts`
         return this.write(c, { type: "ui", ui_id: `ui-${++this.uis}`, piece: { kind: "notice", text, level: "info" } })
       }
+      case "view.event":
+        return this.viewEvent(c, m)
       case "view.resync": {
         const shown = c.views.get(m.view)
         if (!shown) return error("not_found", `no view ${m.view}`)
@@ -1124,6 +1254,34 @@ export class MockServer {
     this.write(c, { type: "ok", id, result: { ...rest, [key]: newest, more: parts.length > 0 } })
     parts.forEach((part, i) => this.write(c, { type: "transcript", id, session_id, events: part, last: i === parts.length - 1 }))
   }
+}
+
+const pickView = (c: Connection) => `models/pick#w${c.id}#float`
+
+/** The tree of the models plugin's list (plugins/models/src/init.luau). */
+function pickTree(pick: Pick): ViewNode {
+  const text = (said: string, color: string, more: object = {}): ViewNode => ({ t: "Text", p: { text: said, color, ...more } })
+  const row = ({ id, about }: Choice, i: number): ViewNode => {
+    const current = id === pick.current
+    const parts = [text(`${i + 1}.`, "t3"), text(id, current ? "accent" : "t1", { bold: current }), text(about, "t3")]
+    return { t: "Row", p: { gap: 1 }, c: current ? [...parts, text("(current)", "accent")] : parts }
+  }
+  const list: ViewNode = { t: "List", p: { items: pick.choices.map(({ id }) => ({ id })), selected: pick.selected }, c: pick.choices.map(row) }
+  return { t: "Column", p: {}, c: [text(pick.title, "t2"), list] }
+}
+
+/** The core's rule for `view.event`: Esc on a float this window has, or a choice in the list of models or efforts. */
+function choosesModel(c: Connection, m: Extract<Asked, { type: "view.event" }>): boolean {
+  const shown = c.views.get(m.view)
+  if (shown?.surface.kind !== "float") return false
+  const whole = m.node.length === 0
+  if (whole && m.event === "key" && m.value === "esc") return true
+  const title = shown.tree.c?.[0]?.p?.text
+  if (m.view !== pickView(c) || (title !== "model" && title !== "effort")) return false
+  // No digits: the server takes a key for whatever list is open by then.
+  if (whole) return m.event === "key" && m.value === "enter"
+  const items = shown.tree.c?.[1]?.p?.items as { id: string }[] | undefined
+  return m.event === "select" && m.node.join() === "1" && items?.some((item) => item.id === m.value) === true
 }
 
 /** A folder without the separators at its end, as the core compares them. */
