@@ -58,6 +58,14 @@ export interface Selection {
   readonly options: Readonly<Record<string, string>>
 }
 
+/** What a thread has now, as the server labels it (see `Catalog.selectionLabels`). */
+export interface SelectionLabels {
+  /** The current model's label, when the catalog lists that model. */
+  readonly model?: string
+  /** For each choice option of the current model: the label of the value in use. */
+  readonly options: Readonly<Record<string, string>>
+}
+
 export interface CommandFilter {
   /** Matched case-insensitively against a command's name or description. */
   readonly text?: string
@@ -179,6 +187,25 @@ export class Catalog {
       checkChoice(filled, this.warnings, address)
       return filled
     })
+  }
+
+  /**
+   * What the thread has now, in the server's words, for a status line: the
+   * current model's label, and for each choice option of that model the
+   * label of the value in use (the selection's, else the Option's default).
+   * Nothing is guessed: a model or value the catalog does not list has no label.
+   */
+  selectionLabels(thread: Where): SelectionLabels {
+    const sel = this.selection(thread)
+    if (!sel) return { options: {} }
+    const model = this.models({ thread }).find((m) => m.provider === sel.provider && m.id === sel.model)?.label
+    const options: Record<string, string> = {}
+    for (const o of this.effortOptions(thread)) {
+      const value = o.value ?? o.default
+      const label = o.choices.find((c) => c.value === value)?.label
+      if (label !== undefined) options[o.id] = label
+    }
+    return { ...(model === undefined ? {} : { model }), options }
   }
 
   /** Commands in server order, optionally filtered by text (name or description, any case) and source (see CommandFilter). */

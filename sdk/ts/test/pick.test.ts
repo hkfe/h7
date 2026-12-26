@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { Catalog } from "../src/client/catalog"
-import { OptionPick, type PickCatalog, type PickRequest, type PickTarget } from "../src/client/pick"
+import { OptionPick, type PickCatalog, type PickRequest, type PickTarget, pickTargetFor } from "../src/client/pick"
 import { H7Error } from "../src/errors"
 import { apply, CATALOG, choiceOption, model, modelAt, newReplica, provider, selection, set, THREAD } from "./support/catalog"
 
@@ -23,6 +23,16 @@ function setup() {
 const EFFORT: PickTarget = { kind: "option", thread: THREAD, id: "effort" }
 const THEME: PickTarget = { kind: "setting", id: "theme" }
 const MODEL: PickTarget = { kind: "model", thread: THREAD }
+
+test.each([
+  ["ui.pick_model", { kind: "model", thread: THREAD }],
+  ["ui.pick_effort", { kind: "option", thread: THREAD, id: "effort" }],
+  ["ui.pick_mode", { kind: "option", thread: THREAD, id: "mode" }],
+  ["ui.open_settings", undefined],
+  ["ui.send", undefined],
+] as const)("the pick action %s opens the same picker in every client", (action, target) => {
+  expect(pickTargetFor(action, THREAD)).toEqual(target)
+})
 
 /** A catalog that records each call and answers with `fail` when given. */
 function recorder(fail?: H7Error) {

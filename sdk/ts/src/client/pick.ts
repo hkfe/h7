@@ -22,6 +22,7 @@ import type { MessageInitShape } from "@bufbuild/protobuf"
 import { asH7, type H7Error } from "../errors.js"
 import type { CatalogClient } from "../gen/catalog.js"
 import type { SelectRequestSchema, SetRequestSchema } from "../gen/pb/h7/svc/catalog_pb.js"
+import type { ActionId } from "./actions.js"
 import type { Catalog, ModelEntry, Selection } from "./catalog.js"
 import { ChoiceList, type Choosable, type ListChoice } from "./form.js"
 import type { DecodedOption } from "./option.js"
@@ -31,6 +32,28 @@ export type PickTarget =
   | { readonly kind: "option"; readonly thread: string; readonly id: string }
   | { readonly kind: "setting"; readonly id: string }
   | { readonly kind: "model"; readonly thread: string }
+
+/**
+ * The thread option each shared pick action opens, by the option's catalog
+ * id. `effort` is the backends contract's EFFORT id
+ * (server/backends/contract/src/catalog.rs). `mode` is the id the ACP
+ * backend gives the permission mode; it follows ACP until the backends
+ * contract has a MODE constant (requested from the backends track).
+ * This is a map from action id to option id, not a list of choices.
+ */
+export const PICK_OPTIONS: Readonly<Partial<Record<ActionId, string>>> = { "ui.pick_effort": "effort", "ui.pick_mode": "mode" }
+
+/**
+ * What a shared pick action opens for `thread`, so every client opens the
+ * same picker for the same action: ui.pick_model the thread's model,
+ * ui.pick_effort and ui.pick_mode that option of the current model. Any
+ * other action opens no picker.
+ */
+export function pickTargetFor(action: ActionId, thread: string): PickTarget | undefined {
+  if (action === "ui.pick_model") return { kind: "model", thread }
+  const id = PICK_OPTIONS[action]
+  return id === undefined ? undefined : { kind: "option", thread, id }
+}
 
 /** The catalog call a pick means, as the generated CatalogClient takes it. */
 export type PickRequest =

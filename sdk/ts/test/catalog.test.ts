@@ -141,6 +141,29 @@ test("effortOptions gives the current model's whole options list with values fro
   expect(warnings.current()).toEqual([])
 })
 
+const LABELLED_MODEL = model("p", "m", {
+  label: "Model M",
+  options: [
+    optionBytes({ id: "effort", label: "Effort", kind: OptionKind.CHOICE, choices: [{ value: "hi", label: "High" }], default: "hi" }),
+    optionBytes({ id: "mode", label: "Mode", kind: OptionKind.CHOICE, choices: [{ value: "ask", label: "Ask first" }, { value: "plan", label: "Plan" }], default: "ask" }),
+    optionBytes({ id: "verbose", label: "Verbose", kind: OptionKind.TOGGLE, default: "false" }),
+  ],
+})
+
+test.each([
+  ["the thread has no selection", [], { options: {} }],
+  [
+    "the selection names a listed model (labels from the selection, else the default; no label for a toggle)",
+    [...provider("p"), ...LABELLED_MODEL, ...selection("p", "m", { mode: "plan" })],
+    { model: "Model M", options: { effort: "High", mode: "Plan" } },
+  ],
+  ["the selection names a model the catalog does not list", [...provider("p"), ...LABELLED_MODEL, ...selection("p", "gone", { mode: "plan" })], { options: {} }],
+] as const)("selectionLabels uses only the server's labels when %s", (_case, writes, labels) => {
+  const { replica, catalog } = setup()
+  apply(replica, [...writes])
+  expect(catalog.selectionLabels(THREAD)).toEqual(labels)
+})
+
 test("effortOptions does not keep a value the model node sent; only the selection sets one", () => {
   const { replica, catalog } = setup()
   apply(replica, [...provider("p"), ...model("p", "m", { options: [choiceOption("effort", ["low", "high"], { value: "high" })] }), ...selection("p", "m")])
