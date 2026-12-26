@@ -430,7 +430,11 @@ async fn rss_jitter_is_not_recorded_every_second() {
         rss.store(mb * MB, Ordering::SeqCst);
         k.tick(at).await;
     }
-    assert_eq!(actions.kinds(limits::CHANGED).len(), 1, "a few MB is jitter");
+    assert_eq!(
+        actions.kinds(limits::CHANGED).len(),
+        1,
+        "a few MB is jitter"
+    );
     rss.store(130 * MB, Ordering::SeqCst);
     k.tick(10_000).await;
     let all = actions.kinds(limits::CHANGED);
@@ -448,13 +452,19 @@ async fn a_slow_tick_raises_keeper_lagging() {
     });
     let task = k.spawn(Arc::new(Silent));
     for _ in 0..250 {
-        if act.notice_codes().iter().any(|c| c == codes::KEEPER_LAGGING) {
+        if act
+            .notice_codes()
+            .iter()
+            .any(|c| c == codes::KEEPER_LAGGING)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert!(
-        act.notice_codes().iter().any(|c| c == codes::KEEPER_LAGGING),
+        act.notice_codes()
+            .iter()
+            .any(|c| c == codes::KEEPER_LAGGING),
         "{:?}",
         act.notice_codes()
     );

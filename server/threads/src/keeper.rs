@@ -657,7 +657,9 @@ impl Keeper {
 
     /// The clock anchor, taken once and reused by every later run.
     fn anchor(&mut self) -> (u64, Instant) {
-        *self.clock.get_or_insert_with(|| (wall_ms(), Instant::now()))
+        *self
+            .clock
+            .get_or_insert_with(|| (wall_ms(), Instant::now()))
     }
 
     /// Runs the keeper on its own task, restarted when it panics
@@ -764,7 +766,7 @@ mod tests {
         LimitsSnapshot {
             hot: 1,
             hot_mb,
-            budget_mb: 400,
+            budget_mb: 200,
             ..LimitsSnapshot::default()
         }
     }
@@ -785,6 +787,9 @@ mod tests {
             warm: 1,
             ..snap(101)
         };
-        assert!(limits_moved(Some(&snap(100)), &counted), "a count always counts");
+        assert!(
+            limits_moved(Some(&snap(100)), &counted),
+            "a count always counts"
+        );
     }
 }
