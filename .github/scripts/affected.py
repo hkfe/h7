@@ -71,6 +71,7 @@ EXTRA = {
     "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts": ["h7-protocol"],
+    "clients/desktop/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
     # h7-manifest's tests check scaffold.py's copy of the reserved names.
     "tools/h7pkg/*": ["h7-server", "h7-manifest"],

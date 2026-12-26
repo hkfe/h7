@@ -1119,6 +1119,32 @@ class DashboardTest(CliCase):
         self.assertEqual(state["stream"]["samples"], 2)
         self.assertEqual(state["stream"]["age"], 0)
 
+    def test_slot_cleanings_reach_the_timeline_and_outlive_the_box_list(self):
+        c = self.collector()
+        t = int(self.T0)
+        cleaning = dict(self.STATUS, slots=[
+            {"slot": 0, "job": None, "state": "cleaning", "clean_reason": "size cap",
+             "cleaning_since": t - 5, "freeing_bytes": 103 * 2 ** 30},
+            {"slot": 1, "job": None, "state": "idle"}],
+            cleanings=[{"slot": 1, "start": t - 60, "end": t - 59, "reason": "low disk",
+                        "bytes": 2 ** 30, "freed_bytes": 2 * 2 ** 30}])
+        self.feed(c, self.sample(cleaning))
+        items = [i for i in c.snapshot()["analytics"]["timeline"] if i.get("kind") == "cleaning"]
+        self.assertEqual([(i["slot"], i["end"], i["command"]) for i in items],
+                         [(1, t - 59, "clean target (low disk, 2.0 GB)"),
+                          (0, None, "clean target (size cap, 103.0 GB)")])
+        # The box forgot both; the dashboard still shows them, the open one closed.
+        self.feed(c, self.sample(dict(self.STATUS, cleanings=[]), t=self.T0 + 2))
+        items = [i for i in c.snapshot()["analytics"]["timeline"] if i.get("kind") == "cleaning"]
+        self.assertEqual([(i["slot"], i["end"]) for i in items], [(1, t - 59), (0, t - 5)])
+
+    def test_cleaning_items_skip_bad_entries_and_other_ranges(self):
+        items = dashboard.cleaning_items([{"slot": 0, "start": 10, "end": 20, "reason": "requested"},
+                                          {"slot": 1, "start": 5000, "end": 5001},
+                                          {"start": 10}, "junk"], 0, 100)
+        self.assertEqual([(i["id"], i["outcome"], i["command"]) for i in items],
+                         [("clean-0-10", "cleaning", "clean target (requested)")])
+
     def test_the_stream_skips_noise_and_survives_a_bad_sample(self):
         c = self.collector()
         bad = self.sample(self.STATUS).replace("sample %.6f" % self.T0, "sample oops")
@@ -1867,6 +1893,7 @@ class CiPlanTest(unittest.TestCase):
         self.assertEqual(self.names(["server/h7-core/src/lib.rs"]),
                          ["deps", "test-rules", "rust-lint", "rust-test", "e2e", "qa", "snap", "luau"])
         self.assertEqual(self.names(["clients/tui/src/app.tsx"]), ["deps", "test-rules", "tui", "e2e", "snap"])
+        self.assertEqual(self.names(["clients/desktop/src/main.tsx"]), ["deps", "test-rules", "desktop"])
         self.assertEqual(self.names([".github/workflows/ci.yml"]),
                          [n for n in ci.JOB_NAMES])
         self.assertEqual(self.names([], run_all=True), ci.JOB_NAMES)

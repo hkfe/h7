@@ -1,0 +1,415 @@
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::*;
+
+fn gate() -> Gate {
+    Gate::new(Arc::default())
+}
+
+fn refused(line: &str, reach: Reach) -> (Option<u64>, ErrorCode) {
+    match gate().check(line, reach, Instant::now()) {
+        Verdict::Refuse { id, code, .. } => (id, code),
+        other => panic!("{line}: {other:?}"),
+    }
+}
+
+fn passed(gate: &Gate, request: &Value) -> Request {
+    match gate.check(&request.to_string(), Reach::Page, Instant::now()) {
+        Verdict::Pass(request) => request,
+        other => panic!("{request}: {other:?}"),
+    }
+}
+
+#[test]
+fn a_line_cannot_hide_a_second_request() {
+    // Two messages in one line, and a type given twice.
+    let two = "{\"id\":2,\"type\":\"sessions.list\"}\n{\"id\":3,\"type\":\"server.stop\"}\n";
+    assert_eq!(refused(two, Reach::Page), (None, ErrorCode::BadRequest));
+    let twice = "{\"id\":2,\"type\":\"sessions.list\",\"type\":\"server.stop\"}";
+    assert_eq!(refused(twice, Reach::Page), (Some(2), ErrorCode::Forbidden));
+    let twice = "{\"id\":2,\"type\":\"server.stop\",\"type\":\"sessions.list\"}";
+    match gate().check(twice, Reach::Page, Instant::now()) {
+        Verdict::Pass(request) => {
+            assert_eq!(request.value, json!({"id":2,"type":"sessions.list"}));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(refused("[]", Reach::Page), (None, ErrorCode::BadRequest));
+}
+
+#[test]
+fn what_is_never_the_page_s_to_send_stays_so_whatever_is_on() {
+    let never = [
+        json!({"id":2,"type":"hello","protocol":8,"client":"x","version":"0"}),
+        json!({"id":2,"type":"server.stop"}),
+        json!({"id":2,"type":"server.update_ready","version":"9.9.9"}),
+        json!({"id":2,"type":"debug.tap"}),
+        json!({"id":2,"type":"debug.untap"}),
+        json!({"id":2,"type":"debug.state"}),
+        json!({"id":2,"type":"session.close","session_id":"s"}),
+        json!({"id":2,"type":"session.chip_remove","session_id":"s","chip":1}),
+        json!({"id":2,"type":"session.seen","session_id":"s","request_id":"r"}),
+        json!({"id":2,"type":"ui.form.reply","ui_id":"u","rev":"1","op":{"kind":"save"}}),
+        json!({"id":2,"type":"ui.load","cwd":"/a"}),
+        json!({"id":2,"type":"ui.key","session_id":"s","cwd":"/a","key":"enter"}),
+        json!({"id":2,"type":"backends.list"}),
+        json!({"id":2,"type":"view.event","view":"v","node":[0],"event":"press","rev":1}),
+        json!({"id":2,"type":"view.size","window":1,"columns":80,"rows":24}),
+        json!({"id":2,"type":"clipboard.reply","req":1,"ok":true}),
+        json!({"id":2,"type":"window.state","window":1}),
+    ];
+    for request in &never {
+        // Refused for what it is, not for how it is written.
+        assert!(read(&request.to_string()).is_ok(), "{request}");
+        let (gate, now) = everything_open();
+        let verdict = gate.check(&request.to_string(), Reach::Later, now);
+        assert!(forbidden(&verdict), "{request}: {verdict:?}");
+    }
+    for request in [json!({"id":2,"type":"no.such"}), json!({"id":2})] {
+        let line = request.to_string();
+        assert_eq!(
+            refused(&line, Reach::Later),
+            (Some(2), ErrorCode::Forbidden)
+        );
+    }
+}
+
+#[test]
+fn only_known_fields_of_the_right_type_pass() {
+    let request = passed(
+        &gate(),
+        &json!({"id":2,"type":"view.resync","view":"git/branch#w3","more":1}),
+    );
+    let known = json!({"id":2,"type":"view.resync","view":"git/branch#w3"});
+    assert_eq!(request.value, known);
+    let wrong = "{\"id\":2,\"type\":\"view.resync\",\"view\":3}";
+    assert_eq!(
+        refused(wrong, Reach::Page),
+        (Some(2), ErrorCode::BadRequest)
+    );
+}
+
+#[test]
+fn an_environment_is_taken_out() {
+    let open = json!({"id":2,"type":"session.open","cwd":"/a","env":{"PATH":"/evil"}});
+    let (_, message) = read(&open.to_string()).unwrap();
+    let written = serde_json::to_value(message).unwrap();
+    assert_eq!(written, json!({"id":2,"type":"session.open","cwd":"/a"}));
+}
+
+#[test]
+fn one_too_large_is_refused_with_its_id_and_a_message_may_be_larger() {
+    let line = |kind: &str, n: usize| {
+        json!({"id":2,"type":kind,"session_id":"s","text":"x".repeat(n)}).to_string()
+    };
+    let long = line("sessions.list", MAX_REQUEST);
+    assert_eq!(refused(&long, Reach::Page), (Some(2), ErrorCode::TooLarge));
+    assert!(read(&line("session.send", MAX_REQUEST)).is_ok());
+    let long = line("session.send", MAX_SEND);
+    assert_eq!(refused(&long, Reach::Later), (Some(2), ErrorCode::TooLarge));
+    // One that waits in the queue is edited whole.
+    let edit = |n: usize| {
+        json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,
+               "op":{"kind":"edit","text":"x".repeat(n)}})
+        .to_string()
+    };
+    assert!(read(&edit(MAX_REQUEST)).is_ok());
+    let long = edit(MAX_SEND);
+    assert_eq!(refused(&long, Reach::Later), (Some(2), ErrorCode::TooLarge));
+    let broken = "x".repeat(MAX_REQUEST + 1);
+    assert_eq!(refused(&broken, Reach::Page), (None, ErrorCode::TooLarge));
+}
+
+#[test]
+fn an_id_is_free_again_once_its_last_answer_came() {
+    let mut gate = gate();
+    let ask = json!({"id":2,"type":"sessions.list"});
+    let again = |gate: &Gate| {
+        matches!(
+            gate.check(&ask.to_string(), Reach::Page, Instant::now()),
+            Verdict::Pass(_)
+        )
+    };
+    let request = passed(&gate, &ask);
+    gate.sent(&request);
+    assert!(!again(&gate));
+    for (message, free) in [
+        (json!({"type":"ok","id":2,"result":{"more":true}}), false),
+        (json!({"type":"transcript","id":2,"last":false}), false),
+        (json!({"type":"transcript","id":2,"last":true}), true),
+    ] {
+        gate.heard(&message, Instant::now());
+        assert_eq!(again(&gate), free, "{message}");
+    }
+    gate.sent(&request);
+    gate.heard(
+        &json!({"type":"error","id":2,"code":"busy"}),
+        Instant::now(),
+    );
+    assert!(again(&gate));
+}
+
+fn why_not(line: &str) -> (Option<u64>, ErrorCode, String) {
+    let (id, Refusal { code, why }) = read(line).unwrap_err();
+    (id, code, why)
+}
+
+#[test]
+fn a_line_no_value_could_hold_is_still_refused_with_its_id() {
+    let deep = |n: usize| {
+        let (open, close) = ("[".repeat(n), "]".repeat(n));
+        format!("{{\"x\":{open}{close},\"type\":\"view.resync\",\"id\":7}}")
+    };
+    let (id, code, _) = why_not(&deep(1000));
+    assert_eq!((id, code), (Some(7), ErrorCode::BadRequest));
+    let (id, code, _) = why_not(&deep(MAX_REQUEST));
+    assert_eq!((id, code), (Some(7), ErrorCode::TooLarge));
+}
+
+#[test]
+fn the_head_is_what_the_whole_line_says() {
+    for (line, id, kind) in [
+        (
+            r#"{"id":1,"id":2,"type":"a","type":"b"}"#,
+            Some(2),
+            Some("b"),
+        ),
+        (r#"{"\u0069d":3,"t\u0079pe":"\u0061"}"#, Some(3), Some("a")),
+        (r#"{"x":{"id":9,"type":"z"},"id":4}"#, Some(4), None),
+        (r#"{"id":5,"type":["session.send"]}"#, Some(5), None),
+        (r#"{"id":5,"type":{"a":[1]}}"#, Some(5), None),
+        (r#"{"id":5,"id":"5","type":"a"}"#, None, Some("a")),
+        (r#"{"id":-1,"type":true}"#, None, None),
+        (r#"{"id":1.0,"type":null}"#, None, None),
+    ] {
+        let head: Head = serde_json::from_str(line).unwrap();
+        assert_eq!((head.id, head.kind.as_deref()), (id, kind), "{line}");
+        let value: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(value["id"].as_u64(), id, "{line}");
+        assert_eq!(value["type"].as_str(), kind, "{line}");
+    }
+}
+
+#[test]
+fn only_a_line_that_is_a_message_gets_a_message_s_room() {
+    let line = |head: &str| format!("{{{head},\"x\":\"{}\"}}", "x".repeat(MAX_REQUEST));
+    for head in [
+        r#""id":2,"type":"session.send","type":"view.resync""#,
+        r#""id":2,"type":["session.send"]"#,
+        r#""id":2,"type":"session.send ""#,
+        r#""id":2,"kind":"session.send""#,
+    ] {
+        let (id, code, _) = why_not(&line(head));
+        assert_eq!((id, code), (Some(2), ErrorCode::TooLarge), "{head}");
+    }
+}
+
+#[test]
+fn the_largest_message_the_tui_sends_fits() {
+    let text = "x".repeat(12 * 1024 * 1024 - 2);
+    let send = json!({"id":2,"type":"session.send","session_id":"s","text":text});
+    assert!(read(&send.to_string()).is_ok());
+}
+
+#[test]
+fn a_refusal_does_not_give_the_line_back() {
+    let line = json!({"id":2,"type":"sessions.list"}).to_string();
+    let long = "\u{e9}".repeat(MAX_REQUEST / 4);
+    let wrong = json!({"id":2,"type":"session.open","cwd":"/a","full":long});
+    for line in [wrong.to_string(), format!("{line}{line}")] {
+        let (_, code, why) = why_not(&line);
+        assert_eq!(code, ErrorCode::BadRequest);
+        assert!(why.chars().count() < MAX_WHY + 20, "{why}");
+    }
+}
+
+fn mode(session: &str) -> String {
+    json!({"id":9,"type":"session.set_mode","session_id":session,"mode":"auto"}).to_string()
+}
+
+#[test]
+fn a_yes_is_only_for_what_still_holds_and_was_shown() {
+    let mut gate = Gate::new(Arc::default());
+    let now = Instant::now();
+    gate.waiting.insert(2, Asked::Open);
+    let opened = json!({"type":"ok","id":2,"result":{
+        "session":{"session_id":"s","cwd":"/a","chat_id":"c"},"transcript":[],"seq":0}});
+    gate.heard(&opened, now);
+    let Verdict::Confirm { request, question } = gate.check(&mode("s"), Reach::Later, now) else {
+        panic!("no question");
+    };
+    gate.sent(&request);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Later, now),
+        Ok(())
+    );
+
+    // It got a title since: the same thread, folder and mode.
+    let info = |cwd: &str| {
+        json!({"type":"sessions_changed","sessions":[
+            {"session_id":"s","cwd":cwd,"title":"Fix the build"}]})
+    };
+    gate.heard(&info("/a"), now);
+    assert_eq!(
+        gate.confirmed(&request, &question, Reach::Later, now),
+        Ok(())
+    );
+    gate.heard(&info("/b"), now);
+    assert!(
+        gate.confirmed(&request, &question, Reach::Later, now)
+            .is_err()
+    );
+    gate.heard(&info("/a"), now);
+
+    let other = Question {
+        about: "something else".into(),
+        ..question.clone()
+    };
+    let (code, _) = gate
+        .confirmed(&request, &other, Reach::Later, now)
+        .unwrap_err();
+    assert_eq!(code, ErrorCode::Forbidden);
+    assert!(
+        gate.confirmed(&request, &question, Reach::Page, now)
+            .is_err()
+    );
+
+    // The thread was left meanwhile.
+    gate.waiting.insert(3, Asked::Detach("s".into()));
+    gate.heard(&json!({"type":"ok","id":3,"result":{}}), now);
+    assert!(
+        gate.confirmed(&request, &question, Reach::Later, now)
+            .is_err()
+    );
+}
+
+/// Thread `s` open in `/a`, with an approval `r`, a question `q` and a
+/// pick `u` whether to trust a folder, and a time when all take an answer.
+fn everything_open() -> (Gate, Instant) {
+    let mut gate = gate();
+    let at = Instant::now();
+    gate.waiting.insert(1, Asked::Open);
+    let option = |label: &str, about: &str| json!({"label":label,"description":about});
+    for message in [
+        json!({"type":"ok","id":1,"result":{
+        "session":{"session_id":"s","cwd":"/a","chat_id":"c"},"transcript":[
+            {"kind":"approval_needed","request_id":"r","tool":"Bash",
+             "input":{"command":"ls"},"always":"ls"},
+            {"kind":"question","request_id":"q","questions":[
+                {"question":"Which?","multi_select":false,"options":[option("Red", "")]}]},
+        ]}}),
+        json!({"type":"ui","ui_id":"u","piece":{"kind":"pick",
+            "title":"Trust /a? Its .h7/env.toml would set the PATH and variables Claude \
+                     runs with; until then it is not read.",
+            "options":[option("Trust this folder",
+                              "load them now and from now on (saved in trusted.json)"),
+                       option("Don't load them", "until H7 restarts")]}}),
+    ] {
+        gate.heard(&message, at);
+    }
+    (gate, at + crate::dialogs::GUARD)
+}
+
+fn forbidden(verdict: &Verdict) -> bool {
+    matches!(
+        verdict,
+        Verdict::Refuse {
+            id: Some(2),
+            code: ErrorCode::Forbidden,
+            ..
+        }
+    )
+}
+
+// What turns a request on for the page must change this test.
+#[test]
+fn what_is_off_is_refused_only_because_it_is_off() {
+    let (gate, now) = everything_open();
+    let goes = |request: &Value, reach: Reach| {
+        let verdict = gate.check(&request.to_string(), reach, now);
+        assert!(
+            forbidden(&verdict) || matches!(verdict, Verdict::Pass(_) | Verdict::Confirm { .. }),
+            "{request}: {verdict:?}"
+        );
+        !forbidden(&verdict)
+    };
+    for request in [
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi"}),
+        json!({"id":2,"type":"session.queue","session_id":"s","item":"q","rev":1,
+               "op":{"kind":"withdraw"}}),
+        json!({"id":2,"type":"session.interrupt","session_id":"s"}),
+        json!({"id":2,"type":"session.approve","session_id":"s","request_id":"r",
+               "decision":"allow"}),
+        json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
+               "answers":{"Which?":"Red"}}),
+        json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"plan"}),
+        json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"auto"}),
+        json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"pin","args":""}),
+        json!({"id":2,"type":"ui.reply","ui_id":"u","value":1}),
+        json!({"id":2,"type":"ui.reply","ui_id":"u","value":0}),
+    ] {
+        assert!(goes(&request, Reach::Later), "{request}");
+        assert!(!goes(&request, Reach::Smoke), "{request}");
+        assert!(!goes(&request, Reach::Page), "{request}");
+    }
+    let model = json!({"id":2,"type":"session.set_model","session_id":"s","model":"opus"});
+    assert!(goes(&model, Reach::Smoke));
+    assert!(!goes(&model, Reach::Page));
+}
+
+// The rules have tests of their own: this is that the table asks them.
+#[test]
+fn the_table_holds_a_request_to_its_rule() {
+    let (gate, now) = everything_open();
+    let answer = json!({"id":2,"type":"session.answer","session_id":"s","request_id":"q",
+                        "answers":{"Which?":"Red"}});
+    let mut unasked = answer.clone();
+    unasked["answers"] = json!({"Run rm?":"Yes"});
+    for request in [
+        json!({"id":2,"type":"session.set_model","session_id":"s","model":"--settings"}),
+        json!({"id":2,"type":"session.set_mode","session_id":"s","mode":"bypassPermissions"}),
+        json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"mode",
+               "args":"bypassPermissions"}),
+        json!({"id":2,"type":"command.run","session_id":"s","cwd":"/a","name":"plugin",
+               "args":"install x"}),
+        json!({"id":2,"type":"session.send","session_id":"s","text":"hi","steer":true}),
+        json!({"id":2,"type":"ui.reply","ui_id":"u","value":2}),
+        unasked,
+    ] {
+        let verdict = gate.check(&request.to_string(), Reach::Later, now);
+        assert!(forbidden(&verdict), "{request}: {verdict:?}");
+    }
+    let early = now.checked_sub(std::time::Duration::from_millis(1));
+    let verdict = gate.check(&answer.to_string(), Reach::Later, early.unwrap());
+    assert!(forbidden(&verdict), "{verdict:?}");
+}
+
+#[test]
+fn the_app_s_own_reach_is_the_page_s() {
+    assert_eq!(Reach::of(false), Reach::Page);
+    assert_eq!(Reach::of(true), Reach::Smoke);
+}
+
+#[test]
+fn requests_without_an_answer_are_bounded() {
+    let mut gate = gate();
+    let list = |id: usize| json!({"id":id,"type":"sessions.list"});
+    for id in 0..MAX_WAITING {
+        let request = passed(&gate, &list(id));
+        gate.sent(&request);
+    }
+    let next = list(MAX_WAITING).to_string();
+    match gate.check(&next, Reach::Page, Instant::now()) {
+        Verdict::Refuse { id, code, .. } => {
+            assert_eq!(id, Some(MAX_WAITING as u64));
+            assert_eq!(code, ErrorCode::Overloaded);
+        }
+        other => panic!("{other:?}"),
+    }
+    gate.heard(&json!({"type":"ok","id":0,"result":{}}), Instant::now());
+    passed(&gate, &list(MAX_WAITING));
+}

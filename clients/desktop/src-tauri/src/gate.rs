@@ -1,0 +1,627 @@
+//! What the page may ask of h7-server, checked by contents and not only by
+//! type: a page gone wrong must not reach a thread it was not given, choose
+//! what `claude` runs, or say yes for the user.
+//!
+//! A [`Gate`] belongs to one link. It hears every message of the server, so
+//! it knows what the server named (threads, chats, folders, open asks), and
+//! it checks every request against that. What passes is written anew from
+//! the fields this app knows: `env` and anything unknown are gone.
+//!
+//! [`Gate::rule`] is the one table: every request type, whether it is on,
+//! and its rule. The rules are in the files below: threads and folders,
+//! approvals and other asks, model, mode and commands.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use h7_protocol::{ClientMessage, ErrorCode};
+use serde::Deserialize;
+use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde_json::Value;
+
+use crate::dialogs::Question;
+
+mod asks;
+mod settings;
+mod text;
+mod threads;
+
+/// The longest line the page may send: no request but a message (sent, or
+/// edited in the queue) is near it.
+const MAX_REQUEST: usize = 256 * 1024;
+
+/// The longest `session.send` or `session.queue`: the TUI's 12 MB of text
+/// and images, and room for the fields around them. The server takes lines
+/// of 16 MiB.
+pub(crate) const MAX_SEND: usize = 12 * 1024 * 1024 + 64 * 1024;
+
+/// The most of a parser's error the page is told: it can quote the line.
+const MAX_WHY: usize = 200;
+
+/// The most requests without an answer: more, and the server is stuck.
+const MAX_WAITING: usize = 1024;
+
+/// From when a request type may be sent. Each means the ones before it too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Reach {
+    /// The page sends it now.
+    Page,
+    /// Only a `--smoke` run does.
+    Smoke,
+    /// Its rule is ready, but nothing sends it yet: the change whose page
+    /// code does turns it on. Only tests check with this one.
+    Later,
+}
+
+impl Reach {
+    /// The app's own, in a `--smoke` run or not. Never `Later`.
+    pub fn of(smoke: bool) -> Reach {
+        if smoke { Reach::Smoke } else { Reach::Page }
+    }
+}
+
+/// What [`Gate::judge`] says of a line.
+#[derive(Debug)]
+pub enum Verdict {
+    Pass(Request),
+    /// Goes on if the user says yes in a system dialog.
+    Confirm {
+        request: Request,
+        question: Question,
+    },
+    Refuse {
+        /// The request's, if it could be read.
+        id: Option<u64>,
+        code: ErrorCode,
+        why: String,
+    },
+}
+
+/// A request that passed: what is written, never the page's own line.
+#[derive(Debug)]
+pub struct Request {
+    pub id: u64,
+    pub value: Value,
+    /// The page's line in bytes, near enough what `value` holds.
+    pub size: usize,
+    asked: Asked,
+}
+
+/// What a request asked for, as far as its answer teaches the gate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Open,
+    /// Leaves this thread.
+    Detach(String),
+    Agent,
+    Other,
+}
+
+/// Why a rule says no.
+#[derive(Debug, PartialEq, Eq)]
+struct Refusal {
+    code: ErrorCode,
+    why: String,
+}
+
+impl Refusal {
+    fn forbidden(why: impl Into<String>) -> Refusal {
+        Refusal {
+            code: ErrorCode::Forbidden,
+            why: why.into(),
+        }
+    }
+}
+
+/// A rule's answer: pass, or pass once the user says yes to the question.
+type Ruling = Result<Option<Question>, Refusal>;
+
+/// The folders the user picked in the system's dialog, as the page was
+/// given them. Every link has the same ones: they outlive a reconnect.
+#[derive(Debug, Default)]
+pub struct Picked(Mutex<HashSet<String>>);
+
+impl Picked {
+    fn folders(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn add(&self, folder: String) {
+        self.folders().insert(folder);
+    }
+
+    pub fn has(&self, folder: &str) -> bool {
+        self.folders().contains(folder)
+    }
+}
+
+/// A line of the page, read but not judged. Apart from the gate, so the
+/// server's messages need not wait while a large one is read.
+pub struct Line {
+    size: usize,
+    read: Result<(u64, ClientMessage), (Option<u64>, Refusal)>,
+}
+
+impl Line {
+    pub fn read(line: &str) -> Line {
+        Line {
+            size: line.len(),
+            read: read(line),
+        }
+    }
+}
+
+pub struct Gate {
+    threads: threads::Threads,
+    asks: asks::Asks,
+    /// The requests without an answer yet, by id.
+    waiting: HashMap<u64, Asked>,
+}
+
+impl Gate {
+    pub fn new(picked: std::sync::Arc<Picked>) -> Gate {
+        Gate {
+            threads: threads::Threads::new(picked),
+            asks: asks::Asks::default(),
+            waiting: HashMap::new(),
+        }
+    }
+
+    /// Learns from a message of the server. Called before the page gets it,
+    /// so what the page sends in answer is checked against it.
+    pub fn heard(&mut self, message: &Value, now: Instant) {
+        let answers = self.answered(message);
+        self.threads.heard(message, answers.as_ref());
+        self.asks.heard(message, answers.as_ref(), now);
+    }
+
+    /// The request `message` answers. One whose answer comes in parts waits
+    /// until the last.
+    fn answered(&mut self, message: &Value) -> Option<Asked> {
+        let id = message["id"].as_u64()?;
+        let more = match message["type"].as_str()? {
+            "ok" => message["result"]["more"] == true,
+            "transcript" => message["last"] != true,
+            "error" => false,
+            _ => return None,
+        };
+        if more {
+            self.waiting.get(&id).cloned()
+        } else {
+            self.waiting.remove(&id)
+        }
+    }
+
+    /// Request `request` is on its way (or waits for the user's yes).
+    pub fn sent(&mut self, request: &Request) {
+        self.waiting.insert(request.id, request.asked.clone());
+    }
+
+    /// Request `id` was not written after all.
+    pub fn forget(&mut self, id: u64) {
+        self.waiting.remove(&id);
+    }
+
+    #[cfg(test)]
+    fn check(&self, line: &str, reach: Reach, now: Instant) -> Verdict {
+        self.judge(Line::read(line), reach, now)
+    }
+
+    /// Whether the page may send `line`, with the types on up to `reach`.
+    pub fn judge(&self, line: Line, reach: Reach, now: Instant) -> Verdict {
+        let Line { size, read } = line;
+        let (id, message) = match read {
+            Ok(read) => read,
+            Err((id, Refusal { code, why })) => return Verdict::Refuse { id, code, why },
+        };
+        let ruling = self
+            .room_for(id)
+            .and_then(|()| self.rule(&message, reach, now));
+        let question = match ruling {
+            Ok(question) => question,
+            Err(Refusal { code, why }) => {
+                let id = Some(id);
+                return Verdict::Refuse { id, code, why };
+            }
+        };
+        let asked = match &message {
+            ClientMessage::SessionOpen { .. } => Asked::Open,
+            ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
+            ClientMessage::SessionAgent { .. } => Asked::Agent,
+            _ => Asked::Other,
+        };
+        let value = match serde_json::to_value(&message) {
+            Ok(value) => value,
+            Err(e) => {
+                return Verdict::Refuse {
+                    id: Some(id),
+                    code: ErrorCode::BadRequest,
+                    why: format!("not a message: {e}"),
+                };
+            }
+        };
+        let request = Request {
+            id,
+            value,
+            size,
+            asked,
+        };
+        match question {
+            None => Verdict::Pass(request),
+            Some(question) => Verdict::Confirm { request, question },
+        }
+    }
+
+    /// Whether `request` may still go now that the user said yes to
+    /// `question`: what it was about may be gone, or be another by now. Its
+    /// words may differ: a thread gets its title while the dialog is up.
+    pub fn confirmed(
+        &self,
+        request: &Request,
+        question: &Question,
+        reach: Reach,
+        now: Instant,
+    ) -> Result<(), (ErrorCode, String)> {
+        let message = serde_json::from_value(request.value.clone())
+            .map_err(|e| (ErrorCode::BadRequest, not_a_message(&e)))?;
+        match self.rule(&message, reach, now) {
+            Ok(None) => Ok(()),
+            Ok(Some(asked)) if asked.about == question.about => Ok(()),
+            Ok(Some(_)) => Err((
+                ErrorCode::Forbidden,
+                "what the user said yes to has changed".into(),
+            )),
+            Err(Refusal { code, why }) => Err((code, why)),
+        }
+    }
+
+    /// An id used twice would leave open which request an answer is for.
+    fn room_for(&self, id: u64) -> Result<(), Refusal> {
+        if self.waiting.contains_key(&id) {
+            return Err(Refusal {
+                code: ErrorCode::BadRequest,
+                why: format!("request {id} waits for its answer already"),
+            });
+        }
+        if self.waiting.len() >= MAX_WAITING {
+            return Err(Refusal {
+                code: ErrorCode::Overloaded,
+                why: format!("{MAX_WAITING} requests wait for an answer already"),
+            });
+        }
+        Ok(())
+    }
+
+    /// The table. Every type is here with all its fields, so a new type or
+    /// field in the protocol does not build until someone has decided on it.
+    fn rule(&self, request: &ClientMessage, reach: Reach, now: Instant) -> Ruling {
+        use ClientMessage as M;
+        use Reach::{Later, Page, Smoke};
+        let on = |from: Reach| if from <= reach { Ok(()) } else { Err(never()) };
+        let threads = &self.threads;
+        match request {
+            // The sessions list, first read; `sessions_changed` keeps it.
+            M::SessionsList { id: _ } => on(Page).map(|()| None),
+            // A fresh mount after a patch the page missed or could not apply.
+            M::ViewResync { id: _, view: _ } => on(Page).map(|()| None),
+            M::ChatsList {
+                id: _,
+                cwd,
+                scope: _,
+            } => {
+                on(Page)?;
+                threads.chats(cwd)
+            }
+            M::CommandsList {
+                id: _,
+                session_id,
+                cwd,
+            } => {
+                on(Page)?;
+                threads.place(session_id.as_deref(), cwd)
+            }
+            M::SessionOpen {
+                id: _,
+                session_id,
+                chat_id,
+                cwd,
+                // `read` took it out.
+                env: _,
+                full: _,
+            } => {
+                on(Page)?;
+                threads.open(session_id.as_deref(), chat_id.as_deref(), cwd)
+            }
+            M::SessionDetach { id: _, session_id } => {
+                on(Page)?;
+                threads.mine(session_id)
+            }
+            M::SessionAgent {
+                id: _,
+                session_id,
+                agent_id: _,
+            } => {
+                on(Page)?;
+                threads.mine(session_id)
+            }
+            M::SessionSend {
+                id: _,
+                session_id,
+                // The user's own words.
+                text: _,
+                attachments,
+                send_id,
+                steer,
+            } => {
+                on(Later)?;
+                threads.mine(session_id)?;
+                let attachments = attachments.as_deref().unwrap_or_default();
+                threads::send(attachments, send_id.as_deref(), *steer)
+            }
+            M::SessionQueue {
+                id: _,
+                session_id,
+                item: _,
+                rev: _,
+                op,
+            } => {
+                on(Later)?;
+                threads.mine(session_id)?;
+                threads::queue(op)
+            }
+            M::SessionInterrupt { id: _, session_id } => {
+                on(Later)?;
+                threads.mine(session_id)
+            }
+            M::SessionApprove {
+                id: _,
+                session_id,
+                request_id,
+                decision,
+                input,
+                reason,
+                scope,
+            } => {
+                on(Later)?;
+                threads.mine(session_id)?;
+                let answer = asks::Approve {
+                    decision: *decision,
+                    input: input.as_ref(),
+                    reason: reason.as_deref(),
+                    scope: *scope,
+                };
+                self.asks.approve(session_id, request_id, &answer, now)
+            }
+            M::SessionAnswer {
+                id: _,
+                session_id,
+                request_id,
+                answers,
+            } => {
+                on(Later)?;
+                threads.mine(session_id)?;
+                self.asks.answer(session_id, request_id, answers, now)
+            }
+            M::UiReply {
+                id: _,
+                ui_id,
+                value,
+            } => {
+                on(Later)?;
+                self.asks.pick(ui_id, *value, now)
+            }
+            // The smoke run needs a thread whose model is known, for the
+            // status plugin to draw something.
+            M::SessionSetModel {
+                id: _,
+                session_id,
+                model,
+            } => {
+                on(Smoke)?;
+                threads.mine(session_id)?;
+                settings::model(model)
+            }
+            M::SessionSetMode {
+                id: _,
+                session_id,
+                mode,
+            } => {
+                on(Later)?;
+                threads.mine(session_id)?;
+                settings::mode(mode, &threads.shown(session_id), threads.folder(session_id))
+            }
+            M::CommandRun {
+                id: _,
+                session_id,
+                cwd,
+                name,
+                args,
+            } => {
+                on(Later)?;
+                threads.place(session_id.as_deref(), cwd)?;
+                settings::command(name, args)
+            }
+            // Never: they stop the server, watch other clients, drive the
+            // plugins, or have had no review of their own.
+            M::Hello { .. }
+            | M::ServerStop { .. }
+            | M::ServerUpdateReady { .. }
+            | M::DebugTap { .. }
+            | M::DebugUntap { .. }
+            | M::DebugState { .. }
+            | M::SessionClose { .. }
+            | M::SessionChipRemove { .. }
+            | M::SessionSeen { .. }
+            | M::UiFormReply { .. }
+            | M::UiLoad { .. }
+            | M::UiKey { .. }
+            | M::BackendsList { .. }
+            | M::ViewEvent { .. }
+            | M::ViewSize { .. }
+            | M::ClipboardReply { .. }
+            | M::WindowState { .. } => Err(never()),
+        }
+    }
+}
+
+fn never() -> Refusal {
+    Refusal::forbidden("the app may not send this request")
+}
+
+fn not_a_message(error: &serde_json::Error) -> String {
+    let error: String = error.to_string().chars().take(MAX_WHY).collect();
+    format!("not a message: {error}")
+}
+
+/// The request in `line`, of known fields only and without `env`; else the
+/// id to answer, if it has one, and why not.
+fn read(line: &str) -> Result<(u64, ClientMessage), (Option<u64>, Refusal)> {
+    let Head { id, kind } = serde_json::from_str(line).unwrap_or_default();
+    let refuse = |code, why| Err((id, Refusal { code, why }));
+    let limit = match kind.as_deref() {
+        Some("session.send" | "session.queue") => MAX_SEND,
+        _ => MAX_REQUEST,
+    };
+    if line.len() > limit {
+        return refuse(ErrorCode::TooLarge, format!("a request over {limit} bytes"));
+    }
+    // As a value first: a line break or a second `type` in it hides nothing.
+    let request: Value = match serde_json::from_str(line) {
+        Ok(request) => request,
+        Err(e) => return refuse(ErrorCode::BadRequest, not_a_message(&e)),
+    };
+    let Some(id) = id else {
+        return refuse(ErrorCode::BadRequest, "a request has an id".into());
+    };
+    match serde_json::from_value(request) {
+        Ok(mut message) => {
+            // PATH alone decides which `claude` runs.
+            if let ClientMessage::SessionOpen { env, .. } = &mut message {
+                *env = None;
+            }
+            Ok((id, message))
+        }
+        Err(e) => {
+            let unknown =
+                |kind: &String| (e.to_string()).starts_with(&format!("unknown variant `{kind}`"));
+            if kind.as_ref().is_none_or(unknown) {
+                return Err((Some(id), never()));
+            }
+            refuse(ErrorCode::BadRequest, not_a_message(&e))
+        }
+    }
+}
+
+/// A line's `id` and `type`, the last of each as in a [`Value`]. The rest
+/// is skipped and not kept, so a line of any size or depth is cheap to
+/// refuse, and the page finds its request by the id.
+#[derive(Default)]
+struct Head {
+    id: Option<u64>,
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Key {
+    Id,
+    Type,
+    #[serde(other)]
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Head {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Head, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = Head;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a request")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Head, A::Error> {
+                let mut head = Head::default();
+                while let Some(key) = map.next_key()? {
+                    match key {
+                        Key::Id => {
+                            head.id = match map.next_value()? {
+                                Word::Number(id) => Some(id),
+                                _ => None,
+                            }
+                        }
+                        Key::Type => {
+                            head.kind = match map.next_value()? {
+                                Word::Text(kind) => Some(kind),
+                                _ => None,
+                            }
+                        }
+                        Key::Other => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(head)
+            }
+        }
+        from.deserialize_map(Fields)
+    }
+}
+
+/// A value of [`Head`]; any other kind is skipped too.
+enum Word {
+    Number(u64),
+    Text(String),
+    Other,
+}
+
+impl<'de> Deserialize<'de> for Word {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Word, D::Error> {
+        struct Any;
+        impl<'de> Visitor<'de> for Any {
+            type Value = Word;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any value")
+            }
+
+            fn visit_u64<E>(self, n: u64) -> Result<Word, E> {
+                Ok(Word::Number(n))
+            }
+
+            fn visit_str<E>(self, text: &str) -> Result<Word, E> {
+                Ok(Word::Text(text.into()))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<Word, E> {
+                Ok(Word::Other)
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<Word, E> {
+                Ok(Word::Other)
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Word, E> {
+                Ok(Word::Other)
+            }
+
+            fn visit_unit<E>(self) -> Result<Word, E> {
+                Ok(Word::Other)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Word, A::Error> {
+                IgnoredAny.visit_seq(seq).map(|_| Word::Other)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Word, A::Error> {
+                IgnoredAny.visit_map(map).map(|_| Word::Other)
+            }
+        }
+        from.deserialize_any(Any)
+    }
+}
+
+#[cfg(test)]
+mod tests;

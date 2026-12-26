@@ -5,8 +5,8 @@
                     [--base BRANCH] [--head BRANCH] [--root DIR]
                     [--legacy true|false]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, sdk, e2e, qa, snap, python, index, luau, plugins, apis,
-        actionlint, build, upload, coverage), the legs (macos,
+        (rust, tui, sdk, e2e, desktop, qa, snap, python, index, luau, plugins,
+        apis, actionlint, build, upload, coverage), the legs (macos,
         python_windows), `full` and `legacy`. FILE holds the changed paths
         (or the labels), one per line. A Markdown table of the plan goes to
         $GITHUB_STEP_SUMMARY when that is set.
@@ -38,6 +38,11 @@ registry.toml, also runs `luau`, `snap` and `qa`. The Rust tests build the
 server and read some plugins' files (include_str!, plugin folders), so a
 change to a default plugin, to registry.toml or to a plugin a Rust file
 under server/ names (`plugins/<name>`) also runs `rust`.
+
+The desktop app (clients/desktop/) is a Cargo workspace of its own with a
+job of its own: a change to it alone runs `desktop`, not the Rust, TUI and
+e2e jobs. The two files generated into it are checked where the TUI's are
+(protocol.ts from `rust`, components.ts from `python` and `apis`).
 
 Zones. The 0.5 app jobs (e2e, qa, snap, luau) build and drive h7-server,
 fake-claude, h7-qa and h7-snap. On a pull request a file under a
@@ -122,8 +127,8 @@ RUST_INPUTS = [
 GROUPS = {
     # The server reads tools/h7pkg (pkg.rs) and embeds
     # tools/plugin-toolchain* (toolchain.rs) and its tests read
-    # .gitattributes, and h7-protocol checks the TUI's generated
-    # protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
+    # .gitattributes, and h7-protocol checks the TUI's and the desktop's
+    # generated protocol.ts; h7-api's method-set test reads apis/ (design spec 12.4).
     # Plugins are not here: their gates are `plugins`, and
     # plan() adds the ones the server embeds or its tests read.
     # h7-qa checks its golden clients declare the TUI's capabilities.
@@ -135,6 +140,7 @@ GROUPS = {
         "tools/plugin-toolchain*",
         ".gitattributes",
         "clients/tui/src/protocol.ts",
+        "clients/desktop/src/protocol.ts",
         "clients/tui/src/connection/declare.ts",
         "clients/tui/src/connection/env.ts",
         "qa/fixtures/*",
@@ -165,6 +171,23 @@ GROUPS = {
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
+    # The desktop app: the page, its Rust core (a workspace of its own, so
+    # no Rust job builds it) and the crates that core uses (protocol/). The
+    # root Cargo.toml has the version and the dependencies those crates
+    # inherit, and the toolchain, lint and cargo settings apply to every
+    # folder below. A server change does not run it: the TUI's e2e does. A
+    # default plugin does (SEEDED_KEYS).
+    "desktop": [
+        "clients/desktop/*",
+        "protocol/*",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "rust-toolchain",
+        ".cargo/*",
+        "clippy.toml",
+        "rustfmt.toml",
+        ".rustfmt.toml",
+    ],
     # The snapshot scenes (clients/tui/snap): whatever can change a frame
     # (the TUI, the server, fake-claude) or how frames are compared and
     # drawn (h7-snap, which RUST_INPUTS has).
@@ -174,6 +197,8 @@ GROUPS = {
     "python": [
         "install.py",
         "tools/*",
+        # tools/test_release.py checks the release bumps every H7 crate in it.
+        "clients/desktop/src-tauri/Cargo.lock",
         "devtools/drift/*",
         # The testing rules check and its tests (the test-rules job runs the
         # check itself on every change).
@@ -220,6 +245,7 @@ GROUPS = {
         "server/h7-manifest/src/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
+        "clients/desktop/src/view/components.ts",
         "docs/plugins/api/*",
         "scripts/dev",
         "scripts/dev.cmd",
@@ -289,6 +315,7 @@ GROUPS = {
         "server/h7-manifest/src/gen/*",
         "protocol/rust/src/view/components.json",
         "clients/tui/src/view/components.ts",
+        "clients/desktop/src/view/components.ts",
         "docs/plugins/api/*",
     ],
     # The registry test and every plugin's specs on the server and its Luau
@@ -311,7 +338,9 @@ GROUPS = {
     "build": [
         "Cargo.lock",
         "build.rs",
-        "*/build.rs",
+        # Not clients/desktop's: the archives do not hold the desktop app.
+        "server/*/build.rs",
+        "protocol/*/build.rs",
         "scripts/build",
         "scripts/build.*",
         "scripts/pe-imports.py",
@@ -377,6 +406,8 @@ NO_JOB = [
     "infra/devbox/*",
     # Criterion benches: a standalone workspace the nightly job runs.
     "devtools/bench/*",
+    # The sanitizer runs: nightly-deep.yml runs them, never a pull request.
+    "devtools/sanitizers/*",
     # Bench baselines: the nightly benches compare against them (layer 2).
     "bench/*",
     *SPIKE,
@@ -385,8 +416,9 @@ NO_JOB = [
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
 # default plugins, listed in plugins/registry.toml. e2e drives their commands
-# and keys (clients/tui/test/server.e2e.test.ts).
-SEEDED_KEYS = ("luau", "snap", "qa", "e2e")
+# and keys (clients/tui/test/server.e2e.test.ts), and the desktop's tests and
+# smoke run wait for the status plugin's segment.
+SEEDED_KEYS = ("luau", "snap", "qa", "e2e", "desktop")
 
 # A change to CI itself runs every test job on its pull request (not the
 # release build, which has its own inputs above).
@@ -456,7 +488,7 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 MAX_FILES = 3000
 
 KEYS = [
-    "rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
     "upload", "coverage", "macos", "python_windows",
 ]
 
@@ -474,6 +506,7 @@ JOB_KEYS = {
     "tui": "tui",
     "sdk": "sdk",
     "e2e": "e2e",
+    "desktop": "desktop",
     "qa": "qa",
     "snap": "snap",
     "python": "python",
@@ -560,7 +593,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
+    for key in ["rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
         paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
         # Crates the 0.5 app does not reach do not plan its jobs.
         considered = files if legacy or key not in LEGACY_KEYS else [f for f in files if not matches(f, LEGACY_ZONE)]

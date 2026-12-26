@@ -38,7 +38,7 @@ FED_BY_APIS = {"python", "luau", "apis", "rust", "tui", "index"}
 PATHS = [
     # h7-qa parses the scenarios; the protocol's conformance runs on the server.
     ("qa/scenarios/smoke/open-send.toml", APP),
-    ("protocol/conformance/hello-v6.toml", APP | {"luau"}),
+    ("protocol/conformance/hello-v6.toml", APP | {"luau", "desktop"}),
     # The golden captures: h7-qa checks them, the TUI's tests read the frames.
     ("qa/golden/v1/transcript/text.jsonl", APP | {"tui"}),
     ("qa/golden/v1/chats/fork.snap", APP | {"tui"}),
@@ -54,7 +54,7 @@ PATHS = [
     ("clients/tui/src/view/palette.ts", {"tui", "e2e", "snap", "python"}),
     # Crates.
     ("server/h7-core/src/lib.rs", APP | {"luau"}),
-    ("protocol/rust/src/message.rs", APP | {"tui", "luau"}),
+    ("protocol/rust/src/message.rs", APP | {"tui", "luau", "desktop"}),
     ("devtools/fake-claude/src/main.rs", APP),
     ("devtools/h7-fuzz-targets/src/lib.rs", APP),
     ("devtools/fuzz/regressions/rules/case", APP),
@@ -134,7 +134,7 @@ PATHS = [
     # Cross-crate test crates other than the release layer.
     ("tests/support/src/lib.rs", APP),
     # The workspace manifest and lock (a change that reaches the 0.5 app).
-    ("Cargo.toml", APP | {"luau"}),
+    ("Cargo.toml", APP | {"luau", "desktop"}),
     ("Cargo.lock", APP | {"luau", "build"}),
     # Nightly bench baselines, and the criterion benches (a standalone
     # workspace the nightly job runs).
@@ -179,8 +179,9 @@ class PlanTest(unittest.TestCase):
         # The common 0.6 pull request: a crate, its members line and its
         # lock entries. affected.py --touches --base decides `legacy`.
         files = ["server/kernel/src/lib.rs", "server/kernel/Cargo.toml", "Cargo.toml", "Cargo.lock"]
-        self.assertEqual(runs(files, legacy=False), {"rust", "build"})
-        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build"})
+        # The root Cargo.toml runs desktop: its Rust core inherits from it.
+        self.assertEqual(runs(files, legacy=False), {"rust", "build", "desktop"})
+        self.assertEqual(runs(files, legacy=True), APP | {"luau", "build", "desktop"})
 
     def test_full_runs_reach_the_05_app(self):
         result = changes.plan("push", [], [], "refs/heads/staging", legacy=False)
@@ -194,6 +195,33 @@ class PlanTest(unittest.TestCase):
         self.assertLessEqual({"rust", "build"}, runs(["Cargo.lock"]))
         self.assertNotIn("macos", legs(["Cargo.lock"]))
         self.assertNotIn("macos", legs(["Cargo.toml", "Cargo.lock"]))
+
+    def test_the_desktop_app_runs_its_own_job_only(self):
+        for path in (
+            "clients/desktop/src/main.tsx",
+            "clients/desktop/package-lock.json",
+            "clients/desktop/test/socket.ts",
+            "clients/desktop/src-tauri/src/main.rs",
+            "clients/desktop/src-tauri/build.rs",
+            "clients/desktop/src-tauri/Cargo.toml",
+        ):
+            self.assertEqual(runs([path]), {"desktop"}, path)
+        # tools/test_release.py reads the lock file.
+        self.assertEqual(runs(["clients/desktop/src-tauri/Cargo.lock"]), {"desktop", "python"})
+
+    def test_the_desktops_generated_files_are_checked_where_the_tuis_are(self):
+        self.assertEqual(runs(["clients/desktop/src/protocol.ts"]), {"desktop", "rust"})
+        self.assertEqual(runs(["clients/desktop/src/view/components.ts"]), {"desktop", "python", "apis"})
+
+    def test_what_the_desktop_builds_with_runs_it(self):
+        # Its Rust core uses protocol/'s crates, which inherit from the root
+        # Cargo.toml; cargo's settings apply to every folder below the root.
+        for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
+            self.assertIn("desktop", runs([path]), path)
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/celebrate/init.luau"):
+            self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its tests wait for the status plugin's segment.
+        self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 
     def test_the_release_layer_plans_nothing(self):
         paths = ["tests/e2e-06/Cargo.toml", "tests/e2e-06/tests/record_reopen.rs", "tests/e2e-06/build.rs"]
@@ -214,7 +242,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "e2e", "desktop", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_the_sdk_plans_without_the_05_app(self):
@@ -296,7 +324,7 @@ class PluginsTest(unittest.TestCase):
 
     def test_what_the_server_embeds_runs_the_registry_test_snap_qa_and_e2e(self):
         for path in ("plugins/registry.toml", "plugins/chats/init.luau"):
-            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e"}, path)
+            self.assertEqual(runs([path], defaults=["chats"]), {"plugins", "index", "rust", "luau", "snap", "qa", "e2e", "desktop"}, path)
         self.assertEqual(runs(["plugins/celebrate/init.luau"], defaults=["chats"]), {"plugins", "index"})
 
     def test_a_plugin_rust_tests_read_runs_rust(self):
@@ -491,6 +519,13 @@ class GateTest(unittest.TestCase):
 
     def test_a_cancelled_job_fails(self):
         self.assertEqual(changes.gate(needs({}, e2e="cancelled")), ["e2e: cancelled"])
+
+    def test_desktop_is_gated(self):
+        self.assertEqual(len(changes.gate(needs({"desktop": "true"}, desktop="skipped"))), 1)
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        for key in changes.JOB_KEYS.values():
+            if key != "coverage":  # it reads the event itself
+                self.assertIn(f"      {key}: ${{{{ steps.plan.outputs.{key} }}}}\n", ci)
 
     def test_every_gated_job_skipped_against_its_plan_fails(self):
         for job, key in changes.JOB_KEYS.items():
