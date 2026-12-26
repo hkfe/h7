@@ -74,7 +74,7 @@ fn mix(mut z: u64) -> u64 {
 enum Fault {
     /// The connection dies: the receiver reads `cut_tx` more frames, the
     /// sender reads `cut_rx` more replies, the rest is lost both ways. The
-    /// link stays down for `down` steps, then `Outbox::reset`.
+    /// link stays down for `down` ms, then `Outbox::reset`.
     Kill {
         link: u8,
         cut_tx: u8,
@@ -321,7 +321,8 @@ struct Link {
     /// Acks and busies, receiver to sender.
     r2s: VecDeque<(Envelope, u64)>,
     up: bool,
-    up_at: u64,
+    /// Virtual ms at which the next connection is up.
+    up_at_ms: u64,
     /// Envelopes not yet submitted to the Outbox.
     todo: VecDeque<Envelope>,
     stalled_until: u64,
@@ -420,7 +421,7 @@ impl Sim {
                 s2r: VecDeque::new(),
                 r2s: VecDeque::new(),
                 up: true,
-                up_at: 0,
+                up_at_ms: 0,
                 todo,
                 stalled_until: 0,
                 blocks: HashMap::new(),
@@ -487,15 +488,24 @@ impl Sim {
                 break;
             }
         }
+        // A scripted kill reconnects after `down` ms: faster than any real
+        // redial, on purpose.
         self.close(l, down);
     }
 
-    fn close(&mut self, l: usize, down: u64) {
+    /// The link driver closes the connection (timeout, stale frame, Overrun)
+    /// and redials after its initial backoff.
+    fn redial(&mut self, l: usize) {
+        let backoff = u64::try_from(self.cfg.redial_initial.as_millis()).unwrap();
+        self.close(l, backoff);
+    }
+
+    fn close(&mut self, l: usize, down_ms: u64) {
         let link = &mut self.links[l];
         link.s2r.clear();
         link.r2s.clear();
         link.up = false;
-        link.up_at = self.step + down;
+        link.up_at_ms = self.now_ms + down_ms;
     }
 
     /// The receiver reads one frame. False when nothing was read or the
@@ -507,7 +517,7 @@ impl Sim {
         };
         if self.is_stale(written) {
             self.report.stale += 1;
-            self.close(l, 1);
+            self.redial(l);
             return false;
         }
         let lane = (env.from.clone(), env.to.clone());
@@ -534,7 +544,7 @@ impl Sim {
             );
             self.report.overruns.push(note);
             // The link driver closes the link (Decision 4).
-            self.close(l, 1);
+            self.redial(l);
             return false;
         }
         let at = self.now_ms;
@@ -550,7 +560,7 @@ impl Sim {
         };
         if self.is_stale(written) {
             self.report.stale += 1;
-            self.close(l, 1);
+            self.redial(l);
             return false;
         }
         let cause = reply.cause.unwrap();
@@ -610,7 +620,7 @@ impl Sim {
         let bw = u64::from(self.plan.bandwidth.max(1));
         let pending_cap = usize::from(self.plan.pending_cap.max(1));
         for l in 0..self.links.len() {
-            if !self.links[l].up && self.step >= self.links[l].up_at {
+            if !self.links[l].up && self.now_ms >= self.links[l].up_at_ms {
                 self.links[l].up = true;
                 self.links[l].out.reset();
             }
@@ -662,7 +672,7 @@ impl Sim {
                 && now.saturating_duration_since(t) >= self.cfg.ack_timeout
             {
                 self.report.timeouts += 1;
-                self.close(l, 1);
+                self.redial(l);
             }
         }
         {
@@ -1355,9 +1365,45 @@ fn ttl_expiry_with_frames_in_flight() {
 #[test]
 #[ignore = "finding: stale busies exceed a tight peer_window_limit (owner decision)"]
 fn stale_busies_overrun_a_tight_budget() {
-    let p = Plan::decode("v1.0.2.1.1.9.3.3.1.3.1.20.50.100.3.1.1.2.1.50");
-    assert_eq!(p.peer_window_limit, u16::from(p.lane_window));
-    let r = Sim::new(p.clone()).run();
-    eprintln!("tight budget: overruns {:?}", r.overruns);
-    assert!(r.overruns.is_empty(), "{}", Report::first(&r.overruns));
+    let ra = Duration::from_millis(50);
+    let cfg = WireConfig {
+        lane_window: 3,
+        peer_window_limit: 3,
+        ..WireConfig::default()
+    };
+    let from = sender_addr(0, 0);
+    let to = target_addr(0);
+    let mail = mailboxes(std::slice::from_ref(&to), 0, ra);
+    let mut out = Outbox::new(&cfg);
+    let mut inbox = Inbox::new(&cfg);
+    for seq in 0..3u32 {
+        out.push(one(&from, &to, seq, u128::from(seq) + 1));
+    }
+    let t0 = Instant::from_std(std::time::Instant::now());
+    let mut outcomes = Vec::new();
+    let mut busies = VecDeque::new();
+    let mut deliver = |frames: Vec<Envelope>, now: Instant, busies: &mut VecDeque<Envelope>| {
+        for env in frames {
+            let (reply, outcome) = inbox.receive(env, &mail, now);
+            outcomes.push(outcome);
+            busies.push_back(reply);
+        }
+    };
+    // Round 1: head and followers refused; the sender reads only the head's busy.
+    deliver(out.poll_send(t0), t0, &mut busies);
+    let b = busies.pop_front().unwrap();
+    out.on_busy(b.cause.unwrap(), ra, t0);
+    // Round 2 after the pause; the two stale follower busies arrive after it.
+    let t1 = t0 + ra;
+    let resent = out.poll_send(t1);
+    for b in busies.drain(..) {
+        out.on_busy(b.cause.unwrap(), ra, t1);
+    }
+    deliver(resent, t1, &mut busies);
+    // Round 3: the stale busies resend the followers while their round 2
+    // copies were already refused on the same block.
+    let t2 = t1 + ra;
+    deliver(out.poll_send(t2), t2, &mut busies);
+    eprintln!("tight budget: {outcomes:?}");
+    assert!(!outcomes.contains(&Outcome::Overrun), "{outcomes:?}");
 }
