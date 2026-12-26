@@ -1,3 +1,6 @@
+//! Grant properties. Layer 1 runs `mint_then_verify_round_trips` and
+//! `attenuation_never_widens` at `cases(32)`; the other two sign a block
+//! per step and run nightly.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod support;
@@ -12,6 +15,14 @@ use support::arb_limits;
 
 const NOW: u64 = 500;
 
+/// Layer 1 runs `n` cases; the nightly job sets `PROPTEST_CASES`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
+
 fn setup() -> (Keypair, TrustedIssuers) {
     let kp = Keypair::from_seed(KeyKind::Node, &[1; 32]);
     let mut t = TrustedIssuers::new();
@@ -20,7 +31,7 @@ fn setup() -> (Keypair, TrustedIssuers) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
 
     #[test]
     fn mint_then_verify_round_trips(l in arb_limits()) {
@@ -39,7 +50,6 @@ proptest! {
         let (kp, t) = setup();
         let mut token = mint(&kp, &base).unwrap();
         let mut current = base;
-        let mut narrowed = 0u32;
         for (raw, take_raw) in steps {
             let step = if take_raw { raw } else { current.meet(&raw) };
             match attenuate(&token, &t, &step, NOW) {
@@ -50,7 +60,6 @@ proptest! {
                     prop_assert_eq!(&v.effective, &step);
                     current = v.effective;
                     token = next;
-                    narrowed += 1;
                 }
                 Err(e) => {
                     prop_assert!(take_raw, "a meet step is always within: {e:?}");
@@ -59,10 +68,11 @@ proptest! {
                 }
             }
         }
-        let _ = narrowed;
     }
 
+    // Nightly: one Biscuit signature per case adds up at high counts.
     #[test]
+    #[ignore = "nightly"]
     fn meet_steps_always_attenuate(base in arb_limits(), raw in arb_limits()) {
         let (kp, t) = setup();
         let token = mint(&kp, &base).unwrap();
@@ -72,6 +82,7 @@ proptest! {
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn hand_made_blocks_never_widen(base in arb_limits(), claims in prop::collection::vec(arb_limits(), 1..4)) {
         let (kp, t) = setup();
         let root = biscuit_public(&kp.public()).unwrap();

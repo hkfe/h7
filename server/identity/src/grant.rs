@@ -20,8 +20,7 @@ use biscuit_auth::{
 
 use crate::limits::{level_code, level_from_code};
 use crate::{
-    ALL_TOOLS, Fingerprint, KeyKind, Keypair, Keyring, Limits, LimitsError, PublicKey, Tools,
-    WorkspaceScope,
+    ALL_TOOLS, Fingerprint, Keypair, Limits, LimitsError, PublicKey, Tools, WorkspaceScope,
 };
 
 pub const CONTEXT_PREFIX: &str = "h7-grant/1 ";
@@ -115,16 +114,6 @@ pub struct TrustedIssuers {
 impl TrustedIssuers {
     pub fn new() -> TrustedIssuers {
         TrustedIssuers::default()
-    }
-
-    /// Every node key in the keyring (the node's own key included, once
-    /// it is added there). Client keys never issue grants.
-    pub fn from_keyring(ring: &Keyring) -> TrustedIssuers {
-        let mut t = TrustedIssuers::new();
-        for known in ring.of_kind(KeyKind::Node) {
-            t.trust(known.key);
-        }
-        t
     }
 
     /// Trusts `key`. If another trusted key has the same root key id
@@ -591,4 +580,28 @@ fn to_i64(n: u64) -> i64 {
 
 fn to_u64(n: i64, what: &str) -> Result<u64, GrantError> {
     u64::try_from(n).map_err(|_| GrantError::Invalid(format!("negative {what}")))
+}
+
+/// A real grant for other crates' tests: `limits` minted by the node key
+/// whose seed is `issuer_seed` repeated. `fake_issuers(issuer_seed)`
+/// trusts exactly that key. Panics if `limits` do not validate.
+#[cfg(feature = "testing")]
+pub fn fake_grant(issuer_seed: u8, limits: &Limits) -> GrantToken {
+    match mint(&fake_issuer_key(issuer_seed), limits) {
+        Ok(token) => token,
+        Err(e) => panic!("fake_grant: {e}"),
+    }
+}
+
+/// The trusted issuers that accept `fake_grant(issuer_seed, ..)`.
+#[cfg(feature = "testing")]
+pub fn fake_issuers(issuer_seed: u8) -> TrustedIssuers {
+    let mut t = TrustedIssuers::new();
+    t.trust(fake_issuer_key(issuer_seed).public());
+    t
+}
+
+#[cfg(feature = "testing")]
+fn fake_issuer_key(issuer_seed: u8) -> Keypair {
+    Keypair::from_seed(crate::KeyKind::Node, &[issuer_seed; 32])
 }

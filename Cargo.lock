@@ -1353,6 +1353,7 @@ dependencies = [
  "ed25519-dalek",
  "getrandom 0.4.4",
  "h7-config",
+ "h7-identity",
  "h7-kernel",
  "proptest",
  "serde",
