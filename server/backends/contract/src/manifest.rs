@@ -221,10 +221,17 @@ pub enum ManifestError {
     Setting { name: String, why: String },
 }
 
-impl ManifestError {
-    /// The error's code (spec 10.2).
-    pub fn code(&self) -> &'static str {
-        codes::MANIFEST
+/// The next step comes from the error registry, which holds `BUILTIN`
+/// unless a registry without it was installed.
+impl h7_errors::Coded for ManifestError {
+    fn code(&self) -> h7_errors::Code {
+        codes::typed::MANIFEST
+    }
+
+    fn next_step(&self) -> Option<String> {
+        h7_errors::global()
+            .get(codes::typed::MANIFEST)
+            .map(|s| s.next.to_owned())
     }
 }
 
