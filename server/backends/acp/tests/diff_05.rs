@@ -9,6 +9,8 @@
 //! (`diff_05/reference.rs`). Inputs: both `acp-v1` fixtures, their
 //! mutations, and ACP-shaped streams from proptest. Every difference is
 //! one of `diff_05/canon.rs`'s `KNOWN_DIVERGENCES` or a bug.
+//!
+//! Every test here is heavy and runs nightly only (`#[ignore = "nightly"]`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -37,10 +39,18 @@ use harness::{
 };
 use mutate::{Order, Seg};
 
-/// A fixed seed unless `PROPTEST_RNG_SEED` names one; cases from
-/// `PROPTEST_CASES` (the long run sets it).
+/// Layer-1 proptest case count: `PROPTEST_CASES` when set, else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
+
+/// A fixed seed unless `PROPTEST_RNG_SEED` names one; `cases(32)` cases
+/// (nightly sets `PROPTEST_CASES`).
 fn config() -> ProptestConfig {
-    let base = ProptestConfig::default();
+    let base = ProptestConfig::with_cases(cases(32));
     let rng_seed = match base.rng_seed {
         RngSeed::Random => RngSeed::Fixed(5),
         seed => seed,
@@ -76,6 +86,7 @@ const NATURAL: Order = Order {
 };
 
 #[test]
+#[ignore = "nightly"]
 fn known_divergences_are_unique_and_cited() {
     let mut seen = HashSet::new();
     for d in KNOWN_DIVERGENCES {
@@ -85,6 +96,7 @@ fn known_divergences_are_unique_and_cited() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_fixtures_agree_in_one_piece_and_in_every_piece_size() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -100,6 +112,7 @@ fn the_fixtures_agree_in_one_piece_and_in_every_piece_size() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_fixtures_exercise_what_they_should() {
     let model = all_diffs(&lines(TURN), None, &[3]).unwrap();
     let types = out_types(&model);
@@ -153,6 +166,7 @@ fn the_fixtures_exercise_what_they_should() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_field_dropped() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -170,6 +184,7 @@ fn every_field_dropped() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn keys_and_arrays_reordered() {
     let orders = [
         NATURAL,
@@ -215,6 +230,7 @@ fn keys_and_arrays_reordered() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_line_cut_at_every_byte() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -233,6 +249,7 @@ fn every_line_cut_at_every_byte() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn the_stream_ends_at_every_byte() {
     for (name, fixture) in fixtures() {
         let bytes = join(&lines(fixture), "\n");
@@ -247,6 +264,7 @@ fn the_stream_ends_at_every_byte() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn unknown_kinds_and_methods() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -263,6 +281,7 @@ fn unknown_kinds_and_methods() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn values_of_the_wrong_type() {
     let types = mutate::wrong_types();
     for (name, fixture) in fixtures() {
@@ -290,6 +309,7 @@ fn values_of_the_wrong_type() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn every_line_twice_and_every_line_left_out() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -312,6 +332,7 @@ fn every_line_twice_and_every_line_left_out() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn crlf_blank_lines_and_no_last_newline() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -343,6 +364,7 @@ fn crlf_blank_lines_and_no_last_newline() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn lines_over_a_small_limit() {
     for (name, fixture) in fixtures() {
         let bytes = join(&lines(fixture), "\r\n");
@@ -356,6 +378,7 @@ fn lines_over_a_small_limit() {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn a_line_over_the_default_limit_and_one_at_it() {
     let max = LineBuffer::DEFAULT_MAX;
     let lines = lines(TURN);
@@ -394,6 +417,7 @@ fn a_line_over_the_default_limit_and_one_at_it() {
 /// The fixture line by line, with H7 sending each `session/prompt` before
 /// the turn it ends, so replies end turns by id as in 0.5.
 #[test]
+#[ignore = "nightly"]
 fn prompts_sent_by_id_end_their_turns() {
     for (name, fixture) in fixtures() {
         let lines = lines(fixture);
@@ -453,6 +477,7 @@ fn prompt_id(line: &str) -> Option<i64> {
 /// a mode (`current_mode_update` after `session/set_mode`, before any
 /// prompt) and then exited got a failed turn that never existed.
 #[test]
+#[ignore = "nightly"]
 fn regression_a_mode_change_then_eof_is_no_failed_turn() {
     let mode = update_line(
         "s1",
@@ -525,6 +550,7 @@ proptest! {
     #![proptest_config(config())]
 
     #[test]
+    #[ignore = "nightly"]
     fn streams_agree_whatever_the_pieces(
         lines in strategies::lines(),
         crlf in any::<bool>(),
@@ -537,22 +563,26 @@ proptest! {
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn scripted_prompts_agree(steps in strategies::script(), session in strategies::start_session()) {
         stream_diff(&steps, session, LineBuffer::DEFAULT_MAX).map_err(TestCaseError::fail)?;
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn small_limits_agree(lines in strategies::lines(), max in 0usize..300, sizes in strategies::sizes()) {
         let bytes = join(&lines, "\n");
         stream_diff(&chunked(&bytes, &sizes), None, max).map_err(TestCaseError::fail)?;
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn helpers_agree_on_any_json(value in strategies::any_json()) {
         helpers_diff(&value).map_err(TestCaseError::fail)?;
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn helpers_and_mappers_agree_on_acp_updates(updates in prop::collection::vec(strategies::update(), 0..30)) {
         let lines: Vec<String> = updates.into_iter().map(|u| {
             helpers_diff(&u).map(|()| update_line("s1", u))
@@ -561,6 +591,7 @@ proptest! {
     }
 
     #[test]
+    #[ignore = "nightly"]
     fn fixture_mutations_agree(
         big in any::<bool>(),
         at in any::<usize>(),
