@@ -446,3 +446,105 @@ fn a_refused_call_opens_nothing() {
         Refusal::UnknownCause
     );
 }
+
+fn answer(f: &Fx) {
+    let c = call(f, Kind::Call);
+    let id = c.id;
+    check(f, c).unwrap();
+    check(f, env(Kind::Reply, files(), thread(), "").caused_by(id)).unwrap();
+}
+
+fn small() -> WardenConfig {
+    WardenConfig {
+        open_calls: 4,
+        closed_memory: 4,
+        ..WardenConfig::default()
+    }
+}
+
+#[test]
+fn a_long_call_survives_answered_calls() {
+    let f = fx_with(small());
+    let c = call(&f, Kind::Call);
+    let id = c.id;
+    check(&f, c).unwrap();
+    for _ in 0..16 {
+        answer(&f);
+    }
+    check(&f, env(Kind::Reply, files(), thread(), "").caused_by(id)).unwrap();
+}
+
+#[test]
+fn a_quiet_subscription_survives_answered_calls() {
+    let f = fx_with(small());
+    let open = call(&f, Kind::StreamOpen);
+    let id = open.id;
+    check(&f, open).unwrap();
+    for _ in 0..16 {
+        answer(&f);
+    }
+    check(&f, env(Kind::Event, files(), thread(), "").caused_by(id)).unwrap();
+}
+
+#[test]
+fn a_busy_retry_is_admitted_after_the_live_entry_is_gone() {
+    let f = fx_with(small());
+    let c = call(&f, Kind::Call);
+    let id = c.id;
+    check(&f, c).unwrap();
+    let reply = env(Kind::Reply, files(), thread(), "").caused_by(id);
+    check(&f, reply.clone()).unwrap();
+    for _ in 0..8 {
+        check(&f, call(&f, Kind::Call)).unwrap();
+    }
+    check(&f, reply).unwrap();
+}
+
+#[test]
+fn closers_are_remembered_up_to_closed_memory() {
+    let f = fx_with(WardenConfig {
+        closed_memory: 1,
+        ..WardenConfig::default()
+    });
+    let c = call(&f, Kind::Call);
+    let id = c.id;
+    check(&f, c).unwrap();
+    let reply = env(Kind::Reply, files(), thread(), "").caused_by(id);
+    check(&f, reply.clone()).unwrap();
+    answer(&f);
+    assert_eq!(check(&f, reply).unwrap_err(), Refusal::UnknownCause);
+}
+
+#[test]
+fn a_resent_call_does_not_reopen_an_answered_call() {
+    let f = fx();
+    let c = call(&f, Kind::Call);
+    let id = c.id;
+    check(&f, c.clone()).unwrap();
+    let reply = env(Kind::Reply, files(), thread(), "").caused_by(id);
+    check(&f, reply.clone()).unwrap();
+    assert!(
+        check(&f, c).unwrap().is_some(),
+        "the resend is still admitted"
+    );
+    assert_eq!(
+        check(&f, env(Kind::Reply, files(), thread(), "").caused_by(id)).unwrap_err(),
+        Refusal::UnknownCause,
+        "a call is answered once, even after a resend"
+    );
+    check(&f, reply).unwrap();
+}
+
+#[test]
+fn the_gate_refuses_a_malformed_remote_key_without_echoing_it() {
+    let f = fx();
+    let gate = WardenGate::new(f.warden.clone(), Arc::new(ByPayload)).with_clock(|| NOW_MS);
+    let mut weak = [0u8; 32];
+    weak[0] = 1;
+    let (code, message) = gate
+        .admit(call(&f, Kind::Call), Some((1, weak)))
+        .unwrap_err();
+    assert_eq!(code, "h7/grant_sender_mismatch");
+    let hex: String = weak.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!message.contains(&hex), "{message}");
+}
