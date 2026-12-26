@@ -478,20 +478,25 @@ fn half_flushed_final_frames_are_torn_but_a_bad_frame_before_a_good_one_is_not()
         Zero(std::ops::Range<usize>),
     }
     let (f2, t2) = (ends[0] as usize, ends[1] as usize - 32);
-    let mismatch =
-        |r: &Result<Scan, StoreError>| matches!(r, Err(StoreError::HashMismatch { seq: 2 }));
-    let corrupt = |r: &Result<Scan, StoreError>| matches!(r, Err(StoreError::Corrupt { offset, .. }) if *offset == ends[0]);
-    let rows: [(&str, Damage, &dyn Fn(&Result<Scan, StoreError>) -> bool); 7] = [
-        ("a flipped body byte", Damage::Flip(f2 + 9), &mismatch),
-        ("a flipped trailer byte", Damage::Flip(t2 + 31), &mismatch),
-        ("a zeroed body", Damage::Zero(f2 + 8..t2), &mismatch),
-        ("a flipped length byte", Damage::Flip(f2), &corrupt),
-        ("a flipped check byte", Damage::Flip(f2 + 5), &corrupt),
-        ("a zeroed header", Damage::Zero(f2..f2 + 8), &corrupt),
+    enum Want {
+        Mismatch,
+        Corrupt,
+    }
+    let rows = [
+        ("a flipped body byte", Damage::Flip(f2 + 9), Want::Mismatch),
+        (
+            "a flipped trailer byte",
+            Damage::Flip(t2 + 31),
+            Want::Mismatch,
+        ),
+        ("a zeroed body", Damage::Zero(f2 + 8..t2), Want::Mismatch),
+        ("a flipped length byte", Damage::Flip(f2), Want::Corrupt),
+        ("a flipped check byte", Damage::Flip(f2 + 5), Want::Corrupt),
+        ("a zeroed header", Damage::Zero(f2..f2 + 8), Want::Corrupt),
         (
             "zeros from inside the header",
             Damage::Zero(f2 + 3..f2 + 8),
-            &corrupt,
+            Want::Corrupt,
         ),
     ];
     for (what, damage, want) in rows {
@@ -501,7 +506,13 @@ fn half_flushed_final_frames_are_torn_but_a_bad_frame_before_a_good_one_is_not()
             Damage::Zero(r) => bad[r].fill(0),
         }
         let got = scan_bytes(Path::new(P), &bad, 0, genesis(), None);
-        assert!(want(&got), "{what}: {got:?}");
+        let ok = match want {
+            Want::Mismatch => matches!(got, Err(StoreError::HashMismatch { seq: 2 })),
+            Want::Corrupt => {
+                matches!(got, Err(StoreError::Corrupt { offset, .. }) if offset == ends[0])
+            }
+        };
+        assert!(ok, "{what}: {got:?}");
     }
 }
 
