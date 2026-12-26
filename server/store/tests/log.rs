@@ -105,7 +105,9 @@ async fn flush_makes_durable_across_reopen_and_keeps_actor_and_taint() {
     verify_chain(ChainStart::genesis(&a), &entries).unwrap();
 }
 
-#[tokio::test]
+// Multi-thread: the reopen below waits for the old syncer to let go of the
+// lock, which it cannot do on a current-thread runtime if it was mid-pass.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_syncer_makes_durable_without_flush() {
     let dir = tempfile::tempdir().unwrap();
     let a = addr(3);
