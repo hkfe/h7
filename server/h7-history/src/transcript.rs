@@ -1,6 +1,6 @@
 //! A chat's jsonl file turned into entries to display.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -73,13 +73,22 @@ pub fn load_marked_transcript(path: &Path) -> io::Result<Vec<MarkedEntry>> {
     })?;
     let live = live_lines(&lines);
     let mut entries = Vec::new();
-    let mut launched = Vec::new();
     for (value, _) in lines.iter().zip(live).filter(|(_, live)| *live) {
         let at = value["timestamp"].as_str().and_then(rfc3339_ms);
         let id = uuid(value).map(str::to_string);
-        launched.extend(at.and_then(|at| Launched::read(value, at)));
         entries.extend(line_entries(value).into_iter().map(|e| (at, id.clone(), e)));
     }
+    // Of calls made together only the last one's answer is on the live
+    // branch.
+    let calls: HashSet<&str> = (entries.iter())
+        .filter_map(|(_, _, entry)| match entry {
+            Entry::ToolCall { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let launched: Vec<Launched> = (lines.iter().filter_map(Launched::read))
+        .filter(|l| calls.contains(l.call.as_str()))
+        .collect();
     end_silent(&mut entries, &launched, &path.with_extension(""));
     Ok(entries)
 }
@@ -95,12 +104,13 @@ struct Launched {
 }
 
 impl Launched {
-    /// The one that the `user` line `value`, of the time `at`, tells of.
-    fn read(value: &Value, at: u64) -> Option<Launched> {
+    /// The one that the `user` line `value` tells of.
+    fn read(value: &Value) -> Option<Launched> {
         let result = &value["toolUseResult"];
         if value["type"] != "user" || result["status"] != "async_launched" {
             return None;
         }
+        let at = rfc3339_ms(value["timestamp"].as_str()?)?;
         let items = value["message"]["content"].as_array()?;
         let call = items.iter().find_map(|i| i["tool_use_id"].as_str())?;
         let place = match (result["runId"].as_str(), result["agentId"].as_str()) {

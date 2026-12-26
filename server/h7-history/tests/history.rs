@@ -942,29 +942,52 @@ fn a_background_task_without_a_note_ended_where_it_last_wrote() {
     let path = temp.path().join("chat.jsonl");
     let start = rfc3339_ms("2026-12-03T10:00:00Z").unwrap();
     let minute = |n: u64| format!("2026-12-03T10:{n:02}:00Z");
+    // Each call, and its answer on a branch of its own but for the last, as
+    // of calls made together.
+    let call = |n: u64, id: &str| {
+        json!({"type":"assistant","timestamp":minute(n),"uuid":format!("call-{id}"),"parentUuid":null,
+               "message":{"role":"assistant","content":[{"type":"tool_use","id":id,"name":"Task","input":{}}]}})
+    };
     let launch = |n: u64, call: &str, result: serde_json::Value| {
         json!({"type":"user","timestamp":minute(n),"toolUseResult":result,
+               "uuid":format!("answer-{call}"),"parentUuid":format!("call-{call}"),
                "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":call,"content":"launched"}]}})
     };
     let run = |id: &str| json!({"status":"async_launched","runId":id});
     let agent = |id: &str| json!({"status":"async_launched","agentId":id});
-    let said = |n: u64, text: &str| json!({"type":"user","timestamp":minute(n),"message":{"role":"user","content":text}});
-    let lines = [
+    let said = |n: u64, text: &str| json!({"type":"user","timestamp":minute(n),"uuid":format!("said-{n}"),"message":{"role":"user","content":text}});
+    let order = [
+        "first", "single", "told", "gone", "outside", "works", "again",
+    ];
+    let mut lines: Vec<serde_json::Value> =
+        (order.iter().zip(1..)).map(|(id, n)| call(n, id)).collect();
+    for i in 1..lines.len() {
+        lines[i]["parentUuid"] = lines[i - 1]["uuid"].clone();
+    }
+    // It goes on where the first left off, in the same folder.
+    lines[6]["timestamp"] = json!(minute(30));
+    let mut again = launch(30, "again", run("wf_1"));
+    let mut told = said(
+        45,
+        "<task-notification>\n<task-id>a2</task-id>\n<tool-use-id>told</tool-use-id>\n<status>completed</status>\n</task-notification>",
+    );
+    let mut hello = said(50, "hello");
+    again["parentUuid"] = json!("call-again");
+    told["parentUuid"] = again["uuid"].clone();
+    hello["parentUuid"] = told["uuid"].clone();
+    lines.extend([
         launch(1, "first", run("wf_1")),
         launch(2, "single", agent("a1")),
         launch(3, "told", agent("a2")),
         launch(4, "gone", agent("a3")),
         launch(5, "outside", agent("../../a1")),
         launch(6, "works", agent("a4")),
-        said(
-            20,
-            "<task-notification>\n<task-id>a2</task-id>\n<tool-use-id>told</tool-use-id>\n<status>completed</status>\n</task-notification>",
-        ),
-        // It goes on where the first left off, in the same folder.
-        launch(30, "again", run("wf_1")),
-        said(50, "hello"),
-    ];
-    fs::write(&path, lines.map(|l| l.to_string()).join("\n")).unwrap();
+        again,
+        told,
+        hello,
+    ]);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    fs::write(&path, text.join("\n")).unwrap();
     let wrote = |place: &str, n: u64| {
         let file = temp.path().join("chat/subagents").join(place);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1002,9 +1025,9 @@ fn a_background_task_without_a_note_ended_where_it_last_wrote() {
         ends,
         [
             (10, "single", "stopped"),
-            (20, "told", "completed"),
             (30, "first", "stopped"),
-            (40, "again", "stopped")
+            (40, "again", "stopped"),
+            (45, "told", "completed"),
         ]
     );
     // Each stands among the lines of its time.
