@@ -9,7 +9,7 @@ in this folder and emits:
 | `.proto` files, package `h7.svc.<key>` | `proto/h7/svc/` | the wire (ProtoWire payloads), protobuf-es |
 | Rust: prost types, one trait per service, `dispatch`, remote traits and senders, the registry, typed errors, Luau bindings, `DESCRIPTORS` | `h7-services-api` (`server/services/api`), the one crate that runs `h7_services_gen::build::rust`; everything else depends on it | services (Plan 7), Warden (Plan 4), gateway (Plan 8), plugins (Plan 10, with the `luau` feature) |
 | `.d.luau` per service and a bundle | `luau/` | plugin authors, luau-lsp |
-| TS clients over protobuf-es types | `ts/` | `sdk/ts` (Plan 12) |
+| TS clients over protobuf-es types, the `ACTIONS` and `CAPABILITIES` tables | `ts/` | `sdk/ts` (Plan 12) |
 | Markdown: one page per service, errors, permissions | `docs/` | people |
 
 Add an editor hint as the first line of each file: `#:schema ./schema.json`.
@@ -160,6 +160,27 @@ Remotes cross to clients, so they never hold a secret. Plugins are server-only a
 ## `[nodes.<Name>]`
 
 State-tree node types (spec 9.2): `doc`, `path` (kind/id pairs under `h7://<owner>/<node>/`; an id may be `{name}`; the kind `node` is reserved), `visibility`, `children` (node types of this service), and `props`: `name = { n, type, visibility, coalesce, doc }`. A property never holds a secret. Every node and property says `replicated` or `server-only`. A server-only node has only server-only properties. A replicated node also gets `<Name>View`, holding only its replicated properties: that is all a client ever receives.
+
+## `[actions.<name>]`
+
+A client action that keys bind to, such as sending the message or opening the model picker. Its id is `<key>.<name>` (`ui.send`); the name is snake_case. Each client keeps its own key bindings, but binds them to these shared ids, so every client names an action the same way.
+
+| Key | Meaning |
+|---|---|
+| `label` | Required. What clients show for it, in the server's words ("Send", "Pick a model"). |
+| `doc` | What it does: the help clients show. |
+
+```toml
+[actions.pick_model]
+label = "Pick a model"
+doc = "Choose the thread's model."
+```
+
+The generator refuses an action whose name is not snake_case, one without a label, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `ui.toml`.
+
+## Capabilities
+
+Every service gives one feature capability, `<key>.v<major>`, with the major taken from its `version` (`ui` at 1.0.0 is `ui.v1`). The generator emits the sorted list as Rust `registry::CAPABILITIES` and TS `CAPABILITIES` (`ts/capabilities.ts`). The client acceptor appends them to `Welcome.features` in its hello reply, and clients show only the features listed there.
 
 ## Secrets
 
