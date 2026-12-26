@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { ACTIONS, type ActionId, actionCapability, availableActions, bindKeys, isActionId } from "../src/client/actions"
+import { Capabilities } from "../src/client/caps"
 import { CAPABILITIES } from "../src/gen/capabilities"
 
 // Ids come from the generated registry; the tests never assert its contents.
@@ -28,14 +29,14 @@ test.each([
 })
 
 test("availableActions keeps every action when the server lists every capability", () => {
-  expect(availableActions(new Set<string>(CAPABILITIES))).toEqual(ids)
+  expect(availableActions(Capabilities.from(CAPABILITIES))).toEqual(ids)
 })
 
 test("availableActions hides an action whose capability the server did not list", () => {
   const id = anId()
   const cap = actionCapability(id)
   expect(cap).not.toBeNull()
-  const listed = new Set<string>(CAPABILITIES.filter((c) => c !== cap))
+  const listed = Capabilities.from(CAPABILITIES.filter((c) => c !== cap))
   expect(availableActions(listed)).not.toContain(id)
 })
 
