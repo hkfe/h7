@@ -8,10 +8,20 @@ Standard library only.
         `cargo metadata --no-deps --format-version 1`; FILE holds the
         changed paths, one per line.
 
-    affected.py --metadata META_JSON --files FILE --touches PKG,...
+    affected.py --metadata META_JSON --files FILE --touches PKG,... [--base DIR]
         Print `true` when the change reaches any of those packages or
-        anything they depend on (or affects `all`), else `false`. CI uses
-        it to skip the jobs that build those packages' binaries.
+        anything they depend on, else `false`. CI uses it to skip the jobs
+        that build those packages' binaries. Without --base, any ALL path
+        gives `true`. With --base (a folder holding the base commit's
+        Cargo.toml and Cargo.lock), a change to the root manifest or the
+        lock file gives `true` only when it can change how those packages
+        build: a changed lock entry they resolve to, a changed workspace
+        dependency they use, or any other root manifest change. Adding a
+        workspace member does not count.
+
+    affected.py --release-only
+        Print the release-layer packages separated by spaces. A run of
+        `all` tests the workspace without them (`--exclude`).
 
 A package is affected when a file under its folder changed (the deepest
 package folder owns a file), and so is every package that depends on it,
@@ -20,15 +30,17 @@ tests use it. The workspace root package, if any, is ignored.
 
 Some changes affect everything (ALL): the workspace manifest and lock
 file, the toolchain, cargo, clippy and rustfmt settings, nextest's
-config and CI's own files. Files outside the crates that some crate's
-tests or build read are mapped to that crate in EXTRA. Release-layer
-packages (RELEASE_ONLY) are never in a package list: their tests run on
-release PRs, not in the PR gate.
+config and CI's own files. Paths that some crate's tests or build read
+but that its folder does not hold are mapped to that crate in EXTRA.
+Release-layer packages (RELEASE_ONLY) are never in a package list, and
+`all` means the workspace without them: their tests run on release PRs,
+not in the PR gate.
 """
 
 import argparse
 import json
 import sys
+import tomllib
 from fnmatch import fnmatchcase
 from pathlib import PurePath
 
@@ -48,7 +60,7 @@ ALL = [
     ".github/scripts/affected.py",
 ]
 
-# Paths outside the crates that packages' tests or builds read.
+# Paths that packages' tests or builds read outside their own folders.
 EXTRA = {
     "devtools/fuzz/regressions/*": ["h7-fuzz-targets"],
     # h7-trace's and h7-wire's property tests replay their fuzz targets'
@@ -182,28 +194,130 @@ def affected(metadata, files):
     return sorted(result)
 
 
-def touches(metadata, files, packages):
-    """Whether the change reaches `packages` or anything they depend on."""
-    result = affected(metadata, files)
+# The ALL paths a --base comparison can narrow for --touches.
+MANIFEST = "Cargo.toml"
+LOCK = "Cargo.lock"
+
+
+def lock_graph(text):
+    """{(name, version, source): entry} for a Cargo.lock, and
+    {(name, version, source): set of keys it depends on}."""
+    entries = {}
+    for entry in tomllib.loads(text).get("package", []):
+        entries[(entry["name"], entry.get("version"), entry.get("source"))] = entry
+    by_name = {}
+    for key in entries:
+        by_name.setdefault(key[0], []).append(key)
+    edges = {}
+    for key, entry in entries.items():
+        uses = set()
+        for dep in entry.get("dependencies", []):
+            # "name", "name version" or "name version (source)".
+            name, *rest = dep.split(" ")
+            for candidate in by_name.get(name, []):
+                if not rest or candidate[1] == rest[0]:
+                    uses.add(candidate)
+        edges[key] = uses
+    return entries, edges
+
+
+def lock_touches(base, head, packages):
+    """Whether a lock entry that `packages` resolve to (in either lock)
+    was added, removed or changed."""
+    base_entries, base_edges = lock_graph(base)
+    head_entries, head_edges = lock_graph(head)
+    changed = {
+        key
+        for key in base_entries.keys() | head_entries.keys()
+        if base_entries.get(key) != head_entries.get(key)
+    }
+    reached = set()
+    for entries, edges in [(base_entries, base_edges), (head_entries, head_edges)]:
+        starts = [key for key in entries if key[0] in packages and key[2] is None]
+        reached |= closure(starts, edges)
+    return bool(changed & reached)
+
+
+def manifest_touches(base, head, dep_names):
+    """Whether a root manifest change can change how packages that use
+    `dep_names` build. Members may change; a workspace dependency may be
+    added, or changed when none of `dep_names` uses it."""
+    base, head = tomllib.loads(base), tomllib.loads(head)
+    base_deps = base.get("workspace", {}).pop("dependencies", {})
+    head_deps = head.get("workspace", {}).pop("dependencies", {})
+    for doc in (base, head):
+        doc.get("workspace", {}).pop("members", None)
+    if base != head:
+        return True
+    return any(base_deps[key] != head_deps.get(key) for key in base_deps if key in dep_names)
+
+
+def touches(metadata, files, packages, base=None, head=None):
+    """Whether the change reaches `packages` or anything they depend on.
+    `base` and `head`, when given, map MANIFEST and LOCK to their text at
+    the base commit and now."""
+    folders, deps = members(metadata)
+    packages = [p for p in packages if p in folders]
+    narrowed = [MANIFEST, LOCK] if base is not None and head is not None else []
+    rest = [f for f in files if f not in narrowed]
+    result = affected(metadata, rest)
     if result == "all":
         return True
-    _, deps = members(metadata)
-    return bool(set(result) & closure([p for p in packages if p in deps], deps))
+    # `result` holds every dependent of what changed, so a change to a
+    # dependency of a package puts the package itself in it.
+    if set(result) & set(packages):
+        return True
+    if not narrowed or not set(narrowed) & set(files):
+        return False
+    users = closure(packages, deps)
+    dep_names = set()
+    for package in metadata["packages"]:
+        if package["name"] in users:
+            for dep in package.get("dependencies", []):
+                dep_names.add(dep["name"])
+                dep_names.add(dep.get("rename") or dep["name"])
+    try:
+        if MANIFEST in files and manifest_touches(base.get(MANIFEST, ""), head.get(MANIFEST, ""), dep_names):
+            return True
+        return LOCK in files and lock_touches(base.get(LOCK, ""), head.get(LOCK, ""), users)
+    except (tomllib.TOMLDecodeError, KeyError, AttributeError, TypeError):
+        return True
+
+
+def read(path):
+    """A file's text, or "" when it does not exist."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--metadata", required=True)
-    parser.add_argument("--files", required=True)
+    parser.add_argument("--release-only", action="store_true")
+    parser.add_argument("--metadata")
+    parser.add_argument("--files")
     parser.add_argument("--touches", metavar="PKG,...")
+    parser.add_argument("--base", metavar="DIR")
     args = parser.parse_args(argv)
+    if args.release_only:
+        print(" ".join(sorted(RELEASE_ONLY)))
+        return 0
+    if not args.metadata or not args.files:
+        parser.error("--metadata and --files are required")
     with open(args.metadata, encoding="utf-8") as f:
         metadata = json.load(f)
     with open(args.files, encoding="utf-8") as f:
         files = [line.strip() for line in f if line.strip()]
     if args.touches is not None:
         packages = [p.strip() for p in args.touches.split(",") if p.strip()]
-        print("true" if touches(metadata, files, packages) else "false")
+        base = head = None
+        if args.base is not None:
+            root = metadata["workspace_root"]
+            base = {name: read(f"{args.base}/{name}") for name in (MANIFEST, LOCK)}
+            head = {name: read(f"{root}/{name}") for name in (MANIFEST, LOCK)}
+        print("true" if touches(metadata, files, packages, base, head) else "false")
         return 0
     result = affected(metadata, files)
     print(result if result == "all" else " ".join(result))
