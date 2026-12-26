@@ -221,39 +221,6 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "update H7, or turn the feature off in the backend",
         doc: "The backend asked for something this build of H7 does not support.",
     },
-    // Generated service runtime (Plan 5, services/gen BUILTIN_ERRORS).
-    ErrorSpec {
-        code: Code::new("h7/bad_argument"),
-        title: "A Luau argument has the wrong type",
-        next: "check the argument against the service's .d.luau types",
-        doc: "A plugin called a service with an argument of the wrong type.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/bad_request"),
-        title: "The call's arguments do not decode",
-        next: "check the call's arguments against the service docs",
-        doc: "A service call arrived with arguments that do not decode as the method's request.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/busy"),
-        title: "The actor is busy",
-        next: "it retries by itself after the wait it was given",
-        doc: "The actor's mailbox is full; the caller waits and sends again (waiting replaces \
-              refusing, spec 10.1).",
-    },
-    ErrorSpec {
-        code: Code::new("h7/denied"),
-        title: "The grant does not allow this call",
-        next: "ask for a grant with the facts the docs list for it",
-        doc: "The caller's grant lacks a fact this method requires.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/unknown_method"),
-        title: "The service has no such method",
-        next: "update the client, or check the method name",
-        doc: "The call names a method the service does not have, usually a client newer or older \
-              than the server.",
-    },
     // Warden refusals (Plan 4, warden/src/refusal.rs).
     ErrorSpec {
         code: Code::new("h7/budget_concurrency"),
