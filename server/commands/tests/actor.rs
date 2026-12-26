@@ -6,19 +6,24 @@ use std::time::Duration;
 use bytes::Bytes;
 use h7_commands::actor::{CommandsFactory, address};
 use h7_commands::{About, Commands};
+use h7_kernel::gate::Gate;
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{
-    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Gate, Grant, Kernel, KernelConfig, Kind, Letter,
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Grant, Kernel, KernelConfig,
+    Kind, Letter,
 };
 use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{Call, Reply, call::Target, reply::Result as ReplyResult};
-use h7_services_api::pb::plugins::{ListReply, PluginInfo};
 use prost::Message;
 use tokio::sync::mpsc;
 
 struct AllowAll;
 impl Gate<Body> for AllowAll {
-    fn admit(&self, env: Letter, _remote: Option<(u64, [u8; 32])>) -> Result<Letter, (&'static str, String)> {
+    fn admit(
+        &self,
+        env: Letter,
+        _remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Letter, (&'static str, String)> {
         Ok(env)
     }
 }
@@ -29,7 +34,11 @@ impl Behaviour for Probe {
     fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async { Ok(()) })
     }
-    fn handle<'a>(&'a mut self, _ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        _ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         let _ = self.0.send(letter);
         Box::pin(async { Ok(()) })
     }
@@ -42,22 +51,13 @@ impl Behaviour for FakePlugins {
     fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async { Ok(()) })
     }
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         let _ = self.0.send(letter.grant.clone());
-        let list = ListReply {
-            plugins: vec![PluginInfo {
-                name: "manager".into(),
-                version: "1.2.0".into(),
-                status: "running".into(),
-                runs: "lazy".into(),
-                origin: "registry".into(),
-                restarts: 0,
-                code: String::new(),
-                message: String::new(),
-            }],
-        };
-        let reply = Reply { result: Some(ReplyResult::Ok(list.encode_to_vec())) };
-        let _ = ctx.reply(&letter, Body::wire(reply.encode_to_vec()));
+        let _ = ctx.reply(&letter, one_plugin());
         Box::pin(async { Ok(()) })
     }
 }
@@ -69,26 +69,31 @@ impl Behaviour for Holder {
     fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async { Ok(()) })
     }
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         let _ = self.0.send((ctx.clone(), letter));
         Box::pin(async { Ok(()) })
     }
 }
 
+/// The fake plugins service's answer. The plugins schema (Plan 10) is not
+/// merged yet, so the body is any encoded message: a commands `RunReply`.
+const LISTED: &str = "manager 1.2.0 running";
+
 fn one_plugin() -> Body {
-    let list = ListReply {
-        plugins: vec![PluginInfo {
-            name: "manager".into(),
-            version: "1.2.0".into(),
-            status: "running".into(),
-            runs: "lazy".into(),
-            origin: "registry".into(),
-            restarts: 0,
-            code: String::new(),
-            message: String::new(),
-        }],
+    let list = RunReply {
+        text: LISTED.into(),
+        action: 0,
     };
-    Body::wire(Reply { result: Some(ReplyResult::Ok(list.encode_to_vec())) }.encode_to_vec())
+    Body::wire(
+        Reply {
+            result: Some(ReplyResult::Ok(list.encode_to_vec())),
+        }
+        .encode_to_vec(),
+    )
 }
 
 struct Fx {
@@ -109,44 +114,84 @@ async fn start(timeout: Duration) -> Fx {
 async fn start_with(timeout: Duration, max_running: usize) -> Fx {
     let home = tempfile::tempdir().unwrap();
     let store = h7_store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
-    let kernel = Kernel::start(KernelConfig::new(Arc::new(store.logs().clone()), Arc::new(AllowAll))).unwrap();
+    let kernel = Kernel::start(KernelConfig::new(
+        Arc::new(store.logs().clone()),
+        Arc::new(AllowAll),
+    ))
+    .unwrap();
     let node = Address::new("o", "n").unwrap();
-    let svc = Arc::new(Commands::new(About::of_this_build("0.6.0"), home.path().join("logs")));
+    let svc = Arc::new(Commands::new(
+        About::of_this_build("0.6.0"),
+        home.path().join("logs"),
+    ));
     let commands = address(&node).unwrap();
-    let factory = CommandsFactory::new(svc).with_call_timeout(timeout).with_max_running(max_running);
+    let factory = CommandsFactory::new(svc)
+        .with_call_timeout(timeout)
+        .with_max_running(max_running);
     let pending = factory.pending();
     kernel.register(AddrPattern::exact(&commands), Arc::new(factory));
     let probe = node.child("client", "probe").unwrap();
     let (tx, replies) = mpsc::unbounded_channel();
-    kernel.register(AddrPattern::exact(&probe), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }));
-    Fx { kernel, node, probe, replies, pending, _store: store, _home: home }
+    kernel.register(
+        AddrPattern::exact(&probe),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }),
+    );
+    Fx {
+        kernel,
+        node,
+        probe,
+        replies,
+        pending,
+        _store: store,
+        _home: home,
+    }
 }
 
 fn call(fx: &Fx, method: &str, args: Vec<u8>, grant: Grant) -> h7_kernel::MsgId {
-    let body = Call { target: Some(Target::Method(method.into())), args };
-    let letter = Envelope::new(Kind::Call, fx.probe.clone(), address(&fx.node).unwrap(), Body::wire(body.encode_to_vec()))
-        .with_grant(grant);
+    let body = Call {
+        target: Some(Target::Method(method.into())),
+        args,
+    };
+    let letter = Envelope::new(
+        Kind::Call,
+        fx.probe.clone(),
+        address(&fx.node).unwrap(),
+        Body::wire(body.encode_to_vec()),
+    )
+    .with_grant(grant);
     let id = letter.id;
     fx.kernel.router().send(letter).unwrap();
     id
 }
 
 async fn reply_to(fx: &mut Fx, id: h7_kernel::MsgId) -> Reply {
-    let letter = tokio::time::timeout(Duration::from_secs(10), fx.replies.recv()).await.unwrap().unwrap();
+    let letter = fx.replies.recv().await.unwrap();
     assert_eq!(letter.kind, Kind::Reply);
     assert_eq!(letter.cause, Some(id));
     Reply::decode(letter.payload.as_wire().unwrap().as_ref()).unwrap()
 }
 
 fn run_args(line: &str) -> Vec<u8> {
-    RunRequest { line: line.into(), thread: None, client: None }.encode_to_vec()
+    RunRequest {
+        line: line.into(),
+        thread: None,
+        client: None,
+    }
+    .encode_to_vec()
 }
 
 #[tokio::test]
 async fn a_call_gets_a_framed_reply() {
     let mut fx = start(Duration::from_secs(5)).await;
-    let id = call(&fx, "run", run_args("/version"), Grant::Token(Bytes::from_static(b"client")));
-    let Some(ReplyResult::Ok(bytes)) = reply_to(&mut fx, id).await.result else { panic!("not ok") };
+    let id = call(
+        &fx,
+        "run",
+        run_args("/version"),
+        Grant::Token(Bytes::from_static(b"client")),
+    );
+    let Some(ReplyResult::Ok(bytes)) = reply_to(&mut fx, id).await.result else {
+        panic!("not ok")
+    };
     let reply = RunReply::decode(bytes.as_slice()).unwrap();
     assert!(reply.text.starts_with("H7 0.6.0"));
 }
@@ -155,24 +200,40 @@ async fn a_call_gets_a_framed_reply() {
 async fn errors_and_bad_frames_are_coded_replies() {
     let mut fx = start(Duration::from_secs(5)).await;
     let id = call(&fx, "run", run_args("/nope"), Grant::None);
-    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else {
+        panic!("not an error")
+    };
     assert_eq!(e.code, "h7/command_unknown");
     let id = call(&fx, "run", vec![0xff, 0xff, 0xff], Grant::None);
-    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else {
+        panic!("not an error")
+    };
     assert_eq!(e.code, "h7/bad_request");
     let id = call(&fx, "explode", Vec::new(), Grant::None);
-    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else {
+        panic!("not an error")
+    };
     assert_eq!(e.code, "h7/unknown_method");
 }
 
 #[tokio::test]
 async fn a_remote_is_refused() {
     let mut fx = start(Duration::from_secs(5)).await;
-    let body = Call { target: Some(Target::Remote("commands.x".into())), args: Vec::new() };
-    let letter = Envelope::new(Kind::Call, fx.probe.clone(), address(&fx.node).unwrap(), Body::wire(body.encode_to_vec()));
+    let body = Call {
+        target: Some(Target::Remote("commands.x".into())),
+        args: Vec::new(),
+    };
+    let letter = Envelope::new(
+        Kind::Call,
+        fx.probe.clone(),
+        address(&fx.node).unwrap(),
+        Body::wire(body.encode_to_vec()),
+    );
     let id = letter.id;
     fx.kernel.router().send(letter).unwrap();
-    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else {
+        panic!("not an error")
+    };
     assert_eq!(e.code, "h7/unknown_method");
 }
 
@@ -184,11 +245,20 @@ async fn a_service_that_never_answers_times_out_coded() {
     // A route that swallows every letter.
     let silent = fx.node.child("svc", "silent").unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
-    fx.kernel.register(AddrPattern::exact(&silent), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }));
-    let err = LetterCaller::detached(fx.kernel.router(), fx.probe.clone(), Grant::None, Pending::default(), Duration::from_millis(200))
-        .call("silent", "list", Vec::new())
-        .await
-        .unwrap_err();
+    fx.kernel.register(
+        AddrPattern::exact(&silent),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }),
+    );
+    let err = LetterCaller::detached(
+        fx.kernel.router(),
+        fx.probe.clone(),
+        Grant::None,
+        Pending::default(),
+        Duration::from_millis(200),
+    )
+    .call("silent", "list", Vec::new())
+    .await
+    .unwrap_err();
     assert_eq!(err.code, "h7/command_failed");
     assert_eq!(err.message, "silent.list did not answer");
 }
@@ -200,7 +270,10 @@ async fn calls_out_carry_the_callers_grant_and_get_their_reply() {
     let mut fx = start(Duration::from_secs(5)).await;
     let (gtx, mut grants) = mpsc::unbounded_channel();
     let plugins = fx.node.child("svc", "plugins").unwrap();
-    fx.kernel.register(AddrPattern::exact(&plugins), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(FakePlugins(gtx.clone())) }));
+    fx.kernel.register(
+        AddrPattern::exact(&plugins),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(FakePlugins(gtx.clone())) }),
+    );
     let pending = Pending::default();
     let caller = LetterCaller::detached(
         fx.kernel.router(),
@@ -211,11 +284,14 @@ async fn calls_out_carry_the_callers_grant_and_get_their_reply() {
     );
     let call = tokio::spawn(async move { caller.call("plugins", "list", Vec::new()).await });
     // The reply goes to the probe (the `from`); hand it to the caller as the actor would.
-    let letter = tokio::time::timeout(Duration::from_secs(10), fx.replies.recv()).await.unwrap().unwrap();
+    let letter = fx.replies.recv().await.unwrap();
     assert!(pending.complete(letter.cause.unwrap(), letter.payload));
     let bytes = call.await.unwrap().unwrap();
-    assert_eq!(ListReply::decode(bytes.as_slice()).unwrap().plugins[0].name, "manager");
-    assert_eq!(grants.recv().await.unwrap(), Grant::Token(Bytes::from_static(b"alice")));
+    assert_eq!(RunReply::decode(bytes.as_slice()).unwrap().text, LISTED);
+    assert_eq!(
+        grants.recv().await.unwrap(),
+        Grant::Token(Bytes::from_static(b"alice"))
+    );
     assert_eq!(pending.len(), 0);
 }
 
@@ -223,7 +299,9 @@ async fn calls_out_carry_the_callers_grant_and_get_their_reply() {
 async fn past_the_cap_a_call_is_answered_busy() {
     let mut fx = start_with(Duration::from_secs(5), 0).await;
     let id = call(&fx, "run", run_args("/version"), Grant::None);
-    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else { panic!("not an error") };
+    let Some(ReplyResult::Error(e)) = reply_to(&mut fx, id).await.result else {
+        panic!("not an error")
+    };
     assert_eq!(e.code, "h7/busy");
 }
 
@@ -232,7 +310,9 @@ async fn a_finished_call_frees_its_slot() {
     let mut fx = start_with(Duration::from_secs(5), 1).await;
     for _ in 0..3 {
         let id = call(&fx, "run", run_args("/version"), Grant::None);
-        let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else { panic!("not ok") };
+        let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else {
+            panic!("not ok")
+        };
     }
 }
 
@@ -243,9 +323,18 @@ async fn a_dropped_call_leaves_no_waiter() {
     let fx = start(Duration::from_secs(5)).await;
     let silent = fx.node.child("svc", "silent").unwrap();
     let (tx, mut seen) = mpsc::unbounded_channel();
-    fx.kernel.register(AddrPattern::exact(&silent), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }));
+    fx.kernel.register(
+        AddrPattern::exact(&silent),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Probe(tx.clone())) }),
+    );
     let pending = Pending::default();
-    let caller = LetterCaller::detached(fx.kernel.router(), fx.probe.clone(), Grant::None, pending.clone(), Duration::from_secs(30));
+    let caller = LetterCaller::detached(
+        fx.kernel.router(),
+        fx.probe.clone(),
+        Grant::None,
+        pending.clone(),
+        Duration::from_secs(30),
+    );
     {
         let fut = caller.call("silent", "list", Vec::new());
         tokio::pin!(fut);
@@ -267,10 +356,15 @@ async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across
     let commands = address(&fx.node).unwrap();
     let (htx, mut held) = mpsc::unbounded_channel();
     let plugins = fx.node.child("svc", "plugins").unwrap();
-    fx.kernel.register(AddrPattern::exact(&plugins), Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Holder(htx.clone())) }));
+    fx.kernel.register(
+        AddrPattern::exact(&plugins),
+        Arc::new(move |_: &Address| -> Box<dyn Behaviour> { Box::new(Holder(htx.clone())) }),
+    );
     // Wake svc/commands, so there is an incarnation to park later.
     let id = call(&fx, "run", run_args("/version"), Grant::None);
-    let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else { panic!("not ok") };
+    let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else {
+        panic!("not ok")
+    };
 
     // A call out from the actor's address, as a command makes it for a
     // client's letter: the client's grant, caused by the client's letter.
@@ -284,7 +378,7 @@ async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across
     )
     .caused_by(client_letter);
     let out = tokio::spawn(async move { caller.call("plugins", "list", Vec::new()).await });
-    let (pctx, letter) = tokio::time::timeout(Duration::from_secs(10), held.recv()).await.unwrap().unwrap();
+    let (pctx, letter) = held.recv().await.unwrap();
     assert_eq!(letter.kind, Kind::Call);
     assert_eq!(letter.from, commands);
     assert_eq!(letter.grant, Grant::Token(Bytes::from_static(b"alice")));
@@ -292,9 +386,20 @@ async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across
     assert_eq!(fx.pending.len(), 1);
 
     // A reply with the right cause from someone else is ignored.
-    let spoof = Envelope::new(Kind::Reply, fx.probe.clone(), commands.clone(), Body::wire(Vec::new())).caused_by(letter.id);
+    let spoof = Envelope::new(
+        Kind::Reply,
+        fx.probe.clone(),
+        commands.clone(),
+        Body::wire(Vec::new()),
+    )
+    .caused_by(letter.id);
     fx.kernel.router().send(spoof).unwrap();
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // The actor handles its mailbox in order, so once a later call is
+    // answered the spoof has been handled.
+    let id = call(&fx, "run", run_args("/version"), Grant::None);
+    let Some(ReplyResult::Ok(_)) = reply_to(&mut fx, id).await.result else {
+        panic!("not ok")
+    };
     assert_eq!(fx.pending.len(), 1);
     assert!(!out.is_finished());
 
@@ -302,7 +407,7 @@ async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across
     // which shares the waiting call.
     let _ = fx.kernel.park(&commands).await.unwrap();
     pctx.reply(&letter, one_plugin()).unwrap();
-    let bytes = tokio::time::timeout(Duration::from_secs(10), out).await.unwrap().unwrap().unwrap();
-    assert_eq!(ListReply::decode(bytes.as_slice()).unwrap().plugins[0].name, "manager");
+    let bytes = out.await.unwrap().unwrap();
+    assert_eq!(RunReply::decode(bytes.as_slice()).unwrap().text, LISTED);
     assert!(fx.pending.is_empty());
 }

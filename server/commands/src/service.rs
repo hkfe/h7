@@ -15,16 +15,24 @@ use crate::parse::{Line, parse};
 /// so the Warden checks the person who typed the command, not the commands
 /// service. Returns the encoded reply message.
 pub trait Caller: Send + Sync {
-    fn call<'a>(&'a self, service: &'a str, method: &'a str, args: Vec<u8>)
-    -> BoxFuture<'a, Result<Vec<u8>, ServiceError>>;
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>>;
 }
 
 /// A caller that reaches nothing: every call fails `h7/command_failed`.
 pub struct NoCaller;
 
 impl Caller for NoCaller {
-    fn call<'a>(&'a self, service: &'a str, method: &'a str, _args: Vec<u8>)
-    -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        _args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
         let what = format!("{service}.{method}");
         Box::pin(async move { Err(CommandsError::CommandFailed { what }.into()) })
     }
@@ -51,22 +59,39 @@ impl Commands {
     }
 
     /// Runs one line; `caller` reaches other services for it.
-    pub async fn run_line<C: Caller + ?Sized>(&self, req: RunRequest, caller: &C) -> Result<RunReply, CommandsError> {
+    pub async fn run_line<C: Caller + ?Sized>(
+        &self,
+        req: RunRequest,
+        caller: &C,
+    ) -> Result<RunReply, CommandsError> {
         let _ = caller; // Task 6 (/plugin) is the first command that calls a service
         match parse(&req.line).map_err(|e| e.into_error())? {
             Line::Help => Ok(builtin::help()),
             Line::Quit => Ok(builtin::quit()),
-            Line::Version => Ok(builtin::version(&self.about, req.client.as_ref(), req.thread.as_deref())),
+            Line::Version => Ok(builtin::version(
+                &self.about,
+                req.client.as_ref(),
+                req.thread.as_deref(),
+            )),
+            Line::Log(q) => crate::log::read(&self.log_dir, &q).map(builtin::show),
         }
     }
 }
 
 impl<C: Caller + ?Sized> CommandsService<C> for Commands {
-    fn list<'a>(&'a self, _ctx: &'a C, _req: ListRequest) -> BoxFuture<'a, Result<ListReply, CommandsError>> {
+    fn list<'a>(
+        &'a self,
+        _ctx: &'a C,
+        _req: ListRequest,
+    ) -> BoxFuture<'a, Result<ListReply, CommandsError>> {
         Box::pin(async move { Ok(builtin::list()) })
     }
 
-    fn run<'a>(&'a self, ctx: &'a C, req: RunRequest) -> BoxFuture<'a, Result<RunReply, CommandsError>> {
+    fn run<'a>(
+        &'a self,
+        ctx: &'a C,
+        req: RunRequest,
+    ) -> BoxFuture<'a, Result<RunReply, CommandsError>> {
         Box::pin(self.run_line(req, ctx))
     }
 }

@@ -1,0 +1,31 @@
+[package]
+name = "h7-identity"
+description = "H7 0.6.0 identity: ed25519 keys for nodes, clients and agents, and Biscuit grants."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+# Test helpers for other crates: `fake_grant` and `fake_issuers`.
+testing = []
+
+[dependencies]
+biscuit-auth.workspace = true
+blake3.workspace = true
+ed25519-dalek.workspace = true
+getrandom.workspace = true
+h7-config = { path = "../config" }
+h7-kernel = { path = "../kernel" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+h7-identity = { path = ".", features = ["testing"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

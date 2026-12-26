@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_kernel::store::BoxFuture;
-use h7_kernel::{ActorFault, Address, AddressError, Behaviour, Body, Ctx, Factory, Kind, Letter, SendError};
+use h7_kernel::{
+    ActorFault, Address, AddressError, Behaviour, Body, Ctx, Factory, Kind, Letter, SendError,
+};
 use h7_services_api::commands::{CommandsService, dispatch};
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::rt::{self, Dispatched, ServiceError};
@@ -87,14 +89,20 @@ struct CommandsActor {
 }
 
 fn busy() -> ServiceError {
-    ServiceError::new("h7/busy", "the commands service is running too many commands", "run the command again in a moment")
+    ServiceError::new(
+        "h7/busy",
+        "the commands service is running too many commands",
+        "run the command again in a moment",
+    )
 }
 
 fn decode_call(body: &Body) -> Result<Call, ServiceError> {
     if let Some(call) = body.get::<Call>() {
         return Ok(call.clone());
     }
-    let bytes = body.as_wire().ok_or_else(|| ServiceError::bad_request("the body is not a common.Call"))?;
+    let bytes = body
+        .as_wire()
+        .ok_or_else(|| ServiceError::bad_request("the body is not a common.Call"))?;
     Call::decode(bytes.as_ref()).map_err(ServiceError::bad_request)
 }
 
@@ -119,16 +127,26 @@ impl Behaviour for CommandsActor {
         Box::pin(async { Ok(()) })
     }
 
-    fn handle<'a>(&'a mut self, ctx: &'a Ctx, letter: Letter) -> BoxFuture<'a, Result<(), ActorFault>> {
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
             match letter.kind {
                 Kind::Call => {
                     let method = match decode_call(&letter.payload) {
-                        Ok(Call { target: Some(Target::Method(m)), args }) => Ok((m, args)),
-                        Ok(Call { target: Some(Target::Remote(r)), .. }) => {
-                            Err(ServiceError::unknown_remote("commands", &r))
+                        Ok(Call {
+                            target: Some(Target::Method(m)),
+                            args,
+                        }) => Ok((m, args)),
+                        Ok(Call {
+                            target: Some(Target::Remote(r)),
+                            ..
+                        }) => Err(ServiceError::unknown_remote("commands", &r)),
+                        Ok(Call { target: None, .. }) => {
+                            Err(ServiceError::bad_request("the call names no method"))
                         }
-                        Ok(Call { target: None, .. }) => Err(ServiceError::bad_request("the call names no method")),
                         Err(e) => Err(e),
                     };
                     // Bounded: past the cap the caller hears h7/busy now. One try,
@@ -140,7 +158,12 @@ impl Behaviour for CommandsActor {
                         }
                         return Ok(());
                     };
-                    let (svc, ctx, pending, timeout) = (self.svc.clone(), ctx.clone(), self.pending.clone(), self.timeout);
+                    let (svc, ctx, pending, timeout) = (
+                        self.svc.clone(),
+                        ctx.clone(),
+                        self.pending.clone(),
+                        self.timeout,
+                    );
                     // One task per call: a slow /plugin never blocks /help.
                     // The task is not tied to this incarnation on purpose: after
                     // a park or restart it still answers its caller through its
@@ -150,10 +173,23 @@ impl Behaviour for CommandsActor {
                         let result = match method {
                             Err(e) => Err(e),
                             Ok((method, args)) => {
-                                let caller = LetterCaller::new(ctx.clone(), letter.grant.clone(), letter.id, pending, timeout);
-                                match dispatch(&*svc as &dyn CommandsService<LetterCaller>, &caller, &method, &args) {
+                                let caller = LetterCaller::new(
+                                    ctx.clone(),
+                                    letter.grant.clone(),
+                                    letter.id,
+                                    pending,
+                                    timeout,
+                                );
+                                match dispatch(
+                                    &*svc as &dyn CommandsService<LetterCaller>,
+                                    &caller,
+                                    &method,
+                                    &args,
+                                ) {
                                     Ok(Dispatched::Unary(fut)) => fut.await,
-                                    Ok(_) => Err(ServiceError::bad_request("commands has only unary calls")),
+                                    Ok(_) => Err(ServiceError::bad_request(
+                                        "commands has only unary calls",
+                                    )),
                                     Err(e) => Err(e),
                                 }
                             }
@@ -163,7 +199,9 @@ impl Behaviour for CommandsActor {
                 }
                 Kind::Reply => {
                     if let Some(cause) = letter.cause
-                        && !self.pending.complete_from(&letter.from, cause, letter.payload)
+                        && !self
+                            .pending
+                            .complete_from(&letter.from, cause, letter.payload)
                     {
                         tracing::debug!(from = %letter.from, "commands: a reply nobody waits for");
                     }

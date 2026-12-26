@@ -104,7 +104,7 @@ enum Out {
 }
 
 impl Out {
-    fn from(&self) -> &Address {
+    fn sender(&self) -> &Address {
         match self {
             Out::Actor(ctx) => ctx.addr(),
             Out::Router { from, .. } => from,
@@ -132,14 +132,38 @@ pub struct LetterCaller {
 impl LetterCaller {
     /// For the commands actor: from its address, with the caller's grant,
     /// caused by the caller's letter (one trace, spec 10.3).
-    pub fn new(ctx: Ctx, grant: Grant, cause: MsgId, pending: Pending, timeout: Duration) -> LetterCaller {
-        LetterCaller { out: Out::Actor(ctx), grant, cause: Some(cause), pending, timeout }
+    pub fn new(
+        ctx: Ctx,
+        grant: Grant,
+        cause: MsgId,
+        pending: Pending,
+        timeout: Duration,
+    ) -> LetterCaller {
+        LetterCaller {
+            out: Out::Actor(ctx),
+            grant,
+            cause: Some(cause),
+            pending,
+            timeout,
+        }
     }
 
     /// Over a router with a fixed `from` (tests, and the binary's tools).
     /// Replies go to `from`; whoever owns `from` hands them to `pending`.
-    pub fn detached(router: Router, from: Address, grant: Grant, pending: Pending, timeout: Duration) -> LetterCaller {
-        LetterCaller { out: Out::Router { router, from }, grant, cause: None, pending, timeout }
+    pub fn detached(
+        router: Router,
+        from: Address,
+        grant: Grant,
+        pending: Pending,
+        timeout: Duration,
+    ) -> LetterCaller {
+        LetterCaller {
+            out: Out::Router { router, from },
+            grant,
+            cause: None,
+            pending,
+            timeout,
+        }
     }
 
     /// Caused by `cause` (one trace, spec 10.3), for a detached caller that
@@ -155,7 +179,10 @@ impl LetterCaller {
         let mut tries = 1;
         loop {
             match self.out.send(letter) {
-                Err(SendError::Busy { retry_after, letter: back }) if tries < BUSY_TRIES => {
+                Err(SendError::Busy {
+                    retry_after,
+                    letter: back,
+                }) if tries < BUSY_TRIES => {
                     tries += 1;
                     tokio::time::sleep(retry_after).await;
                     letter = *back;
@@ -167,19 +194,39 @@ impl LetterCaller {
 }
 
 fn failed(service: &str, method: &str) -> ServiceError {
-    CommandsError::CommandFailed { what: format!("{service}.{method}") }.into()
+    CommandsError::CommandFailed {
+        what: format!("{service}.{method}"),
+    }
+    .into()
 }
 
 impl Caller for LetterCaller {
-    fn call<'a>(&'a self, service: &'a str, method: &'a str, args: Vec<u8>)
-    -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
         Box::pin(async move {
-            let to = self.out.from().node_address().child("svc", service).map_err(|_| failed(service, method))?;
-            let body = Call { target: Some(Target::Method(method.to_string())), args };
+            let to = self
+                .out
+                .sender()
+                .node_address()
+                .child("svc", service)
+                .map_err(|_| failed(service, method))?;
+            let body = Call {
+                target: Some(Target::Method(method.to_string())),
+                args,
+            };
             // Built here, not with `Ctx::letter`: that would stamp the actor's
             // own grant, and the Warden must check the caller's (decision 3).
-            let mut letter = Envelope::new(Kind::Call, self.out.from().clone(), to, Body::wire(body.encode_to_vec()))
-                .with_grant(self.grant.clone());
+            let mut letter = Envelope::new(
+                Kind::Call,
+                self.out.sender().clone(),
+                to,
+                Body::wire(body.encode_to_vec()),
+            )
+            .with_grant(self.grant.clone());
             if let Some(cause) = self.cause {
                 letter = letter.caused_by(cause);
             }
@@ -188,7 +235,9 @@ impl Caller for LetterCaller {
             let (_waiting, rx) = self.pending.wait(letter.id, letter.to.clone());
             if let Err(e) = self.send_waiting(letter).await {
                 return Err(match e {
-                    SendError::Refused { code, message } => ServiceError::new(code, message, "check the grant"),
+                    SendError::Refused { code, message } => {
+                        ServiceError::new(code, message, "check the grant")
+                    }
                     other => {
                         // No route (the service is not running), still busy, or
                         // the kernel stopped: the person sees "did not answer",
