@@ -1,33 +1,49 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, beforeEach, expect, test } from "bun:test"
 
 import { Address } from "../src/address"
-import { type ConnectOptions, H7Client } from "../src/client/client"
+import { type ConnectOptions, H7Client, MAX_TIMEOUT_MS } from "../src/client/client"
 import { H7Error } from "../src/errors"
 import type { Conn } from "../src/wire/conn"
 import { newSeed, signerFromSeed } from "../src/wire/keys"
+import { type FakeClock, fakeClock } from "../src/testing/clock"
 import { FakeGateway } from "../src/testing/fake_gateway"
 
 const NODE = Address.parse("h7://you/laptop")
 const ME = NODE.child("client", "tui-1")
 const T1 = "h7://you/laptop/thread/1"
 const open: H7Client[] = []
+// Every timer of the client (dialer, link, rpc, attach retries, grant renewal) and the gateway's dates run on it.
+let clock: FakeClock
+beforeEach(() => {
+  clock = fakeClock()
+})
 afterEach(async () => {
   for (const c of open.splice(0)) await c.close()
 })
 
+const gateway = () => FakeGateway.create(NODE, clock)
+
 async function setup(extra: Partial<ConnectOptions> = {}, gw?: FakeGateway) {
-  gw ??= await FakeGateway.create(NODE)
-  const c = await H7Client.connect({ endpoint: "mem:", client: ME, signer: await signerFromSeed(newSeed()), dial: gw.dial, wire: { redialInitialMs: 5, redialMaxMs: 20 }, ...extra })
+  gw ??= await gateway()
+  const c = await H7Client.connect({ endpoint: "mem:", client: ME, signer: await signerFromSeed(newSeed()), dial: gw.dial, wire: { redialInitialMs: 5, redialMaxMs: 20 }, clock, ...extra })
   open.push(c)
   return { gw, c }
 }
 
-const until = async (what: string, f: () => boolean) => {
-  for (let i = 0; i < 200; i++) {
-    if (f()) return
-    await Bun.sleep(5)
+/**
+ * Runs every queued job. The client and the fake gateway talk over memPair
+ * with promises only, and the fake clock holds every timer, so after this
+ * nothing moves until the test advances the clock. Takes no time.
+ */
+const settle = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+/** Lets `ms` of fake time pass, 1 ms at a time, running all queued work after each step. */
+async function pass(ms: number): Promise<void> {
+  await settle()
+  for (let i = 0; i < ms; i++) {
+    clock.advance(1)
+    await settle()
   }
-  throw new Error(`timed out waiting for ${what}`)
 }
 
 test("connect attaches and keeps the AttachInfo and the grant", async () => {
@@ -39,10 +55,9 @@ test("connect attaches and keeps the AttachInfo and the grant", async () => {
 })
 
 test("AttachInfo.limits pace the client's own invokes, which count as waiting", async () => {
-  const gw = await FakeGateway.create(NODE)
+  const gw = await gateway()
   gw.limits = [{ remote: "gateway.answer_prompt", count: 1, perSecs: 1 }]
-  const c = await H7Client.connect({ endpoint: "mem:", client: ME, signer: await signerFromSeed(newSeed()), dial: gw.dial })
-  open.push(c)
+  const { c } = await setup({}, gw)
   expect(c.info.limits.map((l) => l.remote)).toEqual(["gateway.answer_prompt"])
   const counts: number[] = []
   c.waiting.connect((n) => counts.push(n))
@@ -51,7 +66,11 @@ test("AttachInfo.limits pace the client's own invokes, which count as waiting", 
   const first = c.answerPrompt(`${T1}/prompt/1`, "yes")
   const second = c.answerPrompt(`${T1}/prompt/2`, "yes")
   await first
-  await until("the second answer to wait", () => counts.includes(1))
+  await settle()
+  // The second answer waits out the limit window.
+  expect(counts).toEqual([1])
+  expect(gw.answers.length).toBe(1)
+  clock.advance(1000)
   await second
   expect(counts).toEqual([1, 0])
   expect(gw.answers.length).toBe(2)
@@ -67,7 +86,8 @@ test("a tree subscription fills its replica and follows live changes", async () 
   gw.set(`${T1}/agent/7`, "Agent", "status", "running", T1)
   expect((await changed).changed.has(`${T1}/agent/7`)).toBe(true)
   gw.remove(`${T1}/agent/7`, "Agent")
-  await until("the removal", () => sub.replica.node(`${T1}/agent/7`) === undefined)
+  await settle()
+  expect(sub.replica.node(`${T1}/agent/7`)).toBeUndefined()
 })
 
 test("after a drop the client attaches again and resumes from its marks", async () => {
@@ -79,7 +99,9 @@ test("after a drop the client attaches again and resumes from its marks", async 
   sub.replica.changed.connect((ch) => fulls.push(ch.full))
   await gw.drop()
   gw.set(T1, "Thread", "tokens", 9, T1)
-  await until("the resume", () => sub.replica.node(T1)?.props.get("tokens") === 9)
+  // The redial waits redialInitialMs (5 ms).
+  await pass(10)
+  expect(sub.replica.node(T1)?.props.get("tokens")).toBe(9)
   expect(gw.attaches).toBe(2)
   expect(fulls).toEqual([false])
   expect(sub.replica.node(T1)?.props.get("title")).toBe("first")
@@ -91,10 +113,11 @@ test("a log subscription streams entries, and reopens from its head after a drop
   const sub = c.log(T1)
   const kinds: string[] = []
   sub.batches.connect((b) => kinds.push(...b.entries.map((e) => `${e.kind}#${e.seq}`)))
-  await until("entry 1", () => kinds.length === 1)
+  await settle()
+  expect(kinds).toEqual(["thread.text#1"])
   await gw.drop()
   gw.append(T1, "thread.text", Uint8Array.of(2))
-  await until("entry 2", () => kinds.length === 2)
+  await pass(10)
   expect(kinds).toEqual(["thread.text#1", "thread.text#2"])
   expect(sub.head?.seq).toBe(2n)
 })
@@ -116,7 +139,7 @@ test("prompts are first-wins; presence reaches the gateway", async () => {
   expect(await c.answerPrompt(p, "no")).toBe(false)
   expect(gw.answers.map((a) => a.answer)).toEqual(["yes"])
   c.presence({ focus: T1, typing: true })
-  await until("presence", () => gw.presences.length > 0)
+  await settle()
   expect(gw.presences.at(-1)).toEqual({ from: ME.toString(), focus: T1, typing: true })
 })
 
@@ -141,24 +164,24 @@ test("other services: calls through the transport, and server-to-client remotes"
 const FAST = { attachRetryMs: 5, retryMaxMs: 20 }
 
 test("connect rejects with the gateway's code when the first attach is refused, and stops dialing", async () => {
-  const gw = await FakeGateway.create(NODE)
+  const gw = await gateway()
   gw.refuseAttach = ["h7/denied"]
   let err: unknown
   try {
-    await H7Client.connect({ endpoint: "mem:", client: ME, signer: await signerFromSeed(newSeed()), dial: gw.dial, wire: { redialInitialMs: 5, redialMaxMs: 20 } })
+    await setup({}, gw)
   } catch (e) {
     err = e
   }
   expect((err as H7Error).code).toBe("h7/denied")
-  await until("the link to close", () => gw.peer.connections === 0)
-  await Bun.sleep(50)
+  // Well past every redial backoff (5 ms doubling to 20 ms).
+  await pass(100)
   // No redial after the refusal.
   expect(gw.opens.attach).toBe(1)
   expect(gw.peer.connections).toBe(0)
 })
 
 test("an attach open that was never acked is not resent: the next connection attaches again", async () => {
-  const gw = await FakeGateway.create(NODE)
+  const gw = await gateway()
   let last: Conn | undefined
   const dial: typeof gw.dial = async (e, cfg) => {
     last = await gw.dial(e, cfg)
@@ -176,8 +199,9 @@ test("an attach open that was never acked is not resent: the next connection att
   c.gone.connect((e) => gone.push(e.code))
   cut = true
   await gw.drop()
-  await until("the third connection to attach", () => gw.attaches === 2)
-  await Bun.sleep(30)
+  // Two redials: the second connection is cut before its attach is acked, the third attaches.
+  await pass(50)
+  expect(gw.attaches).toBe(2)
   expect(gw.opens.attach).toBe(2)
   expect(gone).toEqual([])
   const sub = c.tree("thread/**")
@@ -190,7 +214,9 @@ test("a refused re-attach fires failures and attaches again; it does not end the
   c.failures.connect((f) => failures.push(f.code))
   gw.refuseAttach = ["h7/busy"]
   await gw.drop()
-  await until("the retried attach", () => gw.attaches === 2)
+  // The redial (5 ms), then the attach retry (attachRetryMs 5 ms).
+  await pass(20)
+  expect(gw.attaches).toBe(2)
   expect(failures).toEqual(["h7/busy"])
   expect(c.status.size).toBeGreaterThan(0)
   const sub = c.tree("thread/**")
@@ -202,15 +228,19 @@ test("a fatal re-attach refusal closes the client and fires gone", async () => {
   const gone = c.gone.next()
   gw.refuseAttach = ["h7/denied"]
   await gw.drop()
+  await pass(10)
   expect((await gone).code).toBe("h7/denied")
   expect(() => c.tree("thread/**")).not.toThrow()
-  await until("the link to close", () => gw.peer.connections === 0)
+  await settle()
+  expect(gw.peer.connections).toBe(0)
 })
 
 test("the gateway ending the attach while the link stays up: the client attaches again", async () => {
   const { gw, c } = await setup({ timing: FAST })
   const attached = c.attached.next()
   gw.endAttach()
+  // The attach retry waits attachRetryMs (5 ms).
+  await pass(10)
   await attached
   expect(gw.attaches).toBe(2)
 })
@@ -219,13 +249,14 @@ test("a tree opened between the connection and its AttachInfo opens one stream, 
   const { gw, c } = await setup()
   gw.holdAttach = true
   await gw.drop()
-  await until("the held attach", () => gw.opens.attach === 2)
+  await pass(10)
+  expect(gw.opens.attach).toBe(2)
   const sub = c.tree("thread/**")
-  await Bun.sleep(20)
+  await settle()
   expect(gw.opens.tree).toBe(0)
   gw.releaseAttach()
   await sub.ready
-  await Bun.sleep(20)
+  await settle()
   expect(gw.opens.tree).toBe(1)
 })
 
@@ -248,24 +279,29 @@ test("a log is not live from the drop until its reopened stream says so", async 
   const { gw, c } = await setup()
   gw.append(T1, "thread.text", Uint8Array.of(1))
   const sub = c.log(T1)
-  await until("live", () => sub.live)
+  await settle()
+  expect(sub.live).toBe(true)
   gw.holdLogs = true
   await gw.drop()
-  await until("the reopened log", () => gw.opens.log === 2)
+  await pass(10)
+  expect(gw.opens.log).toBe(2)
   expect(sub.live).toBe(false)
   gw.append(T1, "thread.text", Uint8Array.of(2))
-  await until("live again", () => sub.live)
+  await settle()
+  expect(sub.live).toBe(true)
   expect(sub.head?.seq).toBe(2n)
 })
 
 test("a failed grant renewal fires failures and is tried again until it works", async () => {
-  const gw = await FakeGateway.create(NODE)
+  const gw = await gateway()
   gw.grantTtlMs = 400
   gw.failGrants = 1
   const { c } = await setup({ timing: { renewBeforeMs: 300, renewMinMs: 10, renewRetryMs: 20, retryMaxMs: 50 } }, gw)
   const failures: string[] = []
   c.failures.connect((f) => failures.push(f.code))
-  await until("a renewed grant", () => c.grant[0] === 9)
+  // Renewal at 100 ms (400 - 300) fails; the retry 20 ms later works.
+  await pass(150)
+  expect(c.grant[0]).toBe(9)
   expect(failures).toEqual(["h7/internal"])
   expect(gw.grants).toBeGreaterThanOrEqual(2)
 })
@@ -280,14 +316,21 @@ test("a node removed with no thread while the client was away is gone after the 
   await gw.drop()
   gw.remove(`${T1}/agent/7`, "Agent")
   gw.releaseAttach()
-  await until("the removal", () => sub.replica.node(`${T1}/agent/7`) === undefined)
+  await pass(10)
+  expect(sub.replica.node(`${T1}/agent/7`)).toBeUndefined()
   expect(sub.replica.node(T1)?.props.get("title")).toBe("first")
 })
 
 test("a grant that lives longer than setTimeout allows is not renewed in a loop", async () => {
-  const gw = await FakeGateway.create(NODE)
+  const gw = await gateway()
   gw.grantTtlMs = 30 * 24 * 3_600_000
+  // setTimeout fires at once past 2^31-1 ms: no timer may ask for longer.
+  let longest = 0
+  clock.armed.connect((at) => {
+    longest = Math.max(longest, at - clock.now())
+  })
   await setup({}, gw)
-  await Bun.sleep(50)
+  await pass(50)
+  expect(longest).toBeLessThanOrEqual(MAX_TIMEOUT_MS)
   expect(gw.grants).toBe(0)
 })

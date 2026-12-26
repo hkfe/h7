@@ -1,10 +1,11 @@
 // A small, honest gateway for tests: attach, tree (with resume by marks),
 // summary, log, first-wins prompts, presence, other services' calls, and
-// server-to-client remotes, over TestPeer. Not exported from "@h7/sdk".
+// server-to-client remotes, over TestPeer. Not exported from "@h7/client".
 
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
+import { type Clock, realClock } from "../clock.js"
 import type { Envelope } from "../envelope.js"
 import { idHex } from "../msgid.js"
 import { CallSchema, EventSchema, ReplySchema, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
@@ -74,12 +75,16 @@ export class FakeGateway {
   private readonly streams = new Map<string, Stream>()
   private readonly closedPrompts = new Set<string>()
 
-  private constructor(readonly peer: TestPeer) {
+  private constructor(
+    readonly peer: TestPeer,
+    private readonly clock: Clock,
+  ) {
     peer.handler = { onEnvelope: (env) => void this.on(env) }
   }
 
-  static async create(node: Address = Address.parse("h7://you/laptop")): Promise<FakeGateway> {
-    return new FakeGateway(await TestPeer.create(node))
+  /** `clock` dates the grants' expiry and the log entries; pass the client's fakeClock(). */
+  static async create(node: Address = Address.parse("h7://you/laptop"), clock: Clock = realClock): Promise<FakeGateway> {
+    return new FakeGateway(await TestPeer.create(node), clock)
   }
 
   get dial(): DialFn {
@@ -193,7 +198,7 @@ export class FakeGateway {
         this.failGrants--
         return this.fail(env, "h7/internal", "the grant failed")
       }
-      return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(Date.now() + this.grantTtlMs) })))
+      return this.ok(env, toBinary(GrantReplySchema, create(GrantReplySchema, { grant: Uint8Array.of(9, this.grants), expiresMs: BigInt(this.clock.now() + this.grantTtlMs) })))
     }
     const h = this.handlers.get(`${service}.${method}`)
     if (!h) return this.fail(env, "h7/gateway_no_handler", `no handler for ${service}.${method}`)
@@ -240,7 +245,7 @@ export class FakeGateway {
 
   private sendAttach(s: Stream): void {
     s.held = false
-    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(Date.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
+    this.chunk(s, { attach: { client: s.open.from.toString(), grant: Uint8Array.of(1, 2, 3), grantExpiresMs: BigInt(this.clock.now() + this.grantTtlMs), rules: this.rules, mailbox: 1024, serverVersion: "0.6.0-fake", limits: this.limits } })
   }
 
   private close(env: Envelope, code: string, message: string): void {
@@ -274,7 +279,7 @@ export class FakeGateway {
   private sendLog(s: Stream, entries: Logged[]): void {
     const all = this.logs.get(s.thread ?? "") ?? []
     const last = all.at(-1)
-    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(Date.now()) })))
+    const bytes = entries.map((e) => toBinary(LogEntrySchema, create(LogEntrySchema, { seq: e.seq, kind: e.kind, actor: e.actor, payload: e.payload, timeMs: BigInt(this.clock.now()) })))
     this.chunk(s, { log: { thread: s.thread ?? "", entries: bytes, reset: false, live: true, ...(last ? { head: { thread: s.thread ?? "", seq: last.seq, hash: ZERO } } : {}) } })
   }
 

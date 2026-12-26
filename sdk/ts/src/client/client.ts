@@ -5,6 +5,7 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf"
 
 import type { Address } from "../address.js"
+import { type Clock, realClock, type Timer } from "../clock.js"
 import { asH7, H7Error } from "../errors.js"
 import {
   AnswerPromptRemoteReplySchema,
@@ -35,7 +36,16 @@ import { LogSub, SummarySub, TreeSub } from "./streams.js"
 
 export const SDK_VERSION = "0.6.0"
 /** setTimeout fires at once for a longer delay (Bun and Node). */
-const MAX_TIMEOUT_MS = 2 ** 31 - 1
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1
+/** realClock, but its timers do not keep the process alive (the grant renewal's). */
+const UNREF_CLOCK: Clock = {
+  now: () => Date.now(),
+  setTimer(fn, ms) {
+    const t = setTimeout(fn, ms)
+    t.unref?.()
+    return { cancel: () => clearTimeout(t) }
+  },
+}
 /** Attach refusals that no retry fixes: the client closes and fires gone. */
 const ATTACH_FATAL: ReadonlySet<string> = new Set([...FATAL_CODES, "h7/denied", "h7/client_unpaired"])
 
@@ -66,6 +76,8 @@ export interface ConnectOptions {
   maxRedials?: number
   /** @internal Tests shorten the client's timers. */
   timing?: Partial<ClientTiming>
+  /** The time of every timer: the dialer's, the link's, the rpc's, the attach retries' and the grant renewal's (default realClock; tests pass fakeClock()). */
+  clock?: Clock
 }
 
 /** An error as a gateway Failure, for the failures signal. */
@@ -88,10 +100,13 @@ export class H7Client {
   private readonly handles = new Map<Sub, StreamHandle>()
   private attachInfo: AttachInfo | undefined
   private grantBytes: Uint8Array = new Uint8Array()
-  private renewTimer: ReturnType<typeof setTimeout> | undefined
+  private renewTimer: Timer | undefined
   private grantExpiresAt = 0
   private renewRetry: number
   private readonly timing: ClientTiming
+  private readonly clock: Clock
+  // The renewal's timer: unref'd on the real clock, so a forgotten client cannot park the process.
+  private readonly renewClock: Clock
   private closing = false
   // Counts connections, so an attach loop of an old one stops.
   private epoch = 0
@@ -105,6 +120,8 @@ export class H7Client {
   private constructor(private readonly opts: ConnectOptions) {
     this.timing = { ...TIMING, ...opts.timing }
     this.renewRetry = this.timing.renewRetryMs
+    this.clock = opts.clock ?? realClock
+    this.renewClock = opts.clock ?? UNREF_CLOCK
     const cfg = wireConfig(opts.wire)
     let rpc!: Rpc
     this.dialer = new Dialer({
@@ -114,6 +131,7 @@ export class H7Client {
       dial: opts.dial ?? ((endpoint, c) => dialWs(endpoint, c)),
       deliver: (env) => rpc.deliver(env),
       cfg,
+      clock: this.clock,
       ...(opts.maxRedials === undefined ? {} : { maxRedials: opts.maxRedials }),
     })
     rpc = new Rpc({
@@ -122,6 +140,7 @@ export class H7Client {
       local: opts.client,
       node: opts.client.nodeAddress(),
       gen: this.dialer.gen,
+      clock: this.clock,
       ...(opts.addressOf ? { addressOf: opts.addressOf } : {}),
     })
     this.transport = rpc
@@ -224,7 +243,7 @@ export class H7Client {
 
   async close(): Promise<void> {
     this.closing = true
-    clearTimeout(this.renewTimer)
+    this.renewTimer?.cancel()
     this.wakeAttach?.()
     for (const s of [...this.subs]) s.sub.close()
     this.transport.close()
@@ -302,9 +321,9 @@ export class H7Client {
   /** Waits `ms`, or less if the link drops or the client closes. */
   private pause(ms: number): Promise<void> {
     return new Promise((resolve) => {
-      const t = setTimeout(done, Math.min(ms, MAX_TIMEOUT_MS))
+      const t = this.clock.setTimer(done, Math.min(ms, MAX_TIMEOUT_MS))
       function done() {
-        clearTimeout(t)
+        t.cancel()
         resolve()
       }
       this.wakeAttach = () => {
@@ -393,20 +412,18 @@ export class H7Client {
   }
 
   private scheduleRenew(expiresMs: bigint): void {
-    clearTimeout(this.renewTimer)
+    this.renewTimer?.cancel()
     if (expiresMs === 0n || this.closing) return
     this.grantExpiresAt = Number(expiresMs)
     this.renewRetry = this.timing.renewRetryMs
     // At least renewMinMs apart, so a server clock behind ours cannot make it spin.
-    this.armRenew(Math.max(this.timing.renewMinMs, this.grantExpiresAt - Date.now() - this.timing.renewBeforeMs))
+    this.armRenew(Math.max(this.timing.renewMinMs, this.grantExpiresAt - this.clock.now() - this.timing.renewBeforeMs))
   }
 
   private armRenew(wait: number): void {
-    clearTimeout(this.renewTimer)
+    this.renewTimer?.cancel()
     if (this.closing) return
-    this.renewTimer = setTimeout(() => void this.renewNow(), Math.min(wait, MAX_TIMEOUT_MS))
-    // A forgotten client must not keep the process alive until the next renewal.
-    this.renewTimer.unref?.()
+    this.renewTimer = this.renewClock.setTimer(() => void this.renewNow(), Math.min(wait, MAX_TIMEOUT_MS))
   }
 
   /** A scheduled renewal; a failure fires failures and tries again with backoff, kept before the expiry. */
@@ -419,7 +436,7 @@ export class H7Client {
       this.failures.fire(failureOf(asH7(e), "grant renewal failed"))
       let wait = this.renewRetry
       this.renewRetry = Math.min(this.renewRetry * 2, this.timing.retryMaxMs)
-      const left = this.grantExpiresAt - Date.now()
+      const left = this.grantExpiresAt - this.clock.now()
       if (left > 0) wait = Math.max(1, Math.min(wait, Math.floor(left / 2)))
       this.armRenew(wait)
     }

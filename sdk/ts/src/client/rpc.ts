@@ -14,8 +14,7 @@ import { idHex, type MsgIdGen } from "../msgid.js"
 import { AsyncQueue } from "../queue.js"
 import { Signal } from "../signal.js"
 import { CallSchema, EventSchema, ReplySchema, type ServiceError, StreamCloseSchema } from "../gen/pb/h7/svc/common_pb.js"
-// gateway.Busy { retry_after_ms = 1 } has the same bytes; switch to gateway_pb once Task 6 regenerates it.
-import { BusySchema } from "../gen/pb/h7/wire/v1/link_pb.js"
+import { BusySchema } from "../gen/pb/h7/svc/gateway_pb.js"
 import type { Transport } from "../gen/transport.js"
 
 export const CLIENT_MAILBOX = 1024
