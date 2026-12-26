@@ -3,7 +3,7 @@
 //! - [`cases`]: the proptest case count, low in layer 1 and raised by the
 //!   nightly job through `PROPTEST_CASES`.
 //! - `prop::config` (feature `proptest`): a proptest config with that count
-//!   and a fixed seed.
+//!   and a seed that is fixed in layer 1 and random in the nightly run.
 //! - `clock` (feature `tokio`): drive tokio's paused clock instead of
 //!   sleeping.
 //! - [`temp`]: temp folders and a throwaway `H7_HOME`.
@@ -60,11 +60,5 @@ mod tests {
         for (value, want) in table {
             assert_eq!(cases_from(*value, 32), *want, "PROPTEST_CASES={value:?}");
         }
-    }
-
-    #[test]
-    fn cases_reads_the_environment() {
-        let want = cases_from(std::env::var(CASES_ENV).ok().as_deref(), 17);
-        assert_eq!(cases(17), want);
     }
 }

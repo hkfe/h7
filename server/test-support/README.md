@@ -17,7 +17,7 @@ Use these instead of writing your own:
 | `tempfile::tempdir()`, a folder under the repo, `~/.h7` | `temp::temp_dir()`, `temp::temp_home()` |
 
 - `cases(n)` returns `PROPTEST_CASES` when it is a positive integer, else `n`. Layer 1 passes 32; the nightly job sets `PROPTEST_CASES=20000`, so do not hard-code counts.
-- `prop::config(n)` also turns off failure persistence and fixes the seed unless `PROPTEST_RNG_SEED` is set.
+- `prop::config(n)` also turns off failure persistence. Its seed is fixed in layer 1 (same inputs on every machine) and random once `PROPTEST_CASES` is set, so each nightly run explores new inputs. `PROPTEST_RNG_SEED` always wins: set it to replay a run.
 - `temp_home()` never sets `H7_HOME`: pass its `path()` to the code under test.
 
 This crate holds helpers, never fakes. A fake (`fake_<thing>()`) lives in the crate that owns the boundary, behind its `testing` feature.
