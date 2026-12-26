@@ -64,8 +64,13 @@ pub type MarkedEntry = (Option<u64>, Option<String>, Entry);
 /// [`load_timed_transcript`], each entry also with its line's `uuid`, if
 /// the line has one: the message id `claude --resume-session-at` takes.
 pub fn load_marked_transcript(path: &Path) -> io::Result<Vec<MarkedEntry>> {
+    marked_entries(BufReader::new(File::open(path)?))
+}
+
+/// [`load_marked_transcript`] of a chat file's bytes.
+fn marked_entries(reader: impl BufRead) -> io::Result<Vec<MarkedEntry>> {
     let mut lines = Vec::new();
-    each_line(BufReader::new(File::open(path)?), |text| {
+    each_line(reader, |text| {
         lines.extend(parse_line(text));
     })?;
     let live = live_lines(&lines);
@@ -102,7 +107,10 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     }
     let (year, month, day) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
     let (hour, minute, second) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    if !(1..=12).contains(&month) || day < 1 || day > month_days(year, month) {
+        return None;
+    }
+    if hour > 23 || minute > 59 {
         return None;
     }
     if second > 60 {
@@ -131,6 +139,9 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
                 return None;
             }
             let (h, m) = (num(at + 1, 2)?, num(at + 4, 2)?);
+            if h > 23 || m > 59 {
+                return None;
+            }
             let minutes = h * 60 + m;
             if zone.starts_with('-') {
                 -minutes
@@ -150,6 +161,17 @@ pub fn rfc3339_ms(text: &str) -> Option<u64> {
     let days = era * 146_097 + doe - 719_468;
     let secs = days * 86_400 + hour * 3_600 + minute * 60 + second - offset * 60;
     u64::try_from(secs * 1_000 + millis).ok()
+}
+
+/// Days in `month` (1 to 12) of `year`, in the Gregorian calendar.
+fn month_days(year: i64, month: i64) -> i64 {
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 /// Which lines belong to the conversation Claude resumes. The file is a
@@ -252,9 +274,14 @@ fn replace_lone_surrogates(line: &str) -> String {
 /// compaction with no answer since, the size it left (`postTokens`), or
 /// `None` if it does not say. `None` if no message says.
 pub fn last_context(path: &Path) -> Option<u64> {
+    context_in(BufReader::new(File::open(path).ok()?))
+}
+
+/// [`last_context`] of a chat file's bytes.
+fn context_in(reader: impl BufRead) -> Option<u64> {
     let mut last = None;
     // A read error ends the reading: what was read so far counts.
-    let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
+    let _ = each_line(reader, |line| {
         if line.contains("\"compact_boundary\"") {
             if let Some(value) = parse_line(line)
                 && value["type"] == "system"
@@ -285,7 +312,8 @@ pub fn last_context(path: &Path) -> Option<u64> {
         ]
         .iter()
         .filter_map(|k| usage[*k].as_u64())
-        .sum();
+        // The CLI's numbers: huge ones must not overflow.
+        .fold(0, u64::saturating_add);
         if tokens > 0 {
             last = Some(tokens);
         }
@@ -545,11 +573,430 @@ mod tests {
         assert_eq!(calls, 0);
     }
 
+    // The token counts are the CLI's numbers: a context size whose parts
+    // add up past u64::MAX is u64::MAX, never an overflow.
+    #[test]
+    fn overflowing_token_counts_saturate() {
+        let max = u64::MAX;
+        let line = format!(
+            r#"{{"type":"assistant","message":{{"usage":{{"input_tokens":{max},"cache_creation_input_tokens":{max},"cache_read_input_tokens":1}}}}}}"#
+        );
+        assert_eq!(context_in(line.as_bytes()), Some(u64::MAX));
+    }
+
+    // RFC 3339 as Claude Code writes it, to Unix milliseconds: every field
+    // weighed, fractions cut to milliseconds, offsets taken away, `t`, `z`
+    // and a space allowed. Anything that is not a real time is `None`: a
+    // field out of range, a day past its month's end, an offset past
+    // 23:59, a time before 1970, a wrong separator, text that is not ASCII
+    // (no panic).
+    #[test]
+    fn rfc3339_reads_only_valid_times() {
+        let rows: &[(&str, Option<u64>)] = &[
+            ("1970-01-01T00:00:00Z", Some(0)),
+            ("1970-01-02T01:02:03Z", Some(90_123_000)),
+            ("1970-01-01T23:59:59Z", Some(86_399_000)),
+            ("1970-12-31T00:00:00Z", Some(31_449_600_000)),
+            ("2026-12-03T10:00:00.123456Z", Some(1_796_292_000_123)),
+            // Leap days, a leap second.
+            ("2000-02-29T12:00:00.000Z", Some(951_825_600_000)),
+            ("2000-02-29T00:00:00Z", Some(951_782_400_000)),
+            ("2024-02-29T00:00:00Z", Some(1_709_164_800_000)),
+            ("1970-01-01T00:00:60Z", Some(60_000)),
+            // Lower case and a space.
+            ("1970-01-01t00:00:01z", Some(1_000)),
+            ("1970-01-01 00:00:01Z", Some(1_000)),
+            // Fractions: the first three digits.
+            ("1970-01-01T00:00:01.5Z", Some(1_500)),
+            ("1970-01-01T00:00:00.1Z", Some(100)),
+            ("1970-01-01T00:00:00.12Z", Some(120)),
+            ("1970-01-01T00:00:00.1239Z", Some(123)),
+            // Offsets.
+            ("2026-12-03T12:00:00+02:00", Some(1_796_292_000_000)),
+            ("2026-12-03T05:00:00-05:00", Some(1_796_292_000_000)),
+            ("1970-01-01T05:30:00+05:30", Some(0)),
+            ("1970-01-01T00:00:00-01:15", Some(4_500_000)),
+            ("2026-12-17T10:04:05+23:59", Some(1_797_415_505_000)),
+            // Not times.
+            ("", None),
+            ("2026-12-03", None),
+            ("2026-12-03T10:00:00", None),
+            ("2026-12-03T10:00:00.Z", None),
+            ("1970-01-01T00:00:00.5", None),
+            ("x026-12-03T10:00:00Z", None),
+            ("1970-01-01T00:00:61Z", None),
+            ("1970-01-01T24:00:00Z", None),
+            ("1970-01-01T00:60:00Z", None),
+            ("1970-00-01T00:00:00Z", None),
+            ("2026-13-03T10:00:00Z", None),
+            ("1970-01-00T00:00:00Z", None),
+            ("1970-01-32T00:00:00Z", None),
+            ("2026-02-29T00:00:00Z", None),
+            ("2026-02-30T00:00:00Z", None),
+            ("2026-04-31T00:00:00Z", None),
+            ("1900-02-29T00:00:00Z", None),
+            ("1969-12-31T23:59:59Z", None),
+            ("2026-12-17T10:04:05+24:00", None),
+            ("2026-12-17T10:04:05-00:60", None),
+            ("1970-01-01T05:30:00+0530", None),
+            ("1970-01-01T05:30:00+05-30", None),
+            ("1970-01-01T05:30:00+05:30x", None),
+            ("1970-01-01T05:30:00 05:30", None),
+            ("1970-01-01T05:30:00+05:3x", None),
+            ("1970/01-01T00:00:00Z", None),
+            ("1970-01/01T00:00:00Z", None),
+            ("1970-01-01X00:00:00Z", None),
+            ("1970-01-01T00-00:00Z", None),
+            ("1970-01-01T00:00-00Z", None),
+            ("1970-01-01T00:00:0\u{20ac}Z", None),
+            ("1970-01-01T00:00:00Z\u{e9}", None),
+            ("1970-01-01T00:00:00+00\u{20ac}", None),
+            ("\u{20ac}970-01-01T00:00:00Z", None),
+        ];
+        for (text, want) in rows {
+            assert_eq!(rfc3339_ms(text), *want, "{text:?}");
+        }
+    }
+
     #[test]
     fn a_line_that_is_not_utf8_is_skipped_and_the_rest_read() {
         let bytes: &[u8] = b"one\r\n\xe2\x82\ntwo";
         let mut lines = Vec::new();
         each_line(bytes, |l| lines.push(l.to_string())).unwrap();
         assert_eq!(lines, ["one", "two"]);
+    }
+}
+
+/// Randomized tests of the line reader, the time parser and the tree walk
+/// (`PROPTEST_CASES` sets how many cases each runs).
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{cases, line, text, value};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    /// Days from 1970-01-01, counted another way than `rfc3339_ms` does.
+    fn days_since_epoch(year: i64, month: i64, day: i64) -> i64 {
+        let leaps = |y: i64| y / 4 - y / 100 + y / 400;
+        let mut days = 365 * (year - 1970) + leaps(year - 1) - leaps(1969);
+        for m in 1..month {
+            days += month_days(year, m);
+        }
+        days + day - 1
+    }
+
+    /// A time as `rfc3339_ms` reads it, with its parts.
+    fn valid_time() -> impl Strategy<Value = (String, Option<u64>)> {
+        (1900i64..=9999, 1i64..=12, 0i64..24, 0i64..60, 0i64..60)
+            .prop_flat_map(|(y, mo, h, mi, s)| {
+                (
+                    Just((y, mo, h, mi, s)),
+                    1..=month_days(y, mo),
+                    proptest::option::of("[0-9]{1,9}"),
+                    prop_oneof![
+                        Just(None),
+                        (any::<bool>(), 0i64..24, 0i64..60).prop_map(Some)
+                    ],
+                    prop::sample::select(vec!['T', 't', ' ']),
+                    any::<bool>(),
+                )
+            })
+            .prop_map(|((y, mo, h, mi, s), d, frac, zone, sep, lower_z)| {
+                let mut text = format!("{y:04}-{mo:02}-{d:02}{sep}{h:02}:{mi:02}:{s:02}");
+                let mut millis = 0;
+                if let Some(frac) = &frac {
+                    text.push('.');
+                    text.push_str(frac);
+                    let three: String = frac.chars().chain("000".chars()).take(3).collect();
+                    millis = three.parse::<i64>().unwrap();
+                }
+                let offset = match zone {
+                    None => {
+                        text.push(if lower_z { 'z' } else { 'Z' });
+                        0
+                    }
+                    Some((minus, oh, om)) => {
+                        let sign = if minus { '-' } else { '+' };
+                        text.push_str(&format!("{sign}{oh:02}:{om:02}"));
+                        let minutes = oh * 60 + om;
+                        if minus { -minutes } else { minutes }
+                    }
+                };
+                let secs =
+                    days_since_epoch(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + s - offset * 60;
+                (text, u64::try_from(secs * 1_000 + millis).ok())
+            })
+    }
+
+    /// A time-shaped string with one byte changed or cut.
+    fn near_time() -> impl Strategy<Value = String> {
+        (
+            valid_time(),
+            any::<prop::sample::Index>(),
+            any::<u8>(),
+            0u8..3,
+        )
+            .prop_map(|((text, _), at, byte, how)| {
+                let mut bytes = text.into_bytes();
+                let i = at.index(bytes.len());
+                match how {
+                    0 => bytes[i] = byte,
+                    1 => bytes.truncate(i),
+                    _ => bytes.insert(i, byte),
+                }
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+    }
+
+    /// JSON text whose strings hold escapes of UTF-16 units, paired or not.
+    fn surrogate_line() -> impl Strategy<Value = (String, String)> {
+        let piece = prop_oneof![
+            "[a-z\\\\\"{}]{0,4}".prop_map(|s| (serde_json::to_string(&s).unwrap(), s)),
+            // A lone high half, kept from pairing with a low half after it.
+            (0xD800u16..0xDC00).prop_map(|u| (format!("\"\\u{u:04x}x\""), "\u{fffd}x".into())),
+            (0xDC00u16..0xE000).prop_map(|u| (format!("\"\\u{u:04X}\""), "\u{fffd}".into())),
+            any::<char>().prop_map(|c| {
+                let mut units = [0u16; 2];
+                let escaped: String = c
+                    .encode_utf16(&mut units)
+                    .iter()
+                    .map(|u| format!("\\u{u:04x}"))
+                    .collect();
+                (format!("\"{escaped}\""), c.to_string())
+            }),
+        ];
+        prop::collection::vec(piece, 0..8).prop_map(|pieces| {
+            let mut json = String::new();
+            let mut want = String::new();
+            for (literal, text) in pieces {
+                // Each literal is `"..."`: join them inside one string.
+                json.push_str(&literal[1..literal.len() - 1]);
+                want.push_str(&text);
+            }
+            (format!("{{\"text\":\"{json}\"}}"), want)
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        fn time_parsing_never_panics(s in any::<String>()) {
+            let _ = rfc3339_ms(&s);
+        }
+
+        #[test]
+        fn a_time_near_a_valid_one_never_panics(s in near_time()) {
+            let _ = rfc3339_ms(&s);
+        }
+
+        #[test]
+        fn a_valid_time_reads_as_its_unix_milliseconds((text, want) in valid_time()) {
+            prop_assert_eq!(rfc3339_ms(&text), want, "{}", text);
+        }
+
+        // A day past the end of its month is no date: 2026-02-30 used to
+        // read as 2026-03-02.
+        #[test]
+        fn a_day_past_the_end_of_its_month_is_refused(
+            y in 1970i64..=9999,
+            mo in 1i64..=12,
+            extra in 1i64..=3,
+        ) {
+            let d = month_days(y, mo) + extra;
+            let text = format!("{y:04}-{mo:02}-{d:02}T00:00:00Z");
+            prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
+        }
+
+        #[test]
+        fn an_offset_out_of_range_is_refused(
+            (h, m) in prop_oneof![(24i64..100, 0i64..100), (0i64..100, 60i64..100)],
+        ) {
+            let text = format!("2026-12-17T10:04:05+{h:02}:{m:02}");
+            prop_assert_eq!(rfc3339_ms(&text), None, "{}", text);
+        }
+
+        #[test]
+        fn a_line_serde_reads_reads_the_same(v in value()) {
+            prop_assert_eq!(parse_line(&v.to_string()), Some(v));
+        }
+
+        #[test]
+        fn lone_surrogates_read_as_replacement_characters((json, want) in surrogate_line()) {
+            let value = parse_line(&json);
+            prop_assert_eq!(value, Some(json!({"text": want})), "{}", json);
+        }
+
+        #[test]
+        fn line_parsing_never_panics(s in any::<String>()) {
+            let _ = parse_line(&s);
+            let fixed = replace_lone_surrogates(&s);
+            if !s.contains("\\u") {
+                prop_assert_eq!(fixed, s);
+            }
+        }
+
+        #[test]
+        fn line_parsing_of_escape_soup_never_panics(
+            s in "(\\\\|u|[dD][89aAbBcCdDeEfF]|[0-9a-fA-F]{1,4}|\"|x|é){0,24}",
+        ) {
+            let fixed = replace_lone_surrogates(&s);
+            let _ = parse_line(&s);
+            prop_assert!(fixed.len() >= s.len());
+        }
+
+        #[test]
+        fn entries_of_any_line_never_panic(v in line()) {
+            let _ = line_entries(&v);
+            if let Some(text) = user_text(&v) {
+                prop_assert!(!text.trim().is_empty() || text.is_empty());
+            }
+        }
+
+        #[test]
+        fn entries_of_any_value_never_panic(v in value()) {
+            let _ = line_entries(&v);
+            let _ = user_text(&v);
+        }
+
+        #[test]
+        fn wrappers_and_tags_never_panic(s in text()) {
+            let _ = tasks_ended(&s);
+            let rest = without_wrappers(&s);
+            prop_assert!(s.contains(rest));
+            let _ = is_command(&s);
+            let _ = tag(&s, "status");
+        }
+
+        // The live branch: every line without a uuid, the newest message,
+        // and each live message's parent if the file has it.
+        #[test]
+        fn the_live_branch_is_closed_under_parents(
+            nodes in prop::collection::vec(
+                (
+                    proptest::option::of(0u8..12),
+                    proptest::option::of(0u8..14),
+                    proptest::option::of(0u8..14),
+                    prop::sample::select(vec!["user", "assistant", "system", "summary"]),
+                    any::<bool>(),
+                ),
+                0..24,
+            ),
+        ) {
+            let lines: Vec<Value> = nodes
+                .iter()
+                .map(|(id, parent, logical, kind, side)| {
+                    let mut v = json!({"type": kind, "isSidechain": side});
+                    if let Some(id) = id {
+                        v["uuid"] = json!(format!("u{id}"));
+                    }
+                    if let Some(p) = parent {
+                        v["parentUuid"] = json!(format!("u{p}"));
+                    }
+                    if let Some(p) = logical {
+                        v["logicalParentUuid"] = json!(format!("u{p}"));
+                    }
+                    v
+                })
+                .collect();
+            let live = live_lines(&lines);
+            prop_assert_eq!(live.len(), lines.len());
+            let leaf = lines.iter().rposition(|v| {
+                uuid(v).is_some()
+                    && v["isSidechain"] != true
+                    && matches!(v["type"].as_str(), Some("user" | "assistant" | "system"))
+            });
+            if let Some(leaf) = leaf {
+                prop_assert!(live[leaf]);
+            }
+            for (v, live) in lines.iter().zip(&live) {
+                if uuid(v).is_none() {
+                    prop_assert!(*live);
+                }
+            }
+        }
+
+        #[test]
+        fn a_file_of_any_bytes_loads(
+            chunks in prop::collection::vec(
+                prop_oneof![
+                    line().prop_map(|v| v.to_string().into_bytes()),
+                    prop::collection::vec(any::<u8>(), 0..40),
+                    Just(b"\n".to_vec()),
+                    Just(b"\r\n".to_vec()),
+                ],
+                0..16,
+            ),
+        ) {
+            let bytes: Vec<u8> = chunks.join(&b'\n');
+            let _ = marked_entries(bytes.as_slice()).unwrap();
+            let _ = context_in(bytes.as_slice());
+            let mut lines = Vec::new();
+            each_line(bytes.as_slice(), |l| lines.push(l.to_owned())).unwrap();
+            let mut segments: Vec<&[u8]> = bytes.split(|&b| b == b'\n').collect();
+            // Text after the last line break, if any, is a line; nothing is not.
+            if segments.last().is_some_and(|l| l.is_empty()) {
+                segments.pop();
+            }
+            let want: Vec<String> = segments
+                .into_iter()
+                .filter_map(|l| std::str::from_utf8(l).ok())
+                .map(|l| l.trim_end_matches(['\n', '\r']).to_owned())
+                .collect();
+            prop_assert_eq!(lines, want);
+        }
+
+        // Token counts are the CLI's numbers: a huge one used to overflow
+        // the sum and panic.
+        #[test]
+        fn any_token_counts_give_a_context_size(
+            counts in prop::collection::vec(
+                (
+                    proptest::option::of(any::<u64>()),
+                    proptest::option::of(any::<u64>()),
+                    proptest::option::of(any::<u64>()),
+                    proptest::option::of(any::<u64>()),
+                    any::<bool>(),
+                ),
+                1..6,
+            ),
+        ) {
+            let mut file = String::new();
+            let mut want = None;
+            for (input, created, read, post, compact) in &counts {
+                if *compact {
+                    let meta = match post {
+                        Some(p) => json!({"postTokens": p}),
+                        None => json!({}),
+                    };
+                    let line = json!({"type": "system", "subtype": "compact_boundary",
+                        "compactMetadata": meta});
+                    file.push_str(&format!("{line}\n"));
+                    want = *post;
+                    continue;
+                }
+                let mut usage = json!({});
+                for (key, n) in [
+                    ("input_tokens", input),
+                    ("cache_creation_input_tokens", created),
+                    ("cache_read_input_tokens", read),
+                ] {
+                    if let Some(n) = n {
+                        usage[key] = json!(n);
+                    }
+                }
+                let line = json!({"type": "assistant", "message": {"usage": usage}});
+                file.push_str(&format!("{line}\n"));
+                let sum = [input, created, read]
+                    .iter()
+                    .filter_map(|n| **n)
+                    .fold(0u64, u64::saturating_add);
+                if sum > 0 {
+                    want = Some(sum);
+                }
+            }
+            prop_assert_eq!(context_in(file.as_bytes()), want);
+        }
     }
 }

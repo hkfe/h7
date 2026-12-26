@@ -271,3 +271,63 @@ fn entries(dir: &Path) -> impl Iterator<Item = PathBuf> {
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
 }
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{cases, line, text};
+    use proptest::prelude::*;
+    use unicode_segmentation::UnicodeSegmentation;
+
+    fn check_title(input: &str) -> Result<(), TestCaseError> {
+        let title = one_line(input);
+        let shown = title.trim_end_matches('…');
+        prop_assert!(shown.graphemes(true).count() <= MAX_TITLE, "{:?}", title);
+        prop_assert!(!title.chars().any(char::is_control), "{:?}", title);
+        prop_assert!(!title.contains("  "), "{:?}", title);
+        prop_assert_eq!(title.trim(), title.as_str());
+        prop_assert_eq!(one_line(&title), title.clone(), "a title is its own title");
+        Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        fn a_title_is_one_short_clean_line(s in text()) {
+            check_title(&s)?;
+        }
+
+        #[test]
+        fn any_string_makes_a_title(s in any::<String>()) {
+            check_title(&s)?;
+        }
+
+        #[test]
+        fn titles_of_any_lines_never_panic(
+            lines in prop::collection::vec(
+                prop_oneof![line().prop_map(|v| v.to_string()), text()],
+                0..8,
+            ),
+            id in "[a-z0-9-]{1,12}",
+        ) {
+            let mut titles = Titles::default();
+            let mut cwd = None;
+            for line in &lines {
+                titles.read(line, &mut cwd);
+            }
+            if let Some(title) = titles.best(&id) {
+                check_title(&title)?;
+            }
+        }
+
+        #[test]
+        fn a_chat_id_never_leaves_its_folder(id in any::<String>()) {
+            if is_chat_id(&id) {
+                let folder = Path::new("projects").join("p");
+                let path = folder.join(format!("{id}.jsonl"));
+                prop_assert_eq!(path.parent(), Some(folder.as_path()));
+            }
+        }
+    }
+}

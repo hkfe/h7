@@ -1073,6 +1073,7 @@ version = "0.5.0"
 dependencies = [
  "h7-backend-contract",
  "loom",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",
