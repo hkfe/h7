@@ -13,10 +13,16 @@ h7-kernel = { path = "../kernel" }
 prost.workspace = true
 thiserror.workspace = true
 
+[features]
+# Fakes and contract suites for tests: `testing::fake_entry_source()`.
+testing = []
+
 [dev-dependencies]
+h7-statetree = { path = ".", features = ["testing"] }
+h7-store = { path = "../store" }
 proptest.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

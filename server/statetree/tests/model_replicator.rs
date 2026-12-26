@@ -1,9 +1,9 @@
-//! Model test for the replicator (Plan 8 Task 9, spec 2.1 and 6).
+//! Model test for the replicator (spec 2.1 and 6).
 //!
 //! A proptest generates a schedule of log appends, missed and duplicate
-//! `appended` signals, forks (truncate then append), drains, concurrent
-//! catch-ups and ephemeral writes over 1 to 6 threads, runs it on a
-//! multi-thread runtime, and checks after a final `queue_all` + `drain`:
+//! `appended` signals, forks (truncate then append), drains, interleaved
+//! catch-ups and ephemeral writes over 1 to 6 threads, and checks after a
+//! final `queue_all` + `drain`:
 //!
 //! 1. the image equals a fresh replicator's built over the same logs
 //!    (derived state can be rebuilt from the logs, spec 2.1);
@@ -15,7 +15,11 @@
 //! 6. `set_ephemeral` on a derived node errors and changes nothing;
 //! 7. the changed signal never goes backwards and ends at the tree version.
 //!
-//! `PROPTEST_CASES` overrides the default of 128 cases.
+//! Layer 1 runs the schedules on one current-thread runtime with a paused
+//! clock: concurrent catch-ups are tasks that interleave at the source's
+//! yield points, so a run is deterministic. The same schedules on a
+//! 4-worker runtime are a nightly suite. `PROPTEST_CASES` overrides the
+//! case count (32 by default).
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -30,14 +34,25 @@ use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::image::{Image, Mark};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_statetree::source::{EntrySource, MemSource, Page};
-use h7_statetree::traits::TreeRead;
+use h7_statetree::testing::fake_entry_source;
+use h7_statetree::traits::{BoxFuture, TreeRead};
 use h7_statetree::{TreeError, Value};
 use proptest::prelude::*;
 use support::{a, types};
+use tokio::runtime::Runtime;
+use tokio::task::JoinSet;
 
 const OWNER: &str = "h7://you/laptop";
 const POISON: &str = "POISON";
 const PANIC_MSG: &str = "t.panic deriver: a deriver bug on purpose";
+
+/// `PROPTEST_CASES` when set, else `n`. Nightly sets 20000.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(n)
+}
 
 // ---------------------------------------------------------------------------
 // The test deriver.
@@ -149,6 +164,28 @@ fn quiet_expected_panics() {
     });
 }
 
+/// The fake source, yielding before every page, so catch-ups running as
+/// tasks on one thread interleave between pages.
+struct Yielding(Arc<MemSource>);
+
+impl EntrySource for Yielding {
+    fn catch_up<'a>(
+        &'a self,
+        thread: &'a Address,
+        have: Mark,
+        max: usize,
+    ) -> BoxFuture<'a, Result<Page, TreeError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            self.0.catch_up(thread, have, max).await
+        })
+    }
+
+    fn head<'a>(&'a self, thread: &'a Address) -> BoxFuture<'a, Result<Mark, TreeError>> {
+        self.0.head(thread)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Addresses. Each thread writes only inside its own subtree, plus one
 // property it alone owns on a few shared agent nodes outside every thread,
@@ -201,13 +238,25 @@ fn value_text(prop: &str, seed: u8) -> String {
 #[derive(Clone, Debug)]
 enum Entry {
     /// Set a property of one of the thread's own nodes.
-    SetOwn { node: u8, prop: u8, seed: u8 },
+    SetOwn {
+        node: u8,
+        prop: u8,
+        seed: u8,
+    },
     /// Set the thread's own property on a shared node.
-    SetShared { j: u8, seed: u8 },
+    SetShared {
+        j: u8,
+        seed: u8,
+    },
     /// Add to `tokens` of an own node.
-    AddOwn { node: u8, n: i8 },
+    AddOwn {
+        node: u8,
+        n: i8,
+    },
     /// Remove an own node and everything below it.
-    Rm { node: u8 },
+    Rm {
+        node: u8,
+    },
     Bad,
     Panic,
 }
@@ -253,7 +302,11 @@ impl Entry {
 #[derive(Clone, Debug)]
 enum Op {
     /// Append one entry and call `appended` 0, 1 or 2 times.
-    Append { t: u8, entry: Entry, signals: u8 },
+    Append {
+        t: u8,
+        entry: Entry,
+        signals: u8,
+    },
     /// Drop entries after #keep, then append new ones (a fork).
     Fork {
         t: u8,
@@ -262,18 +315,31 @@ enum Op {
         signals: u8,
     },
     Drain,
-    CatchUp { t: u8 },
-    /// Concurrent `catch_up_thread` calls (the first thread twice) and an
-    /// optional ephemeral write, all at once.
-    Race {
+    CatchUp {
+        t: u8,
+    },
+    /// `catch_up_thread` on the first thread twice and on the others, as
+    /// tasks that run at once; while they are between pages the first
+    /// thread may get an append and a client an ephemeral write.
+    Interleave {
         t: u8,
         others: Vec<u8>,
+        append: Option<Entry>,
         eph: Option<(u8, bool)>,
     },
-    SetEphemeral { c: u8, focus: Option<u8>, typing: bool },
-    RemoveEphemeral { c: u8 },
+    SetEphemeral {
+        c: u8,
+        focus: Option<u8>,
+        typing: bool,
+    },
+    RemoveEphemeral {
+        c: u8,
+    },
     /// `set_ephemeral` on a derived node: must fail and change nothing.
-    SetEphemeralOnDerived { t: u8, node: u8 },
+    SetEphemeralOnDerived {
+        t: u8,
+        node: u8,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -306,9 +372,10 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (
             any::<u8>(),
             prop::collection::vec(any::<u8>(), 0..3),
+            prop::option::of(entry()),
             prop::option::of((any::<u8>(), any::<bool>())),
         )
-            .prop_map(|(t, others, eph)| Op::Race { t, others, eph }),
+            .prop_map(|(t, others, append, eph)| Op::Interleave { t, others, append, eph }),
         1 => (any::<u8>(), prop::option::of(any::<u8>()), any::<bool>())
             .prop_map(|(c, focus, typing)| Op::SetEphemeral { c, focus, typing }),
         1 => any::<u8>().prop_map(|c| Op::RemoveEphemeral { c }),
@@ -377,9 +444,17 @@ async fn on_chain(src: &MemSource, thread: &Address, pos: Mark) -> bool {
     )
 }
 
-fn check_signal(rep: &Replicator, after: &str) -> Result<(), TestCaseError> {
+/// The changed signal equals the tree version and is not below `last`.
+fn check_signal(rep: &Replicator, last: &mut u64, after: &str) -> Result<(), TestCaseError> {
     let signalled = *rep.subscribe().borrow();
     let version = rep.read().version();
+    prop_assert!(
+        signalled >= *last,
+        "after {}: the changed signal went back from {} to {}",
+        after,
+        *last,
+        signalled
+    );
     prop_assert_eq!(
         signalled,
         version,
@@ -388,6 +463,7 @@ fn check_signal(rep: &Replicator, after: &str) -> Result<(), TestCaseError> {
         signalled,
         version
     );
+    *last = signalled;
     Ok(())
 }
 
@@ -399,9 +475,14 @@ fn has_poison(image: &Image) -> bool {
 }
 
 async fn run(s: Schedule) -> Result<(), TestCaseError> {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let counts = Arc::new(Counts::default());
-    let rep = Replicator::new(types(), derivers(&counts), src.clone(), config(s.page));
+    let rep = Replicator::new(
+        types(),
+        derivers(&counts),
+        Arc::new(Yielding(src.clone())),
+        config(s.page),
+    );
     let mut m = Model {
         logs: vec![Vec::new(); s.threads],
         ..Model::default()
@@ -433,6 +514,7 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
             }
         })
     };
+    let mut last_signal = 0u64;
 
     for (i, op) in s.ops.iter().enumerate() {
         let here = format!("op {i} {op:?}");
@@ -482,32 +564,38 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
                 let r = rep.catch_up_thread(&thread_addr(t)).await;
                 prop_assert!(r.is_ok(), "{}: catch_up_thread failed: {:?}", here, r);
             }
-            Op::Race { t, others, eph } => {
+            Op::Interleave {
+                t,
+                others,
+                append,
+                eph,
+            } => {
                 let t = usize::from(*t) % s.threads;
                 let mut targets = vec![t, t];
                 targets.extend(others.iter().map(|o| usize::from(*o) % s.threads));
-                let mut set = tokio::task::JoinSet::new();
+                let mut set = JoinSet::new();
                 for target in targets {
                     let rep = rep.clone();
                     set.spawn(async move { rep.catch_up_thread(&thread_addr(target)).await });
                 }
-                let eph_task = eph.map(|(c, typing)| {
-                    let rep = rep.clone();
-                    tokio::spawn(async move {
-                        rep.set_ephemeral(&client_addr(c), "typing", Value::from(typing))
-                    })
-                });
-                while let Some(done) = set.join_next().await {
-                    let r = done.expect("catch-up task");
-                    prop_assert!(r.is_ok(), "{}: concurrent catch-up failed: {:?}", here, r);
+                // Let every catch-up reach its first page, then write while
+                // they are in flight.
+                tokio::task::yield_now().await;
+                if let Some(e) = append {
+                    m.append(&src, t, e);
+                    rep.appended(&thread_addr(t));
                 }
-                if let (Some(task), Some((c, typing))) = (eph_task, eph) {
-                    let r = task.await.expect("ephemeral task");
+                if let Some((c, typing)) = eph {
+                    let r = rep.set_ephemeral(&client_addr(*c), "typing", Value::from(*typing));
                     prop_assert!(r.is_ok(), "{}: set_ephemeral failed: {:?}", here, r);
                     m.eph
                         .entry(client_addr(*c).to_string())
                         .or_default()
                         .insert("typing", Value::from(*typing));
+                }
+                while let Some(done) = set.join_next().await {
+                    let r = done.expect("catch-up task");
+                    prop_assert!(r.is_ok(), "{}: interleaved catch-up failed: {:?}", here, r);
                 }
             }
             Op::SetEphemeral { c, focus, typing } => {
@@ -551,7 +639,7 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
                 prop_assert_eq!(before, after, "{}: the tree changed", here);
             }
         }
-        check_signal(&rep, &here)?;
+        check_signal(&rep, &mut last_signal, &here)?;
     }
 
     // Settle: every thread queued, then one drain.
@@ -559,7 +647,7 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
     rep.queue_all(threads.iter().cloned());
     let r = rep.drain().await;
     prop_assert!(r.is_ok(), "final drain failed: {:?}", r);
-    check_signal(&rep, "the final drain")?;
+    check_signal(&rep, &mut last_signal, "the final drain")?;
 
     // (1) The image equals a rebuild from the logs.
     let fresh_counts = Arc::new(Counts::default());
@@ -574,7 +662,11 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
     prop_assert!(r.is_ok(), "the rebuild's drain failed: {:?}", r);
     let image = rep.image();
     let rebuilt = fresh.image();
-    prop_assert_eq!(&image, &rebuilt, "the replica differs from a rebuild from the logs");
+    prop_assert_eq!(
+        &image,
+        &rebuilt,
+        "the replica differs from a rebuild from the logs"
+    );
 
     // (2) Every position is the log head.
     for (t, thread) in threads.iter().enumerate() {
@@ -607,7 +699,10 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
         stats.errors,
         counts.bad.load(Ordering::SeqCst) + counts.panics.load(Ordering::SeqCst)
     );
-    prop_assert!(!has_poison(&image), "a failed entry's operations were applied");
+    prop_assert!(
+        !has_poison(&image),
+        "a failed entry's operations were applied"
+    );
 
     // (5) Nothing derived twice: every derive call is one applied entry, and
     // the only repeats are replays after a fork.
@@ -637,7 +732,7 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
         }
     }
 
-    // (7) The changed signal.
+    // (7) The changed signal never went backwards between ops either.
     stop.notify_one();
     watcher.await.expect("watcher");
     prop_assert!(
@@ -647,41 +742,59 @@ async fn run(s: Schedule) -> Result<(), TestCaseError> {
     Ok(())
 }
 
-fn cases() -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(128)
+/// One thread, paused clock: the layer-1 runtime.
+fn paused_runtime() -> Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .expect("runtime")
 }
 
-fn run_on_runtime(s: Schedule) -> Result<(), TestCaseError> {
-    quiet_expected_panics();
-    let rt = tokio::runtime::Builder::new_multi_thread()
+/// Four workers: catch-ups really run in parallel (nightly).
+fn parallel_runtime() -> Runtime {
+    tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
-        .expect("runtime");
-    rt.block_on(run(s))
+        .expect("runtime")
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig {
+        cases: cases(32),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn replicator_converges_to_a_rebuild_from_the_logs(s in schedule()) {
-        run_on_runtime(s)?;
+        quiet_expected_panics();
+        paused_runtime().block_on(run(s))?;
+    }
+
+    #[test]
+    #[ignore = "nightly"]
+    fn replicator_converges_to_a_rebuild_from_the_logs_on_parallel_workers(s in schedule()) {
+        quiet_expected_panics();
+        parallel_runtime().block_on(run(s))?;
     }
 }
 
 // ---------------------------------------------------------------------------
-// Shrunk cases the model found, kept as plain regression tests.
+// Rules on their own.
 // ---------------------------------------------------------------------------
 
 fn small(page: usize) -> (Arc<MemSource>, Arc<Counts>, Replicator) {
     quiet_expected_panics();
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let counts = Arc::new(Counts::default());
-    let rep = Replicator::new(types(), derivers(&counts), src.clone(), config(page));
+    let rep = Replicator::new(
+        types(),
+        derivers(&counts),
+        Arc::new(Yielding(src.clone())),
+        config(page),
+    );
     (src, counts, rep)
 }
 
@@ -689,28 +802,43 @@ fn push(src: &MemSource, t: usize, e: &Entry, time: u64) -> Mark {
     src.append(&thread_addr(t), e.kind(), e.payload(t), time)
 }
 
-/// `stats().applied` counts each entry once even when a catch-up takes
-/// several pages (it once added the running total after every page).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn applied_counts_each_entry_once_across_pages() {
-    let (src, counts, rep) = small(1);
-    for time in 1..=3 {
-        let e = Entry::SetOwn {
-            node: 0,
-            prop: 0,
-            seed: u8::try_from(time).unwrap(),
-        };
-        push(&src, 0, &e, time);
+fn set_own(node: u8, seed: u8) -> Entry {
+    Entry::SetOwn {
+        node,
+        prop: 0,
+        seed,
     }
-    rep.appended(&thread_addr(0));
-    rep.drain().await.unwrap();
-    assert_eq!(counts.calls.load(Ordering::SeqCst), 3);
-    assert_eq!(rep.stats().applied, 3);
+}
+
+/// `stats().applied` counts each entry once, whatever the page size and
+/// however many `appended` signals arrive.
+#[tokio::test(start_paused = true)]
+async fn applied_counts_each_entry_once() {
+    // (page size, entries before the first drain, entries after it)
+    let table: [(usize, u8, u8); 5] = [(1, 3, 2), (2, 5, 1), (3, 5, 4), (4, 1, 0), (256, 5, 3)];
+    for (page, first, second) in table {
+        let (src, counts, rep) = small(page);
+        let t = thread_addr(0);
+        for k in 0..first {
+            push(&src, 0, &set_own(0, k), u64::from(k));
+        }
+        rep.appended(&t);
+        rep.appended(&t);
+        rep.drain().await.unwrap();
+        for k in 0..second {
+            push(&src, 0, &set_own(1, k), 100 + u64::from(k));
+        }
+        rep.appended(&t);
+        rep.drain().await.unwrap();
+        let total = u64::from(first) + u64::from(second);
+        assert_eq!(counts.calls.load(Ordering::SeqCst), total, "page {page}");
+        assert_eq!(rep.stats().applied, total, "page {page}");
+    }
 }
 
 /// A fork of one thread leaves a shared node exactly as a rebuild from the
 /// logs would: the forked thread's property is gone, not left as a null.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     let (src, _counts, rep) = small(256);
     // Thread 0 owns `status` and thread 1 owns `tokens` on agent/sh0_0.
@@ -720,16 +848,7 @@ async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     rep.drain().await.unwrap();
     // Thread 0 forks to a log that no longer touches the shared node.
     src.truncate(&thread_addr(0), 0);
-    push(
-        &src,
-        0,
-        &Entry::SetOwn {
-            node: 0,
-            prop: 0,
-            seed: 0,
-        },
-        3,
-    );
+    push(&src, 0, &set_own(0, 0), 3);
     rep.appended(&thread_addr(0));
     rep.drain().await.unwrap();
     assert_eq!(rep.stats().forks, 1);
@@ -745,31 +864,100 @@ async fn a_fork_leaves_shared_nodes_as_a_rebuild_would() {
     assert_eq!(rep.image(), fresh.image());
 }
 
-/// Concurrent catch-ups on different threads publish the changed signal in
-/// any order; it must still end at the tree version (it once stored each
-/// task's version as it came, so a late, older one could win).
+/// Six threads, three entries each, page 1.
+fn six_threads(src: &MemSource) {
+    for t in 0..6 {
+        for k in 0..3u8 {
+            push(src, t, &set_own(k, k), u64::from(k));
+        }
+    }
+}
+
+/// Catch-ups of many threads at once, plus an ephemeral write among them,
+/// leave the changed signal at the tree version.
+#[tokio::test(start_paused = true)]
+async fn the_changed_signal_ends_at_the_tree_version() {
+    let (src, _counts, rep) = small(1);
+    six_threads(&src);
+    let mut set = JoinSet::new();
+    for t in 0..6 {
+        let rep = rep.clone();
+        set.spawn(async move { rep.catch_up_thread(&thread_addr(t)).await });
+    }
+    tokio::task::yield_now().await;
+    rep.set_ephemeral(&client_addr(0), "typing", Value::from(true))
+        .unwrap();
+    while let Some(done) = set.join_next().await {
+        done.unwrap().unwrap();
+    }
+    assert_eq!(*rep.subscribe().borrow(), rep.read().version());
+}
+
+/// Every value the changed signal shows is at least the one before, through
+/// interleaved catch-ups, ephemeral writes and a fork.
+#[tokio::test(start_paused = true)]
+async fn the_changed_signal_never_goes_backwards() {
+    let (src, _counts, rep) = small(1);
+    six_threads(&src);
+    let rx = rep.subscribe();
+    let mut last = *rx.borrow();
+    let mut check = |at: &str| {
+        let now = *rx.borrow();
+        assert!(
+            now >= last,
+            "{at}: the changed signal went back from {last} to {now}"
+        );
+        last = now;
+    };
+
+    let mut set = JoinSet::new();
+    for t in 0..6 {
+        let rep = rep.clone();
+        set.spawn(async move { rep.catch_up_thread(&thread_addr(t)).await });
+    }
+    let mut step = 0u8;
+    while !set.is_empty() {
+        tokio::task::yield_now().await;
+        if step % 3 == 0 {
+            rep.set_ephemeral(&client_addr(step), "typing", Value::from(step % 2 == 0))
+                .unwrap();
+        }
+        check(&format!("step {step}"));
+        while let Some(done) = set.try_join_next() {
+            done.unwrap().unwrap();
+        }
+        step = step.wrapping_add(1);
+    }
+
+    // A fork drops the thread's properties and replays it: the tree version,
+    // and so the signal, still only moves forward.
+    src.truncate(&thread_addr(0), 1);
+    push(&src, 0, &set_own(2, 1), 50);
+    rep.appended(&thread_addr(0));
+    rep.drain().await.unwrap();
+    assert_eq!(rep.stats().forks, 1);
+    check("the fork");
+    assert_eq!(*rx.borrow(), rep.read().version());
+}
+
+/// Catch-ups racing on real worker threads still leave the changed signal
+/// at the tree version (nightly: 200 rounds of 6 parallel catch-ups).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_changed_signal_ends_at_the_tree_version_after_concurrent_catch_ups() {
+#[ignore = "nightly"]
+async fn the_changed_signal_ends_at_the_tree_version_under_parallel_catch_ups() {
     for round in 0..200u64 {
         let (src, _counts, rep) = small(1);
-        for t in 0..6 {
-            for k in 0..3u64 {
-                let e = Entry::SetOwn {
-                    node: u8::try_from(k).unwrap(),
-                    prop: 0,
-                    seed: u8::try_from(k).unwrap(),
-                };
-                push(&src, t, &e, round * 100 + k);
-            }
-        }
-        let mut set = tokio::task::JoinSet::new();
+        six_threads(&src);
+        let mut set = JoinSet::new();
         for t in 0..6 {
             let rep = rep.clone();
             set.spawn(async move { rep.catch_up_thread(&thread_addr(t)).await });
         }
         let eph = {
             let rep = rep.clone();
-            tokio::spawn(async move { rep.set_ephemeral(&client_addr(0), "typing", Value::from(true)) })
+            tokio::spawn(
+                async move { rep.set_ephemeral(&client_addr(0), "typing", Value::from(true)) },
+            )
         };
         while let Some(done) = set.join_next().await {
             done.unwrap().unwrap();
