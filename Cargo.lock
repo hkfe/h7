@@ -1464,6 +1464,7 @@ dependencies = [
  "h7-identity",
  "h7-kernel",
  "h7-wire",
+ "h7-wire-chaos",
  "interprocess",
  "libc",
  "miette",
