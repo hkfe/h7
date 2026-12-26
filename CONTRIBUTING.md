@@ -324,6 +324,7 @@ cancelled one fails it.
 | label `preview` | build, and its archives are uploaded (artifacts `h7-<target>`, 14 days) for `h7 update --pr N` |
 | `ci.yml` or CI's own scripts | every test job |
 | `tests/e2e-06/` (the release layer's end-to-end scenarios) | none here: they run on release pull requests |
+| `bench/` (the bench baselines) | none here: the nightly benches compare against them |
 | docs, `*.md`, `site/`, `packaging/` and the rest of `NO_JOB` in `changes.py` | none (`changes` and `ci` only); every other path must plan a job (`tools/test_changes.py` checks) |
 
 Zones. Rust tests run only for the crates a change touches and every

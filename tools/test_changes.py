@@ -114,6 +114,8 @@ PATHS = [
     ("infra/devbox/terraform/vm.tf", set()),
     ("sdk/ts/src/address.ts", set()),
     ("sdk/ts/src/gen/index.ts", {"rust"}),
+    # Nightly bench baselines.
+    ("bench/baselines/h7-warden.json", set()),
     # Docs.
     ("README.md", set()),
     ("docs/x/y.md", set()),
