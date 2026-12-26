@@ -246,12 +246,9 @@ fn first_ahead<const N: usize>(named: [Option<u64>; N], now: u64) -> Option<u64>
 }
 
 /// The wall clock in Unix milliseconds.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "the stream parser (Plan 6A Task 10) reads the wall clock through it"
-    )
+#[allow(
+    dead_code,
+    reason = "the stream parser (Plan 6A Task 10) reads the wall clock through it"
 )]
 pub(crate) fn now_ms() -> u64 {
     (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH))
@@ -260,3 +257,97 @@ pub(crate) fn now_ms() -> u64 {
 
 #[cfg(test)]
 mod tests;
+
+/// Randomized tests: any run of events, shaped like the CLI's or not,
+/// keeps the limits sane.
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{cases, value};
+    use proptest::prelude::*;
+    use serde_json::json;
+
+    fn window() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(json!("five_hour")),
+            Just(json!("seven_day")),
+            Just(json!("overage")),
+            Just(json!("")),
+            value(),
+        ]
+    }
+
+    fn number() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            (0u64..4000).prop_map(|n| json!(n)),
+            any::<u64>().prop_map(|n| json!(n)),
+            (-2.0f64..3.0).prop_map(|f| json!(f)),
+            value(),
+        ]
+    }
+
+    fn status() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            Just(json!("allowed")),
+            Just(json!("allowed_warning")),
+            Just(json!("rejected")),
+            value(),
+        ]
+    }
+
+    /// A `rate_limit_event`'s info, its fields now and then wrong.
+    fn event() -> impl Strategy<Value = Value> {
+        let named = (status(), number(), number());
+        prop_oneof![
+            4 => (
+                window(),
+                status(),
+                (number(), number(), number()),
+                prop::collection::vec(
+                    (prop::sample::select(vec!["five_hour", "seven_day", "overage", "x"]), named),
+                    0..3,
+                ),
+                (status(), any::<bool>()),
+            )
+                .prop_map(|(kind, status, (used, at, over_at), windows, (over, using))| {
+                    let windows: serde_json::Map<String, Value> = windows
+                        .into_iter()
+                        .map(|(name, (s, u, r))| {
+                            (name.to_string(), json!({"status": s, "utilization": u, "resetsAt": r}))
+                        })
+                        .collect();
+                    json!({"rateLimitType": kind, "status": status, "utilization": used,
+                        "resetsAt": at, "overageResetsAt": over_at, "overageStatus": over,
+                        "isUsingOverage": using, "unifiedWindows": windows})
+                }),
+            1 => value(),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        fn any_events_keep_the_limits_sane(
+            events in prop::collection::vec((event(), 0u64..4_000_000, any::<bool>()), 0..8),
+        ) {
+            let mut limits = RateLimits::new();
+            let mut now = 0u64;
+            for (info, step, huge) in &events {
+                now = if *huge { u64::MAX - step } else { now.saturating_add(*step) };
+                let changed = limits.update(info, now);
+                if let Some(changed) = &changed {
+                    prop_assert_eq!(Some(changed), limits.current());
+                }
+                if let Some(current) = limits.current() {
+                    for used in [current.session, current.weekly].into_iter().flatten() {
+                        prop_assert!((0.0..=1.0).contains(&used), "{}", used);
+                    }
+                    if current.resets_at_ms.is_some() {
+                        prop_assert!(current.limited);
+                    }
+                }
+            }
+        }
+    }
+}

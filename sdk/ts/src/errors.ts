@@ -42,3 +42,26 @@ export class H7Error extends Error {
     return new H7Error(code, detail ? `${known.message}: ${detail}` : known.message, { next: known.next })
   }
 }
+
+/**
+ * The text a client shows for the server's words: the message and, when not
+ * empty, its `next` on its own line. A next step the message already ends
+ * with is shown once. Empty when the server sent no words, so the client
+ * shows nothing. Clients add no words of their own (design section 3).
+ */
+export function serverText(words: { readonly message: string; readonly next: string }): string {
+  const message = words.message.trimEnd()
+  const next = words.next.trim()
+  if (!next || message.endsWith(next)) return message
+  if (!message) return next
+  return `${message}\n${next}`
+}
+
+/** Any thrown value as a coded error; a non-H7 value gets `fallback` and keeps its text as the cause. Internal, not exported from the package. */
+export function asH7(e: unknown, fallback: SdkCode = "h7/sdk_closed"): H7Error {
+  if (e instanceof H7Error) return e
+  const text = e instanceof Error ? `${e.name}: ${e.message}` : e === undefined ? "" : String(e)
+  const known = SDK_ERRORS[fallback]
+  const message = e instanceof Error ? `${known.message}: ${e.message}` : known.message
+  return new H7Error(fallback, message, { next: known.next, cause: text })
+}
