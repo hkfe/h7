@@ -1357,6 +1357,7 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "h7-statetree",
  "prost",
  "tempfile",
  "thiserror",
@@ -1414,6 +1415,7 @@ version = "0.5.0"
 dependencies = [
  "h7-errors",
  "regex",
+ "serde_json",
  "walkdir",
 ]
 
@@ -1587,9 +1589,12 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-store",
  "prost",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1661,6 +1666,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "h7-identity",
  "h7-kernel",
  "h7-wire",

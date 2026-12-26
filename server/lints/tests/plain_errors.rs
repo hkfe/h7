@@ -26,6 +26,8 @@ const CORE_DIRS: &[&str] = &[
     "config",
     "errors",
     "trace",
+    "threads",
+    "server-06",
 ];
 
 const ALLOW: &str = "h7-lint: allow(plain-error)";
