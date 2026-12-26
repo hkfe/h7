@@ -33,9 +33,7 @@ export function CopyButton(props: { name: string; copy: () => void }) {
   return (
     <div class="copy-at" data-copy="none">
       <button type="button" class="copy" aria-label={props.name} title={props.name} onClick={() => props.copy()}>
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true">
-          <path d="M4.5 4.5h7v7h-7zM9.5 4.5v-2h-7v7h2" />
-        </svg>
+        <Icon name="copy" />
       </button>
     </div>
   )
@@ -53,37 +51,52 @@ const MARK: [columns: number[], fill: string][][] = [
   [[[0, 1, 4, 5], "#c9561d"], [[9, 10], "#d2713e"]],
 ]
 
+/** Squares at `columns` of row `y`, `side` wide on a grid of 1. */
+const squares = (columns: number[], y: number, side: number) => columns.map((x) => `M${x} ${y}h${side}v${side}h-${side}z`).join("")
+
 /** H7's mark, `width` pixels wide. */
 export function Logo(props: { width: number }) {
-  const path = (columns: number[], y: number) => columns.map((x) => `M${x} ${y}h.89v.89h-.89z`).join("")
   return (
     <svg class="logo" role="img" aria-label="H7" viewBox="0 0 13 8" width={props.width} height={(props.width * 8) / 13}>
-      {MARK.flatMap((row, y) => row.map(([columns, fill]) => <path d={path(columns, y)} fill={fill} />))}
+      {MARK.flatMap((row, y) => row.map(([columns, fill]) => <path d={squares(columns, y, 0.89)} fill={fill} />))}
     </svg>
   )
 }
 
-/** The sidebar's icons, as lines in a square of 14. */
+/** The icons, in the mark's kind of squares: five rows of five. */
 const ICONS = {
-  search: "M10.2 6.1a4.1 4.1 0 1 1-8.2 0 4.1 4.1 0 0 1 8.2 0zM9 9l3.6 3.6",
-  compose: "M7.5 2h-4A1.5 1.5 0 0 0 2 3.5v7A1.5 1.5 0 0 0 3.5 12h7a1.5 1.5 0 0 0 1.5-1.5v-4M6.2 7.8 12.2 1.8",
-  sidebar: "M3 1.5h8A1.5 1.5 0 0 1 12.5 3v8a1.5 1.5 0 0 1-1.5 1.5H3A1.5 1.5 0 0 1 1.5 11V3A1.5 1.5 0 0 1 3 1.5zM5 1.5v11",
-  sliders: "M1 4.2h6M10.4 4.2H13M1 9.8h2.6M7 9.8h6M10.4 4.2a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM7 9.8a1.7 1.7 0 1 1-3.4 0A1.7 1.7 0 0 1 7 9.8z",
-  filter: "M2 3h10M4 7h6M6 11h2",
-  plus: "M7 2v10M2 7h10",
-  next: "M5 2.5 9.5 7 5 11.5",
-  back: "M9 2.5 4.5 7 9 11.5",
-  // The three over "Create swarm": a goal, agents that work together, work that goes on.
-  flag: "M3.5 12.5v-11M3.5 2.2h7.5L8.8 5l2.2 2.8H3.5",
-  swarm: "M7 5V7.2M7 7.2 3.8 9.3M7 7.2l3.2 2.1M8.7 3.3a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM4.4 10.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0zM13 10.5a1.7 1.7 0 1 1-3.4 0 1.7 1.7 0 0 1 3.4 0z",
-  loop: "M12 7a5 5 0 1 1-1.6-3.7M10.8 1v2.6H8.2M7 4.6V7l1.8 1.2",
+  search: [".##..", "#..#.", "#..#.", ".###.", "....#"],
+  compose: ["#####", "#...#", "#...#", "#####", "#...."],
+  sidebar: ["##.##", "##..#", "##..#", "##..#", "##.##"],
+  filter: ["#####", ".....", ".###.", ".....", "..#.."],
+  plus: ["..#..", "..#..", "#####", "..#..", "..#.."],
+  next: [".#...", "..#..", "...#.", "..#..", ".#..."],
+  back: ["...#.", "..#..", ".#...", "..#..", "...#."],
+  fold: [".....", "#...#", ".#.#.", "..#..", "....."],
+  expand: ["..###", "....#", "#...#", "#....", "###.."],
+  close: ["#...#", ".#.#.", "..#..", ".#.#.", "#...#"],
+  up: ["..#..", ".#.#.", "#...#", ".....", "....."],
+  down: [".....", ".....", "#...#", ".#.#.", "..#.."],
+  send: ["..#..", ".###.", "#.#.#", "..#..", "..#.."],
+  edit: ["...#.", "..#.#", ".#.#.", "#.#..", "##..."],
+  tick: ["....#", "...##", "#.##.", "###..", ".#..."],
+  copy: ["###..", "#.###", "###.#", "..#.#", "..###"],
+  mode: ["#####", "#####", "#####", ".###.", "..#.."],
+  folder: ["##...", "#####", "#...#", "#...#", "#####"],
+  branch: ["#...#", "#...#", ".###.", "..#..", "..#.."],
 }
 
-/** An icon; what it means is said by the button it is in. */
-export function Icon(props: { name: keyof typeof ICONS }) {
+/** The path of rows of `#` and `.`, `cell` pixels a square, `side` of them drawn: whole pixels, so it is sharp on every screen. */
+const drawn = (rows: string[], cell: number, side: number) =>
+  rows.map((row, y) => [...row].map((at, x) => (at === "#" ? `M${x * cell} ${y * cell}h${side}v${side}h${-side}z` : "")).join("")).join("")
+
+/** An icon; what it means is said by the button it is in. `small`: beside words, its squares without the gap, which would be half of it. */
+export function Icon(props: { name: keyof typeof ICONS; small?: boolean }) {
+  const cell = () => (props.small ? 2 : 3)
+  const size = () => (props.small ? 10 : 14)
   return (
-    <svg class="icon" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.1" aria-hidden="true">
-      <path d={ICONS[props.name]} />
+    <svg class="icon" data-small={props.small ? "" : undefined} width={size()} height={size()} viewBox={`0 0 ${size()} ${size()}`} fill="currentColor" aria-hidden="true">
+      <path d={drawn(ICONS[props.name], cell(), 2)} />
     </svg>
   )
 }

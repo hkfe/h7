@@ -7,6 +7,10 @@
 }
 
 :root {
+  /* The chat's column, the room at its sides, and the longest line of prose. */
+  --column: 1040px;
+  --side: 24px;
+  --measure: 600px;
   color-scheme: dark;
   background: var(--color-bg);
   color: var(--color-t1);
@@ -134,15 +138,6 @@ button.key:disabled {
   color: var(--color-t2);
 }
 
-/* The dotted line between a name and what stands at the end of its row. */
-.leader {
-  flex: 1;
-  min-width: 24px;
-  height: 1px;
-  margin: 6px 10px 0;
-  background: repeating-linear-gradient(90deg, var(--color-t3) 0 1px, transparent 1px 4px);
-}
-
 /* The mark of a thread, a tool or a line: a dot, and by its state a diamond
    (it needs you), moving dots (it works), a tick, a red dot or a ring. */
 .mark {
@@ -264,11 +259,15 @@ button.key:disabled {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 20px;
-  height: 48px;
-  padding: 0 24px;
+  gap: 12px;
+  height: 40px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--color-hair);
   white-space: nowrap;
+}
+
+.topbar[data-home] {
+  border-bottom-color: transparent;
 }
 
 .title {
@@ -278,9 +277,38 @@ button.key:disabled {
   text-overflow: ellipsis;
 }
 
+/* Its words stand where those of a title that is no button do. */
+.title[data-renames] {
+  margin-left: -8px;
+}
+
+.title-name,
+.title-field {
+  display: block;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+}
+
+.title-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: text;
+}
+
+.title-name:hover {
+  background: var(--color-faint);
+}
+
+.title-field {
+  width: min(560px, 100%);
+  background: var(--color-raised);
+}
+
 .topbar[data-inside] {
-  gap: 10px;
-  padding-left: 18px;
+  gap: 8px;
+  padding-left: 12px;
   background: var(--color-selected);
 }
 
@@ -328,14 +356,9 @@ button.key:disabled {
 .topbar-end {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 12px;
   margin-left: auto;
   font-size: var(--text-xs);
-}
-
-.waiting {
-  color: var(--color-accent);
-  font-weight: 600;
 }
 
 .hints {
@@ -350,9 +373,9 @@ button.key:disabled {
   align-items: center;
   justify-content: center;
   width: 30px;
-  height: 30px;
-  margin: 0 -10px 0 -8px;
-  border-radius: var(--radius-sm);
+  height: 28px;
+  margin: 0 -4px 0 -8px;
+  border-radius: var(--radius-md);
   color: var(--color-t2);
 }
 
@@ -384,36 +407,24 @@ button.key:disabled {
   max-width: 100%;
 }
 
-.topbar .segments {
-  justify-content: flex-end;
-  max-width: 40%;
-}
-
 .segments[data-bar="winbar"] {
   flex: none;
   margin: 8px 24px 0;
 }
 
-/* Narrower than 700px beside the sidebar's 288px, or without it. No container
+/* Narrower than 700px beside the sidebar's 272px, or without it. No container
    query: with one, WebKit lays the window out once before what is new in the
    foot has its style, and the thread's scroll loses the end. */
-@media (max-width: 700px), (min-width: 760px) and (max-width: 988px) {
-  .topbar .hints span,
+@media (max-width: 700px), (min-width: 760px) and (max-width: 972px) {
   .topbar .agent-state {
     display: none;
   }
-
-  .topbar-end {
-    gap: 12px;
-  }
 }
 
-@media (max-width: 520px), (min-width: 760px) and (max-width: 808px) {
-  .topbar {
-    gap: 12px;
-    padding: 0 16px;
+@media (max-width: 700px) {
+  :root {
+    --side: 16px;
   }
-
 }
 
 /* Foot */
@@ -423,13 +434,13 @@ button.key:disabled {
   display: flex;
   flex: none;
   flex-direction: column;
-  --foot-gap: 8px;
+  --foot-gap: 6px;
   gap: var(--foot-gap);
   width: 100%;
-  max-width: calc(768px + 2 * (24px + var(--beside)));
+  max-width: calc(var(--column) + 2 * (var(--side) + var(--beside)));
   min-height: 0;
   margin: auto auto 0;
-  padding: 8px calc(24px + var(--beside)) 14px;
+  padding: 6px calc(var(--side) + var(--beside)) 8px;
 }
 
 /* Not taken out: the box keeps its words, and where one was in them. */
@@ -458,16 +469,13 @@ button.key:disabled {
   min-width: 0;
 }
 
-/* Where the composer will be: what goes on, in a line. */
+/* What goes on: a line over the box, and no box of its own. */
 .say {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 48px;
-  padding: 8px 16px 8px 14px;
-  border: 1px solid var(--color-t4);
-  border-radius: var(--radius-md);
-  background: var(--color-raised);
+  min-height: 24px;
+  padding: 0 14px;
   color: var(--color-t2);
 }
 
@@ -499,6 +507,7 @@ button.key:disabled {
 }
 
 .say .button {
+  height: 24px;
   margin-left: auto;
 }
 
@@ -533,8 +542,8 @@ button.key:disabled {
   align-items: center;
   gap: 16px;
   min-width: 0;
-  min-height: 24px;
-  padding: 0 10px;
+  min-height: 22px;
+  padding: 0 14px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   line-height: 18px;
@@ -543,7 +552,7 @@ button.key:disabled {
 
 .under-end {
   display: flex;
-  flex: 0 1 auto;
+  flex: none;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -551,18 +560,17 @@ button.key:disabled {
 }
 
 .under .segments {
-  flex: 0 1 auto;
+  flex: none;
 }
 
-.under .segments[data-bar="top"] {
-  flex: none;
-  max-width: 50%;
+/* A plugin's own words may still be too long, with all else gone. */
+.under[data-least] :is(.under-end, .under-end > *) {
+  flex-shrink: 1;
 }
 
 /* A name from the user's config may be long. */
 .under-agent {
-  flex: 0 1 auto;
-  min-width: 40px;
+  flex: none;
   max-width: 112px;
   margin-left: 8px;
   overflow: hidden;
@@ -570,18 +578,32 @@ button.key:disabled {
   text-overflow: ellipsis;
 }
 
-.branch-mark {
-  flex: none;
+.under-end > .icon {
   margin-left: 8px;
 }
 
 .mode {
-  color: var(--color-accent);
-  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  margin-left: -8px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t1);
 }
 
-.mode[data-inside] {
-  color: var(--color-agent);
+.mode:hover {
+  background: var(--color-faint);
+}
+
+.meta[data-mode="default"] .mode {
+  color: var(--color-t2);
+}
+
+/* One that is not the usual has the accent: less is asked, or nothing is done. */
+.meta[data-mode]:not([data-mode="default"]) .mode {
+  color: var(--color-accent);
 }
 
 .own {
@@ -606,12 +628,7 @@ button.key:disabled {
 /* A low window: the chat keeps the room. */
 @media (max-height: 520px) {
   .foot {
-    --foot-gap: 6px;
-    padding-bottom: 8px;
-  }
-
-  .say {
-    min-height: 36px;
+    --foot-gap: 4px;
     padding-block: 4px;
   }
 }

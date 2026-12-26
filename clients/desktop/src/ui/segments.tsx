@@ -4,12 +4,13 @@
 import { createMemo, For, Show } from "solid-js"
 
 import type { App } from "../state/app"
-import { withoutModel } from "../view/status"
+import { shortened, withoutModel } from "../view/status"
 import type { Bar } from "../view/store"
 import { View } from "./view"
 import { read, tick } from "./watch"
 
-export function Segments(props: { app: App; bar: Bar }) {
+/** `most`: with little room, of how many parts the status line is, without its bar. */
+export function Segments(props: { app: App; bar: Bar; most?: number }) {
   const rev = tick(props.app.viewsWatch)
   const { session } = props.app
   const info = read(session.watch, () => session.info)
@@ -20,11 +21,14 @@ export function Segments(props: { app: App; bar: Bar }) {
       <For each={ids()}>
         {(id) => {
           const whole = () => (rev(), props.app.views.get(id))
-          /** What is left of the status line; none when the model is all it says. */
+          /** What is left of the status line; none when the model is all it says, or no thread shows. */
           const rest = createMemo(() => {
             const view = whole()
             if (!view || !id.startsWith("status/")) return view
-            const tree = withoutModel(view.tree, info()?.model, info()?.effort)
+            // It is of a thread: with none it is left from the last one.
+            if (!info()) return undefined
+            const own = withoutModel(view.tree, info()?.model, info()?.effort)
+            const tree = own && props.most !== undefined ? shortened(own, props.most) : own
             return tree === view.tree ? view : tree && { ...view, tree }
           })
           return (

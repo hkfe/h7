@@ -317,7 +317,7 @@ if (process.platform === "darwin") {
 
   page("a thread opened from the list gives the text box the keys, and what is typed outside goes there, with option too", async () => {
     const seen = await inPage("thread=tools", async ({ start, mock, box, key, until }) => {
-      const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && !one.dataset.depth && one.dataset.current === undefined)!
+      const row = [...document.querySelectorAll<HTMLElement>(".thread")].find((one) => one.dataset.mark === "idle" && one.dataset.current === undefined)!
       row.focus()
       row.click()
       await until(() => start.app!.session.info!.session_id !== "tools", "the other thread")

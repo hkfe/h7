@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test"
 
 import type { ViewNode } from "../src/protocol"
-import { withoutModel } from "../src/view/status"
+import { shortened, withoutModel } from "../src/view/status"
 
 const text = (words: string): ViewNode => ({ t: "Text", p: { text: words } })
 const row = (...words: string[]): ViewNode => ({ t: "Row", p: {}, c: words.map(text) })
@@ -26,4 +26,11 @@ test("a line that begins with anything else is left as it is", () => {
     expect(withoutModel(tree, "claude-opus-5-5", undefined)).toBe(tree)
     expect(withoutModel(tree, undefined, undefined)).toBe(tree)
   }
+})
+
+test("with little room its bar goes, then its last parts, each whole", () => {
+  const line = row("──", "────", " 33%", " · ", "$1.84", " · ", "2/14", " tasks", "   │   ", "3")
+  const short = (most: number) => shortened(line, most).c!.map((node) => node.p.text).join("")
+  expect([9, 3, 2, 1].map(short)).toEqual([" 33% · $1.84 · 2/14 tasks   │   3", " 33% · $1.84 · 2/14 tasks", " 33% · $1.84", " 33%"])
+  expect(shortened(text("mine"), 1)).toEqual(text("mine"))
 })

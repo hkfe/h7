@@ -3,8 +3,8 @@
 .steps {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 24px;
-  margin: -10px 10px 0;
+  gap: 0 20px;
+  margin: -4px 8px 0;
   border-bottom: 1px solid var(--color-hair);
 }
 
@@ -13,7 +13,7 @@
   align-items: center;
   gap: 8px;
   max-width: 100%;
-  height: 32px;
+  height: 28px;
   border-bottom: 2px solid transparent;
   color: var(--color-t2);
 }
@@ -59,14 +59,14 @@
 }
 
 .answers .card-question {
-  padding: 0 10px 10px;
+  padding: 0 8px 4px;
   font-weight: 600;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .steps ~ .answers-body .card-question {
-  padding-top: 16px;
+  padding-top: 8px;
 }
 
 .answer-tick {
@@ -97,21 +97,21 @@
 }
 
 .card[data-kind="question"] .answer-field {
-  padding-top: 8px;
+  padding-top: 4px;
 }
 
 .answers-body + .answer-buttons {
-  padding-top: 8px;
+  padding-top: 4px;
 }
 
 .review {
-  padding: 0 10px 14px;
+  padding: 0 8px 4px;
 }
 
 .review > div {
   display: flex;
   gap: 12px;
-  padding: 3px 0;
+  padding: 1px 0;
 }
 
 .review dt {
@@ -127,21 +127,11 @@
 }
 
 .answers > .card-cut {
-  padding: 0 10px;
-}
-
-.card[data-kind="trust"] .answers {
-  padding-bottom: 0;
+  padding: 0 8px;
 }
 
 .card[data-kind="trust"] .card-question {
-  padding: 6px 10px 14px;
+  padding: 2px 8px 6px;
   font-weight: 500;
-  line-height: 24px;
-}
-
-.card[data-kind="trust"] .card-keys {
-  margin: 8px -8px 0;
-  padding: 10px 16px;
-  border-top: 1px solid var(--color-hair);
+  line-height: 22px;
 }

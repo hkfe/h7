@@ -2,10 +2,10 @@
 -- models: /model and /mode. Without an argument each opens a list: what
 -- each one is, the current one marked; arrows or a number choose, enter
 -- applies. After the model, /model asks how hard it should think (the
--- effort), where the backend has efforts. The first row of each list,
--- `default`, leaves it to the agent; an agent that lists no models
--- still takes a name typed after /model. `/model haiku`,
--- `/model opus high` and `/mode plan` set them at once.
+-- effort), where the backend has efforts. The first effort, `default`,
+-- leaves it to the CLI, which does not say what it picks. An agent that
+-- lists no models still takes a name typed after /model. `/model haiku`,
+-- `/model opus high`, `/model default` and `/mode plan` set them at once.
 --
 -- The lists come from the thread's backend (Backends:Of), so a Codex
 -- thread shows Codex's models. The CLI takes the effort only when it
@@ -18,6 +18,8 @@ local Choices = require("./choices")
 
 type Pick = {
 	choices: { Choice },
+	-- How many come before those under "Older".
+	new: number,
 	selected: Value<string?>,
 	apply: (win: Window, choice: Choice) -> (),
 }
@@ -75,6 +77,11 @@ picker = UI:Float({
 		end
 		local items: { ListItem } = {}
 		for i, choice in pick.choices do
+			if i == pick.new + 1 then
+				local head: ListItem =
+					{ Id = "#older", Heading = true, Content = UI.Text({ Text = "Older", Color = "t3" }) }
+				table.insert(items, head)
+			end
 			local current = choice.Id == props.current
 			local parts = {
 				UI.Text({ Text = i .. ".", Color = "t3" }),
@@ -105,14 +112,24 @@ picker.Closed:Connect(function(win: Window)
 	end
 end)
 
-local function open(win: Window, title: string, choices: { Choice }, current: string, apply: (Window, Choice) -> ())
-	local at = Choices.find(choices, current)
+-- Opens a list on `current`, the choice in use; with none known nothing is
+-- marked, and it opens on the first.
+local function open(
+	win: Window,
+	title: string,
+	choices: { Choice },
+	new: number,
+	current: Choice?,
+	apply: (Window, Choice) -> ()
+)
+	local at = current or choices[1]
 	picks[win.Id] = {
 		choices = choices,
-		selected = h7.Root:Value(if at then at.Id else (if choices[1] then choices[1].Id else nil)),
+		new = new,
+		selected = h7.Root:Value(if at then at.Id else nil),
 		apply = apply,
 	}
-	picker:Open(win, { title = title, current = if at then at.Id else nil })
+	picker:Open(win, { title = title, current = if current then current.Id else nil })
 end
 
 -- Whether the thread still runs on the agent `backend` that the open list
@@ -138,14 +155,6 @@ local function need(inv: Invocation): Session?
 		UI:Toast(inv.Window, "open a chat first", "warn")
 	end
 	return inv.Session
-end
-
--- The row of Models the thread's model is: only the very id. A full id
--- (`claude-opus-5-5`, `sonnet[1m]`) is none of them, so picking the alias
--- still switches to it.
-local function modelOf(session: Session): string
-	local model = session.Model:Get()
-	return if model and model ~= "" then model else "default"
 end
 
 Input:Command({
@@ -179,17 +188,18 @@ Input:Command({
 			end
 			return
 		end
-		local models = Choices.models(info)
+		local models, new = Choices.models(info)
 		if #models == 0 then
 			UI:Toast(inv.Window, info.Name .. " lists no models: /model <name> sets one", "warn")
 			return
 		end
-		local current = modelOf(session)
-		open(inv.Window, "model", models, current, function(win: Window, chosen: Choice)
+		local id = session.Model:Get() or ""
+		local current = Choices.inUse(models, id)
+		open(inv.Window, "model", models, new, current, function(win: Window, chosen: Choice)
 			if not still(win, session, backend) then
 				return
 			end
-			if chosen.Id ~= current then
+			if not Choices.same(chosen, id) then
 				session:SetModel(chosen.Id)
 			end
 			-- A backend with no efforts is asked none.
@@ -198,8 +208,8 @@ Input:Command({
 			end
 			-- Then how hard it thinks; enter keeps what is set, and the first
 			-- row, `default`, leaves it to the CLI.
-			local effort = session.Effort:Get() or "default"
-			open(win, "effort", efforts, effort, function(w: Window, picked: Choice)
+			local effort = Choices.find(efforts, session.Effort:Get() or "default")
+			open(win, "effort", efforts, #efforts, effort, function(w: Window, picked: Choice)
 				if still(w, session, backend) then
 					setEffort(w, session, picked.Id)
 				end
@@ -228,9 +238,9 @@ Input:Command({
 			session:SetMode(mode.Id)
 			return
 		end
-		local current = session.Mode:Get()
-		open(inv.Window, "permission mode", modes, current, function(win: Window, chosen: Choice)
-			if still(win, session, backend) and chosen.Id ~= current then
+		local current = Choices.find(modes, session.Mode:Get())
+		open(inv.Window, "permission mode", modes, #modes, current, function(win: Window, chosen: Choice)
+			if still(win, session, backend) and chosen ~= current then
 				session:SetMode(chosen.Id)
 			end
 		end)

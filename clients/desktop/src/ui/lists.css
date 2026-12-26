@@ -1,9 +1,6 @@
-/* The sidebar, the home screen and the chat list. The class names are listed in style.css. */
+/* The sidebar and the chat list. The class names are listed in style.css. */
 
 .sidebar {
-  /* Between the tokens' sizes: names and heads, and the words of the card and the user. */
-  --side-text: 14px;
-  --side-words: 16px;
   --side-width: min(272px, 100vw);
   display: flex;
   flex: none;
@@ -11,7 +8,7 @@
   width: var(--side-width);
   border-right: 1px solid var(--color-hair);
   background: var(--color-bg);
-  font-size: var(--side-text);
+  font-size: var(--text-sm);
   -webkit-user-select: none;
   user-select: none;
 }
@@ -29,8 +26,12 @@
   display: flex;
   flex: none;
   align-items: center;
-  height: 48px;
-  padding: 3px 13px 0 18px;
+  height: 40px;
+  padding: 0 13px 0 16px;
+}
+
+.logo {
+  display: block;
 }
 
 .side-head > .logo {
@@ -45,10 +46,6 @@
   width: 28px;
   height: 28px;
   border-radius: var(--radius-md);
-  color: var(--color-t2);
-}
-
-.side-hide {
   color: var(--color-t1);
 }
 
@@ -58,37 +55,47 @@
   color: var(--color-t0);
 }
 
-.sidebar .icon {
+.icon {
   flex: none;
+  overflow: visible;
+}
+
+/* With pixels to spare the squares are larger, half a pixel apart as in the logo. */
+@media (min-resolution: 2dppx) {
+  .icon:not([data-small]) path {
+    stroke: currentColor;
+    stroke-width: 0.5;
+    transform: translate(0.25px, 0.25px);
+  }
 }
 
 /* The heads scroll with their lists: a low window has no room for them to stay. */
 .side-scroll {
   flex: 1;
   min-height: 0;
-  padding: 4px 0 28px;
+  padding-bottom: 8px;
   overflow: hidden auto;
 }
 
-/* A scroll bar that takes room takes the empty edge: nothing moves when it comes. */
+/* A scroll bar that takes room takes the empty edge, 13 pixels: nothing moves when it comes. */
 .side-scroll > * {
   width: calc(var(--side-width) - 1px);
-}
-
-.side-scroll > .side-card {
-  width: calc(var(--side-width) - 23px);
 }
 
 .side-section {
   display: flex;
   align-items: center;
-  height: 34px;
-  padding: 0 13px 0 20px;
+  height: 32px;
+  padding: 0 13px 0 16px;
 }
 
-:is(.side-list, .side-card, .side-none) + .side-section,
-.side-section + .side-section {
-  margin-top: 10px;
+/* A hairline between two sections. */
+.side-scroll > .side-section:not(:first-child) {
+  width: calc(var(--side-width) - 22px);
+  height: 37px;
+  margin: 8px 0 0 8px;
+  padding: 4px 0 0 8px;
+  border-top: 1px solid var(--color-hair);
 }
 
 .side-section h2 {
@@ -118,8 +125,8 @@
   align-items: center;
   gap: 6px;
   height: 28px;
-  margin-left: -6px;
-  padding: 0 8px 0 2px;
+  margin-left: -4px;
+  padding: 0 8px 0 4px;
   border-radius: var(--radius-md);
 }
 
@@ -131,141 +138,78 @@
   background: var(--color-faint);
 }
 
-.side-card {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  align-items: center;
-  margin: 0 13px 0 9px;
-  padding: 16px;
-  border-radius: var(--radius-lg);
-  background: var(--color-raised);
+/* With no swarm yet. Its button is a row like those that will come. */
+.side-first {
+  padding: 2px 13px 0 8px;
 }
 
-.side-card p {
-  max-width: 162px;
+.side-first p {
+  margin: 0 8px 6px;
   color: var(--color-t2);
-  font-size: var(--side-words);
-  line-height: 22px;
-  text-align: center;
+  line-height: 18px;
 }
 
-.side-card button {
-  height: 28px;
-  padding: 0 11px 1px;
-  border-radius: var(--radius-md);
-  background: var(--color-faint);
-  color: var(--color-t0);
-  font-weight: 500;
-}
-
-.side-card button:hover {
-  background: var(--color-t4);
-}
-
-.side-tiles {
-  display: flex;
+.side-first button {
   gap: 8px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-md);
+  color: var(--color-t0);
 }
 
-/* A dark face in a rim that is lit from above. */
-.side-tiles > span {
-  --tile: #f26a58;
-  position: relative;
-  z-index: 0;
-  display: grid;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: linear-gradient(rgb(255 255 255 / 45%), transparent 45%, rgb(0 0 0 / 45%)), var(--tile);
-  color: var(--tile);
-  place-items: center;
-}
-
-.side-tiles > span:nth-child(2) {
-  --tile: #ad95f0;
-}
-
-.side-tiles > span:nth-child(3) {
-  --tile: #6fc3ea;
-}
-
-.side-tiles > span::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  inset: 3px;
-  border-radius: 6px;
-  background: var(--color-bg);
+.side-first .icon {
+  color: var(--color-accent);
 }
 
 .side-none {
-  padding: 5px 18px 6px;
+  padding: 4px 16px;
   color: var(--color-t2);
-  font-size: var(--text-base);
   line-height: 20px;
   overflow-wrap: anywhere;
 }
 
 .side-list {
-  padding: 0 13px 0 9px;
+  padding: 0 13px 0 8px;
 }
 
 .side-ways {
-  position: relative;
+  display: flex;
   flex: none;
-  padding: 0 13px 0 9px;
-}
-
-/* The end of the lists fades: there is more to scroll to. No mask on them: it would cut their menu too. */
-.side-ways::before {
-  content: "";
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  left: 0;
-  height: 28px;
-  background: linear-gradient(transparent, var(--color-bg));
-  pointer-events: none;
+  gap: 4px;
+  padding: 4px 8px 0;
+  border-top: 1px solid var(--color-hair);
 }
 
 .side-ways > .button-row {
-  gap: 4px;
-  height: 31px;
-  padding: 0 9px 0 11px;
+  gap: 6px;
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
   border-radius: var(--radius-md);
-  color: var(--color-t0);
-  font-weight: 500;
-}
-
-.side-ways > [aria-expanded="true"] {
-  background: var(--color-faint);
-}
-
-.side-ways .icon {
   color: var(--color-t2);
 }
 
-.side-way {
-  flex: 1;
+.side-ways > .button-row:is(:hover, [aria-expanded="true"]) {
+  background: var(--color-faint);
+  color: var(--color-t0);
 }
 
 .side-count {
+  color: var(--color-t1);
   font-variant-numeric: tabular-nums;
 }
 
 .side-foot {
   flex: none;
-  padding: 16px 13px 13px 9px;
+  padding: 0 8px 8px;
 }
 
 .side-user {
-  gap: 6px;
-  height: 36px;
-  padding: 0 11px 0 7px;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
   border-radius: var(--radius-md);
-  color: var(--color-t0);
-  font-size: var(--side-words);
+  color: var(--color-t1);
 }
 
 .side-avatar {
@@ -274,9 +218,9 @@
   flex: none;
   width: 20px;
   height: 20px;
-  border-radius: 50%;
-  background: #701d98;
-  color: var(--color-t0);
+  border-radius: var(--radius-sm);
+  background: var(--h7-accent_deep);
+  color: var(--color-band-text);
   font-size: 11px;
   font-weight: 500;
   line-height: 1;
@@ -353,7 +297,7 @@
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 11px 4px;
+  padding: 6px 7px 2px 8px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   font-weight: 500;
@@ -376,9 +320,10 @@
 
 .thread {
   position: relative;
+  flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px;
-  padding: 6px 10px 7px 7px;
+  gap: 0 6px;
+  padding: 5px 7px 5px 8px;
   border-radius: var(--radius-md);
   line-height: 18px;
 }
@@ -388,11 +333,8 @@
   background: var(--color-selected);
 }
 
-.thread-body {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
+.thread-title {
+  flex: 1 1 0;
 }
 
 .thread-title,
@@ -400,6 +342,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.thread-time {
+  min-width: 26px;
+  text-align: right;
 }
 
 .thread[data-current] .thread-title {
@@ -411,16 +358,16 @@
   color: var(--color-t2);
 }
 
+/* Under the title, to the row's end. */
 .thread-note {
+  flex: 0 0 calc(100% - 20px);
+  margin-left: 20px;
   color: var(--color-t2);
   font-size: var(--text-xs);
-  line-height: 17px;
+  line-height: 16px;
 }
 
-.thread[data-mark="needs"] .thread-note {
-  color: var(--color-accent);
-}
-
+.thread-agents,
 .thread-time {
   flex: none;
   color: var(--color-t2);
@@ -428,25 +375,10 @@
   font-variant-numeric: tabular-nums;
 }
 
-.thread[data-depth="sub"] {
-  padding-left: 31px;
-}
-
 /* "Show all", under the titles. */
 .thread[data-all] {
-  padding-left: 29px;
+  padding-left: 28px;
   color: var(--color-t2);
-}
-
-/* The line that ties a thread's subagents to it. */
-.thread[data-depth="sub"]::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 13px;
-  width: 1px;
-  background: var(--color-t4);
 }
 
 /* A narrow window: the sidebar comes over the thread when asked for
@@ -485,110 +417,6 @@
   }
 }
 
-/* Home */
-
-.home {
-  flex: 1;
-  width: 100%;
-  max-width: calc(768px + 2 * 24px);
-  min-height: 0;
-  margin: 0 auto;
-  padding: clamp(24px, 12vh, 112px) 24px 24px;
-  overflow: hidden auto;
-}
-
-.home > .quiet,
-.problem {
-  margin-top: 32px;
-  font-size: var(--text-base);
-  line-height: 24px;
-}
-
-.problem {
-  color: var(--color-err);
-  overflow-wrap: anywhere;
-}
-
-.problem + .quiet {
-  margin-top: 8px;
-}
-
-/* What the server said with no thread to say it in. */
-.home > .notice {
-  margin-top: 16px;
-  padding: 0;
-}
-
-.logo {
-  display: block;
-}
-
-.recent {
-  margin-top: 56px;
-}
-
-.recent header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--color-hair);
-}
-
-.recent header span {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--color-t2);
-  font-size: var(--text-xs);
-}
-
-.recent .button-row {
-  height: 36px;
-  font-size: var(--text-base);
-  white-space: nowrap;
-}
-
-.recent-n {
-  flex: none;
-  width: 28px;
-  color: var(--color-t2);
-  font: var(--text-xs) / 1 var(--font-mono);
-}
-
-.recent-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.recent-title + .backend,
-.picker-title + .backend {
-  margin-left: 10px;
-}
-
-.recent-pin {
-  flex: none;
-  margin-left: 10px;
-  color: var(--color-look);
-  font-size: var(--text-xs);
-}
-
-.recent-folder {
-  flex: none;
-  margin-left: 10px;
-  color: var(--color-t2);
-  font-size: var(--text-xs);
-}
-
-.recent-time {
-  flex: none;
-  color: var(--color-t2);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-}
-
 /* Chat list: over the foot, its filter where the composer will be. */
 
 .picker {
@@ -600,10 +428,10 @@
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: calc(768px + 2 * 24px);
+  max-width: calc(var(--column) + 2 * (var(--side) + var(--beside)));
   max-height: 100%;
   margin: 0 auto;
-  padding: 24px 24px 20px;
+  padding: 24px calc(var(--side) + var(--beside)) 20px;
   /* The foot does not show around it. */
   background: linear-gradient(transparent, var(--color-bg) 24px);
 }
@@ -640,7 +468,7 @@
 .picker-row {
   display: flex;
   align-items: center;
-  height: 34px;
+  height: 28px;
   padding: 0 12px;
   border-radius: var(--radius-sm);
   white-space: nowrap;
@@ -657,6 +485,10 @@
 .picker-title {
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.picker-title + .backend {
+  margin-left: 10px;
 }
 
 .picker-row[data-current] .picker-title {
@@ -734,10 +566,6 @@
   .picker-folder {
     width: 90px;
   }
-
-  .recent header span {
-    display: none;
-  }
 }
 
 /* The title keeps some room beside an agent's name, and the rows some over what is said of other agents. */
@@ -747,7 +575,6 @@
   }
 
   .backend ~ .picker-folder,
-  .backend ~ .recent-folder,
   .picker-foot[data-others] > .hints {
     display: none;
   }

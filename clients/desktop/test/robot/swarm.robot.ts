@@ -68,6 +68,7 @@ scenario("a swarm in a swarm and the agents of a workflow show at the right whil
   writes("journal.jsonl", { type: "result", agentId: "a1", result: "Cart is fine." })
   await app.sees("Cart is fine.")
   // The one that a subagent started.
+  await app.click("Finished", ".swarm-section")
   await app.click("", ".swarm-fold[aria-expanded='false']")
   await app.click("write the tests", ".swarm-name")
   await app.sees("Test every call.")
@@ -76,6 +77,6 @@ scenario("a swarm in a swarm and the agents of a workflow show at the right whil
   await app.sees("The review runs.")
   await app.sends("and?")
   await app.sees("The review is over.")
-  await app.sees("4 done")
-  expect(await app.count('.swarm [data-state="running"]')).toBe(0)
+  await app.sees("4 finished")
+  expect(await app.count('.swarm [data-mark="working"]')).toBe(0)
 })

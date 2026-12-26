@@ -591,11 +591,137 @@ test("in the agents' sidebar the keys stay in the list when the row they are on 
   last.focus()
   w.app.session.event({ type: "event", session_id: "s1", seq: 0, event: agent(6, "done") })
   await w.settle()
-  expect(w.text(".swarm-done")).toBe("6 done")
+  expect(w.text(".swarm-section")).toBe("Finished6")
   expect(w.focused().closest(".swarm-list")).not.toBeNull()
   w.press("Escape")
   await w.settle()
   expect(w.mock.requests("session.interrupt")).toEqual([])
+})
+
+/** A window with `count` agents at work, their sidebar in it, and what makes one of them another. */
+async function swarmed(count: number) {
+  const agent = (n: number, more: object = {}) => ({ kind: "agent", agent: { id: `a${n}`, n, name: `agent ${n}`, kind: "", state: "running", started_at: 0, tools: 0, tokens: 0, todos: [], ...more } }) as Event
+  const w = await on(Array.from({ length: count }, (_, i) => agent(i + 1)))
+  /** Their sidebar goes with each press in it: here it lies over the chat. */
+  const shown = () => w.has(".swarm") || w.get(".swarm-button").click()
+  const expand = () => (shown(), w.get(".swarm-expand").click())
+  shown()
+  await w.settle()
+  const change = async (n: number, more: object) => {
+    w.app.session.event({ type: "event", session_id: "s1", seq: 0, event: agent(n, more) })
+    await w.settle()
+  }
+  const row = (n: number, rows = ".swarm .swarm-agent") => w.all(rows).find((one) => one.textContent.includes(`agent ${n}`))!
+  return { ...w, change, row, expand, done: { state: "done", ended_at: 5 } }
+}
+
+test("when the agent the keys are on ends, they go to the one now in its place, in the sidebar and on the page", async () => {
+  const w = await swarmed(6)
+  const at = () => /agent \d|Finished/.exec(w.focused().textContent)?.[0]
+  w.row(4).focus()
+  await w.change(4, w.done)
+  expect(at()).toBe("agent 5")
+  w.row(6).focus()
+  await w.change(6, w.done)
+  expect(at()).toBe("Finished")
+  w.expand()
+  await w.settle()
+  w.all(".agents-filters button").find((one) => one.textContent.startsWith("Working"))!.click()
+  w.row(2, ".agents-row").focus()
+  await w.change(2, w.done)
+  expect(at()).toBe("agent 3")
+  await w.change(5, w.done)
+  await w.change(3, w.done)
+  expect(at()).toBe("agent 1")
+})
+
+test("with the page of all agents open, a press on the shown thread goes to its chat, and so does its key", async () => {
+  const w = await swarmed(2)
+  for (const go of [() => w.all(".thread").find((one) => one.attributes.has("aria-current"))!.click(), () => w.press("1", { ctrlKey: true, code: "Digit1" })]) {
+    w.expand()
+    await w.settle()
+    expect(w.has(".agents-page")).toBe(true)
+    go()
+    await w.settle()
+    expect([w.has(".agents-page"), w.has(".transcript"), w.app.session.info?.session_id]).toEqual([false, true, "s1"])
+  }
+})
+
+test("an agent opened from the page of all goes back to it, on its row and as it was left; closed there, Esc goes on to the chat", async () => {
+  const w = await swarmed(3)
+  await w.change(3, w.done)
+  w.expand()
+  await w.settle()
+  const filter = (name: string) => w.all(".agents-filters button").find((one) => one.textContent.startsWith(name))!
+  filter("Working").click()
+  w.get(".agents-tokens button").click()
+  const open = async () => {
+    w.row(2, ".agents-row").focus()
+    w.press("Enter")
+    await w.settle()
+    expect([w.has(".agents-page"), w.app.session.viewing]).toEqual([false, "a2"])
+  }
+  for (const back of [() => w.press("Escape"), () => w.get(".back").click()]) {
+    await open()
+    back()
+    await w.settle()
+    expect([w.has(".agents-page"), w.app.session.viewing]).toEqual([true, undefined])
+    expect(w.focused().textContent).toContain("agent 2")
+    expect(filter("Working").attributes.get("aria-pressed")).toBe("true")
+    expect(w.all('[aria-sort="descending"]')).toHaveLength(1)
+  }
+  await open()
+  w.expand()
+  await w.settle()
+  w.press("Escape")
+  await w.settle()
+  expect([w.has(".agents-page"), w.app.session.viewing]).toEqual([false, "a2"])
+  w.press("Escape")
+  await w.settle()
+  expect([w.has(".agents-page"), w.app.session.viewing]).toEqual([false, undefined])
+  expect(w.mock.requests("session.interrupt")).toEqual([])
+})
+
+test("the usual mode is an icon alone, another says its name", async () => {
+  const w = await on([])
+  expect([w.text("button.mode"), w.get("button.mode").attributes.get("aria-label")]).toEqual(["", "Mode: normal"])
+  w.mock.play("s1", { kind: "status", mode: "plan", busy: false } as Event)
+  await w.settle()
+  expect(w.text("button.mode")).toBe("plan mode")
+})
+
+test("on a new machine the sidebar says what a swarm is; with a thread there is only the plus", async () => {
+  const clock = new Clock()
+  const mock = new MockServer({ now: clock.now })
+  const w = await openWindow(mock, clock)
+  end = w.end
+  await w.settle()
+  expect(w.text(".side-first")).toContain("Start a swarm")
+  expect(w.all(".side-icon").some((one) => one.attributes.get("aria-label") === "New swarm")).toBe(false)
+  mock.thread({ session_id: "s1", chat_id: "c1", title: "one" }, [])
+  mock.update("s1", { title: "one" })
+  await w.settle()
+  expect(w.has(".side-first")).toBe(false)
+  expect(w.all(".side-icon").some((one) => one.attributes.get("aria-label") === "New swarm")).toBe(true)
+})
+
+test("up to six threads that wait say what for, with more only the current one", async () => {
+  const clock = new Clock()
+  const mock = new MockServer({ now: clock.now })
+  const add = (n: number) => mock.thread({ session_id: `s${n}`, chat_id: `c${n}`, title: `t${n}`, since_ms: n, waiting: true, asks: "Run ls" }, [])
+  for (let n = 1; n <= 6; n++) add(n)
+  const w = await openWindow(mock, clock)
+  end = w.end
+  await w.settle()
+  expect(w.all(".thread-note")).toHaveLength(6)
+  add(7)
+  mock.update("s7", { title: "t7" })
+  await w.settle()
+  expect(w.all(".thread")).toHaveLength(7)
+  expect(w.all(".thread-note")).toHaveLength(0)
+  await w.open("s2")
+  await w.settle()
+  expect(w.all(".thread-note")).toHaveLength(1)
 })
 
 test("a subagent's page that cannot be loaded says so there, with a way to try again", async () => {

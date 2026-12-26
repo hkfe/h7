@@ -1567,14 +1567,14 @@ async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
 
     send(&mut client, &id, "hello").await;
     let list = model_list(&mut client, window, &dir, &id).await;
-    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
+    assert_eq!(list.ids(), ["gpt-a", "gpt-b"]);
     assert!(
         list.texts().iter().any(|t| t == "For hard work"),
         "{:?}",
         list.texts()
     );
     // The model picked, then the efforts its models take.
-    list.press(&mut client, "2").await;
+    list.press(&mut client, "1").await;
     let efforts = support::float(&mut client, "models", "pick", window).await;
     assert_eq!(efforts.ids(), ["default", "low", "ultra"]);
     efforts.press(&mut client, "3").await;
@@ -1590,9 +1590,9 @@ async fn model_lists_what_codex_reports_and_a_second_chat_lists_it_at_once() {
     let list = model_command(&mut client, window, &second, &id)
         .await
         .unwrap();
-    assert_eq!(list.ids(), ["default", "gpt-a", "gpt-b"]);
+    assert_eq!(list.ids(), ["gpt-a", "gpt-b"]);
     assert!(!second.join("fake-codex.log").exists());
-    list.press(&mut client, "3").await;
+    list.press(&mut client, "2").await;
     let efforts = support::float(&mut client, "models", "pick", window).await;
     efforts.press(&mut client, "esc").await;
     let events = send(&mut client, &id, "hello").await;
@@ -1617,7 +1617,7 @@ async fn a_thread_with_a_learned_effort_reopens_after_a_restart() {
     let id = open(&mut client, &dir).await["session"]["session_id"].clone();
     send(&mut client, &id, "hello").await;
     let list = model_list(&mut client, window, &dir, &id).await;
-    list.press(&mut client, "2").await;
+    list.press(&mut client, "1").await;
     let efforts = support::float(&mut client, "models", "pick", window).await;
     assert_eq!(efforts.ids(), ["default", "ultra"]);
     efforts.press(&mut client, "2").await;

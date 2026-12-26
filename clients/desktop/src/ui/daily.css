@@ -5,7 +5,7 @@
                .tasks .task-todo[data-status] .task-sign .task-others .task-agent[data-mark] .task-name .task-end[data-state]
    model       .model (a button) .float
    copy        .copy-box > .copy-at > .copy (a button), .context-menu
-   agent       .agent-n (in the top bar) .agent-facts > .agent-result[data-state]
+   agent       .agent-facts > .agent-result[data-state]
    lacks       .lacks */
 
 /* What the window says, and the panels */
@@ -51,11 +51,11 @@
 .panel {
   position: absolute;
   z-index: 2;
-  top: 64px;
+  top: 56px;
   right: 0;
   left: 0;
   width: min(640px, calc(100% - 48px));
-  max-height: calc(100% - 128px);
+  max-height: calc(100% - 112px);
   margin: 0 auto;
   padding: 16px 20px;
   border: 1px solid var(--color-t4);
@@ -88,10 +88,6 @@
   justify-content: flex-end;
   gap: 6px 16px;
   margin-top: 14px;
-}
-
-.side-version {
-  flex: 1;
 }
 
 .tasks {
@@ -223,7 +219,7 @@
 .float-room {
   position: absolute;
   z-index: 2;
-  top: 56px;
+  top: 40px;
   right: 0;
   bottom: 0;
   left: 0;
@@ -387,13 +383,6 @@
 
 /* Subagent pages */
 
-.agent-n {
-  flex: none;
-  color: var(--color-agent);
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-}
-
 /* What it did so far, under its task: quieter than the task. */
 .agent-facts {
   margin-top: 10px;
@@ -433,13 +422,6 @@
   color: var(--color-ok);
 }
 
-/* The task under it and the foot say it too: its name needs the room first. */
-@media (max-width: 1240px) {
-  .agent-n {
-    display: none;
-  }
-}
-
 /* What a server started here will not find */
 
 .lacks {
@@ -471,7 +453,7 @@
 .model-room {
   align-items: flex-end;
   justify-content: flex-start;
-  padding-inline: max(24px, calc((100% - 768px) / 2));
+  padding-inline: max(calc(var(--side) + var(--beside)), calc((100% - var(--column)) / 2));
 }
 
 /* Large text and narrow windows */
@@ -483,14 +465,15 @@
     padding-inline: 12px;
   }
 
-  .foot {
+  .foot,
+  .picker {
     padding-inline: calc(12px + var(--beside));
   }
 
   .panel {
-    top: 56px;
+    top: 48px;
     width: calc(100% - 24px);
-    max-height: calc(100% - 72px);
+    max-height: calc(100% - 64px);
     padding: 12px 14px;
   }
 
@@ -536,10 +519,6 @@
 @media (max-width: 380px) {
   .topbar[data-inside] {
     gap: 6px;
-  }
-
-  .topbar-end > .hints:last-child {
-    display: none;
   }
 }
 

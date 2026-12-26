@@ -188,6 +188,31 @@ function swarm(mock: MockServer) {
   mock.playAgent(id, "api-tests", text("I will start with the checkout."), call("t-1", "Bash", { command: "cargo test checkout" }))
 }
 
+/** Ten swarms of ten at once, in every state: what the lists of agents must hold up to. */
+function hive(mock: MockServer) {
+  const PARTS = ["cart", "login", "orders", "prices", "search", "stock", "tax", "users", "mail", "reports"]
+  const JOBS = ["read the code", "write the tests", "move the calls", "update the docs", "check the types", "run the suite", "review the change", "measure the speed", "clean up"]
+  const DOES = [`cd ${SHOP} && cargo test`, `Read ${SHOP}/src/checkout.rs`, "Grep v1::Client", `Edit ${SHOP}/docs/api.md`]
+  let n = 0
+  const one = (id: string, name: string, more: Partial<Agent>) => agent(++n, { id, name, kind: "", tools: (n * 7) % 60, tokens: (n * 7919) % 180_000, started_at: ago(4 + ((n * 37) % 300)), ...more })
+  const state = (i: number, job: number): Partial<Agent> => {
+    // The first five are done, but for what went wrong in them.
+    const ended_at = ago((i + job) % 4)
+    if (i < 5) return job === 3 && i === 2 ? { state: "failed", ended_at, result: "The mobile app still calls v1." } : { state: "done", ended_at, result: "Nothing is left on v1." }
+    if (job === 0 && i === 7) return { state: "waiting" }
+    return job > 5 ? { action: DOES[(i + job) % DOES.length] } : job === 5 && i === 6 ? { state: "failed", ended_at, result: "stopped" } : { state: "done", ended_at, result: "Done." }
+  }
+  mock.thread({ session_id: "hive", chat_id: "chat-hive", cwd: SHOP, model: "opus", since_ms: ago(7), title: "Move every part of the shop at once" }, [
+    user("Move every part of the shop at once, a swarm for each."),
+    busy(true),
+    text("Ten swarms, one for each part."),
+    ...PARTS.flatMap((part, i) => [
+      one(part, `move the ${part}`, i < 5 ? state(i, 0) : { action: "Wait for 9 agents" }),
+      ...JOBS.map((job, j) => one(`${part}.${j}`, `${part}: ${job}`, { parent: part, ...state(i, j) })),
+    ]),
+  ])
+}
+
 const PROVIDER: Question = { question: "Which provider should take the payments?", header: "Provider", multi_select: false, options: [{ label: "Stripe", description: "Cards and wallets, the most work done for us" }, { label: "Adyen", description: "Cheaper from about 10,000 orders a month" }] }
 const COUNTRIES: Question = { question: "Which countries first?", header: "Countries", multi_select: true, options: [{ label: "Germany", description: "" }, { label: "France", description: "" }] }
 /** Words that would show a fault: HTML, invisible characters, a label with a comma, a very long description. */
@@ -492,6 +517,7 @@ export function fill(mock: MockServer) {
   ])
   agents(mock)
   swarm(mock)
+  hive(mock)
   waiting(mock)
   mock.onAnswer = (answered) => goOn(mock, answered)
   mock.thread({ session_id: "long", chat_id: "chat-long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())

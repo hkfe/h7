@@ -29,21 +29,6 @@ export function agentMark(agent: Agent): Mark {
   return wasStopped(agent) ? "stopped" : MARKS[agent.state]
 }
 
-/** What came of agents that ended: `28 done, 2 failed, 6 stopped`. */
-export function endsOf(agents: readonly Agent[]): { done: number; failed: number; stopped: number } {
-  const ends = { done: 0, failed: 0, stopped: 0 }
-  for (const agent of agents) {
-    if (agent.state === "done") ends.done++
-    else if (wasStopped(agent)) ends.stopped++
-    else if (agent.state === "failed") ends.failed++
-  }
-  return ends
-}
-
-export function endsSay({ done, failed, stopped }: { done: number; failed: number; stopped: number }): string {
-  return [done > 0 && `${done} done`, failed > 0 && `${failed} failed`, stopped > 0 && `${stopped} stopped`].filter(Boolean).join(", ")
-}
-
 export function taskList(todos: readonly Todo[], agents: readonly Agent[]): TaskList {
   const rows: TaskRow[] = []
   const placed = new Set<string>()

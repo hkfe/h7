@@ -31,6 +31,7 @@ import {
 import { oneLine } from "../view/unseen"
 import { count } from "../view/words"
 import { foldMessage } from "./heights"
+import { Icon } from "./marks"
 import { read } from "./watch"
 
 /** How the files came, as a refusal says it. */
@@ -300,9 +301,7 @@ export function Chips(props: { app: App }) {
                 <span class="chip-name">{nameOf(chip)}</span>
                 {chip.kind === "text" ? <span class="chip-words">{firstWords(chip.text)}</span> : null}
                 <button type="button" aria-label={`Remove ${nameOf(chip)}`} title="Remove" onClick={() => remove(chip)}>
-                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-                    <path d="M2 2l6 6M8 2 2 8" />
-                  </svg>
+                  <Icon name="close" small />
                 </button>
               </li>
             )}
@@ -310,9 +309,7 @@ export function Chips(props: { app: App }) {
         </ul>
       </Show>
       <button type="button" class="attach-add" aria-label="Add pictures" title="Add pictures" disabled={editing()} onClick={() => choice.click()}>
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-          <path d="M8 2.5v11M2.5 8h11" stroke-linecap="round" />
-        </svg>
+        <Icon name="plus" />
       </button>
       <input
         ref={choice}
