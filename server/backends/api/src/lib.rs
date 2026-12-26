@@ -3,7 +3,9 @@
 //! through the SDK (which adds the key at send time) and maps the stream.
 
 mod backend;
+pub mod codes;
 mod request;
+pub mod transport;
 
 pub use backend::{ApiBackend, MANIFEST};
 pub use request::{
