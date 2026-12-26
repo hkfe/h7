@@ -106,6 +106,7 @@ fn check_full(
     now_ms: u64,
 ) -> Result<Admitted, Refusal> {
     let (from, to) = (addr(from), addr(to));
+    // A spawn reaches the Warden as a `call` too; only the action differs.
     let req = Request {
         kind: Kind::Call,
         msg_id: id,
@@ -506,7 +507,12 @@ fn a_retried_spawn_takes_one_slot_and_release_gives_it_back() {
     let id = MsgId::generate();
     let local = Origin::Local;
     let first = check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
-    check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    let retry = check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    assert_eq!(retry.msg_id, first.msg_id);
+    assert!(
+        Arc::ptr_eq(&retry.grant, &first.grant),
+        "the retry gets the first admission back"
+    );
     assert_eq!(
         f.audit.last().unwrap().issuer,
         Some(f.issuer.fingerprint().to_string()),
@@ -582,5 +588,140 @@ fn set_trust_drops_cached_grants() {
     assert_eq!(
         check(&f, THREAD, FILES, &g, &Action::Call, NOW_MS).unwrap_err(),
         Refusal::GrantUntrusted
+    );
+}
+
+#[test]
+fn the_warden_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Warden>();
+}
+
+#[test]
+fn a_spawn_id_replayed_to_another_owner_is_checked_afresh() {
+    let f = fx();
+    let g = token(&f, &limits(Tools::All, Level::I0, false));
+    let id = MsgId::generate();
+    let local = Origin::Local;
+    check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    let mallory = "h7://mallory/laptop/svc/files";
+    let replay = check_full(&f, id, local, THREAD, mallory, &g, &Action::Spawn, NOW_MS);
+    assert_eq!(
+        replay.unwrap_err(),
+        Refusal::GrantOwnerMismatch("you".into()),
+        "a remembered spawn is only returned for the same target"
+    );
+}
+
+#[test]
+fn a_remembered_spawn_is_refused_once_its_grant_expires() {
+    let f = fx();
+    let g = token(&f, &limits(Tools::All, Level::I0, false));
+    let id = MsgId::generate();
+    let local = Origin::Local;
+    check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    let late = 1_001_000;
+    assert_eq!(
+        check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, late).unwrap_err(),
+        Refusal::GrantExpired
+    );
+}
+
+#[test]
+fn set_trust_forgets_remembered_spawns() {
+    let f = fx();
+    let g = token(&f, &limits(Tools::All, Level::I0, false));
+    let id = MsgId::generate();
+    let local = Origin::Local;
+    check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    let keyring = keyring_with_peer(f.dir.path(), &f.peer);
+    f.warden.set_trust(TrustedIssuers::new(), keyring);
+    assert_eq!(
+        check_full(&f, id, local, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap_err(),
+        Refusal::GrantUntrusted,
+        "a revoked issuer's spawn cannot be replayed from memory"
+    );
+}
+
+#[test]
+fn a_spawn_resent_on_a_new_link_takes_one_slot() {
+    let f = fx();
+    let mut l = limits(Tools::All, Level::I0, false);
+    l.concurrency = Some(1);
+    let g = token(&f, &l);
+    let link = |link| Origin::Remote {
+        link,
+        peer: f.peer.public(),
+    };
+    let from = "h7://you/desk/thread/9";
+    let id = MsgId::generate();
+    let first = check_full(&f, id, link(1), from, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    let resent = check_full(&f, id, link(2), from, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    assert!(Arc::ptr_eq(&resent.grant, &first.grant));
+    let other = MsgId::generate();
+    assert_eq!(
+        check_full(&f, other, link(2), from, FILES, &g, &Action::Spawn, NOW_MS).unwrap_err(),
+        Refusal::Concurrency(1)
+    );
+}
+
+#[test]
+fn concurrent_checks_of_one_spawn_take_one_slot() {
+    const THREADS: usize = 8;
+    let f = fx();
+    let mut l = limits(Tools::All, Level::I0, false);
+    l.concurrency = Some(THREADS as u32);
+    let g = token(&f, &l);
+    let id = MsgId::generate();
+    let gate = std::sync::Barrier::new(THREADS);
+    let (warden, from, to) = (&f.warden, addr(THREAD), addr(FILES));
+    let req = Request {
+        kind: Kind::Call,
+        msg_id: id,
+        from: &from,
+        to: &to,
+        origin: Origin::Local,
+        grant: &g,
+        action: &Action::Spawn,
+    };
+    let admitted: Vec<Admitted> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                s.spawn(|| {
+                    gate.wait();
+                    warden.check(&req, NOW_MS).unwrap()
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for a in &admitted {
+        assert!(Arc::ptr_eq(&a.grant, &admitted[0].grant));
+    }
+    for _ in 1..THREADS {
+        check(&f, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap();
+    }
+    assert_eq!(
+        check(&f, THREAD, FILES, &g, &Action::Spawn, NOW_MS).unwrap_err(),
+        Refusal::Concurrency(THREADS as u32)
+    );
+}
+
+#[test]
+fn a_peer_key_removed_by_set_trust_is_refused() {
+    let f = fx();
+    let g = token(&f, &limits(Tools::All, Level::I0, false));
+    let link = Origin::Remote {
+        link: 1,
+        peer: f.peer.public(),
+    };
+    let from = "h7://you/desk/thread/9";
+    let id = MsgId::generate;
+    check_full(&f, id(), link, from, FILES, &g, &Action::Call, NOW_MS).unwrap();
+    let empty = Keyring::open(&f.dir.path().join("home2")).unwrap();
+    f.warden.set_trust(f.issuers.clone(), empty);
+    assert_eq!(
+        check_full(&f, id(), link, from, FILES, &g, &Action::Call, NOW_MS).unwrap_err(),
+        Refusal::GrantSenderMismatch("desk".into())
     );
 }
