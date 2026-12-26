@@ -1104,12 +1104,24 @@ impl Drop for Tmpfs {
     }
 }
 
+/// A local run without sudo skips the tmpfs test. On CI (`CI=true`, which
+/// GitHub Actions sets, and whose Linux runners have `sudo -n`) a skip would
+/// hide the ENOSPC guard, so it fails instead.
+fn skip_or_fail(why: &str) {
+    if std::env::var("CI").is_ok_and(|v| v.trim().eq_ignore_ascii_case("true")) {
+        panic!("tmpfs test cannot run on CI: {why}");
+    }
+    println!("skipped: {why}");
+}
+
 #[test]
 #[ignore = "nightly"]
 fn a_full_tmpfs_loses_nothing_acknowledged() {
     let started = Instant::now();
     if let Err(why) = sudo(&["true"]) {
-        println!("skipped: `sudo -n true` failed ({why}), so no tmpfs for a real ENOSPC");
+        skip_or_fail(&format!(
+            "`sudo -n true` failed ({why}), so no tmpfs for a real ENOSPC"
+        ));
         return;
     }
     let mnt = tempfile::tempdir().unwrap();
@@ -1123,7 +1135,7 @@ fn a_full_tmpfs_loses_nothing_acknowledged() {
         "tmpfs",
         &path,
     ]) {
-        println!("skipped: cannot mount a tmpfs ({why})");
+        skip_or_fail(&format!("cannot mount a tmpfs ({why})"));
         return;
     }
     let fs_ = Tmpfs(mnt.path().to_path_buf());

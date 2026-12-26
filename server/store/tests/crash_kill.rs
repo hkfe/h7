@@ -376,6 +376,9 @@ struct Stats {
     torn_headers: u64,
     unacked_kept: u64,
     kills: [u64; 3],
+    /// After-ack kills that saw all the acks they waited for (the rest timed
+    /// out after 5 s and killed with fewer).
+    after_ack_on_target: u64,
     entries: u64,
 }
 
@@ -482,9 +485,11 @@ impl Harness {
         match mode {
             KILL_AFTER_ACK => {
                 let n = self.rng.range(1, 8) as usize;
-                wait_for(&mut lines, &|l| {
-                    l.iter().filter(|x| x.starts_with("ACK ")).count() >= n
-                });
+                let acked = |l: &[String]| l.iter().filter(|x| x.starts_with("ACK ")).count() >= n;
+                wait_for(&mut lines, &acked);
+                if acked(lines.as_slice()) {
+                    self.stats.after_ack_on_target += 1;
+                }
             }
             KILL_MID_BIG => {
                 wait_for(&mut lines, &|l| l.iter().any(|x| x.starts_with("BIG ")));
@@ -866,13 +871,15 @@ fn sigkill_at_random_points_never_loses_an_acked_entry() {
     println!(
         "crash_kill: seed={seed} iterations={iters} per_dir={per_dir} entries={} acks={} \
          torn_tails={} torn_headers={} unacked_kept={} kills(sleep,after_ack,mid_big)={:?} \
-         failures=0 elapsed={:.1}s",
+         after_ack_on_target={}/{} failures=0 elapsed={:.1}s",
         s.entries,
         s.acks,
         s.torn_tails,
         s.torn_headers,
         s.unacked_kept,
         s.kills,
+        s.after_ack_on_target,
+        s.kills[KILL_AFTER_ACK as usize],
         started.elapsed().as_secs_f64()
     );
 }
