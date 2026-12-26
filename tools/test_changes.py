@@ -84,8 +84,11 @@ class PlanTest(unittest.TestCase):
         # Cargo.toml; cargo's settings apply to every folder below the root.
         for path in ("protocol/client/src/lib.rs", "Cargo.toml", "rust-toolchain.toml", "clippy.toml", ".cargo/config.toml"):
             self.assertIn("desktop", runs([path]), path)
-        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "Cargo.lock", "plugins/celebrate/init.luau"):
+        for path in ("server/h7-core/src/lib.rs", "clients/tui/src/main.tsx", "plugins/celebrate/init.luau"):
             self.assertNotIn("desktop", runs([path], defaults=["status"]), path)
+        # Its installers name the licence of every crate in them.
+        for path in ("Cargo.lock", "server/h7-core/Cargo.toml"):
+            self.assertIn("desktop", runs([path], defaults=["status"]), path)
         # Its tests wait for the status plugin's segment.
         self.assertIn("desktop", runs(["plugins/status/init.luau"], defaults=["status"]))
 

@@ -11,6 +11,8 @@
     "typecheck": "tsc --noEmit -p .",
     "build:page": "vite build",
     "build": "tauri build --no-bundle",
+    "package": "bun scripts/package.ts",
+    "package:check": "bun scripts/check.ts",
     "tauri": "tauri"
   },
   "devDependencies": {

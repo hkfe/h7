@@ -1,0 +1,17 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "h7-desktop",
+  "bundle": {
+    "targets": ["deb"],
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/512x512.png"],
+    "linux": {
+      "deb": {
+        "section": "devel",
+        "depends": ["libc6 (>= 2.35)", "libwebkit2gtk-4.1-0 (>= 2.40)", "libdbus-1-3", "libgcc-s1", "libstdc++6"],
+        "desktopTemplate": "../packaging/linux/h7-desktop.desktop",
+        "compression": { "type": "xz", "level": 6 },
+        "files": { "/usr/share/doc/h7-desktop/copyright": "target/package/LICENSE.txt" }
+      }
+    }
+  }
+}

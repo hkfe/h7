@@ -380,9 +380,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        # Linux files run only where glibc is as new as on the machine that
+        # built them, or newer: 22.04 is the oldest with WebKitGTK 4.1. GitHub
+        # takes this image away on 17 April 2027 (actions/runner-images#14254).
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # The installers' release builds are most of it, when they are built.
+    timeout-minutes: 90
     env:
       # Same as the rust job, so its cache key matches.
       CARGO_TERM_COLOR: always
@@ -392,6 +396,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The base of a pull request too: see "Installers or not".
+          fetch-depth: 2
       # A backstop: chat locks of a harness that forgot its own lock dir
       # land here, never in ~/.h7.
       - name: Lock dir backstop
@@ -406,12 +413,16 @@ jobs:
             build-essential file libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev \
             libayatana-appindicator3-dev libxdo-dev libssl-dev xvfb xauth
       # The server's build reuses the rust job's cache (same key); only the
-      # rust job saves it.
+      # rust job saves it. That job's Linux is newer, and what it built does
+      # not start on this one: Linux has a cache of its own here.
       - uses: ./.github/actions/rust
+        with:
+          cache-key: ${{ runner.os == 'Linux' && format('rust-{0}', matrix.os) || 'rust' }}
+          save-if: ${{ runner.os == 'Linux' && (github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2') }}
       # The Rust core's own workspace, which no other job builds.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: desktop
+          shared-key: desktop-${{ matrix.os }}
           workspaces: clients/desktop/src-tauri -> target
           save-if: ${{ github.ref == 'refs/heads/staging' || github.ref == 'refs/heads/v2' }}
       - uses: actions/setup-node@v4
@@ -473,6 +484,71 @@ jobs:
           name: desktop-smoke-${{ matrix.os }}
           path: ${{ runner.temp }}/h7-smoke/home/*.log
           if-no-files-found: ignore
+          retention-days: 7
+      # The installers (clients/desktop/README.md, "Installers"). They cost a
+      # release build of both workspaces, so a pull request gets them only when
+      # it changes how they are made, or how the app starts its server and says
+      # hello, which only an installed app shows; or when its release archives
+      # are built too: a full run, or the label `build` or `preview`. The
+      # label does not start this job.
+      - name: Installers or not
+        id: installers
+        env:
+          WANT: ${{ needs.changes.outputs.build }}
+        run: |
+          if [ "$WANT" != true ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # The first parent of a pull request's merge commit is its base.
+            changed="$(git diff --name-only HEAD^1 -- \
+              .github/workflows/ci.yml \
+              clients/desktop/package.json \
+              clients/desktop/package-lock.json \
+              clients/desktop/packaging \
+              clients/desktop/scripts \
+              clients/desktop/src-tauri/build.rs \
+              clients/desktop/src-tauri/capabilities \
+              clients/desktop/src-tauri/Cargo.lock \
+              clients/desktop/src-tauri/Cargo.toml \
+              clients/desktop/src-tauri/icons \
+              clients/desktop/src-tauri/src \
+              'clients/desktop/src-tauri/tauri*.conf.json' \
+              clients/desktop/src/connection \
+              clients/desktop/test/socket.ts)"
+            if [ -n "$changed" ]; then WANT=true; fi
+          fi
+          echo "want=$WANT" | tee -a "$GITHUB_OUTPUT"
+      - name: Build the installers
+        id: package
+        if: steps.installers.outputs.want == 'true'
+        working-directory: clients/desktop
+        run: |
+          npm run package -- --out "$RUNNER_TEMP/installers"
+          # The other Mac: this runner has Apple silicon.
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add x86_64-apple-darwin
+            npm run package -- --out "$RUNNER_TEMP/installers" --target x86_64-apple-darwin
+          fi
+      # Installs, runs and removes them as a person would. It ends the servers
+      # it starts, by their homes.
+      - name: Try the installers
+        if: steps.installers.outputs.want == 'true'
+        timeout-minutes: 15
+        working-directory: clients/desktop
+        env:
+          FAKE_CLAUDE: ${{ github.workspace }}/target/debug/fake-claude${{ runner.os == 'Windows' && '.exe' || '' }}
+          # Nothing may touch the runner's ~/.h7, even by mistake.
+          H7_HOME: ${{ runner.temp }}/h7-home
+        run: |
+          npm run package:check -- --folder "$RUNNER_TEMP/installers"
+          if [ "$RUNNER_OS" = macOS ]; then
+            npm run package:check -- --folder "$RUNNER_TEMP/installers" --target x86_64-apple-darwin
+          fi
+      # Also those that failed above, to look at. Nothing is published.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
+        with:
+          name: desktop-installers-${{ matrix.os }}
+          path: ${{ runner.temp }}/installers/
+          if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

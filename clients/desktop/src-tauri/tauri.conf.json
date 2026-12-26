@@ -19,6 +19,13 @@
   },
   "bundle": {
     "active": false,
+    "publisher": "hkfe",
+    "homepage": "https://github.com/hkfe/h7",
+    "copyright": "Copyright (c) 2026 hkfe",
+    "license": "MIT",
+    "category": "DeveloperTool",
+    "shortDescription": "A window for your Claude Code threads",
+    "longDescription": "H7 shows your Claude Code threads and lets you follow them live.\nIt brings its own h7-server, and uses that of an installed H7 if there\nis one. Claude Code itself is not part of it.",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"]
   }
 }

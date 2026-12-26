@@ -242,8 +242,8 @@ what Tauri needs
     libssl-dev xvfb xauth
   ```
 
-The app has been tried on macOS only so far. On Linux the tests have been
-run; on Windows nothing here has.
+Tried so far: the app on macOS (Apple silicon), and on Ubuntu 22.04 an early
+state of it. On Windows nothing here has been tried by hand yet.
 
 Then, from the repo root:
 
@@ -336,9 +336,12 @@ in it has a size. How the window looks, and what scrolls, is for `dev:mock`.
 
 `build:page` comes before cargo because Tauri embeds `dist/` when it
 compiles. The tests against a real server run only when `H7_SERVER` is set;
-each makes a temporary home of its own. `test/webkit.test.ts` runs the page in
-the system's WebKit, on macOS only. The Rust core is a Cargo workspace
-of its own, so `cargo test --workspace` at the root does not run its tests.
+each makes a temporary home of its own. The licence test
+(`test/notices.test.ts`) needs cargo, and the internet the first time: cargo
+fetches the crates of all three systems. Without cargo it is skipped.
+`test/webkit.test.ts` runs the page in the system's WebKit, on macOS only. The
+Rust core is a Cargo workspace of its own, so `cargo test --workspace` at the
+root does not run its tests.
 
 `test/webview.test.ts` opens the page on the mock in the system's WebKit,
 and tries keys, presses, scrolling and copies there. It runs on macOS only;
@@ -357,8 +360,120 @@ npm run build
 ```
 
 The app is `src-tauri/target/debug/h7-desktop` or
-`src-tauri/target/release/h7-desktop` (`.exe` on Windows). There is no
-installer yet.
+`src-tauri/target/release/h7-desktop` (`.exe` on Windows). It has no
+`h7-server` beside it; the [installers](#installers) do.
+
+## Installers
+
+| System | File, after `h7-desktop-<version>-` | Needs |
+| --- | --- | --- |
+| Windows | `x86_64-pc-windows-msvc-setup.exe` | WebView2, see below; no administrator |
+| macOS | `aarch64-apple-darwin.dmg` (Apple silicon), `x86_64-apple-darwin.dmg` (Intel) | macOS 13.3 or newer |
+| Debian, Ubuntu | `x86_64-unknown-linux-gnu.deb` | Debian 12, Ubuntu 22.04 (with its updates) or newer |
+
+They are not published yet: CI keeps them for 7 days, as the artifacts
+`desktop-installers-<system>` of a run that built them. `SHA256SUMS` lies
+beside them. Claude Code itself is not in them: `claude` has to be installed.
+
+- **Windows**: open the file. It installs for you alone, into
+  `%LOCALAPPDATA%\H7`. The window is drawn by Microsoft's WebView2, which
+  Windows 11 has and Windows 10 nearly always. Where it is missing, the
+  installer fetches it from Microsoft; without the internet it says so and
+  stops. This installer has not been run on a Windows yet.
+- **macOS**: open the .dmg, drag H7 to Applications, and open it from there.
+  Opened from the .dmg, its server would run from the .dmg, which then cannot
+  be ejected.
+- **Debian, Ubuntu**: `sudo apt install ./h7-desktop-<version>-x86_64-unknown-linux-gnu.deb`,
+  with the `./`. The terminal H7's own package can be installed beside it.
+- **Other Linux**: nothing yet. An AppImage is not made for now: what it sets
+  for itself would reach the commands Claude runs, and let a library that lies
+  in a project's folder run as code there, without being asked.
+
+### What the system warns about
+
+The files are not signed yet, so the system cannot tell who made them. Compare
+yours with `SHA256SUMS` first: `shasum -a 256 FILE`, on Windows
+`certutil -hashfile FILE SHA256`.
+
+- **Windows**: "Windows protected your PC". *More info*, then *Run anyway*.
+- **macOS**: most likely "H7 is damaged and can't be opened". It is not: macOS
+  takes the missing signature of a downloaded app for damage, and has no button
+  to go on. With H7 in Applications, run `xattr -dr com.apple.quarantine /Applications/H7.app`.
+  [SIGNING.md](packaging/macos/SIGNING.md) says more.
+
+### Which server it uses
+
+One that already runs for your H7 home (`~/.h7`). If none does, the app starts
+the installed H7's, and only without one the `h7-server` that came with it. So
+the app and the terminal's `h7` show the same threads.
+
+The app finds an H7 that `install.sh`, `install.ps1` or `h7 update` put into
+`~/.h7`. It does not find one from Homebrew, Scoop, winget or a .deb, and starts
+its own server then. To use that H7's server, run `h7 stop` and open `h7` in a
+terminal before the app.
+
+The two may have different versions, as long as they share a protocol
+(`src/protocol.ts` has the range). When they do not, the app says "h7-server is
+another version". Update the older of the two:
+
+- "this H7 is older than h7-server": the app. Install a newer one; `h7 update`
+  does not touch it.
+- else the server: run `h7 update`, then `h7 stop`, and open H7 again. With the
+  app alone, stop the server as below.
+
+`/plugin` in a terminal window works only on an installed H7's server: the
+program that installs plugins does not come with the app.
+
+### Update and remove
+
+`h7-server` runs on when the window closes, so that threads go on. The app
+cannot stop it yet. Close all H7 windows first, as an open one starts a new
+server at once. Then use `h7 stop`, or end `h7-server` in the Task Manager
+(Windows), Activity Monitor (macOS) or System Monitor (Linux). Threads that are
+working stop then; what they did so far is kept.
+
+- **Windows**: a new installer goes over the old one. It asks how to install:
+  leave *Do not uninstall* chosen. *Uninstall before installing* opens the
+  uninstaller first, and takes H7 off the taskbar and the desktop. *Installed
+  apps* in Settings removes the app, as "H7 Desktop". Both close the window and
+  end the app's own server, after asking.
+- **macOS, Linux**: drag the new app over the old one, or install the new
+  .deb. To remove it, move H7 to the Trash, or `sudo apt remove h7-desktop`.
+  The old server runs on either way, until it is stopped or you log out or
+  restart.
+
+`~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
+Windows, tick *Delete the application data* to remove the window's own data.
+
+### Build them
+
+```
+npm run package
+npm run package:check -- --folder src-tauri/target/installers
+```
+
+On the system the files are for: the first command builds `h7-server`, the
+page and the app, and puts the installers and `SHA256SUMS` into that folder.
+`--target x86_64-apple-darwin` makes the Intel files on Apple silicon (first
+`rustup target add x86_64-apple-darwin`), `--out` names another folder. A Linux
+file runs only where glibc is as new as on the machine that built it, or newer,
+so build on Ubuntu 22.04 for others.
+
+The second command tries them: it runs the app with `--smoke` on a home of its
+own, where only the server that came with it can be found. It needs a built
+`fake-claude`, named by `FAKE_CLAUDE`. On macOS and Linux it only unpacks; on
+Linux it needs binutils, and `xvfb-run` where there is no screen. On Windows it
+really installs, updates and removes H7 for your user and deletes the window's
+data, so it asks for `--install`; it stops if H7 is installed. What each system
+checks is in `packaging/<system>/check.ts`, for Windows also what is left to try
+by hand: the check never opens the installer's window.
+
+CI does both, in the `desktop` job of
+[ci.yml](../../.github/workflows/ci.yml), on Windows, Ubuntu 22.04 and macOS:
+on full runs, and on a pull request that runs this job and changes how the
+installers are made or how the app starts its server, or that has the label
+`build` or `preview`. The label alone does not start the job: a change to
+`server/` alone gets no installer. "Installers or not" in that file has the list.
 
 ## Smoke
 

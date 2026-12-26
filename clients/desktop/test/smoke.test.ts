@@ -146,7 +146,7 @@ test("a font that does not load fails it, with the reason", async () => {
 })
 
 /** A window that does what the real one does; `broken` leaves one thing out. */
-function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean } = {}) {
+function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "copy" | "size" | "button" | "list"; models?: string; seen?: boolean; drawn?: boolean } = {}) {
   const { broken, seen = true } = options
   let dialog: string | undefined
   let notice: string | undefined
@@ -181,7 +181,7 @@ function handled(options: { broken?: "tasks" | "esc" | "outside" | "focus" | "co
     seen: () => seen,
   }
   const drawn = page(app as unknown as Fake)
-  const text = (selector: string) => (selector === ".notice" ? notice : selector === '[role="dialog"]' ? dialog : drawn(selector))
+  const text = (selector: string) => (options.drawn === false && selector.startsWith(".transcript") ? undefined : selector === ".notice" ? notice : selector === '[role="dialog"]' ? dialog : drawn(selector))
   return run({ app: as(app), text, hands }).finally(() => tells.clear())
 }
 
@@ -189,6 +189,9 @@ test("it opens and closes the panels, copies a line and lists the models", async
   expect(await handled()).toEqual({ ok: true, detail: 'h7-server 0.5.0, protocol 8, threads 1, status segment "opus", copy works, models listed, reply "pong"' })
   // A window nobody can see draws no new line.
   expect((await handled({ seen: false })).detail).toEndWith("copy not tried in a hidden window, models listed, reply \"pong\"")
+  expect((await handled({ seen: false, drawn: false })).detail).toEndWith('reply "not drawn in a hidden window"')
+  // One that can be seen must show it.
+  expect(await handled({ drawn: false })).toMatchObject({ ok: false, detail: expect.stringContaining("the message is not in the page") })
 })
 
 test("a list of models that does not come fails it, with the reason", async () => {
