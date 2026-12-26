@@ -58,7 +58,8 @@ Tags are `vX.Y.Z` and always match `Cargo.toml` on the tagged commit.
    last tag, sorted by label ([The changelog](#the-changelog)), commits that
    on `release/vX.Y.Z` and opens the PR **Release vX.Y.Z** into `master`. It also starts the required
    workflow (CI, which builds the archives too) on that
-   branch.
+   branch, and the [release checks](#release-checks-layer-3). It refuses
+   to start while a nightly issue is open.
 2. Review the PR. Edit `CHANGELOG.md` on the `release/vX.Y.Z` branch if the
    entry needs work (sort lines into *Added*, *Fixed*, ...; drop noise).
 3. **Merge the PR** with *Create a merge commit* once its checks are green.
@@ -151,6 +152,65 @@ There are no tags yet. Iteration 01 sat at `0.1.0` and was never released.
 *Latest*. The first release lists no PR titles in its CHANGELOG section,
 since the history before it includes iteration 01's; the `[Unreleased]`
 notes cover it.
+
+## Release checks (layer 3)
+
+The PR gate (`ci`, Linux and Windows) runs fast contract tests only, and
+the nightly runs the heavy suites. What only a release pays for runs in
+`.github/workflows/release-checks.yml`, on every pull request into
+`master` (release and hotfix PRs), on *Run workflow* with a `ref`, and as a
+reusable workflow (`workflow_call`). *Prepare release* starts it on the
+release branch, as it starts CI, because a branch pushed with
+`GITHUB_TOKEN` starts no `pull_request` runs. Each job's time slice is its
+`timeout-minutes`: a suite that runs past it is red, and no test inside
+has a timeout of its own. A *Run workflow* `ref` is what every job checks
+out, `installers` and `upgrade` included.
+
+| Job | What it checks | OS | Slice |
+| --- | --- | --- | --- |
+| `nightly-clear` | No open issue in `hkfe/h7` has the label `nightly`; lists them otherwise. | Linux | 5 min |
+| `e2e` | Builds `fake-claude` and runs `cargo test --locked -p h7-e2e -- --ignored`: the whole-app scenarios in `tests/e2e-06`, which link the 0.6 crates in-process and spawn only the fake agent CLIs (the real `h7` and `h7-server` binaries run in `upgrade`). A ref without `tests/e2e-06`, or a run in which no scenario ran, fails with a message saying so; it is never skipped. | Linux, Windows, macOS | 45 min |
+| `soak` | Every `server/**/soak.sh`, side by side, with `SOAK_MINUTES=20`. None on the ref is a notice, so a green leg can mean no soak ran (the job summary then says `soak: none`). A failing leg uploads the seeds and logs as the artifact `soak-<os>`. | Linux, Windows, macOS | 40 min |
+| `installers` | `install.yml`: the install scripts against a fake release. | Linux, Windows, macOS | its own |
+| `upgrade` | `upgrade.yml`: a source install of the last old-layout release runs `h7 update` to this ref. Runs after `installers` (both name their concurrency group after the caller, so side by side one would cancel the other). | Linux, Windows, macOS | its own |
+| `release-checks` | Green only when every job above passed. *Tag release* reads this check (below). | Linux | 5 min |
+
+**Release-only tests.** The `h7-e2e` tests carry `#[ignore = "nightly"]`
+like every heavy test, but the nightly excludes the crate
+(`--exclude h7-e2e`), so they run here and nowhere else. Keep that
+exclusion: it is how each layer runs each test once.
+
+**The macOS tests run only here.** `ci` tests on Linux and Windows and
+only builds the macOS targets; nothing before a release tests on macOS,
+so a macOS break shows up on the release PR. Fix it there (on the `release/vX.Y.Z` branch) or in a PR
+into `staging` and prepare the release again.
+
+**The nightly block.** A red nightly opens an issue labelled `nightly`,
+and its next green run closes it. While any such issue is open:
+
+- *Prepare release* refuses before it bumps anything;
+- `nightly-clear`, and so `release-checks`, is red on the release PR;
+- *Tag release* does not tag the merge commit (its `tag` job fails, so
+  nothing is built or published). Once the issues are closed, re-run the
+  failed *Tag release* run: it tags the same commit if `master` has not
+  moved since.
+
+To release anyway, fix the suite or close the issue with a comment saying
+why the failure does not block this release.
+
+**A red layer 3 blocks the tag.** `release-checks` is not one of the
+required checks (`ci` and `parity`), so a release PR can be merged while
+it is red or still running. *Tag release* then refuses: it tags the merge
+commit only when a `release-checks` check on the merged PR's head commit
+concluded green (any run on that commit counts). Make it green on the
+PR (re-run it, or fix the branch), then re-run the failed *Tag release*
+run; it tags the same commit if `master` has not moved since. Adding
+`release-checks` to `master`'s required checks would stop the merge
+itself; that is a repository setting for the owner.
+
+**Not yet covered (TODO):** client conformance (the TUI and SDK clients
+against the release's server) has no suite yet; it joins this workflow as
+a job of its own when it exists.
 
 ## Nightly builds and pull request previews
 

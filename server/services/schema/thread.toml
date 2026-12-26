@@ -1,0 +1,393 @@
+#:schema ./schema.json
+# The thread actor's surface (spec 7.2), implemented by Plan 9's thread
+# actor; clients and plugins call a thread at its own address. Every entry
+# in a thread's log is one of these events, written with log kind
+# "thread.<event>" and the encoded <Event>Event as payload. The events
+# from session_started to answer are Plan 6B's record kinds (encoded by
+# h7-backend-services); the rest are the thread actor's own.
+[service]
+name = "Thread"
+key = "thread"
+version = "1.0.0"
+doc = "One thread: messages, turns, tools, approvals, subagents."
+
+[enums.TurnStatus]
+doc = "How a turn ended."
+values = { completed = 1, failed = 2, interrupted = 3 }
+
+[enums.AgentKind]
+doc = "What started a subagent."
+values = { task = 1, workflow = 2, skill = 3, peer = 4, unknown = 5 }
+
+[enums.AgentStatus]
+doc = "How a subagent ended."
+values = { completed = 1, failed = 2, stopped = 3, interrupted = 4 }
+
+[enums.Level]
+doc = "A notice's weight."
+values = { info = 1, warn = 2, error = 3 }
+
+[types.Usage]
+doc = "Tokens a turn used. raw_json is the backend's own usage object."
+fields = { input_tokens = { n = 1, type = "u64" }, output_tokens = { n = 2, type = "u64" }, cache_read_tokens = { n = 3, type = "u64" }, cache_write_tokens = { n = 4, type = "u64" }, raw_json = { n = 5, type = "string" } }
+
+[types.QuestionOption]
+doc = "One choice of a question."
+fields = { label = { n = 1, type = "string" }, description = { n = 2, type = "string" } }
+
+[types.Question]
+doc = "A question the agent asks the person."
+fields = { question = { n = 1, type = "string" }, header = { n = 2, type = "string" }, multi_select = { n = 3, type = "bool" }, options = { n = 4, type = "list<QuestionOption>" } }
+
+[types.ContextChip]
+doc = "Context added to the next message, shown as a chip (0.5 Prompt.Attach)."
+fields = { id = { n = 1, type = "string" }, title = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, body = { n = 4, type = "string" } }
+
+[calls.init]
+doc = "Creates the thread at this address. Only the threads service calls it."
+returns = {}
+requires = { tool = "thread:init", isolation = "I0" }
+errors = ["h7/thread_exists"]
+
+[calls.init.args]
+title = { n = 1, type = "string?" }
+backend = { n = 2, type = "string" }
+model = { n = 3, type = "string?" }
+cwd = { n = 4, type = "string" }
+workspace = { n = 5, type = "string?" }
+parent = { n = 6, type = "address?" }
+forked_from = { n = 7, type = "address?" }
+from_seq = { n = 8, type = "u64?" }
+# Who asked for the thread and that caller's verified limits, in the
+# frozen JSON form of h7_identity::Limits. The thread actor mints the
+# thread's grant no looser than these (spec 8: a child is never looser
+# than its parent's grant) and refuses an init where they are empty.
+creator = { n = 9, type = "address" }
+creator_limits = { n = 10, type = "string" }
+
+[calls.send]
+doc = "Sends a user message; starts a turn or queues behind the running one."
+args = { text = { n = 1, type = "string" }, images = { n = 2, type = "list<bytes>" } }
+returns = { seq = { n = 1, type = "u64" } }
+requires = { tool = "thread:send", tokens = true }
+errors = ["h7/thread_closed"]
+
+[calls.steer]
+doc = "Adds text to the running turn, where the backend can steer."
+args = { text = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "thread:send", tokens = true }
+errors = ["h7/thread_closed"]
+
+[calls.interrupt]
+doc = "Stops the running turn."
+returns = {}
+requires = { tool = "thread:control" }
+
+[calls.set_model]
+doc = "Uses another model from the next turn (or now, where the backend can)."
+args = { model = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "thread:control" }
+
+[calls.set_mode]
+doc = "Switches the backend's mode."
+args = { mode = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "thread:control" }
+
+[calls.set_effort]
+doc = "Sets the reasoning effort."
+args = { effort = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "thread:control" }
+
+[calls.swap_backend]
+doc = "Moves the thread to another backend."
+args = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string?" } }
+returns = { swapped = { n = 1, type = "bool" } }
+requires = { tool = "thread:control" }
+
+[calls.rename]
+doc = "Renames the thread."
+args = { title = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "thread:edit" }
+
+[calls.pin]
+doc = "Pins or unpins the thread."
+args = { pinned = { n = 1, type = "bool" } }
+returns = {}
+requires = { tool = "thread:edit" }
+
+[calls.fork]
+doc = "Starts a new thread from this one, up to an entry."
+args = { at_seq = { n = 1, type = "u64?" }, title = { n = 2, type = "string?" } }
+returns = { thread = { n = 1, type = "address" } }
+requires = { tool = "thread:fork" }
+
+[calls.approve]
+doc = "Answers an approval the backend asked for."
+returns = {}
+requires = { tool = "thread:approve" }
+errors = ["h7/thread_no_request"]
+
+[calls.approve.args]
+request_id = { n = 1, type = "string" }
+decision = { n = 2, type = "string" }
+edited_json = { n = 3, type = "string?" }
+reason = { n = 4, type = "string?" }
+mode = { n = 5, type = "string?" }
+
+[calls.answer_question]
+doc = "Answers questions the agent asked."
+args = { request_id = { n = 1, type = "string" }, answers = { n = 2, type = "map<string, string>" } }
+returns = {}
+requires = { tool = "thread:approve" }
+errors = ["h7/thread_no_request"]
+
+[calls.attach_context]
+doc = "Adds context to the next message as a chip."
+args = { title = { n = 1, type = "string" }, kind = { n = 2, type = "string" }, body = { n = 3, type = "string" } }
+returns = { id = { n = 1, type = "string" } }
+requires = { tool = "thread:edit" }
+
+[calls.remove_context]
+doc = "Removes a context chip."
+args = { id = { n = 1, type = "string" } }
+returns = { removed = { n = 1, type = "bool" } }
+requires = { tool = "thread:edit" }
+
+[calls.spawn_agent]
+doc = "Starts a child thread (an agent) under this thread."
+args = { prompt = { n = 1, type = "string" }, backend = { n = 2, type = "string?" }, model = { n = 3, type = "string?" }, background = { n = 4, type = "bool" } }
+returns = { agent = { n = 1, type = "address" } }
+requires = { tool = "thread:spawn", spawns = true, tokens = true }
+
+[calls.close]
+doc = "Closes the thread; its log stays."
+args = { reason = { n = 1, type = "string?" } }
+returns = {}
+requires = { tool = "thread:close" }
+
+[events.session_started]
+doc = "The backend started or switched a session."
+visibility = "replicated"
+log = true
+fields = { session_id = { n = 1, type = "string" }, model = { n = 2, type = "string" }, cwd = { n = 3, type = "string" }, mode = { n = 4, type = "string" }, tools = { n = 5, type = "list<string>" }, mcp_servers = { n = 6, type = "list<string>" }, slash_commands = { n = 7, type = "list<string>" } }
+
+[events.turn_started]
+doc = "A turn began."
+visibility = "replicated"
+log = true
+fields = {}
+
+[events.turn_ended]
+doc = "A turn finished. cost_usd is unset when the backend reports none."
+visibility = "replicated"
+log = true
+fields = { status = { n = 1, type = "TurnStatus" }, usage = { n = 2, type = "Usage" }, context_tokens = { n = 3, type = "u64" }, context_window = { n = 4, type = "u64" }, cost_usd = { n = 5, type = "f64?" }, duration_ms = { n = 6, type = "u64" } }
+
+[events.text]
+doc = "A finished block of agent text."
+visibility = "replicated"
+log = true
+fields = { text = { n = 1, type = "string" } }
+
+[events.thinking]
+doc = "A finished thinking block; empty when redacted."
+visibility = "replicated"
+log = true
+fields = { text = { n = 1, type = "string" } }
+
+[events.tool_call]
+doc = "The agent called a tool."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, input_json = { n = 3, type = "string" } }
+
+[events.tool_result]
+doc = "A tool finished."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" }, output = { n = 2, type = "string" }, is_error = { n = 3, type = "bool" } }
+
+[events.approval_needed]
+doc = "The backend asks whether it may run a tool."
+visibility = "replicated"
+log = true
+fields = { request_id = { n = 1, type = "string" }, tool = { n = 2, type = "string" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" } }
+
+[events.question]
+doc = "The agent asks the person questions."
+visibility = "replicated"
+log = true
+fields = { request_id = { n = 1, type = "string" }, questions = { n = 2, type = "list<Question>" }, input_json = { n = 3, type = "string" }, tool_use_id = { n = 4, type = "string?" } }
+
+[events.approval_cancelled]
+doc = "The backend withdrew an approval or question."
+visibility = "replicated"
+log = true
+fields = { request_id = { n = 1, type = "string" } }
+
+[events.task_ended]
+doc = "A background task that is not a mirrored subagent ended."
+visibility = "replicated"
+log = true
+fields = { task_id = { n = 1, type = "string" }, tool_use_id = { n = 2, type = "string?" }, status = { n = 3, type = "string" }, summary = { n = 4, type = "string" } }
+
+[events.agent_started]
+doc = "A subagent (a child thread) started; written to the parent and the child."
+visibility = "replicated"
+log = true
+fields = { child = { n = 1, type = "address" }, parent = { n = 2, type = "address" }, kind = { n = 3, type = "AgentKind" }, description = { n = 4, type = "string" }, subagent_type = { n = 5, type = "string?" }, background = { n = 6, type = "bool" }, implicit = { n = 7, type = "bool" }, opaque = { n = 8, type = "bool" } }
+
+[events.agent_reopened]
+doc = "A finished subagent continues."
+visibility = "replicated"
+log = true
+fields = { child = { n = 1, type = "address" } }
+
+[events.agent_progress]
+doc = "A progress summary of a subagent (also folded lifecycle events of backends that do not mirror subagents)."
+visibility = "replicated"
+log = true
+fields = { agent_id = { n = 1, type = "string" }, summary = { n = 2, type = "string" } }
+
+[events.agent_ended]
+doc = "A subagent ended; written to the parent and the child."
+visibility = "replicated"
+log = true
+fields = { child = { n = 1, type = "address" }, status = { n = 2, type = "AgentStatus" }, result = { n = 3, type = "string" } }
+
+[events.agent_usage]
+doc = "What a finished subagent used."
+visibility = "replicated"
+log = true
+fields = { agent_id = { n = 1, type = "string" }, total_tokens = { n = 2, type = "u64" }, duration_ms = { n = 3, type = "u64" } }
+
+[events.usage]
+doc = "Output tokens so far in the running turn."
+visibility = "replicated"
+log = true
+fields = { output_tokens = { n = 1, type = "u64" } }
+
+[events.limits]
+doc = "The account's usage limits as the backend reports them."
+visibility = "replicated"
+log = true
+fields = { session = { n = 1, type = "f64?" }, weekly = { n = 2, type = "f64?" }, resets_at_ms = { n = 3, type = "time?" }, limited = { n = 4, type = "bool" } }
+
+[events.compacted]
+doc = "The conversation was compacted."
+visibility = "replicated"
+log = true
+fields = { pre_tokens = { n = 1, type = "u64" }, post_tokens = { n = 2, type = "u64" } }
+
+[events.model_changed]
+doc = "The model changed."
+visibility = "replicated"
+log = true
+fields = { model = { n = 1, type = "string" } }
+
+[events.mode_changed]
+doc = "The mode changed."
+visibility = "replicated"
+log = true
+fields = { mode = { n = 1, type = "string" } }
+
+[events.goal]
+doc = "A goal condition's state."
+visibility = "replicated"
+log = true
+fields = { condition = { n = 1, type = "string" }, state = { n = 2, type = "string" }, reason = { n = 3, type = "string?" } }
+
+[events.hook]
+doc = "A raw backend hook (0.5 Backends.Hook); plugins see it, clients do not."
+visibility = "server-only"
+log = true
+fields = { event = { n = 1, type = "string" }, input_json = { n = 2, type = "string" }, tool_use_id = { n = 3, type = "string?" } }
+
+[events.notice]
+doc = "A notice from the backend or the thread."
+visibility = "replicated"
+log = true
+fields = { level = { n = 1, type = "Level" }, code = { n = 2, type = "string?" }, text = { n = 3, type = "string" }, cause = { n = 4, type = "string?" }, next = { n = 5, type = "string?" } }
+
+[events.user_message]
+doc = "A message the person sent; image bytes are blobs (Plan 9)."
+visibility = "replicated"
+log = true
+fields = { text = { n = 1, type = "string" }, images = { n = 2, type = "u32" } }
+
+[events.approval]
+doc = "The answer H7 gave to an approval."
+visibility = "replicated"
+log = true
+fields = { request_id = { n = 1, type = "string" }, decision = { n = 2, type = "string" }, edited_json = { n = 3, type = "string?" }, reason = { n = 4, type = "string?" }, mode = { n = 5, type = "string?" } }
+
+[events.answer]
+doc = "The answers H7 gave to questions."
+visibility = "replicated"
+log = true
+fields = { request_id = { n = 1, type = "string" }, answers = { n = 2, type = "map<string, string>" } }
+
+[events.file_diff]
+doc = "A file the turn changed: blob hashes of before and after (Plan 9)."
+visibility = "replicated"
+log = true
+fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
+
+[events.created]
+doc = "The thread was created (its first entry)."
+visibility = "replicated"
+log = true
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" } }
+
+[events.renamed]
+doc = "The thread was renamed."
+visibility = "replicated"
+log = true
+fields = { title = { n = 1, type = "string" } }
+
+[events.pinned]
+doc = "The thread was pinned or unpinned."
+visibility = "replicated"
+log = true
+fields = { pinned = { n = 1, type = "bool" } }
+
+[events.context_attached]
+doc = "A context chip was added."
+visibility = "replicated"
+log = true
+fields = { chip = { n = 1, type = "ContextChip" } }
+
+[events.context_removed]
+doc = "A context chip was removed or sent."
+visibility = "replicated"
+log = true
+fields = { id = { n = 1, type = "string" } }
+
+[events.closed]
+doc = "The thread was closed."
+visibility = "replicated"
+log = true
+fields = { reason = { n = 1, type = "string" } }
+
+[errors.thread_closed]
+doc = "The thread is closed."
+message = "{thread} is closed"
+next = "open a new thread, or fork this one"
+fields = { thread = { n = 1, type = "string" } }
+
+[errors.thread_exists]
+doc = "init was called for a thread that already has entries."
+message = "{thread} already exists"
+next = "create the thread with a new address"
+fields = { thread = { n = 1, type = "string" } }
+
+[errors.thread_no_request]
+doc = "No open approval or question has this id."
+message = "nothing is waiting for an answer with id {request_id}"
+next = "it was answered or withdrawn already; nothing to do"
+fields = { request_id = { n = 1, type = "string" } }
