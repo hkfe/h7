@@ -10,17 +10,19 @@
 //! take now waits in its backlog like any other item.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use h7_errors::Code;
 use mlua::{Function, Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 
-use crate::error::{INTERNAL, bad_argument, thrown};
-use crate::future::{self, Failure};
+use crate::error::{CANCELLED, INTERNAL, bad_argument, thrown};
+use crate::future::{self, Failure, Future};
 use crate::outbox::{CallId, Outbox, Outgoing};
-use crate::rt::Signal;
+use crate::rt::signal::{self, OnError};
+use crate::rt::{Entry, Signal};
 
 /// The plugin holds as many timers, sleeps or spawned tasks as it may.
 pub const TOO_MANY: Code = Code::new("h7/too_many");
@@ -38,14 +40,17 @@ pub const MAX_SLEEPS: usize = 256;
 /// Spawned tasks that have not finished.
 pub const MAX_TASKS: usize = 32;
 
-/// The signals whose firing starts a timer's callback and a spawned task:
-/// their slices show under these names in the profile.
+/// The signals whose firing starts a timer's callback and a spawned task,
+/// and the check for spawn failures nothing observed: their slices show
+/// under these names in the profile.
 const TIMER_SIGNAL: &str = "Tasks.Timer";
 const SPAWN_SIGNAL: &str = "Tasks.Spawn";
+const CHECK_SIGNAL: &str = "Tasks.Unobserved";
 
 /// Makes a spawned task's body: it runs `f` under the (guarded, yieldable)
 /// `pcall`, so an `Await` inside still parks the task, and hands the
-/// outcome to `done`. Luau, since it yields.
+/// outcome to `done`. Luau, since it yields. An overrun or a bad yield
+/// does not come back through `pcall`: the task's `on_error` ends it.
 const RUN: &str = r#"
 local done = ...
 return function(id, f, args)
@@ -54,6 +59,19 @@ return function(id, f, args)
     end
 end
 "#;
+
+/// Server time in Unix ms, for `Now` and `Timer:Next`.
+pub type Clock = Rc<dyn Fn() -> f64>;
+
+/// The clock [`set_clock`] put in app data.
+struct TasksClock(Clock);
+
+/// Makes `Tasks:Now()` and `Timer:Next()` read `clock` (a fake clock in
+/// tests) instead of the system time. Call it once, before the plugin
+/// loads, as for `future::install`.
+pub fn set_clock(lua: &Lua, clock: Clock) {
+    lua.set_app_data(TasksClock(clock));
+}
 
 /// One timer. A `Timer` handle holds it too, so `Remove` and `Next` see
 /// the newest call id after an `Every` re-arms.
@@ -79,16 +97,30 @@ impl TimerState {
     }
 }
 
+/// A spawned task that has not ended.
+struct Running {
+    /// Another handle on the Future `Spawn` returned.
+    fut: Future,
+    /// Its task, once it started.
+    thread: Option<*const c_void>,
+}
+
 /// What `Tasks` keeps in a VM's app data, set once by [`tasks_table`].
 struct Tasks {
     /// Live timers, by their current call id.
     timers: RefCell<BTreeMap<CallId, Rc<TimerState>>>,
-    /// The ids of `Sleep` timers that have not come due.
-    sleeps: RefCell<BTreeSet<CallId>>,
-    /// Spawned tasks that have not finished.
-    spawned: Cell<usize>,
+    /// `Sleep` timers that have not come due, with their Futures.
+    sleeps: RefCell<BTreeMap<CallId, Future>>,
+    /// Spawned tasks that have not ended, by their Future's id.
+    running: RefCell<BTreeMap<CallId, Running>>,
+    /// Spawn failures nothing observed yet, for the check.
+    unobserved: RefCell<Vec<(Future, Failure)>>,
+    /// Whether the check is queued.
+    checking: Cell<bool>,
     /// [`RUN`], loaded once.
     run: Function,
+    /// [`check`] as a Luau function.
+    check: Function,
 }
 
 fn tasks(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Tasks>> {
@@ -96,10 +128,14 @@ fn tasks(lua: &Lua) -> mlua::Result<mlua::AppDataRef<'_, Tasks>> {
         .ok_or_else(|| thrown(INTERNAL, "Tasks is not set up in this VM"))
 }
 
-fn now_ms() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0.0, |d| d.as_millis() as f64)
+fn now_ms(lua: &Lua) -> f64 {
+    let clock = lua.app_data_ref::<TasksClock>().map(|c| Rc::clone(&c.0));
+    match clock {
+        Some(clock) => clock(),
+        None => SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_millis() as f64),
+    }
 }
 
 fn colon(this: &Value, method: &str) -> mlua::Result<()> {
@@ -159,7 +195,7 @@ fn arm(lua: &Lua, method: &str, state: Rc<TimerState>, after: Duration) -> mlua:
     let id = Outbox::of(lua)?.next_id();
     Outbox::post(lua, Outgoing::Timer { id, after })?;
     state.call.set(id);
-    state.due_ms.set(now_ms() + after.as_millis() as f64);
+    state.due_ms.set(now_ms(lua) + after.as_millis() as f64);
     tasks(lua)?.timers.borrow_mut().insert(id, state);
     Ok(())
 }
@@ -197,13 +233,14 @@ fn queue(lua: &Lua, name: &str, f: Function) -> mlua::Result<()> {
 /// debounced away, a stale letter) does nothing, as does a VM that never
 /// asked for `Tasks`.
 pub fn fire(lua: &Lua, id: CallId) -> mlua::Result<()> {
-    let state = {
+    let (sleep, state) = {
         let Some(t) = lua.app_data_ref::<Tasks>() else {
             return Ok(());
         };
-        t.sleeps.borrow_mut().remove(&id);
-        t.timers.borrow_mut().remove(&id)
+        let sleep = t.sleeps.borrow_mut().remove(&id);
+        (sleep, t.timers.borrow_mut().remove(&id))
     };
+    drop(sleep);
     let Some(state) = state else {
         return Ok(());
     };
@@ -253,11 +290,16 @@ fn timer(
 }
 
 /// Runs `f(args...)` as its own task after the current entry; its Future
-/// settles when the task ends.
+/// settles when the task ends. A Future cancelled before then never runs.
 fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUserData> {
     let run = {
         let t = tasks(lua)?;
-        if t.spawned.get() >= MAX_TASKS {
+        let mut running = t.running.borrow_mut();
+        if running.len() >= MAX_TASKS {
+            // A cancelled task that has not started never will.
+            running.retain(|_, r| r.thread.is_some() || r.fut.is_pending());
+        }
+        if running.len() >= MAX_TASKS {
             return Err(too_many(
                 "Spawn",
                 "spawned tasks",
@@ -273,37 +315,168 @@ fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<mlua::AnyUser
     packed.raw_set("n", n)?;
     let body: Function = run.call((id, f, packed))?;
     let fut = future::pending(lua, id)?;
-    if let Err(err) = queue(lua, SPAWN_SIGNAL, body) {
+    let starter = lua.create_function(move |lua, _: MultiValue| begin(lua, id, body.clone()))?;
+    if let Err(err) = queue(lua, SPAWN_SIGNAL, starter) {
         future::forget(lua, id);
         return Err(err);
     }
-    let t = tasks(lua)?;
-    t.spawned.set(t.spawned.get() + 1);
+    let handle = fut.handle();
+    tasks(lua)?.running.borrow_mut().insert(
+        id,
+        Running {
+            fut: handle,
+            thread: None,
+        },
+    );
     lua.create_userdata(fut)
 }
 
-/// A spawned task ended: `packed` is `pcall`'s results. Settles its
-/// Future. A failure nothing observes (no `Then`, no `Await`) is raised
-/// again, so the fault book counts it (spec 1.2: no silent failures).
-fn done(lua: &Lua, (id, packed): (CallId, Table)) -> mlua::Result<()> {
-    if let Some(t) = lua.app_data_ref::<Tasks>() {
-        t.spawned.set(t.spawned.get().saturating_sub(1));
+/// The queued slice of spawn `id`: starts its task, unless its Future was
+/// cancelled. If a slice of the task fails (an overrun, a bad yield) or
+/// the task is dropped while it waits, its `on_error` fails the Future
+/// and frees its place; the failed slice itself is the plugin's fault.
+fn begin(lua: &Lua, id: CallId, body: Function) -> mlua::Result<()> {
+    let go = {
+        let t = tasks(lua)?;
+        let running = t.running.borrow();
+        running.get(&id).map(|r| r.fut.is_pending())
+    };
+    match go {
+        None => return Ok(()),
+        Some(false) => {
+            drop(finish(lua, id));
+            return Ok(());
+        }
+        Some(true) => {}
     }
-    let ok: bool = packed.raw_get(1)?;
-    let first: Value = packed.raw_get(2)?;
-    if ok {
-        return future::settle(lua, id, Ok(first));
+    let thread = lua.create_thread(body)?;
+    if let Some(r) = tasks(lua)?.running.borrow_mut().get_mut(&id) {
+        r.thread = Some(thread.to_pointer());
     }
-    let failure = failure_of(&first);
-    let unobserved = future::unobserved(lua, id);
+    let weak = lua.weak();
+    let on_error: OnError = Box::new(move |err| {
+        if let Some(lua) = weak.try_upgrade() {
+            let failure = failure_from_text(&error_text(err));
+            let _ = ended(&lua, id, Err(failure), false);
+        }
+    });
+    let name: Rc<str> = SPAWN_SIGNAL.into();
+    signal::start(
+        lua,
+        thread,
+        MultiValue::new(),
+        Entry::Event,
+        Some(name),
+        on_error,
+    )
+}
+
+/// Takes spawn `id` off the books, if it is still on them.
+fn finish(lua: &Lua, id: CallId) -> Option<Running> {
+    let t = lua.app_data_ref::<Tasks>()?;
+    let mut running = t.running.borrow_mut();
+    running.remove(&id)
+}
+
+/// Spawn `id` ended with `answer`: frees its place and settles its
+/// Future. When `report`, a failure nothing has observed goes to the
+/// check. A cancelled Future keeps its outcome.
+fn ended(lua: &Lua, id: CallId, answer: Result<Value, Failure>, report: bool) -> mlua::Result<()> {
+    let Some(run) = finish(lua, id) else {
+        return Ok(());
+    };
+    if !run.fut.is_pending() {
+        return Ok(());
+    }
+    let failure = match answer {
+        Ok(value) => return future::settle(lua, id, Ok(value)),
+        Err(failure) => failure,
+    };
     future::settle(lua, id, Err(failure.clone()))?;
-    if unobserved {
-        return Err(mlua::Error::runtime(format!(
-            "{}: {} (a spawned task failed and nothing awaited its Future)",
-            failure.code, failure.message
-        )));
+    if report && !run.fut.observed() {
+        unobserved(lua, run.fut, failure)?;
     }
     Ok(())
+}
+
+/// A spawned task ended through `RUN`: `packed` is `pcall`'s results.
+fn done(lua: &Lua, (id, packed): (CallId, Table)) -> mlua::Result<()> {
+    let ok: bool = packed.raw_get(1)?;
+    let first: Value = packed.raw_get(2)?;
+    let answer = if ok {
+        Ok(first)
+    } else {
+        Err(failure_of(&first))
+    };
+    ended(lua, id, answer, true)
+}
+
+/// Keeps a spawn failure nothing observed for the check, and queues the
+/// check if it is not queued.
+fn unobserved(lua: &Lua, fut: Future, failure: Failure) -> mlua::Result<()> {
+    let check = {
+        let t = tasks(lua)?;
+        t.unobserved.borrow_mut().push((fut, failure));
+        (!t.checking.replace(true)).then(|| t.check.clone())
+    };
+    match check {
+        Some(check) => queue(lua, CHECK_SIGNAL, check),
+        None => Ok(()),
+    }
+}
+
+/// The check: once nothing else is queued, so a task that awaits the
+/// Future later in the same delivery had its turn, a failure still
+/// unobserved (no `Then`, no `Await`) is raised, so the fault book counts
+/// it (spec 1.2: no silent failures). One failure per slice: each counts.
+fn check(lua: &Lua, _: MultiValue) -> mlua::Result<()> {
+    if signal::pending(lua) > 0 {
+        let check = tasks(lua)?.check.clone();
+        return queue(lua, CHECK_SIGNAL, check);
+    }
+    let (failure, again) = {
+        let t = tasks(lua)?;
+        let mut list = t.unobserved.borrow_mut();
+        list.retain(|(fut, _)| !fut.observed());
+        let failure = (!list.is_empty()).then(|| list.remove(0).1);
+        let again = !list.is_empty();
+        if !again {
+            t.checking.set(false);
+        }
+        (failure, again.then(|| t.check.clone()))
+    };
+    if let Some(check) = again {
+        queue(lua, CHECK_SIGNAL, check)?;
+    }
+    match failure {
+        Some(failure) => Err(mlua::Error::runtime(format!(
+            "{}: {} (a spawned task failed and nothing awaited its Future)",
+            failure.code, failure.message
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Stops the task that runs now if it is a spawned task whose Future was
+/// cancelled: `Future:Await` calls it once its wait ends, so a cancelled
+/// task stops at its next `Await` (Core.d.luau). The error ends the task
+/// through `RUN`'s `pcall`; its Future stays cancelled.
+pub(crate) fn stop_if_cancelled(lua: &Lua) -> mlua::Result<()> {
+    let Some(task) = signal::current(lua) else {
+        return Ok(());
+    };
+    let ptr = task.to_pointer();
+    let cancelled = lua.app_data_ref::<Tasks>().is_some_and(|t| {
+        (t.running.borrow().values()).any(|r| r.thread == Some(ptr) && !r.fut.is_pending())
+    });
+    if cancelled {
+        Err(thrown(
+            CANCELLED,
+            "Tasks:Spawn: the task's Future was cancelled, so the task stops",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// The failure a task that raised `err` hands its Future: a table's code
@@ -399,11 +572,15 @@ pub fn tasks_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
     if lua.app_data_ref::<Tasks>().is_none() {
         let done = lua.create_function(done)?;
         let run: Function = lua.load(RUN).set_name("=h7.tasks").call(done)?;
+        let check = lua.create_function(check)?;
         lua.set_app_data(Tasks {
             timers: RefCell::new(BTreeMap::new()),
-            sleeps: RefCell::new(BTreeSet::new()),
-            spawned: Cell::new(0),
+            sleeps: RefCell::new(BTreeMap::new()),
+            running: RefCell::new(BTreeMap::new()),
+            unobserved: RefCell::new(Vec::new()),
+            checking: Cell::new(false),
             run,
+            check,
         });
     }
     let t = lua.create_table()?;
@@ -435,7 +612,16 @@ pub fn tasks_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
         lua.create_function(|lua, (this, ms): (Value, Value)| {
             colon(&this, "Sleep")?;
             let after = wait_of("Sleep", &ms, Duration::ZERO)?;
-            if tasks(lua)?.sleeps.borrow().len() >= MAX_SLEEPS {
+            let full = {
+                let t = tasks(lua)?;
+                let mut sleeps = t.sleeps.borrow_mut();
+                if sleeps.len() >= MAX_SLEEPS {
+                    // A cancelled Sleep gives its place back.
+                    sleeps.retain(|_, fut| fut.is_pending());
+                }
+                sleeps.len() >= MAX_SLEEPS
+            };
+            if full {
                 return Err(too_many(
                     "Sleep",
                     "pending sleeps",
@@ -449,7 +635,8 @@ pub fn tasks_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
                 future::forget(lua, id);
                 return Err(err);
             }
-            tasks(lua)?.sleeps.borrow_mut().insert(id);
+            let handle = fut.handle();
+            tasks(lua)?.sleeps.borrow_mut().insert(id, handle);
             lua.create_userdata(fut)
         })?,
     )?;
@@ -474,9 +661,9 @@ pub fn tasks_table(lua: &Lua, _generated: Option<Table>) -> mlua::Result<Table> 
     )?;
     t.set(
         "Now",
-        lua.create_function(|_, this: Value| {
+        lua.create_function(|lua, this: Value| {
             colon(&this, "Now")?;
-            Ok(now_ms())
+            Ok(now_ms(lua))
         })?,
     )?;
     t.set_readonly(true);
