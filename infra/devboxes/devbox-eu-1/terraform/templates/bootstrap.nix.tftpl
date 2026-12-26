@@ -1,0 +1,46 @@
+# Written by Terraform through cloud-init and imported by the config
+# nixos-infect generates. On the first NixOS boot it switches the box to the
+# devbox-eu-1 flake, using the signed Nix cache for Outline, and reboots.
+# The flake's config does not import this file, so it is gone after that.
+{ config, lib, pkgs, ... }:
+{
+  nix.settings = {
+    experimental-features = [ "nix-command" "flakes" ];
+    extra-substituters = [ "${nix_cache_url}" ];
+    extra-trusted-public-keys = [ "${nix_cache_key}" ];
+  };
+
+  # Building Outline would need far more memory than the box has; the
+  # swap file is only a safety net while nixos-infect and the first switch run.
+  swapDevices = [ { device = "/var/lib/swapfile"; size = 4096; } ];
+
+  virtualisation.hypervGuest.enable = true;
+  boot.initrd.availableKernelModules = [ "hv_vmbus" "hv_storvsc" ];
+
+  # nixos-infect mounts root by device name; cloud-init labels it "nixos"
+  # after nixos-infect succeeds. Mount it by that label, as the flake does.
+  fileSystems."/" = lib.mkForce {
+    device = "/dev/disk/by-label/nixos";
+    fsType = "ext4";
+  };
+
+  systemd.services.devbox-first-switch = {
+    description = "Switch the box to the devbox-eu-1 flake";
+    wantedBy = [ "multi-user.target" ];
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    path = [ config.nix.package pkgs.git ];
+    unitConfig.StartLimitIntervalSec = 0;
+    serviceConfig = {
+      Type = "oneshot";
+      Restart = "on-failure";
+      RestartSec = "120s";
+      StandardOutput = "journal+console";
+    };
+    script = ''
+      set -eu
+      /run/current-system/sw/bin/nixos-rebuild boot --refresh --flake '${nixos_flake}'
+      /run/current-system/sw/bin/systemctl reboot
+    '';
+  };
+}

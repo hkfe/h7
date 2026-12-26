@@ -340,6 +340,8 @@ NO_JOB = [
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
     "infra/devbox/*",
+    # devbox-eu-1 (the Outline wiki): devbox-eu-1-deploy.yml checks it.
+    "infra/devboxes/*",
 ]
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
