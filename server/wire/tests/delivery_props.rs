@@ -274,6 +274,10 @@ impl Plan {
 // ---------------------------------------------------------------- mailboxes (fake Deliver)
 
 /// The receiving node's mailboxes plus the delivery oracle.
+///
+/// Kept local on purpose: besides refusing past `cap` like the shared
+/// `fake_mailbox`, it records duplicates and per-lane disorder for the I2
+/// and I3 checks. Swapping it for the shared fake would drop that oracle.
 struct Mailboxes {
     st: Mutex<Mail>,
 }
@@ -967,12 +971,10 @@ fn replay() {
 
 // ---------------------------------------------------------------- targeted: dedupe vs credit gap
 
-/// Dedupe is per sender (`dedupe_window` ids per `from`) but credit is per
-/// lane (`lane_window` per `(from, to)`). Pushes a full window on `lanes`
-/// lanes of one sender, delivers it, drops every ack (a kill), resets and
-/// resends. Returns (unacked at the kill, duplicate deliveries after the
-/// resend). Past `dedupe_window / lane_window` lanes the resend delivers
-/// ids twice (owner decision: hkfe/h7#1252).
+/// Pushes a full window on `lanes` lanes of one sender, delivers it, drops
+/// every ack (a kill), resets and resends. Returns (unacked at the kill,
+/// duplicate deliveries after the resend). Used by the control test at
+/// the dedupe window limit; past that limit see hkfe/h7#1252.
 fn dedupe_gap(cfg: &WireConfig, lanes: usize) -> (usize, usize) {
     let from = sender_addr(0, 0);
     let tos: Vec<Address> = (0..lanes).map(target_addr).collect();

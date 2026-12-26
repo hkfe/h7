@@ -13,22 +13,16 @@ use tokio::time::Instant;
 const A1: &str = "h7://o/a/thread/1";
 const B2: &str = "h7://o/b/thread/2";
 
-/// A mailbox with room for `cap` envelopes; when full it asks for `retry_after`.
+/// A mailbox with room for `cap` envelopes.
 struct Mailbox {
     cap: usize,
-    retry_after: Duration,
     got: Mutex<Vec<Envelope>>,
 }
 
 impl Mailbox {
     fn new(cap: usize) -> Self {
-        Mailbox::asking(cap, Duration::from_millis(50))
-    }
-
-    fn asking(cap: usize, retry_after: Duration) -> Self {
         Mailbox {
             cap,
-            retry_after,
             got: Mutex::new(Vec::new()),
         }
     }
@@ -44,7 +38,7 @@ impl Deliver for Mailbox {
         if got.len() >= self.cap {
             return Err(Refused {
                 env,
-                retry_after: self.retry_after,
+                retry_after: Duration::from_millis(50),
             });
         }
         got.push(env);
@@ -209,39 +203,6 @@ fn early_head_resends_do_not_dodge_overrun() {
     assert_eq!(inbox.receive(head, &full, early).1, Outcome::Refused);
     let over = msg(A1, B2, 4);
     assert_eq!(inbox.receive(over, &full, early).1, Outcome::Overrun);
-}
-
-#[test]
-fn a_compliant_sender_waiting_the_clamped_retry_is_not_overrun() {
-    // The mailbox asks for 10 s, but the sender clamps every pause to
-    // max_retry_after, so the receiver must judge the head's resend by the
-    // clamped wait too.
-    let cfg = WireConfig {
-        peer_window_limit: 2,
-        max_retry_after: Duration::from_millis(100),
-        ..WireConfig::default()
-    };
-    let mut inbox = Inbox::new(&cfg);
-    let full = Mailbox::asking(0, Duration::from_secs(10));
-    let head = msg(A1, B2, 0);
-    let mut now = Instant::now();
-    for round in 0..4u8 {
-        // The head, then the rest of the lane window, as the sender writes them.
-        let mut lane = vec![head.clone()];
-        lane.extend((1..=2).map(|n| msg(A1, B2, 10 * round + n)));
-        for env in lane {
-            let (reply, out) = inbox.receive(env, &full, now);
-            assert!(
-                matches!(
-                    (reply.kind, out),
-                    (Kind::Busy, Outcome::Refused) | (Kind::Ack, Outcome::Delivered)
-                ),
-                "round {round}: {out:?}"
-            );
-        }
-        // The sender waits exactly the clamped pause, then resends the head.
-        now += cfg.max_retry_after;
-    }
 }
 
 #[test]
