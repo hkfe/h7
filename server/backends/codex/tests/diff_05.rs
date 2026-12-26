@@ -676,23 +676,3 @@ proptest! {
         prop_assert_eq!(rechunk(&ops, context, &chunks), report.events);
     }
 }
-
-// TEMP (CI check, removed before merge): the nightly's minimal input.
-#[test]
-fn temp_resolved_of_another_thread_matches() {
-    let ops = vec![
-        Op::Line(
-            br#"{"id":7,"method":"item/tool/requestUserInput","params":{}}
-"#
-            .to_vec(),
-        ),
-        Op::Line(
-            br#"{"method":"serverRequest/resolved","params":{"requestId":7,"threadId":"other"}}
-"#
-            .to_vec(),
-        ),
-    ];
-    let report = run(&ops, 0);
-    assert!(report.diverged.is_empty(), "{:#?}", report.diverged);
-    assert!(normalize::uses().contains_key("resolved-request-of-another-thread"));
-}
