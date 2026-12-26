@@ -1,0 +1,2 @@
+# run.sh runs under bash: a CRLF line breaks `set -euo pipefail`.
+*.sh text eol=lf
