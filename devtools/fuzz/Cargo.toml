@@ -103,6 +103,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "codex_lines"
+path = "fuzz_targets/codex_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "trace_cause_spans"
 path = "fuzz_targets/trace_cause_spans.rs"
 test = false
@@ -140,6 +147,13 @@ bench = false
 [[bin]]
 name = "services_gen_lock"
 path = "fuzz_targets/services_gen_lock.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acp_lines"
+path = "fuzz_targets/acp_lines.rs"
 test = false
 doc = false
 bench = false
