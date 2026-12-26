@@ -58,8 +58,14 @@ in
       };
     };
     systemd.services."acme-order-renew-${names.docsHost}" = {
-      after = [ "sops-install-secrets.service" ];
-      wants = [ "sops-install-secrets.service" ];
+      after = [
+        "sops-install-secrets.service"
+        "devbox-eu-1-identity.service"
+      ];
+      wants = [
+        "sops-install-secrets.service"
+        "devbox-eu-1-identity.service"
+      ];
     };
 
     services.nginx = {

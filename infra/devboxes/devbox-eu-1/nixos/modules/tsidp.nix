@@ -46,8 +46,14 @@ in
   };
 
   systemd.services.tsidp = {
-    after = [ "sops-install-secrets.service" ];
-    wants = [ "sops-install-secrets.service" ];
+    after = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
+    wants = [
+      "sops-install-secrets.service"
+      "devbox-eu-1-identity.service"
+    ];
     serviceConfig = {
       LoadCredential = [ "outline-secret:${config.sops.secrets.outline_oidc_client_secret.path}" ];
       ExecStartPre = [ writeClients ];

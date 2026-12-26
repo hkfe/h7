@@ -1,8 +1,15 @@
 # The SSH host key: sshd's host key and the box's sops recipient. Terraform
 # makes it (../../terraform/secrets.tf) and passes it as the VM's user
 # data, so box.yaml can be encrypted to it before the box first boots. This
-# unit installs it from the instance metadata service on every boot, before
-# sops-nix decrypts anything.
+# unit installs it from the instance metadata service on every boot.
+#
+# sops-nix decrypts the secrets before sysinit.target, with the key already
+# on disk. It cannot wait for this unit, which needs the network and so runs
+# after sysinit.target: that ordering cycle makes systemd skip
+# sops-install-secrets, and the box boots with no secrets and never joins
+# the tailnet. Instead this unit runs sops-install-secrets again when it
+# changed the key (a new VM) or when the first run did not succeed, and the
+# units that read secrets start after this one.
 { lib, pkgs, ... }:
 
 let
@@ -15,9 +22,11 @@ let
       pkgs.diffutils
       pkgs.openssh
       pkgs.ssh-to-age
+      pkgs.systemd
     ];
     text = ''
       umask 077
+      changed=0
       mkdir -p /etc/ssh
       tmp=$(mktemp -d)
       trap 'rm -rf "$tmp"' EXIT
@@ -28,6 +37,7 @@ let
         if ! cmp -s "$tmp/key" ${hostKey}; then
           mv -f "$tmp/key.pub" ${hostKey}.pub
           mv -f "$tmp/key" ${hostKey}
+          changed=1
           echo "devbox-eu-1: host key installed from the VM's user data"
         fi
       else
@@ -35,10 +45,18 @@ let
       fi
       if [ ! -s ${hostKey} ]; then
         ssh-keygen -q -t ed25519 -N "" -C "root@devbox-eu-1" -f ${hostKey}
+        changed=1
       fi
       chmod 0600 ${hostKey}
       chmod 0644 ${hostKey}.pub
       echo "devbox-eu-1: sops recipient for this box: $(ssh-to-age < ${hostKey}.pub)"
+      if [ "$changed" = 1 ] || ! systemctl is-active --quiet sops-install-secrets.service; then
+        if systemctl restart sops-install-secrets.service; then
+          echo "devbox-eu-1: secrets decrypted"
+        else
+          echo "devbox-eu-1: sops-install-secrets failed (journalctl -u sops-install-secrets)" >&2
+        fi
+      fi
     '';
   };
 in
@@ -64,12 +82,9 @@ in
   ];
   systemd.services.sshd.after = [ "devbox-eu-1-identity.service" ];
 
-  # Decrypt secrets from a unit that waits for the host key.
+  # Decrypt secrets from a unit, which this one can run again (see above).
+  # Units that read secrets order themselves after both.
   sops.useSystemdActivation = true;
   sops.age.sshKeyPaths = [ hostKey ];
   sops.gnupg.sshKeyPaths = [ ];
-  systemd.services.sops-install-secrets = {
-    after = [ "devbox-eu-1-identity.service" ];
-    requires = [ "devbox-eu-1-identity.service" ];
-  };
 }
