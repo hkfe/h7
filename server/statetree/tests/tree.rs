@@ -485,7 +485,10 @@ fn server_only_removals_stay_hidden_from_clients() {
     t.set(&vault, "key", "k2".into(), src(T1, 5)).unwrap();
     let mut seen = Vec::new();
     t.visit(&all, View::Client, &mut |n| seen.push(n.addr.clone()));
-    assert!(seen.is_empty(), "a server-only node is never visited by clients");
+    assert!(
+        seen.is_empty(),
+        "a server-only node is never visited by clients"
+    );
     t.visit(&all, View::Server, &mut |n| seen.push(n.addr.clone()));
     assert_eq!(seen, vec![vault.clone()]);
 }
