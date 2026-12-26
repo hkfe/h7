@@ -14,6 +14,7 @@ h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 h7-services-api = { path = "../services/api" }
 h7-statetree = { path = "../statetree" }
+h7-warden = { path = "../warden" }
 prost.workspace = true
 serde.workspace = true
 thiserror.workspace = true
