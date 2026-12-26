@@ -1,6 +1,6 @@
 [package]
 name = "h7-kernel"
-description = "H7 0.6 kernel types: addresses, patterns, workspace handles, message ids, hashes, the ProtoWire envelope and log entry."
+description = "H7 0.6 kernel: addresses, envelopes, log entries, and the actor runtime (router, directory, supervisor, park/wake, timers) on ractor."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,20 +10,42 @@ publish = false
 [dependencies]
 blake3.workspace = true
 bytes.workspace = true
+dashmap.workspace = true
+futures.workspace = true
 hex.workspace = true
 prost.workspace = true
+ractor.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 uuid.workspace = true
+
+[features]
+# Fakes and contract suites for tests (`h7_kernel::testing`): this crate's own
+# tests turn it on through the self dev-dependency below; other crates' tests
+# add `features = ["testing"]` to their h7-kernel dev-dependency.
+testing = []
 
 [build-dependencies]
 prost-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
+h7-kernel = { path = ".", features = ["testing"] }
 proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 toml.workspace = true
+
+[[bench]]
+name = "types"
+harness = false
+
+[[bench]]
+name = "latency"
+harness = false
 
 [lints]
 workspace = true

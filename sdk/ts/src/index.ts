@@ -1,5 +1,6 @@
-// @h7/sdk: the TypeScript client of H7 0.6.0.
+// @h7/client: the TypeScript client of H7 0.6.0.
 export { Address, SCHEME } from "./address.js"
+export { type Clock, realClock, type Timer } from "./clock.js"
 export { H7Error, SDK_ERRORS, type SdkCode } from "./errors.js"
 export { compareIds, idFromHex, idHex, MsgIdGen, NIL_ID, randomBytes, unixMs } from "./msgid.js"
 export {
@@ -21,3 +22,61 @@ export { AsyncQueue } from "./queue.js"
 export { Signal } from "./signal.js"
 export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
+export { dialWs, wsUrl } from "./wire/ws.js"
+export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus, refusalText } from "./wire/dialer.js"
+export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
+export { Capabilities } from "./client/caps.js"
+export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
+export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
+export type { LogEntry } from "./gen/pb/log_entry_pb.js"
+export { type ConnectOptions, H7Client, SDK_VERSION } from "./client/client.js"
+export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
+export {
+  ACTIONS,
+  type ActionId,
+  type ActionInfo,
+  actionCapability,
+  actionInfo,
+  availableActions,
+  bindKeys,
+  type CapabilitySet,
+  isActionId,
+  type KeyBindings,
+  type KeyConflict,
+} from "./client/actions.js"
+// Client parity: warnings and tolerant readers (the client decides how to show a warning).
+export * as read from "./client/tolerant.js"
+export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
+// State tree replica (Plan 12 Task 6).
+export { type Changes, type Mark, markFromPb, markToPb, Replica, type ReplicaNode } from "./replica/replica.js"
+export { generatedNodeTypes, type NodeType, NodeTypes } from "./replica/types.js"
+export { fromPbValue, type Prop, toPbValue } from "./replica/value.js"
+// Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
+export {
+  Catalog,
+  type CommandFilter,
+  type ModelEntry,
+  type ProviderEntry,
+  type Selection,
+  type Where,
+} from "./client/catalog.js"
+export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
+export { type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
+// Client parity: the generic Option form and choice list (non-drawing logic shared by every client).
+export {
+  type ChangeResult,
+  type ChoiceResult,
+  ChoiceList,
+  type Choosable,
+  type FormOption,
+  knownOptionKind,
+  type ListChoice,
+  type ModelLike,
+  type OptionChange,
+  OptionForm,
+  type OptionFormOptions,
+  optionEditable,
+  type Refusal,
+  saveSettings,
+  selectOptions,
+} from "./client/form.js"
