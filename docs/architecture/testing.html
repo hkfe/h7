@@ -1,0 +1,188 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fast by Design</title>
+<style>
+:root { --ink:#1c1c1c; --muted:#5b5b5b; --rule:#d9d6cf; --paper:#fbfaf7; --accent:#1f4e79; --warn:#9a3b1b; }
+html { background:#efece6; }
+body { max-width: 900px; margin: 40px auto; padding: 56px 64px; background: var(--paper); color: var(--ink);
+       font: 17px/1.6 Georgia, "Times New Roman", serif; box-shadow: 0 1px 6px rgba(0,0,0,.08); }
+h1 { font-size: 32px; line-height: 1.25; text-align:center; margin: 0 0 8px; }
+.byline { text-align:center; color: var(--muted); font-size: 15px; margin-bottom: 28px; }
+.abstract { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 14px 24px; margin: 0 0 24px; font-size: 15.5px; text-align: justify; }
+.abstract b { font-variant: small-caps; letter-spacing: .04em; }
+h2 { font-size: 21px; margin: 44px 0 10px; border-bottom: 1px solid var(--rule); padding-bottom: 4px; }
+p { margin: 10px 0; text-align: justify; hyphens: auto; }
+a { color: var(--accent); }
+code, pre { font-family: Consolas, "Cascadia Mono", monospace; font-size: 14px; }
+code { background: #f0ede6; padding: 1px 4px; border-radius: 3px; }
+pre { background: #f3f1eb; border: 1px solid var(--rule); padding: 12px 14px; overflow-x: auto; line-height: 1.45; }
+figure { margin: 26px 0; text-align: center; }
+figure svg { max-width: 100%; height: auto; }
+figcaption { font-size: 14.5px; color: var(--muted); margin-top: 8px; text-align: left; }
+figcaption b, .tcap b { color: var(--ink); }
+.tcap { font-size: 14.5px; color: var(--muted); margin-top: -4px; }
+table { border-collapse: collapse; width: 100%; font-size: 14.5px; margin: 14px 0; }
+th, td { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 6px 8px; text-align: left; vertical-align: top; }
+th { background: #f3f1eb; }
+.toc { font-size: 15px; columns: 2; margin: 0 0 10px; line-height: 1.75; }
+.toc a { text-decoration: none; }
+.note { border-left: 3px solid var(--accent); padding: 4px 14px; background:#f2f5f9; font-size: 15.5px; }
+ul { margin: 8px 0 8px 22px; padding: 0; } li { margin: 4px 0; }
+svg text { font-family: Georgia, serif; }
+svg .mono { font-family: Consolas, monospace; }
+@media (max-width: 900px) { body { margin: 0; padding: 28px 20px; } .toc { columns: 1; } }
+</style>
+</head>
+<body>
+<h1>Fast by Design</h1>
+<div class="byline">A testing approach for H7 0.6 · approved 26 December 2026 · 26 December 2026</div>
+<div class="abstract"><b>Summary.</b> H7's tests are slow, heavy and mostly scenario-based: they start a whole server, script a fake agent, wait on real time, and run on every pull request, on three operating systems, for the whole workspace. In 0.6 we added fifteen tracks of fuzzing, chaos, crash and stress testing on top, through the same queue. This paper proposes a different approach: the pull-request gate tests only <i>contracts</i>, with <i>fakes</i>, for the crates a change touches, and finishes in minutes. Everything slow moves to a nightly layer or a release layer, where it still runs, but no longer blocks merging.</div>
+
+<div class="toc">
+<a href="#s1">1. Where we are</a><br><a href="#s2">2. Why it is slow</a><br><a href="#s3">3. Principles</a><br><a href="#s4">4. Four layers</a><br><a href="#s5">5. Contracts per crate</a><br><a href="#s6">6. Fakes</a><br><a href="#s7">7. Rules the gate enforces</a><br>
+<a href="#s8">8. Zones</a><br><a href="#s9">9. What never gets a test</a><br><a href="#s10">10. Bug fixes</a><br><a href="#s11">11. Where today's tests go</a><br><a href="#s12">12. Costs and risks</a><br><a href="#s13">13. Decisions</a><br><a href="#s14">14. How it would be built</a>
+</div>
+
+<h2 id="s1">1. Where we are</h2>
+<table><thead><tr><th>Measure</th><th>Value</th><th>Source</th></tr></thead><tbody>
+<tr><td>Rust tests on staging (0.5)</td><td>3,871 test functions</td><td><code>#[test]</code> and <code>#[tokio::test]</code> under <code>server/</code></td></tr>
+<tr><td>Test code vs product code</td><td>64,517 vs 192,407 lines (one third)</td><td><code>server/*/tests</code> vs <code>server/*/src</code></td></tr>
+<tr><td>Integration test files in <code>h7-server</code></td><td>82 of 166 in <code>server/</code></td><td>scenario tests through the whole server</td></tr>
+<tr><td>Real sleeps in integration tests</td><td>271 calls</td><td><code>sleep(</code> in <code>server/*/tests</code></td></tr>
+<tr><td>Slowest CI job</td><td>Rust on Windows, 17 min; macOS often queues for over an hour</td><td>latest green staging run</td></tr>
+<tr><td>Known flake</td><td>hotswap test on Windows, re-run by hand</td><td>notes from every merge</td></tr>
+<tr><td>0.6 so far</td><td>about 990 test functions, 68 heavy test files (fuzz, chaos, stress, crash, benches, loom, shuttle)</td><td><code>core-0.6</code></td></tr>
+<tr><td>Devbox today</td><td>16 of 16 slots busy, 200+ jobs queued, disk hit 100%; 1 merge in 3 hours</td><td>26 Dec</td></tr>
+</tbody></table>
+<p class="tcap"><b>Table 1.</b> The current state, measured on 26 December.</p>
+<figure id="fig-today"><svg viewBox="0 0 760 305" role="img" aria-label="Today every PR runs everything through one queue" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b5b5b"/></marker><marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a3b1b"/></marker><marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs><rect x="10" y="120" width="110" height="60" rx="4" fill="#1f4e79" stroke="#1f4e79" stroke-width="1.2"/><text x="65.0" y="154.5" font-size="14" text-anchor="middle" fill="#fff" font-weight="bold">Every PR</text><rect x="190" y="30" width="220" height="52" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="300.0" y="52.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">Whole workspace</text><text x="300.0" y="69.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">cargo test + clippy + fmt</text><path d="M120,150 C150,150 160,56 188,56" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><path d="M410,56 C440,56 450,150 478,150" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><rect x="190" y="100" width="220" height="52" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="300.0" y="122.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">3 operating systems</text><text x="300.0" y="139.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">Linux, Windows, macOS</text><path d="M120,150 C150,150 160,126 188,126" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><path d="M410,126 C440,126 450,150 478,150" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><rect x="190" y="170" width="220" height="52" rx="4" fill="#ffffff" stroke="#9a3b1b" stroke-width="1.2"/><text x="300.0" y="192.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">Scenario tests</text><text x="300.0" y="209.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">whole server + fake Claude</text><path d="M120,150 C150,150 160,196 188,196" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><path d="M410,196 C440,196 450,150 478,150" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><rect x="190" y="240" width="220" height="52" rx="4" fill="#ffffff" stroke="#9a3b1b" stroke-width="1.2"/><text x="300.0" y="262.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">Heavy tracks</text><text x="300.0" y="279.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">fuzz, chaos, 200k props</text><path d="M120,150 C150,150 160,266 188,266" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><path d="M410,266 C440,266 450,150 478,150" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><rect x="480" y="105" width="130" height="90" rx="4" fill="#ffffff" stroke="#9a3b1b" stroke-width="1.8"/><text x="545.0" y="137.5" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">One queue</text><text x="545.0" y="154.5" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">16 devbox slots</text><text x="545.0" y="171.5" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">+ GitHub runners</text><line x1="610" y1="150" x2="640" y2="150" stroke="#9a3b1b" stroke-width="1.3" marker-end="url(#aw)"/><rect x="642" y="110" width="108" height="80" rx="4" fill="#f6e1d8" stroke="#9a3b1b" stroke-width="1.2"/><text x="696.0" y="137.5" font-size="14" text-anchor="middle" fill="#9a3b1b" font-weight="bold">Waits</text><text x="696.0" y="154.5" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">200+ jobs</text><text x="696.0" y="171.5" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">1 merge / 3 h</text></svg><figcaption><b>Figure 1.</b> Every pull request runs everything, on every OS, through one queue. The red items are the slow ones.</figcaption></figure>
+
+<h2 id="s2">2. Why it is slow</h2>
+<ul>
+<li><b>Scenario tests do the work of many small tests, slowly.</b> A typical <code>h7-server</code> test starts the server, connects a client, scripts a fake Claude and waits for events. It checks one flow, takes seconds, and covers code that the owning crate should test in milliseconds.</li>
+<li><b>Real time makes them flaky.</b> 271 sleeps mean tests wait for things to happen instead of being told. On a slow runner they fail; the hotswap flake is the known case.</li>
+<li><b>No layers.</b> A 200,000-case property test, a mutation run and a one-line fix wait in the same line. The heavy runs are worth having, but not before every merge.</li>
+<li><b>Too much runs.</b> The devbox gate runs <code>cargo test --workspace</code> for every change. CI has a <code>changes</code> job that skips some jobs, but within Rust it is all or nothing.</li>
+<li><b>Tests for reproducers.</b> A bug fix often brings a test that replays the one input that broke, not the rule behind it. They pile up and rarely catch anything again.</li>
+</ul>
+
+<h2 id="s3">3. Principles</h2>
+<ul>
+<li><b>Layers.</b> Each layer catches what the one before it can't see; no layer does another's job.</li>
+<li><b>Contracts, not implementations.</b> Test what a caller relies on, once, where it is owned.</li>
+<li><b>Fakes over infrastructure.</b> A fake is owned by the boundary's owner and passes the same contract suite as the real thing.</li>
+<li><b>Rules are checked by a script</b>, not left to reviewers.</li>
+<li><b>Zones.</b> Run what a change can affect, worked out from the crate graph.</li>
+<li><b>Speed comes from design.</b> Run time is reported, never limited.</li>
+<li><b>Bugs earn tests only for rules that matter</b>, not for the input that broke.</li>
+</ul>
+<h2 id="s4">4. Four layers</h2>
+<figure id="fig-layers"><svg viewBox="0 0 760 300" role="img" aria-label="Four testing layers" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b5b5b"/></marker><marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a3b1b"/></marker><marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs><rect x="10" y="10" width="740" height="60" rx="4" fill="#dde6f0" stroke="#1f4e79" stroke-width="1.3"/><text x="24" y="35" font-size="15" text-anchor="start" fill="#1f4e79" font-weight="bold">1  PR gate</text><text x="24" y="56" font-size="12" text-anchor="start" fill="#5b5b5b" font-weight="normal">every PR, blocks merge</text><text x="210" y="44" font-size="13" text-anchor="start" fill="#1c1c1c" font-weight="normal">contracts with fakes, only touched crates</text><text x="738" y="44" font-size="12.5" text-anchor="end" fill="#1f4e79" font-weight="normal" font-style="italic">minutes</text><rect x="10" y="82" width="740" height="60" rx="4" fill="#dcebdc" stroke="#2e6b3a" stroke-width="1.3"/><text x="24" y="107" font-size="15" text-anchor="start" fill="#2e6b3a" font-weight="bold">2  Nightly</text><text x="24" y="128" font-size="12" text-anchor="start" fill="#5b5b5b" font-weight="normal">scheduled GitHub job</text><text x="210" y="116" font-size="13" text-anchor="start" fill="#1c1c1c" font-weight="normal">big property runs, fuzz, chaos, crash, sanitizers, mutants, benches</text><text x="738" y="116" font-size="12.5" text-anchor="end" fill="#2e6b3a" font-weight="normal" font-style="italic">hours, off the gate</text><rect x="10" y="154" width="740" height="60" rx="4" fill="#f3ead2" stroke="#7a5a12" stroke-width="1.3"/><text x="24" y="179" font-size="15" text-anchor="start" fill="#7a5a12" font-weight="bold">3  Release</text><text x="24" y="200" font-size="12" text-anchor="start" fill="#5b5b5b" font-weight="normal">each release PR</text><text x="210" y="188" font-size="13" text-anchor="start" fill="#1c1c1c" font-weight="normal">real binaries on 3 OSes, e2e, soaks, installers, conformance</text><text x="738" y="188" font-size="12.5" text-anchor="end" fill="#7a5a12" font-weight="normal" font-style="italic">hours, blocks release</text><rect x="10" y="226" width="740" height="60" rx="4" fill="#f3f1eb" stroke="#5b5b5b" stroke-width="1.3"/><text x="24" y="251" font-size="15" text-anchor="start" fill="#5b5b5b" font-weight="bold">4  In use</text><text x="24" y="272" font-size="12" text-anchor="start" fill="#5b5b5b" font-weight="normal">always</text><text x="210" y="260" font-size="13" text-anchor="start" fill="#1c1c1c" font-weight="normal">crash reports, dogfooding, bug reports</text><text x="738" y="260" font-size="12.5" text-anchor="end" fill="#5b5b5b" font-weight="normal" font-style="italic">feeds new rules</text></svg><figcaption><b>Figure 2.</b> Each layer catches what the one before can't see. Only layer 1 blocks merging.</figcaption></figure>
+<div class="note"><b>The devbox is for manual testing only.</b> No layer runs on it. Layers 1 to 3 run on GitHub Actions; the devbox stays free for people trying things by hand.</div>
+<ul>
+<li><b>Layer 1, the PR gate.</b> Contract tests with fakes, for the crates a change touches, plus clippy and fmt, on GitHub CI (Linux and Windows). Windows runs it too; macOS moves to layer 3 unless a change touches platform code.</li>
+<li><b>Layer 2, nightly.</b> A scheduled GitHub Actions job, not the devbox. Everything the fifteen testing tracks built, each suite with a fixed time slice per night: high-count property tests, fuzzing, chaos, crash-kill, sanitizers, loom and shuttle models, mutation testing, benches against baselines. A failure opens an issue and blocks the next release, not merges.</li>
+<li><b>Layer 3, release.</b> Real binaries on all three operating systems: a small set of end-to-end scenarios, the 1,000-agent and 6-hour soaks, installers, and client conformance.</li>
+<li><b>Layer 4, in use.</b> Crash reports, dogfooding and bug reports. What escapes becomes a new rule test only if it broke a rule that matters (§10).</li>
+</ul>
+
+<h2 id="s5">5. Contracts per crate</h2>
+<p>A contract is what a caller relies on. In 0.6 every crate already has a clear owner and a clear interface.</p>
+<table><thead><tr><th>Crate</th><th>Contract</th><th>Test style</th></tr></thead><tbody>
+<tr><td>kernel</td><td>mailbox limits, admission, park and wake, supervision restarts</td><td>rules with a paused clock</td></tr>
+<tr><td>store</td><td>append, read, flush, recover; the chain verifies</td><td>model test against an in-memory reference</td></tr>
+<tr><td>wire</td><td>encode then decode gives the same envelope; dedupe and ordering</td><td>round-trip properties at low case counts</td></tr>
+<tr><td>identity, warden</td><td>which grants pass and which are refused, with which code</td><td>tables of cases, one parametrised test</td></tr>
+<tr><td>statetree, gateway</td><td>the replica equals the server's state; first answer wins</td><td>fake store and mem transport</td></tr>
+<tr><td>backends</td><td>a recorded agent stream in, events out</td><td>fixture files</td></tr>
+<tr><td>services-gen</td><td>schema in, code or a diagnostic out</td><td>small example schemas with expected output</td></tr>
+<tr><td>config, errors, trace</td><td>what a file parses to; every code unique and rendered</td><td>examples</td></tr>
+</tbody></table>
+<p class="tcap"><b>Table 2.</b> What layer 1 tests in each 0.6 crate.</p>
+<p>Assert on outcomes, never on which internal function was called. Test each thing once, in the crate that owns it; other crates trust those tests.</p>
+
+<h2 id="s6">6. Fakes</h2>
+<p>A fake is a small working version of a boundary, in memory. Each lives in the crate that owns the boundary, behind a <code>testing</code> feature, named <code>fake_&lt;thing&gt;</code>:</p>
+<ul>
+<li><code>fake_log_store</code>, <code>fake_blob_store</code> in store; the mem transport already exists in wire;</li>
+<li><code>fake_backend</code> in the backend contract: a scripted agent in process, replacing the fake-Claude subprocess;</li>
+<li>a paused clock (tokio's) instead of sleeps; a temporary directory for files.</li>
+</ul>
+<figure id="fig-fakes"><svg viewBox="0 0 760 290" role="img" aria-label="A fake owned by its crate and checked by the same contract suite as the real thing" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b5b5b"/></marker><marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a3b1b"/></marker><marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs><rect x="260" y="10" width="240" height="60" rx="4" fill="#dde6f0" stroke="#1f4e79" stroke-width="1.2"/><text x="380.0" y="36.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">LogStore contract suite</text><text x="380.0" y="53.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">written once, in server/store</text><path d="M330,70 C300,100 220,105 190,128" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#ab)"/><path d="M430,70 C460,100 540,105 570,128" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#ab)"/><rect x="80" y="130" width="220" height="58" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="190.0" y="155.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">Real LogStore</text><text x="190.0" y="172.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">files, fsync, recovery</text><rect x="460" y="130" width="220" height="58" rx="4" fill="#dcebdc" stroke="#2e6b3a" stroke-width="1.2"/><text x="570.0" y="155.0" font-size="14" text-anchor="middle" fill="#1c1c1c" font-weight="bold">fake_log_store()</text><text x="570.0" y="172.0" font-size="12" text-anchor="middle" fill="#5b5b5b" font-weight="normal">in memory, same rules</text><text x="380" y="165" font-size="12.5" text-anchor="middle" fill="#5b5b5b" font-weight="normal" font-style="italic">both must pass</text><path d="M570,188 C570,215 520,222 470,232" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><path d="M570,188 C570,215 620,222 660,232" fill="none" stroke="#5b5b5b" stroke-width="1.3" marker-end="url(#a)"/><rect x="330" y="234" width="180" height="46" rx="4" fill="#f3f1eb" stroke="#bdb8ad" stroke-width="1.2"/><text x="420.0" y="261.5" font-size="13" text-anchor="middle" fill="#1c1c1c" font-weight="bold">statetree tests</text><rect x="560" y="234" width="180" height="46" rx="4" fill="#f3f1eb" stroke="#bdb8ad" stroke-width="1.2"/><text x="650.0" y="261.5" font-size="13" text-anchor="middle" fill="#1c1c1c" font-weight="bold">gateway tests</text><text x="150" y="258" font-size="12.5" text-anchor="middle" fill="#5b5b5b" font-weight="normal" font-style="italic">other crates use the fake,</text><text x="150" y="275" font-size="12.5" text-anchor="middle" fill="#5b5b5b" font-weight="normal" font-style="italic">and trust it because of the suite</text></svg><figcaption><b>Figure 3.</b> A fake is trusted because it passes the same contract suite as the real implementation.</figcaption></figure>
+<p>Each contract suite is written once and run against both the real implementation and the fake. That keeps fakes honest, and it is the same pattern as the client conformance suite in the parity proposal.</p>
+
+<h2 id="s7">7. Rules the gate enforces</h2>
+<p>A small check in CI rejects layer-1 tests that:</p>
+<ul>
+<li>sleep (<code>std::thread::sleep</code>, <code>tokio::time::sleep</code> without a paused clock);</li>
+<li>open a real network socket other than loopback, or spawn a real agent CLI;</li>
+<li>use snapshot files;</li>
+<li>run a property test above a low case count (high counts are a layer-2 setting through an environment variable).</li>
+</ul>
+<p>No per-test timeouts and no time budgets. Run time is reported for each crate, never checked; a slow test is at the wrong layer.</p>
+
+<h2 id="s8">8. Zones</h2>
+<p>Each crate is a zone. <code>cargo metadata</code> already knows the dependency graph, so a change runs the tests of the crates it touches and the crates that depend on them. Docs-only changes run nothing; changes to CI run everything. CI uses this selection instead of <code>--workspace</code>.</p>
+<figure id="fig-zones"><svg viewBox="0 0 760 312" role="img" aria-label="Zone selection from the crate graph" xmlns="http://www.w3.org/2000/svg"><defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5b5b5b"/></marker><marker id="aw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9a3b1b"/></marker><marker id="ab" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1f4e79"/></marker></defs><line x1="60" y1="60" x2="140" y2="120" stroke="#bdb8ad" stroke-width="1.4"/><line x1="220" y1="60" x2="140" y2="120" stroke="#bdb8ad" stroke-width="1.4"/><line x1="140" y1="160" x2="220" y2="220" stroke="#9a3b1b" stroke-width="1.4"/><line x1="220" y1="260" x2="380" y2="220" stroke="#9a3b1b" stroke-width="1.4"/><line x1="380" y1="60" x2="380" y2="220" stroke="#bdb8ad" stroke-width="1.4"/><line x1="540" y1="60" x2="540" y2="120" stroke="#bdb8ad" stroke-width="1.4"/><line x1="540" y1="160" x2="540" y2="220" stroke="#bdb8ad" stroke-width="1.4"/><line x1="380" y1="260" x2="540" y2="220" stroke="#9a3b1b" stroke-width="1.4"/><line x1="700" y1="160" x2="540" y2="220" stroke="#bdb8ad" stroke-width="1.4"/><line x1="700" y1="60" x2="700" y2="120" stroke="#bdb8ad" stroke-width="1.4"/><line x1="220" y1="60" x2="220" y2="220" stroke="#bdb8ad" stroke-width="1.4"/><rect x="2" y="20" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="60.0" y="44.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">errors</text><rect x="162" y="20" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="220.0" y="44.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">kernel</text><rect x="322" y="20" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="380.0" y="44.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">wire</text><rect x="482" y="20" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="540.0" y="44.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">identity</text><rect x="642" y="20" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="700.0" y="44.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">config</text><rect x="82" y="120" width="116" height="40" rx="4" fill="#9a3b1b" stroke="#9a3b1b" stroke-width="1.2"/><text x="140.0" y="144.5" font-size="13" text-anchor="middle" fill="#fff" font-weight="bold">store</text><rect x="482" y="120" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="540.0" y="144.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">warden</text><rect x="642" y="120" width="116" height="40" rx="4" fill="#ffffff" stroke="#bdb8ad" stroke-width="1.2"/><text x="700.0" y="144.5" font-size="13" text-anchor="middle" fill="#5b5b5b" font-weight="bold">backends</text><rect x="162" y="220" width="116" height="40" rx="4" fill="#f6e1d8" stroke="#9a3b1b" stroke-width="1.2"/><text x="220.0" y="244.5" font-size="13" text-anchor="middle" fill="#1c1c1c" font-weight="bold">statetree</text><rect x="322" y="220" width="116" height="40" rx="4" fill="#f6e1d8" stroke="#9a3b1b" stroke-width="1.2"/><text x="380.0" y="244.5" font-size="13" text-anchor="middle" fill="#1c1c1c" font-weight="bold">gateway</text><rect x="482" y="220" width="116" height="40" rx="4" fill="#f6e1d8" stroke="#9a3b1b" stroke-width="1.2"/><text x="540.0" y="244.5" font-size="13" text-anchor="middle" fill="#1c1c1c" font-weight="bold">server</text><text x="20" y="300" font-size="13" text-anchor="start" fill="#5b5b5b" font-weight="normal" font-style="italic">Change in store: test store and the crates that depend on it (red). The other 7 crates are skipped.</text></svg><figcaption><b>Figure 4.</b> Zone selection from the crate graph. Simplified; the real graph has more crates.</figcaption></figure>
+
+<h2 id="s9">9. What never gets a test</h2>
+<table><thead><tr><th>Never test</th><th>Instead</th></tr></thead><tbody>
+<tr><td>TUI layout, colours, exact copy, screen snapshots</td><td>look at it; screenshots in PRs</td></tr>
+<tr><td>Multi-step flows through the whole app</td><td>a few release-layer scenarios</td></tr>
+<tr><td>Generated code, types, trivial getters</td><td>the compiler</td></tr>
+<tr><td>Third-party crates</td><td>pin the version</td></tr>
+<tr><td>Config files and workflows</td><td>schema checks and linters</td></tr>
+<tr><td>Agent or model behaviour</td><td>evals, a separate track</td></tr>
+<tr><td>Performance by timing</td><td>count operations in layer 1; benches in layer 2</td></tr>
+</tbody></table>
+<p class="tcap"><b>Table 3.</b> What layer 1 never tests.</p>
+
+<h2 id="s10">10. Bug fixes</h2>
+<p>A fixed bug gets a test only when it broke a rule that matters (permissions or isolation, lost or corrupted data, an API or error contract a caller relies on, a core rule) and no test guards that rule yet. The test is written for the rule, not for the input that broke it. Most fixes need no new test.</p>
+
+<h2 id="s11">11. Where today's tests go</h2>
+<table><thead><tr><th>Today</th><th>Goes to</th></tr></thead><tbody>
+<tr><td>0.5 <code>h7-server</code> scenario tests</td><td>stay as they are while 0.5 is maintained; not carried into 0.6</td></tr>
+<tr><td>0.6 unit and contract tests from the plans</td><td>layer 1, after a pass that removes sleeps and reproducers</td></tr>
+<tr><td>The fifteen 0.6 testing tracks</td><td>layer 2, nightly</td></tr>
+<tr><td><code>tests/e2e-06</code></td><td>layer 3</td></tr>
+<tr><td>Benches and baselines</td><td>layer 2, failing on regressions over the alarm</td></tr>
+<tr><td>TUI <code>snap</code> job</td><td>removed, or layer 3 if kept</td></tr>
+<tr><td>macOS jobs</td><td>layer 3, plus layer 1 when platform code changes</td></tr>
+</tbody></table>
+<p class="tcap"><b>Table 4.</b> A first sorting of what exists.</p>
+
+<h2 id="s12">12. Costs and risks</h2>
+<ul>
+<li><b>Deleting tests feels unsafe.</b> Nothing heavy is deleted; it moves to nightly or release. What is deleted is reproducers and duplicate scenario coverage.</li>
+<li><b>Fakes can drift from the real thing.</b> The shared contract suite is the guard; a fake without one is not allowed.</li>
+<li><b>Nightly failures get ignored.</b> Rule: a red nightly opens an issue and blocks the next release until it is fixed or explained.</li>
+<li><b>GitHub minutes.</b> With the devbox out, nightly suites cost runner time. Each suite gets a fixed slice (for example 20 minutes of fuzzing per target) and rotates targets across nights instead of running everything every night.</li>
+<li><b>Work in flight.</b> About 100 open 0.6 PRs were written to the current style. Changing the gate mid-build needs a cut-over, not a rewrite of every PR.</li>
+</ul>
+
+<h2 id="s13">13. Decisions</h2>
+<ol>
+<li>Slim and rewrite 0.6's existing tests in place, not from scratch.</li>
+<li>The fifteen testing tracks stopped on 26 December; their open PRs are merged once heavy parts are marked nightly, or folded into the slimming PRs.</li>
+<li>Layer 1 runs Linux and Windows; macOS is layer 3.</li>
+<li>Any red nightly blocks the next release until fixed or explained.</li>
+<li>The 0.5 suite stays as it is until 0.6 replaces it.</li>
+</ol>
+
+<h2 id="s14">14. How it would be built</h2>
+<p>In progress:</p>
+<ol>
+<li>Write <code>docs/contributing/testing.md</code> for H7 first: layers, contracts, fakes, the never-test list, the bug-fix rule.</li>
+<li>Zone selection from <code>cargo metadata</code>, used by CI.</li>
+<li>The rule check (sleeps, sockets, snapshots, case counts).</li>
+<li>Fakes and their contract suites in each crate.</li>
+<li>A scheduled GitHub Actions job that runs layer 2 in time slices and opens issues.</li>
+<li>A release job for layer 3.</li>
+<li>A pass over 0.6's tests: move heavy ones to nightly, drop reproducers, replace sleeps with a paused clock.</li>
+</ol>
+</body>
+</html>
