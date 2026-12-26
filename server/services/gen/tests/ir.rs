@@ -320,12 +320,21 @@ fn prose_line_breaks_become_newlines() {
              [events.e]\n{doc}\nvisibility = \"replicated\"\n\
              [remotes.r]\n{doc}\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\n\
              [nodes.N]\n{doc}\npath = \"t/x\"\nvisibility = \"replicated\"\n\
+             [nodes.N.props]\np = {{ n = 1, type = \"string\", visibility = \"replicated\", {doc} }}\n\
              [errors.gone]\n{doc}\nmessage = \"a{sep}b\"\nnext = \"a{sep}b\"\n"
         );
-        let ir = ir::lower(&[load::parse_str("t.toml", &text).unwrap()]).unwrap();
+        let shared_text =
+            format!("[errors.shared]\n{doc}\nmessage = \"a{sep}b\"\nnext = \"a{sep}b\"\n");
+        let ir = ir::lower(&[
+            load::parse_str("t.toml", &text).unwrap(),
+            load::parse_str("shared.toml", &shared_text).unwrap(),
+        ])
+        .unwrap();
         let s = ir.service("t").unwrap();
         let a = s.message("A").unwrap();
         let gone = ir.error("h7/gone").unwrap();
+        let shared = ir.error("h7/shared").unwrap();
+        let prop = &s.message("NNode").unwrap().fields[0];
         let prose = [
             ("service", &s.doc),
             ("type", &a.doc),
@@ -338,6 +347,10 @@ fn prose_line_breaks_become_newlines() {
             ("error doc", &gone.doc),
             ("error message", &gone.message),
             ("error next", &gone.next),
+            ("node prop", &prop.doc),
+            ("shared error doc", &shared.doc),
+            ("shared error message", &shared.message),
+            ("shared error next", &shared.next),
         ];
         for (what, text) in prose {
             assert_eq!(text, "a\nb", "{what} doc written with {sep}");
