@@ -1469,6 +1469,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-services-api"
+version = "0.5.0"
+dependencies = [
+ "futures-core",
+ "h7-errors",
+ "h7-services-gen",
+ "h7-services-gen-sample",
+ "heck",
+ "miette",
+ "mlua",
+ "prost",
+ "prost-reflect",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "h7-services-gen"
 version = "0.5.0"
 dependencies = [
@@ -1538,6 +1555,15 @@ dependencies = [
  "tantivy",
  "tempfile",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "h7-test-support"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "tempfile",
  "tokio",
 ]
 

@@ -229,6 +229,22 @@ Linux, Windows and macOS, the `tests/e2e-06` scenarios, the soaks, the
 installers and client conformance. How releases work is in
 [RELEASING.md](../../RELEASING.md).
 
+## Regenerated files
+
+Some committed files are written by tools, never by hand:
+`server/services/schema/fields.lock` and `schema.json`, the `H7_BLESS`
+fixtures (`server/kernel/tests/golden`, `server/wire/tests/golden`,
+`server/services/gen/tests/golden`, the sample schema's `fields.lock`)
+and `sdk/ts/src/gen`. Nobody regenerates them locally. Push the change,
+then add the `regen` label to the pull request. The `regen` workflow
+(`.github/workflows/regen.yml`) reruns the generators on the branch,
+commits only those files back, removes the label and comments the
+result; `ci` then reruns on the new commit. To start it by hand:
+
+```
+gh workflow run regen.yml -R hkfe/h7 --ref core-0.6 -f pr=N
+```
+
 ## Reviewer checklist
 
 - Each new test checks one behaviour of a contract and is named after it.
