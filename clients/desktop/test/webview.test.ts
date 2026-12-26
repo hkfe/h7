@@ -606,7 +606,7 @@ if (process.platform === "darwin") {
           list.scrollTop = 200
           return {
             head: over(all(".agents-head > :not(div), .agents-head button")),
-            ticks: over(all(".time-axis > span")),
+            ticks: over([...all(".time-axis > span"), ...all(".time-days > *")].filter((e) => getComputedStyle(e).visibility !== "hidden")),
             out: all(".time-bar > i").filter((bar) => r(bar).left < axis.left - 0.5 || r(bar).right > axis.right + 0.5 || r(bar).width < 2.9).length,
             half: r($(".time-bar")).width >= r($(".agents-page")).width / 2,
             stays: list.scrollTop > 0 && r($(".time-axis")).top === axis.top,
@@ -635,46 +635,39 @@ if (process.platform === "darwin") {
       return opened
     }
 
-    test("the labels of the axis stand clear of each other and of the end in every window, and each cut gap is there to point at", async () => {
+    test("the times over it stand clear of each other, of the day and of now, in every window and range", async () => {
       const H = 60 * M
-      const cases: Record<string, [from: number, to?: number][]> = {
-        live: [[87 * M]],
-        over: [[87 * M, 0]],
-        gaps: [[300 * M, 290 * M], [95 * M, 88 * M], [8 * M]],
-        far: [[3 * H, 3 * H - M], [M, 0]],
-        late: [[6 * H, 5 * H], [2 * M]],
-      }
       for (const width of [1440, 1200, 1000, 760, 640]) {
-        for (const [name, agents] of Object.entries(cases)) {
+        for (const agents of [[[87 * M]], [[30 * H, 29 * H], [5 * H, 0]]] as [number, number?][][]) {
           const { page, get } = await timed(width, agents)
-          const seen = await get(`(() => {
-            const r = (e) => e.getBoundingClientRect()
-            const labels = [...document.querySelectorAll(".time-axis > span")].filter((e) => e.getClientRects().length > 0).sort((a, b) => r(a).left - r(b).left)
-            return {
-              ended: labels.at(-1).className,
-              touch: labels.slice(1).filter((e, i) => r(e).left - r(labels[i]).right < 3).map((e) => e.textContent),
-              breaks: [...document.querySelectorAll(".time-axis > .time-break")].map((e) => document.elementFromPoint((r(e).left + r(e).right) / 2, (r(e).top + r(e).bottom) / 2) === e),
-            }
-          })()`)
-          expect([width, name, seen]).toEqual([width, name, { ended: "time-end", touch: [], breaks: agents.slice(1).map(() => true) }])
+          for (const range of [0, 1, 2, 3]) {
+            await get(`press(document.querySelectorAll(".agents-ranges button")[${range}])`)
+            const touch = await get(`(() => {
+              const r = (e) => e.getBoundingClientRect()
+              const labels = [...document.querySelectorAll(".time-days > *, .time-axis > span")].filter((e) => e.getClientRects().length > 0 && getComputedStyle(e).visibility !== "hidden").sort((a, b) => r(a).left - r(b).left)
+              return labels.length < 5 ? "too few" : labels.slice(1).filter((e, i) => r(e).left < r(labels[i]).right - 0.5).map((e) => e.textContent)
+            })()`)
+            expect([width, range, touch]).toEqual([width, range, []])
+          }
           page.close()
         }
       }
       view = undefined
     }, 60_000)
 
-    test("a cut gap says its length in every row too, and a press on it is the row's", async () => {
-      const { get, until } = await timed(1200, [[300 * M, 290 * M], [95 * M, 88 * M], [8 * M]])
-      const at = (row: number, gap: number) => `(() => {
-        const r = document.querySelectorAll(".agents-row")[${row}].querySelectorAll(".time-gap")[${gap}].getBoundingClientRect()
-        return document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2)
-      })()`
-      for (const row of [0, 1, 2]) {
-        expect([await get(`${at(row, 0)}.title`), await get(`${at(row, 1)}.title`)]).toEqual(["3h 15m in which no agent ran", "1h 20m in which no agent ran"])
-      }
-      await get(`press(${at(1, 0)})`)
-      await until(`!$(".agents-page")`)
-      expect(await get(`document.body.textContent.includes("agent 1")`)).toBe(true)
+    test("sideways the wheel goes through the day, up and down it does not", async () => {
+      const { get } = await timed(1200, [[300 * M, 290 * M], [20 * M, 0]])
+      await get(`press(document.querySelectorAll(".agents-ranges button")[1])`)
+      const rows = () => get(`[...document.querySelectorAll(".agents-row .swarm-name")].map((e) => e.textContent.trim())`)
+      const wheel = (deltaX: number, deltaY: number) => get(`$(".agents-rows").dispatchEvent(new WheelEvent("wheel", { deltaX: ${deltaX}, deltaY: ${deltaY}, bubbles: true, cancelable: true }))`)
+      expect(await rows()).toEqual(["agent 1"])
+      // Not cancelled: the rows scroll.
+      expect(await wheel(3, -90)).toBe(true)
+      expect(await rows()).toEqual(["agent 1"])
+      expect(await wheel(-90_000, 0)).toBe(false)
+      expect(await rows()).toEqual(["agent 0"])
+      await wheel(90_000, 0)
+      expect([await rows(), await get(`$(".time-step:last-child").disabled`)]).toEqual([["agent 1"], true])
     })
 
     test("a closed swarm's bar has the look of what is in it: at work though its first is done, and marked while one waits", async () => {

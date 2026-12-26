@@ -107,11 +107,13 @@ The button with two corners shows all of them as a table in the chat's place, to
 filter and to sort by a column; `esc` or its close button goes back, and from
 an agent opened there `esc` goes back to where it was opened, as it was left.
 "Timeline" there shows the same rows by when each began, with a bar for when it
-ran: an outline still works, a filled orange one waits for you. A closed
-swarm's bar covers all that is in it, with an orange diamond at its end while
-one of them waits for you, and a long time in which none ran is cut out of the
-line, with its length on hover. The brightest times are those of the swarms and
-of the one in each that took longest.
+ran, under the time of day: the last 15 minutes, 1, 6 or 24 hours. The arrows
+beside the date, or the wheel sideways, go to what ran before and after, past
+the time in which none did; only those that ran in what is shown have a row. An
+outline still works, a filled orange one waits for you. A closed swarm's bar
+covers all that is in it, with an orange diamond at its end while one of them
+waits for you. The brightest times are those of the swarms and of the one in
+each that took longest.
 
 In a window narrower than 1,100 pixels (830 while the left sidebar is hidden)
 the sidebar opens over the chat, with the button "Agents" in the top bar, which

@@ -7,7 +7,7 @@ import { createEffect, createMemo, createSignal, For, on, onMount, Show } from "
 
 import type { App } from "../state/app"
 import { type AgentRow, type Column, type Filter, type Sort, tableOf } from "../state/swarm"
-import { type Timeline, timelineOf, type TimeRow } from "../state/timeline"
+import { daysOf, type Range, RANGES, type Timeline, timelineOf, timeOf, type TimeRow } from "../state/timeline"
 import { count } from "../view/words"
 import { amount, noteOf, span } from "./agent_words"
 import { Icon } from "./marks"
@@ -34,6 +34,9 @@ export interface PageKept {
   view: (typeof VIEWS)[number][0]
   filter: Filter
   sort: Sort
+  /** How much of the day the timeline shows, once they chose, and where it ends; else it follows the agents. */
+  range?: Range
+  end?: number
   /** What they opened and closed. */
   chosen: ReadonlyMap<string, boolean>
   /** The row the keys were on, and where it stood. */
@@ -76,6 +79,8 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
   const [view, setView] = createSignal(kept.view)
   const [filter, setFilter] = createSignal(kept.filter)
   const [sort, setSort] = createSignal(kept.sort)
+  const [range, setRange] = createSignal(kept.range)
+  const [end, setEnd] = createSignal(kept.end)
   const [chosen, setChosen] = createSignal(kept.chosen)
   const inList = () => list?.contains(document.activeElement) ?? false
   let wasInList = false
@@ -83,7 +88,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
     // Before the rows move: one that moves or goes loses the focus.
     wasInList = inList()
     const options = { filter: filter(), chosen: chosen(), past: past() }
-    return view() === "time" ? timelineOf(agents(), { ...options, now: now() }) : tableOf(agents(), { ...options, sort: sort() })
+    return view() === "time" ? timelineOf(agents(), { ...options, now: now(), range: range(), end: end() }) : tableOf(agents(), { ...options, sort: sort() })
   })
   /** While it shows, each row has its bar. */
   const timed = () => (view() === "time" ? (table() as Timeline) : undefined)
@@ -95,7 +100,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
   const toStop = (preventScroll = false) => list.querySelector<HTMLElement>('[data-row][tabindex="0"]')?.focus({ preventScroll })
   createEffect(() => {
     const at = keys().indexOf(cursor() ?? "")
-    Object.assign(kept, { view: view(), filter: filter(), sort: sort(), chosen: chosen(), cursor: cursor(), ...(at < 0 ? {} : { place: at }) })
+    Object.assign(kept, { view: view(), filter: filter(), sort: sort(), range: range(), end: end(), chosen: chosen(), cursor: cursor(), ...(at < 0 ? {} : { place: at }) })
   })
   // The user may have scrolled away from it.
   createEffect(on(table, () => wasInList && !inList() && toStop(true)))
@@ -146,6 +151,22 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
     else if (first) list.scrollTop += first.getBoundingClientRect().top - top
     came = { from, at: list.scrollTop, cursor: cursor() }
   }
+  /** The timeline from here on ends at `end`, or goes on with the agents. */
+  const goTo = (end: number) => setEnd(end >= timed()!.last ? undefined : Math.max(end, timed()!.first))
+  /** Sideways the wheel goes through the day. */
+  const onWheel = (event: WheelEvent) => {
+    const line = timed()
+    if (!line || event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return
+    event.preventDefault()
+    const width = list.querySelector(".time-lines > div")?.clientWidth || list.clientWidth
+    goTo(line.to + (event.deltaX / width) * (line.to - line.from))
+  }
+  /** Why there are no rows. */
+  const none = () => {
+    const line = timed()
+    if (!line || line.earlier + line.later === 0) return FILTERS.find(([one]) => one === filter())![1]
+    return `None ran from ${timeOf(line.from)} to ${timeOf(line.to)}, ${daysOf(line.from, line.to)}`
+  }
   const press = (by: Column, down: boolean) => anew(() => setSort(sort().by === by ? { by, down: !sort().down } : { by, down }))
 
   /** By its key: the element stays while what it says changes. */
@@ -162,7 +183,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
         data-mark={line().mark}
         data-place={line().place}
         data-depth={Math.min(line().depth, DEEPEST) || undefined}
-        aria-label={timed() && rowWords(line() as TimeRow, timed()!.from)}
+        aria-label={timed() && rowWords(line() as TimeRow)}
         aria-level={line().depth + 1}
         aria-expanded={line().open}
         aria-current={agent().id === viewing() ? "true" : undefined}
@@ -211,7 +232,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
             </>
           }
         >
-          <TimeCells row={line() as TimeRow} note={note()} breaks={timed()?.breaks ?? []} />
+          <TimeCells row={line() as TimeRow} note={note()} />
         </Show>
       </div>
     )
@@ -240,6 +261,19 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
             )}
           </For>
         </div>
+        <Show when={timed()}>
+          {(line) => (
+            <div class="agents-ranges" role="group" aria-label="How much of the day" onKeyDown={barKeys}>
+              <For each={RANGES}>
+                {({ name }) => (
+                  <button type="button" aria-pressed={line().range === name} tabindex={line().range === name ? 0 : -1} onClick={() => setRange(name)}>
+                    {name}
+                  </button>
+                )}
+              </For>
+            </div>
+          )}
+        </Show>
         {/* Two parts: where there is no room for both, the second goes. */}
         <p class="agents-totals">
           <For each={[totals().tokens > 0 && `${amount(totals().tokens)} tokens`, totals().tools > 0 && count(totals().tools, "tool")].filter(Boolean)}>{(part, i) => <span>{i() > 0 ? ` · ${part}` : part}</span>}</For>
@@ -249,7 +283,7 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
         </button>
       </header>
       <Progress totals={totals()} />
-      <div class="agents-table" data-view={view()} role="treegrid" aria-label="Agents">
+      <div class="agents-table" data-view={view()} role="treegrid" aria-label="Agents" onWheel={onWheel}>
         <Show
           when={timed()}
           fallback={
@@ -266,12 +300,12 @@ export function AgentsPage(props: { app: App; kept: PageKept; opened: (id: strin
             </div>
           }
         >
-          {(line) => <TimeAxis line={line()} />}
+          {(line) => <TimeAxis line={line()} to={goTo} />}
         </Show>
         <div class="agents-rows" role="rowgroup" ref={list} onKeyDown={onKey} onScroll={() => (kept.top = list.scrollTop)}>
           <div class="agents-all" role="presentation">
             <Show when={timed()}>{(line) => <TimeLines line={line()} />}</Show>
-            <For each={keys()} fallback={<p class="agents-none">{FILTERS.find(([one]) => one === filter())![1]}</p>}>
+            <For each={keys()} fallback={<p class="agents-none">{none()}</p>}>
               {(key) => <Row key={key} />}
             </For>
           </div>

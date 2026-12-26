@@ -1,6 +1,6 @@
 /* The agents' page as a timeline (timeline.tsx); what it shares with the table is in swarm.css. The class names:
-   .agents-table[data-view="time"] > .time-head > .time-axis(span[data-beside] .time-end[data-live] .time-break)
-     .agents-rows > .agents-all > .time-lines(i .time-end[data-live] .time-break), .agents-row[data-mark] > .agents-name .time-bar[data-running][data-under][data-waits](i .time-gap) .agents-time[data-long] */
+   .agents-table[data-view="time"] > .time-head > .time-days(.time-step[data-back]) .time-axis(span[data-minor][data-late] .time-end)
+     .agents-rows > .agents-all > .time-lines(i .time-end[data-live]), .agents-row[data-mark] > .agents-name .time-bar[data-running][data-under][data-waits](i) .agents-time[data-long] */
 
 .agents-table[data-view="time"] :is(.agents-columns, .agents-row),
 .time-lines {
@@ -12,10 +12,7 @@
   visibility: hidden;
 }
 
-/* Its line is drawn, not a border: a break is a gap in it. Repeated, it goes on under the room of a scroll bar. */
 .time-head {
-  border: 0;
-  background: linear-gradient(var(--color-hair) 0 0) bottom / 100% 1px repeat-x;
   font-variant-numeric: tabular-nums;
 }
 
@@ -27,42 +24,62 @@
   white-space: nowrap;
 }
 
-/* As high as the axis: a break under one is still there to point at. */
 .time-axis > span {
   position: absolute;
   transform: translateX(-50%);
-  pointer-events: none;
-}
-
-.time-axis > [data-beside] {
-  transform: none;
 }
 
 .time-axis > .time-end {
   right: 0;
+  color: var(--color-t0);
   transform: none;
 }
 
-.time-axis > [data-live] {
+/* "now" stands there. */
+.time-axis > [data-late] {
+  visibility: hidden;
+}
+
+/* The day, and the way to those before and after it. */
+.time-days {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  color: var(--color-t0);
+  white-space: nowrap;
+}
+
+.time-step {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  place-items: center;
+}
+
+.time-step[data-back] {
+  transform: scaleX(-1);
+}
+
+.time-step:hover:enabled {
+  background: var(--color-faint);
   color: var(--color-t0);
 }
 
-.time-axis > .time-break {
-  position: absolute;
-  top: 0;
-  bottom: 0;
+.time-step:disabled {
+  opacity: 0.35;
 }
 
-/* The gap in the line, and a stroke at each end of it. */
-.time-axis > .time-break::before {
-  content: "";
-  position: absolute;
-  inset: auto 0 0;
-  height: 7px;
-  border: solid var(--color-t2);
-  border-width: 0 1px;
-  background: var(--color-bg);
-  transform: skewX(-20deg);
+/* The same room as the totals have in the table. */
+.agents-ranges {
+  display: flex;
+  gap: 4px;
+}
+
+.agents-ranges ~ .agents-totals {
+  display: none;
 }
 
 .agents-all {
@@ -93,10 +110,6 @@
   background: var(--color-hair);
 }
 
-.time-lines > div > .time-break {
-  background: repeating-linear-gradient(var(--color-t3) 0 2px, transparent 2px 6px) center / 1px 100% no-repeat;
-}
-
 .time-lines .time-end {
   right: 0;
 }
@@ -109,12 +122,6 @@
   position: relative;
   z-index: 1;
   align-self: stretch;
-}
-
-.time-gap {
-  position: absolute;
-  top: 0;
-  bottom: 0;
 }
 
 .time-bar > i {
@@ -183,6 +190,15 @@
 
 /* As narrow as in swarm.css. */
 @media (max-width: 720px), (min-width: 760px) and (max-width: 992px) {
+  .time-axis > [data-minor] {
+    display: none;
+  }
+
+  .time-days {
+    justify-content: flex-start;
+    gap: 0;
+  }
+
   .agents-head {
     flex-wrap: wrap;
     row-gap: 0;

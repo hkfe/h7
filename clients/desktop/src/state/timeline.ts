@@ -1,9 +1,8 @@
-// The agents' timeline: the rows of their table with when each ran, as
-// percents of a line that goes from the first start to the last end, or to
-// now while one is at work. Long gaps in which none ran are cut out of it.
+// The agents' timeline: the rows of their table with when each ran, on a
+// line that is a part of the day: the last 15 minutes to 24 hours, or as much
+// before. It is to scale, and only those that ran in it have a row.
 
 import type { Agent } from "../protocol"
-import { span } from "../ui/agent_words"
 import { type AgentRow, type Filter, tableOf, type Totals } from "./swarm"
 
 /** In percent of the line, 0 to 100, always inside it; one that took no time has no width. */
@@ -12,46 +11,61 @@ export interface Bar {
   width: number
   /** At work or waiting: it goes to now. */
   running: boolean
-  /** The time it stands for, cut gaps too: of a closed swarm the whole swarm's. */
+  /** The time it stands for, also what the line leaves out: of a closed swarm the whole swarm's. */
   ms: number
+  /** When that was. */
+  from: number
+  to: number
 }
 
 export interface TimeRow extends AgentRow {
   bar: Bar
+  /** It ran in what the line shows; else one under it did. */
+  inside: boolean
   /** It took longer than the others of its swarm. */
   longest: boolean
-  /** The first after a cut gap: how long that was. */
-  gap?: number
 }
 
 export interface Tick {
   /** In percent. */
   at: number
-  /** How long after the first start, `0:30`. */
+  /** The time of day, `14:30`; the date where a day begins. */
   label: string
-  /** Right behind a cut gap: the label begins at `at`, not to stand over the gap. */
-  beside?: true
+  /** A narrow window leaves it out. */
+  minor: boolean
 }
 
-/** Where a gap was cut out: from `at`, `width` wide, both in percent; it took `ms`. */
-export interface Break {
-  at: number
-  width: number
-  ms: number
-}
+const MINUTE = 60_000
+const HOUR = 60 * MINUTE
+
+/** How much of the day the line shows, and the minutes between two ticks. */
+export const RANGES = [
+  { name: "15m", ms: 15 * MINUTE, step: 3 },
+  { name: "1h", ms: HOUR, step: 10 },
+  { name: "6h", ms: 6 * HOUR, step: 60 },
+  { name: "24h", ms: 24 * HOUR, step: 240 },
+] as const
+export type Range = (typeof RANGES)[number]["name"]
 
 export interface Timeline {
   rows: TimeRow[]
   totals: Totals
+  range: Range
   ticks: Tick[]
-  breaks: Break[]
-  /** What stands at the end of the line: `now`, or how long it all took; empty without rows. */
-  end: string
-  /** When the line begins and ends; both 0 without rows. */
+  /** What the line shows; both 0 without agents. */
   from: number
   to: number
-  /** One is at work or waits: `to` is now. */
+  /** `to` is now, and one is at work or waits. */
   live: boolean
+  /** How many agents ran only before `from`, or only after `to`. */
+  earlier: number
+  later: number
+  /** Where the line would end a step before this one, or after: where agents ran. */
+  back: number
+  next: number
+  /** The first and the last end the line can have. */
+  first: number
+  last: number
 }
 
 /** When one ran, or a swarm. */
@@ -61,145 +75,33 @@ interface Ran {
   running: boolean
 }
 
-/** A part of the line that is drawn to scale. */
-interface Stretch {
-  from: number
-  to: number
-  /** Where it begins, in percent. */
-  left: number
-}
-
-const MINUTE = 60_000
-const HOUR = 60 * MINUTE
-const DAY = 24 * HOUR
-const STEPS = [
-  ...[1, 2, 5, 10, 15, 30].map((n) => n * 1000),
-  ...[1, 2, 5, 10, 15, 30].map((n) => n * MINUTE),
-  ...[1, 2, 3, 6, 12].map((n) => n * HOUR),
-  ...[1, 2, 3, 7].map((n) => n * DAY),
-]
-/** The least between two ticks, in percent: no more than 7 of them. */
-const APART = 12.5
-/** The narrowest the line gets, in pixels: beside the threads in a window of 760. In a wider one the labels have more room. */
-const NARROWEST = 253
-/** The least between two labels there. */
-const SPACE = 4
-/** A cut gap is so wide, in percent, and all of them together no more than `BREAKS`. */
-const BREAK = 5
-const BREAKS = 40
-
 const working = (agent: Agent) => agent.state === "running" || agent.state === "waiting"
 
 /** To the thousandth: a bar that did not move is not written again. */
 const percent = (n: number) => Math.round(Math.min(100, Math.max(0, n)) * 1000) / 1000
 
-/** The gaps longer than a fifth of the time worked are cut; what is between them is to scale. */
-function lineOf(ran: readonly Ran[]): { stretches: Stretch[]; breaks: Break[]; scale: number } {
-  const busy: Stretch[] = []
-  for (const { from, to } of ran.toSorted((a, b) => a.from - b.from)) {
-    const last = busy.at(-1)
-    if (last && from <= last.to) last.to = Math.max(last.to, to)
-    else busy.push({ from, to, left: 0 })
+const TIME = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" })
+const DAY = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" })
+
+/** The time of day as the user's system writes it: `14:30`, or `2:30pm`. */
+export const timeOf = (at: number) => TIME.format(at).replace(/[\s\u202f]+([AP]M)$/i, (_, half: string) => half.toLowerCase())
+/** The day, or both days: `26 Dec`, `25 – 26 Dec`. */
+export const daysOf = (from: number, to: number) => DAY.formatRange(from, to)
+
+/** Round times of the user's clock, also on a day that has 23 or 25 hours. */
+function ticksOf(from: number, to: number, step: number): Tick[] {
+  const ticks: Tick[] = []
+  const day = new Date(from)
+  const midnight = (n: number) => new Date(day.getFullYear(), day.getMonth(), day.getDate() + n)
+  for (let n = 0; midnight(n).getTime() <= to; n++) {
+    const start = midnight(n)
+    for (let minute = 0, i = 0; minute < 24 * 60; minute += step, i++) {
+      const at = new Date(start.getFullYear(), start.getMonth(), start.getDate(), 0, minute).getTime()
+      if (at < from || at > to || (ticks.length > 0 && percent(((at - from) / (to - from)) * 100) <= ticks.at(-1)!.at)) continue
+      ticks.push({ at: percent(((at - from) / (to - from)) * 100), label: minute === 0 ? DAY.format(at) : timeOf(at), minor: i % 2 === 1 })
+    }
   }
-  const worked = busy.reduce((sum, { from, to }) => sum + to - from, 0)
-  const stretches: Stretch[] = []
-  for (const one of busy) {
-    const last = stretches.at(-1)
-    // Where none took any time there is nothing to make room for.
-    if (last && (worked === 0 || one.from - last.to <= worked / 5)) last.to = one.to
-    else stretches.push(one)
-  }
-  const cuts = stretches.length - 1
-  const width = cuts > 0 ? Math.min(BREAK, BREAKS / cuts) : 0
-  const drawn = stretches.reduce((sum, { from, to }) => sum + to - from, 0)
-  const scale = drawn > 0 ? (100 - cuts * width) / drawn : 0
-  const breaks: Break[] = []
-  stretches.forEach((stretch, i) => {
-    const before = stretches[i - 1]
-    if (!before) return
-    const at = before.left + (before.to - before.from) * scale
-    stretch.left = at + width
-    breaks.push({ at: percent(at), width: percent(width), ms: stretch.from - before.to })
-  })
-  return { stretches, breaks, scale }
-}
-
-/** `0:30`, `1h`, `1h15m`, `2d`; steps of seconds hours after the start, behind a cut gap, are `3:00:30`. */
-function labelOf(ms: number, step: number): string {
-  if (ms < HOUR) return span(ms)
-  if (step < MINUTE) return `${Math.floor(ms / HOUR)}:${span(ms % HOUR).padStart(5, "0")}`
-  // Over a day `span` leaves the minutes out.
-  const minutes = ms >= DAY ? Math.floor((ms % HOUR) / MINUTE) : 0
-  return span(ms).replace(/ 0[hm]$/, "").replace(" ", "") + (minutes ? `${minutes}m` : "")
-}
-
-/** What pixels are of the narrowest line, in percent. */
-const ofNarrowest = (pixels: number) => (pixels / NARROWEST) * 100
-
-/** How wide a label is in the narrowest line, in percent: its figures are all of one width. */
-const widthOf = (label: string) => ofNarrowest([...label].reduce((sum, letter) => sum + (letter === "m" || letter === "w" ? 10.6 : /[:, ]/.test(letter) ? 3.6 : 7.2), 0))
-
-/** Whether two labels, `a` before `b`, are clear of each other. */
-function clear(a: Tick, b: Tick): boolean {
-  const end = a.at + widthOf(a.label) / (a.beside ? 1 : 2)
-  const start = b.at - (b.beside ? 0 : widthOf(b.label) / 2)
-  return b.at - a.at >= APART - 0.001 && start - end >= ofNarrowest(SPACE)
-}
-
-/** How far a label may go beside that of the end, in percent. */
-const roomBy = (end: string) => 100 - Math.max(widthOf(end), widthOf("now")) - ofNarrowest(SPACE)
-
-/** Round times after the first start, as many as there is room for, and what stands at the end. */
-function axisOf(stretches: readonly Stretch[], scale: number, live: boolean): { ticks: Tick[]; end: string } {
-  const start = stretches[0]?.from
-  if (start === undefined) return { ticks: [], end: "" }
-  const total = stretches.at(-1)!.to - start
-  if (scale === 0) return { ticks: [{ at: 0, label: labelOf(0, MINUTE) }], end: live ? "now" : labelOf(total, MINUTE) }
-  /** Those of one stretch. */
-  const round = ({ from, to, left }: Stretch, step: number): Tick[] => {
-    const ticks: Tick[] = []
-    for (let ms = Math.ceil((from - start) / step) * step; start + ms <= to; ms += step) ticks.push({ at: left + (start + ms - from) * scale, label: labelOf(ms, step) })
-    return ticks
-  }
-  const week = 7 * DAY
-  const steps = [...STEPS.filter((step) => step * scale >= APART), week * Math.ceil(APART / scale / week)]
-  // One at which every other tick would have to go leaves uneven steps.
-  const even = (one: Stretch, step: number) => round(one, step).every((tick, i, all) => i === 0 || tick.at + widthOf(tick.label) / 2 > roomBy("now") || clear(all[i - 1]!, tick))
-  const step = steps.find((step) => stretches.every((one) => even(one, step))) ?? steps.at(-1)!
-
-  const upTo = (end: string): Tick[] => {
-    const room = roomBy(end)
-    const ticks: Tick[] = []
-    /** How many the stretch before has. */
-    let before = 0
-    stretches.forEach((stretch, i) => {
-      const { from, left } = stretch
-      let own = 0
-      const put = (tick: Tick) => {
-        const width = widthOf(tick.label)
-        const beside = i > 0 && tick.at - left < width / 2
-        const one: Tick = { at: percent(tick.at), label: tick.label, ...(beside ? { beside } : {}) }
-        if (one.at + (beside ? width : width / 2) > room) return
-        const fits = (last: Tick | undefined) => !last || clear(last, one)
-        // Behind a cut gap the time is another: that says more than one more tick before it.
-        if (own === 0 && before > 1 && !fits(ticks.at(-1)) && fits(ticks.at(-2))) ticks.pop()
-        if (!fits(ticks.at(-1))) return
-        ticks.push(one)
-        own++
-      }
-      round(stretch, step).forEach(put)
-      // No round time in it, or no room at it: when it began.
-      if (own === 0 && i > 0) put({ at: left, label: labelOf(from - start, step) })
-      before = own
-    })
-    return ticks
-  }
-  const long = labelOf(total, step)
-  const end = live ? "now" : long
-  const ticks = upTo(end)
-  // Where nothing behind the last gap has a time, the end says that hours went by.
-  if (!live || stretches.length === 1 || ticks.at(-1)!.at >= stretches.at(-1)!.left - 0.001) return { ticks, end }
-  return { ticks: upTo(`now, ${long}`), end: `now, ${long}` }
+  return ticks
 }
 
 /** Of each open swarm, and of those of the main agent, the one that took longest, where one did. */
@@ -221,21 +123,26 @@ function longestOf(rows: readonly { depth: number; key: string; bar: Bar }[]): S
   return longest
 }
 
-/** The rows as the table has them, but by when they began. The line stays the same as swarms open and close. */
+/** The rows as the table has them, but by when they began. Without `range` the shortest that has them all; without `end` it goes to the last that is known. */
 export function timelineOf(
   agents: readonly Agent[],
-  { filter = "all", chosen, past, now = Date.now() }: { filter?: Filter; chosen?: ReadonlyMap<string, boolean>; past?: ReadonlySet<string>; now?: number } = {},
+  { filter = "all", chosen, past, now = Date.now(), range, end }: { filter?: Filter; chosen?: ReadonlyMap<string, boolean>; past?: ReadonlySet<string>; now?: number; range?: Range; end?: number } = {},
 ): Timeline {
   const table = (chosen?: ReadonlyMap<string, boolean>) => tableOf(agents, { filter, sort: { by: "start", down: false }, chosen, past, now })
   const { rows, totals } = table(chosen)
   /** With every swarm open: a closed one covers what it hides. */
   const all = table(new Map(agents.map(({ id }) => [id, true]))).rows
-  const live = all.some(({ agent }) => working(agent))
+  const works = agents.some(working)
   // An end that is not known, or before the start, is no time at all.
   const endOf = (agent: Agent) => Math.max(agent.started_at, agent.ended_at ?? agent.started_at)
-  let to = live ? now : -Infinity
-  // What began or ended after now says that this clock is behind.
-  for (const { agent } of all) to = Math.max(to, endOf(agent))
+  // The line is the same for every filter. What began or ended after now says that this clock is behind.
+  const last = agents.reduce((last, agent) => Math.max(last, endOf(agent)), works ? now : -Infinity)
+  const start = agents.reduce((first, agent) => Math.min(first, agent.started_at), Infinity)
+  const { name, ms, step } = (range ? RANGES.find((one) => one.name === range) : RANGES.find((one) => one.ms >= last - start)) ?? RANGES.at(-1)!
+  const first = Math.min(start + ms, last)
+  const to = Math.min(Math.max(end ?? last, first), last)
+  const from = to - ms
+  if (agents.length === 0) return { rows: [], totals, range: name, ticks: [], from: 0, to: 0, live: false, earlier: 0, later: 0, back: 0, next: 0, first: 0, last: 0 }
 
   const own = new Map<string, Ran>()
   const whole = new Map<string, Ran>()
@@ -243,7 +150,7 @@ export function timelineOf(
   const under: (Ran | undefined)[] = []
   // From the last: those under one are counted before it is.
   for (const { agent, depth } of all.toReversed()) {
-    const ran: Ran = { from: agent.started_at, to: working(agent) ? to : endOf(agent), running: working(agent) }
+    const ran: Ran = { from: agent.started_at, to: working(agent) ? last : endOf(agent), running: working(agent) }
     own.set(agent.id, ran)
     const sum = join(ran, under[depth + 1])
     under[depth + 1] = undefined
@@ -251,33 +158,43 @@ export function timelineOf(
     under[depth] = join(sum, under[depth])
   }
 
-  const { stretches, breaks, scale } = lineOf([...own.values()])
-  const at = (time: number) => {
-    const { from, left } = stretches.findLast(({ from }) => from <= time)!
-    return percent(left + (time - from) * scale)
+  const meets = (ran: Ran, from: number, to: number) => ran.from <= to && ran.to >= from
+  /** Those that ran in it, and all over them. */
+  const shown = new Set<string>()
+  const over: string[] = []
+  for (const { agent, depth } of all) {
+    over.length = depth
+    over.push(agent.id)
+    if (meets(own.get(agent.id)!, from, to)) for (const id of over) shown.add(id)
   }
-  const barOf = (row: AgentRow): Bar => {
-    const ran = (row.open === false ? whole : own).get(row.key)!
-    const left = at(ran.from)
-    return { left, width: percent(at(ran.to) - left), running: ran.running, ms: ran.to - ran.from }
-  }
-  const barred = rows.map((row) => ({ ...row, bar: barOf(row) }))
+  const at = (time: number) => percent(((time - from) / ms) * 100)
+  const barred = rows
+    .filter((row) => shown.has(row.key))
+    .map((row) => {
+      const ran = (row.open === false ? whole : own).get(row.key)!
+      const left = at(ran.from)
+      return { ...row, inside: meets(ran, from, to), bar: { left, width: percent(at(ran.to) - left), running: ran.running, ms: ran.to - ran.from, from: ran.from, to: ran.to } }
+    })
   const longest = longestOf(barred)
-  /** By when the work after them began; each is told once. */
-  const gaps = new Map(breaks.map(({ ms }, i) => [stretches[i + 1]!.from, ms]))
-  const gapOf = ({ agent }: AgentRow) => {
-    const gap = gaps.get(agent.started_at)
-    gaps.delete(agent.started_at)
-    return gap === undefined ? {} : { gap }
-  }
+  const runs = [...own.values()]
+  const before = runs.filter((ran) => ran.to < from)
+  const after = runs.filter((ran) => ran.from > to)
+  const within = (end: number) => Math.min(Math.max(end, first), last)
   return {
-    rows: barred.map((row) => ({ ...row, longest: longest.has(row.key), ...gapOf(row) })),
+    rows: barred.map((row) => ({ ...row, longest: longest.has(row.key) })),
     totals,
-    ...axisOf(stretches, scale, live),
-    breaks,
-    from: stretches[0]?.from ?? 0,
-    to: stretches.at(-1)?.to ?? 0,
-    live,
+    range: name,
+    ticks: ticksOf(from, to, step),
+    from,
+    to,
+    live: works && to === last,
+    earlier: before.length,
+    later: after.length,
+    // Hours in which none ran are passed over.
+    back: within(runs.some((ran) => meets(ran, from - ms, from - 1)) || before.length === 0 ? from : Math.max(...before.map((ran) => ran.to))),
+    next: within(runs.some((ran) => meets(ran, to + 1, to + ms)) || after.length === 0 ? to + ms : Math.min(...after.map((ran) => ran.from)) + ms),
+    first,
+    last,
   }
 }
 

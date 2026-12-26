@@ -1,14 +1,15 @@
-// The agents' timeline: the rows, where each bar begins and ends, the ticks
-// of the axis, and the gaps cut out of it.
+// The agents' timeline: the part of the day it shows, its rows, where each
+// bar begins and ends, the times over them, and the steps back and on.
 
 import { expect, test } from "bun:test"
 
 import type { Agent } from "../src/protocol"
-import { type Timeline, timelineOf } from "../src/state/timeline"
+import { daysOf, RANGES, type Timeline, timelineOf, timeOf } from "../src/state/timeline"
 
 const [SECOND, MINUTE, HOUR, DAY] = [1000, 60_000, 3_600_000, 86_400_000]
-/** When the first one starts. */
-const T = 1_790_000_000_000
+/** Two in the afternoon where the tests run; no clock changes that week. */
+const T = new Date(2026, 0, 14, 14).getTime()
+const clock = (hour: number, minute = 0, day = 14) => timeOf(new Date(2026, 0, day, hour, minute).getTime())
 
 let n = 0
 /** Begins `from` ms after `T` and ends at `to`; without it, it works. */
@@ -16,131 +17,122 @@ const agent = (id: string, from: number, to?: number, more: Partial<Agent> = {})
   id, n: ++n, name: id, kind: "", state: to === undefined ? "running" : "done", started_at: T + from, tools: 0, tokens: 0, todos: [],
   ...(to === undefined ? {} : { ended_at: T + to }), ...more,
 })
-/** `a 0-50`, `+b 10-100…` closed and at work; to the tenth of a percent. */
+/** `a 0-50`, `+b 10-100…` closed and at work, `(c)` not in it itself; to the tenth of a percent. */
 const bars = ({ rows }: Timeline) =>
-  rows.map(({ key, open, depth, bar }) => `${"  ".repeat(depth)}${open === false ? "+" : ""}${key} ${Number(bar.left.toFixed(1))}-${Number((bar.left + bar.width).toFixed(1))}${bar.running ? "…" : ""}`)
-/** How wide a label is in the font of the page, in pixels, and the line where it is narrowest (webview.test.ts has both as drawn). */
-const wide = (label: string) => [...label].reduce((sum, letter) => sum + (/[mw]/.test(letter) ? 10.6 : /[:, ]/.test(letter) ? 3.6 : 7.2), 0)
-const NARROW = 253
+  rows.map(({ key, open, depth, inside, bar }) => `${"  ".repeat(depth)}${open === false ? "+" : ""}${inside ? key : `(${key})`} ${Number(bar.left.toFixed(1))}-${Number((bar.left + bar.width).toFixed(1))}${bar.running ? "…" : ""}`)
 const labels = ({ ticks }: Timeline) => ticks.map(({ label }) => label)
-/** What holds for every line. */
-function sound(line: Timeline) {
-  for (const { bar } of line.rows) {
-    expect(bar.left).toBeGreaterThanOrEqual(0)
-    expect(bar.width).toBeGreaterThanOrEqual(0)
-    expect(bar.left + bar.width).toBeLessThanOrEqual(100.000001)
-  }
-  expect(line.ticks.length).toBeLessThanOrEqual(7)
-  expect(new Set(labels(line)).size).toBe(line.ticks.length)
-  line.ticks.forEach(({ at }, i) => {
-    expect(at).toBeLessThanOrEqual(87)
-    if (i > 0) expect(at - line.ticks[i - 1]!.at).toBeGreaterThan(12.4)
-  })
-  // No label touches the next, nor that of the end, however narrow the window.
-  const ends = line.ticks.map(({ at, label, beside }) => {
-    const from = (at / 100) * NARROW - (beside ? 0 : wide(label) / 2)
-    return { from, to: from + wide(label) }
-  })
-  if (line.to > line.from) [...ends, { from: NARROW - wide(line.end), to: NARROW }].forEach(({ from }, i) => i > 0 && expect(from - ends[i - 1]!.to).toBeGreaterThan(3))
-}
+const keys = ({ rows }: Timeline) => rows.map(({ key }) => key)
 
-test("from the first start to the last end, each swarm's own by when they began, then by number", () => {
-  const agents = [agent("late", 60, 100), agent("p", 0, 80), agent("c2", 40, 60, { parent: "p" }), agent("c1", 20, 50, { parent: "p" }), agent("twin", 60, 70)]
-  const line = timelineOf(agents, { now: T + 5000 })
-  expect(bars(line)).toEqual(["p 0-80", "  c1 20-50", "  c2 40-60", "late 60-100", "twin 60-70"])
-  expect(line).toMatchObject({ from: T, to: T + 100, live: false, breaks: [], totals: { all: 5, finished: 5 } })
+test("the line ends at the last end and is as long as its range, each swarm's own by when they began", () => {
+  const agents = [agent("late", 6 * MINUTE, 15 * MINUTE), agent("p", 0, 12 * MINUTE), agent("c2", 6 * MINUTE, 9 * MINUTE, { parent: "p" }), agent("c1", 3 * MINUTE, 6 * MINUTE, { parent: "p" })]
+  const line = timelineOf(agents, { now: T + DAY })
+  expect(bars(line)).toEqual(["p 0-80", "  c1 20-40", "  c2 40-60", "late 40-100"])
+  expect(line).toMatchObject({ range: "15m", from: T, to: T + 15 * MINUTE, live: false, earlier: 0, later: 0, totals: { all: 4, finished: 4 } })
 })
 
 test("while one works or waits the line goes to now, and its bar with it", () => {
-  const agents = [agent("a", 0, 50), agent("w", 50), agent("q", 25, undefined, { state: "waiting" })]
-  const line = timelineOf(agents, { now: T + 100 })
-  expect(bars(line)).toEqual(["a 0-50", "q 25-100…", "w 50-100…"])
-  expect(line).toMatchObject({ to: T + 100, live: true })
-  expect(bars(timelineOf(agents.slice(0, 1), { now: T + 100 }))).toEqual(["a 0-100"])
+  const agents = [agent("a", 0, 3 * MINUTE), agent("w", 9 * MINUTE), agent("q", 6 * MINUTE, undefined, { state: "waiting" })]
+  const line = timelineOf(agents, { now: T + 15 * MINUTE })
+  expect(bars(line)).toEqual(["a 0-20", "q 40-100…", "w 60-100…"])
+  expect(line).toMatchObject({ to: T + 15 * MINUTE, live: true })
+  // Seen from before now it is not live, and one that works fills it.
+  const old = timelineOf(agents, { now: T + HOUR, range: "15m", end: T + 30 * MINUTE })
+  expect(bars(old)).toEqual(["q 0-100…", "w 0-100…"])
+  expect(old.live).toBe(false)
+})
+
+test("the first range is the shortest that has them all, else the longest; one chosen stays", () => {
+  const of = (ms: number) => timelineOf([agent("a", 0, ms)]).range
+  expect([of(0), of(15 * MINUTE), of(16 * MINUTE), of(5 * HOUR), of(20 * HOUR), of(9 * DAY)]).toEqual(["15m", "15m", "1h", "6h", "24h", "24h"])
+  expect(timelineOf([agent("a", 0, 9 * DAY)], { range: "1h" })).toMatchObject({ range: "1h", from: T + 9 * DAY - HOUR })
+})
+
+test("the times over it are those of the user's clock, and a new day is its date", () => {
+  const of = (range: (typeof RANGES)[number]["name"], end: number) => labels(timelineOf([agent("a", -3 * DAY, 3 * DAY)], { range, end }))
+  expect(of("15m", T + 7 * MINUTE)).toEqual([clock(13, 54), clock(13, 57), clock(14), clock(14, 3), clock(14, 6)])
+  expect(of("1h", T + 5 * MINUTE)).toEqual([clock(13, 10), clock(13, 20), clock(13, 30), clock(13, 40), clock(13, 50), clock(14)])
+  expect(of("6h", T + 30 * MINUTE)).toEqual([9, 10, 11, 12, 13, 14].map((hour) => clock(hour)))
+  expect(of("24h", T)).toEqual([clock(16), clock(20), daysOf(T, T), clock(4), clock(8), clock(12)])
+  expect(daysOf(T - DAY, T)).toContain("13")
+})
+
+test("2 to 7 times in any range, in order and with room between them, whatever the moment", () => {
+  for (const { name } of RANGES) {
+    // Over a year: also the days on which a clock goes on or back.
+    for (let end = T; end < T + 366 * DAY; end += 5 * HOUR + 7 * MINUTE + 13 * SECOND) {
+      const { ticks } = timelineOf([agent("a", -DAY, 400 * DAY)], { range: name, end })
+      expect(ticks.length).toBeGreaterThan(1)
+      expect(ticks.length).toBeLessThanOrEqual(7)
+      ticks.forEach(({ at }, i) => i > 0 && expect(at - ticks[i - 1]!.at).toBeGreaterThan(12))
+    }
+  }
+})
+
+test("only those that ran in it have a row, under all over them; the others are counted by side", () => {
+  const agents = [
+    agent("old", 0, MINUTE),
+    agent("p", 2 * MINUTE, 3 * MINUTE),
+    agent("in", 5 * HOUR, 5 * HOUR + 6 * MINUTE, { parent: "p" }),
+    agent("out", 4 * MINUTE, 5 * MINUTE, { parent: "p" }),
+    agent("new", 9 * HOUR, 9 * HOUR + MINUTE),
+  ]
+  const line = timelineOf(agents, { range: "15m", end: T + 5 * HOUR + 15 * MINUTE })
+  expect(bars(line)).toEqual(["(p) 0-0", "  in 0-40"])
+  expect(line).toMatchObject({ earlier: 3, later: 1, totals: { all: 5 } })
+  // Closed, a swarm covers all that is under it.
+  expect(bars(timelineOf(agents, { range: "15m", end: T + 5 * HOUR + 15 * MINUTE, chosen: new Map([["p", false]]) }))).toEqual(["+p 0-40"])
+})
+
+test("a step back or on is one line long, and passes over the time in which none ran", () => {
+  const agents = [agent("a", 0, 20 * MINUTE), agent("b", 8 * HOUR, 8 * HOUR + MINUTE), agent("c", DAY, DAY + 40 * MINUTE)]
+  const at = (end?: number) => timelineOf(agents, { range: "15m", ...(end === undefined ? {} : { end }) })
+  const seen: string[][] = []
+  let line = at()
+  for (let i = 0; i < 9 && line.to > line.first; i++, line = at(line.back)) seen.push(keys(line))
+  expect([...seen, keys(line)]).toEqual([["c"], ["c"], ["c"], ["b"], ["a"], ["a"]])
+  expect(line).toMatchObject({ from: T, earlier: 0 })
+  const on: string[][] = []
+  for (let i = 0; i < 9 && line.to < line.last; i++, line = at(line.next)) on.push(keys(line))
+  expect([...on, keys(line)]).toEqual([["a"], ["a"], ["b"], ["c"], ["c"], ["c"]])
+  expect(line.to).toBe(line.last)
+})
+
+test("the line never ends before its first or after its last", () => {
+  const agents = [agent("a", 0, 5 * HOUR)]
+  expect(timelineOf(agents, { range: "1h", end: 0 })).toMatchObject({ from: T, to: T + HOUR })
+  expect(timelineOf(agents, { range: "1h", end: T + DAY }).to).toBe(T + 5 * HOUR)
+  // Less than its range was ever worked.
+  expect(timelineOf([agent("a", 0, MINUTE)], { range: "24h", end: 0 }).to).toBe(T + MINUTE)
+})
+
+test("a filter leaves the line as it is", () => {
+  const agents = [agent("a", 0, 3 * MINUTE), agent("p", 3 * MINUTE, 9 * MINUTE), agent("f", 6 * MINUTE, 9 * MINUTE, { parent: "p", state: "failed" }), agent("w", 9 * MINUTE)]
+  const line = timelineOf(agents, { filter: "failed", now: T + 15 * MINUTE })
+  expect(bars(line)).toEqual(["p 20-60", "  f 40-60"])
+  expect(line).toMatchObject({ from: T, live: true, totals: { all: 4 } })
+  expect(timelineOf(agents, { filter: "failed", past: new Set(["f"]), now: T + 15 * MINUTE }).rows).toEqual([])
 })
 
 test("a closed swarm covers all that is under it, however deep; open, a bar is one's own time", () => {
-  const agents = [agent("p", 0, 20), agent("c", 10, 40, { parent: "p" }), agent("g", 30, undefined, { parent: "c" }), agent("z", 90, 95)]
-  const at = (...shut: string[]) => timelineOf(agents, { chosen: new Map(shut.map((id) => [id, false])), now: T + 100 })
-  expect(bars(at())).toEqual(["p 0-20", "  c 10-40", "    g 30-100…", "z 90-95"])
-  expect(bars(at("c"))).toEqual(["p 0-20", "  +c 10-100…", "z 90-95"])
-  expect(bars(at("p"))).toEqual(["+p 0-100…", "z 90-95"])
+  const agents = [agent("p", 0, 3 * MINUTE), agent("c", 0, 6 * MINUTE, { parent: "p" }), agent("g", 3 * MINUTE, undefined, { parent: "c" })]
+  const at = (...shut: string[]) => timelineOf(agents, { chosen: new Map(shut.map((id) => [id, false])), now: T + 15 * MINUTE })
+  expect(bars(at())).toEqual(["p 0-20", "  c 0-40", "    g 20-100…"])
+  expect(bars(at("c"))).toEqual(["p 0-20", "  +c 0-100…"])
+  expect(bars(at("p"))).toEqual(["+p 0-100…"])
   // How long is said of what the bar covers.
-  expect([at(), at("c"), at("p")].map(({ rows }) => rows.map(({ bar }) => bar.ms))).toEqual([[20, 30, 70, 5], [20, 90, 5], [100, 5]])
-  // The line does not move under the user as they fold.
-  expect(at("p").ticks).toEqual(at().ticks)
+  expect([at(), at("c"), at("p")].map(({ rows }) => rows.map(({ bar }) => bar.ms / MINUTE))).toEqual([[3, 6, 12], [3, 15], [15]])
 })
 
-test("the line of a filter is that of the rows it leaves", () => {
-  const agents = [agent("a", 0, 50), agent("p", 100, 300), agent("f", 150, 200, { parent: "p", state: "failed" }), agent("w", 200)]
-  const line = timelineOf(agents, { filter: "failed", now: T + 400 })
-  expect(bars(line)).toEqual(["p 0-100", "  f 25-50"])
-  expect(line).toMatchObject({ from: T + 100, live: false, totals: { all: 4 } })
-  expect(timelineOf(agents, { filter: "failed", past: new Set(["f"]), now: T + 400 }).rows).toEqual([])
-})
-
-test("no agent: no rows, no ticks", () => {
-  expect(timelineOf([])).toMatchObject({ rows: [], ticks: [], breaks: [], from: 0, to: 0, live: false })
-})
-
-test("no time at all: one of 0 ms, and several at the same moment", () => {
-  expect(bars(timelineOf([agent("a", 0, 0)]))).toEqual(["a 0-0"])
-  const same = timelineOf([agent("a", 0, 0), agent("b", 0, 0), agent("new", 0)], { now: T })
-  expect(bars(same)).toEqual(["a 0-0", "b 0-0", "new 0-0…"])
-  expect(same.ticks).toEqual([{ at: 0, label: "0:00" }])
-  expect(bars(timelineOf([agent("a", 0, 100), agent("end", 100, 100)]))).toEqual(["a 0-100", "end 100-100"])
-  // Moments with nothing between them that took time: still to scale.
-  expect(bars(timelineOf([agent("a", 0, 0), agent("b", 25, 25), agent("c", 100, 100)]))).toEqual(["a 0-0", "b 25-25", "c 100-100"])
+test("no agent: no rows, no times", () => {
+  expect(timelineOf([])).toMatchObject({ rows: [], ticks: [], from: 0, to: 0, live: false, earlier: 0, later: 0 })
 })
 
 test("clocks that disagree: an end before the start is no time, one that begins after now moves now", () => {
-  const back = timelineOf([agent("a", 0, 100), agent("back", 50, 20)])
-  expect(bars(back)).toEqual(["a 0-100", "back 50-50"])
-  const ahead = timelineOf([agent("a", 0), agent("b", 50, 80), agent("c", 100)], { now: T + 10 })
-  expect(bars(ahead)).toEqual(["a 0-100…", "b 50-80", "c 100-100…"])
-  expect(ahead.to).toBe(T + 100)
-  expect(ahead.rows.map(({ bar }) => bar.ms)).toEqual([100, 30, 0])
+  expect(bars(timelineOf([agent("a", 0, 15 * MINUTE), agent("back", 3 * MINUTE, 0)]))).toEqual(["a 0-100", "back 20-20"])
+  const ahead = timelineOf([agent("a", 0), agent("c", 15 * MINUTE)], { now: T + MINUTE })
+  expect(bars(ahead)).toEqual(["a 0-100…", "c 100-100…"])
   // Over, but when is not known.
-  expect(bars(timelineOf([agent("a", 0, 100), agent("lost", 50, undefined, { state: "done" })], { now: T + 900 }))).toEqual(["a 0-100", "lost 50-50"])
-})
-
-test("a gap of hours is cut to a small break, and the overlaps stay true", () => {
-  const second = 3 * HOUR
-  const agents = [agent("a", 0, MINUTE), agent("b", 30 * SECOND, MINUTE), agent("c", second, second + MINUTE), agent("d", second + 30 * SECOND, second + MINUTE)]
-  const line = timelineOf(agents)
-  expect(line.breaks).toEqual([{ at: 47.5, width: 5, ms: second - MINUTE }])
-  expect(bars(line)).toEqual(["a 0-47.5", "b 23.8-47.5", "c 52.5-100", "d 76.3-100"])
-  expect(labels(line)).toEqual(["0:00", "0:30", "3:00:00"])
-  // Its label stands beside the gap, not over it; the end is told as the ticks are.
-  expect(line.ticks.map(({ beside }) => beside)).toEqual([undefined, undefined, true])
-  expect(line.end).toBe("3:01:00")
-  sound(line)
-})
-
-test("work behind a cut gap has a time on the axis, or the end says that hours went by", () => {
-  const of = (now: number | undefined, ...ran: [from: number, to?: number][]) => {
-    const line = timelineOf(ran.map(([from, to], i) => agent(`a${i}`, from, to)), { now: T + (now ?? 0) })
-    sound(line)
-    return [...labels(line), line.end]
-  }
-  // The round 4h55m has no room before the end: when it began.
-  expect(of(5 * HOUR, [0, 10 * MINUTE], [205 * MINUTE, 212 * MINUTE], [292 * MINUTE])).toEqual(["0:00", "5:00", "3h25m", "4h52m", "now"])
-  // Too near the end for a label of its own.
-  const late = 6 * HOUR
-  expect(of(late + 2 * MINUTE, [0, HOUR], [late])).toEqual(["0:00", "10:00", "20:00", "30:00", "40:00", "now, 6h2m"])
-  expect(of(undefined, [0, HOUR], [late, late + 2 * MINUTE]).at(-1)).toBe("6h2m")
-  expect(of(10 * HOUR + 2 * MINUTE, [0, HOUR], [late, late + 2 * MINUTE], [10 * HOUR]).at(-1)).toBe("now, 10h2m")
-})
-
-test("how long it all took is as short as a tick would say it", () => {
-  const end = (ms: number) => timelineOf([agent("a", 0, ms)]).end
-  expect([end(3 * HOUR), end(87 * MINUTE), end(5 * MINUTE), end(2 * DAY)]).toEqual(["3h", "1h27m", "5:00", "2d"])
-  expect(timelineOf([]).end).toBe("")
-})
-
-test("the first after a cut gap tells how long it was", () => {
-  const agents = [agent("a", 0, MINUTE), agent("b", HOUR, HOUR + MINUTE), agent("twin", HOUR, HOUR + MINUTE), agent("c", 3 * HOUR)]
-  expect(timelineOf(agents, { now: T + 3 * HOUR + MINUTE }).rows.map(({ gap }) => gap)).toEqual([undefined, HOUR - MINUTE, undefined, 2 * HOUR - MINUTE])
+  expect(bars(timelineOf([agent("a", 0, 15 * MINUTE), agent("lost", 3 * MINUTE, undefined, { state: "done" })]))).toEqual(["a 0-100", "lost 20-20"])
 })
 
 test("the one that took longest is told of each open swarm and of the main agent's own", () => {
@@ -151,54 +143,27 @@ test("the one that took longest is told of each open swarm and of the main agent
   expect(longest("p")).toEqual(["z"])
 })
 
-test("only a gap longer than a fifth of the time worked is cut, and none in which another ran", () => {
-  const two = (gap: number) => [agent("a", 0, 50), agent("b", 50 + gap, 100 + gap)]
-  expect(timelineOf(two(20)).breaks).toEqual([])
-  expect(timelineOf(two(21)).breaks).toHaveLength(1)
-  expect(timelineOf([...two(1000), agent("over", 40, 1060)]).breaks).toEqual([])
-  // From the last end to now nothing is cut, as one works.
-  expect(timelineOf([agent("a", 0, 5), agent("w", 5)], { now: T + HOUR }).breaks).toEqual([])
-})
-
-test("many gaps leave most of the line to the work", () => {
-  const line = timelineOf(Array.from({ length: 100 }, (_, i) => agent(`a${i}`, i * HOUR, i * HOUR + SECOND)))
-  expect(line.breaks).toHaveLength(99)
-  expect(line.rows.reduce((sum, { bar }) => sum + bar.width, 0)).toBeGreaterThan(59)
-  expect(line.rows.every(({ bar }, i) => i === 0 || bar.left > line.rows[i - 1]!.bar.left)).toBe(true)
-  sound(line)
-})
-
-test("the ticks are round and their labels short", () => {
-  const of = (ms: number) => labels(timelineOf([agent("a", 0)], { now: T + ms }))
-  expect(of(160 * SECOND)).toEqual(["0:00", "0:30", "1:00", "1:30", "2:00"])
-  expect(of(4 * SECOND)).toEqual(["0:00", "0:01", "0:02", "0:03"])
-  expect(of(100 * MINUTE)).toEqual(["0:00", "15:00", "30:00", "45:00", "1h", "1h15m"])
-  expect(of(3 * DAY)).toEqual(["0:00", "12h", "1d", "1d12h", "2d"])
-  // Past a day the minutes are still told apart.
-  expect(labels(timelineOf([agent("a", 0, HOUR), agent("b", DAY, DAY + HOUR)]))).toEqual(["0:00", "30:00", "1d", "1d30m"])
-})
-
-test("3 to 7 ticks whatever the span, none under the label of the end", () => {
-  for (let ms = 4 * SECOND; ms < 400 * DAY; ms *= 1.07) {
-    const line = timelineOf([agent("a", 0)], { now: T + ms })
-    sound(line)
-    expect(line.ticks.length).toBeGreaterThanOrEqual(3)
-  }
-})
-
-test("any agents at all: every bar inside the line, and in the order of the clock", () => {
+test("any agents at all: every bar inside the line, and by stepping back each is seen", () => {
   let seed = 7
   const next = (below: number) => (seed = (seed * 48271) % 2147483647) % below
-  for (let round = 0; round < 200; round++) {
+  for (let round = 0; round < 100; round++) {
     const agents = Array.from({ length: 1 + next(30) }, (_, i) => {
       const from = next(2) * next(2 * DAY) + next(5 * MINUTE)
       return agent(`${round}.${i}`, from, next(4) ? from + next(3 * MINUTE) - SECOND : undefined, i > 0 && next(2) ? { parent: `${round}.${next(i)}` } : {})
     })
-    const line = timelineOf(agents, { chosen: new Map(agents.map(({ id }) => [id, true])), now: T + next(3 * DAY) })
-    expect(line.rows).toHaveLength(agents.length)
-    sound(line)
-    const byStart = line.rows.toSorted((a, b) => a.agent.started_at - b.agent.started_at)
-    byStart.forEach((row, i) => i > 0 && expect(row.bar.left).toBeGreaterThanOrEqual(byStart[i - 1]!.bar.left))
+    const { name } = RANGES[next(4)]!
+    const seen = new Set<string>()
+    let end: number | undefined
+    for (let i = 0; i < 400; i++) {
+      const line = timelineOf(agents, { chosen: new Map(agents.map(({ id }) => [id, true])), now: T + 2 * DAY, range: name, ...(end === undefined ? {} : { end }) })
+      for (const { key, bar, inside } of line.rows) {
+        if (inside) seen.add(key)
+        expect(bar.left >= 0 && bar.width >= 0 && bar.left + bar.width <= 100.001).toBe(true)
+      }
+      if (line.to <= line.first) break
+      end = line.back
+    }
+    expect(seen.size).toBe(agents.length)
   }
 })
 
@@ -207,7 +172,6 @@ test("200 agents are cheap to place again each second", () => {
   const from = performance.now()
   for (let i = 0; i < 100; i++) timelineOf(agents, { now: T + 200 * HOUR + i * SECOND })
   const each = (performance.now() - from) / 100
-  if (process.env.TELL) console.log(`${each.toFixed(2)} ms`)
   // A frame is 16 ms; loose, for a slow machine.
   expect(each).toBeLessThan(16)
 })
