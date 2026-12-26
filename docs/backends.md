@@ -113,7 +113,7 @@ To turn the offer off, turn off the `backend` plugin (`[plugins] disabled = ["ba
 
 A thread keeps its backend until you change it, including after H7 restarts. `default_backend` in `config.toml` picks the backend for new chats.
 
-`/resume` lists Claude Code's own sessions only. Find a Codex, Gemini, OpenCode or other ACP thread in the threads list instead.
+`/resume` lists Claude Code's own sessions and H7's threads on Codex, Gemini, OpenCode or another ACP agent, open or closed, each once something was said in it. Chats you had with those agents outside H7 are not in it.
 
 ## What a window sees
 

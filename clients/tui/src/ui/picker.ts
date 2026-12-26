@@ -10,12 +10,13 @@
 //
 //   ╭─ chats ─────────────────────────────────────── 4 ─╮
 //   │ ❯ fix login button                here    2m ago  │
-//   │   refactor parser                 h7-try  1d ago  │
+//   │   refactor parser · Codex         h7-try  1d ago  │
 //   ╰──────────────── ↑↓ select · enter open · esc cancel ─╯
 
+import type { Chat } from "../protocol"
 import type { PickerState } from "../state/app"
 import { ago, chatTitle } from "../state/picker"
-import { type Line, type Style, cutTo, span, width, wrap } from "../view/text"
+import { type Line, type Style, cutTo, oneRow, span, width, wrap } from "../view/text"
 import { box } from "./box"
 
 /** Rows of a picker's list, at most. */
@@ -57,6 +58,20 @@ function tidy(slashed: string): string {
   return root + out.join("/") || "."
 }
 
+/** The most columns a chat's agent takes: a custom one is named in config.toml. */
+const AGENT_MAX = 16
+
+/**
+ * ` · Codex` after a chat's title, when it is not on Claude Code. The title
+ * and this share `room` cells: the title gives way first, down to four; a
+ * name cut to less than three letters says nothing and goes.
+ */
+export function agentTag(chat: Chat, room: number): string {
+  const full = oneRow(chat.backend?.name ?? "")
+  const name = cutTo(full, Math.min(AGENT_MAX, room - 4 - 3))
+  return full && (name === full || width(name) >= 4) ? ` · ${name}` : ""
+}
+
 /** The picker box, `columns` wide, showing at most `rows` entries. */
 export function pickerBox(state: PickerState, cwd: string, columns: number, now = Date.now(), rows = PICKER_ROWS): Line[] {
   const picker = state.picker
@@ -83,11 +98,14 @@ export function pickerBox(state: PickerState, cwd: string, columns: number, now 
       const when = raw === "now" || raw === "yesterday" ? raw : `${raw} ago`
       const tail = 14 + 11
       const pin = chat.pinned ? " · pinned" : ""
-      const name = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, inner - 2 - tail - 1 - pin.length))
-      const gap = Math.max(1, inner - 2 - width(name) - pin.length - tail)
+      const room = inner - 2 - tail - 1 - pin.length
+      const agent = agentTag(chat, room)
+      const name = cutTo(chatTitle(chat) || "(untitled)", Math.max(4, room - width(agent)))
+      const gap = Math.max(1, inner - 2 - width(name) - width(agent) - pin.length - tail)
       lines.push([
         mark(on),
         span(name, on ? { fg: "accent" } : {}),
+        ...(agent ? [span(agent, DIM)] : []),
         ...(pin ? [span(pin, DIM)] : []),
         span(" ".repeat(gap)),
         span(folder.padEnd(14), DIM),

@@ -47,14 +47,15 @@ export class Picker<T> {
 /** The title a chat shows: its H7 name, else its title. */
 export const chatTitle = (chat: Chat) => chat.name || chat.title
 
-/** A picker over chats, matching title, id prefix or folder. */
+/** A picker over chats, matching title, id prefix, folder or agent (`codex`). */
 export function chatPicker(chats: Chat[]): Picker<Chat> {
   return new Picker(
     chats,
     (chat, filter) =>
       chatTitle(chat).toLowerCase().includes(filter) ||
       chat.id.startsWith(filter) ||
-      chat.cwd.toLowerCase().includes(filter),
+      chat.cwd.toLowerCase().includes(filter) ||
+      (chat.backend?.name.toLowerCase().includes(filter) ?? false),
   )
 }
 
