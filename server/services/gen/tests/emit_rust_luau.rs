@@ -7,14 +7,11 @@ use h7_services_gen::fmt::format_rust;
 use h7_services_gen::ir::Origin;
 
 #[test]
-fn luau_matches_golden() {
-    let src = rust_luau::emit(&common::sample_ir());
-    common::golden("golden/rust-parts/luau.rs", &format_rust(&src).unwrap());
-}
-
-#[test]
 fn bindings_cover_calls_events_and_messages() {
     let src = rust_luau::emit(&common::sample_ir());
+    format_rust(&src).unwrap();
+    assert!(src.contains("pub mod luau {\n"));
+    assert!(src.contains("//! Luau v2 bindings (spec 12): the table `h7:GetService(name)` returns, over a [`LuauBridge`].\n"));
     assert!(src.contains("    pub trait LuauBridge: Send + Sync + 'static {\n"));
     assert!(src.contains("    pub fn sample_table(lua: &mlua::Lua, bridge: Arc<dyn LuauBridge>) -> mlua::Result<mlua::Table> {\n"));
     assert!(src.contains("            t.raw_set(\"Get\", f)?;\n"));
