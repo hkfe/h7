@@ -24,6 +24,8 @@ tokio = { workspace = true }
 criterion = { workspace = true }
 # The crate's own tests see the fakes.
 h7-store = { path = ".", features = ["testing"] }
+# The kernel's fakes and contract suites (`h7_kernel::testing`).
+h7-kernel = { path = "../kernel", features = ["testing"] }
 proptest = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
@@ -31,6 +33,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 # For a `cfg(shuttle)` model of the syncer; not built otherwise.
 [target.'cfg(shuttle)'.dev-dependencies]
 shuttle = "0.8"
+
+[[bench]]
+name = "cold_wake"
+harness = false
 
 [[bench]]
 name = "budget"

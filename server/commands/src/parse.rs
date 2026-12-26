@@ -9,6 +9,8 @@ pub enum Line {
     Help,
     Quit,
     Version,
+    /// `/log [lines] [warn|error] [h7/<code>]`.
+    Log(crate::log::LogQuery),
 }
 
 /// Why a line is not a built-in command.
@@ -63,6 +65,9 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
+        "log" => crate::log::parse_words(&rest)
+            .map(Line::Log)
+            .map_err(ParseError::Usage),
         _ => Err(ParseError::Unknown(name.to_string())),
     }
 }

@@ -58,10 +58,13 @@ fn h7_deps_sees_tables_and_renames() {
 #[test]
 fn store_depends_on_no_h7_crate_but_the_kernel() {
     let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
-    // The self dev-dependency that turns on `testing` is not a layering edge.
-    let deps: Vec<String> = h7_deps(&toml)
+    // The self dev-dependency that turns on `testing` is not a layering
+    // edge, and the kernel shows up twice: a dependency, and a
+    // dev-dependency for its `testing` fakes.
+    let mut deps: Vec<String> = h7_deps(&toml)
         .into_iter()
         .filter(|d| d != env!("CARGO_PKG_NAME"))
         .collect();
+    deps.dedup();
     assert_eq!(deps, ["h7-kernel"]);
 }
