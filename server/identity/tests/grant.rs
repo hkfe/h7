@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::mem::discriminant;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use biscuit_auth::builder::{Term, fact, string};
+use biscuit_auth::builder::{Term, fact, int, string};
 use biscuit_auth::{Algorithm, Biscuit, BlockBuilder, PrivateKey, UnverifiedBiscuit};
 use h7_identity::{
     CONTEXT_PREFIX, GrantError, GrantToken, KeyKind, Keypair, Level, Limits, LimitsError,
@@ -476,6 +476,11 @@ fn verify_outcomes() {
     use GrantError::{
         BadLimits, Expired, OwnerChanged, TooLarge, UnknownVersion, Untrusted, Widens,
     };
+    // The test codec must round-trip real tokens, or the rows built with
+    // it would be refused for a broken encoding and pass for nothing.
+    for t in [minted(), child(), grandchild()] {
+        assert_eq!(join(&split(t.as_bytes())), t.as_bytes(), "pb codec");
+    }
     let rows: Vec<(&str, Make, u64, Want)> = vec![
         // Good grants.
         ("minted", result(|| Ok(minted())), NOW, ok(&[base()])),
@@ -651,6 +656,22 @@ fn verify_outcomes() {
             ok(&[base(), narrow(), narrow()]),
         ),
         (
+            // Only the authority block's facts count: a hand block's
+            // `tool` fact must not give Bash to a Read-only grant, and its
+            // `token_budget` fact must not be read at all.
+            "hand block facts do not add to a narrow authority",
+            bytes(|| {
+                let block = ctx_block(&base())
+                    .fact(fact("tool", &[string("Bash")]))
+                    .unwrap()
+                    .fact(fact("token_budget", &[int(999_999)]))
+                    .unwrap();
+                hand_append(mint(&issuer(), &narrow()).unwrap().as_bytes(), block)
+            }),
+            NOW,
+            ok(&[narrow(), narrow()]),
+        ),
+        (
             "hand block changing the owner",
             bytes(|| hand_append(minted().as_bytes(), ctx_block(&other_owner()))),
             NOW,
@@ -752,6 +773,17 @@ fn verify_outcomes() {
             Want::Err(BadLimits(LimitsError::TooLarge("expires_at"))),
         ),
         (
+            // The largest expiry `validate` allows, past what a Windows
+            // `SystemTime` can hold: verified and kept, never a panic.
+            "largest valid authority expiry",
+            bytes(|| hand_authority(&authority_lines(), Term::Date(i64::MAX as u64))),
+            NOW,
+            ok(&[Limits {
+                expires_at: i64::MAX as u64,
+                ..base()
+            }]),
+        ),
+        (
             "far-future now",
             result(|| Ok(minted())),
             u64::MAX,
@@ -830,6 +862,25 @@ fn verify_outcomes() {
         ),
     ];
     run(rows);
+}
+
+/// A grant may hold exactly `MAX_BLOCKS` levels; `attenuate` refuses to
+/// make one more rather than return a token `verify` would refuse.
+#[test]
+fn max_blocks_is_the_limit() {
+    let mut t = minted();
+    let mut l = base();
+    for i in 1..MAX_BLOCKS {
+        l.token_budget = Some(10_000 - i as u64);
+        t = attenuate(&t, &trusted(), &l, NOW).unwrap();
+    }
+    let v = verify(t.as_bytes(), &trusted(), NOW).unwrap();
+    assert_eq!(v.chain.len(), MAX_BLOCKS);
+    l.token_budget = Some(1);
+    assert_eq!(
+        attenuate(&t, &trusted(), &l, NOW),
+        Err(GrantError::TooLarge)
+    );
 }
 
 #[test]
