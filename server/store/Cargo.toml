@@ -33,11 +33,7 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 shuttle = "0.8"
 
 [[bench]]
-name = "log"
-harness = false
-
-[[bench]]
-name = "blob"
+name = "budget"
 harness = false
 
 [lints]
