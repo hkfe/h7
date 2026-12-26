@@ -29,8 +29,8 @@ use crate::remotes::{RemoteCtx, from_client, rate_of, remote_id, to_client};
 use crate::treesub::TreeSub;
 
 pub(crate) enum SessionMsg {
-    FromClient(Checked<Bytes>),
-    ToClient(Envelope),
+    FromClient(Box<Checked<Bytes>>),
+    ToClient(Box<Envelope>),
     Fire {
         info: &'static RemoteInfo,
         body: Vec<u8>,
@@ -524,12 +524,12 @@ impl Session {
 
     async fn handle(&mut self, msg: SessionMsg) {
         match msg {
-            SessionMsg::ToClient(env) => self.queue.push(env),
+            SessionMsg::ToClient(env) => self.queue.push(*env),
             SessionMsg::Fire { info, body } => self.fire(info, Bytes::from(body)),
             #[cfg(feature = "testing")]
             SessionMsg::Crash => panic!("a session crashed on purpose (test)"),
             SessionMsg::FromClient(c) => {
-                let (env, admitted) = c.into_parts();
+                let (env, admitted) = (*c).into_parts();
                 match env.kind {
                     Kind::StreamOpen => self.open(env, admitted).await,
                     Kind::StreamChunk => self.chunk(&env),

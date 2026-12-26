@@ -184,7 +184,7 @@ impl Gateway {
             )));
         }
         let create = matches!(env.kind, Kind::StreamOpen | Kind::Call);
-        self.send_to(&client, SessionMsg::FromClient(checked), create)
+        self.send_to(&client, SessionMsg::FromClient(Box::new(checked)), create)
     }
 
     /// What the router (after its Warden gate) routes to a client address.
@@ -192,7 +192,7 @@ impl Gateway {
         let client = client_of(&env.to).ok_or_else(|| {
             GatewayError::BadRequest(format!("{} is not a client address", env.to))
         })?;
-        self.send_to(&client, SessionMsg::ToClient(env), false)
+        self.send_to(&client, SessionMsg::ToClient(Box::new(env)), false)
     }
 
     fn send_to(&self, client: &Address, msg: SessionMsg, create: bool) -> Result<(), GatewayError> {
