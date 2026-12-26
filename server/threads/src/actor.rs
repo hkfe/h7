@@ -1,0 +1,886 @@
+//! The thread actor (spec 7.2 to 7.4): one per thread address, at any
+//! depth, owning one backend session. Its state is a fold of its log.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bytes::Bytes;
+use h7_backend_contract::{Approval, BackendEvent, EventBody};
+use h7_backend_runtime::hot::{Children, NoChildren};
+use h7_backend_runtime::warm::WarmState;
+use h7_backend_runtime::{Input, SessionEvent, SessionStart};
+use h7_config::Isolation;
+use h7_kernel::notice::{Notice, NoticeSink, TracingNotices};
+use h7_kernel::store::{BoxFuture, NewEntry};
+use h7_kernel::{
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId,
+    Timer,
+};
+use h7_services_api::pb;
+use h7_store::blob::BlobSpace;
+use h7_store::catchup::CatchUp;
+use h7_store::log::Appended;
+use h7_store::store::Store;
+use h7_warden::{Budgets, budget_chain};
+use prost::Message;
+use tokio::sync::mpsc;
+
+use crate::ThreadError;
+use crate::approval::gate::{ApprovalHooks, NoHooks};
+use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
+use crate::budgets::LogBudgets;
+use crate::codes;
+use crate::facts::{JsonFacts, RecordFacts};
+use crate::grants::{IssuedGrant, NodeGrants, check_create};
+use crate::kinds::thread as tk;
+use crate::msg::{CreateThread, Say, ThreadKind, ThreadMsg, ThreadReply};
+use crate::session::{
+    GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
+};
+use crate::signals::{NullTier, TierEvent, TierSink};
+use crate::state::{ThreadState, encode_created};
+
+pub struct ThreadDeps {
+    pub store: Arc<Store>,
+    pub facts: Arc<dyn RecordFacts>,
+    pub grants: Arc<NodeGrants>,
+    pub budgets: Arc<LogBudgets>,
+    pub host: Arc<dyn SessionHost>,
+    pub tiers: Arc<dyn TierSink>,
+    pub notices: Arc<dyn NoticeSink>,
+    pub tools: Arc<dyn ToolCheck>,
+    pub hooks: Arc<dyn ApprovalHooks>,
+    pub rules: Arc<SharedRules>,
+    pub kept: Arc<KeptRules>,
+    pub isolation: Isolation,
+    pub spawn_queue: usize,
+    pub grace: Duration,
+    pub keep_rules: bool,
+    /// How long an approval prompt stays open before it denies (spec 9.3
+    /// "with a timeout"; `[approvals] prompt_timeout_s`).
+    pub prompt_timeout: Duration,
+}
+
+impl ThreadDeps {
+    pub fn new(
+        store: Arc<Store>,
+        home: &Path,
+        grants: Arc<NodeGrants>,
+        host: Arc<dyn SessionHost>,
+    ) -> ThreadDeps {
+        ThreadDeps {
+            store,
+            facts: Arc::new(JsonFacts),
+            grants,
+            budgets: Arc::new(LogBudgets::new()),
+            host,
+            tiers: Arc::new(NullTier),
+            notices: Arc::new(TracingNotices),
+            tools: Arc::new(GrantTools),
+            hooks: Arc::new(NoHooks),
+            rules: Arc::new(SharedRules::open(home.join(RULES_FILE))),
+            kept: Arc::new(KeptRules::default()),
+            isolation: Isolation {
+                default: h7_config::Level::I0,
+                swarm_workers: h7_config::Level::I2,
+                max: h7_config::Level::I3,
+            },
+            spawn_queue: 1024,
+            grace: Duration::from_secs(5),
+            keep_rules: true,
+            prompt_timeout: crate::approval::kept::ApprovalsConfig::DEFAULT_PROMPT_TIMEOUT,
+        }
+    }
+    pub fn with_facts(mut self, facts: Arc<dyn RecordFacts>) -> Self {
+        self.facts = facts;
+        self
+    }
+    pub fn with_budgets(mut self, budgets: Arc<LogBudgets>) -> Self {
+        self.budgets = budgets;
+        self
+    }
+    pub fn with_tiers(mut self, tiers: Arc<dyn TierSink>) -> Self {
+        self.tiers = tiers;
+        self
+    }
+    pub fn with_notices(mut self, notices: Arc<dyn NoticeSink>) -> Self {
+        self.notices = notices;
+        self
+    }
+    pub fn with_tools(mut self, tools: Arc<dyn ToolCheck>) -> Self {
+        self.tools = tools;
+        self
+    }
+    pub fn with_hooks(mut self, hooks: Arc<dyn ApprovalHooks>) -> Self {
+        self.hooks = hooks;
+        self
+    }
+    pub fn with_kept(mut self, kept: KeptRules) -> Self {
+        self.kept = Arc::new(kept);
+        self
+    }
+    pub fn with_isolation(mut self, isolation: Isolation) -> Self {
+        self.isolation = isolation;
+        self
+    }
+    pub fn with_grace(mut self, grace: Duration) -> Self {
+        self.grace = grace;
+        self
+    }
+    pub fn with_prompt_timeout(mut self, timeout: Duration) -> Self {
+        self.prompt_timeout = timeout;
+        self
+    }
+}
+
+/// `h7://<owner>/<node>/thread/*/**`: every thread, agent and workflow.
+pub fn thread_pattern(home: &Address) -> AddrPattern {
+    match AddrPattern::parse("thread/*/**", home) {
+        Ok(pattern) => pattern,
+        Err(e) => {
+            // Cannot happen (owner and node are checked segments), but a
+            // fallback must never widen the route: match nothing useful.
+            tracing::error!(home = %home, error = %e, "thread pattern did not parse");
+            AddrPattern::exact(&home.node_address())
+        }
+    }
+}
+
+pub struct ThreadFactory {
+    deps: Arc<ThreadDeps>,
+}
+
+impl ThreadFactory {
+    pub fn new(deps: Arc<ThreadDeps>) -> ThreadFactory {
+        ThreadFactory { deps }
+    }
+}
+
+impl Factory for ThreadFactory {
+    fn make(&self, addr: &Address) -> Box<dyn Behaviour> {
+        if ThreadKind::of(addr).is_none() {
+            return Box::new(NotAThread(addr.clone()));
+        }
+        Box::new(ThreadActor::new(addr.clone(), self.deps.clone()))
+    }
+}
+
+/// `thread/*/**` also matches prompt, notice and view paths under a
+/// thread; those are not threads, so calls to them are refused here.
+struct NotAThread(Address);
+
+impl Behaviour for NotAThread {
+    fn start<'a>(&'a mut self, _ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            if letter.kind == Kind::Call {
+                let e = ThreadError::BadMessage {
+                    addr: self.0.clone(),
+                    what: "not a thread address",
+                };
+                if let Err(err) = ctx.reply(&letter, Body::local(ThreadReply::failed(&e))) {
+                    tracing::warn!(addr = %self.0, error = %err, "reply not delivered");
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum SelfMsg {
+    Drain,
+    /// An approval prompt's own deadline (Task 14 answers it).
+    #[allow(dead_code)] // Task 14 posts it
+    PromptTimeout(String),
+}
+
+/// Version byte of the snapshot frame.
+const SNAPSHOT_V1: u8 = 1;
+
+/// The snapshot a thread keeps (Plan 2 stores the bytes in one redb value):
+/// `[1][u32 LE state length][state][warm state bytes, empty for none]`.
+/// A frame, not JSON, so a 1 MiB warm state stays 1 MiB.
+fn encode_snapshot(state: &[u8], warm: Option<&[u8]>) -> Option<Vec<u8>> {
+    let len = u32::try_from(state.len()).ok()?;
+    let warm = warm.unwrap_or_default();
+    let mut out = Vec::with_capacity(5 + state.len() + warm.len());
+    out.push(SNAPSHOT_V1);
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(state);
+    out.extend_from_slice(warm);
+    Some(out)
+}
+
+/// The state and warm bytes of a snapshot frame; `None` for a short frame
+/// or an unknown version (the actor then replays from genesis).
+fn decode_snapshot(bytes: &[u8]) -> Option<(&[u8], Option<&[u8]>)> {
+    let (&v, rest) = bytes.split_first()?;
+    if v != SNAPSHOT_V1 || rest.len() < 4 {
+        return None;
+    }
+    let (len, rest) = rest.split_at(4);
+    let len = usize::try_from(u32::from_le_bytes([len[0], len[1], len[2], len[3]])).ok()?;
+    if rest.len() < len {
+        return None;
+    }
+    let (state, warm) = rest.split_at(len);
+    Some((state, (!warm.is_empty()).then_some(warm)))
+}
+
+pub struct ThreadActor {
+    pub(crate) me: Address,
+    pub(crate) deps: Arc<ThreadDeps>,
+    pub(crate) state: ThreadState,
+    pub(crate) grant: Option<IssuedGrant>,
+    pub(crate) hot: Option<Box<dyn HotSession>>,
+    pub(crate) warm: Option<WarmState>,
+    pub(crate) tap: Option<mpsc::Receiver<SessionEvent>>,
+    pub(crate) ticker: Option<Timer>,
+    /// Open approvals and questions: prompt id to backend request (Task 14).
+    pub(crate) asks: BTreeMap<String, crate::approve::OpenAsk>,
+}
+
+fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
+    ActorFault::failed(code, e)
+}
+
+impl ThreadActor {
+    pub fn new(me: Address, deps: Arc<ThreadDeps>) -> ThreadActor {
+        let state = ThreadState::new(&me);
+        ThreadActor {
+            me,
+            deps,
+            state,
+            grant: None,
+            hot: None,
+            warm: None,
+            tap: None,
+            ticker: None,
+            asks: BTreeMap::new(),
+        }
+    }
+
+    fn user_facing(&self) -> bool {
+        self.state.created.as_ref().is_some_and(|c| !c.background)
+    }
+
+    pub(crate) fn notice(&self, code: &'static str, detail: String) {
+        self.deps.notices.notice(Notice {
+            code,
+            addr: self.me.clone(),
+            detail,
+            next: codes::next_step(code),
+        });
+    }
+
+    /// Folds every entry after the state's head (Plan 2 wake protocol).
+    pub(crate) async fn sync_state(&mut self) -> Result<(), ActorFault> {
+        loop {
+            let got = self
+                .deps
+                .store
+                .logs()
+                .catch_up(&self.me, self.state.head_seq, self.state.head_hash, 512)
+                .await
+                .map_err(|e| fault(codes::THREAD_STATE, e))?;
+            match got {
+                CatchUp::Entries { entries, more } => {
+                    for stored in entries {
+                        self.state.apply(
+                            &self.me,
+                            &stored.entry,
+                            stored.hash,
+                            self.deps.facts.as_ref(),
+                        );
+                    }
+                    if !more {
+                        return Ok(());
+                    }
+                }
+                CatchUp::Fork { .. } | CatchUp::Ahead { .. } => {
+                    self.state = ThreadState::new(&self.me);
+                    self.warm = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) async fn append(
+        &mut self,
+        ctx: &Ctx,
+        kind: &str,
+        payload: Vec<u8>,
+    ) -> Result<(), ActorFault> {
+        let entry = NewEntry::new(self.me.clone(), kind, Bytes::from(payload));
+        let entry = match ctx.current() {
+            Some(cause) => entry.caused_by(cause),
+            None => entry,
+        };
+        ctx.append(&entry).await?;
+        self.sync_state().await
+    }
+
+    async fn set_tier(&mut self, ctx: &Ctx, tier: &str, reason: &str) -> Result<(), ActorFault> {
+        let ev = pb::thread::TierEvent {
+            tier: tier.into(),
+            reason: reason.into(),
+        };
+        self.append(ctx, tk::TIER, ev.encode_to_vec()).await
+    }
+
+    /// Re-mints the grant from the logged chain and restores this level's
+    /// budget (Decisions 5 and 6).
+    pub(crate) fn grant_up(&mut self, ctx: &Ctx) {
+        let Some(created) = &self.state.created else {
+            return;
+        };
+        match self.deps.grants.grant_for(&self.me, &created.chain) {
+            Ok(g) => {
+                ctx.set_grant(Grant::Token(Bytes::from(g.token.as_bytes().to_vec())));
+                if let Some(level) = budget_chain(&g.verified).last() {
+                    self.deps.budgets.restore(level, self.state.restored());
+                }
+                self.grant = Some(g);
+            }
+            Err(e) => self.notice(e.code(), e.to_string()),
+        }
+    }
+
+    async fn snapshot(&mut self, force: bool) {
+        if self.state.head_seq == 0 {
+            return;
+        }
+        let due = force
+            || self
+                .deps
+                .store
+                .snapshot_due(&self.me, self.state.head_seq)
+                .unwrap_or(false);
+        if !due {
+            return;
+        }
+        let Ok(state) = self.state.encode(&self.me) else {
+            return;
+        };
+        let warm = self
+            .warm
+            .as_ref()
+            .and_then(|w| w.encode_fitting().ok())
+            .map(|(b, _)| b);
+        let Some(bytes) = encode_snapshot(&state, warm.as_deref()) else {
+            return;
+        };
+        let at = Appended {
+            seq: self.state.head_seq,
+            hash: self.state.head_hash,
+        };
+        if let Err(e) = self.deps.store.put_snapshot(&self.me, at, bytes).await {
+            tracing::warn!(thread = %self.me, code = e.code(), error = %e, "snapshot not kept");
+        }
+    }
+
+    fn load_snapshot(&mut self) {
+        let Ok(Some(snap)) = self.deps.store.latest_snapshot(&self.me) else {
+            return;
+        };
+        let Some((state, warm)) = decode_snapshot(&snap.state) else {
+            return;
+        };
+        if let Ok(state) = ThreadState::decode(&self.me, state, snap.seq, snap.hash) {
+            self.state = state;
+            self.warm = warm.and_then(|b| WarmState::decode(b).ok());
+        }
+    }
+
+    pub(crate) fn children_hook(&self) -> Arc<dyn Children> {
+        Arc::new(NoChildren)
+    }
+
+    async fn heat(&mut self, ctx: &Ctx) -> Result<(), ThreadError> {
+        if self.hot.is_some() {
+            return Ok(());
+        }
+        let Some(created) = self.state.created.clone() else {
+            return Err(ThreadError::NotCreated {
+                addr: self.me.clone(),
+            });
+        };
+        let (start, fresh) = match (&self.warm, &self.state.session_id) {
+            (Some(w), _) => (w.resume_start(), false),
+            (None, Some(id)) => {
+                let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
+                s.resume = Some(id.clone());
+                s.model = self.state.model.clone().or(created.model.clone());
+                s.mode = created.mode.clone();
+                (s, false)
+            }
+            (None, None) => {
+                let mut s = SessionStart::new(created.backend.clone(), created.cwd.clone());
+                s.model = created.model.clone();
+                s.mode = created.mode.clone();
+                (s, true)
+            }
+        };
+        let (tx, rx) = mpsc::channel(TAP_CAPACITY);
+        // A clone: a failed heat must not lose the warm state.
+        let req = HeatRequest {
+            thread: self.me.clone(),
+            start,
+            warm: self.warm.clone(),
+            fresh,
+            children: self.children_hook(),
+            tap: tx,
+        };
+        let session = self.deps.host.heat(req).await?;
+        self.warm = None;
+        let pid = session.pid();
+        self.hot = Some(session);
+        self.tap = Some(rx);
+        self.arm_drain(ctx);
+        self.set_tier(ctx, "hot", "message")
+            .await
+            .map_err(|e| ThreadError::State {
+                addr: self.me.clone(),
+                source: ThreadError::source_of(e),
+            })?;
+        self.deps.tiers.tier(TierEvent::Heated {
+            thread: self.me.clone(),
+            user_facing: self.user_facing(),
+            pid,
+        });
+        Ok(())
+    }
+
+    /// One `Drain` at a time: each drain arms the next while hot, so a slow
+    /// handler never piles ticks up in the mailbox.
+    fn arm_drain(&mut self, ctx: &Ctx) {
+        if let Some(t) = self.ticker.take() {
+            t.cancel();
+        }
+        if self.hot.is_some() {
+            self.ticker = Some(ctx.timer_after(TAP_TICK, Body::local(SelfMsg::Drain)));
+        }
+    }
+
+    /// Stops the session and keeps its warm state (spec 7.3 warm tier).
+    pub(crate) async fn cool(&mut self, ctx: &Ctx, reason: &str) -> Result<(), ActorFault> {
+        if let Some(t) = self.ticker.take() {
+            t.cancel();
+        }
+        // What the session already said (a last `TurnEnded`) still counts.
+        let mut queued = Vec::new();
+        if let Some(rx) = self.tap.as_mut() {
+            while let Ok(ev) = rx.try_recv() {
+                queued.push(ev);
+            }
+        }
+        for ev in queued {
+            if let SessionEvent::Backend(BackendEvent { agent, body }) = ev {
+                self.on_event(ctx, agent.map(|a| a.0), body).await?;
+            }
+        }
+        self.tap = None;
+        let Some(hot) = self.hot.take() else {
+            return Ok(());
+        };
+        match hot.stop(self.deps.grace).await {
+            Ok(w) => self.warm = Some(w),
+            Err(e) => self.notice(codes::THREAD_COOL_FAILED, e.to_string()),
+        }
+        self.cancel_asks(ctx).await?;
+        self.set_tier(ctx, "warm", reason).await?;
+        self.snapshot(true).await;
+        self.deps.tiers.tier(TierEvent::Cooled {
+            thread: self.me.clone(),
+        });
+        Ok(())
+    }
+
+    async fn store_images(&mut self, ctx: &Ctx, say: &Say) -> Result<(), ThreadError> {
+        if say.images.is_empty() {
+            return Ok(());
+        }
+        let cwd = self
+            .state
+            .created
+            .as_ref()
+            .map(|c| c.cwd.clone())
+            .unwrap_or_default();
+        let blobs = self
+            .deps
+            .store
+            .blobs(&BlobSpace::Imported(cwd))
+            .map_err(|e| ThreadError::State {
+                addr: self.me.clone(),
+                source: ThreadError::source_of(e),
+            })?;
+        let mut ev = pb::thread::ImagesEvent::default();
+        for img in &say.images {
+            let bytes = img.data.as_bytes();
+            let hash = blobs.put(bytes).map_err(|e| ThreadError::State {
+                addr: self.me.clone(),
+                source: ThreadError::source_of(e),
+            })?;
+            ev.hashes.push(hash.0.to_vec());
+            ev.media_types.push(img.media_type.clone());
+        }
+        self.append(ctx, tk::IMAGES, ev.encode_to_vec())
+            .await
+            .map_err(|e| ThreadError::State {
+                addr: self.me.clone(),
+                source: ThreadError::source_of(e),
+            })
+    }
+
+    async fn on_create(
+        &mut self,
+        ctx: &Ctx,
+        c: CreateThread,
+        from: &Address,
+        grant: &Grant,
+    ) -> Result<ThreadReply, ActorFault> {
+        if self.state.created.is_some() {
+            return Ok(ThreadReply::failed(&ThreadError::Exists {
+                addr: self.me.clone(),
+            }));
+        }
+        if ThreadKind::of(&self.me) != Some(c.kind) || c.chain.len() != self.me.depth() {
+            return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "kind or limits chain does not fit the address",
+            }));
+        }
+        // Never trust the chain as sent (spec 8): check it against the
+        // sender's verified grant before it is logged and minted from.
+        let sender = self.deps.grants.verify_letter(grant);
+        if let Err(e) = check_create(&self.me, &c.chain, c.mirrored, from, sender.as_ref()) {
+            return Ok(ThreadReply::failed(&e));
+        }
+        let parent = if c.chain.len() > 1 {
+            self.me.parent()
+        } else {
+            None
+        };
+        let payload = match encode_created(&c, &self.me, parent.as_ref()) {
+            Ok(p) => p,
+            Err(e) => return Ok(ThreadReply::failed(&e)),
+        };
+        self.append(ctx, tk::CREATED, payload).await?;
+        self.grant_up(ctx);
+        self.deps.tiers.tier(TierEvent::Woke {
+            thread: self.me.clone(),
+            user_facing: !c.background,
+        });
+        Ok(ThreadReply::Created {
+            thread: self.me.clone(),
+        })
+    }
+
+    async fn on_say(
+        &mut self,
+        ctx: &Ctx,
+        say: Say,
+        cause: MsgId,
+    ) -> Result<ThreadReply, ActorFault> {
+        let Some(created) = &self.state.created else {
+            return Ok(ThreadReply::failed(&ThreadError::NotCreated {
+                addr: self.me.clone(),
+            }));
+        };
+        if created.mirrored {
+            let what = "a mirrored subagent is driven by its parent's CLI";
+            return Ok(ThreadReply::failed(&ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what,
+            }));
+        }
+        if let Err(e) = self.heat(ctx).await {
+            return Ok(ThreadReply::failed(&e));
+        }
+        if let Err(e) = self.store_images(ctx, &say).await {
+            return Ok(ThreadReply::failed(&e));
+        }
+        self.deps.tiers.tier(TierEvent::Busy {
+            thread: self.me.clone(),
+            busy: true,
+        });
+        let input = Input::User {
+            text: say.text,
+            images: say.images,
+        };
+        if let Some(hot) = &self.hot
+            && let Err(e) = hot.send(input, Some(cause)).await
+        {
+            let err = ThreadError::Session {
+                addr: self.me.clone(),
+                code: e.code(),
+                source: ThreadError::source_of(e),
+            };
+            return Ok(ThreadReply::failed(&err));
+        }
+        Ok(ThreadReply::Accepted)
+    }
+
+    /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
+    /// the approval flow.
+    async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        let mut events = Vec::new();
+        if let Some(rx) = self.tap.as_mut() {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+        if events.is_empty() {
+            self.arm_drain(ctx);
+            return Ok(());
+        }
+        for ev in events {
+            match ev {
+                SessionEvent::Backend(BackendEvent { agent, body }) => {
+                    self.on_event(ctx, agent.map(|a| a.0), body).await?
+                }
+                SessionEvent::Exited {
+                    expected,
+                    stderr_tail,
+                    ..
+                } => {
+                    if !expected {
+                        let last = stderr_tail.lines().last().unwrap_or("").to_owned();
+                        self.notice(codes::THREAD_SESSION_FAILED, last);
+                    }
+                    self.deps.tiers.tier(TierEvent::Busy {
+                        thread: self.me.clone(),
+                        busy: false,
+                    });
+                    self.cool(ctx, if expected { "exited" } else { "crashed" })
+                        .await?;
+                }
+            }
+        }
+        self.sync_state().await?;
+        self.snapshot(false).await;
+        self.arm_drain(ctx);
+        Ok(())
+    }
+
+    async fn on_event(
+        &mut self,
+        ctx: &Ctx,
+        agent: Option<String>,
+        body: EventBody,
+    ) -> Result<(), ActorFault> {
+        match body {
+            EventBody::TurnStarted if agent.is_none() => {
+                self.deps.tiers.tier(TierEvent::Busy {
+                    thread: self.me.clone(),
+                    busy: true,
+                });
+            }
+            EventBody::TurnEnded { usage, .. } if agent.is_none() => {
+                let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
+                if let Some(g) = &self.grant {
+                    self.deps
+                        .budgets
+                        .record_tokens(&budget_chain(&g.verified), tokens);
+                }
+                if let Err(e) = self.deps.store.end_turn(&self.me).await {
+                    self.notice(codes::STORE_TROUBLE, e.to_string());
+                }
+                self.deps.tiers.tier(TierEvent::Busy {
+                    thread: self.me.clone(),
+                    busy: false,
+                });
+                self.deps.tiers.tier(TierEvent::Active {
+                    thread: self.me.clone(),
+                });
+            }
+            body @ (EventBody::ApprovalNeeded { .. }
+            | EventBody::Question { .. }
+            | EventBody::ApprovalCancelled { .. }) => {
+                self.ask(ctx, agent, body).await?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Approvals and questions. Task 14 replaces this body with the gate;
+    /// until then every ask is denied so the CLI never waits forever.
+    pub(crate) async fn ask(
+        &mut self,
+        _ctx: &Ctx,
+        _agent: Option<String>,
+        body: EventBody,
+    ) -> Result<(), ActorFault> {
+        let (request_id, deny) = match body {
+            EventBody::ApprovalNeeded { request_id, .. } => (request_id, true),
+            EventBody::Question { request_id, .. } => (request_id, false),
+            _ => return Ok(()),
+        };
+        if let Some(hot) = &self.hot {
+            let input = if deny {
+                Input::Approval {
+                    request_id,
+                    approval: Approval::Deny("no approval gate on this server".into()),
+                    mode: None,
+                }
+            } else {
+                Input::Answer {
+                    request_id,
+                    answers: BTreeMap::new(),
+                }
+            };
+            if let Err(e) = hot.send(input, None).await {
+                self.notice(codes::THREAD_SESSION_FAILED, e.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Open prompts die with the session (Decision 8). Task 14 fills it.
+    pub(crate) async fn cancel_asks(&mut self, _ctx: &Ctx) -> Result<(), ActorFault> {
+        self.asks.clear();
+        Ok(())
+    }
+
+    /// A prompt's deadline passed (Task 14 fills it: deny and close).
+    pub(crate) async fn on_prompt_timeout(
+        &mut self,
+        _ctx: &Ctx,
+        _id: String,
+    ) -> Result<(), ActorFault> {
+        Ok(())
+    }
+
+    /// Thread messages Task 15 handles (spawns and finished children).
+    pub(crate) async fn on_children(
+        &mut self,
+        _ctx: &Ctx,
+        _msg: ThreadMsg,
+    ) -> Result<ThreadReply, ActorFault> {
+        Ok(ThreadReply::failed(&ThreadError::BadMessage {
+            addr: self.me.clone(),
+            what: "spawns are not handled by this build",
+        }))
+    }
+
+    /// Bodies that are not thread messages (Task 14: prompt replies).
+    pub(crate) async fn on_other(
+        &mut self,
+        _ctx: &Ctx,
+        _letter: &Letter,
+        _body: Body,
+    ) -> Result<Option<Body>, ActorFault> {
+        Ok(Some(Body::local(ThreadReply::failed(
+            &ThreadError::BadMessage {
+                addr: self.me.clone(),
+                what: "not a thread message",
+            },
+        ))))
+    }
+
+    /// One thread message; an `Err` is a fault the kernel restarts on.
+    async fn on_msg(
+        &mut self,
+        ctx: &Ctx,
+        msg: ThreadMsg,
+        letter: &Letter,
+    ) -> Result<ThreadReply, ActorFault> {
+        Ok(match msg {
+            ThreadMsg::Create(c) => self.on_create(ctx, c, &letter.from, &letter.grant).await?,
+            ThreadMsg::Say(s) => self.on_say(ctx, s, letter.id).await?,
+            ThreadMsg::Interrupt => {
+                if let Some(hot) = &self.hot
+                    && let Err(e) = hot.send(Input::Interrupt, Some(letter.id)).await
+                {
+                    self.notice(codes::THREAD_SESSION_FAILED, e.to_string());
+                }
+                ThreadReply::Accepted
+            }
+            ThreadMsg::Cool => {
+                self.cool(ctx, "cooled").await?;
+                ThreadReply::Cooled { warm: true }
+            }
+            ThreadMsg::Status => ThreadReply::Info(self.state.info(&self.me)),
+            msg @ (ThreadMsg::Spawn(_) | ThreadMsg::ChildDone(_)) => {
+                self.on_children(ctx, msg).await?
+            }
+        })
+    }
+}
+
+impl Behaviour for ThreadActor {
+    fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            self.load_snapshot();
+            self.sync_state().await?;
+            self.grant_up(ctx);
+            if self.state.tier == crate::msg::Tier::Hot {
+                self.set_tier(ctx, "warm", "restart").await?;
+            }
+            self.cancel_asks(ctx).await?;
+            self.deps.tiers.tier(TierEvent::Woke {
+                thread: self.me.clone(),
+                user_facing: self.user_facing(),
+            });
+            Ok(())
+        })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        mut letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            let body = std::mem::replace(&mut letter.payload, Body::local(()));
+            let body = match body.take::<SelfMsg>() {
+                Ok(SelfMsg::Drain) => return self.drain(ctx).await,
+                Ok(SelfMsg::PromptTimeout(id)) => return self.on_prompt_timeout(ctx, id).await,
+                Err(body) => body,
+            };
+            let reply = match body.take::<ThreadMsg>() {
+                Ok(msg) => {
+                    self.deps.tiers.tier(TierEvent::Active {
+                        thread: self.me.clone(),
+                    });
+                    match self.on_msg(ctx, msg, &letter).await {
+                        Ok(r) => Some(Body::local(r)),
+                        Err(fault) => {
+                            // The kernel restarts the actor, but the caller
+                            // still gets a coded answer, not a silence.
+                            if letter.kind == Kind::Call {
+                                let r = ThreadReply::Failed {
+                                    code: codes::THREAD_STATE,
+                                    message: fault.to_string(),
+                                };
+                                if let Err(e) = ctx.reply(&letter, Body::local(r)) {
+                                    tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+                                }
+                            }
+                            return Err(fault);
+                        }
+                    }
+                }
+                Err(body) => self.on_other(ctx, &letter, body).await?,
+            };
+            if let Some(reply) = reply
+                && letter.kind == Kind::Call
+                && let Err(e) = ctx.reply(&letter, reply)
+            {
+                tracing::warn!(thread = %self.me, error = %e, "thread reply not delivered");
+            }
+            Ok(())
+        })
+    }
+}
