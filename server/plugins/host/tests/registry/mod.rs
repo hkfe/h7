@@ -1,0 +1,102 @@
+#![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
+
+//! A signed plugin registry in a temp folder, served through `Folder`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use h7_plugins_host::packages::index::INDEX_CONTEXT;
+use h7_plugins_host::packages::keys::{Keys, to_hex};
+use h7_plugins_host::packages::tarball;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use sha2::{Digest, Sha256};
+
+pub struct Registry {
+    dir: PathBuf,
+    key: Ed25519KeyPair,
+    plugins: BTreeMap<String, serde_json::Value>,
+}
+
+impl Registry {
+    pub fn new(dir: &Path) -> Registry {
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Registry {
+            dir: dir.to_path_buf(),
+            key: Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap(),
+            plugins: BTreeMap::new(),
+        }
+    }
+
+    /// One community build of `name` at `version`, with `files` packed.
+    pub fn add(
+        mut self,
+        name: &str,
+        version: &str,
+        deps: &[(&str, &str)],
+        files: &[(&str, String)],
+    ) -> Registry {
+        let files: Vec<(&str, &[u8])> = files.iter().map(|(p, b)| (*p, b.as_bytes())).collect();
+        // `pack` already gzips.
+        let gz = tarball::pack(&files);
+        let sha = to_hex(&Sha256::digest(&gz));
+        std::fs::create_dir_all(self.dir.join("builds")).unwrap();
+        std::fs::write(self.dir.join(format!("builds/{sha}.tar.gz")), &gz).unwrap();
+        // `build_message`'s format.
+        let message = format!("h7-build\n{name}\n{version}\ncommunity\n{sha}\n");
+        let signature = to_hex(self.key.sign(message.as_bytes()).as_ref());
+        let deps: serde_json::Map<String, serde_json::Value> = deps
+            .iter()
+            .map(|(n, r)| (n.to_string(), (*r).into()))
+            .collect();
+        let build = serde_json::json!({
+            "tier": "community", "sha256": sha, "key": "test",
+            "signature": signature, "dependencies": deps,
+        });
+        let entry = self
+            .plugins
+            .entry(name.into())
+            .or_insert_with(|| serde_json::json!({ "versions": {} }));
+        entry["versions"][version] = build;
+        self
+    }
+
+    /// Writes index.json and its detached signature; returns the keys that
+    /// trust it.
+    pub fn write(self) -> Keys {
+        let index =
+            serde_json::to_vec(&serde_json::json!({ "format": 3, "plugins": self.plugins }))
+                .unwrap();
+        let mut message = INDEX_CONTEXT.to_vec();
+        message.extend_from_slice(&index);
+        let sig = serde_json::json!({
+            "key": "test", "signature": to_hex(self.key.sign(&message).as_ref()),
+        });
+        std::fs::create_dir_all(&self.dir).unwrap();
+        std::fs::write(self.dir.join("index.json"), &index).unwrap();
+        std::fs::write(
+            self.dir.join("index.json.sig"),
+            serde_json::to_vec(&sig).unwrap(),
+        )
+        .unwrap();
+        let public = to_hex(self.key.public_key().as_ref());
+        Keys::parse(&format!(
+            "[[key]]\nid = \"test\"\npublic = \"{public}\"\ntiers = [\"community\"]\nindex = true\n"
+        ))
+        .unwrap()
+    }
+}
+
+/// Flips one byte of the build of `name` at `version`.
+pub fn tamper(dir: &Path, name: &str, version: &str) {
+    let index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap()).unwrap();
+    let sha = index["plugins"][name]["versions"][version]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let path = dir.join(format!("builds/{sha}.tar.gz"));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(path, bytes).unwrap();
+}

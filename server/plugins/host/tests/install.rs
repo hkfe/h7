@@ -1,0 +1,233 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use h7_errors::Coded;
+use h7_plugins_host::consent::{Ask, BoxFuture, CHOICES, Consent};
+use h7_plugins_host::packages::Folder;
+use h7_plugins_host::packages::install::{InstallError, Installer};
+use h7_plugins_host::packages::keys::Keys;
+use semver::{Version, VersionReq};
+
+mod registry;
+
+struct Yes(AtomicUsize, bool);
+
+impl Consent for Yes {
+    fn ask<'a>(&'a self, ask: Ask) -> BoxFuture<'a, bool> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        assert!(
+            ask.question()
+                .starts_with(&format!("Install {} {}", ask.name, ask.version))
+        );
+        let answer = self.1;
+        Box::pin(async move { answer })
+    }
+}
+
+fn yes() -> Yes {
+    Yes(AtomicUsize::new(0), true)
+}
+
+fn plugin_toml(name: &str, deps: &str) -> String {
+    format!(
+        "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[dependencies]\n{deps}"
+    )
+}
+
+fn files(name: &str, deps: &str) -> [(&'static str, String); 2] {
+    [
+        ("plugin.toml", plugin_toml(name, deps)),
+        ("src/init.luau", String::new()),
+    ]
+}
+
+fn installer(reg: &Path, home: &Path, keys: Keys) -> Installer {
+    Installer::new(
+        home,
+        Arc::new(Folder::new(reg)),
+        keys,
+        Version::new(0, 6, 0),
+    )
+}
+
+fn git_and_manager(reg: &Path) -> Keys {
+    registry::Registry::new(reg)
+        .add("git", "1.0.0", &[], &files("git", ""))
+        .add(
+            "manager",
+            "1.0.0",
+            &[("git", "^1")],
+            &files("manager", "git = \"^1\""),
+        )
+        .write()
+}
+
+#[tokio::test]
+async fn install_fetches_verifies_asks_once_and_installs_dependencies_first() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    let yes = yes();
+    let done = inst
+        .install("manager", &VersionReq::STAR, &yes)
+        .await
+        .unwrap();
+    assert_eq!(
+        done,
+        [
+            ("git".to_string(), Version::new(1, 0, 0)),
+            ("manager".to_string(), Version::new(1, 0, 0))
+        ]
+    );
+    assert_eq!(yes.0.load(Ordering::SeqCst), 1);
+    assert!(home.path().join("plugins/manager/plugin.toml").is_file());
+    assert!(home.path().join("plugins/git/src/init.luau").is_file());
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["manager"].other["explicit"], true);
+    assert_eq!(lock.plugins["git"].other["explicit"], false);
+    assert_eq!(lock.plugins["git"].other["tier"], "community");
+    assert_eq!(lock.plugins["manager"].requires, ["git".to_string()]);
+    assert!(!home.path().join("plugins/.staging").exists());
+}
+
+#[tokio::test]
+async fn a_declined_install_writes_nothing() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add("git", "1.0.0", &[], &files("git", ""))
+        .write();
+    let no = Yes(AtomicUsize::new(0), false);
+    let err = installer(reg.path(), home.path(), keys)
+        .install("git", &VersionReq::STAR, &no)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstallError::Declined { .. }), "{err}");
+    assert_eq!(err.code(), "h7/plugin_declined");
+    assert!(err.next_step().is_some());
+    assert_eq!(no.0.load(Ordering::SeqCst), 1);
+    assert!(!home.path().join("plugins/git").exists());
+    assert!(!home.path().join("plugins/lock.json").exists());
+}
+
+#[tokio::test]
+async fn a_tampered_build_is_refused_and_nothing_is_written() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add("git", "1.0.0", &[], &files("git", ""))
+        .write();
+    registry::tamper(reg.path(), "git", "1.0.0");
+    let yes = yes();
+    let err = installer(reg.path(), home.path(), keys)
+        .install("git", &VersionReq::STAR, &yes)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "h7/plugin_install");
+    assert!(
+        err.to_string().contains("h7/signature") || err.to_string().contains("sha256"),
+        "{err}"
+    );
+    assert_eq!(yes.0.load(Ordering::SeqCst), 0, "refused before asking");
+    assert!(!home.path().join("plugins/git").exists());
+}
+
+#[tokio::test]
+async fn remove_refuses_a_required_plugin_and_removes_a_leaf() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    inst.install("manager", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let err = inst.remove("git").unwrap_err();
+    assert!(err.to_string().contains("manager"), "{err}");
+    assert_eq!(err.code(), "h7/plugin_install");
+    assert!(home.path().join("plugins/git").is_dir());
+    inst.remove("manager").unwrap();
+    assert!(!home.path().join("plugins/manager").exists());
+    assert!(!inst.installed().unwrap().plugins.contains_key("manager"));
+    let err = inst.remove("nope").unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+    assert_eq!(err.code(), "h7/plugin_unknown");
+}
+
+#[tokio::test]
+async fn an_interrupted_swap_is_finished_by_new() {
+    let home = tempfile::tempdir().unwrap();
+    let trash = home.path().join("plugins/.trash/git");
+    std::fs::create_dir_all(&trash).unwrap();
+    std::fs::write(trash.join("plugin.toml"), "x").unwrap();
+    std::fs::create_dir_all(home.path().join("plugins/.staging/git")).unwrap();
+    let reg = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path()).write();
+    let _ = installer(reg.path(), home.path(), keys);
+    assert!(
+        home.path().join("plugins/git/plugin.toml").is_file(),
+        "the old folder is put back"
+    );
+    assert!(!home.path().join("plugins/.staging").exists());
+    assert!(!home.path().join("plugins/.trash").exists());
+}
+
+#[tokio::test]
+async fn update_of_current_plugins_asks_nothing_and_an_unknown_name_is_refused() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    inst.install("manager", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let again = yes();
+    assert!(inst.update(None, &again).await.unwrap().is_empty());
+    assert_eq!(again.0.load(Ordering::SeqCst), 0);
+    let err = inst.update(Some("nope"), &again).await.unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+}
+
+#[tokio::test]
+async fn a_folder_of_your_own_is_never_replaced() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = registry::Registry::new(reg.path())
+        .add("git", "1.0.0", &[], &files("git", ""))
+        .write();
+    let mine = home.path().join("plugins/git");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(mine.join("plugin.toml"), "mine").unwrap();
+    let err = installer(reg.path(), home.path(), keys)
+        .install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), "h7/plugin_install");
+    assert_eq!(
+        std::fs::read_to_string(mine.join("plugin.toml")).unwrap(),
+        "mine"
+    );
+}
+
+#[test]
+fn the_question_names_the_tier_the_tools_and_the_dependencies() {
+    let mut ask = Ask {
+        name: "manager".into(),
+        version: Version::new(1, 2, 0),
+        tier: "community".into(),
+        tools: vec!["plugins:read".into(), "threads:write".into()],
+        dependencies: vec!["git 1.0.0".into()],
+    };
+    assert_eq!(
+        ask.question(),
+        "Install manager 1.2.0 (community)? It may use: plugins:read, threads:write. \
+         It also installs: git 1.0.0."
+    );
+    ask.tools.clear();
+    ask.dependencies.clear();
+    assert_eq!(
+        ask.question(),
+        "Install manager 1.2.0 (community)? It uses no services."
+    );
+    assert_eq!(CHOICES, ["install", "cancel"]);
+}
