@@ -261,7 +261,7 @@ class RustTest(Base):
         self.assertRule(problems, "R8")
         self.assertIn("crates/old/Cargo.toml", problems[0])
 
-    def test_r8_only_cargo_fuzz_can_be_excluded(self):
+    def test_r8_only_the_standalone_crates_can_be_excluded(self):
         tree = self.tree()
         tree.write("devtools/fuzz/Cargo.toml", crate("h7-fuzz", extra="\n[workspace]\n"))
         self.assertRule(tree.rust(), "R8")
@@ -284,6 +284,17 @@ class RustTest(Base):
         root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
         tree.write("Cargo.toml", root + 'exclude = ["spike"]\n')
         self.assertEqual(tree.rust(), [])
+
+    def test_the_desktop_app_has_its_own_workspace_and_the_client_rules(self):
+        tree = self.tree()
+        app, own = "clients/desktop/src-tauri/Cargo.toml", "\n[workspace]\n"
+        tree.write(app, crate("h7-desktop", 'h7-protocol = { path = "../../../protocol/rust" }\n', own))
+        self.assertRule(tree.rust(), "R8")
+        root = (tree.dir / "Cargo.toml").read_text(encoding="utf-8")
+        tree.write("Cargo.toml", root + 'exclude = ["clients/desktop/src-tauri"]\n')
+        self.assertEqual(tree.rust(), [])
+        tree.write(app, crate("h7-desktop", 'h7-core = { path = "../../../server/h7-core" }\n', own))
+        self.assertRule(tree.rust(), "R4")
 
     def test_cargo_fuzz_inherits_from_its_own_workspace(self):
         tree = self.tree()

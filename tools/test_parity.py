@@ -273,9 +273,12 @@ class FindTestsTest(RepoCase):
         self.assertLessEqual(set(coverage.PY_SUITES), runs)
         for start, _ in runs:
             self.assertTrue(any(start == s or start.startswith(f"{s}/") for s, _ in coverage.PY_SUITES), start)
-        # bun test runs in clients/tui (the tui and e2e jobs).
+        # bun test runs in clients/tui (the tui and e2e jobs). The desktop
+        # job's tests are another client's: the ledger's marks are not there.
         self.assertEqual(coverage.BUN_DIRS, ("clients/tui/",))
-        lines = ci.splitlines()
+        desktop = ci[ci.index("\n  desktop:\n"):ci.index("\n  qa:\n")]
+        self.assertIn("working-directory: clients/desktop", desktop)
+        lines = ci.replace(desktop, "").splitlines()
         steps = [i for i, line in enumerate(lines) if "bun-test.sh" in line]
         self.assertTrue(steps)
         for i in steps:

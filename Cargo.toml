@@ -24,7 +24,8 @@ members = [
     "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
 ]
-exclude = ["devtools/fuzz", "spike"]
+
+exclude = ["clients/desktop/src-tauri", "devtools/fuzz", "spike"]
 resolver = "3"
 
 [workspace.package]

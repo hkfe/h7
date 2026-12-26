@@ -39,6 +39,7 @@ ALL = [
     "protocol/rust/*",
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts",
+    "clients/desktop/src/protocol.ts",
     "devtools/fake-claude/*",
     ".github/workflows/ci.yml",
     ".github/scripts/changes.py",
