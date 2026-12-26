@@ -1422,6 +1422,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-exec"
+version = "0.5.0"
+dependencies = [
+ "tempfile",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "h7-trace"
 version = "0.5.0"
 dependencies = [
