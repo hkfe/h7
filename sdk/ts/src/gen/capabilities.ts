@@ -2,15 +2,26 @@
 /** Every capability this schema can give, one `<service key>.v<major>` per service. A server lists only those of the services it runs in its hello reply, and clients show only listed features. */
 export const CAPABILITIES = [
   "activity.v1",
+  "approvals.v1",
+  "backends.v1",
   "catalog.v1",
   "config.v1",
+  "exec.v1",
+  "files.v1",
+  "git.v1",
+  "history.v1",
+  "net.v1",
+  "notices.v1",
   "notify.v1",
+  "search.v1",
   "secrets.v1",
   "storage.v1",
   "thread.v1",
   "threads.v1",
   "tools.v1",
   "ui.v1",
+  "usage.v1",
+  "workspace.v1",
 ] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
