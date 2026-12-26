@@ -20,12 +20,10 @@ pub use h7_config::isolation::{Effective, Enforce, Level};
 pub const ALL_LEVELS: [Level; 5] = Level::ALL;
 
 /// The Biscuit `isolation($n)` fact value.
-#[allow(dead_code)] // used by the Biscuit grants (Plan 4 Task 10)
 pub(crate) fn level_code(level: Level) -> u8 {
     level.level()
 }
 
-#[allow(dead_code)] // used by the Biscuit grants (Plan 4 Task 10)
 pub(crate) fn level_from_code(code: u8) -> Option<Level> {
     Level::from_level(code)
 }
