@@ -162,11 +162,7 @@ async fn try_round_trips(
     batches: &[usize],
     deadline: Duration,
 ) -> Result<Vec<Duration>, String> {
-    let k = Kernel::start(KernelConfig::new(
-        Arc::new(MemStore::new()),
-        Arc::new(AllowAll),
-    ))
-    .unwrap();
+    let k = Kernel::start(KernelConfig::new(fake_store(), fake_gate())).unwrap();
     k.register(
         "h7://t/n/pinger/*".parse().unwrap(),
         Arc::new(|_: &Address| Box::new(Pinger::new()) as Box<dyn Behaviour>),
