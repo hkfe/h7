@@ -21,7 +21,10 @@ fn trusted_only_calls() {
         );
     }
     assert_eq!(method("secrets", "redact").requires.tool, "secrets:redact");
-    assert_eq!(method("secrets", "names_in").requires.tool, "secrets:redact");
+    assert_eq!(
+        method("secrets", "names_in").requires.tool,
+        "secrets:redact"
+    );
 }
 
 #[test]
