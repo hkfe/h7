@@ -1129,20 +1129,9 @@ fn run(patterns: &[usize], ops: &[Op]) {
     }
 }
 
-/// Layer 1 runs `n` cases; the nightly job sets `PROPTEST_CASES` higher.
-fn cases(n: u32) -> u32 {
-    std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(n)
-}
-
 proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: cases(32),
-        failure_persistence: None,
-        ..Default::default()
-    })]
+    // Layer 1 runs 32 cases; the nightly job raises PROPTEST_CASES.
+    #![proptest_config(h7_test_support::prop::config(32))]
 
     #[test]
     fn tree_matches_the_model(

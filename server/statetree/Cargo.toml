@@ -10,12 +10,17 @@ publish = false
 [dependencies]
 bytes.workspace = true
 h7-kernel = { path = "../kernel" }
+h7-store = { path = "../store" }
 prost.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
+h7-test-support = { workspace = true, features = ["proptest"] }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
