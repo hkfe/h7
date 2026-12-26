@@ -532,7 +532,7 @@ test("the sidebar, the home screen, the chats and the open thread name the agent
   expect(w.all(".thread")).toHaveLength(2)
   expect(w.all(".group-count").map((e) => e.textContent)).toEqual(["2"])
   // The chats no thread has are in a list of their own.
-  const archived = w.all(".side-ways button")[1] as HTMLElement
+  const archived = w.all(".side-ways button")[1] as unknown as HTMLElement
   archived.click()
   await w.settle()
   expect(w.side()).toEqual({ three: "Codex", four: undefined })
