@@ -4,7 +4,7 @@
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
                     [--base BRANCH] [--head BRANCH] [--root DIR]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
-        (rust, tui, e2e, qa, snap, python, index, luau, plugins, apis,
+        (rust, tui, sdk, e2e, qa, snap, python, index, luau, plugins, apis,
         actionlint, build, upload, coverage), the legs (macos,
         python_windows) and `full`. FILE holds the changed paths (or the labels),
         one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
@@ -79,6 +79,9 @@ RUST_INPUTS = [
     # The golden captures: h7-qa parses their scenarios, and the qa job
     # captures them again and compares.
     "qa/golden/*",
+    # Cross-crate test crates. The e2e tests themselves are release layer,
+    # behind the `release` feature.
+    "tests/*",
     # Legacy (branches from before the move to layout C); check-deps L1
     # fails them. Remove after v0.3.1.
     "crates/*",
@@ -126,6 +129,11 @@ GROUPS = {
         "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
         "qa/golden/*", "devtools/h7-qa/*",
     ],
+    # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, and the
+    # protos and service schema it generates src/gen from (the pb files of
+    # the committed protos are checked there; the schema's .ts half is
+    # also sdk_ts_fresh's, in `rust`).
+    "sdk": ["sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*"],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
     "e2e": RUST_INPUTS + ["clients/tui/*", "tui/*"],
@@ -318,9 +326,8 @@ NO_JOB = [
     ".github/CODEOWNERS",
     # The devbox's scheduler, Terraform and NixOS flake: devbox.yml tests them.
     "infra/devbox/*",
-    # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
-    # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
-    "sdk/ts/*",
+    # Criterion benches: a standalone workspace the nightly job runs.
+    "devtools/bench/*",
     *SPIKE,
 ]
 
@@ -400,8 +407,8 @@ FULL_EVENTS = {"push", "merge_group", "workflow_dispatch", "schedule"}
 MAX_FILES = 3000
 
 KEYS = [
-    "rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build", "upload",
-    "coverage", "macos", "python_windows",
+    "rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "plugins", "apis", "actionlint", "build",
+    "upload", "coverage", "macos", "python_windows",
 ]
 
 # Not jobs: which systems some jobs' matrices include (the legs above).
@@ -412,6 +419,7 @@ LEGS = ["macos", "python_windows"]
 JOB_KEYS = {
     "rust": "rust",
     "tui": "tui",
+    "sdk": "sdk",
     "e2e": "e2e",
     "qa": "qa",
     # The startup budget (h7-qa perf) runs with the qa scenarios.
@@ -499,7 +507,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
-    for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
+    for key in ["rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
         paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
         result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
     # Per changed plugin: nothing to gate without a changed plugin path.

@@ -271,7 +271,7 @@ class PlanTest(unittest.TestCase):
     def test_ci_itself_runs_every_test_job_but_not_the_build(self):
         self.assertEqual(
             runs([".github/workflows/ci.yml"]),
-            {"rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
+            {"rust", "tui", "sdk", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"},
         )
 
     def test_build_inputs(self):
@@ -314,14 +314,30 @@ class PlanTest(unittest.TestCase):
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
         self.assertIn("rust", runs(paths + ["server/h7-core/src/lib.rs"]))
 
-    def test_the_ts_sdk_is_gated_on_the_devbox_but_its_generated_half_runs_rust(self):
-        # sdk/ts/scripts/check.sh on the devbox gates the SDK; GitHub ci runs
-        # h7-services-gen's sdk_ts_fresh on the generated sources.
-        for path in ["sdk/ts/src/address.ts", "sdk/ts/package.json", "sdk/ts/scripts/gen.sh"]:
+    def test_the_ts_sdk_and_what_it_generates_from_run_the_sdk_job(self):
+        for path in ["sdk/ts/src/address.ts", "sdk/ts/package.json", "sdk/ts/scripts/gen.sh", "sdk/ts/test/conn.test.ts"]:
+            self.assertEqual(runs([path]), {"sdk"}, path)
+            self.assertFalse(changes.matches(path, changes.NO_JOB), path)
+        # h7-services-gen's sdk_ts_fresh checks the generated .ts half too.
+        self.assertEqual(runs(["sdk/ts/src/gen/index.ts"]), {"sdk", "rust"})
+        for path in [
+            "server/kernel/proto/envelope.proto",
+            "server/wire/proto/h7/wire/v1/link.proto",
+            "server/services/schema/thread.toml",
+        ]:
+            self.assertLessEqual({"sdk", "rust"}, runs([path]), path)
+        self.assertNotIn("sdk", runs(["server/kernel/src/lib.rs"]))
+        self.assertNotIn("sdk", runs(["clients/tui/src/main.tsx"]))
+
+    def test_cross_crate_test_crates_run_rust(self):
+        self.assertEqual(runs(["tests/e2e-06/src/lib.rs"]), {"rust", "e2e", "qa", "snap"})
+        self.assertFalse(changes.matches("tests/e2e-06/Cargo.toml", changes.NO_JOB))
+
+    def test_the_bench_workspace_plans_no_job(self):
+        # Its own workspace, run by the nightly job.
+        for path in ["devtools/bench/Cargo.toml", "devtools/bench/benches/kernel.rs", "devtools/bench/compare.py"]:
             self.assertEqual(runs([path]), set(), path)
             self.assertTrue(changes.matches(path, changes.NO_JOB), path)
-        self.assertIn("rust", runs(["sdk/ts/src/gen/index.ts"]))
-        self.assertIn("rust", runs(["server/services/schema/thread.toml"]))
 
     def test_h7_snap_runs_rust(self):
         self.assertIn("rust", runs(["devtools/h7-snap/src/diff.rs"]))
@@ -548,8 +564,8 @@ class GateTest(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertIn("should run", problems[0])
 
-    def test_qa_snap_and_plugins_are_gated(self):
-        for job in ["qa", "snap", "plugins"]:
+    def test_qa_snap_sdk_and_plugins_are_gated(self):
+        for job in ["qa", "snap", "sdk", "plugins"]:
             self.assertEqual(changes.JOB_KEYS[job], job)
             self.assertEqual(len(changes.gate(needs({job: "true"}, **{job: "skipped"}))), 1, job)
             self.assertEqual(changes.gate(needs({job: "true"}, **{job: "failure"})), [f"{job}: failure"])

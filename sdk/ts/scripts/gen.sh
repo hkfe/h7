@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Rewrites sdk/ts/src/gen from the kernel and wire protos and the service
-# schema. Needs cargo (h7-services-gen) and the pinned Node: devbox only.
+# schema. Needs cargo (it builds and runs h7-services-gen) and Node on PATH:
+# run it in CI or on a machine of your own with cargo, never on the devbox.
+# H7_PINNED_NODE=1 sources scripts/node.sh first (Linux x86_64 only).
 # H7_TS_LOCK=1 rewrites package-lock.json (npm install instead of npm ci).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$here/../.." && pwd)"
-source "$here/scripts/node.sh"
+if [ "${H7_PINNED_NODE:-}" = 1 ]; then source "$here/scripts/node.sh"; fi
 cd "$here"
 rm -rf work
 mkdir -p work/out
