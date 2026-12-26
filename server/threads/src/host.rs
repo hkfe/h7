@@ -1,0 +1,413 @@
+//! Backend sessions for thread actors (spec 7.3 hot tier; Decision 14):
+//! a Plan 6B `BackendSession` per hot thread, a pooled CLI process when
+//! one fits, and a one-time version check per CLI backend (spec 11).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use h7_backend_contract::{BackendKind, BackendManifest, EffortWhen};
+use h7_backend_runtime::codec::EntryCodec;
+use h7_backend_runtime::hot::{BackendSession, SessionParts};
+use h7_backend_runtime::process::{CliEngine, ProcessOptions};
+use h7_backend_runtime::warm::WarmState;
+use h7_backend_runtime::{
+    BoxFuture, CliBackend, EngineError, Input, SessionStart, TaintPolicy, launch,
+};
+use h7_kernel::store::ActorStore;
+use h7_kernel::{Address, MsgId};
+use h7_warden::Vault;
+use tokio::sync::OnceCell;
+
+use crate::ThreadError;
+use crate::codes;
+use crate::pool::{PoolKey, Prestart, Prestarted, ProcessPool};
+use crate::session::{HeatRequest, HotSession, SessionHost};
+
+/// How long the version check of a CLI may run.
+pub const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Grace for stopping a pooled process the host throws away.
+const DISCARD_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a pooled process may take to accept one live setting before
+/// the host throws it away and starts its own (a live but wedged process
+/// must not hold the thread's wake).
+pub const ADOPT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Starts engines for one backend (a CLI here; the server binary adds an
+/// API factory over `h7-backend-api`).
+pub trait EngineFactory: Send + Sync + 'static {
+    fn manifest(&self) -> &BackendManifest;
+    fn taint(&self) -> Arc<dyn TaintPolicy>;
+    fn start(&self, start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>>;
+}
+
+fn failed(
+    addr: &Address,
+    code: &'static str,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> ThreadError {
+    ThreadError::Session {
+        addr: addr.clone(),
+        code,
+        source: ThreadError::source_of(source),
+    }
+}
+
+/// A thread named a backend this server has no factory for.
+#[derive(Debug, thiserror::Error)]
+#[error("no backend named {0} is installed on this server")]
+pub struct UnknownBackend(pub String);
+
+/// The pool asked for a backend that runs no process (spec 7.3: light
+/// agents on the `api` backend need no process, so only CLI backends are
+/// pooled).
+#[derive(Debug, thiserror::Error)]
+#[error("backend {0} runs no process, so it is not pooled")]
+pub struct NotPooled(pub String);
+
+/// A CLI that is missing, too old or unreadable, with the manifest's
+/// install hint as the next step (spec 11). The detect error is shown in
+/// the message, not chained, so it is printed once.
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}{}", next_hint(.hint))]
+pub struct CliNotReady {
+    pub hint: String,
+    pub cause: launch::DetectError,
+}
+
+fn next_hint(hint: &str) -> String {
+    if hint.trim().is_empty() {
+        String::new()
+    } else {
+        format!("; next: {hint}")
+    }
+}
+
+fn pooled_kind(manifest: &BackendManifest) -> bool {
+    manifest.backend.kind == BackendKind::Cli
+}
+
+/// Names errors raised before a thread is known (the pool's starts); the
+/// actor reports them under its own address.
+fn host_addr() -> Address {
+    Address::new("h7", "host").unwrap_or_else(|_| unreachable!("a constant, valid address"))
+}
+
+/// Starts CLI processes for one CLI backend.
+pub struct CliFactory {
+    backend: Arc<dyn CliBackend>,
+    vault: Arc<Vault>,
+    options: ProcessOptions,
+    /// Set once a detect succeeded. A failed detect is not cached, so a
+    /// person who installs or upgrades the CLI does not restart the server.
+    /// The check runs once per factory, not per program: a start that
+    /// names another `program` (a dev or test path) skips it.
+    detected: Arc<OnceCell<()>>,
+}
+
+impl CliFactory {
+    pub fn new(backend: Arc<dyn CliBackend>, vault: Arc<Vault>) -> CliFactory {
+        CliFactory {
+            backend,
+            vault,
+            options: ProcessOptions::default(),
+            detected: Arc::new(OnceCell::new()),
+        }
+    }
+
+    pub fn with_options(mut self, options: ProcessOptions) -> CliFactory {
+        self.options = options;
+        self
+    }
+}
+
+async fn detect(backend: &dyn CliBackend, start: &SessionStart) -> Result<(), CliNotReady> {
+    let Some(install) = backend.manifest().install.as_ref() else {
+        return Ok(());
+    };
+    let program = start
+        .program
+        .clone()
+        .unwrap_or_else(|| install.program.clone().into());
+    let found = launch::detect(&program, install, &start.env, DETECT_TIMEOUT)
+        .await
+        .map_err(|cause| CliNotReady {
+            hint: install.hint.clone(),
+            cause,
+        })?;
+    if found.drifted {
+        tracing::warn!(
+            backend = %backend.id(),
+            version = %found.version,
+            "backend newer than the version H7 was checked against"
+        );
+    }
+    Ok(())
+}
+
+impl EngineFactory for CliFactory {
+    fn manifest(&self) -> &BackendManifest {
+        self.backend.manifest()
+    }
+
+    fn taint(&self) -> Arc<dyn TaintPolicy> {
+        self.backend.taint()
+    }
+
+    fn start(&self, start: &SessionStart) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
+        let backend = self.backend.clone();
+        let vault = self.vault.clone();
+        let options = self.options;
+        let detected = self.detected.clone();
+        let start = start.clone();
+        Box::pin(async move {
+            detected
+                .get_or_try_init(|| detect(backend.as_ref(), &start))
+                .await
+                .map_err(|e| failed(&host_addr(), e.cause.code(), e))?;
+            let driver = backend
+                .driver(&start)
+                .map_err(|e| failed(&host_addr(), e.code(), e))?;
+            let (engine, events) = CliEngine::spawn(driver, &start, &vault, options)
+                .map_err(|e| failed(&host_addr(), e.code(), e))?;
+            let pid = engine.pid();
+            Ok(Prestarted {
+                engine: Box::new(engine),
+                events,
+                pid,
+            })
+        })
+    }
+}
+
+type Factories = Arc<BTreeMap<String, Arc<dyn EngineFactory>>>;
+
+/// The real `SessionHost`: one factory per installed backend, and the
+/// process pool when the server runs one.
+pub struct BackendHost {
+    store: Arc<dyn ActorStore>,
+    codec: Arc<dyn EntryCodec>,
+    factories: Factories,
+    pool: Option<Arc<ProcessPool>>,
+}
+
+impl BackendHost {
+    pub fn new(store: Arc<dyn ActorStore>, codec: Arc<dyn EntryCodec>) -> BackendHost {
+        BackendHost {
+            store,
+            codec,
+            factories: Arc::new(BTreeMap::new()),
+            pool: None,
+        }
+    }
+
+    /// Adds a backend. A second factory with the same id replaces the
+    /// first (logged as a warning).
+    pub fn with_backend(mut self, factory: Arc<dyn EngineFactory>) -> BackendHost {
+        let mut map = (*self.factories).clone();
+        let id = factory.manifest().backend.id.clone();
+        if map.insert(id.clone(), factory).is_some() {
+            tracing::warn!(backend = %id, "a backend with this id was added twice; the last one is used");
+        }
+        self.factories = Arc::new(map);
+        self
+    }
+
+    pub fn with_pool(mut self, pool: Arc<ProcessPool>) -> BackendHost {
+        self.pool = Some(pool);
+        self
+    }
+
+    pub fn backends(&self) -> Vec<String> {
+        self.factories.keys().cloned().collect()
+    }
+
+    /// The pool's starter: a fresh session of the key's backend in its
+    /// folder. It holds the backends added so far, so add every backend
+    /// before calling this.
+    pub fn prestarter(&self) -> Arc<dyn Prestart> {
+        Arc::new(HostPrestart(self.factories.clone()))
+    }
+}
+
+struct HostPrestart(Factories);
+
+impl Prestart for HostPrestart {
+    fn prestart(&self, key: &PoolKey) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
+        let e = match self.0.get(&key.backend) {
+            Some(f) if pooled_kind(f.manifest()) => {
+                return f.start(&SessionStart::new(key.backend.clone(), key.cwd.clone()));
+            }
+            Some(_) => failed(
+                &host_addr(),
+                codes::THREAD_SESSION_FAILED,
+                NotPooled(key.backend.clone()),
+            ),
+            None => failed(
+                &host_addr(),
+                codes::THREAD_SESSION_FAILED,
+                UnknownBackend(key.backend.clone()),
+            ),
+        };
+        Box::pin(async move { Err(e) })
+    }
+}
+
+/// Whether a pooled process (started from `SessionStart::new(backend,
+/// cwd)`) can serve `start`: a CLI backend only, and it must differ from
+/// that only in what can be set live after the start.
+fn poolable(start: &SessionStart, fresh: bool, manifest: &BackendManifest) -> bool {
+    let caps = &manifest.capabilities;
+    let mut bare = start.clone();
+    bare.model = None;
+    bare.mode = None;
+    bare.effort = None;
+    fresh
+        && pooled_kind(manifest)
+        && bare == SessionStart::new(start.backend.clone(), start.cwd.clone())
+        && (start.model.is_none() || caps.model_live)
+        && (start.mode.is_none() || caps.mode_live)
+        && (start.effort.is_none() || caps.effort == EffortWhen::PerTurn)
+}
+
+/// The inputs that give a pooled process what `start` names.
+fn live_settings(start: &SessionStart) -> Vec<Input> {
+    let model = start.model.clone().map(|model| Input::SetModel { model });
+    let mode = start.mode.clone().map(|mode| Input::SetMode { mode });
+    let effort = start
+        .effort
+        .clone()
+        .map(|effort| Input::SetEffort { effort });
+    [model, mode, effort].into_iter().flatten().collect()
+}
+
+/// Stops a pooled process the host does not use, off the caller's path.
+fn discard(pre: Prestarted) {
+    tokio::spawn(pre.engine.stop(DISCARD_GRACE));
+}
+
+/// A pooled process ready for `start`, its live settings sent; `None` when
+/// it died while idle, refused a setting or did not take one within
+/// [`ADOPT_SEND_TIMEOUT`] (the caller starts its own).
+///
+/// Limit: only refusals the engine returns from `send` are caught. A CLI
+/// that turns a setting into a control request and refuses it later (as
+/// an event) runs the session with its own default model or mode; the
+/// refusal is recorded as a notice like any other.
+async fn adopt(pre: Prestarted, start: &SessionStart) -> Option<Prestarted> {
+    if pre.events.is_closed() {
+        discard(pre);
+        return None;
+    }
+    for input in live_settings(start) {
+        let sent = tokio::time::timeout(ADOPT_SEND_TIMEOUT, pre.engine.send(input)).await;
+        if !matches!(sent, Ok(Ok(()))) {
+            discard(pre);
+            return None;
+        }
+    }
+    Some(pre)
+}
+
+impl SessionHost for BackendHost {
+    fn heat(
+        &self,
+        req: HeatRequest,
+    ) -> BoxFuture<'static, Result<Box<dyn HotSession>, ThreadError>> {
+        let factory = self.factories.get(&req.start.backend).cloned();
+        let store = self.store.clone();
+        let codec = self.codec.clone();
+        let pool = self.pool.clone();
+        Box::pin(async move {
+            let HeatRequest {
+                thread,
+                start,
+                warm,
+                fresh,
+                children,
+                tap,
+            } = req;
+            let Some(factory) = factory else {
+                return Err(failed(
+                    &thread,
+                    codes::THREAD_SESSION_FAILED,
+                    UnknownBackend(start.backend.clone()),
+                ));
+            };
+            let key = PoolKey {
+                backend: start.backend.clone(),
+                cwd: start.cwd.clone(),
+            };
+            let taken = match &pool {
+                Some(p) if poolable(&start, fresh, factory.manifest()) => p.take(&key),
+                _ => None,
+            };
+            let adopted = match taken {
+                Some(pre) => adopt(pre, &start).await,
+                None => None,
+            };
+            let pre = match adopted {
+                Some(pre) => pre,
+                None => factory.start(&start).await.map_err(|e| match e {
+                    ThreadError::Session { code, source, .. } => ThreadError::Session {
+                        addr: thread.clone(),
+                        code,
+                        source,
+                    },
+                    other => other,
+                })?,
+            };
+            if fresh
+                && pooled_kind(factory.manifest())
+                && let Some(p) = &pool
+            {
+                p.want(&key);
+            }
+            let mut parts = SessionParts::new(thread.clone(), store, codec);
+            parts.taint = factory.taint();
+            parts.support = factory.manifest().capabilities.subagents;
+            parts.children = children;
+            parts.tap = Some(tap);
+            parts.mirror = warm.map(|w: WarmState| w.mirror);
+            let session = BackendSession::start(pre.engine, pre.events, start, parts);
+            Ok(Box::new(LiveSession {
+                thread,
+                session,
+                pid: pre.pid,
+            }) as Box<dyn HotSession>)
+        })
+    }
+}
+
+struct LiveSession {
+    thread: Address,
+    session: BackendSession,
+    pid: Option<u32>,
+}
+
+impl HotSession for LiveSession {
+    fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    fn send(&self, input: Input, cause: Option<MsgId>) -> BoxFuture<'_, Result<(), EngineError>> {
+        Box::pin(self.session.send(input, cause))
+    }
+
+    fn stop(
+        self: Box<Self>,
+        grace: Duration,
+    ) -> BoxFuture<'static, Result<WarmState, ThreadError>> {
+        let LiveSession {
+            thread, session, ..
+        } = *self;
+        Box::pin(async move {
+            session
+                .stop(grace)
+                .await
+                .map_err(|e| failed(&thread, e.code(), e))
+        })
+    }
+}
