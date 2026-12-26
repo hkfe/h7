@@ -68,7 +68,7 @@ EXTRA = {
     "devtools/fuzz/regressions/trace_*": ["h7-trace"],
     "devtools/fuzz/regressions/wire_*": ["h7-wire"],
     # The stand-in for `claude`: these packages' tests start the binary.
-    "devtools/fake-claude/*": ["fake-claude", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
+    "devtools/fake-claude/*": ["fake-claude", "h7-backend-claude", "h7-claude", "h7-core", "h7-lua", "h7-server", "h7-qa"],
     # Generated from h7-protocol, which checks it is current.
     "clients/tui/src/protocol.ts": ["h7-protocol"],
     "plugins/*": ["h7-lua", "h7-server", "h7-manifest"],
