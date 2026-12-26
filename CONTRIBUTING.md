@@ -156,6 +156,10 @@ the site (`site.yml`).
 
 ## Tests
 
+The 0.6 crates follow [docs/contributing/testing.md](docs/contributing/testing.md):
+layers, contracts, fakes and the bug-fix rule. The rest of this section
+describes the 0.5 suite, kept as it is while 0.5 is maintained.
+
 From the repo root:
 
 ```

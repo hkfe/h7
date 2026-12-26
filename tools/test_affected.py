@@ -10,7 +10,6 @@ import io
 import json
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -129,6 +128,80 @@ class AlgorithmTest(unittest.TestCase):
             self.assertFalse(affected.touches(GRAPH, files, ["top"]), files)
 
 
+def lock(*entries):
+    """Cargo.lock text. Each entry is (name, version, registry?, deps)."""
+    out = ["version = 4", ""]
+    for name, version, registry, deps in entries:
+        out += ["[[package]]", f'name = "{name}"', f'version = "{version}"']
+        if registry:
+            out.append('source = "registry+https://github.com/rust-lang/crates.io-index"')
+        if deps:
+            out.append("dependencies = [" + ", ".join(f'"{d}"' for d in deps) + "]")
+        out.append("")
+    return "\n".join(out)
+
+
+def manifest(serde="1", tokio="1", members=("crates/*",), profile=""):
+    return "\n".join(
+        [
+            "[workspace]",
+            "members = [" + ", ".join(f'"{m}"' for m in members) + "]",
+            "[workspace.dependencies]",
+            f'serde = "{serde}"',
+            f'tokio = "{tokio}"',
+            profile,
+        ]
+    )
+
+
+# top -> mid -> base -> serde; lone -> tokio. For GRAPH.
+BASE_LOCK = [
+    ("base", "0.1.0", False, ["serde"]),
+    ("lone", "0.1.0", False, ["tokio"]),
+    ("mid", "0.1.0", False, ["base"]),
+    ("top", "0.1.0", False, ["mid"]),
+    ("serde", "1.0.1", True, []),
+    ("tokio", "1.0.1", True, []),
+]
+
+
+class TouchesNarrowedTest(unittest.TestCase):
+    """--touches with the base commit's root manifest and lock file."""
+
+    def check(self, files, head_lock=BASE_LOCK, head_manifest=None):
+        base = {"Cargo.toml": manifest(), "Cargo.lock": lock(*BASE_LOCK)}
+        head = {"Cargo.toml": head_manifest or manifest(), "Cargo.lock": lock(*head_lock)}
+        return affected.touches(GRAPH, files, ["top"], base, head)
+
+    def test_a_lock_change_the_packages_do_not_resolve_to_is_not_a_touch(self):
+        bumped = [e if e[0] != "tokio" else ("tokio", "1.0.2", True, []) for e in BASE_LOCK]
+        self.assertFalse(self.check(["crates/lone/src/lib.rs", "Cargo.lock"], bumped))
+
+    def test_a_new_member_and_its_lock_entry_are_not_a_touch(self):
+        new = [*BASE_LOCK, ("new", "0.1.0", False, ["serde", "tokio"])]
+        files = ["Cargo.toml", "Cargo.lock", "crates/new/src/lib.rs"]
+        self.assertFalse(self.check(files, new, manifest(members=("crates/*", "server/new"))))
+
+    def test_a_lock_change_the_packages_resolve_to_is_a_touch(self):
+        bumped = [e if e[0] != "serde" else ("serde", "1.0.2", True, []) for e in BASE_LOCK]
+        self.assertTrue(self.check(["Cargo.lock"], bumped))
+
+    def test_a_changed_workspace_dependency_is_a_touch_only_when_used(self):
+        self.assertTrue(self.check(["Cargo.toml"], head_manifest=manifest(serde="2")))
+        self.assertFalse(self.check(["Cargo.toml"], head_manifest=manifest(tokio="2")))
+
+    def test_any_other_root_manifest_change_is_a_touch(self):
+        self.assertTrue(self.check(["Cargo.toml"], head_manifest=manifest(profile="[profile.dev]\nopt-level = 1")))
+
+    def test_an_unreadable_lock_is_a_touch(self):
+        base = {"Cargo.toml": manifest(), "Cargo.lock": lock(*BASE_LOCK)}
+        head = {"Cargo.toml": manifest(), "Cargo.lock": "not [ toml"}
+        self.assertTrue(affected.touches(GRAPH, ["Cargo.lock"], ["top"], base, head))
+
+    def test_other_all_paths_are_still_a_touch(self):
+        self.assertTrue(self.check(["Cargo.lock", "rust-toolchain.toml"]))
+
+
 class ExtraTest(unittest.TestCase):
     def test_paths_outside_the_crates_affect_the_crates_that_read_them(self):
         for path, expected in [
@@ -160,22 +233,24 @@ class ExtraTest(unittest.TestCase):
             ("server/config/src/lib.rs", ["h7-lints"]),
             ("sdk/ts/src/address.ts", []),
             ("clients/tui/src/main.tsx", []),
+            # h7-lints scans the 0.6 folders only, not the 0.5 server.
+            ("server/h7-server/src/main.rs", []),
         ]:
             self.assertEqual(affected.affected(LEAVES, [path]), expected, path)
 
 
-# Patterns no tracked file matches yet: files cargo or rustfmt read when
-# present, and h7-wire's fuzz regressions (they land with its fuzz target).
-NOT_TRACKED_YET = {"rust-toolchain", "rustfmt.toml", ".rustfmt.toml", "devtools/fuzz/regressions/wire_*"}
-
-
-def workspace_packages():
-    root = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))
-    names = set()
-    for member in root["workspace"]["members"]:
-        for manifest in ROOT.glob(f"{member}/Cargo.toml"):
-            names.add(tomllib.loads(manifest.read_text(encoding="utf-8"))["package"]["name"])
-    return names
+# Patterns no tracked file may match yet: files cargo or rustfmt read when
+# present, h7-wire's fuzz regressions (they land with its fuzz target), and
+# the 0.6 layout's folders (spec section 15) that no crate has created yet.
+NOT_TRACKED_YET = {
+    "rust-toolchain",
+    "rustfmt.toml",
+    ".rustfmt.toml",
+    "devtools/fuzz/regressions/wire_*",
+    "server/placement/*",
+    "server/commands/*",
+    "server/plugins/*",
+}
 
 
 class RepoLintTest(unittest.TestCase):
@@ -183,10 +258,7 @@ class RepoLintTest(unittest.TestCase):
         tracked = subprocess.run(
             ["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True
         ).stdout.decode("utf-8").split("\0")
-        present = workspace_packages()
-        patterns = list(affected.ALL)
-        # A row whose packages have not landed yet may name future folders.
-        patterns += [p for p, names in affected.EXTRA.items() if present & set(names)]
+        patterns = [*affected.ALL, *affected.EXTRA]
         stale = [
             p for p in patterns if p not in NOT_TRACKED_YET and not any(fnmatchcase(f, p) for f in tracked)
         ]
@@ -211,6 +283,13 @@ class MainTest(unittest.TestCase):
     def test_main_prints_whether_the_change_touches_packages(self):
         self.assertEqual(self.run_main("--touches", "top,lone"), "true")
         self.assertEqual(self.run_main("--touches", "lone"), "false")
+
+    def test_main_prints_the_release_only_packages(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            affected.main(["--release-only"])
+        self.assertEqual(out.getvalue().split(), sorted(affected.RELEASE_ONLY))
+        self.assertIn("h7-e2e", out.getvalue().split())
 
 
 if __name__ == "__main__":
