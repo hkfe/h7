@@ -236,6 +236,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "check the disk H7's home is on; h7 doctor checks the store",
         doc: "Appending to or flushing a thread's log failed, or stayed busy past the limit.",
     },
+    ErrorSpec {
+        code: Code::new("h7/backend_version"),
+        title: "A backend's CLI is too old",
+        next: "update the CLI: {hint}",
+        doc: "The installed CLI printed a version older than the minimum in its backend.toml, or no version H7 could read.",
+    },
     // Backends (Plan 6, backends/contract and backends/api).
     ErrorSpec {
         code: Code::new("h7/backend_api_request"),
