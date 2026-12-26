@@ -10,6 +10,14 @@ use h7_kernel::{
 };
 use proptest::prelude::*;
 
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(n)
+}
+
 fn thread() -> Address {
     "h7://you/laptop/thread/42".parse().unwrap()
 }
@@ -261,6 +269,8 @@ fn any_entry() -> impl Strategy<Value = LogEntry> {
 }
 
 proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(cases(32)))]
+
     #[test]
     fn protobuf_round_trips(e in any_entry()) {
         let bytes = e.encode_to_vec();
