@@ -125,6 +125,7 @@ fn payload_types_exist_with_their_fields() {
         parent: None,
         forked_from: None,
         from_seq: None,
+        ..Default::default()
     };
     assert_eq!(created.backend, "claude");
     let entry = h7_services_api::pb::threads::TranscriptEntry {

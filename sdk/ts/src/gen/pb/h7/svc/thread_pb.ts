@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/thread.proto.
  */
 export const file_h7_svc_thread: GenFile = /*@__PURE__*/
-  fileDesc("ChNoNy9zdmMvdGhyZWFkLnByb3RvEg1oNy5zdmMudGhyZWFkIkQKC0NvbnRleHRDaGlwEgoKAmlkGAEgASgJEg0KBXRpdGxlGAIgASgJEgwKBGtpbmQYAyABKAkSDAoEYm9keRgEIAEoCSJyCghRdWVzdGlvbhIQCghxdWVzdGlvbhgBIAEoCRIOCgZoZWFkZXIYAiABKAkSFAoMbXVsdGlfc2VsZWN0GAMgASgIEi4KB29wdGlvbnMYBCADKAsyHS5oNy5zdmMudGhyZWFkLlF1ZXN0aW9uT3B0aW9uIjQKDlF1ZXN0aW9uT3B0aW9uEg0KBWxhYmVsGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJIn0KBVVzYWdlEhQKDGlucHV0X3Rva2VucxgBIAEoBBIVCg1vdXRwdXRfdG9rZW5zGAIgASgEEhkKEWNhY2hlX3JlYWRfdG9rZW5zGAMgASgEEhoKEmNhY2hlX3dyaXRlX3Rva2VucxgEIAEoBBIQCghyYXdfanNvbhgFIAEoCSKfAQoVQW5zd2VyUXVlc3Rpb25SZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSQgoHYW5zd2VycxgCIAMoCzIxLmg3LnN2Yy50aHJlYWQuQW5zd2VyUXVlc3Rpb25SZXF1ZXN0LkFuc3dlcnNFbnRyeRouCgxBbnN3ZXJzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASIVChNBbnN3ZXJRdWVzdGlvblJlcGx5IpwBCg5BcHByb3ZlUmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGRlY2lzaW9uGAIgASgJEhgKC2VkaXRlZF9qc29uGAMgASgJSACIAQESEwoGcmVhc29uGAQgASgJSAGIAQESEQoEbW9kZRgFIAEoCUgCiAEBQg4KDF9lZGl0ZWRfanNvbkIJCgdfcmVhc29uQgcKBV9tb2RlIg4KDEFwcHJvdmVSZXBseSJBChRBdHRhY2hDb250ZXh0UmVxdWVzdBINCgV0aXRsZRgBIAEoCRIMCgRraW5kGAIgASgJEgwKBGJvZHkYAyABKAkiIAoSQXR0YWNoQ29udGV4dFJlcGx5EgoKAmlkGAEgASgJIi4KDENsb3NlUmVxdWVzdBITCgZyZWFzb24YASABKAlIAIgBAUIJCgdfcmVhc29uIgwKCkNsb3NlUmVwbHkiSwoLRm9ya1JlcXVlc3QSEwoGYXRfc2VxGAEgASgESACIAQESEgoFdGl0bGUYAiABKAlIAYgBAUIJCgdfYXRfc2VxQggKBl90aXRsZSIbCglGb3JrUmVwbHkSDgoGdGhyZWFkGAEgASgJIqQCCgtJbml0UmVxdWVzdBISCgV0aXRsZRgBIAEoCUgAiAEBEg8KB2JhY2tlbmQYAiABKAkSEgoFbW9kZWwYAyABKAlIAYgBARILCgNjd2QYBCABKAkSFgoJd29ya3NwYWNlGAUgASgJSAKIAQESEwoGcGFyZW50GAYgASgJSAOIAQESGAoLZm9ya2VkX2Zyb20YByABKAlIBIgBARIVCghmcm9tX3NlcRgIIAEoBEgFiAEBEg8KB2NyZWF0b3IYCSABKAkSFgoOY3JlYXRvcl9saW1pdHMYCiABKAlCCAoGX3RpdGxlQggKBl9tb2RlbEIMCgpfd29ya3NwYWNlQgkKB19wYXJlbnRCDgoMX2ZvcmtlZF9mcm9tQgsKCV9mcm9tX3NlcSILCglJbml0UmVwbHkiEgoQSW50ZXJydXB0UmVxdWVzdCIQCg5JbnRlcnJ1cHRSZXBseSIcCgpQaW5SZXF1ZXN0Eg4KBnBpbm5lZBgBIAEoCCIKCghQaW5SZXBseSIiChRSZW1vdmVDb250ZXh0UmVxdWVzdBIKCgJpZBgBIAEoCSIlChJSZW1vdmVDb250ZXh0UmVwbHkSDwoHcmVtb3ZlZBgBIAEoCCIeCg1SZW5hbWVSZXF1ZXN0Eg0KBXRpdGxlGAEgASgJIg0KC1JlbmFtZVJlcGx5IisKC1NlbmRSZXF1ZXN0EgwKBHRleHQYASABKAkSDgoGaW1hZ2VzGAIgAygMIhgKCVNlbmRSZXBseRILCgNzZXEYASABKAQiIgoQU2V0RWZmb3J0UmVxdWVzdBIOCgZlZmZvcnQYASABKAkiEAoOU2V0RWZmb3J0UmVwbHkiHgoOU2V0TW9kZVJlcXVlc3QSDAoEbW9kZRgBIAEoCSIOCgxTZXRNb2RlUmVwbHkiIAoPU2V0TW9kZWxSZXF1ZXN0Eg0KBW1vZGVsGAEgASgJIg8KDVNldE1vZGVsUmVwbHkidwoRU3Bhd25BZ2VudFJlcXVlc3QSDgoGcHJvbXB0GAEgASgJEhQKB2JhY2tlbmQYAiABKAlIAIgBARISCgVtb2RlbBgDIAEoCUgBiAEBEhIKCmJhY2tncm91bmQYBCABKAhCCgoIX2JhY2tlbmRCCAoGX21vZGVsIiAKD1NwYXduQWdlbnRSZXBseRINCgVhZ2VudBgBIAEoCSIcCgxTdGVlclJlcXVlc3QSDAoEdGV4dBgBIAEoCSIMCgpTdGVlclJlcGx5IkMKElN3YXBCYWNrZW5kUmVxdWVzdBIPCgdiYWNrZW5kGAEgASgJEhIKBW1vZGVsGAIgASgJSACIAQFCCAoGX21vZGVsIiMKEFN3YXBCYWNrZW5kUmVwbHkSDwoHc3dhcHBlZBgBIAEoCCJcCg9BZ2VudEVuZGVkRXZlbnQSDQoFY2hpbGQYASABKAkSKgoGc3RhdHVzGAIgASgOMhouaDcuc3ZjLnRocmVhZC5BZ2VudFN0YXR1cxIOCgZyZXN1bHQYAyABKAkiNwoSQWdlbnRQcm9ncmVzc0V2ZW50EhAKCGFnZW50X2lkGAEgASgJEg8KB3N1bW1hcnkYAiABKAkiIwoSQWdlbnRSZW9wZW5lZEV2ZW50Eg0KBWNoaWxkGAEgASgJItMBChFBZ2VudFN0YXJ0ZWRFdmVudBINCgVjaGlsZBgBIAEoCRIOCgZwYXJlbnQYAiABKAkSJgoEa2luZBgDIAEoDjIYLmg3LnN2Yy50aHJlYWQuQWdlbnRLaW5kEhMKC2Rlc2NyaXB0aW9uGAQgASgJEhoKDXN1YmFnZW50X3R5cGUYBSABKAlIAIgBARISCgpiYWNrZ3JvdW5kGAYgASgIEhAKCGltcGxpY2l0GAcgASgIEg4KBm9wYXF1ZRgIIAEoCEIQCg5fc3ViYWdlbnRfdHlwZSJOCg9BZ2VudFVzYWdlRXZlbnQSEAoIYWdlbnRfaWQYASABKAkSFAoMdG90YWxfdG9rZW5zGAIgASgEEhMKC2R1cmF0aW9uX21zGAMgASgEIosBCgtBbnN3ZXJFdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEjgKB2Fuc3dlcnMYAiADKAsyJy5oNy5zdmMudGhyZWFkLkFuc3dlckV2ZW50LkFuc3dlcnNFbnRyeRouCgxBbnN3ZXJzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASKbAQoNQXBwcm92YWxFdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGRlY2lzaW9uGAIgASgJEhgKC2VkaXRlZF9qc29uGAMgASgJSACIAQESEwoGcmVhc29uGAQgASgJSAGIAQESEQoEbW9kZRgFIAEoCUgCiAEBQg4KDF9lZGl0ZWRfanNvbkIJCgdfcmVhc29uQgcKBV9tb2RlIiwKFkFwcHJvdmFsQ2FuY2VsbGVkRXZlbnQSEgoKcmVxdWVzdF9pZBgBIAEoCSJ1ChNBcHByb3ZhbE5lZWRlZEV2ZW50EhIKCnJlcXVlc3RfaWQYASABKAkSDAoEdG9vbBgCIAEoCRISCgppbnB1dF9qc29uGAMgASgJEhgKC3Rvb2xfdXNlX2lkGAQgASgJSACIAQFCDgoMX3Rvb2xfdXNlX2lkIh0KC0Nsb3NlZEV2ZW50Eg4KBnJlYXNvbhgBIAEoCSI5Cg5Db21wYWN0ZWRFdmVudBISCgpwcmVfdG9rZW5zGAEgASgEEhMKC3Bvc3RfdG9rZW5zGAIgASgEIkAKFENvbnRleHRBdHRhY2hlZEV2ZW50EigKBGNoaXAYASABKAsyGi5oNy5zdmMudGhyZWFkLkNvbnRleHRDaGlwIiEKE0NvbnRleHRSZW1vdmVkRXZlbnQSCgoCaWQYASABKAki/AEKDENyZWF0ZWRFdmVudBISCgV0aXRsZRgBIAEoCUgAiAEBEg8KB2JhY2tlbmQYAiABKAkSEgoFbW9kZWwYAyABKAlIAYgBARILCgNjd2QYBCABKAkSFgoJd29ya3NwYWNlGAUgASgJSAKIAQESEwoGcGFyZW50GAYgASgJSAOIAQESGAoLZm9ya2VkX2Zyb20YByABKAlIBIgBARIVCghmcm9tX3NlcRgIIAEoBEgFiAEBQggKBl90aXRsZUIICgZfbW9kZWxCDAoKX3dvcmtzcGFjZUIJCgdfcGFyZW50Qg4KDF9mb3JrZWRfZnJvbUILCglfZnJvbV9zZXEiWwoNRmlsZURpZmZFdmVudBIMCgRwYXRoGAEgASgJEhMKBmJlZm9yZRgCIAEoDEgAiAEBEhIKBWFmdGVyGAMgASgMSAGIAQFCCQoHX2JlZm9yZUIICgZfYWZ0ZXIiTQoJR29hbEV2ZW50EhEKCWNvbmRpdGlvbhgBIAEoCRINCgVzdGF0ZRgCIAEoCRITCgZyZWFzb24YAyABKAlIAIgBAUIJCgdfcmVhc29uIlgKCUhvb2tFdmVudBINCgVldmVudBgBIAEoCRISCgppbnB1dF9qc29uGAIgASgJEhgKC3Rvb2xfdXNlX2lkGAMgASgJSACIAQFCDgoMX3Rvb2xfdXNlX2lkIowBCgtMaW1pdHNFdmVudBIUCgdzZXNzaW9uGAEgASgBSACIAQESEwoGd2Vla2x5GAIgASgBSAGIAQESGQoMcmVzZXRzX2F0X21zGAMgASgESAKIAQESDwoHbGltaXRlZBgEIAEoCEIKCghfc2Vzc2lvbkIJCgdfd2Vla2x5Qg8KDV9yZXNldHNfYXRfbXMiIAoQTW9kZUNoYW5nZWRFdmVudBIMCgRtb2RlGAEgASgJIiIKEU1vZGVsQ2hhbmdlZEV2ZW50Eg0KBW1vZGVsGAEgASgJIpYBCgtOb3RpY2VFdmVudBIjCgVsZXZlbBgBIAEoDjIULmg3LnN2Yy50aHJlYWQuTGV2ZWwSEQoEY29kZRgCIAEoCUgAiAEBEgwKBHRleHQYAyABKAkSEgoFY2F1c2UYBCABKAlIAYgBARIRCgRuZXh0GAUgASgJSAKIAQFCBwoFX2NvZGVCCAoGX2NhdXNlQgcKBV9uZXh0Ih0KC1Bpbm5lZEV2ZW50Eg4KBnBpbm5lZBgBIAEoCCKNAQoNUXVlc3Rpb25FdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEioKCXF1ZXN0aW9ucxgCIAMoCzIXLmg3LnN2Yy50aHJlYWQuUXVlc3Rpb24SEgoKaW5wdXRfanNvbhgDIAEoCRIYCgt0b29sX3VzZV9pZBgEIAEoCUgAiAEBQg4KDF90b29sX3VzZV9pZCIdCgxSZW5hbWVkRXZlbnQSDQoFdGl0bGUYASABKAkijwEKE1Nlc3Npb25TdGFydGVkRXZlbnQSEgoKc2Vzc2lvbl9pZBgBIAEoCRINCgVtb2RlbBgCIAEoCRILCgNjd2QYAyABKAkSDAoEbW9kZRgEIAEoCRINCgV0b29scxgFIAMoCRITCgttY3Bfc2VydmVycxgGIAMoCRIWCg5zbGFzaF9jb21tYW5kcxgHIAMoCSJsCg5UYXNrRW5kZWRFdmVudBIPCgd0YXNrX2lkGAEgASgJEhgKC3Rvb2xfdXNlX2lkGAIgASgJSACIAQESDgoGc3RhdHVzGAMgASgJEg8KB3N1bW1hcnkYBCABKAlCDgoMX3Rvb2xfdXNlX2lkIhkKCVRleHRFdmVudBIMCgR0ZXh0GAEgASgJIh0KDVRoaW5raW5nRXZlbnQSDAoEdGV4dBgBIAEoCSI9Cg1Ub29sQ2FsbEV2ZW50EgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSEgoKaW5wdXRfanNvbhgDIAEoCSI/Cg9Ub29sUmVzdWx0RXZlbnQSCgoCaWQYASABKAkSDgoGb3V0cHV0GAIgASgJEhAKCGlzX2Vycm9yGAMgASgIIskBCg5UdXJuRW5kZWRFdmVudBIpCgZzdGF0dXMYASABKA4yGS5oNy5zdmMudGhyZWFkLlR1cm5TdGF0dXMSIwoFdXNhZ2UYAiABKAsyFC5oNy5zdmMudGhyZWFkLlVzYWdlEhYKDmNvbnRleHRfdG9rZW5zGAMgASgEEhYKDmNvbnRleHRfd2luZG93GAQgASgEEhUKCGNvc3RfdXNkGAUgASgBSACIAQESEwoLZHVyYXRpb25fbXMYBiABKARCCwoJX2Nvc3RfdXNkIhIKEFR1cm5TdGFydGVkRXZlbnQiIwoKVXNhZ2VFdmVudBIVCg1vdXRwdXRfdG9rZW5zGAEgASgEIjAKEFVzZXJNZXNzYWdlRXZlbnQSDAoEdGV4dBgBIAEoCRIOCgZpbWFnZXMYAiABKA0iJQoTVGhyZWFkQ2xvc2VkRGV0YWlscxIOCgZ0aHJlYWQYASABKAkiJQoTVGhyZWFkRXhpc3RzRGV0YWlscxIOCgZ0aHJlYWQYASABKAkiLAoWVGhyZWFkTm9SZXF1ZXN0RGV0YWlscxISCgpyZXF1ZXN0X2lkGAEgASgJKpgBCglBZ2VudEtpbmQSGgoWQUdFTlRfS0lORF9VTlNQRUNJRklFRBAAEhMKD0FHRU5UX0tJTkRfVEFTSxABEhcKE0FHRU5UX0tJTkRfV09SS0ZMT1cQAhIUChBBR0VOVF9LSU5EX1NLSUxMEAMSEwoPQUdFTlRfS0lORF9QRUVSEAQSFgoSQUdFTlRfS0lORF9VTktOT1dOEAUqmAEKC0FnZW50U3RhdHVzEhwKGEFHRU5UX1NUQVRVU19VTlNQRUNJRklFRBAAEhoKFkFHRU5UX1NUQVRVU19DT01QTEVURUQQARIXChNBR0VOVF9TVEFUVVNfRkFJTEVEEAISGAoUQUdFTlRfU1RBVFVTX1NUT1BQRUQQAxIcChhBR0VOVF9TVEFUVVNfSU5URVJSVVBURUQQBCpPCgVMZXZlbBIVChFMRVZFTF9VTlNQRUNJRklFRBAAEg4KCkxFVkVMX0lORk8QARIOCgpMRVZFTF9XQVJOEAISDwoLTEVWRUxfRVJST1IQAyp5CgpUdXJuU3RhdHVzEhsKF1RVUk5fU1RBVFVTX1VOU1BFQ0lGSUVEEAASGQoVVFVSTl9TVEFUVVNfQ09NUExFVEVEEAESFgoSVFVSTl9TVEFUVVNfRkFJTEVEEAISGwoXVFVSTl9TVEFUVVNfSU5URVJSVVBURUQQAzLmCQoGVGhyZWFkEloKDkFuc3dlclF1ZXN0aW9uEiQuaDcuc3ZjLnRocmVhZC5BbnN3ZXJRdWVzdGlvblJlcXVlc3QaIi5oNy5zdmMudGhyZWFkLkFuc3dlclF1ZXN0aW9uUmVwbHkSRQoHQXBwcm92ZRIdLmg3LnN2Yy50aHJlYWQuQXBwcm92ZVJlcXVlc3QaGy5oNy5zdmMudGhyZWFkLkFwcHJvdmVSZXBseRJXCg1BdHRhY2hDb250ZXh0EiMuaDcuc3ZjLnRocmVhZC5BdHRhY2hDb250ZXh0UmVxdWVzdBohLmg3LnN2Yy50aHJlYWQuQXR0YWNoQ29udGV4dFJlcGx5Ej8KBUNsb3NlEhsuaDcuc3ZjLnRocmVhZC5DbG9zZVJlcXVlc3QaGS5oNy5zdmMudGhyZWFkLkNsb3NlUmVwbHkSPAoERm9yaxIaLmg3LnN2Yy50aHJlYWQuRm9ya1JlcXVlc3QaGC5oNy5zdmMudGhyZWFkLkZvcmtSZXBseRI8CgRJbml0EhouaDcuc3ZjLnRocmVhZC5Jbml0UmVxdWVzdBoYLmg3LnN2Yy50aHJlYWQuSW5pdFJlcGx5EksKCUludGVycnVwdBIfLmg3LnN2Yy50aHJlYWQuSW50ZXJydXB0UmVxdWVzdBodLmg3LnN2Yy50aHJlYWQuSW50ZXJydXB0UmVwbHkSOQoDUGluEhkuaDcuc3ZjLnRocmVhZC5QaW5SZXF1ZXN0GhcuaDcuc3ZjLnRocmVhZC5QaW5SZXBseRJXCg1SZW1vdmVDb250ZXh0EiMuaDcuc3ZjLnRocmVhZC5SZW1vdmVDb250ZXh0UmVxdWVzdBohLmg3LnN2Yy50aHJlYWQuUmVtb3ZlQ29udGV4dFJlcGx5EkIKBlJlbmFtZRIcLmg3LnN2Yy50aHJlYWQuUmVuYW1lUmVxdWVzdBoaLmg3LnN2Yy50aHJlYWQuUmVuYW1lUmVwbHkSPAoEU2VuZBIaLmg3LnN2Yy50aHJlYWQuU2VuZFJlcXVlc3QaGC5oNy5zdmMudGhyZWFkLlNlbmRSZXBseRJLCglTZXRFZmZvcnQSHy5oNy5zdmMudGhyZWFkLlNldEVmZm9ydFJlcXVlc3QaHS5oNy5zdmMudGhyZWFkLlNldEVmZm9ydFJlcGx5EkUKB1NldE1vZGUSHS5oNy5zdmMudGhyZWFkLlNldE1vZGVSZXF1ZXN0GhsuaDcuc3ZjLnRocmVhZC5TZXRNb2RlUmVwbHkSSAoIU2V0TW9kZWwSHi5oNy5zdmMudGhyZWFkLlNldE1vZGVsUmVxdWVzdBocLmg3LnN2Yy50aHJlYWQuU2V0TW9kZWxSZXBseRJOCgpTcGF3bkFnZW50EiAuaDcuc3ZjLnRocmVhZC5TcGF3bkFnZW50UmVxdWVzdBoeLmg3LnN2Yy50aHJlYWQuU3Bhd25BZ2VudFJlcGx5Ej8KBVN0ZWVyEhsuaDcuc3ZjLnRocmVhZC5TdGVlclJlcXVlc3QaGS5oNy5zdmMudGhyZWFkLlN0ZWVyUmVwbHkSUQoLU3dhcEJhY2tlbmQSIS5oNy5zdmMudGhyZWFkLlN3YXBCYWNrZW5kUmVxdWVzdBofLmg3LnN2Yy50aHJlYWQuU3dhcEJhY2tlbmRSZXBseWIGcHJvdG8z");
+  fileDesc("ChNoNy9zdmMvdGhyZWFkLnByb3RvEg1oNy5zdmMudGhyZWFkIkQKC0NvbnRleHRDaGlwEgoKAmlkGAEgASgJEg0KBXRpdGxlGAIgASgJEgwKBGtpbmQYAyABKAkSDAoEYm9keRgEIAEoCSJyCghRdWVzdGlvbhIQCghxdWVzdGlvbhgBIAEoCRIOCgZoZWFkZXIYAiABKAkSFAoMbXVsdGlfc2VsZWN0GAMgASgIEi4KB29wdGlvbnMYBCADKAsyHS5oNy5zdmMudGhyZWFkLlF1ZXN0aW9uT3B0aW9uIjQKDlF1ZXN0aW9uT3B0aW9uEg0KBWxhYmVsGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJIn0KBVVzYWdlEhQKDGlucHV0X3Rva2VucxgBIAEoBBIVCg1vdXRwdXRfdG9rZW5zGAIgASgEEhkKEWNhY2hlX3JlYWRfdG9rZW5zGAMgASgEEhoKEmNhY2hlX3dyaXRlX3Rva2VucxgEIAEoBBIQCghyYXdfanNvbhgFIAEoCSKfAQoVQW5zd2VyUXVlc3Rpb25SZXF1ZXN0EhIKCnJlcXVlc3RfaWQYASABKAkSQgoHYW5zd2VycxgCIAMoCzIxLmg3LnN2Yy50aHJlYWQuQW5zd2VyUXVlc3Rpb25SZXF1ZXN0LkFuc3dlcnNFbnRyeRouCgxBbnN3ZXJzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASIVChNBbnN3ZXJRdWVzdGlvblJlcGx5IpwBCg5BcHByb3ZlUmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGRlY2lzaW9uGAIgASgJEhgKC2VkaXRlZF9qc29uGAMgASgJSACIAQESEwoGcmVhc29uGAQgASgJSAGIAQESEQoEbW9kZRgFIAEoCUgCiAEBQg4KDF9lZGl0ZWRfanNvbkIJCgdfcmVhc29uQgcKBV9tb2RlIg4KDEFwcHJvdmVSZXBseSJBChRBdHRhY2hDb250ZXh0UmVxdWVzdBINCgV0aXRsZRgBIAEoCRIMCgRraW5kGAIgASgJEgwKBGJvZHkYAyABKAkiIAoSQXR0YWNoQ29udGV4dFJlcGx5EgoKAmlkGAEgASgJIi4KDENsb3NlUmVxdWVzdBITCgZyZWFzb24YASABKAlIAIgBAUIJCgdfcmVhc29uIgwKCkNsb3NlUmVwbHkiSwoLRm9ya1JlcXVlc3QSEwoGYXRfc2VxGAEgASgESACIAQESEgoFdGl0bGUYAiABKAlIAYgBAUIJCgdfYXRfc2VxQggKBl90aXRsZSIbCglGb3JrUmVwbHkSDgoGdGhyZWFkGAEgASgJIqQCCgtJbml0UmVxdWVzdBISCgV0aXRsZRgBIAEoCUgAiAEBEg8KB2JhY2tlbmQYAiABKAkSEgoFbW9kZWwYAyABKAlIAYgBARILCgNjd2QYBCABKAkSFgoJd29ya3NwYWNlGAUgASgJSAKIAQESEwoGcGFyZW50GAYgASgJSAOIAQESGAoLZm9ya2VkX2Zyb20YByABKAlIBIgBARIVCghmcm9tX3NlcRgIIAEoBEgFiAEBEg8KB2NyZWF0b3IYCSABKAkSFgoOY3JlYXRvcl9saW1pdHMYCiABKAlCCAoGX3RpdGxlQggKBl9tb2RlbEIMCgpfd29ya3NwYWNlQgkKB19wYXJlbnRCDgoMX2ZvcmtlZF9mcm9tQgsKCV9mcm9tX3NlcSILCglJbml0UmVwbHkiEgoQSW50ZXJydXB0UmVxdWVzdCIQCg5JbnRlcnJ1cHRSZXBseSIcCgpQaW5SZXF1ZXN0Eg4KBnBpbm5lZBgBIAEoCCIKCghQaW5SZXBseSIiChRSZW1vdmVDb250ZXh0UmVxdWVzdBIKCgJpZBgBIAEoCSIlChJSZW1vdmVDb250ZXh0UmVwbHkSDwoHcmVtb3ZlZBgBIAEoCCIeCg1SZW5hbWVSZXF1ZXN0Eg0KBXRpdGxlGAEgASgJIg0KC1JlbmFtZVJlcGx5IisKC1NlbmRSZXF1ZXN0EgwKBHRleHQYASABKAkSDgoGaW1hZ2VzGAIgAygMIhgKCVNlbmRSZXBseRILCgNzZXEYASABKAQiIgoQU2V0RWZmb3J0UmVxdWVzdBIOCgZlZmZvcnQYASABKAkiEAoOU2V0RWZmb3J0UmVwbHkiHgoOU2V0TW9kZVJlcXVlc3QSDAoEbW9kZRgBIAEoCSIOCgxTZXRNb2RlUmVwbHkiIAoPU2V0TW9kZWxSZXF1ZXN0Eg0KBW1vZGVsGAEgASgJIg8KDVNldE1vZGVsUmVwbHkidwoRU3Bhd25BZ2VudFJlcXVlc3QSDgoGcHJvbXB0GAEgASgJEhQKB2JhY2tlbmQYAiABKAlIAIgBARISCgVtb2RlbBgDIAEoCUgBiAEBEhIKCmJhY2tncm91bmQYBCABKAhCCgoIX2JhY2tlbmRCCAoGX21vZGVsIiAKD1NwYXduQWdlbnRSZXBseRINCgVhZ2VudBgBIAEoCSIcCgxTdGVlclJlcXVlc3QSDAoEdGV4dBgBIAEoCSIMCgpTdGVlclJlcGx5IkMKElN3YXBCYWNrZW5kUmVxdWVzdBIPCgdiYWNrZW5kGAEgASgJEhIKBW1vZGVsGAIgASgJSACIAQFCCAoGX21vZGVsIiMKEFN3YXBCYWNrZW5kUmVwbHkSDwoHc3dhcHBlZBgBIAEoCCJcCg9BZ2VudEVuZGVkRXZlbnQSDQoFY2hpbGQYASABKAkSKgoGc3RhdHVzGAIgASgOMhouaDcuc3ZjLnRocmVhZC5BZ2VudFN0YXR1cxIOCgZyZXN1bHQYAyABKAkiNwoSQWdlbnRQcm9ncmVzc0V2ZW50EhAKCGFnZW50X2lkGAEgASgJEg8KB3N1bW1hcnkYAiABKAkiIwoSQWdlbnRSZW9wZW5lZEV2ZW50Eg0KBWNoaWxkGAEgASgJItMBChFBZ2VudFN0YXJ0ZWRFdmVudBINCgVjaGlsZBgBIAEoCRIOCgZwYXJlbnQYAiABKAkSJgoEa2luZBgDIAEoDjIYLmg3LnN2Yy50aHJlYWQuQWdlbnRLaW5kEhMKC2Rlc2NyaXB0aW9uGAQgASgJEhoKDXN1YmFnZW50X3R5cGUYBSABKAlIAIgBARISCgpiYWNrZ3JvdW5kGAYgASgIEhAKCGltcGxpY2l0GAcgASgIEg4KBm9wYXF1ZRgIIAEoCEIQCg5fc3ViYWdlbnRfdHlwZSJOCg9BZ2VudFVzYWdlRXZlbnQSEAoIYWdlbnRfaWQYASABKAkSFAoMdG90YWxfdG9rZW5zGAIgASgEEhMKC2R1cmF0aW9uX21zGAMgASgEIosBCgtBbnN3ZXJFdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEjgKB2Fuc3dlcnMYAiADKAsyJy5oNy5zdmMudGhyZWFkLkFuc3dlckV2ZW50LkFuc3dlcnNFbnRyeRouCgxBbnN3ZXJzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASKbAQoNQXBwcm92YWxFdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEhAKCGRlY2lzaW9uGAIgASgJEhgKC2VkaXRlZF9qc29uGAMgASgJSACIAQESEwoGcmVhc29uGAQgASgJSAGIAQESEQoEbW9kZRgFIAEoCUgCiAEBQg4KDF9lZGl0ZWRfanNvbkIJCgdfcmVhc29uQgcKBV9tb2RlIiwKFkFwcHJvdmFsQ2FuY2VsbGVkRXZlbnQSEgoKcmVxdWVzdF9pZBgBIAEoCSJ1ChNBcHByb3ZhbE5lZWRlZEV2ZW50EhIKCnJlcXVlc3RfaWQYASABKAkSDAoEdG9vbBgCIAEoCRISCgppbnB1dF9qc29uGAMgASgJEhgKC3Rvb2xfdXNlX2lkGAQgASgJSACIAQFCDgoMX3Rvb2xfdXNlX2lkIj8KDkNoaWxkRG9uZUV2ZW50Eg0KBWNoaWxkGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIOCgZ0b2tlbnMYAyABKAQiTwoRQ2hpbGRTcGF3bmVkRXZlbnQSDQoFY2hpbGQYASABKAkSDAoEa2luZBgCIAEoCRINCgV0aXRsZRgDIAEoCRIOCgZxdWV1ZWQYBCABKAgiHQoLQ2xvc2VkRXZlbnQSDgoGcmVhc29uGAEgASgJIjkKDkNvbXBhY3RlZEV2ZW50EhIKCnByZV90b2tlbnMYASABKAQSEwoLcG9zdF90b2tlbnMYAiABKAQiQAoUQ29udGV4dEF0dGFjaGVkRXZlbnQSKAoEY2hpcBgBIAEoCzIaLmg3LnN2Yy50aHJlYWQuQ29udGV4dENoaXAiIQoTQ29udGV4dFJlbW92ZWRFdmVudBIKCgJpZBgBIAEoCSKPAwoMQ3JlYXRlZEV2ZW50EhIKBXRpdGxlGAEgASgJSACIAQESDwoHYmFja2VuZBgCIAEoCRISCgVtb2RlbBgDIAEoCUgBiAEBEgsKA2N3ZBgEIAEoCRIWCgl3b3Jrc3BhY2UYBSABKAlIAogBARITCgZwYXJlbnQYBiABKAlIA4gBARIYCgtmb3JrZWRfZnJvbRgHIAEoCUgEiAEBEhUKCGZyb21fc2VxGAggASgESAWIAQESEQoEa2luZBgJIAEoCUgGiAEBEhEKBG1vZGUYCiABKAlIB4gBARIXCgpiYWNrZ3JvdW5kGAsgASgISAiIAQESDQoFY2hhaW4YDCADKAwSFQoIbWlycm9yZWQYDSABKAhICYgBAUIICgZfdGl0bGVCCAoGX21vZGVsQgwKCl93b3Jrc3BhY2VCCQoHX3BhcmVudEIOCgxfZm9ya2VkX2Zyb21CCwoJX2Zyb21fc2VxQgcKBV9raW5kQgcKBV9tb2RlQg0KC19iYWNrZ3JvdW5kQgsKCV9taXJyb3JlZCJbCg1GaWxlRGlmZkV2ZW50EgwKBHBhdGgYASABKAkSEwoGYmVmb3JlGAIgASgMSACIAQESEgoFYWZ0ZXIYAyABKAxIAYgBAUIJCgdfYmVmb3JlQggKBl9hZnRlciJNCglHb2FsRXZlbnQSEQoJY29uZGl0aW9uGAEgASgJEg0KBXN0YXRlGAIgASgJEhMKBnJlYXNvbhgDIAEoCUgAiAEBQgkKB19yZWFzb24iWAoJSG9va0V2ZW50Eg0KBWV2ZW50GAEgASgJEhIKCmlucHV0X2pzb24YAiABKAkSGAoLdG9vbF91c2VfaWQYAyABKAlIAIgBAUIOCgxfdG9vbF91c2VfaWQiMgoLSW1hZ2VzRXZlbnQSDgoGaGFzaGVzGAEgAygMEhMKC21lZGlhX3R5cGVzGAIgAygJIowBCgtMaW1pdHNFdmVudBIUCgdzZXNzaW9uGAEgASgBSACIAQESEwoGd2Vla2x5GAIgASgBSAGIAQESGQoMcmVzZXRzX2F0X21zGAMgASgESAKIAQESDwoHbGltaXRlZBgEIAEoCEIKCghfc2Vzc2lvbkIJCgdfd2Vla2x5Qg8KDV9yZXNldHNfYXRfbXMiIAoQTW9kZUNoYW5nZWRFdmVudBIMCgRtb2RlGAEgASgJIiIKEU1vZGVsQ2hhbmdlZEV2ZW50Eg0KBW1vZGVsGAEgASgJIpYBCgtOb3RpY2VFdmVudBIjCgVsZXZlbBgBIAEoDjIULmg3LnN2Yy50aHJlYWQuTGV2ZWwSEQoEY29kZRgCIAEoCUgAiAEBEgwKBHRleHQYAyABKAkSEgoFY2F1c2UYBCABKAlIAYgBARIRCgRuZXh0GAUgASgJSAKIAQFCBwoFX2NvZGVCCAoGX2NhdXNlQgcKBV9uZXh0Ih0KC1Bpbm5lZEV2ZW50Eg4KBnBpbm5lZBgBIAEoCCKNAQoNUXVlc3Rpb25FdmVudBISCgpyZXF1ZXN0X2lkGAEgASgJEioKCXF1ZXN0aW9ucxgCIAMoCzIXLmg3LnN2Yy50aHJlYWQuUXVlc3Rpb24SEgoKaW5wdXRfanNvbhgDIAEoCRIYCgt0b29sX3VzZV9pZBgEIAEoCUgAiAEBQg4KDF90b29sX3VzZV9pZCIdCgxSZW5hbWVkRXZlbnQSDQoFdGl0bGUYASABKAkiLQoOUnVsZUFkZGVkRXZlbnQSDQoFc2NvcGUYASABKAkSDAoEcnVsZRgCIAEoCSKPAQoTU2Vzc2lvblN0YXJ0ZWRFdmVudBISCgpzZXNzaW9uX2lkGAEgASgJEg0KBW1vZGVsGAIgASgJEgsKA2N3ZBgDIAEoCRIMCgRtb2RlGAQgASgJEg0KBXRvb2xzGAUgAygJEhMKC21jcF9zZXJ2ZXJzGAYgAygJEhYKDnNsYXNoX2NvbW1hbmRzGAcgAygJImwKDlRhc2tFbmRlZEV2ZW50Eg8KB3Rhc2tfaWQYASABKAkSGAoLdG9vbF91c2VfaWQYAiABKAlIAIgBARIOCgZzdGF0dXMYAyABKAkSDwoHc3VtbWFyeRgEIAEoCUIOCgxfdG9vbF91c2VfaWQiGQoJVGV4dEV2ZW50EgwKBHRleHQYASABKAkiHQoNVGhpbmtpbmdFdmVudBIMCgR0ZXh0GAEgASgJIikKCVRpZXJFdmVudBIMCgR0aWVyGAEgASgJEg4KBnJlYXNvbhgCIAEoCSIcCgtUaXRsZWRFdmVudBINCgV0aXRsZRgBIAEoCSI9Cg1Ub29sQ2FsbEV2ZW50EgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSEgoKaW5wdXRfanNvbhgDIAEoCSI/Cg9Ub29sUmVzdWx0RXZlbnQSCgoCaWQYASABKAkSDgoGb3V0cHV0GAIgASgJEhAKCGlzX2Vycm9yGAMgASgIIskBCg5UdXJuRW5kZWRFdmVudBIpCgZzdGF0dXMYASABKA4yGS5oNy5zdmMudGhyZWFkLlR1cm5TdGF0dXMSIwoFdXNhZ2UYAiABKAsyFC5oNy5zdmMudGhyZWFkLlVzYWdlEhYKDmNvbnRleHRfdG9rZW5zGAMgASgEEhYKDmNvbnRleHRfd2luZG93GAQgASgEEhUKCGNvc3RfdXNkGAUgASgBSACIAQESEwoLZHVyYXRpb25fbXMYBiABKARCCwoJX2Nvc3RfdXNkIhIKEFR1cm5TdGFydGVkRXZlbnQiIwoKVXNhZ2VFdmVudBIVCg1vdXRwdXRfdG9rZW5zGAEgASgEIjAKEFVzZXJNZXNzYWdlRXZlbnQSDAoEdGV4dBgBIAEoCRIOCgZpbWFnZXMYAiABKA0iJQoTVGhyZWFkQ2xvc2VkRGV0YWlscxIOCgZ0aHJlYWQYASABKAkiJQoTVGhyZWFkRXhpc3RzRGV0YWlscxIOCgZ0aHJlYWQYASABKAkiLAoWVGhyZWFkTm9SZXF1ZXN0RGV0YWlscxISCgpyZXF1ZXN0X2lkGAEgASgJKpgBCglBZ2VudEtpbmQSGgoWQUdFTlRfS0lORF9VTlNQRUNJRklFRBAAEhMKD0FHRU5UX0tJTkRfVEFTSxABEhcKE0FHRU5UX0tJTkRfV09SS0ZMT1cQAhIUChBBR0VOVF9LSU5EX1NLSUxMEAMSEwoPQUdFTlRfS0lORF9QRUVSEAQSFgoSQUdFTlRfS0lORF9VTktOT1dOEAUqmAEKC0FnZW50U3RhdHVzEhwKGEFHRU5UX1NUQVRVU19VTlNQRUNJRklFRBAAEhoKFkFHRU5UX1NUQVRVU19DT01QTEVURUQQARIXChNBR0VOVF9TVEFUVVNfRkFJTEVEEAISGAoUQUdFTlRfU1RBVFVTX1NUT1BQRUQQAxIcChhBR0VOVF9TVEFUVVNfSU5URVJSVVBURUQQBCpPCgVMZXZlbBIVChFMRVZFTF9VTlNQRUNJRklFRBAAEg4KCkxFVkVMX0lORk8QARIOCgpMRVZFTF9XQVJOEAISDwoLTEVWRUxfRVJST1IQAyp5CgpUdXJuU3RhdHVzEhsKF1RVUk5fU1RBVFVTX1VOU1BFQ0lGSUVEEAASGQoVVFVSTl9TVEFUVVNfQ09NUExFVEVEEAESFgoSVFVSTl9TVEFUVVNfRkFJTEVEEAISGwoXVFVSTl9TVEFUVVNfSU5URVJSVVBURUQQAzLmCQoGVGhyZWFkEloKDkFuc3dlclF1ZXN0aW9uEiQuaDcuc3ZjLnRocmVhZC5BbnN3ZXJRdWVzdGlvblJlcXVlc3QaIi5oNy5zdmMudGhyZWFkLkFuc3dlclF1ZXN0aW9uUmVwbHkSRQoHQXBwcm92ZRIdLmg3LnN2Yy50aHJlYWQuQXBwcm92ZVJlcXVlc3QaGy5oNy5zdmMudGhyZWFkLkFwcHJvdmVSZXBseRJXCg1BdHRhY2hDb250ZXh0EiMuaDcuc3ZjLnRocmVhZC5BdHRhY2hDb250ZXh0UmVxdWVzdBohLmg3LnN2Yy50aHJlYWQuQXR0YWNoQ29udGV4dFJlcGx5Ej8KBUNsb3NlEhsuaDcuc3ZjLnRocmVhZC5DbG9zZVJlcXVlc3QaGS5oNy5zdmMudGhyZWFkLkNsb3NlUmVwbHkSPAoERm9yaxIaLmg3LnN2Yy50aHJlYWQuRm9ya1JlcXVlc3QaGC5oNy5zdmMudGhyZWFkLkZvcmtSZXBseRI8CgRJbml0EhouaDcuc3ZjLnRocmVhZC5Jbml0UmVxdWVzdBoYLmg3LnN2Yy50aHJlYWQuSW5pdFJlcGx5EksKCUludGVycnVwdBIfLmg3LnN2Yy50aHJlYWQuSW50ZXJydXB0UmVxdWVzdBodLmg3LnN2Yy50aHJlYWQuSW50ZXJydXB0UmVwbHkSOQoDUGluEhkuaDcuc3ZjLnRocmVhZC5QaW5SZXF1ZXN0GhcuaDcuc3ZjLnRocmVhZC5QaW5SZXBseRJXCg1SZW1vdmVDb250ZXh0EiMuaDcuc3ZjLnRocmVhZC5SZW1vdmVDb250ZXh0UmVxdWVzdBohLmg3LnN2Yy50aHJlYWQuUmVtb3ZlQ29udGV4dFJlcGx5EkIKBlJlbmFtZRIcLmg3LnN2Yy50aHJlYWQuUmVuYW1lUmVxdWVzdBoaLmg3LnN2Yy50aHJlYWQuUmVuYW1lUmVwbHkSPAoEU2VuZBIaLmg3LnN2Yy50aHJlYWQuU2VuZFJlcXVlc3QaGC5oNy5zdmMudGhyZWFkLlNlbmRSZXBseRJLCglTZXRFZmZvcnQSHy5oNy5zdmMudGhyZWFkLlNldEVmZm9ydFJlcXVlc3QaHS5oNy5zdmMudGhyZWFkLlNldEVmZm9ydFJlcGx5EkUKB1NldE1vZGUSHS5oNy5zdmMudGhyZWFkLlNldE1vZGVSZXF1ZXN0GhsuaDcuc3ZjLnRocmVhZC5TZXRNb2RlUmVwbHkSSAoIU2V0TW9kZWwSHi5oNy5zdmMudGhyZWFkLlNldE1vZGVsUmVxdWVzdBocLmg3LnN2Yy50aHJlYWQuU2V0TW9kZWxSZXBseRJOCgpTcGF3bkFnZW50EiAuaDcuc3ZjLnRocmVhZC5TcGF3bkFnZW50UmVxdWVzdBoeLmg3LnN2Yy50aHJlYWQuU3Bhd25BZ2VudFJlcGx5Ej8KBVN0ZWVyEhsuaDcuc3ZjLnRocmVhZC5TdGVlclJlcXVlc3QaGS5oNy5zdmMudGhyZWFkLlN0ZWVyUmVwbHkSUQoLU3dhcEJhY2tlbmQSIS5oNy5zdmMudGhyZWFkLlN3YXBCYWNrZW5kUmVxdWVzdBofLmg3LnN2Yy50aHJlYWQuU3dhcEJhY2tlbmRSZXBseWIGcHJvdG8z");
 
 /**
  * Context added to the next message, shown as a chip (0.5 Prompt.Attach).
@@ -1126,6 +1126,69 @@ export const ApprovalNeededEventSchema: GenMessage<ApprovalNeededEvent> = /*@__P
   messageDesc(file_h7_svc_thread, 46);
 
 /**
+ * A child thread finished; its tokens count against this thread's budget.
+ *
+ * @generated from message h7.svc.thread.ChildDoneEvent
+ */
+export type ChildDoneEvent = Message<"h7.svc.thread.ChildDoneEvent"> & {
+  /**
+   * @generated from field: string child = 1;
+   */
+  child: string;
+
+  /**
+   * @generated from field: string status = 2;
+   */
+  status: string;
+
+  /**
+   * @generated from field: uint64 tokens = 3;
+   */
+  tokens: bigint;
+};
+
+/**
+ * Describes the message h7.svc.thread.ChildDoneEvent.
+ * Use `create(ChildDoneEventSchema)` to create a new message.
+ */
+export const ChildDoneEventSchema: GenMessage<ChildDoneEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 47);
+
+/**
+ * The thread started (or queued) a child thread.
+ *
+ * @generated from message h7.svc.thread.ChildSpawnedEvent
+ */
+export type ChildSpawnedEvent = Message<"h7.svc.thread.ChildSpawnedEvent"> & {
+  /**
+   * @generated from field: string child = 1;
+   */
+  child: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+
+  /**
+   * @generated from field: bool queued = 4;
+   */
+  queued: boolean;
+};
+
+/**
+ * Describes the message h7.svc.thread.ChildSpawnedEvent.
+ * Use `create(ChildSpawnedEventSchema)` to create a new message.
+ */
+export const ChildSpawnedEventSchema: GenMessage<ChildSpawnedEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 48);
+
+/**
  * The thread was closed.
  *
  * @generated from message h7.svc.thread.ClosedEvent
@@ -1142,7 +1205,7 @@ export type ClosedEvent = Message<"h7.svc.thread.ClosedEvent"> & {
  * Use `create(ClosedEventSchema)` to create a new message.
  */
 export const ClosedEventSchema: GenMessage<ClosedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 47);
+  messageDesc(file_h7_svc_thread, 49);
 
 /**
  * The conversation was compacted.
@@ -1166,7 +1229,7 @@ export type CompactedEvent = Message<"h7.svc.thread.CompactedEvent"> & {
  * Use `create(CompactedEventSchema)` to create a new message.
  */
 export const CompactedEventSchema: GenMessage<CompactedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 48);
+  messageDesc(file_h7_svc_thread, 50);
 
 /**
  * A context chip was added.
@@ -1185,7 +1248,7 @@ export type ContextAttachedEvent = Message<"h7.svc.thread.ContextAttachedEvent">
  * Use `create(ContextAttachedEventSchema)` to create a new message.
  */
 export const ContextAttachedEventSchema: GenMessage<ContextAttachedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 49);
+  messageDesc(file_h7_svc_thread, 51);
 
 /**
  * A context chip was removed or sent.
@@ -1204,10 +1267,10 @@ export type ContextRemovedEvent = Message<"h7.svc.thread.ContextRemovedEvent"> &
  * Use `create(ContextRemovedEventSchema)` to create a new message.
  */
 export const ContextRemovedEventSchema: GenMessage<ContextRemovedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 50);
+  messageDesc(file_h7_svc_thread, 52);
 
 /**
- * The thread was created (its first entry).
+ * The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false.
  *
  * @generated from message h7.svc.thread.CreatedEvent
  */
@@ -1251,6 +1314,31 @@ export type CreatedEvent = Message<"h7.svc.thread.CreatedEvent"> & {
    * @generated from field: optional uint64 from_seq = 8;
    */
   fromSeq?: bigint | undefined;
+
+  /**
+   * @generated from field: optional string kind = 9;
+   */
+  kind?: string | undefined;
+
+  /**
+   * @generated from field: optional string mode = 10;
+   */
+  mode?: string | undefined;
+
+  /**
+   * @generated from field: optional bool background = 11;
+   */
+  background?: boolean | undefined;
+
+  /**
+   * @generated from field: repeated bytes chain = 12;
+   */
+  chain: Uint8Array[];
+
+  /**
+   * @generated from field: optional bool mirrored = 13;
+   */
+  mirrored?: boolean | undefined;
 };
 
 /**
@@ -1258,7 +1346,7 @@ export type CreatedEvent = Message<"h7.svc.thread.CreatedEvent"> & {
  * Use `create(CreatedEventSchema)` to create a new message.
  */
 export const CreatedEventSchema: GenMessage<CreatedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 51);
+  messageDesc(file_h7_svc_thread, 53);
 
 /**
  * A file the turn changed: blob hashes of before and after (Plan 9).
@@ -1287,7 +1375,7 @@ export type FileDiffEvent = Message<"h7.svc.thread.FileDiffEvent"> & {
  * Use `create(FileDiffEventSchema)` to create a new message.
  */
 export const FileDiffEventSchema: GenMessage<FileDiffEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 52);
+  messageDesc(file_h7_svc_thread, 54);
 
 /**
  * A goal condition's state.
@@ -1316,7 +1404,7 @@ export type GoalEvent = Message<"h7.svc.thread.GoalEvent"> & {
  * Use `create(GoalEventSchema)` to create a new message.
  */
 export const GoalEventSchema: GenMessage<GoalEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 53);
+  messageDesc(file_h7_svc_thread, 55);
 
 /**
  * A raw backend hook (0.5 Backends.Hook); plugins see it, clients do not.
@@ -1345,7 +1433,31 @@ export type HookEvent = Message<"h7.svc.thread.HookEvent"> & {
  * Use `create(HookEventSchema)` to create a new message.
  */
 export const HookEventSchema: GenMessage<HookEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 54);
+  messageDesc(file_h7_svc_thread, 56);
+
+/**
+ * Images of the next user message, stored as blobs by hash.
+ *
+ * @generated from message h7.svc.thread.ImagesEvent
+ */
+export type ImagesEvent = Message<"h7.svc.thread.ImagesEvent"> & {
+  /**
+   * @generated from field: repeated bytes hashes = 1;
+   */
+  hashes: Uint8Array[];
+
+  /**
+   * @generated from field: repeated string media_types = 2;
+   */
+  mediaTypes: string[];
+};
+
+/**
+ * Describes the message h7.svc.thread.ImagesEvent.
+ * Use `create(ImagesEventSchema)` to create a new message.
+ */
+export const ImagesEventSchema: GenMessage<ImagesEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 57);
 
 /**
  * The account's usage limits as the backend reports them.
@@ -1379,7 +1491,7 @@ export type LimitsEvent = Message<"h7.svc.thread.LimitsEvent"> & {
  * Use `create(LimitsEventSchema)` to create a new message.
  */
 export const LimitsEventSchema: GenMessage<LimitsEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 55);
+  messageDesc(file_h7_svc_thread, 58);
 
 /**
  * The mode changed.
@@ -1398,7 +1510,7 @@ export type ModeChangedEvent = Message<"h7.svc.thread.ModeChangedEvent"> & {
  * Use `create(ModeChangedEventSchema)` to create a new message.
  */
 export const ModeChangedEventSchema: GenMessage<ModeChangedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 56);
+  messageDesc(file_h7_svc_thread, 59);
 
 /**
  * The model changed.
@@ -1417,7 +1529,7 @@ export type ModelChangedEvent = Message<"h7.svc.thread.ModelChangedEvent"> & {
  * Use `create(ModelChangedEventSchema)` to create a new message.
  */
 export const ModelChangedEventSchema: GenMessage<ModelChangedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 57);
+  messageDesc(file_h7_svc_thread, 60);
 
 /**
  * A notice from the backend or the thread.
@@ -1456,7 +1568,7 @@ export type NoticeEvent = Message<"h7.svc.thread.NoticeEvent"> & {
  * Use `create(NoticeEventSchema)` to create a new message.
  */
 export const NoticeEventSchema: GenMessage<NoticeEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 58);
+  messageDesc(file_h7_svc_thread, 61);
 
 /**
  * The thread was pinned or unpinned.
@@ -1475,7 +1587,7 @@ export type PinnedEvent = Message<"h7.svc.thread.PinnedEvent"> & {
  * Use `create(PinnedEventSchema)` to create a new message.
  */
 export const PinnedEventSchema: GenMessage<PinnedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 59);
+  messageDesc(file_h7_svc_thread, 62);
 
 /**
  * The agent asks the person questions.
@@ -1509,7 +1621,7 @@ export type QuestionEvent = Message<"h7.svc.thread.QuestionEvent"> & {
  * Use `create(QuestionEventSchema)` to create a new message.
  */
 export const QuestionEventSchema: GenMessage<QuestionEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 60);
+  messageDesc(file_h7_svc_thread, 63);
 
 /**
  * The thread was renamed.
@@ -1528,7 +1640,31 @@ export type RenamedEvent = Message<"h7.svc.thread.RenamedEvent"> & {
  * Use `create(RenamedEventSchema)` to create a new message.
  */
 export const RenamedEventSchema: GenMessage<RenamedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 61);
+  messageDesc(file_h7_svc_thread, 64);
+
+/**
+ * A session approval rule kept with don't ask again.
+ *
+ * @generated from message h7.svc.thread.RuleAddedEvent
+ */
+export type RuleAddedEvent = Message<"h7.svc.thread.RuleAddedEvent"> & {
+  /**
+   * @generated from field: string scope = 1;
+   */
+  scope: string;
+
+  /**
+   * @generated from field: string rule = 2;
+   */
+  rule: string;
+};
+
+/**
+ * Describes the message h7.svc.thread.RuleAddedEvent.
+ * Use `create(RuleAddedEventSchema)` to create a new message.
+ */
+export const RuleAddedEventSchema: GenMessage<RuleAddedEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 65);
 
 /**
  * The backend started or switched a session.
@@ -1577,7 +1713,7 @@ export type SessionStartedEvent = Message<"h7.svc.thread.SessionStartedEvent"> &
  * Use `create(SessionStartedEventSchema)` to create a new message.
  */
 export const SessionStartedEventSchema: GenMessage<SessionStartedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 62);
+  messageDesc(file_h7_svc_thread, 66);
 
 /**
  * A background task that is not a mirrored subagent ended.
@@ -1611,7 +1747,7 @@ export type TaskEndedEvent = Message<"h7.svc.thread.TaskEndedEvent"> & {
  * Use `create(TaskEndedEventSchema)` to create a new message.
  */
 export const TaskEndedEventSchema: GenMessage<TaskEndedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 63);
+  messageDesc(file_h7_svc_thread, 67);
 
 /**
  * A finished block of agent text.
@@ -1630,7 +1766,7 @@ export type TextEvent = Message<"h7.svc.thread.TextEvent"> & {
  * Use `create(TextEventSchema)` to create a new message.
  */
 export const TextEventSchema: GenMessage<TextEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 64);
+  messageDesc(file_h7_svc_thread, 68);
 
 /**
  * A finished thinking block; empty when redacted.
@@ -1649,7 +1785,50 @@ export type ThinkingEvent = Message<"h7.svc.thread.ThinkingEvent"> & {
  * Use `create(ThinkingEventSchema)` to create a new message.
  */
 export const ThinkingEventSchema: GenMessage<ThinkingEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 65);
+  messageDesc(file_h7_svc_thread, 69);
+
+/**
+ * The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked).
+ *
+ * @generated from message h7.svc.thread.TierEvent
+ */
+export type TierEvent = Message<"h7.svc.thread.TierEvent"> & {
+  /**
+   * @generated from field: string tier = 1;
+   */
+  tier: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message h7.svc.thread.TierEvent.
+ * Use `create(TierEventSchema)` to create a new message.
+ */
+export const TierEventSchema: GenMessage<TierEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 70);
+
+/**
+ * The thread got a new title from the thread actor (Plan 9), for example a generated one.
+ *
+ * @generated from message h7.svc.thread.TitledEvent
+ */
+export type TitledEvent = Message<"h7.svc.thread.TitledEvent"> & {
+  /**
+   * @generated from field: string title = 1;
+   */
+  title: string;
+};
+
+/**
+ * Describes the message h7.svc.thread.TitledEvent.
+ * Use `create(TitledEventSchema)` to create a new message.
+ */
+export const TitledEventSchema: GenMessage<TitledEvent> = /*@__PURE__*/
+  messageDesc(file_h7_svc_thread, 71);
 
 /**
  * The agent called a tool.
@@ -1678,7 +1857,7 @@ export type ToolCallEvent = Message<"h7.svc.thread.ToolCallEvent"> & {
  * Use `create(ToolCallEventSchema)` to create a new message.
  */
 export const ToolCallEventSchema: GenMessage<ToolCallEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 66);
+  messageDesc(file_h7_svc_thread, 72);
 
 /**
  * A tool finished.
@@ -1707,7 +1886,7 @@ export type ToolResultEvent = Message<"h7.svc.thread.ToolResultEvent"> & {
  * Use `create(ToolResultEventSchema)` to create a new message.
  */
 export const ToolResultEventSchema: GenMessage<ToolResultEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 67);
+  messageDesc(file_h7_svc_thread, 73);
 
 /**
  * A turn finished. cost_usd is unset when the backend reports none.
@@ -1751,7 +1930,7 @@ export type TurnEndedEvent = Message<"h7.svc.thread.TurnEndedEvent"> & {
  * Use `create(TurnEndedEventSchema)` to create a new message.
  */
 export const TurnEndedEventSchema: GenMessage<TurnEndedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 68);
+  messageDesc(file_h7_svc_thread, 74);
 
 /**
  * A turn began.
@@ -1766,7 +1945,7 @@ export type TurnStartedEvent = Message<"h7.svc.thread.TurnStartedEvent"> & {
  * Use `create(TurnStartedEventSchema)` to create a new message.
  */
 export const TurnStartedEventSchema: GenMessage<TurnStartedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 69);
+  messageDesc(file_h7_svc_thread, 75);
 
 /**
  * Output tokens so far in the running turn.
@@ -1785,7 +1964,7 @@ export type UsageEvent = Message<"h7.svc.thread.UsageEvent"> & {
  * Use `create(UsageEventSchema)` to create a new message.
  */
 export const UsageEventSchema: GenMessage<UsageEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 70);
+  messageDesc(file_h7_svc_thread, 76);
 
 /**
  * A message the person sent; image bytes are blobs (Plan 9).
@@ -1809,7 +1988,7 @@ export type UserMessageEvent = Message<"h7.svc.thread.UserMessageEvent"> & {
  * Use `create(UserMessageEventSchema)` to create a new message.
  */
 export const UserMessageEventSchema: GenMessage<UserMessageEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 71);
+  messageDesc(file_h7_svc_thread, 77);
 
 /**
  * Details of `h7/thread_closed`.
@@ -1828,7 +2007,7 @@ export type ThreadClosedDetails = Message<"h7.svc.thread.ThreadClosedDetails"> &
  * Use `create(ThreadClosedDetailsSchema)` to create a new message.
  */
 export const ThreadClosedDetailsSchema: GenMessage<ThreadClosedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 72);
+  messageDesc(file_h7_svc_thread, 78);
 
 /**
  * Details of `h7/thread_exists`.
@@ -1847,7 +2026,7 @@ export type ThreadExistsDetails = Message<"h7.svc.thread.ThreadExistsDetails"> &
  * Use `create(ThreadExistsDetailsSchema)` to create a new message.
  */
 export const ThreadExistsDetailsSchema: GenMessage<ThreadExistsDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 73);
+  messageDesc(file_h7_svc_thread, 79);
 
 /**
  * Details of `h7/thread_no_request`.
@@ -1866,7 +2045,7 @@ export type ThreadNoRequestDetails = Message<"h7.svc.thread.ThreadNoRequestDetai
  * Use `create(ThreadNoRequestDetailsSchema)` to create a new message.
  */
 export const ThreadNoRequestDetailsSchema: GenMessage<ThreadNoRequestDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_thread, 74);
+  messageDesc(file_h7_svc_thread, 80);
 
 /**
  * What started a subagent.
