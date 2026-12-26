@@ -348,7 +348,11 @@ mod tests {
         let long = "\u{e9}".repeat(MAX_OUTPUT);
         let out = cut(long);
         assert!(out.len() <= MAX_OUTPUT);
-        assert!(out.ends_with("a tool returns at most 256 KiB]"), "{}", &out[out.len() - 80..]);
+        assert!(
+            out.ends_with("a tool returns at most 256 KiB]"),
+            "{}",
+            &out[out.len() - 80..]
+        );
         assert!(out.contains(&format!("the output was {} bytes", 2 * MAX_OUTPUT)));
     }
 }

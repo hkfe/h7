@@ -85,7 +85,10 @@ fn invoke(name: &str, thread: Option<&str>) -> t::InvokeRequest {
 }
 
 fn plugin(env: &TestEnv, name: &str) -> CallCtx {
-    env.ctx(&format!("plugin/{name}"), env.limits(Level::I1, &["*"], false))
+    env.ctx(
+        &format!("plugin/{name}"),
+        env.limits(Level::I1, &["*"], false),
+    )
 }
 
 async fn registered(svc: &Tools, ctx: &CallCtx, req: t::RegisterRequest) -> Result<bool, String> {
@@ -114,7 +117,9 @@ async fn register_invoke_unregister() {
         "the same tool again changes nothing"
     );
     assert_eq!(
-        registered(&svc, &other, reg("search_notes")).await.unwrap_err(),
+        registered(&svc, &other, reg("search_notes"))
+            .await
+            .unwrap_err(),
         "h7/tools_taken"
     );
     assert_eq!(listed(&svc, &agent).await.len(), 1);
@@ -159,7 +164,9 @@ async fn bad_tools_are_refused() {
         "h7/tools_bad_tool"
     );
     assert_eq!(
-        registered(&svc, &notes, with_schema("ok", "[1]")).await.unwrap_err(),
+        registered(&svc, &notes, with_schema("ok", "[1]"))
+            .await
+            .unwrap_err(),
         "h7/tools_bad_tool"
     );
 }
@@ -171,7 +178,12 @@ async fn long_names_and_schemas_are_refused() {
     let notes = plugin(&env, "notes");
     let longest = "a".repeat(64);
     assert!(registered(&svc, &notes, reg(&longest)).await.unwrap());
-    for name in ["a".repeat(65), String::new(), "UPPER".into(), "dot.ted".into()] {
+    for name in [
+        "a".repeat(65),
+        String::new(),
+        "UPPER".into(),
+        "dot.ted".into(),
+    ] {
         assert_eq!(
             registered(&svc, &notes, reg(&name)).await.unwrap_err(),
             "h7/tools_bad_tool",
@@ -227,7 +239,11 @@ async fn malformed_schemas_are_refused() {
         );
     }
     let good = r#"{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}"#;
-    assert!(registered(&svc, &notes, with_schema("t", good)).await.unwrap());
+    assert!(
+        registered(&svc, &notes, with_schema("t", good))
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -236,7 +252,11 @@ async fn an_owner_has_at_most_32_tools() {
     let svc = Tools::new(env.store(), Arc::new(Echo));
     let notes = plugin(&env, "notes");
     for i in 0..MAX_TOOLS {
-        assert!(registered(&svc, &notes, reg(&format!("t{i}"))).await.unwrap());
+        assert!(
+            registered(&svc, &notes, reg(&format!("t{i}")))
+                .await
+                .unwrap()
+        );
     }
     assert_eq!(
         registered(&svc, &notes, reg("one_more")).await.unwrap_err(),
@@ -248,7 +268,11 @@ async fn an_owner_has_at_most_32_tools() {
         ..reg("t0")
     };
     assert!(registered(&svc, &notes, update).await.unwrap());
-    assert!(registered(&svc, &plugin(&env, "other"), reg("one_more")).await.unwrap());
+    assert!(
+        registered(&svc, &plugin(&env, "other"), reg("one_more"))
+            .await
+            .unwrap()
+    );
     assert_eq!(listed(&svc, &notes).await.len(), MAX_TOOLS + 1);
 }
 
@@ -274,7 +298,11 @@ async fn list_is_sorted_by_name() {
     let env = TestEnv::new();
     let svc = Tools::new(env.store(), Arc::new(Echo));
     for (owner, name) in [("b", "zeta"), ("a", "alpha"), ("b", "mid")] {
-        assert!(registered(&svc, &plugin(&env, owner), reg(name)).await.unwrap());
+        assert!(
+            registered(&svc, &plugin(&env, owner), reg(name))
+                .await
+                .unwrap()
+        );
     }
     let names: Vec<String> = listed(&svc, &plugin(&env, "a"))
         .await
@@ -293,7 +321,10 @@ async fn concurrent_registers_have_one_winner() {
         let svc = svc.clone();
         let ctx = plugin(&env, &format!("p{i}"));
         tasks.push(tokio::spawn(async move {
-            (ctx.caller().to_string(), registered(&svc, &ctx, reg("shared")).await)
+            (
+                ctx.caller().to_string(),
+                registered(&svc, &ctx, reg("shared")).await,
+            )
         }));
     }
     let mut winners = Vec::new();
@@ -329,9 +360,17 @@ async fn fold_replays_the_log() {
             owner: other.caller().to_string(),
         }),
     };
-    append_event(&store, notes.service(), other.caller(), REGISTERED, &stolen, None, 0)
-        .await
-        .unwrap();
+    append_event(
+        &store,
+        notes.service(),
+        other.caller(),
+        REGISTERED,
+        &stolen,
+        None,
+        0,
+    )
+    .await
+    .unwrap();
     let entries = read_all(&store, notes.service(), 1000).await.unwrap();
     assert_eq!(entries.len(), 3);
     let folded: Vec<t::ToolInfo> = fold(&entries).into_values().collect();
@@ -369,9 +408,14 @@ async fn the_thread_reaches_the_runner_and_a_bad_one_is_bad_argument() {
         .unwrap();
     assert_eq!(out.output, thread);
     assert_eq!(
-        call::<t::InvokeReply>(&svc, &agent, "invoke", invoke("echo", Some("not an address")))
-            .await
-            .unwrap_err(),
+        call::<t::InvokeReply>(
+            &svc,
+            &agent,
+            "invoke",
+            invoke("echo", Some("not an address"))
+        )
+        .await
+        .unwrap_err(),
         "h7/bad_argument"
     );
 }
@@ -388,7 +432,11 @@ async fn long_output_is_cut_with_a_note() {
         .unwrap();
     assert!(out.is_error);
     assert!(out.output.len() <= MAX_OUTPUT);
-    assert!(out.output.contains("[cut by H7"), "{}", &out.output[out.output.len() - 100..]);
+    assert!(
+        out.output.contains("[cut by H7"),
+        "{}",
+        &out.output[out.output.len() - 100..]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

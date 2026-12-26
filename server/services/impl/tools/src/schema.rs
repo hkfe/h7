@@ -13,8 +13,7 @@ use crate::MAX_SCHEMA;
 pub(crate) const TOO_BIG: &str = "its input schema is over 16 KiB";
 pub(crate) const NOT_JSON: &str = "its input schema is not JSON";
 pub(crate) const NOT_OBJECT: &str = "its input schema must be an object with \"type\": \"object\"";
-pub(crate) const MALFORMED: &str =
-    "its input schema is malformed: check type, properties, items, required and enum at every level";
+pub(crate) const MALFORMED: &str = "its input schema is malformed: check type, properties, items, required and enum at every level";
 
 /// Checks a tool's input schema, given as JSON text.
 pub(crate) fn check(schema_json: &str) -> Result<(), &'static str> {
