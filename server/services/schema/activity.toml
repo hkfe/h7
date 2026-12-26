@@ -1,0 +1,39 @@
+#:schema ./schema.json
+# Discord Rich Presence over h7-discord (0.5 Presence, renamed because
+# Presence is the client presence node; spec 15: re-pointed).
+[service]
+name = "Activity"
+key = "activity"
+version = "1.0.0"
+doc = "Shows what you do in H7 on your Discord profile."
+
+[types.Button]
+doc = "A link button."
+fields = { label = { n = 1, type = "string" }, url = { n = 2, type = "string" } }
+
+[types.ActivityInfo]
+doc = "What the profile shows; start is unix seconds."
+fields = { details = { n = 1, type = "string?" }, state = { n = 2, type = "string?" }, start = { n = 3, type = "u64?" }, large_image = { n = 4, type = "string?" }, large_text = { n = 5, type = "string?" }, small_image = { n = 6, type = "string?" }, small_text = { n = 7, type = "string?" }, buttons = { n = 8, type = "list<Button>" } }
+
+[calls.set]
+doc = "Shows an activity (app_id: a Discord application id, default H7's)."
+args = { activity = { n = 1, type = "ActivityInfo" }, app_id = { n = 2, type = "string?" } }
+returns = {}
+requires = { tool = "activity:set" }
+errors = ["h7/activity_bad_app_id"]
+
+[calls.clear]
+doc = "Shows nothing."
+returns = {}
+requires = { tool = "activity:set" }
+
+[calls.status]
+doc = "Whether Discord is connected, in a word and in a sentence."
+returns = { status = { n = 1, type = "string" }, describe = { n = 2, type = "string" } }
+requires = { tool = "activity:read" }
+
+[errors.activity_bad_app_id]
+doc = "A Discord application id is 1 to 20 digits."
+message = "{app_id} is not a Discord application id"
+next = "copy the id from the Discord developer portal"
+fields = { app_id = { n = 1, type = "string" } }
