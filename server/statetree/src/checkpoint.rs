@@ -6,9 +6,12 @@
 //! no longer lists), so a start with many idle threads reads one value and
 //! catches up nothing. A missing, damaged or other-rules checkpoint starts
 //! empty and queues every thread the index lists; `open` fails only when
-//! the index itself cannot be read.
+//! the index itself cannot be read. Properties the current node types
+//! refuse (a type renamed or retyped with unchanged derivers) are not
+//! silently lost: every thread that set one is reset and replayed from
+//! genesis.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,6 +28,7 @@ use crate::image::Mark;
 use crate::replicator::{Replicator, ReplicatorConfig, supervise};
 use crate::schema::NodeTypes;
 use crate::source::EntrySource;
+use crate::traits::TreeRead;
 use crate::tree::StateTree;
 
 /// The state key of the checkpoint value.
@@ -108,7 +112,8 @@ impl StateStore for Store {
 pub struct Restored {
     /// Nodes loaded from the checkpoint.
     pub nodes: usize,
-    /// Properties the checkpoint held that this schema refused.
+    /// Properties the checkpoint held that this schema refused. The
+    /// threads that set them are replayed from genesis.
     pub skipped: usize,
     /// Threads queued for catch-up.
     pub stale: usize,
@@ -165,9 +170,12 @@ pub fn open(
     };
     let tree = match &loaded {
         Some(img) => {
-            let (tree, skipped) = StateTree::from_image(types, img, config.tombstones);
-            restored.nodes = tree.len();
+            let (mut tree, skipped) = StateTree::from_image(types, img, config.tombstones);
             restored.skipped = skipped;
+            if skipped > 0 {
+                reset_refused(&mut tree, img, config.tombstones, &mut restored);
+            }
+            restored.nodes = tree.len();
             tree
         }
         None => StateTree::with_tombstones(types, config.tombstones),
@@ -193,6 +201,51 @@ pub fn open(
     Ok((rep, restored))
 }
 
+/// Some checkpoint properties no longer fit the node types (review I1):
+/// the threads that set them would keep their positions and never derive
+/// those properties again. Each such thread is reset like a fork (its
+/// properties dropped, its position cleared), so the catch-up replays it
+/// from genesis. A refused property with no source thread cannot be
+/// traced, so then the whole tree starts empty.
+fn reset_refused(
+    tree: &mut StateTree,
+    img: &crate::image::Image,
+    cap: usize,
+    restored: &mut Restored,
+) {
+    let mut threads: BTreeSet<Address> = BTreeSet::new();
+    for node in &img.nodes {
+        for p in &node.props {
+            if tree.get(&node.addr, &p.name).is_some() {
+                continue;
+            }
+            match &p.src {
+                Some(s) => {
+                    threads.insert(s.thread.clone());
+                }
+                None => {
+                    *tree = StateTree::with_tombstones(tree.types().clone(), cap);
+                    restored.started_empty = Some(format!(
+                        "{} checkpoint properties no longer fit the node types",
+                        restored.skipped
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+    for t in &threads {
+        tree.drop_thread(t);
+        tree.clear_position(t);
+    }
+    tracing::warn!(
+        code = "h7/tree_bad_checkpoint",
+        "{} checkpoint properties no longer fit the node types; {} threads are replayed",
+        restored.skipped,
+        threads.len()
+    );
+}
+
 /// The checkpoint task. Dropping it without `shutdown` stops the loop
 /// with no last save.
 pub struct Checkpointer {
@@ -204,7 +257,9 @@ pub struct Checkpointer {
 
 impl Checkpointer {
     /// Stops the loop and saves once more; this last save's error is
-    /// returned.
+    /// returned. If the loop panicked and `supervise` is in its restart
+    /// backoff, this waits for that backoff (up to 30 s) first. The task is
+    /// not aborted: an in-flight save could then commit after the last one.
     pub async fn shutdown(self) -> Result<(), TreeError> {
         let _ = self.stop.send(true);
         // A failed supervisor task is ignored: the last save still runs.
@@ -257,9 +312,11 @@ async fn run_checkpointer(
 ) {
     let changed = rep.subscribe();
     // The tree version alone misses entries no deriver reads: they move a
-    // position but not the version. `applied` counts every position move.
-    let mut saved: Option<(u64, u64)> = None;
-    let mut tick = tokio::time::interval(every);
+    // position but not the version. `applied` counts every position move;
+    // `forks` counts cleared positions that change nothing else.
+    let mut saved: Option<(u64, u64, u64)> = None;
+    // `interval` panics on a zero period.
+    let mut tick = tokio::time::interval(every.max(Duration::from_millis(1)));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         // The stop wait drops its `Ref` (not `Send`) inside the block. An
@@ -271,7 +328,8 @@ async fn run_checkpointer(
             () = stop => return,
             _ = tick.tick() => {}
         }
-        let now = (*changed.borrow(), rep.stats().applied);
+        let stats = rep.stats();
+        let now = (*changed.borrow(), stats.applied, stats.forks);
         if saved != Some(now) {
             match save_off_thread(&store, &rep).await {
                 Ok(_) => saved = Some(now),

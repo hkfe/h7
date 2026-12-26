@@ -12,8 +12,9 @@ use h7_statetree::Value;
 use h7_statetree::checkpoint::{KEY, StateStore, open, save, spawn_checkpointer};
 use h7_statetree::codec::{decode_image, encode_image};
 use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
-use h7_statetree::image::{Mark, Src};
-use h7_statetree::replicator::ReplicatorConfig;
+use h7_statetree::image::{Image, Mark, NodeImage, PropImage, Src};
+use h7_statetree::replicator::{NoticeSink, ReplicatorConfig};
+use h7_statetree::schema::{Lifetime, NodeType, NodeTypes, Visibility};
 use h7_statetree::source::{EntrySource, MemSource};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::StateTree;
@@ -35,6 +36,69 @@ impl Deriver for Status {
         );
         Ok(())
     }
+}
+
+/// Sets the status of agent 7 under the thread: a node another type owns.
+struct AgentStatus;
+impl Deriver for AgentStatus {
+    fn kinds(&self) -> &'static [&'static str] {
+        &["agent"]
+    }
+    fn rules(&self) -> u32 {
+        1
+    }
+    fn derive(&self, thread: &Address, e: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        let agent: Address = format!("{thread}/agent/7").parse().unwrap();
+        tx.set(
+            &agent,
+            "status",
+            String::from_utf8_lossy(&e.payload).into_owned(),
+        );
+        Ok(())
+    }
+}
+
+/// The agent type under a new name, as after a schema rename.
+static AGENT_RENAMED: NodeType = NodeType {
+    name: "AgentRenamed",
+    kind: "agent",
+    visibility: Visibility::Replicated,
+    lifetime: Lifetime::Derived,
+    props: &AGENT_PROPS,
+};
+
+fn renamed_types() -> NodeTypes {
+    NodeTypes::new(&[&THREAD, &AGENT_RENAMED, &PRESENCE, &VAULT]).unwrap()
+}
+
+#[derive(Default)]
+struct Seen(Mutex<Vec<&'static str>>);
+impl NoticeSink for Seen {
+    fn notice(&self, code: &'static str, _message: String) {
+        self.0.lock().unwrap().push(code);
+    }
+}
+impl Seen {
+    fn codes(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// The status of `thread` in the stored checkpoint, if any.
+fn stored_status(st: &Mem, thread: &str) -> Option<Value> {
+    let img = decode_image(&st.get(KEY).unwrap()?).unwrap();
+    let node = img.nodes.iter().find(|n| n.addr == a(thread))?;
+    node.props
+        .iter()
+        .find(|p| p.name == "status")
+        .map(|p| p.value.clone())
+}
+
+/// Fails the test instead of hanging when a wait never ends.
+async fn within<T>(f: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), f)
+        .await
+        .expect("timed out")
 }
 
 fn derivers(rules: u32) -> Derivers {
@@ -196,11 +260,16 @@ async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
         ReplicatorConfig::default(),
     )
     .unwrap();
+    let mut puts = st.puts.subscribe();
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
     src.append(&a(T1), "status", "running", 1);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
-    assert!(wait_for_checkpoint(&st).await);
+    // Review M4: a tick during the run saves the change, not only the
+    // first (empty) save and the last one at shutdown.
+    within(puts.wait_for(|_| stored_status(&st, T1) == Some(Value::from("running"))))
+        .await
+        .unwrap();
     src.append(&a(T1), "status", "done", 2);
     rep.appended(&a(T1));
     rep.drain().await.unwrap();
@@ -363,6 +432,8 @@ async fn a_failed_save_is_noticed_and_retried() {
         ReplicatorConfig::default(),
     )
     .unwrap();
+    let seen = Arc::new(Seen::default());
+    rep.set_notices(seen.clone());
     let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
     src.append(&a(T1), "status", "running", 1);
     rep.appended(&a(T1));
@@ -373,6 +444,173 @@ async fn a_failed_save_is_noticed_and_retried() {
         "the first put failed"
     );
     cp.shutdown().await.unwrap();
+    // Review M3: the failure was noticed, and the loop did not die for it.
+    let codes = seen.codes();
+    assert!(codes.contains(&"h7/tree_bad_checkpoint"), "{codes:?}");
+    assert!(!codes.contains(&"h7/tree_stopped"), "{codes:?}");
+}
+
+#[tokio::test]
+async fn a_zero_period_does_not_stop_the_checkpointer() {
+    // Review M1: `tokio::time::interval` panics on a zero period.
+    let src = MemSource::new();
+    src.append(&a(T1), "status", "running", 1);
+    let st = Arc::new(store(&src, &[T1]));
+    let (rep, _) = open(
+        &*st,
+        types(),
+        derivers(1),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    rep.drain().await.unwrap();
+    let seen = Arc::new(Seen::default());
+    rep.set_notices(seen.clone());
+    let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::ZERO);
+    assert!(within(wait_for_checkpoint(&st)).await);
+    cp.shutdown().await.unwrap();
+    assert!(
+        !seen.codes().contains(&"h7/tree_stopped"),
+        "{:?}",
+        seen.codes()
+    );
+}
+
+#[tokio::test]
+async fn a_fork_that_only_clears_a_position_is_checkpointed() {
+    // Review M2: thread 2 holds no derived properties, so its fork moves
+    // neither the tree version nor `applied`; the stale position must
+    // still leave the checkpoint, or every restart catches it up again.
+    let src = MemSource::new();
+    src.append(&a(T2), "other", "ignored", 1);
+    let st = Arc::new(store(&src, &[T2]));
+    let (rep, _) = open(
+        &*st,
+        types(),
+        derivers(1),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    rep.drain().await.unwrap();
+    assert!(rep.read().position(&a(T2)).is_some());
+    let cp = spawn_checkpointer(st.clone(), rep.clone(), Duration::from_millis(20));
+    assert!(within(wait_for_checkpoint(&st)).await);
+    let first = st.get(KEY).unwrap();
+    let mut puts = st.puts.subscribe();
+    src.truncate(&a(T2), 0);
+    rep.appended(&a(T2));
+    rep.drain().await.unwrap();
+    assert_eq!(rep.read().position(&a(T2)), None, "the fork cleared it");
+    within(puts.wait_for(|_| st.get(KEY).unwrap() != first))
+        .await
+        .unwrap();
+    drop(cp);
+    let (_back, r) = open(
+        &*st,
+        types(),
+        derivers(1),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(r.stale, 0, "the cleared position was saved");
+}
+
+fn with_agents() -> Derivers {
+    let mut d = derivers(1);
+    d.add(Arc::new(AgentStatus));
+    d
+}
+
+#[tokio::test]
+async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
+    // Review I1: a renamed node type with unchanged derivers passes the
+    // rules check. The refused properties must not vanish for good: the
+    // thread that set them is replayed, and only that thread.
+    let src = MemSource::new();
+    src.append(&a(T1), "status", "running", 1);
+    src.append(&a(T1), "agent", "busy", 2);
+    src.append(&a(T2), "status", "idle", 1);
+    let st = store(&src, &[T1, T2]);
+    let (rep, _) = open(
+        &st,
+        types(),
+        with_agents(),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    rep.drain().await.unwrap();
+    save(&st, &rep).unwrap();
+    let agent = a(&format!("{T1}/agent/7"));
+    let (back, r) = open(
+        &st,
+        renamed_types(),
+        with_agents(),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    assert_eq!(r.started_empty, None);
+    assert_eq!(r.skipped, 1);
+    assert_eq!(r.stale, 1, "only thread 1 set a refused property");
+    assert_eq!(back.read().position(&a(T1)), None);
+    assert_eq!(
+        back.read().get(&a(T2), "status"),
+        Some(&Value::from("idle")),
+        "thread 2 is kept as it was"
+    );
+    back.drain().await.unwrap();
+    assert_eq!(
+        back.read().get(&agent, "status"),
+        Some(&Value::from("busy"))
+    );
+    assert_eq!(
+        back.read().get(&a(T1), "status"),
+        Some(&Value::from("running"))
+    );
+}
+
+#[tokio::test]
+async fn a_refused_property_with_no_source_starts_empty() {
+    // Review I1: a refused property that names no thread cannot be traced,
+    // so the whole tree is rebuilt.
+    let src = MemSource::new();
+    src.append(&a(T1), "status", "running", 1);
+    let st = store(&src, &[T1]);
+    let head = heads_now(&src, &[a(T1)])[0].1;
+    let img = Image {
+        rules: derivers(1).rules(),
+        positions: vec![(a(T1), head)],
+        floors: vec![],
+        nodes: vec![NodeImage {
+            addr: a(T1),
+            ty: "OldThread".into(),
+            props: vec![PropImage {
+                name: "status".into(),
+                value: Value::from("stale"),
+                src: None,
+            }],
+        }],
+    };
+    st.put(KEY, &encode_image(&img)).unwrap();
+    let (back, r) = open(
+        &st,
+        types(),
+        derivers(1),
+        src.clone(),
+        ReplicatorConfig::default(),
+    )
+    .unwrap();
+    assert!(r.started_empty.unwrap().contains("no longer fit"));
+    assert_eq!(r.stale, 1);
+    back.drain().await.unwrap();
+    assert_eq!(
+        back.read().get(&a(T1), "status"),
+        Some(&Value::from("running"))
+    );
 }
 
 #[test]
