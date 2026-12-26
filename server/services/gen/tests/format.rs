@@ -13,8 +13,26 @@ fn schema_dir() -> std::path::PathBuf {
 #[test]
 fn the_json_schema_is_current() {
     let schema = schemars::schema_for!(h7_services_gen::model::SchemaFile);
-    let text = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+    let value = sorted(serde_json::to_value(&schema).unwrap());
+    let text = serde_json::to_string_pretty(&value).unwrap() + "\n";
     common::golden("../../schema/schema.json", &text);
+}
+
+/// `value` with every object's keys sorted. A build that has serde_json's
+/// `preserve_order` (the `anthropic` crate turns it on) keeps insertion
+/// order otherwise, so the golden file would depend on the build.
+fn sorted(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            serde_json::Value::Object(entries.into_iter().map(|(k, v)| (k, sorted(v))).collect())
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(sorted).collect())
+        }
+        other => other,
+    }
 }
 
 #[test]
