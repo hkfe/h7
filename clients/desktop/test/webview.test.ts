@@ -112,6 +112,30 @@ if (process.platform === "darwin") {
       expect(await get(`!$(".panel")`)).toBe(true)
     })
 
+    test("a message that cannot be drawn says so in its place, and those after it still come", async () => {
+      const { get, until } = await open("thread=agents")
+      // It stands for a fault in the drawing: no text throws.
+      await get(`(start.app.session.page.transcript.notice(Object.assign(new String("odd"), { replace() { throw new Error("odd one") } })), 0)`)
+      await until(`$(".transcript").textContent.includes("This message could not be shown")`)
+      await get(`(mock.play("agents", { kind: "notice", text: "the next one", level: "info" }), 0)`)
+      await until(`$(".transcript").textContent.includes("the next one")`)
+      expect(await get(`document.querySelectorAll(".transcript [role=alert]").length`)).toBe(1)
+    })
+
+    test("Tab in a panel reaches its fields too, but not one that is off", async () => {
+      const { get, key } = await open("thread=agents")
+      await key("F1")
+      await get(`(() => { for (const [name, off] of [["input", false], ["select", false], ["textarea", true]]) { const field = document.createElement(name); field.disabled = off; $(".panel").append(field) } })()`)
+      const names: string[] = []
+      for (let i = 0; i < 40 && !names.includes("SELECT"); i++) {
+        await key("Tab")
+        names.push(await get<string>(`document.activeElement.tagName`))
+      }
+      expect(names.slice(-2)).toEqual(["INPUT", "SELECT"])
+      await key("Tab")
+      expect(await get(`document.activeElement.tagName`)).not.toBe("TEXTAREA")
+    })
+
     test("Enter opens a subagent from the tasks, and Esc there goes back to it in the tasks, but not from the next one", async () => {
       const { get, until, key } = await open("thread=agents")
       const viewing = () => get("start.app.session.viewing ?? null")
