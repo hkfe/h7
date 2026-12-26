@@ -1,0 +1,8 @@
+# Crate dirs whose test-rules hits fail the job (one per line, relative to
+# the repo root). Every other 0.6 crate is report only. A crate track adds
+# its crate here in the PR that slims its tests; `*` enforces every crate.
+server/errors
+server/config
+server/gateway
+server/statetree
+server/warden

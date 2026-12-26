@@ -3,17 +3,23 @@
 
     changes.py plan --event EVENT [--files FILE] [--labels FILE] [--ref REF]
                     [--base BRANCH] [--head BRANCH] [--root DIR]
+                    [--legacy true|false]
         Print `key=true|false` lines for $GITHUB_OUTPUT: one per job group
         (rust, tui, e2e, qa, snap, python, index, luau, plugins, apis,
         actionlint, build, upload, coverage), the legs (macos,
-        python_windows) and `full`. FILE holds the changed paths (or the labels),
-        one per line. A Markdown table of the plan goes to $GITHUB_STEP_SUMMARY
-        when that is set.
+        python_windows), `full` and `legacy`. FILE holds the changed paths
+        (or the labels), one per line. A Markdown table of the plan goes to
+        $GITHUB_STEP_SUMMARY when that is set.
     changes.py gate NEEDS_JSON
         NEEDS_JSON is `toJSON(needs)` of the gate job. Exits 1 when a job
         failed or was cancelled, or was skipped although the plan (the
         `changes` job's outputs) said it should run. A job skipped as
         irrelevant counts as passed.
+    changes.py check-workflow CI_YML
+        Lint ci.yml against this file: every gated job (JOB_KEYS) is in
+        the `ci` job's needs, every plan key is an output of the `changes`
+        job, every job with a macOS leg reads `outputs.macos`, and the
+        python job reads `outputs.python_windows`. Exits 1 on a problem.
 
 Pull requests run only what their paths need. Pushes (staging, master, v2),
 the merge queue (merge_group), workflow_dispatch and schedule run
@@ -33,14 +39,31 @@ server and read some plugins' files (include_str!, plugin folders), so a
 change to a default plugin, to registry.toml or to a plugin a Rust file
 under server/ names (`plugins/<name>`) also runs `rust`.
 
+Zones. The 0.5 app jobs (e2e, qa, snap, luau) build and drive h7-server,
+fake-claude, h7-qa and h7-snap. On a pull request a file under a
+workspace crate folder, or the root Cargo.toml or Cargo.lock (LEGACY_ZONE:
+server/, protocol/, devtools/h7-*, devtools/fake-claude), plans them only
+when the change reaches those packages (`--legacy true`, from
+`affected.py --touches --base`, which counts a manifest or lock change
+only when it changes what those packages build). Their other inputs (the
+TUI, qa/, plugins, apis/, the toolchain, CI itself) plan them as before.
+So a change to 0.6 crates, with the new crate's members line and lock
+entries, plans rust only; rust still tests every package on a manifest
+or lock change. Release-layer paths (RELEASE_LAYER: tests/e2e-06) plan no
+pull request job: they run on release pull requests.
+
 The legs. On a pull request the macOS legs of rust, qa and snap run only
 when the change can behave differently there (`macos`): a build,
 toolchain, packaging or updater input (MACOS_PATHS), a diff that branches
 on the platform (PLATFORM_CODE in its added, removed or context lines), a
-source file named for what differs between systems (PLATFORM_NAMES:
-processes, pipes, sockets, signals, locks, file watching), a pull request
-into master or from a release/ branch, or the `ci:full` or `ci:macos`
-label. macOS runners queue
+source file or folder named for the platform (PLATFORM_NAMES: unix,
+macos, darwin, windows, platform, sys, os), a pull request into master or
+from a release/ branch, or the `ci:full` or `ci:macos` label. The
+workspace manifests and lock do not: platform code shows in a diff, and
+pushes to staging, master and v2 run every leg. core-0.6 has no push run,
+so there a macOS-only break that no rule here catches (an edit deep
+inside a cfg block, a lock bump) shows first on a release pull request
+(macOS is the release layer). macOS runners queue
 (five at a time for the whole account) and cost the most. The python job's
 Windows leg runs when Python code changes (`python_windows`), not when only
 what its tests read does (apis/, docs, server files). Pushes, the merge
@@ -68,6 +91,8 @@ RUST_INPUTS = [
     "devtools/fake-claude/*",
     "devtools/h7-snap/*",
     "devtools/h7-qa/*",
+    # Cross-crate test crates (tests/e2e-06).
+    "tests/*",
     # Workspace tests run the fuzz targets on seeds and saved regressions.
     "devtools/h7-fuzz-targets/*",
     "devtools/fuzz/regressions/*",
@@ -139,6 +164,9 @@ GROUPS = {
         "install.py",
         "tools/*",
         "devtools/drift/*",
+        # The testing rules check and its tests (the test-rules job runs the
+        # check itself on every change).
+        "devtools/test-rules/*",
         # Drift checks the recorded lines against their fingerprint.
         "server/h7-claude/tests/fixtures/*.jsonl",
         "server/h7-claude/tests/fixtures/shape.json",
@@ -219,6 +247,8 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
+        # The nextest config's lint (tools/test_nextest_config.py).
+        ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
         # tools/devbox/, above.
         "infra/devbox/bench/*",
@@ -295,6 +325,20 @@ GROUPS = {
 # before matching, so its build.rs plans no release build either.
 SPIKE = ["spike/*"]
 
+# The release layer: the 0.6 end-to-end scenarios (tests/e2e-06, package
+# h7-e2e) run on release pull requests with real binaries, never in the
+# PR gate. plan() drops these paths like SPIKE's.
+RELEASE_LAYER = ["tests/e2e-06/*"]
+
+# Workspace crate folders, and the root manifest and lock. On a pull
+# request a file here plans the 0.5 app jobs (LEGACY_KEYS) only when the
+# change reaches the packages they build (`--legacy`, affected.py --touches
+# h7-server,fake-claude,h7-qa,h7-snap --base: a manifest or lock change
+# reaches them only when it changes what they build). Without --base,
+# --touches counts every manifest and lock change, so they plan as before.
+LEGACY_ZONE = ["server/*", "protocol/*", "devtools/h7-*", "devtools/fake-claude/*", "Cargo.toml", "Cargo.lock"]
+LEGACY_KEYS = ("e2e", "qa", "snap", "luau")
+
 NO_JOB = [
     # Regressions plan jobs above. The rest of cargo-fuzz runs locally.
     "devtools/fuzz/*",
@@ -321,7 +365,10 @@ NO_JOB = [
     # The TS SDK: sdk/ts/scripts/check.sh on the devbox gates it until a CI
     # job runs it (its src/gen also plans `rust`, for sdk_ts_fresh).
     "sdk/ts/*",
+    # Bench baselines: the nightly benches compare against them (layer 2).
+    "bench/*",
     *SPIKE,
+    *RELEASE_LAYER,
 ]
 
 # The jobs that run what h7-server embeds (server/h7-server/build.rs): the
@@ -348,11 +395,10 @@ CI_ITSELF = [
 ]
 
 # The macOS legs (rust, qa, snap) on a pull request: what builds, packs or
-# installs H7 differently there, and the rule itself.
+# installs H7 differently there. Not the manifests and lock: nearly every
+# change edits them, and a platform-specific dependency shows as platform
+# code in the diff that uses it.
 MACOS_PATHS = [
-    "Cargo.lock",
-    "Cargo.toml",
-    "*/Cargo.toml",
     "rust-toolchain.toml",
     "rust-toolchain",
     ".cargo/*",
@@ -360,13 +406,10 @@ MACOS_PATHS = [
     "*/build.rs",
     "scripts/build",
     "scripts/build.*",
-    ".config/nextest.toml",
     "packaging/*",
     "HomebrewFormula/*",
     "install.py",
     "tools/h7up/*",
-    ".github/workflows/ci.yml",
-    ".github/scripts/changes.py",
 ]
 
 # A line that branches on the platform or reaches into its APIs, in the
@@ -382,11 +425,12 @@ PLATFORM_CODE = re.compile(
 # Files larger than this are not read for PLATFORM_CODE (generated data).
 MAX_SCAN_BYTES = 2_000_000
 
-# Source files whose name says they deal with what differs between systems.
-# An edit deep inside an existing `#[cfg(unix)]` block, far from the cfg
-# line, is caught here or on the push to staging, which runs every leg.
+# Source files named for the platform (unix.rs, windows.ts, os/mod.rs), or
+# under a folder so named. An edit deep inside an existing `#[cfg(unix)]`
+# block, far from the cfg line, is caught here, on the push to staging
+# (every leg), or for core-0.6 (no push run) on a release pull request.
 PLATFORM_NAMES = re.compile(
-    r"(unix|macos|darwin|pipe|ipc|socket|signal|pty|spawn|process|lock|watch|platform)[^/]*\.(rs|ts|tsx|py)$",
+    r"(?:^|/)(?:unix|macos|darwin|windows|platform|sys|os)(?:/(?:[^/]+/)*[^/]+)?\.(?:rs|ts|tsx|py)$",
     re.IGNORECASE,
 )
 
@@ -407,6 +451,10 @@ KEYS = [
 # Not jobs: which systems some jobs' matrices include (the legs above).
 LEGS = ["macos", "python_windows"]
 
+# The jobs whose matrix includes the python_windows leg: each must read it
+# (check-workflow). Any job with a macos-latest leg must read `macos`.
+PYTHON_WINDOWS_JOBS = ["python"]
+
 # Gate: which plan key says each job must run. Jobs not listed here
 # (changes, report) must always succeed or be skipped.
 JOB_KEYS = {
@@ -414,8 +462,6 @@ JOB_KEYS = {
     "tui": "tui",
     "e2e": "e2e",
     "qa": "qa",
-    # The startup budget (h7-qa perf) runs with the qa scenarios.
-    "perf": "qa",
     "snap": "snap",
     "python": "python",
     "index": "index",
@@ -488,20 +534,24 @@ def has_platform_code(root, files):
     return found
 
 
-def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", platform=()):
-    """The plan: {key: bool} for KEYS plus `full`. `defaults` are the
-    default plugins' names; `read_by_rust` the plugins Rust tests read;
-    `base` and `head` the pull request's branches; `platform` why it
-    touches platform code (platform_reasons)."""
+def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", head="", platform=(), legacy=True):
+    """The plan: {key: bool} for KEYS plus `full` and `legacy`. `defaults`
+    are the default plugins' names; `read_by_rust` the plugins Rust tests
+    read; `base` and `head` the pull request's branches; `platform` why it
+    touches platform code (platform_reasons); `legacy` whether the change
+    reaches the 0.5 app's packages (affected.py --touches)."""
     labels = set(labels)
-    files = [f for f in files if not matches(f, SPIKE)]
+    files = [f for f in files if not matches(f, SPIKE) and not matches(f, RELEASE_LAYER)]
     full = event in FULL_EVENTS or "ci:full" in labels or len(files) >= MAX_FILES
+    legacy = full or legacy
     seeded = ["plugins/registry.toml"] + [f"plugins/{name}/*" for name in defaults]
     read = seeded + [f"plugins/{name}/*" for name in read_by_rust]
     result = {}
     for key in ["rust", "tui", "e2e", "qa", "snap", "python", "index", "luau", "apis", "actionlint"]:
         paths = GROUPS[key] + (seeded if key in SEEDED_KEYS else []) + (read if key == "rust" else [])
-        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in files)
+        # Crates the 0.5 app does not reach do not plan its jobs.
+        considered = files if legacy or key not in LEGACY_KEYS else [f for f in files if not matches(f, LEGACY_ZONE)]
+        result[key] = full or any(matches(f, CI_ITSELF) or matches(f, paths) for f in considered)
     # Per changed plugin: nothing to gate without a changed plugin path.
     result["plugins"] = any(matches(f, GROUPS["plugins"]) for f in files)
     # A staging or v2 push builds only when a build input changed: the pull
@@ -528,6 +578,7 @@ def plan(event, files, labels, ref="", defaults=(), read_by_rust=(), base="", he
         full or any(matches(f, CI_ITSELF) or matches(f, PYTHON_WINDOWS) for f in files)
     )
     result["full"] = full
+    result["legacy"] = legacy
     return result
 
 
@@ -535,7 +586,8 @@ def summary(result, event, files):
     lines = [
         "### CI plan",
         "",
-        f"Event `{event}`, {len(files)} changed file(s)" + (", **full run**" if result["full"] else "") + ".",
+        f"Event `{event}`, {len(files)} changed file(s)" + (", **full run**" if result["full"] else "")
+        + ("" if result["legacy"] else ", the 0.5 app is not reached") + ".",
         "",
         "| Job | Runs |",
         "| --- | --- |",
@@ -566,6 +618,93 @@ def gate(needs):
     return problems
 
 
+def workflow_jobs(text):
+    """{job id: its lines} of a workflow's top-level `jobs:` mapping (job
+    ids indented two spaces). Enough YAML for check_workflow, with the
+    standard library only."""
+    jobs = {}
+    current = None
+    inside = False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if not line.startswith(" "):
+            inside = line.rstrip() == "jobs:"
+            current = None
+            continue
+        if not inside:
+            continue
+        m = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+        if m:
+            current = m.group(1)
+            jobs[current] = []
+        elif current:
+            jobs[current].append(line)
+    return jobs
+
+
+def job_needs(lines):
+    """The `needs` of a job (its lines, comments dropped), as a set."""
+    for i, line in enumerate(lines):
+        m = re.match(r"^    needs:\s*(.*)$", line)
+        if not m:
+            continue
+        value = m.group(1).split(" #")[0].strip()
+        if value.startswith("["):
+            return {n.strip() for n in value.strip("[]").split(",") if n.strip()}
+        if value:
+            return {value}
+        found = set()
+        for item in lines[i + 1:]:
+            m = re.match(r"^      - +([A-Za-z0-9_-]+)", item)
+            if not m:
+                break
+            found.add(m.group(1))
+        return found
+    return set()
+
+
+def job_outputs(lines):
+    """The output names of a job (its lines, comments dropped)."""
+    found = set()
+    inside = False
+    for line in lines:
+        if re.match(r"^    outputs:\s*$", line):
+            inside = True
+            continue
+        if inside:
+            m = re.match(r"^      ([A-Za-z0-9_-]+):", line)
+            if m:
+                found.add(m.group(1))
+            elif not line.startswith("       "):
+                break
+    return found
+
+
+def check_workflow(text):
+    """Problems of ci.yml (`text`) against this file; empty when they agree."""
+    jobs = workflow_jobs(text)
+    problems = []
+    gate_needs = job_needs(jobs.get("ci", []))
+    for job in JOB_KEYS:
+        if job not in jobs:
+            problems.append(f"{job}: in JOB_KEYS but not a job of the workflow")
+        elif job not in gate_needs:
+            problems.append(f"{job}: gated (JOB_KEYS) but not in the ci job's needs")
+    outputs = job_outputs(jobs.get("changes", []))
+    for key in KEYS + ["full", "legacy"]:
+        if key not in outputs:
+            problems.append(f"changes: plan key `{key}` is not a job output")
+    for job, lines in jobs.items():
+        if any("macos-latest" in line for line in lines) and not any("needs.changes.outputs.macos" in line for line in lines):
+            problems.append(f"{job}: has a macos-latest leg but does not read needs.changes.outputs.macos")
+    for job in PYTHON_WINDOWS_JOBS:
+        lines = jobs.get(job, [])
+        if not any("needs.changes.outputs.python_windows" in line for line in lines):
+            problems.append(f"{job}: its windows-latest leg does not read needs.changes.outputs.python_windows")
+    return problems
+
+
 def read_lines(path):
     if not path:
         return []
@@ -586,8 +725,12 @@ def main(argv=None):
     p.add_argument("--patch", help="the pull request's diff hunks (for PLATFORM_CODE)")
     p.add_argument("--unpatched", help="changed files the diff omits, one per line (read whole)")
     p.add_argument("--root", default=str(ROOT), help="the checkout whose plugins/registry.toml lists the defaults")
+    p.add_argument("--legacy", choices=["true", "false"], default="true",
+                   help="whether the change reaches the 0.5 app's packages (affected.py --touches)")
     g = sub.add_parser("gate")
     g.add_argument("needs")
+    w = sub.add_parser("check-workflow")
+    w.add_argument("workflow")
     args = parser.parse_args(argv)
 
     if args.command == "plan":
@@ -599,16 +742,26 @@ def main(argv=None):
         platform = platform_reasons(args.root, files, patch, read_lines(args.unpatched))
         result = plan(
             args.event, files, read_lines(args.labels), args.ref, default_plugins(args.root), rust_plugins(args.root),
-            args.base, args.head, platform,
+            args.base, args.head, platform, args.legacy == "true",
         )
         for reason in platform[:10]:
             print(f"Platform code ({reason})", file=sys.stderr)
-        for key in KEYS + ["full"]:
+        for key in KEYS + ["full", "legacy"]:
             print(f"{key}={'true' if result[key] else 'false'}")
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if step_summary:
             with open(step_summary, "a", encoding="utf-8") as f:
                 f.write(summary(result, args.event, files))
+        return 0
+
+    if args.command == "check-workflow":
+        with open(args.workflow, encoding="utf-8") as f:
+            problems = check_workflow(f.read())
+        for problem in problems:
+            print(f"::error title=ci.yml::{problem}")
+        if problems:
+            return 1
+        print(f"{args.workflow}: agrees with changes.py")
         return 0
 
     needs = json.loads(args.needs)
