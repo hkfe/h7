@@ -95,6 +95,8 @@ jobs:
       # listed in the comment, and what did regenerate is still committed.
       - name: Regenerate
         run: |
+          # Each step's command is single-quoted on purpose: bash -c expands it.
+          # shellcheck disable=SC2016
           : > "$RUNNER_TEMP/failed"
           step() {
             echo "::group::$1"
