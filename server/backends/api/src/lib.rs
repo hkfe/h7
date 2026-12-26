@@ -4,6 +4,7 @@
 
 mod backend;
 mod request;
+pub mod stream;
 
 pub use backend::{ApiBackend, MANIFEST};
 pub use request::{
