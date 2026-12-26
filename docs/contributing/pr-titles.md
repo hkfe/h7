@@ -26,7 +26,7 @@ Examples:
 (backends/claude): Add the Claude parser from 0.5
 (clients/tui): Show the server's refusal text as sent
 (infra/devbox): Stop the devbox after 5 minutes idle
-(ci): Run the upgrade smoke only on pull requests into staging and master
+(ci): Run the upgrade smoke only on PRs into staging and master
 ```
 
 ## Scopes
