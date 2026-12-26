@@ -1611,6 +1611,7 @@ dependencies = [
  "h7-kernel",
  "h7-wire",
  "miette",
+ "prost",
  "tempfile",
  "tokio",
 ]

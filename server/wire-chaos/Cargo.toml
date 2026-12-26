@@ -22,3 +22,7 @@ h7-identity = { path = "../identity" }
 miette.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+# tests/transports.rs: the pipe cases (Unix sockets only) count frame bytes.
+[target.'cfg(unix)'.dev-dependencies]
+prost.workspace = true
