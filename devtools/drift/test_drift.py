@@ -362,6 +362,7 @@ class RecorderCase(unittest.TestCase):
         for patch in (mock.patch.dict(os.environ, H7_HOME=str(root / "home")),
                       mock.patch.object(drift, "OUT", self.out.parent),
                       mock.patch.object(drift, "STEER_QUIET", 0.3),
+                      mock.patch.object(drift, "STEER_PAUSE", 0.3),
                       mock.patch.object(drift, "SETTLE_QUIET", 0.5)):
             patch.start()
             self.addCleanup(patch.stop)
@@ -406,7 +407,7 @@ class RecordTest(RecorderCase):
             with self.subTest(answer=answer):
                 self.assertEqual(self.record(answer=answer)[0], 2)
                 self.assertEqual(self.prompt.call_args.args[0].strip(),
-                                 "This runs the real claude with your login (about 10 small haiku calls). Go? [y/N]")
+                                 "This runs the real claude with your login (about 16 small haiku calls). Go? [y/N]")
                 launch.assert_not_called()
 
     def test_scenario_names_are_new(self):
@@ -627,6 +628,71 @@ if rest.is_alive():
                                 'steer = "say pineapple"\nstop = true\n', encoding="utf-8")
                 with mock.patch.object(drift, "SCENARIOS", path), self.assertRaises(drift.RecordError):
                     drift.load_scenarios()
+
+    def at_record(self, fake, **scenario):
+        scenario = {"messages": ["run it"], "tools": {}, "steer": "Say pineapple.", **scenario}
+        self.claude.write_text(FAKE_START + fake, encoding="utf-8")
+        with mock.patch.object(drift, "load_scenarios", return_value={"steer_at": scenario}):
+            return self.record("steer_at")
+
+    # The tool was allowed: the line comes a moment later, then the stop.
+    RUNNING = """
+import time
+print(json.dumps({"type": "control_request", "request_id": "r",
+                  "request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                              "input": {"command": "sleep 6"}}}), flush=True)
+assert json.loads(input())["type"] == "control_response"
+allowed = time.monotonic()
+line = json.loads(input())
+assert time.monotonic() - allowed >= 0.2, "steered at once"
+assert line["type"] == "user" and line["uuid"]
+"""
+
+    def test_a_line_goes_in_while_the_tool_runs(self):
+        status, report = self.at_record(self.RUNNING + """
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "Pineapple", "queued_turn_count": 0}), flush=True)
+""", tools={"Bash": "allow"}, steer_at="running")
+        self.assertIn("steer: steer_at: end(success, waiting=0, word)", report)
+        self.assertNotIn("inconclusive", report)
+        self.assertNotIn("proven", report)
+
+    def test_a_line_in_a_running_tool_is_followed_by_the_stop(self):
+        status, report = self.at_record(self.RUNNING + """
+stop = json.loads(input())
+assert stop["request"]["subtype"] == "interrupt"
+print(json.dumps({"type": "control_response", "response": {"request_id": "drift-stop"}}))
+print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                  "queued_turn_count": 1}), flush=True)
+assert json.loads(input())["message"]["content"] == "which word?"
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                  "result": "pineapple", "queued_turn_count": 0}), flush=True)
+""", messages=["run it", "which word?"], tools={"Bash": "allow"}, steer_at="running", stop=True)
+        self.assertIn("steer: steer_at: stop answered > end(error_during_execution, waiting=1) > "
+                      "end(success, waiting=0, word)", report)
+        self.assertNotIn("inconclusive", report)
+
+    def test_a_line_goes_in_as_the_reply_starts(self):
+        status, report = self.at_record("""
+print(json.dumps({"type": "stream_event", "parent_tool_use_id": None,
+                  "event": {"type": "content_block_delta",
+                            "delta": {"type": "text_delta", "text": "Once"}}}), flush=True)
+line = json.loads(input())
+for state in ("queued", "started"):
+    print(json.dumps({"type": "command_lifecycle", "command_uuid": line["uuid"], "state": state}))
+for waiting, text in ((1, "Once"), (0, "pineapple")):
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                      "result": text, "queued_turn_count": waiting}), flush=True)
+""", steer_at="replying")
+        self.assertIn("message 1 queued > message 1 started > end(success, waiting=1) > "
+                      "end(success, waiting=0, word)", report)
+        self.assertNotIn("inconclusive", report)
+
+    def test_a_reply_that_never_starts_is_inconclusive(self):
+        status, report = self.at_record("""
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False}), flush=True)
+""", steer_at="replying")
+        self.assertIn("nothing to steer during (replying)", report)
 
     def test_the_steer_scenario_is_listed(self):
         steer = drift.load_scenarios()["steer_mid_turn"]["steer"]

@@ -37,3 +37,25 @@ messages = ["Use Bash once to run 'echo one > one.txt'. Then reply done.", "Whic
 tools.Bash = "deny"
 steer = "One more thing: end your reply with the word pineapple."
 stop = true
+
+# The line goes in while the allowed command runs, as a user writes at any
+# moment of a turn.
+[steer_while_running]
+messages = ["Use Bash once, in the foreground, to run 'sleep 6; echo one > one.txt'. Then reply done."]
+tools.Bash = "allow"
+steer = "One more thing: end your reply with the word pineapple."
+steer_at = "running"
+
+# The line goes in while the reply is written: no step follows to take it.
+[steer_while_replying]
+messages = ["Write a story of about 200 words about a lighthouse. Use no tools."]
+steer = "One more thing: reply with the word pineapple."
+steer_at = "replying"
+
+# The line goes in while the command runs, then the turn is stopped.
+[steer_running_stop]
+messages = ["Use Bash once, in the foreground, to run 'sleep 20; echo one > one.txt'. Then reply done.", "Which word did I ask you to end your reply with? Reply with only that word."]
+tools.Bash = "allow"
+steer = "One more thing: end your reply with the word pineapple."
+steer_at = "running"
+stop = true

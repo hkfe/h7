@@ -6,7 +6,7 @@ and only the standard library. Run the commands from the repo root.
 
 ## Record (owner only)
 
-This uses your Claude login and costs about ten small Haiku calls for
+This uses your Claude login and costs about sixteen small Haiku calls for
 the full set. It requires a TTY on stdin and refuses to run when
 `CI` or `GITHUB_ACTIONS` has a non-empty value. Only `y` or `yes` at
 the prompt starts a run. There is no override.
@@ -26,7 +26,8 @@ folder name and full home path.
 Each scenario gets a fresh temporary working folder and a three-turn
 limit. Hooks and session persistence are disabled. The recorder allows
 15 seconds for `--version` and 180 seconds per scenario. Omit
-`--scenario NAME` to run all six.
+`--scenario NAME` to run them all. `--scenario` can be given more than
+once.
 
 | Name | Prompt and permission response |
 | --- | --- |
@@ -37,6 +38,9 @@ limit. Hooks and session persistence are disabled. The recorder allows
 | `first_option` | Answer each AskUserQuestion question with its first option. |
 | `steer_mid_turn` | Allow one Bash call; a second user line goes in while it waits. |
 | `steer_then_stop` | As `steer_mid_turn`, then deny the call and stop the turn; a follow-up asks for the steered line's word. |
+| `steer_while_running` | A second user line goes in while the allowed command runs. |
+| `steer_while_replying` | A second user line goes in while the reply is written. |
+| `steer_running_stop` | As `steer_while_running`, then stop the turn; the same follow-up. |
 
 ### Steering
 
@@ -69,6 +73,13 @@ reviewed `steer_mid_turn.jsonl` and `steer_then_stop.jsonl` recordings to
 and set `STEER_SINCE` in `server/h7-claude/src/steer.rs` to the version
 they were recorded with. `cargo test -p h7-claude --test steer` replays
 them and fails if they do not prove it.
+
+`steer_at = "running"` sends the line 1.5 seconds after the tool was
+allowed, and `steer_at = "replying"` at the reply's first words; with
+`stop = true` the interrupt goes 1.5 seconds after the line. Every user
+line carries an id, and the report has one `steer:` line per scenario
+that says what the CLI told of them: each turn's end with its
+`queued_turn_count`, and each message's states.
 
 In `scenarios.toml`, use a fresh `[name]` distinct from every fixture
 stem. Keep `messages = ["first prompt", "next prompt"]` on one line.
