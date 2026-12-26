@@ -11,6 +11,7 @@ publish = false
 testing = []
 
 [dependencies]
+h7-errors = { path = "../../errors" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
