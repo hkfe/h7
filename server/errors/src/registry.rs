@@ -1028,6 +1028,99 @@ pub const BUILTIN: &[ErrorSpec] = &[
         doc: "The model's streamed tool input did not match the tool's JSON schema; H7 answered \
               with an error result.",
     },
+    // Placement (Plan 9 Task 2, placement/src/error.rs codes).
+    ErrorSpec {
+        code: Code::new("h7/placement_unknown_node"),
+        title: "No such node",
+        next: "leave the node out to run at home, or start H7 on that node",
+        doc: "A thread was asked to run on a node that never advertised itself to this node.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_no_backend"),
+        title: "The node lacks the backend",
+        next: "install the backend on that node, or pick another node",
+        doc: "The named node advertised itself without the backend the thread needs.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_stale"),
+        title: "The node is silent",
+        next: "check that node is up; it advertises every 10 s",
+        doc: "The named node's last advert is older than the stale limit (60 s by default).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_remote"),
+        title: "Remote threads are not built yet",
+        next: "leave the node out: 0.6.0 runs threads on the home node",
+        doc: "Placement found another node for the thread, but node links are parked in 0.6.0, so the thread system runs threads on the home node only.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_owner"),
+        title: "An advert of another owner",
+        next: "pair the node with this owner first",
+        doc: "A node advert named an owner other than this node's; it was ignored.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/placement_bad_message"),
+        title: "The placement actor got a message it cannot read",
+        next: "the sender and this server disagree on the message; update the client",
+        doc: "A letter to placement/main carried a body that is not a placement message. It was answered with this code and dropped.",
+    },
+    // The plugin runtime's codes (h7_plugins_runtime::error); h7/bad_argument
+    // is above with the service runtime's.
+    ErrorSpec {
+        code: Code::new("h7/plugin_flood"),
+        title: "A plugin asks for too much at once",
+        next: "look for a loop that calls without waiting; /plugin log {plugin} shows it",
+        doc: "The plugin has more requests waiting than any real load makes, so it is asking in a loop.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/call_failed"),
+        title: "Another plugin's exported function failed",
+        next: "/plugin log {plugin} shows why",
+        doc: "A call to another plugin's export raised an error or ran past its budget.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/cancelled"),
+        title: "The plugin gave up on a call",
+        next: "nothing to do",
+        doc: "The plugin cancelled a Future before its answer came (Future:Cancel()).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/dep_missing"),
+        title: "A plugin needs another plugin that is not there",
+        next: "install the dependency, or add it under [dependencies]",
+        doc: "A dependency is not installed, not loaded, or exports nothing.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/export_cycle"),
+        title: "Calls between plugins nest too deep",
+        next: "look for two plugins that call each other while answering",
+        doc: "Exported calls between plugins nest past the depth limit, which a cycle of awaits does.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/lazy_lasting"),
+        title: "A lazy plugin made a lasting call while it loaded",
+        next: "make the plugin eager, or move the call out of load",
+        doc: "A lazy plugin may only make calls that end while it loads; subscriptions and streams wait.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/not_async"),
+        title: "A plugin waited outside a task",
+        next: "wrap the code in Tasks:Spawn",
+        doc: "Waiting (Signal:Wait(), Future:Await()) only works inside a task, not in plain code.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/service_undeclared"),
+        title: "A plugin used a service it did not declare",
+        next: "add it under [services] in plugin.toml",
+        doc: "h7:GetService names a service the plugin's manifest does not list.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/unavailable"),
+        title: "The service exists but this build has no host for it",
+        next: "update H7, or use another service",
+        doc: "The schema declares the service, but this H7 build does not serve it yet.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

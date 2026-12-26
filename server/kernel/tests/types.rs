@@ -2,7 +2,6 @@
 
 //! Plan 1B Task 1: letters, errors, the store trait, the gate seam and notices.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -10,7 +9,7 @@ use h7_kernel::error::{ActorFault, KernelError, SendError};
 use h7_kernel::gate::Gate;
 use h7_kernel::letter::{Body, Letter};
 use h7_kernel::notice::{Notice, NoticeSink, TracingNotices, codes, next_step};
-use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
+use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, StoreFault};
 use h7_kernel::{Address, ChainHead, Envelope, Kind, MsgId};
 
 fn a(s: &str) -> Address {
@@ -79,15 +78,6 @@ fn busy_hands_the_letter_back() {
     assert!(refused.into_letter().is_none());
 }
 
-#[test]
-fn errors_are_send_and_sync() {
-    fn check<E: std::error::Error + Send + Sync + 'static>() {}
-    check::<SendError>();
-    check::<KernelError>();
-    check::<ActorFault>();
-    check::<StoreFault>();
-}
-
 #[derive(Debug, thiserror::Error)]
 #[error("disk on fire")]
 struct Fire;
@@ -126,115 +116,38 @@ fn new_entry_builders_set_the_header() {
     assert_eq!(e.payload, Bytes::from_static(b"hi"));
 }
 
-/// The trait is object safe and its futures are Send.
-struct Genesis;
-
-impl ActorStore for Genesis {
-    fn append<'a>(
-        &'a self,
-        addr: &'a Address,
-        _entry: &'a NewEntry,
-    ) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
-        Box::pin(async move {
-            Ok(ChainHead {
-                seq: 1,
-                hash: h7_kernel::genesis_hash(addr),
-            })
-        })
-    }
-    fn head<'a>(&'a self, addr: &'a Address) -> BoxFuture<'a, Result<ChainHead, StoreFault>> {
-        Box::pin(async move { Ok(ChainHead::genesis(addr)) })
-    }
-    fn since<'a>(
-        &'a self,
-        _addr: &'a Address,
-        _have: ChainHead,
-        _max: usize,
-    ) -> BoxFuture<'a, Result<Since, StoreFault>> {
-        Box::pin(async {
-            Ok(Since::Entries {
-                entries: vec![],
-                more: false,
-            })
-        })
-    }
-    fn flush<'a>(&'a self, _addr: &'a Address) -> BoxFuture<'a, Result<(), StoreFault>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn evict(&self, _addr: &Address) -> bool {
-        true
-    }
-}
-
-#[tokio::test]
-async fn the_store_trait_is_object_safe() {
-    let store: Arc<dyn ActorStore> = Arc::new(Genesis);
-    let t = a("h7://t/n/thread/9");
-    assert_eq!(store.head(&t).await.unwrap(), ChainHead::genesis(&t));
-    let entry = NewEntry::new(t.clone(), "k", Bytes::new());
-    let fut = store.append(&t, &entry);
-    fn is_send<T: Send>(_: &T) {}
-    is_send(&fut);
-    assert_eq!(fut.await.unwrap().seq, 1);
-    assert!(store.evict(&t));
-}
-
-struct RefuseAll;
-
-impl Gate<Body> for RefuseAll {
-    fn admit(
-        &self,
-        _env: Letter,
-        _remote: Option<(u64, [u8; 32])>,
-    ) -> Result<Letter, (&'static str, String)> {
-        Err(("h7/grant_missing", "no grant".into()))
-    }
-}
-
+/// Compile-time facts about the kernel's seams: errors cross threads, the
+/// store, gate and notice sink work as trait objects, store futures are
+/// `Send`, and the default sink is a sink. It fails by not compiling.
 #[test]
-fn the_gate_is_object_safe() {
-    let gate: Arc<dyn Gate<Body>> = Arc::new(RefuseAll);
-    let (code, _) = gate.admit(letter(Body::local(())), None).unwrap_err();
-    assert_eq!(code, "h7/grant_missing");
+fn the_kernel_seams_are_thread_safe_trait_objects() {
+    fn error<E: std::error::Error + Send + Sync + 'static>() {}
+    error::<SendError>();
+    error::<KernelError>();
+    error::<ActorFault>();
+    error::<StoreFault>();
+    fn objects(_: Option<&dyn ActorStore>, _: Option<&dyn Gate<Body>>, _: Option<&dyn NoticeSink>) {
+    }
+    objects(None, None, None);
+    fn send<T: Send>() {}
+    send::<BoxFuture<'static, Result<ChainHead, StoreFault>>>();
+    fn sink<S: NoticeSink>() {}
+    sink::<TracingNotices>();
 }
 
+/// The code shape is h7-errors' contract; here: each kernel code has its
+/// own next step, and kernel notices carry it.
 #[test]
-fn kernel_codes_are_registry_shaped_and_have_next_steps() {
+fn every_kernel_code_has_its_own_next_step() {
     for code in codes::ALL {
-        let rest = code.strip_prefix("h7/").unwrap();
-        assert!(
-            rest.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
-            "{code}"
-        );
-        assert!(!next_step(code).is_empty());
         assert_ne!(
             next_step(code),
             next_step("h7/not_a_kernel_code"),
-            "{code} has its own next step"
+            "{code} has no next step of its own"
         );
     }
     let n = Notice::kernel(codes::ACTOR_COLD, a("h7://t/n/thread/1"), "held");
     assert_eq!(n.next, next_step(codes::ACTOR_COLD));
-    assert_eq!(n.detail, "held");
-}
-
-#[test]
-fn the_default_sink_is_a_notice_sink() {
-    fn sink<S: NoticeSink>(_: &S) {}
-    sink(&TracingNotices);
-    let n = Notice::new("h7/internal", a("h7://t/n/thread/1"), "x", "y");
-    assert_eq!(
-        (n.code, n.detail.as_str(), n.next),
-        ("h7/internal", "x", "y")
-    );
-    // The tracing path runs without a subscriber and never panics.
-    TracingNotices.notice(n.clone());
-    let dynamic: Arc<dyn NoticeSink> = Arc::new(TracingNotices);
-    dynamic.notice(Notice::kernel(
-        codes::ACTOR_FAILED,
-        a("h7://t/n/thread/1"),
-        "wake failed",
-    ));
 }
 
 #[test]

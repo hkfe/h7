@@ -33,6 +33,11 @@ pub const COMMANDS: &[Builtin] = &[
         summary: "The server's recent log records",
         usage: crate::log::USAGE,
     },
+    Builtin {
+        name: "plugin",
+        summary: "List, install, update, reload plugins and read their logs",
+        usage: crate::plugin::USAGE,
+    },
 ];
 
 /// What /version says about the server.

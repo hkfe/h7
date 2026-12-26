@@ -6,8 +6,7 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::sync::{Arc, OnceLock, Weak};
 
 use bytes::Bytes;
 use common::*;
@@ -15,12 +14,17 @@ use h7_kernel::gate::Gate;
 use h7_kernel::mailbox::{MAX_RETRY, MIN_RETRY};
 use h7_kernel::store::BoxFuture;
 use h7_kernel::{
-    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Grant, Kernel, KernelConfig,
+    ActorFault, AddrPattern, Address, Behaviour, Body, Ctx, Envelope, Kernel, KernelConfig,
     KernelError, Kind, Letter, MsgId, Presence, SendError, SpanHook,
 };
 use tokio::sync::oneshot;
 
-#[tokio::test]
+/// Where each letter the gate saw came from: `None` locally, else (link, peer key).
+fn remotes(gate: &FakeGate) -> Vec<Option<(u64, [u8; 32])>> {
+    gate.seen().into_iter().map(|s| s.remote).collect()
+}
+
+#[tokio::test(start_paused = true)]
 async fn send_delivers_and_appends_in_order() {
     let (fx, store) = start(64);
     let t = thread(1);
@@ -37,7 +41,7 @@ async fn send_delivers_and_appends_in_order() {
     assert_eq!(fx.kernel.presence(&t), Presence::Live);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unregistered_address_has_no_route() {
     let (fx, _) = start(8);
     let p = a("h7://t/n/plugin/x");
@@ -52,7 +56,7 @@ async fn an_unregistered_address_has_no_route() {
     assert_eq!(fx.kernel.stats().live, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     let (fx, _) = start(2);
     let t = thread(1);
@@ -77,45 +81,20 @@ async fn a_full_mailbox_answers_busy_and_hands_the_letter_back() {
     assert_eq!(letter.id, id, "the same letter comes back");
     sem.add_permits(1);
     assert_eq!(queued.await.unwrap(), 1);
-    send_retry(&fx.kernel, *letter).await;
+    send_when_free(&fx.kernel, *letter).await;
 }
 
-/// Where a letter came from: `None` locally, else (link, peer key).
-type Origin = Option<(u64, [u8; 32])>;
-
-struct Spy {
-    refuse: Address,
-    seen: Mutex<Vec<Origin>>,
-}
-
-impl Gate<Body> for Spy {
-    fn admit(
-        &self,
-        env: Letter,
-        remote: Option<(u64, [u8; 32])>,
-    ) -> Result<Letter, (&'static str, String)> {
-        self.seen.lock().unwrap().push(remote);
-        if env.to == self.refuse {
-            return Err(("h7/test_refused", "not for you".into()));
-        }
-        Ok(env)
-    }
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
-    let store = Arc::new(MemStore::new());
-    let gate = Arc::new(Spy {
-        refuse: thread(1),
-        seen: Mutex::new(vec![]),
-    });
+    let store = fake_store();
+    let gate = fake_gate_refusing([thread(1)]);
     let k = Kernel::start(KernelConfig::new(store.clone(), gate.clone()).with_mailbox(1)).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     let err = send(&k, &thread(1), TestMsg::Panic).unwrap_err();
     assert!(matches!(
         err,
         SendError::Refused {
-            code: "h7/test_refused",
+            code: FAKE_REFUSED,
             ..
         }
     ));
@@ -124,7 +103,7 @@ async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
         .send_remote(call(&thread(1), TestMsg::Panic), 7, [1; 32])
         .unwrap_err();
     assert!(matches!(err, SendError::Refused { .. }));
-    assert_eq!(*gate.seen.lock().unwrap(), vec![None, Some((7, [1; 32]))]);
+    assert_eq!(remotes(&gate), [None, Some((7, [1; 32]))]);
     assert_eq!(
         k.stats().live,
         0,
@@ -132,7 +111,7 @@ async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
     );
     assert_eq!(k.presence(&thread(1)), Presence::Parked);
     assert_eq!(append_ok(&k, &thread(2), "ok").await, 1);
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    settle().await;
     assert!(
         store.entries(&thread(1)).is_empty(),
         "nothing refused reached the actor"
@@ -140,7 +119,7 @@ async fn the_gate_sees_every_letter_and_refusals_are_not_delivered() {
     assert_eq!(k.stats().restarts, 0, "the refused panic letter never ran");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn actors_send_to_each_other_by_address() {
     let (fx, store) = start(64);
     send(
@@ -152,7 +131,7 @@ async fn actors_send_to_each_other_by_address() {
         },
     )
     .unwrap();
-    until("thread 2 appended", || store.entries(&thread(2)).len() == 1).await;
+    store.wait_until(|s| s.entries(&thread(2)).len() == 1).await;
     assert_eq!(
         store.entries(&thread(2))[0].payload,
         Bytes::from_static(b"hop")
@@ -160,7 +139,7 @@ async fn actors_send_to_each_other_by_address() {
     assert!(store.entries(&thread(1)).is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ensure_wakes_without_a_letter() {
     let (fx, store) = start(8);
     let t = thread(5);
@@ -173,7 +152,7 @@ async fn ensure_wakes_without_a_letter() {
     assert_eq!(fx.starts.load(Ordering::SeqCst), 1, "already awake");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_span_hook_sees_every_delivered_letter() {
     let seen = Arc::new(AtomicU64::new(0));
     let s = seen.clone();
@@ -181,7 +160,7 @@ async fn the_span_hook_sees_every_delivered_letter() {
         s.fetch_add(1, Ordering::SeqCst);
         tracing::Span::none()
     });
-    let cfg = KernelConfig::new(Arc::new(MemStore::new()), Arc::new(AllowAll)).with_span_hook(hook);
+    let cfg = KernelConfig::new(fake_store(), fake_gate()).with_span_hook(hook);
     let k = Kernel::start(cfg).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     for _ in 0..3 {
@@ -190,20 +169,33 @@ async fn the_span_hook_sees_every_delivered_letter() {
     assert_eq!(seen.load(Ordering::SeqCst), 3);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_default_mailbox_is_the_spec_default() {
-    let cfg = KernelConfig::new(Arc::new(MemStore::new()), Arc::new(AllowAll));
+    let cfg = KernelConfig::new(fake_store(), fake_gate());
     assert_eq!(cfg.mailbox, 1024);
     assert_eq!(KernelConfig::DEFAULT_MAILBOX, 1024);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn concurrent_senders_keep_their_own_order() {
+    senders_keep_their_own_order().await;
+}
+
+/// The same on real threads, where the senders really race (nightly).
+/// Busy answers here wait out `retry_after` in real time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "nightly"]
+async fn concurrent_senders_on_threads_keep_their_own_order() {
+    senders_keep_their_own_order().await;
+}
+
+async fn senders_keep_their_own_order() {
     let (fx, store) = start(64);
     let k = Arc::new(fx.kernel);
     let mut tasks = Vec::new();
     // Three senders per address, each sending 20 letters without waiting
-    // for replies, so the senders' letters interleave in the mailbox.
+    // for replies and yielding after each, so the senders' letters
+    // interleave in the mailbox on one thread too.
     for t in 0..20u64 {
         for _ in 0..3 {
             let k = k.clone();
@@ -211,7 +203,7 @@ async fn concurrent_senders_keep_their_own_order() {
                 let mut replies = Vec::new();
                 for i in 0..20 {
                     let (tx, rx) = oneshot::channel();
-                    send_retry(
+                    send_when_free(
                         &k,
                         call(
                             &thread(t),
@@ -223,6 +215,7 @@ async fn concurrent_senders_keep_their_own_order() {
                     )
                     .await;
                     replies.push(rx);
+                    tokio::task::yield_now().await;
                 }
                 let mut seqs = Vec::new();
                 for rx in replies {
@@ -245,31 +238,10 @@ async fn concurrent_senders_keep_their_own_order() {
     assert_eq!(k.stats().live, 20);
 }
 
-/// Admits everything and keeps (kind, to, cause, has a grant) of each letter.
-type Seen = (Kind, Address, Option<MsgId>, bool);
-
-#[derive(Default)]
-struct Keep(Mutex<Vec<Seen>>);
-
-impl Gate<Body> for Keep {
-    fn admit(
-        &self,
-        env: Letter,
-        _remote: Option<(u64, [u8; 32])>,
-    ) -> Result<Letter, (&'static str, String)> {
-        let granted = !matches!(env.grant, Grant::None);
-        self.0
-            .lock()
-            .unwrap()
-            .push((env.kind, env.to.clone(), env.cause, granted));
-        Ok(env)
-    }
-}
-
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn actor_letters_carry_the_grant_and_the_cause() {
-    let gate = Arc::new(Keep::default());
-    let k = Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap();
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     let forward = call(
         &thread(1),
@@ -280,11 +252,12 @@ async fn actor_letters_carry_the_grant_and_the_cause() {
     );
     let id = forward.id;
     k.router().send(forward).unwrap();
-    until("the hop passed the gate", || {
-        gate.0.lock().unwrap().len() == 2
-    })
-    .await;
-    let seen = gate.0.lock().unwrap().clone();
+    gate.wait_seen(2).await;
+    let seen: Vec<_> = gate
+        .seen()
+        .into_iter()
+        .map(|s| (s.kind, s.to, s.cause, s.granted))
+        .collect();
     assert_eq!(
         seen[0],
         (Kind::Call, thread(1), None, false),
@@ -297,7 +270,7 @@ async fn actor_letters_carry_the_grant_and_the_cause() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn unregister_removes_the_route() {
     let (fx, _) = start(8);
     let pattern: AddrPattern = "h7://t/n/thread/*".parse().unwrap();
@@ -309,7 +282,7 @@ async fn unregister_removes_the_route() {
     ));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn depth_counts_waiting_and_running_letters() {
     let (fx, _) = start(64);
     let t = thread(1);
@@ -321,12 +294,13 @@ async fn depth_counts_waiting_and_running_letters() {
     sem.add_permits(1);
     r1.await.unwrap();
     r2.await.unwrap();
-    until("drained", || fx.kernel.depth(&t) == 0).await;
+    settle().await;
+    assert_eq!(fx.kernel.depth(&t), 0, "drained");
 }
 
 // ---- review fixes (task-5-review.md I1, M1, M3, M8)
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_router_kept_past_the_kernel_answers_stopped() {
     let (fx, store) = start(8);
     let Fx { kernel, starts, .. } = fx;
@@ -343,7 +317,7 @@ async fn a_router_kept_past_the_kernel_answers_stopped() {
             "a live and a parked address both answer stopped"
         );
     }
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    settle().await;
     assert_eq!(
         starts.load(Ordering::SeqCst),
         1,
@@ -374,15 +348,13 @@ impl Gate<Body> for Unregisters {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_checked_letter_that_loses_its_route_is_counted() {
     let gate = Arc::new(Unregisters {
         trip: thread(1),
         kernel: OnceLock::new(),
     });
-    let k = Arc::new(
-        Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap(),
-    );
+    let k = Arc::new(Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap());
     assert!(gate.kernel.set(Arc::downgrade(&k)).is_ok());
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     assert!(matches!(
@@ -433,10 +405,10 @@ impl Behaviour for GrantOnce {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_in_place_drops_the_failed_behaviours_grant() {
-    let gate = Arc::new(Keep::default());
-    let k = Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap();
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     let first = Arc::new(AtomicBool::new(true));
     let f = first.clone();
@@ -445,13 +417,10 @@ async fn a_restart_in_place_drops_the_failed_behaviours_grant() {
         Arc::new(move |_: &Address| Box::new(GrantOnce(f.clone())) as Box<dyn Behaviour>),
     );
     let g = a("h7://t/n/granter/1");
-    let to_thread = |gate: &Keep| -> Vec<bool> {
-        gate.0
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|s| s.1 == thread(2))
-            .map(|s| s.3)
+    let to_thread = |seen: &[Seen]| -> Vec<bool> {
+        seen.iter()
+            .filter(|s| s.to == thread(2))
+            .map(|s| s.granted)
             .collect()
     };
     let forward = || TestMsg::Forward {
@@ -459,12 +428,12 @@ async fn a_restart_in_place_drops_the_failed_behaviours_grant() {
         text: "x".into(),
     };
     send(&k, &g, forward()).unwrap();
-    until("first hop", || to_thread(&gate).len() == 1).await;
+    gate.wait_until(|s| to_thread(s).len() == 1).await;
     send(&k, &g, TestMsg::Panic).unwrap();
     send(&k, &g, forward()).unwrap();
-    until("second hop", || to_thread(&gate).len() == 2).await;
+    gate.wait_until(|s| to_thread(s).len() == 2).await;
     assert_eq!(
-        to_thread(&gate),
+        to_thread(&gate.seen()),
         [true, false],
         "the rebuilt behaviour set no grant, so its call carries none"
     );
@@ -514,29 +483,12 @@ impl Behaviour for Prober {
     }
 }
 
-/// Admits everything and keeps (kind, from, to, cause) of each letter.
+/// (kind, from, to, cause) of a letter the gate saw.
 type Hop = (Kind, Address, Address, Option<MsgId>);
 
-#[derive(Default)]
-struct Trail(Mutex<Vec<Hop>>);
-
-impl Gate<Body> for Trail {
-    fn admit(
-        &self,
-        env: Letter,
-        _remote: Option<(u64, [u8; 32])>,
-    ) -> Result<Letter, (&'static str, String)> {
-        self.0
-            .lock()
-            .unwrap()
-            .push((env.kind, env.from.clone(), env.to.clone(), env.cause));
-        Ok(env)
-    }
-}
-
 async fn probe(msg: Probe, from: Address) -> (Vec<Hop>, MsgId) {
-    let gate = Arc::new(Trail::default());
-    let k = Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap();
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     k.register(
         "h7://t/n/probe/*".parse().unwrap(),
@@ -545,15 +497,16 @@ async fn probe(msg: Probe, from: Address) -> (Vec<Hop>, MsgId) {
     let l = Envelope::new(Kind::Call, from, a("h7://t/n/probe/1"), Body::local(msg));
     let id = l.id;
     k.router().send(l).unwrap();
-    until("the probe's letter passed the gate", || {
-        gate.0.lock().unwrap().len() == 2
-    })
-    .await;
-    let hops = gate.0.lock().unwrap().clone();
+    gate.wait_seen(2).await;
+    let hops = gate
+        .seen()
+        .into_iter()
+        .map(|s| (s.kind, s.from, s.to, s.cause))
+        .collect();
     (hops, id)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn reply_goes_to_the_sender_caused_by_the_call() {
     let (hops, id) = probe(Probe::Reply, thread(9)).await;
     assert_eq!(
@@ -562,7 +515,7 @@ async fn reply_goes_to_the_sender_caused_by_the_call() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn follow_carries_the_given_cause() {
     let other = Envelope::new(Kind::Call, client(), thread(9), ()).id;
     let (hops, id) = probe(
@@ -580,7 +533,7 @@ async fn follow_carries_the_given_cause() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_actor_cannot_send_as_someone_else() {
     let (hops, _) = probe(Probe::Spoof { to: thread(9) }, client()).await;
     assert_eq!(hops[1].0, Kind::Event);
@@ -592,9 +545,9 @@ async fn an_actor_cannot_send_as_someone_else() {
     assert_eq!(hops[1].2, thread(9));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn ensure_reports_a_failed_wake() {
-    let store = Arc::new(FaultStore::new());
+    let store = fake_store();
     let fx = start_with(8, Default::default(), store.clone());
     let t = thread(1);
     store.fail_heads(1);
@@ -602,21 +555,20 @@ async fn ensure_reports_a_failed_wake() {
         fx.kernel.ensure(&t).await,
         Err(KernelError::WakeFailed { .. })
     ));
-    until("the failed incarnation is forgotten", || {
-        fx.kernel.presence(&t) != Presence::Live
-    })
-    .await;
+    settle().await;
+    assert_ne!(
+        fx.kernel.presence(&t),
+        Presence::Live,
+        "the failed incarnation is forgotten"
+    );
     fx.kernel.ensure(&t).await.unwrap();
     assert_eq!(fx.kernel.presence(&t), Presence::Live);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_remote_letter_to_a_live_actor_passes_the_gate_once() {
-    let gate = Arc::new(Spy {
-        refuse: a("h7://t/n/thread/none"),
-        seen: Mutex::new(vec![]),
-    });
-    let k = Kernel::start(KernelConfig::new(Arc::new(MemStore::new()), gate.clone())).unwrap();
+    let gate = fake_gate();
+    let k = Kernel::start(KernelConfig::new(fake_store(), gate.clone())).unwrap();
     register_threads(&k, Arc::new(AtomicU64::new(0)));
     assert_eq!(append_ok(&k, &thread(1), "local").await, 1);
     assert_eq!(k.presence(&thread(1)), Presence::Live);
@@ -630,5 +582,5 @@ async fn a_remote_letter_to_a_live_actor_passes_the_gate_once() {
     );
     k.router().send_remote(l, 7, [1; 32]).unwrap();
     assert_eq!(rx.await.unwrap(), 2);
-    assert_eq!(*gate.seen.lock().unwrap(), vec![None, Some((7, [1; 32]))]);
+    assert_eq!(remotes(&gate), [None, Some((7, [1; 32]))]);
 }

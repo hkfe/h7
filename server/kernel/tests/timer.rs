@@ -9,7 +9,7 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use common::*;
@@ -22,8 +22,9 @@ use h7_kernel::{
     Letter, Presence, SendError, Timer,
 };
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn send_after_delivers_after_the_delay_and_wakes_the_target() {
     let (fx, store) = start(64);
     let t = thread(1);
@@ -44,7 +45,7 @@ async fn send_after_delivers_after_the_delay_and_wakes_the_target() {
     assert_eq!(store.kinds(&t), ["send"]);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_cancelled_timer_never_fires() {
     let (fx, store) = start(64);
     let t = thread(1);
@@ -64,7 +65,7 @@ async fn a_cancelled_timer_never_fires() {
     assert!(timer.is_finished());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn every_repeats_until_cancelled() {
     let (fx, store) = start(64);
     let t = thread(1);
@@ -81,7 +82,7 @@ async fn every_repeats_until_cancelled() {
                 },
             )
         });
-    until("three beats", || store.entries(&t).len() >= 3).await;
+    store.wait_until(|s| s.entries(&t).len() >= 3).await;
     timer.cancel();
     tokio::time::sleep(Duration::from_millis(30)).await;
     let n = store.entries(&t).len();
@@ -89,7 +90,7 @@ async fn every_repeats_until_cancelled() {
     assert_eq!(store.entries(&t).len(), n, "no beat after cancel");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_busy_target_makes_the_timer_wait_not_drop() {
     let (fx, _) = start(1);
     let t = thread(1);
@@ -111,7 +112,7 @@ async fn a_busy_target_makes_the_timer_wait_not_drop() {
     assert_eq!(fx.notices.count(codes::ACTOR_UNDELIVERED), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn send_waiting_waits_out_a_full_mailbox() {
     let (fx, _) = start(1);
     let t = thread(1);
@@ -133,7 +134,7 @@ async fn send_waiting_waits_out_a_full_mailbox() {
     assert_eq!(rx.await.unwrap(), 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_unroutable_timer_letter_is_announced() {
     let (fx, _) = start(8);
     let nowhere = a("h7://t/n/plugin/x");
@@ -141,11 +142,12 @@ async fn an_unroutable_timer_letter_is_announced() {
         .kernel
         .router()
         .send_after(Duration::ZERO, call(&nowhere, TestMsg::Panic));
-    assert!(fx.notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
+    fx.notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await;
     let n = &fx.notices.of(codes::ACTOR_UNDELIVERED)[0];
     assert_eq!(n.addr, nowhere);
     assert!(n.detail.contains("h7://t/n/client/test"), "{}", n.detail);
-    until("the timer task ends", || timer.is_finished()).await;
+    settle().await;
+    assert!(timer.is_finished(), "the timer task ended");
 }
 
 /// Sets an incarnation timer for itself on a `Duration`; appends `ring` when it fires.
@@ -180,7 +182,7 @@ impl Behaviour for Alarm {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_actor_can_set_a_timer_for_itself() {
     let (fx, store) = start(8);
     fx.kernel.register(
@@ -197,7 +199,7 @@ async fn an_actor_can_set_a_timer_for_itself() {
             Body::local(Duration::from_millis(20)),
         ))
         .unwrap();
-    until("the alarm rang", || store.kinds(&alarm) == ["ring"]).await;
+    store.wait_until(|s| s.kinds(&alarm) == ["ring"]).await;
     assert_eq!(store.entries(&alarm)[0].actor, alarm);
 }
 
@@ -242,7 +244,7 @@ fn wakeups(every: bool) -> Arc<dyn Factory> {
     Arc::new(move |_: &Address| Box::new(Wakeups { every }) as Box<dyn Behaviour>)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_restart_cancels_the_incarnation_timers() {
     let (fx, store) = start(8);
     fx.kernel
@@ -258,7 +260,7 @@ async fn a_restart_cancels_the_incarnation_timers() {
             Body::local("panic"),
         ))
         .unwrap();
-    assert!(fx.notices.wait_for(codes::ACTOR_RESTARTED, 1).await);
+    fx.notices.wait_for(codes::ACTOR_RESTARTED, 1).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
         store.kinds(&r),
@@ -267,7 +269,7 @@ async fn a_restart_cancels_the_incarnation_timers() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn incarnation_timers_end_with_the_incarnation_and_never_wake_it() {
     let (fx, store) = start(8);
     let policy = RestartPolicy::new(0, Duration::from_secs(10), Duration::from_secs(60));
@@ -275,7 +277,7 @@ async fn incarnation_timers_end_with_the_incarnation_and_never_wake_it() {
         .register_with("h7://t/n/beat/*".parse().unwrap(), wakeups(true), policy);
     let b = a("h7://t/n/beat/1");
     fx.kernel.ensure(&b).await.unwrap();
-    until("three beats", || store.entries(&b).len() >= 3).await;
+    store.wait_until(|s| s.entries(&b).len() >= 3).await;
     fx.kernel
         .router()
         .send(Envelope::new(
@@ -285,11 +287,10 @@ async fn incarnation_timers_end_with_the_incarnation_and_never_wake_it() {
             Body::local("panic"),
         ))
         .unwrap();
-    assert!(
-        fx.notices.wait_for(codes::ACTOR_COLD, 1).await,
-        "limit 0: the panic stops the incarnation"
-    );
-    until("stopped", || fx.kernel.presence(&b) != Presence::Live).await;
+    // Limit 0: the panic stops the incarnation.
+    fx.notices.wait_for(codes::ACTOR_COLD, 1).await;
+    settle().await;
+    assert_ne!(fx.kernel.presence(&b), Presence::Live, "stopped");
     let n = store.entries(&b).len();
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(
@@ -304,7 +305,7 @@ async fn incarnation_timers_end_with_the_incarnation_and_never_wake_it() {
     assert_eq!(fx.kernel.stats().live, 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_panicking_builder_stops_a_detached_timer_with_a_notice() {
     let (fx, store) = start(64);
     let t = thread(1);
@@ -326,8 +327,9 @@ async fn a_panicking_builder_stops_a_detached_timer_with_a_notice() {
                 },
             )
         });
-    assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
-    until("the timer task ends", || timer.is_finished()).await;
+    fx.notices.wait_for(codes::ACTOR_FAILED, 1).await;
+    settle().await;
+    assert!(timer.is_finished(), "the timer task ended");
     tokio::time::sleep(Duration::from_millis(50)).await;
     let failed = fx.notices.of(codes::ACTOR_FAILED);
     assert_eq!(failed.len(), 1, "exactly one coded notice");
@@ -368,7 +370,7 @@ impl Behaviour for BadEvery {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_panicking_ctx_every_builder_is_announced_about_the_actor() {
     let (fx, _) = start(8);
     let to = thread(1);
@@ -378,7 +380,7 @@ async fn a_panicking_ctx_every_builder_is_announced_about_the_actor() {
     );
     let bad = a("h7://t/n/bad/1");
     fx.kernel.ensure(&bad).await.unwrap();
-    assert!(fx.notices.wait_for(codes::ACTOR_FAILED, 1).await);
+    fx.notices.wait_for(codes::ACTOR_FAILED, 1).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     let failed = fx.notices.of(codes::ACTOR_FAILED);
     assert_eq!(failed.len(), 1);
@@ -430,7 +432,7 @@ impl Behaviour for PanickyBeat {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_panicking_incarnation_timer_builder_restarts_the_actor() {
     let (fx, store) = start(8);
     let calls = Arc::new(AtomicU32::new(0));
@@ -443,7 +445,7 @@ async fn a_panicking_incarnation_timer_builder_restarts_the_actor() {
     );
     let b = a("h7://t/n/pbeat/1");
     fx.kernel.ensure(&b).await.unwrap();
-    assert!(fx.notices.wait_for(codes::ACTOR_RESTARTED, 1).await);
+    fx.notices.wait_for(codes::ACTOR_RESTARTED, 1).await;
     let restarted = fx.notices.of(codes::ACTOR_RESTARTED);
     assert_eq!(restarted[0].addr, b);
     assert!(
@@ -451,10 +453,8 @@ async fn a_panicking_incarnation_timer_builder_restarts_the_actor() {
         "{}",
         restarted[0].detail
     );
-    until("the rebuilt behaviour's timer beats", || {
-        store.entries(&b).len() >= 3
-    })
-    .await;
+    // The rebuilt behaviour's timer beats.
+    store.wait_until(|s| s.entries(&b).len() >= 3).await;
     assert_eq!(
         fx.notices.count(codes::ACTOR_RESTARTED),
         1,
@@ -481,9 +481,9 @@ impl Gate<Body> for Picky {
     }
 }
 
-fn picky_kernel() -> (Kernel, Arc<NoticeLog>, Arc<MemStore>) {
-    let store = Arc::new(MemStore::new());
-    let notices = Arc::new(NoticeLog::default());
+fn picky_kernel() -> (Kernel, Arc<NoticeLog>, Arc<FakeStore>) {
+    let store = fake_store();
+    let notices = fake_notices();
     let cfg = KernelConfig::new(store.clone(), Arc::new(Picky))
         .with_mailbox(8)
         .with_notices(notices.clone());
@@ -492,7 +492,7 @@ fn picky_kernel() -> (Kernel, Arc<NoticeLog>, Arc<MemStore>) {
     (kernel, notices, store)
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn incarnation_timers_never_pass_the_gate() {
     let (kernel, notices, store) = picky_kernel();
     kernel.register("h7://t/n/beat/*".parse().unwrap(), wakeups(true));
@@ -509,11 +509,12 @@ async fn incarnation_timers_never_pass_the_gate() {
         matches!(refused, Err(SendError::Refused { .. })),
         "{refused:?}"
     );
-    until("three beats past the gate", || store.entries(&b).len() >= 3).await;
+    // Three beats past the gate.
+    store.wait_until(|s| s.entries(&b).len() >= 3).await;
     assert_eq!(notices.count(codes::ACTOR_UNDELIVERED), 0);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_refused_detached_timer_letter_is_announced() {
     let (kernel, notices, store) = picky_kernel();
     let t = thread(9);
@@ -527,10 +528,11 @@ async fn a_refused_detached_timer_letter_is_announced() {
             },
         ),
     );
-    assert!(notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await);
+    notices.wait_for(codes::ACTOR_UNDELIVERED, 1).await;
     let n = &notices.of(codes::ACTOR_UNDELIVERED)[0];
     assert_eq!(n.addr, t);
     assert!(n.detail.contains("h7/denied"), "{}", n.detail);
-    until("the timer task ends", || timer.is_finished()).await;
+    settle().await;
+    assert!(timer.is_finished(), "the timer task ended");
     assert!(store.entries(&t).is_empty());
 }
