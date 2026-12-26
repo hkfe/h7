@@ -15,7 +15,7 @@ use h7_services_api::{pb, registry};
 use h7_statetree::derive::{Deriver, Derivers};
 use h7_statetree::replicator::{Replicator, ReplicatorConfig};
 use h7_statetree::schema::{Lifetime, Visibility};
-use h7_statetree::source::MemSource;
+use h7_statetree::testing::fake_entry_source;
 use h7_statetree::traits::TreeRead;
 use h7_statetree::{Value, ValueKind};
 use prost::Message;
@@ -130,7 +130,7 @@ fn values_round_trip_through_the_client_protocol() {
 }
 
 async fn derived(entries: &[(&str, Vec<u8>, u64)]) -> Replicator {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let t = a("h7://you/laptop/thread/1");
     for (kind, payload, time) in entries {
         src.append(&t, kind, payload.clone(), *time);

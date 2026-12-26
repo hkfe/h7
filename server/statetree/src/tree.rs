@@ -330,8 +330,10 @@ impl StateTree {
             if emptied.contains(&addr.to_string()) {
                 continue;
             }
-            // Clearing a prop removes it from the node and from `by_ver`
-            // (a Set to Null is a removal of that property).
+            // Clearing a prop sets it to Null, which is absent by rule. The
+            // node keeps the Null prop at a new version, so a scan sends the
+            // clear to clients and an image restores it; a node left with
+            // only Null props is removed below instead.
             let src = Some(Src {
                 thread: thread.clone(),
                 seq: 0,
