@@ -2,7 +2,7 @@ import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/p
 import { afterEach, describe, expect, test } from "bun:test"
 
 import { Address } from "../src/address"
-import { ChoiceList, type ChangeResult, type ChoiceResult, OptionForm, saveSettings, selectOptions } from "../src/client/form"
+import { ChoiceList, type ChangeResult, type ChoiceResult, type FormOption, OptionForm, saveSettings, selectOptions } from "../src/client/form"
 import { Rpc } from "../src/client/rpc"
 import { Warnings } from "../src/client/warnings"
 import { CatalogClient } from "../src/gen/catalog"
@@ -290,6 +290,39 @@ describe("OptionForm", () => {
     form.adopt(settings())
     expect(form.editing).toEqual({ id: "name", text: "lap" })
   })
+
+  test("an open choice list offers only the choices of the server's new list", () => {
+    const form = new OptionForm(settings())
+    goTo(form, "theme")
+    form.activate()
+    form.moveBy(1)
+    const theme = option({ id: "theme", kind: OptionKind.CHOICE, choices: [choice("dark"), choice("dim")], value: "dark" })
+    form.adopt(settings().map((o) => (o.id === "theme" ? theme : o)))
+    expect(form.picking?.choices.map((c) => c.value)).toEqual(["dark", "dim"])
+    form.commit()
+    expect(form.changes()).toEqual([])
+  })
+
+  test("a rebuilt choice list keeps its filter and its highlighted value", () => {
+    const form = new OptionForm([effort()])
+    form.activate()
+    form.typeChar("h")
+    form.adopt([effort({ choices: [choice("low", "Low"), choice("xhigh", "Extra high"), choice("high", "High")] })])
+    expect(form.picking?.filter).toBe("h")
+    expect(form.picking?.highlighted()?.value).toBe("high")
+  })
+
+  test("decoded Options with an unknown kind are read-only and raise no second warning", () => {
+    const warnings = new Warnings()
+    const decoded: FormOption[] = [{ ...settings()[2]!, id: "color", kind: "unknown" }, ...settings()]
+    const form = new OptionForm(decoded, { warnings })
+    form.activate()
+    form.typeChar("x")
+    form.commit()
+    form.adopt(decoded)
+    expect(form.changes()).toEqual([])
+    expect(warnings.current()).toEqual([])
+  })
 })
 
 // The server side: the generated CatalogClient over a real Rpc and link to a TestPeer.
@@ -310,8 +343,8 @@ afterEach(async () => {
   open = undefined
 })
 
-/** A catalog service on a TestPeer; `answer` decides each call's reply. */
-async function catalogServer(answer: (method: string, id: string) => Answer): Promise<Server> {
+/** A catalog service on a TestPeer; `answer` decides each call's reply, and may hold it until a promise settles. */
+async function catalogServer(answer: (method: string, id: string) => Answer | Promise<Answer>): Promise<Server> {
   const peer = await TestPeer.create(NODE)
   const sets: Server["sets"] = []
   const selects: Server["selects"] = []
@@ -333,9 +366,10 @@ async function catalogServer(answer: (method: string, id: string) => Answer): Pr
         id = Object.keys(req.options)[0] ?? ""
         ok = toBinary(SelectReplySchema, create(SelectReplySchema, {}))
       }
-      const a = answer(method, id)
-      const result = "ok" in a ? { case: "ok" as const, value: ok } : { case: "error" as const, value: { code: a.code, message: a.message, next: a.next, cause: "", details: new Uint8Array() } }
-      p.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result })))
+      void Promise.resolve(answer(method, id)).then((a) => {
+        const result = "ok" in a ? { case: "ok" as const, value: ok } : { case: "error" as const, value: { code: a.code, message: a.message, next: a.next, cause: "", details: new Uint8Array() } }
+        p.reply(env, "reply", toBinary(ReplySchema, create(ReplySchema, { result })))
+      })
     },
   }
   let rpc: Rpc | undefined
@@ -388,6 +422,35 @@ describe("saveSettings", () => {
     expect(form.changes()).toEqual([{ id: "bell", value: "true" }, { id: "width", value: "wide" }])
   })
 
+  test("an edit made again while its save is in flight stays after the server's new list", async () => {
+    let arrived!: () => void
+    const sent = new Promise<void>((r) => {
+      arrived = r
+    })
+    let release!: () => void
+    const held = new Promise<Answer>((r) => {
+      release = () => r({ ok: true })
+    })
+    const server = await catalogServer(() => {
+      arrived()
+      return held
+    })
+    const form = new OptionForm(settings())
+    goTo(form, "name")
+    form.activate()
+    typeText(form, "laptop")
+    form.commit()
+    const saving = saveSettings(form, server.catalog)
+    await sent
+    form.activate()
+    typeText(form, "desk")
+    form.commit()
+    release()
+    expect(await saving).toEqual([{ id: "name", value: "laptop", ok: true }])
+    form.adopt(settings().map((o) => (o.id === "name" ? { ...o, value: "laptop" } : o)))
+    expect(form.changes()).toEqual([{ id: "name", value: "desk" }])
+  })
+
   test("after the server's new list, only the refused edit is left", async () => {
     const server = await catalogServer((_, id) => (id === "width" ? BAD : { ok: true }))
     const form = editedSettings("wide")
@@ -403,6 +466,17 @@ describe("selectOptions", () => {
     const results = await selectOptions("h7://you/laptop/thread/t1", [{ id: "effort", value: "max" }, { id: "mode", value: "" }], server.catalog)
     expect(server.selects).toEqual([{ thread: "h7://you/laptop/thread/t1", options: { effort: "max", mode: "" } }])
     expect(results).toEqual([{ id: "effort", value: "max", ok: true }, { id: "mode", value: "", ok: true }])
+  })
+
+  test("with the form, an accepted select drops its edits at the server's new list", async () => {
+    const server = await catalogServer(() => ({ ok: true }))
+    const form = new OptionForm([option({ id: "budget", kind: OptionKind.NUMBER, value: "100" })])
+    form.activate()
+    typeText(form, "0120")
+    form.commit()
+    await selectOptions("t1", form.changes(), server.catalog, form)
+    form.adopt([option({ id: "budget", kind: OptionKind.NUMBER, value: "120" })])
+    expect(form.changes()).toEqual([])
   })
 
   test("a refused select gives every change the server's error unchanged", async () => {

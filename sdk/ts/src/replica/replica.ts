@@ -10,11 +10,15 @@
 // removed. apply() may be called from a watcher or a changed handler:
 // the state changes at once, and the nested batch's notifications are
 // queued behind the current batch's, so watchers see batches in order.
+// A set naming a node type this client does not know is kept (its
+// properties read as `#<n>`) and raises an `unknown_node` warning, so no
+// client has to detect newer node types itself (parity design 3 and 4).
 
 import type { MessageInitShape } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
 import type { MarkSchema, Mark as PbMark, TreeBatch } from "../gen/pb/h7/svc/gateway_pb.js"
+import type { Warnings } from "../client/warnings.js"
 import { Signal } from "../signal.js"
 import type { NodeTypes } from "./types.js"
 import { fromPbValue, type Prop } from "./value.js"
@@ -33,6 +37,13 @@ export interface ReplicaNode {
 
 export interface Changes {
   readonly full: boolean
+  /**
+   * True when the replica is live after this batch: the subscription's
+   * snapshot is complete, so an empty list means "none", not "still
+   * loading". The batch that makes the replica live always fires
+   * `changed`, even when it sets nothing.
+   */
+  readonly live: boolean
   readonly changed: ReadonlySet<string>
   readonly removed: ReadonlySet<string>
 }
@@ -60,6 +71,13 @@ export function markFromPb(m: PbMark): Mark {
 }
 
 export class Replica {
+  /**
+   * Fires after each batch that changes, removes or makes live anything,
+   * and after every full batch. Batches are delivered in order, but the
+   * state changes at once: if a handler (or a watcher before it) applies a
+   * nested batch, `node()` already shows that later batch while the
+   * handler still holds the earlier batch's `Changes`.
+   */
   readonly changed = new Signal<Changes>()
   private readonly held = new Map<string, Held>()
   private readonly markOf = new Map<string, Mark>()
@@ -68,7 +86,11 @@ export class Replica {
   private readonly pending: Pending[] = []
   private delivering = false
 
-  constructor(readonly types: NodeTypes) {}
+  /** `warnings`, when given, gets an `unknown_node` warning per node type this client does not know. */
+  constructor(
+    readonly types: NodeTypes,
+    private readonly warnings?: Warnings,
+  ) {}
 
   /** A snapshot of one node; later batches do not change it. */
   node(address: string): ReplicaNode | undefined {
@@ -132,6 +154,8 @@ export class Replica {
       }
     }
     if (batch.full) {
+      // A full resync may repeat warnings the client already dismissed.
+      this.warnings?.reset()
       for (const a of [...this.held.keys()]) drop(a)
       this.markOf.clear()
     }
@@ -157,17 +181,21 @@ export class Replica {
       if (d.set) {
         const s = d.set
         let h = this.held.get(s.node)
-        if (h && h.type !== s.nodeType) {
-          drop(s.node)
-          h = undefined
-        }
         const name = this.types.propName(s.nodeType, s.prop)
         if (s.value === undefined) {
-          if (!h) continue
+          // A clear naming another node type does not touch the held node.
+          if (!h || h.type !== s.nodeType) continue
           h.props.delete(name)
           if (h.props.size === 0) drop(s.node)
           else changed.add(s.node)
           continue
+        }
+        if (h && h.type !== s.nodeType) {
+          drop(s.node)
+          h = undefined
+        }
+        if (this.types.byName(s.nodeType) === undefined) {
+          this.warnings?.warn({ kind: "unknown_node", address: s.node, detail: s.nodeType })
         }
         if (!h) {
           h = { type: s.nodeType, props: new Map() }
@@ -183,11 +211,12 @@ export class Replica {
       }
     }
     for (const m of batch.marks) this.markOf.set(m.thread, markFromPb(m))
+    const nowLive = batch.live && !this.isLive
     if (batch.live) this.isLive = true
-    const changes: Changes = { full: batch.full, changed, removed }
+    const changes: Changes = { full: batch.full, live: this.isLive, changed, removed }
     const nodes = new Map<string, ReplicaNode | undefined>()
     for (const a of [...changed, ...removed]) if (this.watchers.has(a)) nodes.set(a, this.node(a))
-    this.pending.push({ changes, fire: changed.size > 0 || removed.size > 0 || batch.full, nodes })
+    this.pending.push({ changes, fire: changed.size > 0 || removed.size > 0 || batch.full || nowLive, nodes })
     if (!this.delivering) this.deliver()
     return changes
   }

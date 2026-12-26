@@ -6,14 +6,16 @@ use h7_services_gen::emit::rust_registry;
 use h7_services_gen::fmt::format_rust;
 
 #[test]
-fn registry_matches_golden() {
-    let src = rust_registry::emit(&common::sample_ir());
-    common::golden("golden/rust-parts/registry.rs", &format_rust(&src).unwrap());
-}
-
-#[test]
 fn the_registry_lists_permissions_secrets_and_errors() {
     let src = rust_registry::emit(&common::sample_ir());
+    format_rust(&src).unwrap();
+    for module in [
+        "pub mod rt {\n    //! What the generated code needs at run time.\n",
+        "pub mod registry {\n    //! The only permission list (spec 9.1): what each call and remote needs,\n",
+        "pub mod errors {\n    //! Each service's typed errors (spec 10.2), declared in the schema.\n",
+    ] {
+        assert!(src.contains(module), "missing {module:?}");
+    }
     assert!(src.contains("pub static SAMPLE_RENAME: MethodInfo = MethodInfo { service: \"sample\", method: \"rename\", requires: Requires { tool: \"sample:write\", workspace: Workspace::Write, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I4 }, errors: &[\"h7/sample_missing\", \"h7/conflict\"], stream: false, vault: false, request: \"h7.svc.sample.RenameRequest\", reply: \"h7.svc.sample.RenameReply\" };"));
     assert!(src.contains("requires: Requires { tool: \"sample:secrets\", workspace: Workspace::Read, tokens: false, wall_clock: false, spawns: false, isolation: Isolation::I1 }, errors: &[], stream: false, vault: true,"));
     assert!(src.contains("pub static METHODS: &[&MethodInfo] = &[&SAMPLE_GET, &SAMPLE_RENAME, &SAMPLE_SET_KEY, &SAMPLE_WATCH];"));

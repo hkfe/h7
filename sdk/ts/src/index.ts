@@ -22,11 +22,14 @@ export { AsyncQueue } from "./queue.js"
 export { Signal } from "./signal.js"
 export { type Conn, type ConnInfo, memPair, queueConn } from "./wire/conn.js"
 export { DEFAULT_WIRE, type WireConfig, wireConfig } from "./wire/config.js"
+export { dialWs, wsUrl } from "./wire/ws.js"
 export { Dialer, type DialerOptions, type DialFn, FATAL_CODES, type LinkStatus } from "./wire/dialer.js"
 export { CLIENT_FEATURES, clientHello, type Peer } from "./wire/handshake.js"
 export { Capabilities } from "./client/caps.js"
 export { newSeed, type Signer, signerFromSeed } from "./wire/keys.js"
 export { BUSY_WAIT_MS, CLIENT_MAILBOX, fromServiceError, Rpc, type RpcOptions, serviceAddress, type StreamHandle } from "./client/rpc.js"
+export { type ConnectOptions, H7Client, SDK_VERSION } from "./client/client.js"
+export { type LogBatchEvent, LogSub, SummarySub, TreeSub } from "./client/streams.js"
 export {
   ACTIONS,
   type ActionId,
@@ -64,13 +67,14 @@ export {
   type ChoiceResult,
   ChoiceList,
   type Choosable,
-  editable,
-  knownKind,
+  type FormOption,
+  knownOptionKind,
   type ListChoice,
   type ModelLike,
   type OptionChange,
   OptionForm,
   type OptionFormOptions,
+  optionEditable,
   type Refusal,
   saveSettings,
   selectOptions,

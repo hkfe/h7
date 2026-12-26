@@ -411,13 +411,9 @@ fn invalid() -> Want {
     Want::Err(GrantError::Invalid(String::new()))
 }
 
-/// The coded part of an error's message, such as `h7/grant_invalid`.
-fn code(e: &GrantError) -> String {
-    e.to_string()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
+/// The error's code, such as `h7/grant_invalid` (messages carry none).
+fn code(e: &GrantError) -> &'static str {
+    e.code()
 }
 
 fn check(name: &str, got: Result<VerifiedGrant, GrantError>, want: &Want) {

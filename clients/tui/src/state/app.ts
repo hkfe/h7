@@ -3,7 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists); `ui/*` draws them and nothing here draws.
 
-import { type ActionId, actionInfo, Capabilities, ChoiceList, isActionId, type ModelEntry } from "@h7/client"
+import { type ActionId, actionInfo, type CapabilitySet, ChoiceList, isActionId, type ModelEntry } from "@h7/client"
 import type {
   CatalogCommand,
   CatalogPick,
@@ -20,7 +20,7 @@ import type {
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
-import { actionFor, BINDINGS, type KeyMode } from "../input/actions"
+import { actionFor, BINDINGS, type KeyMode, linkCaps } from "../input/actions"
 import type { Key } from "../input/key"
 import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
 import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
@@ -158,9 +158,6 @@ const asked = new WeakMap<Card, string>()
 
 /** A card or a popup in front waits out the guard before it takes its keys. */
 const guardedFront = (front: string) => front.startsWith("card:") || front.startsWith("popup:") || front.startsWith("surface:")
-
-/** What a 0.5 h7-server runs of the action registry, though it lists none of it: every shared action. */
-const LEGACY_ACTION_CAPS = ["ui.v1"]
 
 /** The option a picker sets: a model, or one of the current model's options by id. */
 const MODEL = "model"
@@ -2315,13 +2312,9 @@ export class App {
     return { keys: chord.keys, next: whichKeyRows(this.bindings, chord.keys) }
   }
 
-  /** The capabilities the server listed: the TUI shows and runs only the actions they cover. */
-  actionCaps(): Capabilities {
-    const caps = this.server.caps ?? []
-    // A server with no catalog is a 0.5 h7-server, which predates the action
-    // registry and lists none of its capabilities: its keys stay as they were
-    // until 0.5 servers are refused. A 0.6 server lists what it runs.
-    return Capabilities.from(this.server.catalog === undefined ? [...caps, ...LEGACY_ACTION_CAPS] : caps)
+  /** The capabilities the server listed, which gate H7's actions: the keys that run, `/help` and the `?` box; see `linkCaps`. */
+  actionCaps(): CapabilitySet {
+    return linkCaps(this.server.caps ?? [])
   }
 
   /** `/help`: the keys, then the commands in the server's order, each with where it comes from. */

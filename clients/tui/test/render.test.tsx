@@ -4,6 +4,7 @@ import { testRender } from "@opentui/solid"
 
 import { withView } from "../mock/view"
 import { char, ctrl, key } from "../src/input/key"
+import { h7Shortcuts } from "../src/input/keymap"
 import { duration } from "../src/state/picker"
 import { Reveal } from "../src/state/reveal"
 import { frame, frameText, screen } from "../src/ui/screen"
@@ -282,7 +283,10 @@ test("? shows the shortcuts in a box over the input", async () => {
   type(w.app, "?")
   const rows = shown(w, 100, 24)
   const box = titled(rows, "shortcuts")
-  expect(box.length).toBeGreaterThan(0)
+  // Every action the server allows shows its key (the mock is a 0.5 server, which gates none).
+  const keys = h7Shortcuts(w.app.actionCaps()).map(([key]) => key)
+  expect(keys.length).toBeGreaterThan(0)
+  for (const key of keys) expect([key, box.join("\n").includes(key)]).toEqual([key, true])
   expect(box[box.length - 1]).toContain("? or esc close")
   expect(rows.indexOf(box[box.length - 1]!) + 1).toBe(rows.indexOf(inputBox(rows)[0]!))
   expect(rows[23]).toBe("  default")

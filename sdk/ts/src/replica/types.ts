@@ -39,9 +39,10 @@ export class NodeTypes {
       for (const [name, info] of Object.entries(nodes as Record<string, unknown>)) {
         const path = (info as { path?: unknown } | null)?.path
         if (typeof path !== "string" || named.has(name)) continue
-        const view = mod[`${name}ViewSchema`] as DescMessage | undefined
+        const view = mod[`${name}ViewSchema`] as Partial<DescMessage> | undefined
+        const fields = Array.isArray(view?.fields) ? view.fields : []
         const kind = path.split("/").at(-2) ?? ""
-        const type: NodeType = { name, path, kind, props: new Map((view?.fields ?? []).map((f) => [f.number, f.name])) }
+        const type: NodeType = { name, path, kind, props: new Map(fields.map((f) => [f.number, f.name])) }
         named.set(name, type)
         if (!kinds.has(kind)) kinds.set(kind, type)
       }
