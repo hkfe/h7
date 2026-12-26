@@ -11,6 +11,7 @@ name: Upgrade smoke
 
 on:
   pull_request:
+    branches: [staging, master]
     paths:
       - scripts/build
       - scripts/build.cmd
