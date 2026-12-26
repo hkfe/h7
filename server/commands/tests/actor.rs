@@ -103,7 +103,7 @@ struct Fx {
     replies: mpsc::UnboundedReceiver<Letter>,
     /// The commands actor's shared `Pending`.
     pending: h7_commands::calls::Pending,
-    _store: h7_store::Store,
+    _store: h7_store::store::Store,
     home: tempfile::TempDir,
 }
 
@@ -113,7 +113,7 @@ async fn start(timeout: Duration) -> Fx {
 
 async fn start_with(timeout: Duration, max_running: usize) -> Fx {
     let home = tempfile::tempdir().unwrap();
-    let store = h7_store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
+    let store = h7_store::store::Store::open(h7_store::StoreConfig::new(home.path())).unwrap();
     let kernel = Kernel::start(KernelConfig::new(
         Arc::new(store.logs().clone()),
         Arc::new(AllowAll),
