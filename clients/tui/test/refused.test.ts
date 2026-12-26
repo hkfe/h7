@@ -24,3 +24,18 @@ test("a code the SDK does not treat as fatal gives undefined", () => {
     expect(refusalText(new H7Error(code, message, { next }))).toBeUndefined()
   }
 })
+
+test("the next step is shown once", () => {
+  // Built the way the SDK builds a version refusal: the message ends with the
+  // upgrade step and `next` is that same step.
+  const step = "upgrade step from the server"
+  const rows: { message: string; next?: string; shown: string }[] = [
+    { message: `${message}: ${step}`, next: step, shown: `${message}: ${step}` },
+    { message, next, shown: `${message}\n${next}` },
+    { message, shown: message },
+  ]
+  for (const row of rows) {
+    const error = new H7Error("h7/wire_version", row.message, row.next === undefined ? {} : { next: row.next })
+    expect(refusalText(error)).toBe(row.shown)
+  }
+})

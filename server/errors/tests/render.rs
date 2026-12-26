@@ -65,6 +65,17 @@ fn blank_parts_are_left_out() {
     );
 }
 
+#[test]
+fn a_next_step_already_in_the_head_is_not_repeated() {
+    let step = "upgrade this client to the server's H7 version";
+    let head = format!("protocol 1 but the server speaks 2: {step}: h7/wire_version");
+    assert_eq!(render_parts(&head, None, Some(step)), head);
+    assert_eq!(
+        render_parts("x: h7/internal", None, Some(step)),
+        format!("x: h7/internal\n  next:   {step}")
+    );
+}
+
 #[derive(Debug, thiserror::Error)]
 enum LoadError {
     #[error("config.toml could not be read")]

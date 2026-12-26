@@ -17,10 +17,12 @@ const NEXT: &str = "  next:   ";
 ///   next:   it restarts in 30 s, or /plugin reload manager · /plugin log manager
 /// ```
 ///
-/// Blank parts are left out; further lines of a part line up under its
-/// first, and no line ends in whitespace. `head` is meant to be one line.
+/// Blank parts are left out, and so is a next step that `head` already
+/// says; further lines of a part line up under its first, and no line ends
+/// in whitespace. `head` is meant to be one line.
 pub fn render_parts(head: &str, cause: Option<&str>, next: Option<&str>) -> String {
     let mut out = head.trim_end().to_string();
+    let next = next.filter(|t| !head.contains(t.trim()));
     for (label, text) in [(CAUSE, cause), (NEXT, next)] {
         let Some(text) = text.filter(|t| !t.trim().is_empty()) else {
             continue;

@@ -6,9 +6,13 @@
 import { FATAL_CODES, type H7Error } from "@h7/client"
 
 /** The error's message and, when not empty, its `next` on its own line, both
- * exactly as the SDK gives them. Undefined for any code the SDK does not
- * treat as fatal, so the caller can show its usual lost-connection text. */
+ * exactly as the SDK gives them. When the message already ends with the next
+ * step (the version refusal does), the step is shown once. Undefined for any
+ * code the SDK does not treat as fatal, so the caller can show its usual
+ * lost-connection text. */
 export function refusalText(error: Pick<H7Error, "code" | "message" | "next">): string | undefined {
   if (!FATAL_CODES.has(error.code)) return undefined
-  return error.next ? `${error.message}\n${error.next}` : error.message
+  const next = error.next.trim()
+  if (!next || error.message.trimEnd().endsWith(next)) return error.message
+  return `${error.message}\n${error.next}`
 }
