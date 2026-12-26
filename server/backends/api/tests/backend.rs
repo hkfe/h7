@@ -23,7 +23,11 @@ fn the_manifest_lists_models_with_prices_and_a_secret_key() {
             model.id
         );
         assert_eq!(model.context, 1_000_000);
-        assert!(u64::from(backend.default_max_tokens()) <= model.max_output, "{}", model.id);
+        assert!(
+            u64::from(backend.default_max_tokens()) <= model.max_output,
+            "{}",
+            model.id
+        );
     }
     assert!(m.settings["api_key"].secret && m.settings["api_key"].default.is_none());
     assert_eq!(
