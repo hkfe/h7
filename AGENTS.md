@@ -6,7 +6,8 @@ Rules for coding agents working in this repository.
   and test, and how pull requests work. [RELEASING.md](RELEASING.md) has
   the branches and releases.
 - **The gate is GitHub `ci`** (Linux and Windows): push, then read the
-  checks. Never build or run cargo on the local machine. The devbox is
+  checks. Never build or test with cargo on the local machine
+  (`cargo fmt` and `cargo metadata` are fine). The devbox is
   for the owner's manual testing only. Read
   [docs/contributing/testing.md](docs/contributing/testing.md) before you
   write or change a test.

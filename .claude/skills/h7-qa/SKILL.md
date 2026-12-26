@@ -48,8 +48,8 @@ Format: `devtools/h7-qa/README.md`. Protocol behaviour goes in
 chats and fake-claude scripts in `qa/fixtures/`.
 
 For a bug: write the scenario first, show it fail for the reported
-For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.
 reason, commit it, then fix the code so it passes.
+For 0.6 crates, follow the bug-fix rule in docs/contributing/testing.md: a test only when the bug broke a rule that matters and nothing guards it, written for the rule, not the reproducer.
 
 From a recording: `h7 debug --conn N --out trace.jsonl` while the bug
 happens, then `h7-qa record trace.jsonl --conn N --name my-bug`. It

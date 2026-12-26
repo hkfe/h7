@@ -10,8 +10,8 @@ test. The reasoning behind it is in
 It applies to the 0.6 crates: `server/kernel`, `server/store`,
 `server/wire`, `server/identity`, `server/warden`, `server/statetree`,
 `server/gateway`, `server/services`, `server/backends`, `server/config`,
-`server/errors`, `server/trace`, `server/plugins`, `server/commands` and
-`sdk/ts`.
+`server/errors`, `server/trace`, `sdk/ts`, and `server/plugins` and
+`server/commands` when they land.
 
 The 0.5 suite described in [CONTRIBUTING.md](../../CONTRIBUTING.md#tests)
 stays as it is while 0.5 is maintained. It is not carried into 0.6.
@@ -55,7 +55,7 @@ A contract is what a caller relies on. Layer 1 tests contracts.
 | wire | encode then decode gives the same envelope; dedupe and ordering | round-trip properties at low case counts |
 | identity, warden | which grants pass and which are refused, with which code | tables of cases, one parametrised test |
 | statetree, gateway | the replica equals the server's state; first answer wins | fake store and mem transport |
-| backends | a recorded agent stream in, events out | fixture files |
+| backends | a recorded agent stream in, events out | fixture files: recorded inputs, not expected-output snapshots |
 | services-gen | schema in, code or a diagnostic out | small example schemas with expected output |
 | config, errors, trace | what a file parses to; every code unique and rendered | examples |
 
@@ -108,7 +108,7 @@ async fn the_quic_transport_meets_the_contract() {
 | `fake_log_store()` | h7-store | missing |
 | `fake_blob_store()` | h7-store | missing |
 | `fake_backend()` | the backend contract crate | missing; a scripted agent in process |
-| `fake_store()` | h7-kernel | missing |
+| `fake_store()` | h7-store (Plan 1B, pending) | missing |
 
 For time, use tokio's paused clock. For files, use a temporary directory.
 
@@ -118,7 +118,13 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
 
 - **Heavy tests get `#[ignore = "nightly"]`.** They stay in the code and
   leave layer 1. The nightly job runs them. No other ignore reason is
-  allowed.
+  allowed. The one exception: when a whole file is heavy and marking each
+  test is impractical, gate the file with
+  `#![cfg(feature = "nightly")]` (or a
+  `#![cfg_attr(not(feature = "nightly"), ...)]` form) and give the crate
+  an empty `nightly = []` feature. The nightly job builds with
+  `--features nightly` for those crates, so the file compiles and runs
+  there and nowhere else.
 - **Property tests use a low case count in layer 1:**
   `Config::with_cases(cases(32))`. `cases(n)` reads `PROPTEST_CASES` when
   it is set, else returns `n`. The helper is `h7_test_support::cases`, in
@@ -199,10 +205,15 @@ the devbox: CI is their only gate.
 The nightly workflow runs:
 
 ```
-PROPTEST_CASES=20000 cargo test --workspace -- --ignored
+PROPTEST_CASES=20000 cargo nextest run --workspace --exclude h7-e2e --run-ignored all --profile nightly
 ```
 
-It also runs the layer-1 property tests at that depth. To start a run by
+`--run-ignored all` runs the ignored tests and the normal ones together,
+so the `#[ignore = "nightly"]` tests run, and the layer-1 property tests
+run again at 20000 cases. Plain `cargo test` users get the same set with
+`cargo test --workspace -- --include-ignored`; `-- --ignored` alone would
+skip the layer-1 property tests. Crates with file-level `nightly` gates
+are built with `--features nightly`. To start a run by
 hand, trigger the workflow (today `quality-nightly.yml`):
 
 ```
