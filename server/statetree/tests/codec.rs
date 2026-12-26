@@ -109,26 +109,70 @@ fn damage_is_a_typed_error() {
     ));
 }
 
-#[test]
-fn too_deep_a_value_is_a_bad_checkpoint_not_a_panic() {
-    let mut deep = Value::Null;
-    for _ in 0..150 {
-        deep = Value::List(vec![deep]);
-    }
-    let image = Image {
+fn holding(value: Value) -> Image {
+    Image {
         nodes: vec![NodeImage {
             addr: a("h7://you/laptop/thread/1"),
             ty: "Thread".into(),
             props: vec![PropImage {
                 name: "deep".into(),
-                value: deep,
+                value,
                 src: None,
             }],
         }],
         ..Image::default()
-    };
-    assert!(matches!(
-        decode_image(&encode_image(&image)),
-        Err(TreeError::BadCheckpoint(_))
-    ));
+    }
+}
+
+/// Review I1: the old nested format lost any list deeper than 48 or UI-shaped
+/// value deeper than 19 inside an image. The flat format has no depth limit.
+#[test]
+fn deep_values_round_trip_inside_an_image() {
+    let mut list = Value::Null;
+    for _ in 0..1_000 {
+        list = Value::List(vec![list]);
+    }
+    let image = holding(list);
+    assert_eq!(decode_image(&encode_image(&image)).unwrap(), image);
+
+    // A plugin view: {kind, children: [{kind, children: [...]}, leaf]}.
+    let mut ui = Value::Map(BTreeMap::new());
+    for i in 0..300u64 {
+        let mut m = BTreeMap::new();
+        m.insert("kind".to_owned(), Value::Str("box".into()));
+        m.insert("children".to_owned(), Value::List(vec![ui, Value::U64(i)]));
+        ui = Value::Map(m);
+    }
+    let image = holding(ui);
+    assert_eq!(decode_image(&encode_image(&image)).unwrap(), image);
+}
+
+/// Review M1: encoding and decoding use an explicit stack, so depth that
+/// would overflow a recursive codec on a small thread stack is fine.
+#[test]
+fn deep_values_do_not_use_the_thread_stack() {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(|| {
+            const DEPTH: usize = 20_000;
+            let mut v = Value::Null;
+            for _ in 0..DEPTH {
+                v = Value::List(vec![v]);
+            }
+            let image = holding(v);
+            let bytes = encode_image(&image);
+            let back = decode_image(&bytes).unwrap();
+            // Unwind both by hand: Value's own Drop and PartialEq recurse.
+            for mut v in [image, back].map(|mut i| i.nodes.remove(0).props.remove(0).value) {
+                let mut depth = 0;
+                while let Value::List(mut items) = v {
+                    v = items.pop().unwrap_or(Value::Null);
+                    depth += 1;
+                }
+                assert_eq!(depth, DEPTH);
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
