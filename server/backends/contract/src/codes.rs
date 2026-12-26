@@ -1,14 +1,31 @@
-//! Codes of the notices backends emit (spec 10.2). Plan 11's error
-//! registry takes these names over unchanged.
+//! Codes of the notices backends emit (spec 10.2). Each is registered in
+//! `h7_errors::BUILTIN` (Plan 11a Decision 8) until the Plan 5 generator
+//! emits the schema's list. Do not add a second registry part with them:
+//! `Registry::from_parts` refuses duplicates. [`typed`] has them as
+//! `h7_errors::Code`s.
 
-/// Declares each code as a constant and lists them all in [`ALL`], so a
-/// new code cannot be left out of the list.
+/// Declares each code as a constant, lists them all in [`ALL`] and repeats
+/// them as `h7_errors::Code`s in [`typed`], so a new code cannot be left
+/// out of either list.
 macro_rules! codes {
     ($($(#[$doc:meta])* $name:ident = $code:literal;)*) => {
         $($(#[$doc])* pub const $name: &str = $code;)*
 
         /// Every code above, in order.
         pub const ALL: &[&str] = &[$($name),*];
+
+        /// The codes as `h7_errors::Code`s, checked when compiled.
+        pub mod typed {
+            use h7_errors::Code;
+
+            $(
+                /// Same as the text constant of the same name.
+                pub const $name: Code = Code::new(super::$name);
+            )*
+
+            /// Every code above, in the order of [`super::ALL`].
+            pub const ALL: &[Code] = &[$($name),*];
+        }
     };
 }
 

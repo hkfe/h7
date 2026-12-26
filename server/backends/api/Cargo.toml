@@ -12,6 +12,7 @@ anthropic = { workspace = true, features = ["rustls"] }
 futures-util.workspace = true
 h7-backend-contract = { path = "../contract" }
 h7-backend-runtime = { path = "../runtime" }
+h7-errors = { path = "../../errors" }
 h7-warden = { path = "../../warden" }
 jsonschema.workspace = true
 serde.workspace = true
@@ -23,7 +24,6 @@ zeroize.workspace = true
 [dev-dependencies]
 anthropic = { workspace = true, features = ["test-util"] }
 futures-util.workspace = true
-h7-errors = { path = "../../errors" }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
 
 [lints]

@@ -1,5 +1,6 @@
 //! An H7 turn as an Anthropic Messages request.
 
+use crate::codes;
 use anthropic::error::ParseJsonError;
 use anthropic::types::messages::{
     Base64ImageSourceMediaType, ContentBlockParam, EffortLevel, ImageBlockParam,
@@ -133,10 +134,17 @@ pub enum BuildError {
     },
 }
 
-impl BuildError {
-    /// The error's code (spec 10.2).
-    pub fn code(&self) -> &'static str {
-        "h7/backend_api_request"
+/// The next step comes from the error registry, which holds `BUILTIN`
+/// unless a registry without it was installed.
+impl h7_errors::Coded for BuildError {
+    fn code(&self) -> h7_errors::Code {
+        codes::typed::API_REQUEST
+    }
+
+    fn next_step(&self) -> Option<String> {
+        h7_errors::global()
+            .get(codes::typed::API_REQUEST)
+            .map(|s| s.next.to_owned())
     }
 }
 
