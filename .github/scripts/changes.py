@@ -239,6 +239,8 @@ GROUPS = {
         "server/h7-server/src/net/tests.rs",
         "server/h7-server/src/notify.rs",
         "server/h7-manifest/src/parse/names.rs",
+        # The nextest config's lint (tools/test_nextest_config.py).
+        ".config/nextest.toml",
         # The devbox benchmark (tools/test_devbox_bench.py). The devbox CLI is
         # tools/devbox/, above.
         "infra/devbox/bench/*",
