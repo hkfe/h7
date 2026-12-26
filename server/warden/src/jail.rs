@@ -4,12 +4,20 @@
 //! result must lie under the canonical root. Callers must use the
 //! returned path, never the one they were given.
 //!
-//! This is a check, not an open. A link swapped in after the check is the
-//! files service's problem, and a no-follow open is not enough there:
-//! `O_NOFOLLOW` guards only the last component, so a swapped intermediate
-//! folder link still escapes. The files service must open beneath the
-//! root (`openat2` with `RESOLVE_BENEATH`, or each component opened with
-//! no-follow from a root directory handle).
+//! The jail is a check, not an open; the files service must open beneath
+//! the root. Two escapes follow from that, by design, and no test here
+//! asserts that they succeed:
+//!
+//! - A hard link inside the root to a file outside it is accepted. A hard
+//!   link is the same inode under another name, and the jail checks names.
+//! - A folder swapped for a link to outside after the check makes the
+//!   returned path escape when it is opened later. A no-follow open is not
+//!   enough: `O_NOFOLLOW` guards only the last component, so a swapped
+//!   intermediate folder link still escapes.
+//!
+//! So the files service must open beneath the root (`openat2` with
+//! `RESOLVE_BENEATH`, or each component opened with no-follow from a root
+//! directory handle).
 //!
 //! An input spelled as another volume (a UNC share, a device namespace, a
 //! bare verbatim prefix) is refused before anything touches the disk, so
@@ -38,16 +46,22 @@ pub enum JailError {
 }
 
 impl JailError {
+    /// The stable `h7/` code for this refusal.
     pub fn code(&self) -> &'static str {
         match self {
             JailError::Root(_) => "h7/jail_root",
             JailError::Outside(_) => "h7/path_outside_workspace",
-            JailError::BadPath(_) => "h7/jail_bad_path",
+            JailError::BadPath(_) => "h7/bad_path",
         }
     }
 
+    /// What the user can do next: the registry's `next` text, word for word.
     pub fn next_step(&self) -> &'static str {
-        "use a path inside the workspace"
+        match self {
+            JailError::Root(_) => "check that the workspace folder exists and is a folder",
+            JailError::Outside(_) => "use a path inside the workspace",
+            JailError::BadPath(_) => "use a plain path inside the workspace",
+        }
     }
 }
 
@@ -215,81 +229,70 @@ fn split_existing(path: &Path) -> Option<(PathBuf, Vec<OsString>)> {
 
 #[cfg(test)]
 mod tests {
+    //! The early refusal is a security rule that `resolve` cannot show on
+    //! a CI runner: a late refusal (after a lookup that contacts the host)
+    //! gives the same `Outside` outcome. These pure functions return the
+    //! decision itself, so the rule is checked here.
+
     use super::*;
     use std::ffi::OsStr;
+
+    type Row<'a> = (&'a str, Option<Prefix<'a>>, Option<Prefix<'a>>, bool);
 
     fn os(s: &str) -> &OsStr {
         OsStr::new(s)
     }
 
     #[test]
-    fn plain_and_verbatim_spellings_are_the_same_volume() {
-        assert!(same_volume(
-            Some(Prefix::Disk(b'C')),
-            Some(Prefix::VerbatimDisk(b'c'))
-        ));
-        assert!(same_volume(
-            Some(Prefix::VerbatimUNC(os("s"), os("sh"))),
-            Some(Prefix::UNC(os("S"), os("SH")))
-        ));
-        assert!(same_volume(None, None));
-    }
-
-    #[test]
-    fn other_volumes_differ() {
-        assert!(!same_volume(
-            Some(Prefix::UNC(os("host"), os("share"))),
-            Some(Prefix::VerbatimDisk(b'C'))
-        ));
-        assert!(!same_volume(
-            Some(Prefix::Disk(b'D')),
-            Some(Prefix::VerbatimDisk(b'C'))
-        ));
-        assert!(!same_volume(
-            Some(Prefix::UNC(os("s"), os("a"))),
-            Some(Prefix::UNC(os("s"), os("b")))
-        ));
-    }
-
-    #[test]
-    fn device_and_bare_verbatim_prefixes_never_match() {
+    fn volumes_compare_equal_across_spellings() {
         let dev = Some(Prefix::DeviceNS(os("NUL")));
-        assert!(!same_volume(dev, dev));
         let bare = Some(Prefix::Verbatim(os("x")));
-        assert!(!same_volume(bare, bare));
-        assert!(!same_volume(dev, Some(Prefix::VerbatimDisk(b'C'))));
+        #[rustfmt::skip]
+        let rows: &[Row<'_>] = &[
+            ("plain and verbatim disk, any case", Some(Prefix::Disk(b'C')), Some(Prefix::VerbatimDisk(b'c')), true),
+            ("plain and verbatim UNC, any case", Some(Prefix::VerbatimUNC(os("s"), os("sh"))), Some(Prefix::UNC(os("S"), os("SH"))), true),
+            ("no prefix on both sides", None, None, true),
+            ("UNC and disk", Some(Prefix::UNC(os("host"), os("share"))), Some(Prefix::VerbatimDisk(b'C')), false),
+            ("two disk letters", Some(Prefix::Disk(b'D')), Some(Prefix::VerbatimDisk(b'C')), false),
+            ("two shares on one server", Some(Prefix::UNC(os("s"), os("a"))), Some(Prefix::UNC(os("s"), os("b"))), false),
+            ("device namespace and itself", dev, dev, false),
+            ("bare verbatim and itself", bare, bare, false),
+            ("device namespace and disk", dev, Some(Prefix::VerbatimDisk(b'C')), false),
+        ];
+        let failed: Vec<&str> = rows
+            .iter()
+            .filter(|(_, a, b, want)| same_volume(*a, *b) != *want)
+            .map(|(name, ..)| *name)
+            .collect();
+        assert!(failed.is_empty(), "rows failed: {failed:?}");
     }
 
     #[test]
-    fn non_drive_inputs_on_another_volume_are_refused_early() {
-        let root = Some(Prefix::VerbatimDisk(b'C'));
-        assert!(refused_early(Some(Prefix::UNC(os("h"), os("s"))), root));
-        assert!(refused_early(
-            Some(Prefix::VerbatimUNC(os("h"), os("s"))),
-            root
-        ));
-        assert!(refused_early(Some(Prefix::DeviceNS(os("NUL"))), root));
-        assert!(refused_early(Some(Prefix::Verbatim(os("x"))), root));
-    }
-
-    #[test]
-    fn unc_input_on_the_roots_share_is_not_refused_early() {
-        let root = Some(Prefix::VerbatimUNC(os("srv"), os("share")));
-        assert!(!refused_early(
-            Some(Prefix::UNC(os("SRV"), os("Share"))),
-            root
-        ));
-    }
-
-    #[test]
-    fn drive_inputs_fall_through_to_canonicalize() {
-        // A subst or mapped `Z:` may be the root's volume under another
-        // letter, so only canonicalize can say.
-        let unc_root = Some(Prefix::VerbatimUNC(os("srv"), os("share")));
-        assert!(!refused_early(Some(Prefix::Disk(b'Z')), unc_root));
+    fn prefixes_refused_before_any_lookup() {
         let c_root = Some(Prefix::VerbatimDisk(b'C'));
-        assert!(!refused_early(Some(Prefix::Disk(b'Z')), c_root));
-        assert!(!refused_early(Some(Prefix::VerbatimDisk(b'Z')), c_root));
-        assert!(!refused_early(None, None));
+        let unc_root = Some(Prefix::VerbatimUNC(os("srv"), os("share")));
+        #[rustfmt::skip]
+        let rows: &[Row<'_>] = &[
+            // Another volume: refused on the spelling, the host is never contacted.
+            ("UNC input, disk root", Some(Prefix::UNC(os("h"), os("s"))), c_root, true),
+            ("verbatim UNC input, disk root", Some(Prefix::VerbatimUNC(os("h"), os("s"))), c_root, true),
+            ("device namespace input, disk root", Some(Prefix::DeviceNS(os("NUL"))), c_root, true),
+            ("bare verbatim input, disk root", Some(Prefix::Verbatim(os("x"))), c_root, true),
+            ("UNC input on another share of the root's server", Some(Prefix::UNC(os("srv"), os("other"))), unc_root, true),
+            // The root's own share: not refused, canonicalize decides.
+            ("UNC input on the root's share", Some(Prefix::UNC(os("SRV"), os("Share"))), unc_root, false),
+            // Drive letters: a subst or mapped drive may be the root's
+            // volume under another letter, so canonicalize decides.
+            ("drive input, UNC root", Some(Prefix::Disk(b'Z')), unc_root, false),
+            ("drive input, disk root", Some(Prefix::Disk(b'Z')), c_root, false),
+            ("verbatim drive input, disk root", Some(Prefix::VerbatimDisk(b'Z')), c_root, false),
+            ("no prefix", None, None, false),
+        ];
+        let failed: Vec<&str> = rows
+            .iter()
+            .filter(|(_, input, root, want)| refused_early(*input, *root) != *want)
+            .map(|(name, ..)| *name)
+            .collect();
+        assert!(failed.is_empty(), "rows failed: {failed:?}");
     }
 }

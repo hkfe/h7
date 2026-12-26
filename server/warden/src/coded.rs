@@ -54,7 +54,7 @@ pub const CODES: &[&str] = &[
     "h7/unknown_cause",
     "h7/link_control",
     "h7/jail_root",
-    "h7/jail_bad_path",
+    "h7/bad_path",
     "h7/vault_bad_name",
     "h7/vault_bad_env_key",
     "h7/vault_missing",

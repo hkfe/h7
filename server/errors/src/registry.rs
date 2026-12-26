@@ -236,6 +236,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "check the disk H7's home is on; h7 doctor checks the store",
         doc: "Appending to or flushing a thread's log failed, or stayed busy past the limit.",
     },
+    ErrorSpec {
+        code: Code::new("h7/backend_version"),
+        title: "A backend's CLI is too old",
+        next: "update the CLI: {hint}",
+        doc: "The installed CLI printed a version older than the minimum in its backend.toml, or no version H7 could read.",
+    },
     // Backends (Plan 6, backends/contract and backends/api).
     ErrorSpec {
         code: Code::new("h7/backend_api_request"),
@@ -441,16 +447,16 @@ pub const BUILTIN: &[ErrorSpec] = &[
     },
     ErrorSpec {
         code: Code::new("h7/jail_root"),
-        title: "The workspace folder does not exist",
-        next: "use a path inside the workspace",
+        title: "The workspace folder is missing",
+        next: "check that the workspace folder exists and is a folder",
         doc: "The folder jail (isolation I1) needs the workspace root to be an existing folder.",
     },
     ErrorSpec {
-        code: Code::new("h7/jail_bad_path"),
-        title: "A path the folder jail cannot use",
-        next: "use a path inside the workspace",
-        doc: "The folder jail (isolation I1) refuses a path it cannot resolve, such as one with \
-              a NUL byte.",
+        code: Code::new("h7/bad_path"),
+        title: "A path H7 cannot check",
+        next: "use a plain path inside the workspace",
+        doc: "The folder jail refuses paths it cannot check safely: a NUL byte, a drive-relative \
+              path, or a path the system cannot look up.",
     },
     ErrorSpec {
         code: Code::new("h7/read_only"),
@@ -941,72 +947,14 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "chmod 600 the vault file",
         doc: "H7 refuses a vault other users can read.",
     },
-    // Gateway (Plan 7, gateway/src/error.rs CODES; h7/busy is above).
+    // Gateway codes that never leave the server (gateway/src/error.rs CODES;
+    // h7/busy is above). The client-visible gateway and prompt codes are
+    // declared in server/services/schema/gateway.toml.
     ErrorSpec {
         code: Code::new("h7/gateway_bad_request"),
         title: "The client sent something the server does not understand",
         next: "update the client: it sent something this server does not understand",
         doc: "A request could not be decoded or is not valid here.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_unknown_remote"),
-        title: "No such remote",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The client named a remote the schema does not declare.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_wrong_direction"),
-        title: "A remote used the wrong way",
-        next: "check the remote's name and direction in server/services/schema",
-        doc: "The remote exists but goes the other way.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_no_handler"),
-        title: "Nothing answers this remote",
-        next: "the service that answers it is not running; check /plugin or server.log",
-        doc: "No running service handles the remote.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_granted"),
-        title: "The grant does not allow this",
-        next: "ask for a grant that names this tool",
-        doc: "The client's grant does not cover the call.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_too_many_subs"),
-        title: "Too many subscriptions",
-        next: "close subscriptions you no longer draw",
-        doc: "A connection holds a bounded number of subscriptions.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_already_attached"),
-        title: "Already attached",
-        next: "attach once per connection",
-        doc: "A connection attaches once.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/gateway_not_attached"),
-        title: "Not attached",
-        next: "open the attach stream before firing remote events",
-        doc: "Remote events need an attached connection.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_answered"),
-        title: "The prompt was already answered",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "Another client answered the prompt first.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_expired"),
-        title: "The prompt timed out",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt closed before an answer came.",
-    },
-    ErrorSpec {
-        code: Code::new("h7/prompt_unknown"),
-        title: "No such open prompt",
-        next: "nothing to do: the prompt is closed for every client",
-        doc: "The prompt is not open (it never was, or it closed).",
     },
     ErrorSpec {
         code: Code::new("h7/gateway_client_gone"),
@@ -1031,6 +979,39 @@ pub const BUILTIN: &[ErrorSpec] = &[
         title: "A client session failed",
         next: "the client reconnects and resumes; send server.log if it repeats",
         doc: "A client session broke.",
+    },
+    // The kernel's actor notices (h7_kernel::notice::codes; the next
+    // steps are copied from h7_kernel::notice::next_step, Plan 1B Task 2).
+    ErrorSpec {
+        code: Code::new("h7/actor_restarted"),
+        title: "An actor failed on a message and was rebuilt",
+        next: "nothing to do: it rebuilt its state from its log and kept its queue",
+        doc: "A behaviour panicked or returned a fault while handling one message. The kernel \
+              rebuilt it from its log and went on with the next queued message; only the \
+              failing message was lost. Too many in a short time hold the actor (h7/actor_cold).",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_failed"),
+        title: "An actor stopped outside its message handler",
+        next: "it starts again on the next message; h7 log shows the cause",
+        doc: "An actor could not wake or rebuild its state (for example the store failed), so \
+              the kernel stopped it. Its queued messages are counted (h7/actor_undelivered) and \
+              the next message starts a fresh one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_undelivered"),
+        title: "Accepted messages were dropped",
+        next: "the senders saw their replies drop; send them again",
+        doc: "An actor stopped with messages still in its queue. The notice gives how many; \
+              nothing is dropped without one.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/actor_cold"),
+        title: "An actor is held after too many failures",
+        next: "messages to it answer busy until the hold ends; h7 log shows the cause",
+        doc: "An actor failed more often than its restart budget allows (by default more than \
+              3 times in 10 s), so it is held for a while (10 s by default). Messages to it \
+              answer busy with the time left; after that the next message wakes it.",
     },
     ErrorSpec {
         code: Code::new("h7/backend_api_http"),
