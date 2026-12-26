@@ -399,10 +399,59 @@ async fn ws_frame_too_large_on_send_carries_both_sizes() {
     coded(&err, "h7/wire_frame_too_large");
 }
 
-// Raised only by stub modules (handshake.rs, link.rs, node.rs, tls.rs,
-// quic.rs; QUIC is #1065), so not triggered here and not built by hand:
-// Version, MissingFeature, Refused, BadProof, BadKey, PeerKeyMismatch,
-// Unexpected (h7/wire_handshake), Busy, NotAdmitted, Entropy, Tls,
-// QuicConnect, QuicConnection, QuicCrypto, Spoofed, CreditExceeded,
-// DuplicateLink, PeerDown. The receiver-side signal behind CreditExceeded,
-// `inbox::Outcome::Overrun`, is covered in tests/inbox.rs.
+// ---- QUIC ----
+
+fn quic() -> h7_wire::transport::quic::QuicTransport {
+    let key = h7_identity::Keypair::generate(h7_identity::KeyKind::Node).unwrap();
+    h7_wire::transport::quic::QuicTransport::new(&key, 1 << 20).unwrap()
+}
+
+#[tokio::test]
+async fn quic_dial_of_a_bad_address_is_a_bad_endpoint() {
+    let t = quic();
+    assert_eq!(t.scheme(), "quic");
+    let err = dial_err(t.dial("not-an-address").await);
+    assert!(
+        matches!(&err, WireError::BadEndpoint { endpoint } if endpoint == "quic:not-an-address")
+    );
+    coded(&err, "h7/wire_endpoint");
+}
+
+#[tokio::test]
+async fn quic_dial_to_port_zero_is_a_connect_error() {
+    // quinn refuses port 0 before sending anything.
+    let err = dial_err(quic().dial("127.0.0.1:0").await);
+    assert!(matches!(err, WireError::QuicConnect(_)), "{err:?}");
+    coded(&err, "h7/wire_quic");
+    assert!(std::error::Error::source(&err).is_some());
+}
+
+#[tokio::test]
+async fn quic_dial_to_a_server_that_refuses_is_a_connection_error() {
+    let key = h7_identity::Keypair::generate(h7_identity::KeyKind::Node).unwrap();
+    let server = h7_wire::tls::server_config(&key).unwrap();
+    let ep = quinn::Endpoint::server(server, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = ep.local_addr().unwrap();
+    let refuser = tokio::spawn(async move {
+        let incoming = ep.accept().await.expect("one connection attempt");
+        incoming.refuse();
+        ep
+    });
+    let t = quic();
+    let err = tokio::time::timeout(Duration::from_secs(20), t.dial(&addr.to_string()))
+        .await
+        .expect("a refusal arrives well before the idle timeout");
+    let err = dial_err(err);
+    assert!(matches!(err, WireError::QuicConnection(_)), "{err:?}");
+    coded(&err, "h7/wire_quic");
+    drop(refuser.await.unwrap());
+}
+
+// Raised only by stub modules (handshake.rs, link.rs, node.rs), so not
+// triggered here and not built by hand: Version, MissingFeature, Refused,
+// BadProof, PeerKeyMismatch, Unexpected (h7/wire_handshake), Busy,
+// NotAdmitted, Entropy, Spoofed, CreditExceeded, DuplicateLink, PeerDown.
+// The receiver-side signal behind CreditExceeded, `inbox::Outcome::Overrun`,
+// is covered in tests/inbox.rs. tls.rs raises BadKey, Tls and QuicCrypto
+// only when encoding a valid in-memory key or building a fixed rustls
+// config fails, which no input can cause.
