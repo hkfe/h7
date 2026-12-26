@@ -139,3 +139,76 @@ fn an_approval_for_a_subagents_call_is_that_subagents() {
         .unwrap();
     assert_eq!(approval.agent, Some(AgentId::new("toolu_task1")));
 }
+
+const INIT: &str = r#"{"type":"system","subtype":"init","cwd":"REDACTED_PATH","session_id":"s","tools":["Bash","Task","Skill"],"mcp_servers":[],"model":"claude-haiku-5-5","permissionMode":"default","slash_commands":["review"]}"#;
+const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":300,"session_id":"s","total_cost_usd":0.001,"usage":{"input_tokens":1,"output_tokens":1}}"#;
+
+#[test]
+fn a_forked_skill_whose_lines_open_the_turn_still_ends_with_it() {
+    let lines = [
+        INIT,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_s1","type":"message","role":"assistant","content":[{"type":"text","text":"Reviewing."}],"usage":{"input_tokens":3,"output_tokens":2}},"parent_tool_use_id":"forked-command-x","session_id":"s"}"#,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_m1","type":"message","role":"assistant","content":[{"type":"text","text":"Done."}],"usage":{"input_tokens":3,"output_tokens":2}},"parent_tool_use_id":null,"session_id":"s"}"#,
+        RESULT,
+    ];
+    assert_eq!(
+        lifecycle(&lines.join("\n")),
+        [
+            "main spawned forked-command-x Skill \"\" bg=false implicit=true",
+            "main finished forked-command-x Completed \"\"",
+            "main turn ended",
+        ]
+    );
+}
+
+#[test]
+fn a_late_notice_for_an_agent_that_already_ended_says_nothing() {
+    let fixture = include_str!("fixtures/subagents.jsonl");
+    let late = [
+        // By its call id, then by a task id that `task_started` tied to it.
+        r#"{"type":"system","subtype":"task_notification","task_id":"t1","tool_use_id":"toolu_task1","status":"completed","output_file":"REDACTED_PATH","summary":"done","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"task_started","task_id":"t2","tool_use_id":"toolu_task1","description":"audit","session_id":"s"}"#,
+        r#"{"type":"system","subtype":"task_notification","task_id":"t2","status":"stopped","output_file":"REDACTED_PATH","summary":"stopped","session_id":"s"}"#,
+    ];
+    assert_eq!(
+        lifecycle(&format!("{fixture}\n{}", late.join("\n"))),
+        [
+            "main spawned toolu_task1 Task \"audit the auth module\" bg=false implicit=false",
+            "main finished toolu_task1 Completed \"The auth module is fine: 4 tests pass.\"",
+            "main turn ended",
+        ]
+    );
+}
+
+#[test]
+fn a_question_about_a_subagents_call_is_that_subagents() {
+    let lines = [
+        INIT,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_t","name":"Task","input":{"description":"pick a stack","prompt":"Ask which stack."}}],"usage":{"input_tokens":3,"output_tokens":2}},"parent_tool_use_id":null,"session_id":"s"}"#,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_n1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_ask","name":"AskUserQuestion","input":{"questions":[{"question":"Which stack?","header":"Stack","multiSelect":false,"options":[{"label":"Rust","description":"Fast"},{"label":"Go","description":"Simple"}]}]}}],"usage":{"input_tokens":3,"output_tokens":2}},"parent_tool_use_id":"toolu_t","session_id":"s"}"#,
+        r#"{"type":"control_request","request_id":"req-ask","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","display_name":"AskUserQuestion","input":{"questions":[{"question":"Which stack?","header":"Stack","multiSelect":false,"options":[{"label":"Rust","description":"Fast"},{"label":"Go","description":"Simple"}]}]},"tool_use_id":"toolu_ask"}}"#,
+    ];
+    let mut parser = Parser::new();
+    let events: Vec<BackendEvent> = lines.iter().flat_map(|l| parser.line(l)).collect();
+    let question = events
+        .iter()
+        .find(|e| matches!(e.body, EventBody::Question { .. }))
+        .unwrap();
+    assert_eq!(question.agent, Some(AgentId::new("toolu_t")));
+}
+
+#[test]
+fn an_approval_for_a_main_agent_call_stays_the_main_agents() {
+    let lines = [
+        INIT,
+        r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_m1","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_b","name":"Bash","input":{"command":"ls"}}],"usage":{"input_tokens":3,"output_tokens":2}},"parent_tool_use_id":null,"session_id":"s"}"#,
+        r#"{"type":"control_request","request_id":"req-b","request":{"subtype":"can_use_tool","tool_name":"Bash","display_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_b"}}"#,
+    ];
+    let mut parser = Parser::new();
+    let events: Vec<BackendEvent> = lines.iter().flat_map(|l| parser.line(l)).collect();
+    let approval = events
+        .iter()
+        .find(|e| matches!(e.body, EventBody::ApprovalNeeded { .. }))
+        .unwrap();
+    assert_eq!(approval.agent, None);
+}
