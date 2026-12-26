@@ -12,6 +12,7 @@ mod coded;
 mod envelope;
 mod jail;
 mod refusal;
+mod service;
 mod taint;
 mod vault;
 mod warden;
