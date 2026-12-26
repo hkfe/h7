@@ -1,0 +1,69 @@
+//! Log entry kinds the thread system writes or reads. Its own follow Plan
+//! 5's "<key>.<event>" rule (`thread.toml`, `limits.toml`); backend records
+//! keep Plan 6B's `mirror::kinds` names (Task 17 checks they match).
+
+pub mod thread {
+    pub const CREATED: &str = "thread.created";
+    pub const TITLED: &str = "thread.titled";
+    pub const TIER: &str = "thread.tier";
+    pub const RULE_ADDED: &str = "thread.rule_added";
+    pub const CHILD_SPAWNED: &str = "thread.child_spawned";
+    pub const CHILD_DONE: &str = "thread.child_done";
+    pub const IMAGES: &str = "thread.images";
+    pub const ALL: [&str; 7] = [
+        CREATED,
+        TITLED,
+        TIER,
+        RULE_ADDED,
+        CHILD_SPAWNED,
+        CHILD_DONE,
+        IMAGES,
+    ];
+}
+
+pub mod limits {
+    pub const CHANGED: &str = "limits.changed";
+}
+
+pub mod tree {
+    pub const PROMPT_OPEN: &str = "tree.prompt_open";
+    pub const PROMPT_CLOSED: &str = "tree.prompt_closed";
+    pub const NOTICE: &str = "tree.notice";
+}
+
+pub mod backend {
+    pub const SESSION_STARTED: &str = "session_started";
+    pub const TURN_STARTED: &str = "turn_started";
+    pub const TURN_ENDED: &str = "turn_ended";
+    pub const USAGE: &str = "usage";
+    pub const APPROVAL_NEEDED: &str = "approval_needed";
+    pub const QUESTION: &str = "question";
+    pub const APPROVAL_CANCELLED: &str = "approval_cancelled";
+    pub const APPROVAL: &str = "approval";
+    pub const ANSWER: &str = "answer";
+    pub const MODEL_CHANGED: &str = "model_changed";
+    pub const AGENT_STARTED: &str = "agent_started";
+    pub const AGENT_REOPENED: &str = "agent_reopened";
+    pub const AGENT_ENDED: &str = "agent_ended";
+    pub const AGENT_PROGRESS: &str = "agent_progress";
+    pub const AGENT_USAGE: &str = "agent_usage";
+    pub const USER_MESSAGE: &str = "user_message";
+    pub const ALL: [&str; 16] = [
+        SESSION_STARTED,
+        TURN_STARTED,
+        TURN_ENDED,
+        USAGE,
+        APPROVAL_NEEDED,
+        QUESTION,
+        APPROVAL_CANCELLED,
+        APPROVAL,
+        ANSWER,
+        MODEL_CHANGED,
+        AGENT_STARTED,
+        AGENT_REOPENED,
+        AGENT_ENDED,
+        AGENT_PROGRESS,
+        AGENT_USAGE,
+        USER_MESSAGE,
+    ];
+}
