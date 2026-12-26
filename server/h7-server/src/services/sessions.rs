@@ -119,6 +119,11 @@ pub trait SessionPort: Send + Sync {
     /// Stop the running turn (force-stopped 5 s later); the queue pauses.
     fn interrupt(&self, id: &str) -> Result<(), String>;
 
+    /// Whether a turn of session `id` runs now, as the session itself
+    /// knows it: its events (the `UserMessage` that started the turn) may
+    /// not have reached Sessions yet.
+    fn turn_running(&self, id: &str) -> bool;
+
     fn set_model(&self, id: &str, model: &str) -> Result<(), String>;
 
     fn set_mode(&self, id: &str, mode: &str) -> Result<(), String>;
@@ -268,6 +273,23 @@ impl Fired {
     }
 }
 
+/// What Sessions saw of a session's turns when a stop was asked.
+#[derive(Clone, Copy)]
+struct Seen {
+    running: bool,
+    /// Turns ended by then.
+    turns: u64,
+}
+
+impl Seen {
+    fn of(live: &Live) -> Seen {
+        Seen {
+            running: live.turn.running,
+            turns: live.turns,
+        }
+    }
+}
+
 /// The turn running now.
 #[derive(Default)]
 struct Turn {
@@ -310,6 +332,9 @@ struct Live {
     last_turn: Option<TurnResult>,
     /// The model the backend last said it runs (`Started`, `ModelChanged`).
     running_model: Option<String>,
+    /// The user or a plugin stopped a turn whose first event had not come
+    /// yet: the turn it starts says interrupted.
+    interrupt_next: bool,
 }
 
 impl Live {
@@ -331,6 +356,7 @@ impl Live {
             turns: 0,
             last_turn: None,
             running_model: None,
+            interrupt_next: false,
         }
     }
 
@@ -615,22 +641,47 @@ impl SessionsService {
     /// the running turn's `TurnEnded` says interrupted, unless `stop`
     /// failed. With no turn running, nothing is marked.
     pub fn interrupted<T, E>(&self, id: &str, stop: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        let was = {
+        let (was, seen) = {
             let mut st = self.state();
             let Some(live) = st.live.get_mut(id) else {
                 return stop();
             };
             let was = live.turn.interrupted;
             live.turn.interrupted |= live.turn.running;
-            was
+            (was, Seen::of(live))
         };
         let done = stop();
-        if done.is_err()
-            && let Some(live) = self.state().live.get_mut(id)
-        {
-            live.turn.interrupted = was;
+        match done.is_err() {
+            true => {
+                if let Some(live) = self.state().live.get_mut(id) {
+                    live.turn.interrupted = was;
+                }
+            }
+            false => self.mark_unseen_turn(id, seen),
         }
         done
+    }
+
+    /// A stop just went to session `id` while Sessions saw no turn of it
+    /// running (`seen`): if the session runs one all the same, its events
+    /// are still on their way, and that turn is the one stopped. Nothing
+    /// is marked once a turn ended meanwhile: the stop was not for the
+    /// next.
+    fn mark_unseen_turn(&self, id: &str, seen: Seen) {
+        if seen.running || !self.port.turn_running(id) {
+            return;
+        }
+        let mut st = self.state();
+        let Some(live) = st.live.get_mut(id) else {
+            return;
+        };
+        if live.turns != seen.turns || live.closed || live.ended {
+            return;
+        }
+        match live.turn.running {
+            true => live.turn.interrupted = true,
+            false => live.interrupt_next = true,
+        }
     }
 
     /// The result of the turn of `id` that `event` ended, as `TurnEnded`
@@ -758,12 +809,15 @@ impl SessionsService {
                 // A top-level call with no result by now never gets one.
                 live.calls.retain(|_, c| c.agent_id.is_some());
                 live.turns += 1;
+                // A turn with no event before its end is the one a stop
+                // marked ahead.
+                let interrupted = turn.interrupted || std::mem::take(&mut live.interrupt_next);
                 let [input, output, cache_read, cache_creation] = usage_tokens(usage);
                 let result = TurnResult {
                     id: format!("{id}:{}:{now}", live.turns),
                     at_ms: now,
                     is_error: *is_error,
-                    interrupted: turn.interrupted,
+                    interrupted,
                     duration_ms: Some(*duration_ms),
                     // What answered, else what the user picked.
                     model: (live.running_model.clone()).or_else(|| live.snap.info.model.clone()),
@@ -784,6 +838,7 @@ impl SessionsService {
             Event::Ended { reason } => {
                 live.ended = true;
                 live.turn = Turn::default();
+                live.interrupt_next = false;
                 live.calls.clear();
                 live.sent_by.clear();
                 // A close ends the process too (`Session::close`), but
@@ -1082,7 +1137,7 @@ impl SessionsService {
         {
             grant.require(SERVICE, "bypass")?;
         }
-        let was_interrupted = {
+        let (was_interrupted, seen) = {
             let mut st = self.state();
             let live = (st.live.get_mut(id))
                 .filter(|l| !l.closed)
@@ -1101,13 +1156,19 @@ impl SessionsService {
             if matches!(drive, Drive::Interrupt) {
                 live.turn.interrupted = live.turn.running;
             }
-            was
+            (was, Seen::of(live))
         };
         let plugin = grant.plugin();
         let done = match drive {
             Drive::Send => self.port.send(id, &text()?, plugin),
             Drive::Steer => self.port.steer(id, &text()?, plugin),
-            Drive::Interrupt => self.port.interrupt(id),
+            Drive::Interrupt => {
+                let stopped = self.port.interrupt(id);
+                if stopped.is_ok() {
+                    self.mark_unseen_turn(id, seen);
+                }
+                stopped
+            }
             Drive::SetModel => self.port.set_model(id, &text()?),
             Drive::SetMode => self.port.set_mode(id, &text()?),
             Drive::SetEffort => self.port.set_effort(id, &text()?),
@@ -1301,6 +1362,7 @@ fn start_turn(live: &mut Live, id: &str) -> Option<Fired> {
     }
     live.turn = Turn {
         running: true,
+        interrupted: std::mem::take(&mut live.interrupt_next),
         ..Turn::default()
     };
     Some(Fired::TurnStarted(id.into()))

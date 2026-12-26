@@ -25,6 +25,8 @@ pub struct FakePort {
     pub fresh_reads: (Mutex<u32>, Condvar),
     /// How often Sessions asked for a pump (`with_wake`).
     pub woken: Arc<std::sync::atomic::AtomicUsize>,
+    /// The sessions whose turn runs, as the session knows it.
+    pub running: Mutex<Vec<String>>,
 }
 
 impl FakePort {
@@ -71,6 +73,10 @@ impl SessionPort for FakePort {
 
     fn interrupt(&self, id: &str) -> Result<(), String> {
         self.call(format!("interrupt {id}"))
+    }
+
+    fn turn_running(&self, id: &str) -> bool {
+        self.running.lock().unwrap().iter().any(|r| r == id)
     }
 
     fn set_model(&self, id: &str, model: &str) -> Result<(), String> {
@@ -710,6 +716,93 @@ fn esc_from_a_window_marks_the_turn_interrupted() {
     k.svc.event("s1", &end);
     k.pump();
     assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
+}
+
+// The flake in plugins_v2_sessions: a window's stop came while the
+// `UserMessage` that started the turn was still on its way from the
+// session, so Sessions saw no turn running, marked nothing, and the turn
+// ended "interrupted false".
+#[test]
+fn a_stop_before_the_turn_s_first_event_still_marks_that_turn() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    // The session runs the turn; Sessions has not heard of it yet.
+    k.port.running.lock().unwrap().push("s1".into());
+    k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
+    k.svc.event("s1", &user("a"));
+    k.svc.event("s1", &turn_ended());
+    k.port.running.lock().unwrap().clear();
+    // The next turn is the user's own.
+    k.svc.event("s1", &user("b"));
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
+}
+
+#[test]
+fn a_plugin_s_stop_before_the_turn_s_first_event_still_marks_that_turn() {
+    let k = kit(&["drive"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    k.port.running.lock().unwrap().push("s1".into());
+    k.run("Sessions:Get('s1'):Interrupt()");
+    // A turn whose end is its first event the stop reaches too.
+    k.svc.event("s1", &turn_ended());
+    k.port.running.lock().unwrap().clear();
+    k.svc.event("s1", &user("b"));
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [true, false]);
+    assert_eq!(k.port.calls(), ["interrupt s1"]);
+}
+
+#[test]
+fn a_stop_with_no_turn_running_marks_no_later_turn() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    k.svc.interrupted("s1", || Ok::<(), ()>(())).unwrap();
+    // A stop that failed marks nothing either.
+    k.port.running.lock().unwrap().push("s1".into());
+    k.svc.interrupted("s1", || Err::<(), ()>(())).unwrap_err();
+    k.port.running.lock().unwrap().clear();
+    k.svc.event("s1", &user("a"));
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [false]);
+}
+
+// The stop was asked, then the turn it was for ended before Sessions
+// could mark it: the user's next turn is not the one stopped.
+#[test]
+fn a_stop_whose_turn_ended_meanwhile_marks_no_later_turn() {
+    let k = kit(&["read"]);
+    k.port.set(vec![snap("s1", 1)]);
+    k.svc.refresh();
+    k.expose();
+    k.run("seen = {} Sessions.TurnEnded:Connect(function(_, r) table.insert(seen, r.Interrupted) end)");
+    k.port.running.lock().unwrap().push("s1".into());
+    let svc = k.svc.clone();
+    k.svc
+        .interrupted("s1", || {
+            // Its events all come in while the stop goes out.
+            svc.event("s1", &user("a"));
+            svc.event("s1", &turn_ended());
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    k.port.running.lock().unwrap().clear();
+    k.svc.event("s1", &user("b"));
+    k.svc.event("s1", &turn_ended());
+    k.pump();
+    assert_eq!(k.eval::<Vec<bool>>("return seen"), [false, false]);
 }
 
 fn user(text: &str) -> Event {

@@ -151,6 +151,10 @@ impl SessionPort for HubSessions {
         self.session(id)?.interrupt().map_err(|e| e.to_string())
     }
 
+    fn turn_running(&self, id: &str) -> bool {
+        self.session(id).is_ok_and(|s| s.status().busy)
+    }
+
     fn set_model(&self, id: &str, model: &str) -> Result<(), String> {
         self.session(id)?
             .set_model(model)
