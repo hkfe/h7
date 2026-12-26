@@ -6,7 +6,7 @@
 use std::ffi::OsStr;
 
 use h7_services_gen::emit::rust::{self, RustOptions};
-use h7_services_gen::emit::{OutFile, dluau, ts};
+use h7_services_gen::emit::{OutFile, dluau, proto, ts};
 use h7_services_gen::error::{Diag, GenError};
 use h7_services_gen::ir::{self, Ir};
 use h7_services_gen::types::parse_type;
@@ -314,4 +314,23 @@ fn the_cli_exit_codes() {
     ]);
     assert_eq!(failed.status.code(), Some(1), "{failed:?}");
     assert!(String::from_utf8_lossy(&failed.stderr).starts_with("error[h7::gen::io]"));
+}
+
+/// A type from another service used only inside a list or map still needs
+/// that service's `.proto` imported, or protox cannot compile the output.
+#[test]
+fn types_inside_lists_and_maps_import_their_service() {
+    for ty in ["list<beta.Blob>", "map<string, beta.Blob>"] {
+        let body = format!(
+            "[types.Holder]\ndoc = \"Holds.\"\nfields = {{ blobs = {{ n = 1, type = \"{ty}\" }} }}\n"
+        );
+        let ir = valid_ir(&[
+            ("a.toml", format!("{}{body}", head("Alpha", "alpha"))),
+            ("b.toml", format!("{}{TYPE_ONLY}", head("Beta", "beta"))),
+        ]);
+        let files = proto::emit(&ir);
+        let alpha = file(&files, "proto/h7/svc/alpha.proto").unwrap();
+        assert!(alpha.contains("import \"h7/svc/beta.proto\";"), "{ty}: {alpha}");
+        rust::emit(&ir, &RustOptions { luau: false }).unwrap();
+    }
 }
