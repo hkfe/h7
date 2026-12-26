@@ -122,11 +122,12 @@ PATHS = [
     ("sdk/ts/scripts/gen.sh", {"sdk"}),
     ("sdk/ts/test/conn.test.ts", {"sdk"}),
     ("sdk/ts/src/gen/index.ts", {"sdk", "rust"}),
-    # What the SDK generates from, and the golden vectors
+    # What the SDK generates from (and the generator), and the golden vectors
     # golden_contract.test.ts reads (a Rust re-bless runs it too).
     ("server/kernel/proto/envelope.proto", APP | {"luau", "sdk"}),
     ("server/wire/proto/h7/wire/v1/link.proto", APP | {"luau", "sdk"}),
     ("server/services/schema/thread.toml", APP | {"luau", "sdk"}),
+    ("server/services/gen/src/lib.rs", APP | {"luau", "sdk"}),
     ("server/kernel/tests/golden/protowire/envelope.json", APP | {"luau", "sdk"}),
     ("server/wire/tests/golden/link/hello.json", APP | {"luau", "sdk"}),
     # Cross-crate test crates other than the release layer.

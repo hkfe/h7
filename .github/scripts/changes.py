@@ -152,14 +152,13 @@ GROUPS = {
         "clients/tui/*", "protocol/rust/*", "tui/*", "devtools/h7-snap/tests/corpus/*", "qa/fixtures/row-ids.json", "apis/*",
         "qa/golden/*", "devtools/h7-qa/*",
     ],
-    # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, and the
-    # protos and service schema it generates src/gen from (the pb files of
-    # the committed protos are checked there; the schema's .ts half is
-    # also sdk_ts_fresh's, in `rust`), plus the golden vectors that
+    # The TS SDK (sdk/ts/scripts/check.sh): its sources and tests, the
+    # protos, service schema and generator it makes src/gen from (the job
+    # reruns gen.sh and diffs all of src/gen), plus the golden vectors that
     # test/golden_contract.test.ts checks (a Rust re-bless must run it too).
     "sdk": [
         "sdk/ts/*", "server/kernel/proto/*", "server/wire/proto/*", "server/services/schema/*",
-        "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
+        "server/services/gen/*", "server/kernel/tests/golden/*", "server/wire/tests/golden/*",
     ],
     # The TUI against the real server: any server or TUI code. The server is
     # every crate (they are all its dependencies or fake-claude).
