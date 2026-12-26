@@ -1,0 +1,92 @@
+[
+  {
+    "name": "len_00000000",
+    "fields": {
+      "len": 0,
+      "fill": "5a",
+      "prefix": "00"
+    },
+    "hex": "00"
+  },
+  {
+    "name": "len_00000001",
+    "fields": {
+      "len": 1,
+      "fill": "5a",
+      "prefix": "01"
+    },
+    "hex": "015a"
+  },
+  {
+    "name": "len_00000127",
+    "fields": {
+      "len": 127,
+      "fill": "5a",
+      "prefix": "7f"
+    },
+    "hex": "7f5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  },
+  {
+    "name": "len_00000128",
+    "fields": {
+      "len": 128,
+      "fill": "5a",
+      "prefix": "8001"
+    },
+    "hex": "80015a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  },
+  {
+    "name": "len_00000300",
+    "fields": {
+      "len": 300,
+      "fill": "5a",
+      "prefix": "ac02"
+    },
+    "hex": "ac025a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+  },
+  {
+    "name": "len_00016383",
+    "fields": {
+      "len": 16383,
+      "fill": "5a",
+      "prefix": "ff7f"
+    },
+    "hex": "ff7f{5a*16383}"
+  },
+  {
+    "name": "len_00016384",
+    "fields": {
+      "len": 16384,
+      "fill": "5a",
+      "prefix": "808001"
+    },
+    "hex": "808001{5a*16384}"
+  },
+  {
+    "name": "len_02097151",
+    "fields": {
+      "len": 2097151,
+      "fill": "5a",
+      "prefix": "ffff7f"
+    },
+    "hex": "ffff7f{5a*2097151}"
+  },
+  {
+    "name": "len_02097152",
+    "fields": {
+      "len": 2097152,
+      "fill": "5a",
+      "prefix": "80808001"
+    },
+    "hex": "80808001{5a*2097152}"
+  },
+  {
+    "name": "len_16777216",
+    "fields": {
+      "len": 16777216,
+      "fill": "5a",
+      "prefix": "80808008"
+    },
+    "hex": "80808008{5a*16777216}"
+  }
+]
