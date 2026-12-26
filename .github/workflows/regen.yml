@@ -95,6 +95,7 @@ jobs:
       # listed in the comment, and what did regenerate is still committed.
       - name: Regenerate
         run: |
+          # shellcheck disable=SC2016 # each step's command expands in its own bash
           : > "$RUNNER_TEMP/failed"
           step() {
             echo "::group::$1"
