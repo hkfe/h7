@@ -6,6 +6,16 @@
 
 <!-- What a user of h7 notices: commands, keys, output, config. "None" is a fine answer. -->
 
+## Surfaces
+
+<!-- One line per client, with the state of this change in that client:
+`supported`, `no: <reason>`, `gap: <reason>`, or `n/a` (the change touches nothing a client shows).
+The marks must match clients/<name>/parity.toml, which CI checks (tools/client_parity.py, see clients/PARITY.md).
+Clients must not hard-code choice lists such as efforts, models, modes or commands (tools/choice_lint.py). -->
+
+- tui: 
+- desktop: 
+
 ## Changelog
 
 <!-- One bullet per line the CHANGELOG should get, written for users. Empty: the title is used.
