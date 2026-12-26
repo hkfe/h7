@@ -102,6 +102,7 @@ impl ClaudeBackend {
             mcp.config_file.is_none() || crate::launch::takes_mcp_config_now(&program) == Some(true)
         });
         Ok(Launch {
+            named: Some(self.program.clone()).filter(|named| *named != program),
             program,
             cwd: launch.cwd.clone(),
             resume: launch.resume.clone(),
@@ -312,6 +313,7 @@ pub fn catalog() -> Catalog {
             model("opus", "The most capable, for complex work"),
             model("sonnet", "Fast and capable, for everyday tasks"),
             model("haiku", "The fastest, for quick answers"),
+            model("fable", "Claude Fable, where your plan has it"),
         ],
         modes: vec![
             mode(H7Mode::Default, "Ask before edits and commands"),

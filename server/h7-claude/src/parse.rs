@@ -5,7 +5,7 @@
 //! skipped; a line that is not JSON becomes a [`Event::Notice`].
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::Value;
 
@@ -35,9 +35,9 @@ pub struct Parser {
     initializing: bool,
     /// The hooks that `initialize` registered: H7 answers only their calls.
     hooks: Vec<crate::wire::HookEvent>,
-    /// The program whose models the answer to `initialize` lists. None
-    /// learns nothing (a replay).
-    learn_into: Option<PathBuf>,
+    /// The names of the program whose models the answer to `initialize`
+    /// lists. None learns nothing (a replay).
+    learn_into: Vec<PathBuf>,
     /// The condition of the goal `/goal` set, while it is on.
     goal: Option<String>,
     /// The CLI ended this turn over its Stop hooks' block (they blocked it
@@ -78,10 +78,10 @@ impl Parser {
         self.clock = Some(now_ms);
     }
 
-    /// This parser reads `program`'s own output: keep the models it says
-    /// it offers, for [`ClaudeBackend::catalog`](crate::ClaudeBackend).
-    pub(crate) fn learning(mut self, program: &Path) -> Self {
-        self.learn_into = Some(program.to_path_buf());
+    /// This parser reads the output of the program with these `names`: keep
+    /// the models it says it offers under each, for [`ClaudeBackend::catalog`](crate::ClaudeBackend).
+    pub(crate) fn learning(mut self, names: [Option<&PathBuf>; 2]) -> Self {
+        self.learn_into = names.into_iter().flatten().cloned().collect();
         self
     }
 
@@ -382,11 +382,11 @@ impl Parser {
             self.initializing = false;
             // The payload can include account details. Read only its models,
             // and log only the outcome.
-            if let Some(program) = &self.learn_into
-                && response["subtype"] == "success"
-            {
+            if response["subtype"] == "success" {
                 let offered = models(&response["response"]["models"]);
-                live::learn(crate::backend::ID, program, offered, None);
+                for program in &self.learn_into {
+                    live::learn(crate::backend::ID, program, offered.clone(), None);
+                }
             }
             crate::log(match response["subtype"].as_str() {
                 Some("success") => "claude initialize: success",
