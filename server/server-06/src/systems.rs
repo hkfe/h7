@@ -169,11 +169,11 @@ impl SchemaClassify {
         for r in self.routes {
             match r {
                 Route::Kind(k, key) if first.is_some_and(|(kind, _)| kind == *k) => {
-                    return Owned::Service(*key);
+                    return Owned::Service(key);
                 }
                 Route::Svc(key) if env.to.pairs().any(|(kind, id)| kind == "svc" && id == *key) => {
                     return if env.to.depth() == 1 {
-                        Owned::Service(*key)
+                        Owned::Service(key)
                     } else {
                         Owned::Malformed
                     };
@@ -255,12 +255,12 @@ impl NoticeSink for Tee {
 /// replaces its own placeholder line and nothing else.
 /// No system writes into the home here: that waits for `parts`, after the store lock.
 pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
-    let mut v: Vec<Arc<dyn System>> = Vec::new();
-    v.push(Arc::new(commands::CommandsSystem::new(booted)));
-    // services: Task 13 replaces this line.
-    // threads: Task 14 replaces this line.
-    // plugins: Task 15 replaces this line.
-    v
+    vec![
+        Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
+        // services: Task 13 replaces this line.
+        // threads: Task 14 replaces this line.
+        // plugins: Task 15 replaces this line.
+    ]
 }
 
 #[cfg(test)]
