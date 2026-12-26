@@ -18,7 +18,7 @@ use h7_wire::transport::pipe::PipeTransport;
 use h7_wire::transport::quic::QuicTransport;
 use h7_wire::transport::split_endpoint;
 use h7_wire::transport::ws::WsTransport;
-use h7_wire::{Conn, Transport, WireConfig};
+use h7_wire::{Conn, Transport, WireConfig, WireError};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -93,6 +93,10 @@ fn ended_clean(end: &LinkEnd) -> bool {
 /// The contract: handshake, link both ways, per-lane order with no
 /// duplicates, busy keeps order, a 1 MiB envelope arrives whole, and both
 /// links end clean when their senders drop.
+///
+/// Private to this test today: no other crate implements `Transport`. The
+/// first external transport moves this fn into `testing.rs` (feature
+/// `testing`) as a `pub` contract fn instead of copying it.
 async fn exercise(
     dial_t: Arc<dyn Transport>,
     listen_t: Arc<dyn Transport>,
@@ -161,9 +165,14 @@ async fn exercise(
         .unwrap();
     assert_eq!(check_lanes(&got_a), want_a);
     assert_eq!(check_lanes(&got_d), want_d);
+    let big_got: Vec<&Envelope> = got_a.iter().filter(|e| e.from == big_lane.0).collect();
+    assert_eq!(big_got.len(), 1, "the 1 MiB envelope arrived once");
+    let body = &big_got[0].payload;
+    assert_eq!(body.len(), BIG + 4, "the 1 MiB envelope arrived whole");
+    assert_eq!(seq_of(big_got[0]), 0);
     assert!(
-        got_a.iter().any(|e| e.payload.len() == BIG + 4),
-        "the 1 MiB envelope arrived whole"
+        body[4..].iter().all(|b| *b == 9),
+        "the 1 MiB envelope body is not corrupt"
     );
     assert!(at_acceptor.refusals() > 0, "the acceptor answered busy");
 
@@ -173,6 +182,16 @@ async fn exercise(
     let a_end = a_task.await.unwrap();
     assert!(ended_clean(&d_end), "dialer link ended {d_end:?}");
     assert!(ended_clean(&a_end), "acceptor link ended {a_end:?}");
+    // No late duplicate (a busy retransmit after the n-th envelope) arrived
+    // once both links are done.
+    assert_eq!(
+        at_acceptor.len(),
+        want_a,
+        "no late duplicate at the acceptor"
+    );
+    assert_eq!(at_dialer.len(), want_d, "no late duplicate at the dialer");
+    assert_eq!(check_lanes(&at_acceptor.snapshot()), want_a);
+    assert_eq!(check_lanes(&at_dialer.snapshot()), want_d);
 }
 
 /// A bare name: a named pipe on Windows, a socket in a private run
@@ -230,5 +249,10 @@ async fn quic_refuses_a_handshake_key_that_is_not_the_tls_key() {
     let allow = |_: &Peer| true;
     let err = accept_handshake(&mut ca, &ha, T, &allow).await.unwrap_err();
     assert_eq!(err.code(), "h7/wire_peer_key");
-    assert!(dialer.await.unwrap().is_err());
+    // The refusal reaches the dialer over real QUIC with its code, not as a
+    // timeout or a bare close.
+    match dialer.await.unwrap() {
+        Err(WireError::Refused { code, .. }) => assert_eq!(code, "h7/wire_peer_key"),
+        other => panic!("the dialer must see the peer-key refusal, got {other:?}"),
+    }
 }
