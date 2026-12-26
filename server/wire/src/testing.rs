@@ -171,6 +171,7 @@ pub fn node_peer(addr: &Address) -> Peer {
             .public(),
         ver: PROTOWIRE_VERSION,
         features: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
+        offered: FEATURES.iter().map(|f| (*f).to_owned()).collect(),
     }
 }
 
