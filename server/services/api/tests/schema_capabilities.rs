@@ -11,12 +11,18 @@ fn file_calls_name_their_workspace_access() {
     for read in ["read", "read_text", "exists", "list", "stat"] {
         let m = method("files", read);
         assert_eq!(m.requires.tool, "files:read", "{read}");
-        assert!(matches!(m.requires.workspace, rt::Workspace::Read), "{read}");
+        assert!(
+            matches!(m.requires.workspace, rt::Workspace::Read),
+            "{read}"
+        );
     }
     for write in ["write", "remove"] {
         let m = method("files", write);
         assert_eq!(m.requires.tool, "files:write", "{write}");
-        assert!(matches!(m.requires.workspace, rt::Workspace::Write), "{write}");
+        assert!(
+            matches!(m.requires.workspace, rt::Workspace::Write),
+            "{write}"
+        );
     }
 }
 
