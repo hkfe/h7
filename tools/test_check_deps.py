@@ -245,6 +245,18 @@ class RustTest(Base):
         crates["server/h7-lua"] = crate("h7-lua", 'h7-discord = { path = "../h7-discord", optional = true }\n')
         self.assertRule(self.tree(crates=crates).rust(), "R11")
 
+    def test_r11_the_activity_service_may_wire_the_presence_provider(self):
+        crates = dict(BASE)
+        crates["server/h7-discord"] = crate("h7-discord")
+        crates["server/services/impl/activity"] = crate(
+            "h7-svc-activity", 'h7-discord = { path = "../../../h7-discord" }\n'
+        )
+        self.assertEqual(self.tree(crates=crates).rust(), [])
+        crates["server/services/impl/notify"] = crate(
+            "h7-svc-notify", 'h7-discord = { path = "../../../h7-discord" }\n'
+        )
+        self.assertRule(self.tree(crates=crates).rust(), "R11")
+
     def test_r7_h7_names_are_path_dependencies(self):
         crates = dict(BASE)
         crates["server/h7-core"] = crate("h7-core", 'h7-protocol = "0.2"\n')
