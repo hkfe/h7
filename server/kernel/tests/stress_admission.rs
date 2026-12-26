@@ -621,7 +621,7 @@ async fn depth_never_reads_over_the_cap() {
                     Ok(()) => panic!("a full, held mailbox admitted a letter"),
                     Err(e) => panic!("send failed: {e}"),
                 }
-                if refused % 64 == 0 {
+                if refused.is_multiple_of(64) {
                     tokio::task::yield_now().await;
                 }
             }
