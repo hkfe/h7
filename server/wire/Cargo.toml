@@ -19,6 +19,7 @@ testing = []
 [dependencies]
 bytes.workspace = true
 futures-util.workspace = true
+getrandom.workspace = true
 h7-identity = { path = "../identity" }
 h7-kernel = { path = "../kernel" }
 interprocess.workspace = true
@@ -43,5 +44,8 @@ protox.workspace = true
 # This crate's own integration tests use the test helpers.
 h7-wire = { path = ".", features = ["testing"] }
 proptest.workspace = true
+# The cross-language golden vectors (tests/golden_sdk.rs).
+serde.workspace = true
+serde_json.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

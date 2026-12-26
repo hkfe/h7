@@ -3,6 +3,7 @@
 use std::fmt;
 use std::str::FromStr;
 
+use h7_errors::Code;
 use serde::{Deserialize, Serialize};
 
 /// Isolation levels, loosest first: I0 trusted, I1 scoped (tools + folder
@@ -137,9 +138,9 @@ pub mod defaults {
     pub const MAX: Level = Level::I3;
 }
 
-pub const ISOLATION_LOOSER: &str = "h7/isolation_looser";
-pub const ISOLATION_ABOVE_MAX: &str = "h7/isolation_above_max";
-pub const ISOLATION_UNAVAILABLE: &str = "h7/isolation_unavailable";
+pub const ISOLATION_LOOSER: Code = Code::new("h7/isolation_looser");
+pub const ISOLATION_ABOVE_MAX: Code = Code::new("h7/isolation_above_max");
+pub const ISOLATION_UNAVAILABLE: Code = Code::new("h7/isolation_unavailable");
 
 /// Why a thread cannot start at the level it asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -153,7 +154,7 @@ pub enum IsolationError {
 }
 
 impl IsolationError {
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> Code {
         match self {
             IsolationError::Looser { .. } => ISOLATION_LOOSER,
             IsolationError::AboveMax { .. } => ISOLATION_ABOVE_MAX,

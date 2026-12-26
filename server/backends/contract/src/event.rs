@@ -2,8 +2,12 @@
 //! Internal to the backend boundary: Plan 6B maps these to the events the
 //! schema declares (Plan 5); they are never logged or sent as is.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::catalog::{ProviderCommand, ProviderModel};
 
 /// The backend's own id of a subagent (the id of the call that started
 /// it, a child session id), as its backend crate chooses. Plan 6B maps it
@@ -179,10 +183,29 @@ pub enum EventBody {
     ModeChanged {
         mode: String,
     },
-    /// The models the backend says it offers (for example in its startup
-    /// answer).
+    /// The models the provider offers, from the provider itself (for
+    /// example its startup answer or a model list call), after
+    /// [`crate::catalog::tidy`]. Always the WHOLE current list: receivers
+    /// replace what they had with it, never merge.
     ModelsOffered {
-        models: Vec<ModelInfo>,
+        models: Vec<ProviderModel>,
+    },
+    /// The commands the provider offers for this session, after
+    /// [`crate::catalog::tidy_commands`]. Always the WHOLE current list:
+    /// receivers replace what they had with it, never merge.
+    CommandsOffered {
+        commands: Vec<ProviderCommand>,
+    },
+    /// What this session has chosen now, as the provider reports it: the
+    /// current model, when the provider says, and the current value of
+    /// every option it reports, by option id. Per session, never a
+    /// provider default: receivers write it to the thread's selection,
+    /// not to the catalog. Always the WHOLE current selection.
+    SelectionReported {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default)]
+        options: BTreeMap<String, String>,
     },
     /// The chat's goal changed: `state` is `set`, `unmet`, `met` or `cleared`.
     Goal {
@@ -369,18 +392,6 @@ pub struct Question {
 pub struct QuestionOption {
     pub label: String,
     pub description: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct ModelInfo {
-    pub id: String,
-    pub name: String,
-    pub description: String,
-    pub efforts: Vec<String>,
-    pub default_effort: Option<String>,
-    pub images: bool,
-    /// Offered only by its id, not in pickers.
-    pub hidden: bool,
 }
 
 /// How the user answered an approval.
