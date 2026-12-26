@@ -15,7 +15,8 @@ use h7_statetree::derive::{DeriveError, Deriver, Derivers, Tx};
 use h7_statetree::image::{Image, Mark, NodeImage, PropImage, Src};
 use h7_statetree::replicator::{NoticeSink, ReplicatorConfig};
 use h7_statetree::schema::{Lifetime, NodeType, NodeTypes, Visibility};
-use h7_statetree::source::{EntrySource, MemSource};
+use h7_statetree::source::EntrySource;
+use h7_statetree::testing::{MemSource, fake_entry_source};
 use h7_statetree::traits::TreeRead;
 use h7_statetree::tree::StateTree;
 use support::*;
@@ -161,7 +162,7 @@ const T2: &str = "h7://you/laptop/thread/2";
 
 #[tokio::test]
 async fn a_checkpoint_restores_the_tree_and_catches_up_only_stale_threads() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T2), "status", "idle", 1);
     let st = store(&src, &[T1, T2]);
@@ -205,7 +206,7 @@ async fn a_checkpoint_restores_the_tree_and_catches_up_only_stale_threads() {
 
 #[tokio::test]
 async fn a_rules_change_or_damage_starts_empty() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = store(&src, &[T1]);
     let (rep, _) = open(
@@ -243,7 +244,7 @@ async fn a_rules_change_or_damage_starts_empty() {
 
 #[tokio::test]
 async fn the_checkpointer_saves_changes_and_once_more_on_shutdown() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let st = Arc::new(store(&src, &[T1]));
     let (rep, _) = open(
         &*st,
@@ -287,7 +288,7 @@ async fn positions_without_tree_changes_are_checkpointed_too() {
     // An entry no deriver reads moves the position but not the tree
     // version; the checkpointer still saves it, so a restart does not
     // catch the thread up again.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = Arc::new(store(&src, &[T1]));
     let (rep, _) = open(
@@ -325,7 +326,7 @@ async fn positions_without_tree_changes_are_checkpointed_too() {
 #[tokio::test]
 async fn after_a_restart_a_client_mark_still_resumes() {
     // Review C3 and I17c: a client holds mark (T1, #2) from before the restart.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T1), "status", "idle", 2);
     let st = store(&src, &[T1]);
@@ -364,7 +365,7 @@ async fn after_a_restart_a_client_mark_still_resumes() {
 
 #[tokio::test]
 async fn a_thread_the_index_no_longer_lists_is_caught_up_and_dropped() {
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T2), "status", "idle", 1);
     let st = store(&src, &[T1, T2]);
@@ -415,7 +416,7 @@ async fn a_failed_save_is_noticed_and_retried() {
             self.0.heads()
         }
     }
-    let src = MemSource::new();
+    let src = fake_entry_source();
     let st = Arc::new(Failing(store(&src, &[T1]), Default::default()));
     let (rep, _) = open(
         &*st,
@@ -446,7 +447,7 @@ async fn a_failed_save_is_noticed_and_retried() {
 #[tokio::test]
 async fn a_zero_period_does_not_stop_the_checkpointer() {
     // Review M1: `tokio::time::interval` panics on a zero period.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = Arc::new(store(&src, &[T1]));
     let (rep, _) = open(
@@ -475,7 +476,7 @@ async fn a_fork_that_only_clears_a_position_is_checkpointed() {
     // Review M2: thread 2 holds no derived properties, so its fork moves
     // neither the tree version nor `applied`; the stale position must
     // still leave the checkpoint, or every restart catches it up again.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T2), "other", "ignored", 1);
     let st = Arc::new(store(&src, &[T2]));
     let (rep, _) = open(
@@ -522,7 +523,7 @@ async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
     // Review I1: a renamed node type with unchanged derivers passes the
     // rules check. The refused properties must not vanish for good: the
     // thread that set them is replayed, and only that thread.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     src.append(&a(T1), "agent", "busy", 2);
     src.append(&a(T2), "status", "idle", 1);
@@ -570,7 +571,7 @@ async fn properties_the_node_types_refuse_are_rebuilt_from_their_thread() {
 async fn a_refused_property_with_no_source_starts_empty() {
     // Review I1: a refused property that names no thread cannot be traced,
     // so the whole tree is rebuilt.
-    let src = MemSource::new();
+    let src = fake_entry_source();
     src.append(&a(T1), "status", "running", 1);
     let st = store(&src, &[T1]);
     let head = heads_now(&src, &[a(T1)])[0].1;
