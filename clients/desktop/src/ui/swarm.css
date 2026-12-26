@@ -1,0 +1,272 @@
+/* The agents' sidebar (swarm.tsx), and the button in the top bar that shows it. The class names:
+   .swarm-button; .swarm > .swarm-head(.swarm-close) .swarm-counts .swarm-list > li[data-depth]
+     > .swarm-fold, .swarm-agent[data-mark][data-state][aria-current] > .mark .swarm-body(.swarm-name .swarm-note .swarm-under) .swarm-time
+     or .swarm-done; .swarm-chevron[data-open]; .swarm-scrim */
+
+.swarm {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 300px;
+  min-height: 0;
+  border-left: 1px solid var(--color-hair);
+  background: var(--color-panel);
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.swarm-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  padding: 0 12px 0 20px;
+}
+
+.swarm-head h2 {
+  margin: 0;
+  color: var(--color-t0);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.swarm-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.swarm-close:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.swarm-counts {
+  flex: none;
+  margin: 0;
+  padding: 0 20px 8px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  line-height: 18px;
+}
+
+.swarm-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0 12px 16px;
+  overflow: hidden auto;
+  list-style: none;
+}
+
+.swarm-list > li {
+  position: relative;
+  padding-left: calc(var(--in, 0) * 14px);
+}
+
+.swarm-list > [data-depth="1"] {
+  --in: 1;
+}
+
+.swarm-list > [data-depth="2"] {
+  --in: 2;
+}
+
+.swarm-list > [data-depth="3"] {
+  --in: 3;
+}
+
+.swarm-list > [data-depth="4"] {
+  --in: 4;
+}
+
+.swarm-list > [data-depth="5"] {
+  --in: 5;
+}
+
+.swarm-agent {
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px 6px 18px;
+}
+
+.swarm-agent:hover,
+.swarm-done:hover {
+  background: var(--color-faint);
+}
+
+.swarm-agent[aria-current="true"] {
+  background: var(--color-selected);
+}
+
+.swarm-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.swarm-name,
+.swarm-note,
+.swarm-under {
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-name {
+  color: var(--color-t0);
+  font-size: var(--text-sm);
+}
+
+.swarm-note,
+.swarm-under,
+.swarm-time {
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.swarm-agent[data-state="done"] .swarm-name {
+  color: var(--color-t1);
+}
+
+.swarm-agent[data-state="waiting"] .swarm-note {
+  color: var(--color-accent);
+}
+
+.swarm-agent[data-state="failed"] .swarm-note {
+  color: var(--color-err);
+}
+
+.swarm-time {
+  flex: none;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Beside the row, in the room left of its mark. */
+.swarm-fold {
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: calc(var(--in, 0) * 14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+}
+
+.swarm-fold:hover {
+  color: var(--color-t0);
+}
+
+.swarm-done {
+  gap: 12px;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.swarm-chevron {
+  flex: none;
+}
+
+.swarm-chevron[data-open] {
+  transform: rotate(90deg);
+}
+
+.swarm-button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.swarm-button b {
+  color: var(--color-t1);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-button:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.swarm-scrim {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: var(--color-bg);
+  opacity: 0.6;
+}
+
+/* No room beside the thread (window.tsx has the same width): it lies over it. */
+@media (max-width: 1099px) {
+  .swarm {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    max-width: calc(100vw - 40px);
+    box-shadow: 0 0 40px var(--color-bg);
+  }
+}
+
+/* Beside it the thread is narrow in a window that is not: as in base.css. */
+@media (max-width: 1500px) {
+  .window[data-agents] .topbar .hints span,
+  .window[data-agents] .topbar .agent-state {
+    display: none;
+  }
+
+  .window[data-agents] .topbar-end {
+    gap: 12px;
+  }
+}
+
+/* It has them all, and how each one is. */
+.window[data-agents] .topbar .waiting,
+.window[data-agents] .topbar .agent-n {
+  display: none;
+}
+
+/* The way through the agents is the sidebar's, one press away. */
+@media (max-width: 700px) {
+  .topbar .starter,
+  .topbar .starter + .slash,
+  .topbar .swarm-button ~ .hints,
+  .topbar .hints:has(~ .swarm-button) {
+    display: none;
+  }
+}
+
+@media (max-width: 440px) {
+  .topbar .waiting:has(~ .swarm-button) {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .swarm-agent[aria-current="true"] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}

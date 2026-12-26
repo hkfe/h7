@@ -16,7 +16,7 @@ use h7_core::backends::DEFAULT;
 use h7_core::swap::{
     HandoffTexts, SWAPPABLE, Swap, SwapError, SwapMemory, SwapTarget, SwappedThread,
 };
-use h7_core::{AllExtras, ChatExtras, Scope, Session, Snapshot, Transition};
+use h7_core::{AllExtras, ChatExtras, ChatSummary, Scope, Session, Snapshot, Transition};
 use h7_protocol::{ErrorCode, Event};
 
 use super::{Failure, Hub, Listed, Live, Log, carried_mode, now_ms, settle_deltas};
@@ -372,6 +372,7 @@ impl Hub {
     /// the place of Claude's.
     pub fn chats(&self, scope: &Scope) -> Vec<Listed> {
         let claude = self.core.chats(scope.clone());
+        self.catch_up(&claude);
         let (own, hidden) = self.own_threads();
         let own = self.own_rows(own, scope);
         let replaced: BTreeSet<&str> = own.iter().map(|(c, ..)| c.id.as_str()).collect();
@@ -386,6 +387,36 @@ impl Hub {
             listed.sort_by_key(|(_, e, _)| !e.pinned);
         }
         listed
+    }
+
+    /// The threads take over what became of their chats outside H7, in a
+    /// `claude` of the user's: the name it has there, and when it last
+    /// changed, for one that sleeps here.
+    fn catch_up(&self, listed: &[(ChatSummary, ChatExtras)]) {
+        let chats: BTreeMap<&str, _> = listed.iter().map(|c| (c.0.id.as_str(), c)).collect();
+        for (id, live) in self.state().sessions.iter_mut() {
+            let chat = (live.naming.chat_id.as_deref()).and_then(|id| chats.get(id));
+            // One that changed agent has a title of its own.
+            let Some((chat, _)) = chat.filter(|_| live.snapshot.swap.is_none()) else {
+                continue;
+            };
+            if let Some(given) = &chat.given {
+                // `listed` was read before this lock: a name the user gave
+                // since stays, and any but an automatic one.
+                if std::mem::take(&mut live.naming.automatic) {
+                    live.naming.name = None;
+                }
+                live.naming.claude_title = Some(given.clone());
+            }
+            let written = (chat.modified.duration_since(std::time::UNIX_EPOCH))
+                .map_or(0, |at| at.as_millis() as u64);
+            // `claude` writes a little after its turn is over.
+            let known = live.sent.since_ms.unwrap_or(0) + 60_000;
+            if live.snapshot.asleep() && written > known {
+                live.written_ms = Some(written);
+            }
+            super::update(id, live, None);
+        }
     }
 
     /// The threads [`Hub::own_chats`] lists, and the chats that are only a

@@ -57,16 +57,17 @@ function Facts(props: { agent: Agent }) {
   )
 }
 
-/** What the main chat asked of it, and how far it is. */
+/** What it was asked, by the main agent or the subagent that started it, and how far it is. */
 export function Brief(props: { app: App; id: string }) {
   const { session } = props.app
   const agents = read(session.watch, () => session.agents)
   const agent = createMemo(() => agents().find((a) => a.id === props.id))
   const task = read(session.watch, () => session.agentBrief(props.id))
+  const starter = read(session.watch, () => session.starterOf(props.id))
   return (
     <div class="brief">
       <b>
-        Task from h7
+        Task from {starter() ? oneLine(starter()!.name) : "h7"}
         <Show when={agent()}>{(a) => `, agent ${a().n} of ${agents().length}`}</Show>
       </b>
       <p>{straight(task() || agent()?.name || "")}</p>

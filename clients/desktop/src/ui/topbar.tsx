@@ -11,6 +11,7 @@ import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
 import { Backend, Key } from "./marks"
 import { agentState } from "./says"
+import { SwarmButton } from "./swarm"
 import { nowEvery, read } from "./watch"
 
 export interface BarProps {
@@ -19,6 +20,9 @@ export interface BarProps {
   openSide: () => void
   /** It shows. */
   side: boolean
+  /** The agents' sidebar (./swarm.tsx) shows. */
+  swarm: boolean
+  showSwarm: () => void
 }
 
 /** Only in a narrow window (style.css): the sidebar is always there in a wide one. */
@@ -39,6 +43,9 @@ export function TopBar(props: BarProps) {
       <SideButton open={props.openSide} shown={props.side} />
       <h1 class="title">{info() ? label(info()!) : "Home"}</h1>
       <Backend name={info() ? backendName(info()!) : ""} />
+      <span class="topbar-end">
+        <SwarmButton app={props.app} shown={props.swarm} show={props.showSwarm} />
+      </span>
     </header>
   )
 }
@@ -64,6 +71,7 @@ export function AgentBar(props: BarProps & { id: string }) {
   const info = read(session.watch, () => session.info)
   const agents = read(session.watch, () => session.agents)
   const agent = () => agents().find((a) => a.id === props.id)
+  const starter = read(session.watch, () => session.starterOf(props.id))
   const waiting = () => agents().filter((a) => a.state === "waiting").length
   const step = (by: 1 | -1) => {
     const other = beside(agents(), props.id, by)
@@ -79,6 +87,17 @@ export function AgentBar(props: BarProps & { id: string }) {
         <span>{info() ? label(info()!) : "Main chat"}</span>
       </button>
       <span class="slash">/</span>
+      {/* One in a swarm of another's: the way to that one. */}
+      <Show when={starter()}>
+        {(by) => (
+          <>
+            <button type="button" class="back starter" onClick={() => session.view(by().id)}>
+              <span>{oneLine(by().name) || "agent"}</span>
+            </button>
+            <span class="slash">/</span>
+          </>
+        )}
+      </Show>
       <h1 class="title">{oneLine(agent()?.name ?? "agent")}</h1>
       <Show when={agent()}>
         {(a) => (
@@ -107,6 +126,7 @@ export function AgentBar(props: BarProps & { id: string }) {
           <Key name="esc" />
           <span>back</span>
         </span>
+        <SwarmButton app={props.app} shown={props.swarm} show={props.showSwarm} />
       </span>
     </header>
   )

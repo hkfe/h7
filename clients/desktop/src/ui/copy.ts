@@ -4,7 +4,7 @@
 // the same text for blocks that are not drawn.
 
 import type { Agent } from "../protocol"
-import { agentOutcome, batchAtWork, callState, launched } from "../state/calls"
+import { agentOutcome, batchAtWork, callState, launched, targetOf } from "../state/calls"
 import type { Card } from "../state/cards"
 import type { Page } from "../state/page"
 import type { Tells } from "../state/tells"
@@ -354,7 +354,7 @@ export function textOf(blocks: readonly Block[], page: Page, around: Around = {}
 export function textUnseen(blocks: readonly Block[], page: Page, around: Around = {}): boolean {
   const unseen = (item: Item): boolean => {
     if (item.kind === "user") return false
-    if (isTool(item) && reveal(toolView(item.tool.name, item.tool.view).target).some((piece) => piece.escape)) return true
+    if (isTool(item) && reveal(targetOf(item.tool, around.agents?.find((a) => a.id === item.tool.id))).some((piece) => piece.escape)) return true
     // Most answers hold none, and need not be read as Markdown for it.
     if (item.kind === "assistant" && !hidesSome(clean(item.text))) return false
     return hidesSome(copied(itemNode(item, page, around)))
@@ -436,7 +436,7 @@ function toolNode(item: ItemOf<"tool">, page: Page, { agents, asked, now = Date.
     ...(result?.shown ? rowsShown(result.shown) : []),
     ...(result?.open && page.isOpen(item.key) ? rowsShown(result.open, limit) : []),
   ]
-  return div(lineNode(view.verb, view.target, end), div(...rows.map(rowNode)))
+  return div(lineNode(view.verb, targetOf(tool, agent), end), div(...rows.map(rowNode)))
 }
 
 function markdownNode(block: MdBlock): Node {

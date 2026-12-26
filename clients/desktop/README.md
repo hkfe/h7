@@ -61,6 +61,13 @@ them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title.
 
+While a thread's subagents work, a sidebar on the right lists them, each under
+the one that started it, with what it does and how it went; the agents of a
+workflow are there too. A press shows one's page in the chat's place, and
+"Main agent" is the way back. Many finished ones fold into one line. In a
+window narrower than 1,100 pixels it opens over the chat, with the button
+"Agents" in the top bar, which also brings it back once it was closed.
+
 | Key | What it does |
 | --- | --- |
 | `ctrl+r` | the list of stored chats |
@@ -74,6 +81,7 @@ name beside its title.
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
 | `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
 | `shift+F10`, the menu key | the menu: Copy, Copy link, Select all |
@@ -477,6 +485,33 @@ working stop then; what they did so far is kept.
 
 `~/.h7`, with the settings the terminal's `h7` uses too, always stays. On
 Windows, tick *Delete the application data* to remove the window's own data.
+
+### Try a branch on a Mac
+
+The app of a branch, built on your own Mac without waiting for CI. It needs
+Rust (rustup), Node.js and `xcode-select --install`:
+
+```
+git clone --branch desktop/agents-sidebar https://github.com/hkfe/h7 h7-desktop
+cd h7-desktop/clients/desktop
+npm ci
+npm run package
+open src-tauri/target/installers/*.dmg
+```
+
+Drag H7 to Applications. An installed H7 has a server of its own, which the
+app would use, without what the branch changed in `server/`. This opens the
+app with the server that came with it, in a home of its own beside `~/.h7`:
+
+```
+open -n --env H7_SERVER=/Applications/H7.app/Contents/MacOS/h7-server \
+  --env H7_HOME="$HOME/.h7-desktop-try" /Applications/H7.app
+```
+
+Claude Code's own chats show there too. For a newer state of the branch:
+`git pull`, then again from `npm ci`. Stop the old server before you open the
+new app: "h7-server" in Activity Monitor, the one whose open files are in
+`~/.h7-desktop-try`.
 
 ### Build them
 

@@ -18,7 +18,7 @@ export interface TaskList {
 }
 
 const STATUSES = new Set(["completed", "in_progress"])
-const MARKS: Record<Agent["state"], Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
+export const MARKS: Record<Agent["state"], Mark> = { running: "working", waiting: "needs", done: "done", failed: "failed" }
 
 export function taskList(todos: readonly Todo[], agents: readonly Agent[]): TaskList {
   const rows: TaskRow[] = []

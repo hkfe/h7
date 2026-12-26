@@ -356,6 +356,7 @@ impl ChatPort for HubChats {
         };
         Some(ChatRecord {
             id: chat_id.to_string(),
+            // With the one given in Claude Code: the user's as well.
             name: extras.name,
             named_by: extras.named_by,
             pinned: extras.pinned,

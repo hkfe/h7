@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
@@ -18,6 +18,8 @@ pub struct ChatSummary {
     /// Claude's session id (the file name).
     pub id: String,
     pub title: String,
+    /// The name the user gave it in Claude Code (`/rename`); its title then.
+    pub given: Option<String>,
     /// The folder the chat ran in, from its first user message.
     pub cwd: Option<PathBuf>,
     /// When the file last changed.
@@ -79,17 +81,68 @@ fn chat_file(claude_dir: &Path, id: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
-/// The folder chat `id` ran in and when its file last changed, as
-/// [`find_chat`] gives them. Without its title: a title may come anywhere
-/// in the file, so `find_chat` reads all of a chat that changed, and this
-/// only its start, however long the chat is.
-pub fn chat_place(claude_dir: &Path, id: &str) -> Option<(Option<PathBuf>, SystemTime)> {
+/// What [`find_chat`] gives, but titled by its id: its title may come
+/// anywhere in the file, so `find_chat` reads all of a chat that changed,
+/// and this only its start and what was added since it last looked.
+pub fn chat_place(claude_dir: &Path, id: &str) -> Option<ChatSummary> {
     let path = chat_file(claude_dir, id)?;
     let modified = fs::metadata(&path).ok()?.modified().ok()?;
-    Some((
-        read_folder(BufReader::new(File::open(&path).ok()?)),
+    Some(ChatSummary {
+        id: id.to_string(),
+        title: id.to_string(),
+        given: given_name(&path),
+        cwd: read_folder(BufReader::new(File::open(&path).ok()?)),
         modified,
-    ))
+        path,
+        here: false,
+    })
+}
+
+/// How far a chat file was read for [`given_name`], and the name so far.
+type Given = (u64, Option<String>);
+
+/// The name the user gave the chat in Claude Code (`/rename`). A chat file
+/// only grows, so each part is read once; one that got shorter is read
+/// again.
+fn given_name(path: &Path) -> Option<String> {
+    static READ: OnceLock<Mutex<HashMap<PathBuf, Given>>> = OnceLock::new();
+    let read = || {
+        let read = READ.get_or_init(Default::default);
+        read.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    let was = read().get(path).cloned().unwrap_or_default();
+    let mut file = File::open(path).ok()?;
+    let long = file.metadata().ok()?.len();
+    let was = if was.0 > long { Given::default() } else { was };
+    file.seek(io::SeekFrom::Start(was.0)).ok()?;
+    let now = given_since(BufReader::new(file), was);
+    let given = now.1.clone();
+    read().insert(path.to_path_buf(), now);
+    given
+}
+
+/// Reads on from `at`. A line still being written is left for next time.
+fn given_since(mut reader: impl BufRead, (mut at, mut given): Given) -> Given {
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line).unwrap_or(0);
+        if line.last() != Some(&b'\n') {
+            return (at, given);
+        }
+        at += read as u64;
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        if text.contains("\"custom-title\"") {
+            let mut titles = Titles {
+                custom: given.take(),
+                ..Titles::default()
+            };
+            titles.read(text.trim_end(), &mut None);
+            given = titles.custom.as_deref().map(one_line);
+        }
+    }
 }
 
 /// The folder a chat ran in: read up to its first user message.
@@ -159,14 +212,15 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
             read
         }
     };
-    let (title, cwd) = match titled {
+    let (title, given, cwd) = match titled {
         Some(titled) => titled,
-        None if untitled => (id.clone(), None),
+        None if untitled => (id.clone(), None, None),
         None => return None,
     };
     Some(ChatSummary {
         id,
         title,
+        given,
         cwd,
         modified,
         path: path.to_path_buf(),
@@ -174,9 +228,9 @@ fn summarize(path: &Path, here: bool, untitled: bool) -> Option<ChatSummary> {
     })
 }
 
-/// A chat file's title and folder; `None` inside when it has no user
+/// A chat file's title, the name the user gave it and its folder; `None` inside when it has no user
 /// message. `None` outside when it cannot be opened.
-type Titled = Option<(String, Option<PathBuf>)>;
+type Titled = Option<(String, Option<String>, Option<PathBuf>)>;
 
 /// When a file was last changed and how long it was.
 type Stamp = (SystemTime, u64);
@@ -212,7 +266,8 @@ fn read_title(path: &Path, id: &str) -> Option<Titled> {
     let _ = each_line(BufReader::new(File::open(path).ok()?), |line| {
         titles.read(line, &mut cwd);
     });
-    Some(titles.best(id).map(|title| (title, cwd)))
+    let given = titles.custom.as_deref().map(one_line);
+    Some(titles.best(id).map(|title| (title, given, cwd)))
 }
 
 /// Title candidates, best first: a name the user gave (`/rename`), Claude
@@ -356,5 +411,27 @@ mod tests {
         let folder = read_folder(BufReader::new(Counted(chat.as_bytes(), &read)));
         assert_eq!(folder, Some(PathBuf::from("/work")));
         assert!(read.get() < 64 * 1024, "{} of {}", read.get(), chat.len());
+    }
+
+    #[test]
+    fn a_given_name_is_read_as_the_file_grows() {
+        let name = |n: &str| format!("{{\"type\":\"custom-title\",\"customTitle\":\"{n}\"}}\n");
+        let said = "{\"type\":\"user\",\"message\":{\"content\":\"a \\\"custom-title\\\"\"}}\n";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.jsonl");
+        fs::write(&path, said).unwrap();
+        assert_eq!(given_name(&path), None);
+        let one = format!("{said}{}{said}", name("One"));
+        fs::write(&path, &one).unwrap();
+        assert_eq!(given_name(&path).as_deref(), Some("One"));
+        // A line cut in the middle counts once it is whole.
+        let two = name("Two");
+        fs::write(&path, format!("{one}{}", &two[..20])).unwrap();
+        assert_eq!(given_name(&path).as_deref(), Some("One"));
+        fs::write(&path, format!("{one}{two}")).unwrap();
+        assert_eq!(given_name(&path).as_deref(), Some("Two"));
+        // Shorter than what was read: another file now.
+        fs::write(&path, said).unwrap();
+        assert_eq!(given_name(&path), None);
     }
 }
