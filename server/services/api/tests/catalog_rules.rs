@@ -1,11 +1,13 @@
 //! The catalog Option rules: what the server may publish, and how a
-//! client's requested values resolve against the published options.
+//! thread's option picks resolve against a model's options.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::BTreeMap;
 
-use h7_services_api::catalog_rules::{OptionFault, check_option, check_options, resolve_selection};
+use h7_services_api::catalog_rules::{
+    OptionFault, Place, check_option, partition_options, resolve_selection,
+};
 use h7_services_api::errors::CatalogError;
 use h7_services_api::pb::catalog::{Choice, Option as CatalogOption, OptionKind};
 
@@ -55,6 +57,14 @@ fn note() -> CatalogOption {
     option("note", OptionKind::Text)
 }
 
+fn disabled(o: CatalogOption) -> CatalogOption {
+    CatalogOption {
+        enabled: false,
+        reason: Some("this model has no effort levels".into()),
+        ..o
+    }
+}
+
 fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -64,20 +74,26 @@ fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 #[test]
 fn a_well_formed_option_of_every_kind_is_accepted() {
-    let disabled = CatalogOption {
-        enabled: false,
-        reason: Some("this model has no effort levels".into()),
-        ..effort()
-    };
-    for o in [effort(), fast(), budget(), note(), disabled] {
-        assert_eq!(check_option(&o), Ok(()), "{}", o.id);
+    for source in ["builtin", "plugin:notes", "provider:codex"] {
+        for o in [effort(), fast(), budget(), note(), disabled(effort())] {
+            let o = CatalogOption {
+                source: source.into(),
+                ..o
+            };
+            assert_eq!(check_option(&o, Place::Model), Ok(()), "{} {source}", o.id);
+        }
     }
 }
 
 #[test]
 fn an_option_without_an_id_or_label_is_refused() {
     let cases = [
-        (option("", OptionKind::Text), OptionFault::EmptyId),
+        (
+            option("", OptionKind::Text),
+            OptionFault::EmptyId {
+                offered_by: "builtin".into(),
+            },
+        ),
         (
             CatalogOption {
                 label: String::new(),
@@ -87,7 +103,25 @@ fn an_option_without_an_id_or_label_is_refused() {
         ),
     ];
     for (o, fault) in cases {
-        assert_eq!(check_option(&o), Err(fault));
+        assert_eq!(check_option(&o, Place::Settings), Err(fault));
+    }
+}
+
+#[test]
+fn an_option_whose_source_is_not_builtin_plugin_or_provider_is_refused() {
+    for source in ["", "plugin:", "provider:", "skill:claude", "Builtin", "x"] {
+        let o = CatalogOption {
+            source: source.into(),
+            ..note()
+        };
+        assert_eq!(
+            check_option(&o, Place::Settings),
+            Err(OptionFault::BadSource {
+                id: "note".into(),
+                offered_by: source.into(),
+            }),
+            "{source:?}"
+        );
     }
 }
 
@@ -100,8 +134,23 @@ fn a_disabled_option_without_a_reason_is_refused() {
             ..note()
         };
         assert_eq!(
-            check_option(&o),
+            check_option(&o, Place::Settings),
             Err(OptionFault::DisabledWithoutReason { id: "note".into() })
+        );
+    }
+}
+
+#[test]
+fn an_enabled_option_with_a_reason_is_refused() {
+    for reason in ["", "why"] {
+        let o = CatalogOption {
+            reason: Some(reason.into()),
+            ..note()
+        };
+        assert_eq!(
+            check_option(&o, Place::Settings),
+            Err(OptionFault::ReasonWhileEnabled { id: "note".into() }),
+            "{reason:?}"
         );
     }
 }
@@ -111,7 +160,7 @@ fn an_option_of_no_known_kind_is_refused() {
     for kind in [OptionKind::Unspecified as i32, 99] {
         let o = CatalogOption { kind, ..note() };
         assert_eq!(
-            check_option(&o),
+            check_option(&o, Place::Settings),
             Err(OptionFault::UnknownKind { id: "note".into() })
         );
     }
@@ -125,11 +174,26 @@ fn a_choice_option_with_no_choices_is_refused() {
         ..effort()
     };
     assert_eq!(
-        check_option(&o),
+        check_option(&o, Place::Settings),
         Err(OptionFault::NoChoices {
             id: "effort".into()
         })
     );
+}
+
+#[test]
+fn an_option_that_is_not_a_choice_but_lists_choices_is_refused() {
+    for base in [fast(), budget(), note()] {
+        let o = CatalogOption {
+            choices: vec![choice("a")],
+            ..base
+        };
+        let id = o.id.clone();
+        assert_eq!(
+            check_option(&o, Place::Settings),
+            Err(OptionFault::ChoicesOnOtherKind { id })
+        );
+    }
 }
 
 #[test]
@@ -140,7 +204,7 @@ fn a_choice_option_offering_a_value_twice_is_refused() {
         ..effort()
     };
     assert_eq!(
-        check_option(&o),
+        check_option(&o, Place::Settings),
         Err(OptionFault::DuplicateChoice {
             id: "effort".into(),
             value: "low".into(),
@@ -173,7 +237,7 @@ fn a_value_or_default_its_kind_does_not_allow_is_refused() {
         }
         let id = o.id.clone();
         assert_eq!(
-            check_option(&o),
+            check_option(&o, Place::Settings),
             Err(OptionFault::BadValue {
                 id,
                 field,
@@ -201,72 +265,143 @@ fn values_each_kind_allows_are_accepted() {
             value: Some(good.into()),
             ..base
         };
-        assert_eq!(check_option(&o), Ok(()), "{} {good:?}", o.id);
+        assert_eq!(
+            check_option(&o, Place::Settings),
+            Ok(()),
+            "{} {good:?}",
+            o.id
+        );
     }
 }
 
 #[test]
-fn a_list_with_two_options_sharing_an_id_is_refused() {
-    let list = [effort(), fast(), effort()];
+fn a_model_option_with_a_value_is_refused() {
+    let o = CatalogOption {
+        value: Some("high".into()),
+        ..effort()
+    };
     assert_eq!(
-        check_options(&list),
-        Err(OptionFault::DuplicateId {
+        check_option(&o, Place::Model),
+        Err(OptionFault::ValueOnModel {
             id: "effort".into()
         })
     );
 }
 
 #[test]
-fn a_list_with_a_malformed_option_is_refused() {
-    let list = [effort(), option("", OptionKind::Text)];
-    assert_eq!(check_options(&list), Err(OptionFault::EmptyId));
-}
-
-#[test]
-fn a_fault_maps_to_the_catalog_bad_value_error() {
-    let fault = OptionFault::DisabledWithoutReason { id: "note".into() };
-    let err = CatalogError::from(fault.clone());
-    assert_eq!(err.code(), "h7/catalog_bad_value");
-    assert!(
-        err.to_string().contains(&fault.to_string()),
-        "the fault's wording is the cause: {err}"
+fn a_list_keeps_its_good_options_and_reports_each_one_left_out() {
+    let bad = CatalogOption {
+        source: "plugin:broken".into(),
+        ..option("", OptionKind::Text)
+    };
+    let second_effort = CatalogOption {
+        label: "another effort".into(),
+        ..effort()
+    };
+    let (kept, faults) = partition_options(
+        vec![effort(), bad, fast(), second_effort, budget()],
+        Place::Settings,
+    );
+    let ids: Vec<&str> = kept.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(ids, ["effort", "fast", "budget"]);
+    assert_eq!(
+        kept[0].label, "effort label",
+        "the first of two ids is kept"
+    );
+    assert_eq!(
+        faults,
+        [
+            OptionFault::EmptyId {
+                offered_by: "plugin:broken".into()
+            },
+            OptionFault::DuplicateId {
+                id: "effort".into()
+            },
+        ]
     );
 }
 
 #[test]
-fn a_selection_fills_every_unrequested_option_with_its_default() {
-    let options = [effort(), fast(), budget(), note()];
-    let got = resolve_selection(&options, &map(&[("effort", "high")])).unwrap();
+fn a_malformed_option_does_not_take_its_id_from_a_later_good_one() {
+    let bad = CatalogOption {
+        default: Some("max".into()),
+        ..effort()
+    };
+    let (kept, faults) = partition_options(vec![bad, effort()], Place::Settings);
+    assert_eq!(kept, [effort()]);
+    assert_eq!(faults.len(), 1);
+}
+
+#[test]
+fn a_selection_keeps_the_current_picks_it_does_not_change() {
+    let options = [effort(), fast(), budget()];
+    let current = map(&[("effort", "low"), ("fast", "true")]);
+    let got = resolve_selection(&options, &current, &map(&[("budget", "3")])).unwrap();
     assert_eq!(
         got,
-        map(&[("effort", "high"), ("fast", "false"), ("budget", "10")])
+        map(&[("effort", "low"), ("fast", "true"), ("budget", "3")])
     );
 }
 
 #[test]
-fn a_selection_falls_back_to_the_current_value_when_there_is_no_default() {
-    let options = [CatalogOption {
-        value: Some("draft".into()),
-        ..note()
-    }];
-    let got = resolve_selection(&options, &BTreeMap::new()).unwrap();
-    assert_eq!(got, map(&[("note", "draft")]));
+fn a_requested_value_replaces_the_current_pick() {
+    let got = resolve_selection(
+        &[effort()],
+        &map(&[("effort", "low")]),
+        &map(&[("effort", "high")]),
+    )
+    .unwrap();
+    assert_eq!(got, map(&[("effort", "high")]));
+}
+
+#[test]
+fn an_empty_requested_value_clears_the_pick_for_every_kind() {
+    let options = [effort(), fast(), budget(), note()];
+    let current = map(&[
+        ("effort", "low"),
+        ("fast", "true"),
+        ("budget", "3"),
+        ("note", "draft"),
+    ]);
+    for id in ["effort", "fast", "budget", "note"] {
+        let got = resolve_selection(&options, &current, &map(&[(id, "")])).unwrap();
+        assert!(!got.contains_key(id), "{id} is cleared: {got:?}");
+        assert_eq!(got.len(), 3, "{id}: the other picks stay");
+    }
+}
+
+#[test]
+fn a_selection_never_writes_defaults() {
+    let options = [effort(), fast(), budget(), note()];
+    let got = resolve_selection(&options, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+    assert_eq!(got, BTreeMap::new());
+}
+
+#[test]
+fn a_current_pick_the_model_no_longer_takes_is_dropped() {
+    let options = [effort(), fast()];
+    let current = map(&[("effort", "max"), ("fast", "true"), ("mode", "plan")]);
+    let got = resolve_selection(&options, &current, &BTreeMap::new()).unwrap();
+    assert_eq!(got, map(&[("fast", "true")]));
 }
 
 #[test]
 fn a_selection_refuses_an_unknown_option() {
-    let err = resolve_selection(&[effort()], &map(&[("mode", "plan")])).unwrap_err();
-    assert_eq!(
-        err,
-        CatalogError::CatalogUnknownOption { id: "mode".into() }
-    );
+    for value in ["plan", ""] {
+        let err =
+            resolve_selection(&[effort()], &BTreeMap::new(), &map(&[("mode", value)])).unwrap_err();
+        assert_eq!(
+            err,
+            CatalogError::CatalogUnknownOption { id: "mode".into() }
+        );
+    }
 }
 
 #[test]
 fn a_selection_refuses_a_value_the_option_does_not_allow() {
     let options = [effort(), fast(), budget()];
     for (id, bad) in [("effort", "max"), ("fast", "1"), ("budget", "lots")] {
-        let err = resolve_selection(&options, &map(&[(id, bad)])).unwrap_err();
+        let err = resolve_selection(&options, &BTreeMap::new(), &map(&[(id, bad)])).unwrap_err();
         assert_eq!(
             err,
             CatalogError::CatalogBadValue {
@@ -279,17 +414,16 @@ fn a_selection_refuses_a_value_the_option_does_not_allow() {
 
 #[test]
 fn a_selection_refuses_a_disabled_option_with_its_reason() {
-    let options = [CatalogOption {
-        enabled: false,
-        reason: Some("this model has no effort levels".into()),
-        ..effort()
-    }];
-    let err = resolve_selection(&options, &map(&[("effort", "low")])).unwrap_err();
-    assert_eq!(
-        err,
-        CatalogError::CatalogDisabled {
-            id: "effort".into(),
-            reason: "this model has no effort levels".into(),
-        }
-    );
+    let options = [disabled(effort())];
+    for value in ["low", ""] {
+        let err =
+            resolve_selection(&options, &BTreeMap::new(), &map(&[("effort", value)])).unwrap_err();
+        assert_eq!(
+            err,
+            CatalogError::CatalogDisabled {
+                id: "effort".into(),
+                reason: "this model has no effort levels".into(),
+            }
+        );
+    }
 }
