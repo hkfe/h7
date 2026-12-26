@@ -194,6 +194,30 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "rename one in the schema and regenerate",
         doc: "Every error code is declared once across H7 and its schemas.",
     },
+    // Plan 10 (plugins). h7/plugin_unknown is also in Task 15's rows and
+    // Task 9's schema: keep one when they merge.
+    ErrorSpec {
+        code: Code::new("h7/plugin_unknown"),
+        title: "No plugin has that name",
+        next: "/plugin list shows the plugins",
+        doc: "The plugin named is not installed, or (for an install or update) not in the \
+              plugin registry.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/manifest_invalid"),
+        title: "A plugin's plugin.toml cannot be read",
+        next: "fix plugin.toml, then /plugin reload <name>",
+        doc: "H7 reads every plugin's plugin.toml at start. This one does not parse, misses a \
+              field it needs, or conflicts with another plugin, so the plugin is listed as \
+              broken and does not run. The other plugins still start.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/needs_migrate"),
+        title: "A plugin is written for an older H7",
+        next: "run h7 plugin migrate, then /plugin reload <name>",
+        doc: "The plugin's plugin.toml uses a schema below 3. H7 0.6 runs schema 3 plugins only; \
+              h7 plugin migrate rewrites the manifest.",
+    },
     // The backend runtime's codes (h7_backend_runtime::codes, Plan 6B).
     ErrorSpec {
         code: Code::new("h7/backend_spawn_failed"),
