@@ -354,11 +354,14 @@ adding one, push or use *Re-run all jobs*.
 *Upgrade smoke* (`.github/workflows/upgrade.yml`) installs the last
 release before the source-tree move (`v0.2.1`) from source on Linux,
 Windows and macOS, runs `h7 update` to the pull request's commit, and
-checks that the new build is clean and up to date. It runs on pull
-requests that change `scripts/build*`, `tools/h7up/`, `install.py`,
-`.gitignore`, `Cargo.toml` or the TUI's `package.json`, and from
-*Run workflow* with another `from` tag. It is not required and not part
-of `ci`: if your change touches those paths, check that it is green.
+checks that the new build is clean and up to date. It is a release-layer
+check: it runs on pull requests into `staging` or `master` that change
+`scripts/build*`, `tools/h7up/`, `install.py`, `.gitignore`, `Cargo.toml`
+or the TUI's `package.json` (a version bump touches `Cargo.toml`, so every
+release pull request runs it), and from *Run workflow* with another
+`from` tag. Pull requests into other branches, `core-0.6` included, do
+not start it: use *Run workflow* on your branch if your change touches
+those paths. It is not required and not part of `ci`.
 
 *Parity* (`.github/workflows/parity.yml`) runs on every change, and its
 `parity` check is required next to `ci` on branches that hold it
