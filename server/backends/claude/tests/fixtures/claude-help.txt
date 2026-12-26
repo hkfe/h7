@@ -1,0 +1,12 @@
+Usage: claude [options] [command] [prompt]
+
+Options:
+  -p, --print                       Print response and exit (useful for pipes)
+  --output-format <format>          Output format (only works with --print): "text", "json", or "stream-json"
+  --input-format <format>           Input format (only works with --print): "text" or "stream-json"
+  --include-partial-messages        Include partial message chunks as they arrive
+  --forward-subagent-text           Forward subagent text messages in stream-json output
+  -r, --resume [value]              Resume a conversation by session ID
+  --fork-session                    When resuming, create a new session ID instead of reusing the original
+  --resume-session-at <message id>  When resuming, only include messages up to this message
+  -h, --help                        Display help for command
