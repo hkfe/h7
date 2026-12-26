@@ -173,3 +173,182 @@ fn same_derivers_in_the_same_order_have_the_same_rules() {
     y.add(Arc::new(Spawn));
     assert_eq!(x.rules(), y.rules());
 }
+
+#[test]
+fn add_keeps_the_kind_of_the_current_value() {
+    let mut tree = Stub::default();
+    let t = a("h7://you/laptop/thread/1");
+    tree.0.insert((t.clone(), "at".into()), Value::Time(10));
+    tree.0.insert((t.clone(), "cost".into()), Value::F64(1.5));
+    tree.0
+        .insert((t.clone(), "delta".into()), Value::I64(i64::MAX - 1));
+    let mut tx = Tx::new(&tree);
+    tx.add(&t, "at", 5);
+    tx.add(&t, "cost", 1);
+    tx.add(&t, "delta", 5);
+    assert_eq!(tx.get(&t, "at"), Some(Value::Time(15)), "time stays time");
+    assert_eq!(
+        tx.get(&t, "cost"),
+        Some(Value::F64(2.5)),
+        "f64 adds as float"
+    );
+    assert_eq!(
+        tx.get(&t, "delta"),
+        Some(Value::I64(i64::MAX)),
+        "i64 saturates"
+    );
+    tx.add(&t, "at", -100);
+    assert_eq!(
+        tx.get(&t, "at"),
+        Some(Value::Time(0)),
+        "time clamps at zero"
+    );
+    tx.add(&t, "fresh", -3);
+    assert_eq!(
+        tx.get(&t, "fresh"),
+        Some(Value::U64(0)),
+        "an absent property starts a u64 counter"
+    );
+}
+
+struct Twice;
+impl Deriver for Twice {
+    fn kinds(&self) -> &'static [&'static str] {
+        &["usage", "usage"]
+    }
+    fn rules(&self) -> u32 {
+        1
+    }
+    fn name(&self) -> &'static str {
+        "twice"
+    }
+    fn derive(&self, thread: &Address, _: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        tx.add(thread, "tokens", 1);
+        Ok(())
+    }
+}
+
+#[test]
+fn a_kind_listed_twice_runs_the_deriver_once() {
+    let tree = Stub::default();
+    let mut d = Derivers::new();
+    d.add(Arc::new(Twice));
+    let t = a("h7://you/laptop/thread/1");
+    let ops = d.derive(&tree, &t, &entry(1, "usage", b"")).unwrap();
+    assert_eq!(ops.len(), 1, "no double count: {ops:?}");
+}
+
+/// Same name and rules number, different kinds.
+struct Kinds(&'static [&'static str]);
+impl Deriver for Kinds {
+    fn kinds(&self) -> &'static [&'static str] {
+        self.0
+    }
+    fn rules(&self) -> u32 {
+        1
+    }
+    fn name(&self) -> &'static str {
+        "kinds"
+    }
+    fn derive(&self, _: &Address, _: &LogEntry, _: &mut Tx<'_>) -> Result<(), DeriveError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn rules_change_when_a_deriver_handles_another_kind() {
+    let rules = |k: &'static [&'static str]| {
+        let mut d = Derivers::new();
+        d.add(Arc::new(Kinds(k)));
+        d.rules()
+    };
+    assert_eq!(rules(&["usage"]), rules(&["usage"]));
+    assert_ne!(rules(&["usage"]), rules(&["usage", "spawn"]));
+    assert_ne!(rules(&["ab"]), rules(&["a", "b"]));
+}
+
+struct Seen;
+impl Deriver for Seen {
+    fn kinds(&self) -> &'static [&'static str] {
+        &["usage"]
+    }
+    fn rules(&self) -> u32 {
+        2
+    }
+    fn name(&self) -> &'static str {
+        "seen"
+    }
+    fn derive(&self, thread: &Address, _: &LogEntry, tx: &mut Tx<'_>) -> Result<(), DeriveError> {
+        tx.set(thread, "seen", true);
+        Ok(())
+    }
+}
+
+#[test]
+fn derivers_run_in_the_order_added() {
+    let tree = Stub::default();
+    let t = a("h7://you/laptop/thread/1");
+    let e = entry(1, "usage", &7i64.to_le_bytes());
+    let mut fwd = Derivers::new();
+    fwd.add(Arc::new(Tokens));
+    fwd.add(Arc::new(Seen));
+    let mut rev = Derivers::new();
+    rev.add(Arc::new(Seen));
+    rev.add(Arc::new(Tokens));
+    let seen = Op::Set {
+        addr: t.clone(),
+        prop: "seen".into(),
+        value: Value::Bool(true),
+    };
+    let f = fwd.derive(&tree, &t, &e).unwrap();
+    let r = rev.derive(&tree, &t, &e).unwrap();
+    assert_eq!(f.len(), 3);
+    assert_eq!(f.last(), Some(&seen), "Seen runs after Tokens: {f:?}");
+    assert_eq!(r.first(), Some(&seen), "Seen runs before Tokens: {r:?}");
+    assert_ne!(fwd.rules(), rev.rules(), "order is part of the rules");
+}
+
+#[test]
+fn a_failing_deriver_drops_every_op_for_the_entry() {
+    let tree = Stub::default();
+    let mut d = Derivers::new();
+    d.add(Arc::new(Seen));
+    d.add(Arc::new(Tokens));
+    let t = a("h7://you/laptop/thread/1");
+    assert!(matches!(
+        d.derive(&tree, &t, &entry(1, "usage", b"short")),
+        Err(DeriveError::Payload { .. })
+    ));
+}
+
+#[test]
+fn tx_get_handles_null_and_ancestor_removal() {
+    let mut tree = Stub::default();
+    let t = a("h7://you/laptop/thread/1");
+    let agent = a("h7://you/laptop/thread/1/agent/7");
+    tree.0.insert((t.clone(), "status".into()), Value::Null);
+    tree.0
+        .insert((agent.clone(), "status".into()), Value::from("running"));
+    let mut tx = Tx::new(&tree);
+    assert_eq!(
+        tx.get(&t, "status"),
+        None,
+        "a null in the tree reads as absent"
+    );
+    tx.set(&t, "status", "idle");
+    tx.set(&t, "status", Value::Null);
+    assert_eq!(tx.get(&t, "status"), None, "setting null reads as absent");
+    assert_eq!(tx.get(&agent, "status"), Some(Value::from("running")));
+    tx.remove(&t);
+    assert_eq!(
+        tx.get(&agent, "status"),
+        None,
+        "removing an ancestor hides a descendant"
+    );
+    tx.set(&agent, "status", "done");
+    assert_eq!(
+        tx.get(&agent, "status"),
+        Some(Value::from("done")),
+        "a set after the remove is seen"
+    );
+}

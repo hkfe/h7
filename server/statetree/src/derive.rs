@@ -31,19 +31,27 @@ pub struct Tx<'a> {
     ops: Vec<Op>,
 }
 
-/// `cur + n` as the tree stores it: i64 stays i64 (saturating); anything
-/// else becomes u64, clamped at zero.
+/// `cur + n` as the tree stores it. The current value keeps its kind: i64
+/// saturates, f64 adds as a float, time and u64 saturate and clamp at zero.
+/// An absent (or non-numeric) value starts a u64 counter at zero, so `add`
+/// only initialises u64 properties; set an i64, f64 or time property before
+/// adding to it.
 pub(crate) fn add_value(cur: Option<&Value>, n: i64) -> Value {
     match cur {
         Some(Value::I64(v)) => Value::I64(v.saturating_add(n)),
-        other => {
-            let base = other.and_then(Value::as_u64).unwrap_or(0);
-            if n >= 0 {
-                Value::U64(base.saturating_add(n.unsigned_abs()))
-            } else {
-                Value::U64(base.saturating_sub(n.unsigned_abs()))
-            }
-        }
+        // An f64 property counts in floats; i64 to f64 is the intended widening.
+        Some(Value::F64(v)) => Value::F64(v + n as f64),
+        Some(Value::Time(v)) => Value::Time(add_u64(*v, n)),
+        Some(Value::U64(v)) => Value::U64(add_u64(*v, n)),
+        _ => Value::U64(add_u64(0, n)),
+    }
+}
+
+fn add_u64(base: u64, n: i64) -> u64 {
+    if n >= 0 {
+        base.saturating_add(n.unsigned_abs())
+    } else {
+        base.saturating_sub(n.unsigned_abs())
     }
 }
 
@@ -55,6 +63,9 @@ impl<'a> Tx<'a> {
         }
     }
 
+    /// The value with this transaction's pending ops applied. Scans every
+    /// pending op, so a deriver that reads after each of many writes is
+    /// quadratic in its op count; fine for a handful of ops per entry.
     pub fn get(&self, addr: &Address, prop: &str) -> Option<Value> {
         let mut cur = self.read.get(addr, prop).filter(|v| !v.is_null()).cloned();
         for op in &self.ops {
@@ -86,6 +97,8 @@ impl<'a> Tx<'a> {
         });
     }
 
+    /// Adds `n` to a numeric property, keeping its kind (see `add_value`). An
+    /// absent property starts as a u64 counter at zero.
     pub fn add(&mut self, addr: &Address, prop: &str, n: i64) {
         self.ops.push(Op::Add {
             addr: addr.clone(),
@@ -120,6 +133,11 @@ pub trait Deriver: Send + Sync + 'static {
     fn rules(&self) -> u32;
     /// Mixed into `Derivers::rules`, so swapping one deriver for another with
     /// the same `rules()` number still invalidates old marks (review M2).
+    ///
+    /// Override this with a fixed string. The default is
+    /// `std::any::type_name`, which may change with the compiler version or
+    /// when the type moves module; a change discards the checkpoint and every
+    /// client mark, forcing a full rebuild at startup.
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
     }
@@ -142,18 +160,26 @@ impl Derivers {
         Derivers::default()
     }
 
+    /// Registers a deriver for each of its kinds. Its name, rules number and
+    /// kinds all feed `rules()`, so handling a new kind invalidates old marks
+    /// too. A kind listed twice in `kinds()` still runs the deriver once.
     pub fn add(&mut self, d: Arc<dyn Deriver>) {
-        let name = d.name().bytes().fold(0x811c_9dc5u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-        });
+        let mut h = fnv(0x811c_9dc5, d.name().as_bytes());
+        for kind in d.kinds() {
+            // A separator, so ["ab"] and ["a", "b"] hash differently.
+            h = fnv(fnv(h, &[0xff]), kind.as_bytes());
+        }
         self.rules = self
             .rules
             .wrapping_mul(31)
             .wrapping_add(d.rules())
-            .wrapping_add(name)
+            .wrapping_add(h)
             .wrapping_add(1);
-        for kind in d.kinds() {
-            self.by_kind.entry(*kind).or_default().push(d.clone());
+        let kinds = d.kinds();
+        for (i, kind) in kinds.iter().enumerate() {
+            if !kinds.get(..i).is_some_and(|seen| seen.contains(kind)) {
+                self.by_kind.entry(*kind).or_default().push(d.clone());
+            }
         }
     }
 
@@ -165,6 +191,9 @@ impl Derivers {
         self.by_kind.contains_key(kind)
     }
 
+    /// Runs every deriver for the entry's kind, in the order added. All or
+    /// nothing per entry: if any deriver fails, the ops of the others for this
+    /// entry are dropped too and the error is returned.
     pub fn derive(
         &self,
         read: &dyn TreeRead,
@@ -180,6 +209,12 @@ impl Derivers {
         }
         Ok(tx.into_ops())
     }
+}
+
+fn fnv(h: u32, bytes: &[u8]) -> u32 {
+    bytes
+        .iter()
+        .fold(h, |h, b| (h ^ u32::from(*b)).wrapping_mul(0x0100_0193))
 }
 
 pub fn child(parent: &Address, kind: &str, id: &str) -> Result<Address, DeriveError> {
