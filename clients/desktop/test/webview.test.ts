@@ -339,6 +339,20 @@ if (process.platform === "darwin") {
       expect(await width(".md > p")).toBeLessThanOrEqual(600)
     })
 
+    test("a plugin's words after a thought look as the thought does", async () => {
+      const { get } = await open("thread=tools", 1440, 900)
+      const fonts = await get<string[]>(`(() => {
+        const line = document.createElement("div")
+        line.className = "thought-line"
+        line.innerHTML = '<span>Thought for 1s</span><span class="decor-label">· the tests</span>'
+        document.querySelector(".transcript").append(line)
+        const fonts = [...line.children].map((e) => getComputedStyle(e)).map((s) => s.fontFamily + s.fontSize)
+        line.remove()
+        return fonts
+      })()`)
+      expect(fonts[1]).toBe(fonts[0]!)
+    })
+
     test("a tool, a message and a line of an answer are as high as they were guessed", async () => {
       const { get } = await open("thread=long", 1440, 900)
       const drawn = await get<{ height: number; block: Block }[]>(`(() => {
