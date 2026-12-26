@@ -124,8 +124,10 @@ const HUGE_PREFIX: &[u8] = &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf
 #[test]
 fn frame_size_limit_is_inclusive_in_codec_and_read_frame() {
     // (max, input, the refused length; None when the frame passes)
-    let rows: [(usize, Input, Option<u64>); 6] = [
+    let rows: [(usize, Input, Option<u64>); 7] = [
         (4, Input::Body(4), None),
+        // Bigger than one reservation: the body must arrive whole.
+        (1 << 20, Input::Body(RESERVE_AHEAD * 2 + 1), None),
         (4, Input::Body(5), Some(5)),
         (0, Input::Body(0), None),
         (0, Input::Body(1), Some(1)),
@@ -161,22 +163,47 @@ fn frame_size_limit_is_inclusive_in_codec_and_read_frame() {
     }
 }
 
+/// Gives its bytes, then end of input, and records the largest buffer a
+/// caller handed it: what `read_frame` set aside for one read.
+struct AskRecorder<'a> {
+    data: &'a [u8],
+    max_ask: usize,
+}
+
+impl Read for AskRecorder<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.max_ask = self.max_ask.max(buf.len());
+        Read::read(&mut self.data, buf)
+    }
+}
+
 /// A length prefix alone never makes a reader allocate more than 64 KiB
 /// ahead of the bytes that arrived, whatever the frame limit.
 #[test]
-fn a_prefix_alone_reserves_at_most_the_frame() {
+fn a_prefix_alone_reserves_at_most_64_kib() {
     for max in [1024usize, 64 * 1024, 16 * 1024 * 1024] {
         let p = prefix(max as u64);
         let mut src = BytesMut::from(&p[..]);
         assert_eq!(FrameCodec::new(max).decode(&mut src).unwrap(), None);
-        let bound = max.min(RESERVE_AHEAD) + 16;
+        // Slack for how `bytes` rounds a reservation; the unbounded
+        // reservation this guards against is 16 MiB.
+        let bound = 2 * max.min(RESERVE_AHEAD);
         assert!(
             src.capacity() <= bound,
             "reserved {} for a {max} byte frame",
             src.capacity()
         );
-        let err = read_frame(&mut &p[..], max).unwrap_err();
+        let mut r = AskRecorder {
+            data: &p,
+            max_ask: 0,
+        };
+        let err = read_frame(&mut r, max).unwrap_err();
         assert!(is_unexpected_eof(&err), "{err:?}");
+        assert!(
+            r.max_ask <= RESERVE_AHEAD,
+            "read_frame read into {} bytes for a {max} byte frame",
+            r.max_ask
+        );
     }
 }
 
@@ -184,19 +211,28 @@ fn a_prefix_alone_reserves_at_most_the_frame() {
 /// is only waited on, never allocated.
 #[test]
 fn a_prefix_under_a_huge_limit_is_not_allocated() {
-    for max in [u32::MAX as usize, usize::MAX >> 1, usize::MAX] {
-        for len in [max as u64, u64::from(u32::MAX), 1 << 40] {
-            let len = len.min(max as u64 - 10);
+    let rows: [(usize, &[u64]); 3] = [
+        (u32::MAX as usize, &[u64::from(u32::MAX) - 10]),
+        (usize::MAX >> 1, &[u64::from(u32::MAX), 1 << 40]),
+        (usize::MAX, &[u64::from(u32::MAX), 1 << 40, u64::MAX >> 2]),
+    ];
+    for (max, lens) in rows {
+        for &len in lens {
             let p = prefix(len);
             let mut src = BytesMut::from(&p[..]);
             assert_eq!(FrameCodec::new(max).decode(&mut src).unwrap(), None);
             assert!(
-                src.capacity() <= RESERVE_AHEAD + 16,
+                src.capacity() <= 2 * RESERVE_AHEAD,
                 "reserved {} for a {len} byte frame",
                 src.capacity()
             );
-            let err = read_frame(&mut &p[..], max).unwrap_err();
+            let mut r = AskRecorder {
+                data: &p,
+                max_ask: 0,
+            };
+            let err = read_frame(&mut r, max).unwrap_err();
             assert!(is_unexpected_eof(&err), "{err:?}");
+            assert!(r.max_ask <= RESERVE_AHEAD, "read into {}", r.max_ask);
         }
     }
 }
