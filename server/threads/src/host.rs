@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use h7_backend_contract::{BackendManifest, EffortWhen};
+use h7_backend_contract::{BackendKind, BackendManifest, EffortWhen};
 use h7_backend_runtime::codec::EntryCodec;
 use h7_backend_runtime::hot::{BackendSession, SessionParts};
 use h7_backend_runtime::process::{CliEngine, ProcessOptions};
@@ -29,6 +29,11 @@ pub const DETECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Grace for stopping a pooled process the host throws away.
 const DISCARD_GRACE: Duration = Duration::from_secs(2);
+
+/// How long a pooled process may take to accept one live setting before
+/// the host throws it away and starts its own (a live but wedged process
+/// must not hold the thread's wake).
+pub const ADOPT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Starts engines for one backend (a CLI here; the server binary adds an
 /// API factory over `h7-backend-api`).
@@ -54,6 +59,35 @@ fn failed(
 #[derive(Debug, thiserror::Error)]
 #[error("no backend named {0} is installed on this server")]
 pub struct UnknownBackend(pub String);
+
+/// The pool asked for a backend that runs no process (spec 7.3: light
+/// agents on the `api` backend need no process, so only CLI backends are
+/// pooled).
+#[derive(Debug, thiserror::Error)]
+#[error("backend {0} runs no process, so it is not pooled")]
+pub struct NotPooled(pub String);
+
+/// A CLI that is missing, too old or unreadable, with the manifest's
+/// install hint as the next step (spec 11). The detect error is shown in
+/// the message, not chained, so it is printed once.
+#[derive(Debug, thiserror::Error)]
+#[error("{cause}{}", next_hint(.hint))]
+pub struct CliNotReady {
+    pub hint: String,
+    pub cause: launch::DetectError,
+}
+
+fn next_hint(hint: &str) -> String {
+    if hint.trim().is_empty() {
+        String::new()
+    } else {
+        format!("; next: {hint}")
+    }
+}
+
+fn pooled_kind(manifest: &BackendManifest) -> bool {
+    manifest.backend.kind == BackendKind::Cli
+}
 
 /// Names errors raised before a thread is known (the pool's starts); the
 /// actor reports them under its own address.
@@ -89,7 +123,7 @@ impl CliFactory {
     }
 }
 
-async fn detect(backend: &dyn CliBackend, start: &SessionStart) -> Result<(), launch::DetectError> {
+async fn detect(backend: &dyn CliBackend, start: &SessionStart) -> Result<(), CliNotReady> {
     let Some(install) = backend.manifest().install.as_ref() else {
         return Ok(());
     };
@@ -97,9 +131,14 @@ async fn detect(backend: &dyn CliBackend, start: &SessionStart) -> Result<(), la
         .program
         .clone()
         .unwrap_or_else(|| install.program.clone().into());
-    let found = launch::detect(&program, install, &start.env, DETECT_TIMEOUT).await?;
+    let found = launch::detect(&program, install, &start.env, DETECT_TIMEOUT)
+        .await
+        .map_err(|cause| CliNotReady {
+            hint: install.hint.clone(),
+            cause,
+        })?;
     if found.drifted {
-        tracing::info!(
+        tracing::warn!(
             backend = %backend.id(),
             version = %found.version,
             "backend newer than the version H7 was checked against"
@@ -127,7 +166,7 @@ impl EngineFactory for CliFactory {
             detected
                 .get_or_try_init(|| detect(backend.as_ref(), &start))
                 .await
-                .map_err(|e| failed(&host_addr(), e.code(), e))?;
+                .map_err(|e| failed(&host_addr(), e.cause.code(), e))?;
             let driver = backend
                 .driver(&start)
                 .map_err(|e| failed(&host_addr(), e.code(), e))?;
@@ -164,9 +203,14 @@ impl BackendHost {
         }
     }
 
+    /// Adds a backend. A second factory with the same id replaces the
+    /// first (logged as a warning).
     pub fn with_backend(mut self, factory: Arc<dyn EngineFactory>) -> BackendHost {
         let mut map = (*self.factories).clone();
-        map.insert(factory.manifest().backend.id.clone(), factory);
+        let id = factory.manifest().backend.id.clone();
+        if map.insert(id.clone(), factory).is_some() {
+            tracing::warn!(backend = %id, "a backend with this id was added twice; the last one is used");
+        }
         self.factories = Arc::new(map);
         self
     }
@@ -192,23 +236,28 @@ struct HostPrestart(Factories);
 
 impl Prestart for HostPrestart {
     fn prestart(&self, key: &PoolKey) -> BoxFuture<'static, Result<Prestarted, ThreadError>> {
-        match self.0.get(&key.backend) {
-            Some(f) => f.start(&SessionStart::new(key.backend.clone(), key.cwd.clone())),
-            None => {
-                let e = failed(
-                    &host_addr(),
-                    codes::THREAD_SESSION_FAILED,
-                    UnknownBackend(key.backend.clone()),
-                );
-                Box::pin(async move { Err(e) })
+        let e = match self.0.get(&key.backend) {
+            Some(f) if pooled_kind(f.manifest()) => {
+                return f.start(&SessionStart::new(key.backend.clone(), key.cwd.clone()));
             }
-        }
+            Some(_) => failed(
+                &host_addr(),
+                codes::THREAD_SESSION_FAILED,
+                NotPooled(key.backend.clone()),
+            ),
+            None => failed(
+                &host_addr(),
+                codes::THREAD_SESSION_FAILED,
+                UnknownBackend(key.backend.clone()),
+            ),
+        };
+        Box::pin(async move { Err(e) })
     }
 }
 
 /// Whether a pooled process (started from `SessionStart::new(backend,
-/// cwd)`) can serve `start`: it must differ from that only in what can be
-/// set live after the start.
+/// cwd)`) can serve `start`: a CLI backend only, and it must differ from
+/// that only in what can be set live after the start.
 fn poolable(start: &SessionStart, fresh: bool, manifest: &BackendManifest) -> bool {
     let caps = &manifest.capabilities;
     let mut bare = start.clone();
@@ -216,6 +265,7 @@ fn poolable(start: &SessionStart, fresh: bool, manifest: &BackendManifest) -> bo
     bare.mode = None;
     bare.effort = None;
     fresh
+        && pooled_kind(manifest)
         && bare == SessionStart::new(start.backend.clone(), start.cwd.clone())
         && (start.model.is_none() || caps.model_live)
         && (start.mode.is_none() || caps.mode_live)
@@ -239,14 +289,21 @@ fn discard(pre: Prestarted) {
 }
 
 /// A pooled process ready for `start`, its live settings sent; `None` when
-/// it died while idle or refused a setting (the caller starts its own).
+/// it died while idle, refused a setting or did not take one within
+/// [`ADOPT_SEND_TIMEOUT`] (the caller starts its own).
+///
+/// Limit: only refusals the engine returns from `send` are caught. A CLI
+/// that turns a setting into a control request and refuses it later (as
+/// an event) runs the session with its own default model or mode; the
+/// refusal is recorded as a notice like any other.
 async fn adopt(pre: Prestarted, start: &SessionStart) -> Option<Prestarted> {
     if pre.events.is_closed() {
         discard(pre);
         return None;
     }
     for input in live_settings(start) {
-        if pre.engine.send(input).await.is_err() {
+        let sent = tokio::time::timeout(ADOPT_SEND_TIMEOUT, pre.engine.send(input)).await;
+        if !matches!(sent, Ok(Ok(()))) {
             discard(pre);
             return None;
         }
@@ -302,7 +359,10 @@ impl SessionHost for BackendHost {
                     other => other,
                 })?,
             };
-            if fresh && let Some(p) = &pool {
+            if fresh
+                && pooled_kind(factory.manifest())
+                && let Some(p) = &pool
+            {
                 p.want(&key);
             }
             let mut parts = SessionParts::new(thread.clone(), store, codec);
