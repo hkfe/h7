@@ -12,7 +12,8 @@
 //! answers `Fork` exactly at the seqs past the shared prefix, so a replica
 //! can bisect to the fork point and repair from there.
 //!
-//! `PROPTEST_CASES` sets the case count (default 64).
+//! `PROPTEST_CASES` sets the case count (default 24: each case fsyncs real
+//! files; the devbox runs 2000 with `TMPDIR=/dev/shm`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
@@ -32,7 +33,7 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(64)
+        .unwrap_or(24)
 }
 
 fn addr(t: usize) -> Address {
