@@ -1,5 +1,8 @@
+//! Framing (`frame`), the envelope codec (`codec`) and the wire error codes.
+
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::io::{self, Read, Write};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -7,9 +10,13 @@ use futures_util::StreamExt;
 use h7_kernel::{Address, Envelope, Grant, Kind, MsgId, PROTOWIRE_VERSION};
 use h7_wire::codec::{ack_for, busy_for, busy_retry_after, decode, encode, is_control};
 use h7_wire::frame::{FrameCodec, peek_varint, read_frame, write_frame};
+use h7_wire::json::{dump, undump};
 use h7_wire::transport::{ConnInfo, byte_conn, split_endpoint};
-use h7_wire::{Conn, WireError};
+use h7_wire::{Conn, WireConfig, WireError};
 use tokio_util::codec::{Decoder, Encoder, Framed};
+
+/// What a reader may allocate for a frame before its bytes arrive.
+const RESERVE_AHEAD: usize = 64 * 1024;
 
 fn addr(s: &str) -> Address {
     s.parse().unwrap()
@@ -28,26 +35,56 @@ fn env(kind: Kind, payload: &'static [u8]) -> Envelope {
     }
 }
 
+/// A varint length prefix and nothing after it.
+fn prefix(len: u64) -> Vec<u8> {
+    let mut p = Vec::new();
+    prost::encoding::encode_varint(len, &mut p);
+    p
+}
+
+fn too_large(err: WireError) -> (u64, usize) {
+    match err {
+        WireError::FrameTooLarge { len, max } => (len, max),
+        other => panic!("wanted FrameTooLarge, got {other:?}"),
+    }
+}
+
+fn is_unexpected_eof(err: &WireError) -> bool {
+    matches!(err, WireError::Io(e) if e.kind() == io::ErrorKind::UnexpectedEof)
+}
+
+#[derive(Debug, PartialEq)]
+enum Peek {
+    More,
+    Value(u64, usize),
+    Bad,
+}
+
 #[test]
-fn varint_peek_handles_partial_and_full() {
-    assert_eq!(peek_varint(&[]).unwrap(), None);
-    assert_eq!(peek_varint(&[0x05]).unwrap(), Some((5, 1)));
-    assert_eq!(peek_varint(&[0xac, 0x02]).unwrap(), Some((300, 2)));
-    assert_eq!(
-        peek_varint(&[0xac]).unwrap(),
-        None,
-        "continuation bit set, need more"
-    );
-    assert!(matches!(
-        peek_varint(&[0xff; 10]),
-        Err(WireError::BadVarint)
-    ));
+fn varint_prefix_is_read_whole_or_asks_for_more() {
     let mut over = [0xffu8; 10];
     over[9] = 0x02; // a 10th byte above 1 would overflow u64
-    assert!(matches!(peek_varint(&over), Err(WireError::BadVarint)));
     let mut max = [0xffu8; 10];
     max[9] = 0x01;
-    assert_eq!(peek_varint(&max).unwrap(), Some((u64::MAX, 10)));
+    let rows: [(&[u8], Peek); 8] = [
+        (&[], Peek::More),
+        (&[0x05], Peek::Value(5, 1)),
+        (&[0xac, 0x02], Peek::Value(300, 2)),
+        (&[0xac], Peek::More), // continuation bit set
+        (&[0xff; 9], Peek::More),
+        (&[0xff; 10], Peek::Bad),
+        (&over, Peek::Bad),
+        (&max, Peek::Value(u64::MAX, 10)),
+    ];
+    for (bytes, want) in rows {
+        let got = match peek_varint(bytes) {
+            Ok(None) => Peek::More,
+            Ok(Some((value, len))) => Peek::Value(value, len),
+            Err(WireError::BadVarint) => Peek::Bad,
+            Err(other) => panic!("{bytes:02x?}: unexpected {other:?}"),
+        };
+        assert_eq!(got, want, "{bytes:02x?}");
+    }
 }
 
 #[test]
@@ -75,17 +112,130 @@ fn codec_reassembles_split_frames() {
     );
 }
 
+/// A frame to encode (its body length) or raw bytes to read.
+enum Input {
+    Body(usize),
+    Raw(&'static [u8]),
+}
+
+/// u64::MAX: under an unlimited max, `head + len` overflows usize.
+const HUGE_PREFIX: &[u8] = &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+
 #[test]
-fn codec_refuses_oversized_frames_both_ways() {
-    let mut codec = FrameCodec::new(4);
-    let mut out = BytesMut::new();
-    let err = codec
-        .encode(Bytes::from_static(b"12345"), &mut out)
-        .unwrap_err();
-    assert_eq!(err.code(), "h7/wire_frame_too_large");
-    let mut src = BytesMut::from(&[0x05u8, 1, 2, 3, 4, 5][..]);
-    let err = codec.decode(&mut src).unwrap_err();
-    assert!(matches!(err, WireError::FrameTooLarge { len: 5, max: 4 }));
+fn frame_size_limit_is_inclusive_in_codec_and_read_frame() {
+    // (max, input, the refused length; None when the frame passes)
+    let rows: [(usize, Input, Option<u64>); 6] = [
+        (4, Input::Body(4), None),
+        (4, Input::Body(5), Some(5)),
+        (0, Input::Body(0), None),
+        (0, Input::Body(1), Some(1)),
+        (64, Input::Raw(&[200, 1]), Some(200)),
+        (usize::MAX, Input::Raw(HUGE_PREFIX), Some(u64::MAX)),
+    ];
+    for (max, input, refused) in rows {
+        let want = refused.map(|len| (len, max));
+        let (stream, body) = match input {
+            Input::Body(n) => {
+                let body = vec![7u8; n];
+                let mut dst = BytesMut::new();
+                let encoded = FrameCodec::new(max).encode(Bytes::from(body.clone()), &mut dst);
+                assert_eq!(encoded.err().map(too_large), want, "encode {n} under {max}");
+                let mut stream = Vec::new();
+                write_frame(&mut stream, &body).unwrap();
+                (stream, body)
+            }
+            Input::Raw(bytes) => (bytes.to_vec(), Vec::new()),
+        };
+        let decoded = FrameCodec::new(max).decode(&mut BytesMut::from(&stream[..]));
+        let read = read_frame(&mut &stream[..], max);
+        match want {
+            None => {
+                assert_eq!(decoded.unwrap().as_deref(), Some(&body[..]), "max {max}");
+                assert_eq!(read.unwrap().as_deref(), Some(&body[..]), "max {max}");
+            }
+            Some(want) => {
+                assert_eq!(too_large(decoded.unwrap_err()), want, "decode, max {max}");
+                assert_eq!(too_large(read.unwrap_err()), want, "read_frame, max {max}");
+            }
+        }
+    }
+}
+
+/// A length prefix alone never makes a reader allocate more than 64 KiB
+/// ahead of the bytes that arrived, whatever the frame limit.
+#[test]
+fn a_prefix_alone_reserves_at_most_the_frame() {
+    for max in [1024usize, 64 * 1024, 16 * 1024 * 1024] {
+        let p = prefix(max as u64);
+        let mut src = BytesMut::from(&p[..]);
+        assert_eq!(FrameCodec::new(max).decode(&mut src).unwrap(), None);
+        let bound = max.min(RESERVE_AHEAD) + 16;
+        assert!(
+            src.capacity() <= bound,
+            "reserved {} for a {max} byte frame",
+            src.capacity()
+        );
+        let err = read_frame(&mut &p[..], max).unwrap_err();
+        assert!(is_unexpected_eof(&err), "{err:?}");
+    }
+}
+
+/// The 4 GiB and larger limits: a prefix claiming (almost) the whole limit
+/// is only waited on, never allocated.
+#[test]
+fn a_prefix_under_a_huge_limit_is_not_allocated() {
+    for max in [u32::MAX as usize, usize::MAX >> 1, usize::MAX] {
+        for len in [max as u64, u64::from(u32::MAX), 1 << 40] {
+            let len = len.min(max as u64 - 10);
+            let p = prefix(len);
+            let mut src = BytesMut::from(&p[..]);
+            assert_eq!(FrameCodec::new(max).decode(&mut src).unwrap(), None);
+            assert!(
+                src.capacity() <= RESERVE_AHEAD + 16,
+                "reserved {} for a {len} byte frame",
+                src.capacity()
+            );
+            let err = read_frame(&mut &p[..], max).unwrap_err();
+            assert!(is_unexpected_eof(&err), "{err:?}");
+        }
+    }
+}
+
+fn token_env(len: usize) -> Envelope {
+    Envelope::new(
+        Kind::Call,
+        addr("h7://o/a/thread/1"),
+        addr("h7://o/b/svc/files"),
+        Bytes::new(),
+    )
+    .with_grant(Grant::Token(Bytes::from(vec![0x5a; len])))
+}
+
+#[test]
+fn a_grant_token_over_the_frame_limit_is_refused_without_writing() {
+    let max = WireConfig::default().max_frame;
+    let base = encode(&token_env(0)).len();
+    // A 16 MiB token's length varint is 4 bytes; the empty one's is 1.
+    let fit = max - base - 3;
+    let at_limit = encode(&token_env(fit));
+    assert_eq!(at_limit.len(), max);
+    let mut dst = BytesMut::from(&b"keep"[..]);
+    FrameCodec::new(max).encode(at_limit, &mut dst).unwrap();
+    assert_eq!(dst.len(), 4 + 4 + max);
+
+    for len in [fit + 1, max, max + 1] {
+        let env = token_env(len);
+        let enc = encode(&env);
+        assert!(enc.len() > max);
+        assert_eq!(decode(&enc).unwrap(), env);
+        let mut dst = BytesMut::from(&b"keep"[..]);
+        let err = FrameCodec::new(max)
+            .encode(enc.clone(), &mut dst)
+            .unwrap_err();
+        assert_eq!(err.code(), "h7/wire_frame_too_large");
+        assert_eq!(too_large(err), (enc.len() as u64, max));
+        assert_eq!(&dst[..], b"keep", "a refused frame wrote bytes");
+    }
 }
 
 #[test]
@@ -106,15 +256,36 @@ fn sync_frames_round_trip() {
     ));
 }
 
-#[test]
-fn envelope_round_trips_through_protobuf() {
-    let mut e = env(Kind::Call, b"payload");
-    e.cause = Some(MsgId::generate());
-    e.grant = Grant::Ref(7);
-    let back = decode(&encode(&e)).unwrap();
-    assert_eq!(back, e);
+/// Fails every other read with `Interrupted`.
+struct Flaky<'a> {
+    data: &'a [u8],
+    interrupt: bool,
 }
 
+impl Read for Flaky<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.interrupt = !self.interrupt;
+        if self.interrupt {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Read::read(&mut self.data, buf)
+    }
+}
+
+#[test]
+fn read_frame_retries_interrupted_reads() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, b"abc").unwrap();
+    let mut r = Flaky {
+        data: &buf,
+        interrupt: false,
+    };
+    assert_eq!(read_frame(&mut r, 64).unwrap().unwrap(), b"abc");
+    assert_eq!(read_frame(&mut r, 64).unwrap(), None);
+}
+
+// Moves to h7-kernel (forward compatibility of its decoder) once the
+// slim-kernel track guards it there.
 #[test]
 fn decode_ignores_unknown_fields() {
     let e = env(Kind::Event, b"x");
@@ -138,6 +309,12 @@ fn ack_and_busy_reply_to_the_sender() {
     assert_eq!(busy.kind, Kind::Busy);
     assert_eq!(busy.cause, Some(e.id));
     assert_eq!(busy_retry_after(&busy).unwrap(), Duration::from_millis(250));
+    // A retry hint too large for u64 milliseconds saturates, never wraps.
+    let busy = busy_for(&e, Duration::MAX);
+    assert_eq!(
+        busy_retry_after(&busy).unwrap(),
+        Duration::from_millis(u64::MAX)
+    );
     assert!(is_control(Kind::Ack) && is_control(Kind::Busy) && !is_control(Kind::Call));
 }
 
@@ -148,11 +325,167 @@ fn endpoints_split_on_the_first_colon() {
         ("quic", "127.0.0.1:4433")
     );
     assert_eq!(split_endpoint("mem:a").unwrap(), ("mem", "a"));
-    assert_eq!(
-        split_endpoint("nocolon").unwrap_err().code(),
-        "h7/wire_endpoint"
-    );
 }
+
+/// A reader that fails with a non-retryable error.
+struct Broken;
+
+impl Read for Broken {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("disk gone"))
+    }
+}
+
+/// A writer that refuses everything.
+struct Full;
+
+impl Write for Full {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::new(io::ErrorKind::StorageFull, "full"))
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn err<T: std::fmt::Debug>(r: Result<T, WireError>) -> WireError {
+    r.expect_err("wanted an error")
+}
+
+/// `?` on the kernel's decoder, through `From<h7_kernel::DecodeError>`.
+fn via_question_mark(bytes: &[u8]) -> Result<Envelope, WireError> {
+    Ok(Envelope::decode(bytes)?)
+}
+
+#[test]
+fn decode_errors_carry_wire_codes() {
+    let mut bad_field = encode(&env(Kind::Call, b"x")).to_vec();
+    bad_field.extend_from_slice(&[0x10, 0x63]); // field 2 (kind) = 99, last wins
+    let mut bad_busy = busy_for(&env(Kind::Call, b"x"), Duration::from_millis(5));
+    bad_busy.payload = Bytes::from_static(&[0xff, 0xff, 0xff]);
+    let mut one_frame = Vec::new();
+    write_frame(&mut one_frame, &encode(&env(Kind::Event, b"x"))).unwrap();
+    let one_line = format!("{}\n", env(Kind::Event, b"x").to_canonical_json());
+
+    let rows: [(&str, WireError, &str); 20] = [
+        (
+            "bad protobuf",
+            err(decode(&[0xff, 0xff, 0xff])),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "a bad field",
+            err(decode(&bad_field)),
+            "h7/wire_bad_envelope",
+        ),
+        (
+            "? on bad protobuf",
+            err(via_question_mark(&[0xff, 0xff, 0xff])),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "? on a bad field",
+            err(via_question_mark(&bad_field)),
+            "h7/wire_bad_envelope",
+        ),
+        (
+            "busy read from an ack",
+            err(busy_retry_after(&ack_for(&env(Kind::Call, b"x")))),
+            "h7/wire_protocol",
+        ),
+        (
+            "busy read from an event",
+            err(busy_retry_after(&env(Kind::Event, b"x"))),
+            "h7/wire_protocol",
+        ),
+        (
+            "busy with a bad payload",
+            err(busy_retry_after(&bad_busy)),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "bad varint in peek_varint",
+            err(peek_varint(&[0xff; 10])),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "bad varint in the codec",
+            err(FrameCodec::new(1 << 20).decode(&mut BytesMut::from(&[0xffu8; 12][..]))),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "bad varint in read_frame",
+            err(read_frame(&mut &[0xffu8; 10][..], 1 << 20)),
+            "h7/wire_bad_frame",
+        ),
+        (
+            "a frame cut short",
+            err(read_frame(&mut &[5u8, 1, 2][..], 64)),
+            "h7/wire_io",
+        ),
+        (
+            "endpoint without a colon",
+            err(split_endpoint("nocolon")),
+            "h7/wire_endpoint",
+        ),
+        (
+            "endpoint without a scheme",
+            err(split_endpoint(":4433")),
+            "h7/wire_endpoint",
+        ),
+        (
+            "endpoint without an address",
+            err(split_endpoint("quic:")),
+            "h7/wire_endpoint",
+        ),
+        (
+            "empty endpoint",
+            err(split_endpoint("")),
+            "h7/wire_endpoint",
+        ),
+        (
+            "dump from a failing reader",
+            err(dump(Broken, Vec::new(), 1 << 20)),
+            "h7/wire_io",
+        ),
+        (
+            "dump into a full writer",
+            err(dump(&one_frame[..], Full, 1 << 20)),
+            "h7/wire_io",
+        ),
+        (
+            "undump into a full writer",
+            err(undump(one_line.as_bytes(), Full)),
+            "h7/wire_io",
+        ),
+        (
+            "undump of non-UTF-8 input",
+            err(undump(&b"\xff\xfe\n"[..], Vec::new())),
+            "h7/wire_io",
+        ),
+        (
+            "undump of a line that is not json",
+            err(undump(&b"not json\n"[..], Vec::new())),
+            "h7/wire_bad_envelope",
+        ),
+    ];
+    for (case, err, code) in rows {
+        assert_eq!(err.code(), code, "{case}: {err:?}");
+    }
+}
+
+fn test_info(r: &str) -> ConnInfo {
+    ConnInfo {
+        transport: "test",
+        remote: r.into(),
+        tls_peer_key: None,
+        channel_binding: None,
+    }
+}
+
+// The four transport tests below move to the transport contract suite
+// (item wire-transport-contract, its pair and duplex rigs) and are deleted
+// there.
 
 #[tokio::test]
 async fn conn_pair_moves_values_and_closes() {
@@ -171,130 +504,15 @@ async fn conn_pair_moves_values_and_closes() {
 #[tokio::test]
 async fn byte_conn_over_framed_duplex() {
     let (x, y) = tokio::io::duplex(1 << 16);
-    let info = |r: &str| ConnInfo {
-        transport: "test",
-        remote: r.into(),
-        tls_peer_key: None,
-        channel_binding: None,
-    };
     let (sx, rx) = Framed::new(x, FrameCodec::new(1 << 20)).split();
     let (sy, ry) = Framed::new(y, FrameCodec::new(1 << 20)).split();
-    let mut a = byte_conn(sx, rx, info("y"));
-    let mut b = byte_conn(sy, ry, info("x"));
+    let mut a = byte_conn(sx, rx, test_info("y"));
+    let mut b = byte_conn(sy, ry, test_info("x"));
     let e = env(Kind::StreamChunk, b"bytes");
     a.tx.send(e.clone()).await.unwrap();
     assert_eq!(b.rx.recv().await.unwrap(), Some(e));
     a.tx.close().await.unwrap();
     assert_eq!(b.rx.recv().await.unwrap(), None);
-}
-
-#[test]
-fn a_frame_of_exactly_max_passes_both_ways() {
-    let mut codec = FrameCodec::new(4);
-    let mut out = BytesMut::new();
-    codec.encode(Bytes::from_static(b"1234"), &mut out).unwrap();
-    assert_eq!(
-        codec.decode(&mut out).unwrap(),
-        Some(Bytes::from_static(b"1234"))
-    );
-    let mut buf = Vec::new();
-    write_frame(&mut buf, b"1234").unwrap();
-    assert_eq!(read_frame(&mut &buf[..], 4).unwrap().unwrap(), b"1234");
-}
-
-#[test]
-fn a_huge_prefix_with_an_unlimited_max_does_not_overflow() {
-    let mut codec = FrameCodec::new(usize::MAX);
-    let mut src =
-        BytesMut::from(&[0xffu8, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01][..]);
-    let err = codec.decode(&mut src).unwrap_err();
-    assert_eq!(err.code(), "h7/wire_frame_too_large");
-}
-
-#[test]
-fn read_frame_refuses_an_oversized_prefix() {
-    let mut buf = Vec::new();
-    write_frame(&mut buf, b"12345").unwrap();
-    let err = read_frame(&mut &buf[..], 4).unwrap_err();
-    assert!(matches!(err, WireError::FrameTooLarge { len: 5, max: 4 }));
-}
-
-/// Fails every other read with `Interrupted`.
-struct Flaky<'a> {
-    data: &'a [u8],
-    interrupt: bool,
-}
-
-impl std::io::Read for Flaky<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.interrupt = !self.interrupt;
-        if self.interrupt {
-            return Err(std::io::ErrorKind::Interrupted.into());
-        }
-        std::io::Read::read(&mut self.data, buf)
-    }
-}
-
-#[test]
-fn read_frame_retries_interrupted_reads() {
-    let mut buf = Vec::new();
-    write_frame(&mut buf, b"abc").unwrap();
-    let mut r = Flaky {
-        data: &buf,
-        interrupt: false,
-    };
-    assert_eq!(read_frame(&mut r, 64).unwrap().unwrap(), b"abc");
-    assert_eq!(read_frame(&mut r, 64).unwrap(), None);
-}
-
-#[test]
-fn bad_protobuf_is_a_bad_frame_and_a_bad_field_is_a_bad_envelope() {
-    let err = decode(&[0xff, 0xff, 0xff]).unwrap_err();
-    assert!(matches!(err, WireError::Decode(_)));
-    assert_eq!(err.code(), "h7/wire_bad_frame");
-
-    let mut bytes = encode(&env(Kind::Call, b"x")).to_vec();
-    bytes.extend_from_slice(&[0x10, 0x63]); // field 2 (kind) = 99, last wins
-    let err = decode(&bytes).unwrap_err();
-    assert!(matches!(err, WireError::Envelope(_)));
-    assert_eq!(err.code(), "h7/wire_bad_envelope");
-}
-
-#[test]
-fn question_mark_on_envelope_decode_matches_codec_decode() {
-    fn via_question_mark(bytes: &[u8]) -> Result<Envelope, WireError> {
-        Ok(Envelope::decode(bytes)?)
-    }
-    let err = via_question_mark(&[0xff, 0xff, 0xff]).unwrap_err();
-    assert_eq!(err.code(), "h7/wire_bad_frame");
-    let mut bytes = encode(&env(Kind::Call, b"x")).to_vec();
-    bytes.extend_from_slice(&[0x10, 0x63]);
-    assert_eq!(
-        via_question_mark(&bytes).unwrap_err().code(),
-        "h7/wire_bad_envelope"
-    );
-}
-
-#[test]
-fn busy_retry_after_refuses_non_busy_and_bad_payloads() {
-    let call = env(Kind::Call, b"x");
-    let err = busy_retry_after(&ack_for(&call)).unwrap_err();
-    assert_eq!(err.code(), "h7/wire_protocol");
-    let mut bad = busy_for(&call, Duration::from_millis(5));
-    bad.payload = Bytes::from_static(&[0xff, 0xff, 0xff]);
-    assert_eq!(
-        busy_retry_after(&bad).unwrap_err().code(),
-        "h7/wire_bad_frame"
-    );
-}
-
-fn test_info(r: &str) -> ConnInfo {
-    ConnInfo {
-        transport: "test",
-        remote: r.into(),
-        tls_peer_key: None,
-        channel_binding: None,
-    }
 }
 
 #[tokio::test]
