@@ -51,13 +51,22 @@ fn every_fake_claude_scenario_parses_cleanly() {
             })
             .unwrap();
         let events = replay(parser.as_mut(), &bytes, 97);
+        // backend.toml says subagents are mirrored: the scenario that
+        // proves it must give agent-scoped events, not only main ones.
+        if path.parent().and_then(Path::file_name) == Some(std::ffi::OsStr::new("subagents")) {
+            assert!(
+                events.iter().any(|e| e.agent.is_some()),
+                "{}: no agent-scoped event",
+                path.display()
+            );
+        }
         let main: Vec<&EventBody> = events
             .iter()
             .filter(|e| e.agent.is_none())
             .map(|e| &e.body)
             .collect();
         assert!(
-            matches!(main[0], EventBody::Started { .. }),
+            matches!(main.first(), Some(EventBody::Started { .. })),
             "{}",
             path.display()
         );
@@ -86,4 +95,27 @@ fn every_fake_claude_scenario_parses_cleanly() {
         );
     }
     assert_eq!(seen, 4, "approval, long, subagents, tools");
+}
+
+/// The drift watch reads only h7-claude's fixtures README; the manifest's
+/// `checked_version` must name the same version, or `check_version` calls
+/// an already checked CLI `Newer`.
+#[test]
+fn checked_version_matches_the_last_drift_check() {
+    let readme = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../h7-claude/tests/fixtures/README.md"),
+    )
+    .unwrap();
+    let line = readme
+        .lines()
+        .find_map(|l| l.strip_prefix("Last drift check: "))
+        .expect("the README has a \"Last drift check\" line");
+    let readme_version = line.split_whitespace().next().unwrap();
+    let backend = ClaudeBackend::new().unwrap();
+    let checked = backend
+        .manifest()
+        .install
+        .as_ref()
+        .and_then(|i| i.checked_version.as_deref());
+    assert_eq!(checked, Some(readme_version));
 }

@@ -89,6 +89,9 @@ EXTRA = {
     # h7-qa's golden clients declare the TUI's capabilities (a test
     # checks the list against it).
     "clients/tui/src/connection/declare.ts": ["h7-qa"],
+    # h7-backend-claude's scenarios test checks backend.toml's
+    # checked_version against this README's "Last drift check" line.
+    "server/h7-claude/tests/fixtures/README.md": ["h7-backend-claude"],
     # h7-claude's reads.rs checks the parser against the drift manifest.
     "devtools/drift/reads.toml": ["h7-claude"],
     # h7-core's env.rs checks the TUI sends the variables it allows.

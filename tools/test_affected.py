@@ -203,6 +203,11 @@ class TouchesNarrowedTest(unittest.TestCase):
 
 
 class ExtraTest(unittest.TestCase):
+    def test_the_fixtures_readme_affects_the_claude_backend(self):
+        # backend.toml's checked_version must match its drift check line.
+        got = affected.affected(LEAVES, ["server/h7-claude/tests/fixtures/README.md"])
+        self.assertIn("h7-backend-claude", got)
+
     def test_paths_outside_the_crates_affect_the_crates_that_read_them(self):
         for path, expected in [
             ("devtools/fuzz/regressions/scrub/case", ["h7-fuzz-targets"]),
