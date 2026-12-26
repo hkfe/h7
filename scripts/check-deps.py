@@ -8,6 +8,8 @@ standard library only; reads files (and `git ls-files`), runs apigen's
 Prints one `check-deps: ...` line per problem, each saying what to do, and
 exits 1; prints `check-deps: ok ...` and exits 0 when there is none. CI runs
 it in the `changes` job, so every pull request is checked.
+0.6 crates (server/kernel, server/store, ...) are checked by
+server/lints/tests/imports.rs, not here.
 
 Zones, by path prefix (ZONES):
 
@@ -16,6 +18,7 @@ Zones, by path prefix (ZONES):
     server/            server
     clients/<name>/    client:<name>
     devtools/          devtools   test stand-ins, generators, QA tools
+    tests/             tests      cross-crate test crates (tests/e2e-06)
     apis/              apis       the plugin API v2 definitions: data, no
                                   crate (A1); nothing depends on it in Cargo
 
@@ -28,11 +31,11 @@ true` (through the root [workspace.dependencies]).
     R2  a protocol crate depends only on wire and protocol crates
     R3  a server crate depends only on wire and server crates
     R4  a client crate depends only on wire and protocol crates
-    R5  a devtools crate depends on anything except client crates
+    R5  a devtools or tests crate depends on anything except client crates
     R6  nothing but a devtools crate depends on h7-server
     R7  every dependency on an h7-* name is a path dependency into a member
     R8  the root `members` is exactly the folders under protocol/, server/,
-        clients/ and devtools/ that hold a tracked Cargo.toml, except the
+        clients/, devtools/ and tests/ that hold a tracked Cargo.toml, except the
         excluded cargo-fuzz workspace; no other Cargo.toml is tracked
         except the root's and, when the root excludes it, the throwaway
         0.6.0 spike workspace under spike/ (SPIKE)
@@ -85,6 +88,7 @@ ZONES: tuple[tuple[str, str], ...] = (
     ("protocol/", "protocol"),
     ("server/", "server"),
     ("devtools/", "devtools"),
+    ("tests/", "tests"),
     ("apis/", "apis"),
 )
 FORBIDDEN_TOP = ("crates", "tui")
@@ -120,7 +124,7 @@ WIRED_ONLY_IN: dict[str, tuple[tuple[str, ...], str]] = {
 #: (from_dir, to_dir) -> the reviewed reason the edge is allowed. Keep empty.
 ALLOW: dict[tuple[str, str], str] = {}
 
-CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/")
+CRATE_ROOTS = ("protocol/", "server/", "clients/", "devtools/", "tests/")
 # The 0.6.0 spike's own workspace: throwaway prototypes the root excludes.
 # Its manifests are allowed only while the root's exclude lists it.
 SPIKE = "spike"
@@ -134,15 +138,17 @@ MAY_USE = {
     "server": ("wire", "server"),
     "client": ("wire", "protocol"),
     "devtools": None,
+    "tests": None,
     "apis": (),
 }
-RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5"}
+RULE = {"wire": "R1", "protocol": "R2", "server": "R3", "client": "R4", "devtools": "R5", "tests": "R5"}
 SAYS = {
     "wire": "protocol/rust is the wire format and depends on no internal crate",
     "protocol": "protocol crates may depend only on protocol/rust and protocol/",
     "server": "server crates may depend only on protocol/rust and server/",
     "client": "clients may depend only on protocol/rust and protocol/",
     "devtools": "devtools may depend on anything except clients",
+    "tests": "test crates may depend on anything except clients",
 }
 FIX = {
     "wire": "Move the code the wire types need into protocol/rust",
@@ -150,6 +156,7 @@ FIX = {
     "server": "Move the shared code to protocol/",
     "client": "Move the shared code to protocol/",
     "devtools": "Test the client through its own tests, or move the shared code to protocol/",
+    "tests": "Test the client through its own tests, or move the shared code to protocol/",
 }
 
 
@@ -324,7 +331,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     expected = {d for d in manifests if d.startswith(tuple(r.rstrip("/") + "/" for r in CRATE_ROOTS))}
     for d in sorted(manifests - expected):
         problems.append(
-            f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/ or devtools/. "
+            f"check-deps: {d}/Cargo.toml: R8: a crate must live under protocol/, server/, clients/, devtools/ or tests/. "
             "Move it there and list it in the root members."
         )
     for d in sorted(expected - member_set - standalone):
@@ -334,7 +341,7 @@ def rust_problems(root: Path, crates: list[Crate], files: list[str]) -> list[str
     for d in sorted(member_set - expected):
         problems.append(
             f"check-deps: {d}: R8: is in the root Cargo.toml's members but holds no tracked Cargo.toml "
-            "under protocol/, server/, clients/ or devtools/. Fix the members entry."
+            "under protocol/, server/, clients/, devtools/ or tests/. Fix the members entry."
         )
     return problems
 

@@ -1,5 +1,6 @@
 //! The same byte inputs run under libFuzzer and in workspace tests.
 
+pub mod backends;
 pub mod contract;
 
 use h7_core::rules::{Rule, floor_permits};
