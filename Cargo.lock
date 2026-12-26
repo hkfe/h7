@@ -1551,11 +1551,14 @@ dependencies = [
  "h7-backend-contract",
  "h7-errors",
  "h7-kernel",
+ "h7-warden",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1698,8 +1701,11 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "governor",
+ "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-services-api",
+ "h7-services-gen",
  "h7-statetree",
  "prost",
  "serde",
@@ -1745,15 +1751,20 @@ dependencies = [
  "blake3",
  "bytes",
  "criterion",
+ "dashmap",
+ "futures",
  "hex",
  "proptest",
  "prost",
  "prost-build",
  "protox",
+ "ractor",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "toml",
+ "tracing",
  "uuid",
 ]
 
@@ -1762,6 +1773,7 @@ name = "h7-lints"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
  "regex",
  "serde_json",
  "walkdir",
@@ -1871,10 +1883,17 @@ dependencies = [
 name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
+ "bytes",
  "h7-config",
  "h7-errors",
+ "h7-kernel",
  "h7-services-api",
  "h7-trace",
+ "h7-warden",
+ "h7-wire",
+ "hex",
+ "prost",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2014,7 +2033,9 @@ name = "h7-warden"
 version = "0.5.0"
 dependencies = [
  "criterion",
+ "junction",
  "lru",
+ "proptest",
  "tempfile",
  "thiserror",
  "tokio",
@@ -2581,6 +2602,16 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "junction"
+version = "1.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cfc352a66ba903c23239ef51e809508b6fc2b0f90e3476ac7a9ff47e863ae95"
+dependencies = [
+ "scopeguard",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3632,6 +3663,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
+name = "ractor"
+version = "0.16.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51ab917fe82c6a05ffc94542d170713600eecdb240eab09c6d072dee3f5da1d6"
+dependencies = [
+ "bon",
+ "dashmap",
+ "futures",
+ "js-sys",
+ "once_cell",
+ "strum",
+ "tokio",
+ "tokio_with_wasm",
+ "tracing",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-time",
+]
+
+[[package]]
 name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4527,6 +4578,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
+name = "strum"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9628de9b8791db39ceda2b119bbe13134770b56c138ec1d3af810d045c04f9bd"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4914,6 +4986,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -4974,6 +5047,30 @@ dependencies = [
  "libc",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "tokio_with_wasm"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e35b31edfd5e7d495878ca8d0942d346cfea65c6b3e4fbf53d2f2934c800cbe"
+dependencies = [
+ "js-sys",
+ "tokio",
+ "tokio_with_wasm_proc",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "tokio_with_wasm_proc"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84e1bd73ada62d1f66c0a894e394561e944c7bd8c5ee5df8027038c45386390b"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

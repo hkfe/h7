@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use tokio::sync::Notify;
+use tokio::sync::{Mutex as IoLock, Notify, OwnedMutexGuard};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout_at};
 
@@ -15,6 +15,25 @@ use crate::frame::{self, ChainStart, Checkpoint};
 
 /// Threads synced at once.
 const PARALLEL: usize = 16;
+
+/// A thread queued for a sync pass. The pass holds it weakly, and holds it
+/// strongly only under the thread's `io` lock while its tail is not empty,
+/// so a queued or running pass never makes `evict` answer false after a
+/// `flush` (which takes the same lock). A thread evicted meanwhile had an
+/// empty tail: nothing to sync.
+pub(super) struct Queued {
+    t: Weak<ThreadLog>,
+    io: Arc<IoLock<()>>,
+}
+
+impl Queued {
+    pub(super) fn of(t: &Arc<ThreadLog>) -> Self {
+        Self {
+            t: Arc::downgrade(t),
+            io: t.io.clone(),
+        }
+    }
+}
 
 /// Spawns the syncer. It holds only a `Weak`, so it exits once the store is
 /// dropped. It never holds the store across an `.await`: only the blocking
@@ -45,14 +64,19 @@ pub(super) fn spawn_syncer(
                     break;
                 };
                 let now = Instant::now();
-                let (ready, waiting): (Vec<_>, Vec<_>) = lock(&inner.dirty)
-                    .drain()
-                    .map(|(_, t)| t)
-                    .partition(|t| !inner.backing_off(t, now));
-                let backing_off = !waiting.is_empty();
-                for t in waiting {
-                    inner.mark_dirty(t);
-                }
+                // The strong handles taken out of `dirty` drop under its
+                // lock, so `evict` never sees one in flight.
+                let mut ready = Vec::new();
+                let mut backing_off = false;
+                lock(&inner.dirty).retain(|_, t| {
+                    if inner.backing_off(t, now) {
+                        backing_off = true;
+                        true
+                    } else {
+                        ready.push(Queued::of(t));
+                        false
+                    }
+                });
                 (ready, backing_off)
             };
             let tried = !ready.is_empty();
@@ -84,7 +108,7 @@ pub(super) fn spawn_syncer(
 /// [`spawn_syncer`]); once the store is gone the rest is skipped.
 pub(super) async fn sync_many(
     inner: &Weak<Inner>,
-    threads: Vec<Arc<ThreadLog>>,
+    threads: Vec<Queued>,
 ) -> (Vec<SyncedHead>, Option<StoreError>) {
     let mut set = JoinSet::new();
     let mut heads = Vec::new();
@@ -100,7 +124,7 @@ pub(super) async fn sync_many(
                 first_err.get_or_insert(StoreError::from_task(e));
             }
         };
-    for t in threads {
+    for p in threads {
         if set.len() >= PARALLEL
             && let Some(res) = set.join_next().await
         {
@@ -108,7 +132,12 @@ pub(super) async fn sync_many(
         }
         let inner = inner.clone();
         set.spawn(async move {
-            let res = sync_thread(&inner, &t).await;
+            let io = p.io.lock_owned().await;
+            let busy = inner.upgrade().and_then(|store| upgrade_busy(&store, &p.t));
+            let Some(t) = busy else {
+                return Ok(None);
+            };
+            let (res, io) = sync_locked(&inner, &t, io).await;
             if res.is_err() {
                 if let Some(inner) = inner.upgrade() {
                     inner.backoff_failed(&t);
@@ -116,7 +145,10 @@ pub(super) async fn sync_many(
                 }
             } else {
                 backoff_clear(&t);
+                drop(t);
             }
+            // The strong handle is gone before the lock opens to `flush`.
+            drop(io);
             res
         });
     }
@@ -139,22 +171,54 @@ pub(super) async fn sync_thread(
     inner: &Weak<Inner>,
     t: &Arc<ThreadLog>,
 ) -> Result<Option<SyncedHead>, StoreError> {
-    let Some(st) = t.state.get() else {
+    if t.state.get().is_none() {
         return Ok(None);
-    };
+    }
     let io = t.io.clone().lock_owned().await;
+    sync_locked(inner, t, io).await.0
+}
+
+/// The thread behind `t` if it is still loaded and has a tail to sync;
+/// `None` otherwise. Checked under `dirty`, which `evict` also holds, so a
+/// strong handle with nothing to sync never exists while `evict` counts.
+/// Call with the thread's `io` lock held: the tail then stays non-empty
+/// until this caller syncs it.
+fn upgrade_busy(inner: &Inner, t: &Weak<ThreadLog>) -> Option<Arc<ThreadLog>> {
+    let _dirty = lock(&inner.dirty);
+    let t = t.upgrade()?;
+    let busy = t.state.get().is_some_and(|st| !lock(st).tail.is_empty());
+    busy.then_some(t)
+}
+
+/// `sync_thread` with the `io` lock already held. Gives the guard back (when
+/// the write did not panic), so the caller can drop its handle on `t` first.
+/// The store is held only by the blocking write.
+async fn sync_locked(
+    inner: &Weak<Inner>,
+    t: &Arc<ThreadLog>,
+    io: OwnedMutexGuard<()>,
+) -> (
+    Result<Option<SyncedHead>, StoreError>,
+    Option<OwnedMutexGuard<()>>,
+) {
+    let Some(st) = t.state.get() else {
+        return (Ok(None), Some(io));
+    };
     let Some(inner) = inner.upgrade() else {
-        return Ok(None);
+        return (Ok(None), Some(io));
     };
     let every = inner.opts.checkpoint_every.max(1);
     let (frames, upto, start, cps) = {
         let s = lock(st);
         let Some(last) = s.tail.back() else {
-            return Ok(None);
+            return (Ok(None), Some(io));
         };
         let mut frames = Vec::with_capacity(s.tail_bytes + t.first as usize);
         if s.durable_end == 0 {
-            frames.extend_from_slice(&frame::encode_header(&t.address.to_string())?);
+            match frame::encode_header(&t.address.to_string()) {
+                Ok(h) => frames.extend_from_slice(&h),
+                Err(e) => return (Err(e), Some(io)),
+            }
         }
         let mut cps = Vec::new();
         for p in &s.tail {
@@ -178,31 +242,50 @@ pub(super) async fn sync_thread(
         )
     };
     let t = t.clone();
-    tokio::task::spawn_blocking(move || -> Result<Option<SyncedHead>, StoreError> {
-        let _io = io;
-        let n = frames.len() as u64;
-        let syncs = frame::write_frames(&t.path, start, &frames)?;
-        inner.syncs.fetch_add(syncs, Ordering::Relaxed);
-        if frame::append_checkpoints(&t.idx, &cps).is_err() {
-            inner.idx_errors.fetch_add(1, Ordering::Relaxed);
-        }
-        let Some(st) = t.state.get() else {
-            return Ok(None);
-        };
-        let mut s = lock(st);
-        while s.tail.front().is_some_and(|p| p.entry.seq <= upto.seq) {
-            if let Some(p) = s.tail.pop_front() {
-                s.tail_bytes -= p.frame.len();
-            }
-        }
-        s.durable = upto;
-        s.durable_end = start + n;
-        Ok(Some(SyncedHead {
-            address: t.address.clone(),
-            seq: upto.seq,
-            hash: upto.hash,
-        }))
+    let done = tokio::task::spawn_blocking(move || {
+        let res = write_tail(&inner, &t, &frames, upto, start, &cps);
+        // These handles go before the guard does.
+        drop(t);
+        drop(inner);
+        (res, io)
     })
-    .await
-    .map_err(StoreError::from_task)?
+    .await;
+    match done {
+        Ok((res, io)) => (res, Some(io)),
+        Err(e) => (Err(StoreError::from_task(e)), None),
+    }
+}
+
+/// The blocking half of a sync: writes and fsyncs `frames` at `start`,
+/// appends the checkpoints, then drops the synced entries from the tail.
+fn write_tail(
+    inner: &Inner,
+    t: &ThreadLog,
+    frames: &[u8],
+    upto: ChainStart,
+    start: u64,
+    cps: &[Checkpoint],
+) -> Result<Option<SyncedHead>, StoreError> {
+    let n = frames.len() as u64;
+    let syncs = frame::write_frames(&t.path, start, frames)?;
+    inner.syncs.fetch_add(syncs, Ordering::Relaxed);
+    if frame::append_checkpoints(&t.idx, cps).is_err() {
+        inner.idx_errors.fetch_add(1, Ordering::Relaxed);
+    }
+    let Some(st) = t.state.get() else {
+        return Ok(None);
+    };
+    let mut s = lock(st);
+    while s.tail.front().is_some_and(|p| p.entry.seq <= upto.seq) {
+        if let Some(p) = s.tail.pop_front() {
+            s.tail_bytes -= p.frame.len();
+        }
+    }
+    s.durable = upto;
+    s.durable_end = start + n;
+    Ok(Some(SyncedHead {
+        address: t.address.clone(),
+        seq: upto.seq,
+        hash: upto.hash,
+    }))
 }
