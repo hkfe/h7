@@ -15,6 +15,16 @@ h7-fuzz-targets = { path = "../h7-fuzz-targets" }
 h7-wire = { path = "../../server/wire" }
 libfuzzer-sys = "0.4"
 prost = "0.14"
+# The trace_* targets include server/trace/tests/props/mod.rs, which
+# h7-trace's own tests (tests/fuzz_props.rs) share: these are its deps.
+blake3 = "1"
+h7-trace = { path = "../../server/trace" }
+opentelemetry = { version = "0.31", default-features = false, features = ["trace"] }
+opentelemetry_sdk = { version = "0.31", default-features = false, features = ["trace", "testing"] }
+tempfile = "3"
+tracing = "0.1"
+tracing-opentelemetry = { version = "0.32", default-features = false }
+tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 [workspace]
 
@@ -84,6 +94,34 @@ bench = false
 [[bin]]
 name = "contract_parser"
 path = "fuzz_targets/contract_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trace_tree_root"
+path = "fuzz_targets/trace_tree_root.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trace_cause_spans"
+path = "fuzz_targets/trace_cause_spans.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trace_rotating_log"
+path = "fuzz_targets/trace_rotating_log.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "trace_rotating_log_faults"
+path = "fuzz_targets/trace_rotating_log_faults.rs"
 test = false
 doc = false
 bench = false
