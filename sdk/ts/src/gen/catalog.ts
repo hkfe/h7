@@ -8,9 +8,9 @@ export const SERVICE = "catalog";
 
 /** Replicated state-tree nodes: path patterns and child node types. */
 export const NODES = {
-  Catalog: { path: "catalog/{id}", children: [] },
+  Catalog: { path: "catalog/{id}", children: ["Provider"] },
   Model: { path: "model/{id}", children: [] },
-  Provider: { path: "provider/{id}", children: [] },
+  Provider: { path: "provider/{id}", children: ["Model"] },
   Selection: { path: "selection/{id}", children: [] },
 } as const;
 
@@ -31,7 +31,7 @@ export class CatalogClient {
     this.transport = transport;
   }
 
-  /** Picks a thread's provider, model and model options. Omitted parts keep their current value. Needs `catalog:select`. Errors: h7/catalog_unknown_option, h7/catalog_bad_value, h7/catalog_disabled. */
+  /** Picks a thread's provider, model and model options. Omitted parts keep their current value. In options, an empty string clears that option, so the model's default applies again. Needs `catalog:select`. Errors: h7/catalog_unknown_option, h7/catalog_bad_value, h7/catalog_disabled. */
   async select(request: MessageInitShape<typeof pb.SelectRequestSchema>): Promise<pb.SelectReply> {
     const reply = await this.transport.call(SERVICE, "select", toBinary(pb.SelectRequestSchema, create(pb.SelectRequestSchema, request)));
     return fromBinary(pb.SelectReplySchema, reply);
