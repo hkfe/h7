@@ -22,8 +22,10 @@ tokio = ["dep:tokio"]
 [dev-dependencies]
 bytes.workspace = true
 criterion.workspace = true
+h7-kernel = { path = "../kernel", features = ["testing"] }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 # Makes directory junctions for the jail tests without spawning `mklink`.
 [target.'cfg(windows)'.dev-dependencies]

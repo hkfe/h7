@@ -207,7 +207,7 @@ impl Warden {
     }
 }
 
-/// The router's gate: `impl h7_kernel::Gate<P> for WardenGate<P>` calls
+/// The router's gate: `impl h7_kernel::gate::Gate<P> for WardenGate<P>` calls
 /// [`WardenGate::admit`]. The impl must live in this crate (the kernel
 /// imports nothing above it, and the orphan rule keeps it out of others).
 pub struct WardenGate<P> {
@@ -257,5 +257,18 @@ impl<P> WardenGate<P> {
             .check_envelope(env, origin, self.classify.as_ref(), (self.now_ms)())
             .map(|checked| checked.into_parts().0)
             .map_err(|r| (r.code(), r.to_string()))
+    }
+}
+
+/// The kernel's router gate (spec 2.5): every letter the router delivers
+/// passes the Warden first. Plan 1B Task 10.
+impl<P> h7_kernel::gate::Gate<P> for WardenGate<P> {
+    fn admit(
+        &self,
+        env: Envelope<P>,
+        remote: Option<(u64, [u8; 32])>,
+    ) -> Result<Envelope<P>, (&'static str, String)> {
+        // The inherent method above: inherent methods take precedence.
+        WardenGate::admit(self, env, remote)
     }
 }
