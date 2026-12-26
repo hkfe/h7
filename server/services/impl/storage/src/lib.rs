@@ -27,6 +27,8 @@ pub const MAX_VALUE: u64 = 1024 * 1024;
 pub const MAX_PLUGIN: u64 = 16 * 1024 * 1024;
 /// A key is 1 to this many bytes.
 pub const MAX_KEY: usize = 256;
+/// How much of a rejected key an error shows.
+pub const SHOWN: usize = 64;
 const STORED: &str = "storage.stored";
 const REMOVED: &str = "storage.removed";
 
@@ -114,12 +116,24 @@ fn owner(ctx: &CallCtx) -> Result<(String, Address), StorageError> {
 
 fn key_ok(key: &str) -> Result<(), StorageError> {
     if key.is_empty() || key.len() > MAX_KEY {
-        Err(StorageError::StorageBadKey {
-            key: key.to_owned(),
-        })
+        Err(StorageError::StorageBadKey { key: shown(key) })
     } else {
         Ok(())
     }
+}
+
+/// A rejected key as an error shows it: whole up to `SHOWN` bytes, else its
+/// first `SHOWN` bytes (cut on a char boundary) and its length, so a huge
+/// key is not echoed back or into traces.
+pub fn shown(key: &str) -> String {
+    if key.len() <= SHOWN {
+        return key.to_owned();
+    }
+    let mut end = SHOWN;
+    while !key.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... ({} bytes)", &key[..end], key.len())
 }
 
 fn entry_bytes(key: &str, value: &[u8]) -> u64 {

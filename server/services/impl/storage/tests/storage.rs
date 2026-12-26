@@ -8,7 +8,7 @@ use h7_services_api::pb::storage as s;
 use h7_services_host::own_log::read_all;
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted};
-use h7_svc_storage::{MAX_VALUE, Storage};
+use h7_svc_storage::{MAX_VALUE, SHOWN, Storage, shown};
 use prost::Message;
 
 async fn call<R: Message + Default>(
@@ -228,6 +228,103 @@ async fn the_derived_map_is_rebuilt_from_the_log() {
         get(&fresh, &notes, "b").await.unwrap().as_deref(),
         Some(&b"2"[..])
     );
+
+    // A saved map from another log: the same seq (3) with another hash and
+    // other keys, as if the log forked under it.
+    let other = plugin(&env, "plugin/other");
+    for k in ["x", "y", "z"] {
+        set(&svc, &other, k, b"o").await.unwrap();
+    }
+    assert_eq!(keys(&svc, &other).await, ["x", "y", "z"], "saves other at #3");
+    let foreign = store.index().state("storage/other").unwrap().unwrap();
+    let mine = store.index().state("storage/notes").unwrap().unwrap();
+    assert_eq!(foreign[..8], mine[..8], "both are at #3");
+    assert_ne!(foreign[8..40], mine[8..40]);
+    store.index().put_state("storage/notes", &foreign).unwrap();
+    assert_eq!(
+        keys(&Storage::new(store.clone()), &notes).await,
+        ["a", "b", "c"],
+        "a forked map is refolded from the log"
+    );
+
+    // A saved map past the log's head (a crash lost the log's tail).
+    let mut ahead = foreign.clone();
+    ahead[..8].copy_from_slice(&99u64.to_le_bytes());
+    store.index().put_state("storage/notes", &ahead).unwrap();
+    assert_eq!(
+        keys(&Storage::new(store.clone()), &notes).await,
+        ["a", "b", "c"],
+        "a map ahead of the log is refolded from the log"
+    );
+    assert_eq!(
+        store.index().state("storage/notes").unwrap().unwrap()[..8],
+        3u64.to_le_bytes(),
+        "the refolded map is saved at the log's head"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_over_a_lowered_quota_may_only_shrink() {
+    let env = TestEnv::new();
+    let store = env.store();
+    let notes = plugin(&env, "plugin/notes");
+    let roomy = Storage::with_limits(store.clone(), 64, 100);
+    set(&roomy, &notes, "a", &[1; 40]).await.unwrap();
+    set(&roomy, &notes, "b", &[2; 40]).await.unwrap();
+
+    let tight = Storage::with_limits(store, 64, 50);
+    assert_eq!(usage(&tight, &notes).await, (2, 82), "over the new 50");
+    assert_eq!(
+        set(&tight, &notes, "c", &[3; 1]).await.unwrap_err(),
+        "h7/storage_quota",
+        "a new key grows the store"
+    );
+    assert_eq!(
+        set(&tight, &notes, "a", &[4; 41]).await.unwrap_err(),
+        "h7/storage_quota",
+        "a longer value grows the store"
+    );
+    assert_eq!(
+        set(&tight, &notes, "a", &[5; 40]).await.unwrap().size,
+        40,
+        "a value of the same size keeps it where it is"
+    );
+    assert_eq!(set(&tight, &notes, "a", &[6; 10]).await.unwrap().size, 10);
+    assert_eq!(usage(&tight, &notes).await, (2, 52), "still over, but smaller");
+    assert_eq!(
+        get(&tight, &notes, "a").await.unwrap().as_deref(),
+        Some(&[6u8; 10][..])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_key_error_does_not_echo_a_huge_key() {
+    let env = TestEnv::new();
+    let svc = Storage::new(env.store());
+    let notes = plugin(&env, "plugin/notes");
+    let huge = "k".repeat(300_000);
+    let err = unary(svc.dispatch(
+        &notes,
+        "get",
+        &s::GetRequest { key: huge.clone() }.encode_to_vec(),
+    ))
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "h7/storage_bad_key");
+    assert!(err.message.len() < 1024, "{} bytes", err.message.len());
+    assert!(err.message.contains("(300000 bytes)"), "{}", err.message);
+    assert!(err.details.len() < 1024, "{} bytes", err.details.len());
+
+    assert_eq!(shown("short"), "short");
+    let at = "k".repeat(SHOWN);
+    assert_eq!(shown(&at), at, "a key of SHOWN bytes is shown whole");
+    // 63 ASCII bytes, then a 2-byte char across the 64-byte cut.
+    let wide = format!("{}é{}", "k".repeat(SHOWN - 1), "k".repeat(10));
+    assert_eq!(
+        shown(&wide),
+        format!("{}... ({} bytes)", "k".repeat(SHOWN - 1), wide.len()),
+        "the cut lands on a char boundary"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -272,6 +369,14 @@ async fn the_quota_covers_all_keys_and_a_refused_write_keeps_the_old_value() {
 
     let other = plugin(&env, "plugin/other");
     assert_eq!(usage(&svc, &other).await, (0, 0), "the quota is per plugin");
+    assert_eq!(usage(&svc, &notes).await, (3, 73));
+    assert_eq!(
+        set(&svc, &other, "big", &[9; 59]).await.unwrap().size,
+        59,
+        "73 of notes's 100 do not count against other's"
+    );
+    set(&svc, &other, "big2", &[9; 30]).await.unwrap();
+    assert_eq!(usage(&svc, &other).await, (2, 96));
 
     assert_eq!(
         get(&svc, &notes, &"k".repeat(257)).await.unwrap_err(),
