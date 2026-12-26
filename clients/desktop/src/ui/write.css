@@ -1,7 +1,7 @@
 /* What is written: the composer and its foot, the queue, the menus, chips,
    and the folder.
 
-   composer    .foot[data-writes][data-offline] .composer .composer-said[data-level] .composer-text[data-editing] .composer-measure .offline .send
+   composer    .foot[data-writes][data-offline] .composer .composer-said[data-level] .composer-text[data-editing] .composer-measure .offline .steer .send
    queue       .queue[data-picked](-head -waits -keys -list) .queue-row[data-current][data-editing](-n -text -more -acts)
    menus       .complete > .complete-box > .complete-list(-group -row[data-current] -name[data-file] -folder -base -does -source) .complete-note .complete-foot(-count)
    attachments .attach(-drop -add) .chips .chip[data-kind=image|text](-name -words) .pictures .user[data-sending]
@@ -181,6 +181,23 @@
 
 .meta > .send {
   margin-left: auto;
+}
+
+.steer {
+  height: 26px;
+  margin: 0 -8px 0 auto;
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  color: var(--color-t1);
+}
+
+.steer:hover {
+  background: var(--color-faint);
+  color: var(--color-t0);
+}
+
+.meta > .steer + .send {
+  margin-left: 0;
 }
 
 /* The queue */

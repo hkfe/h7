@@ -883,6 +883,35 @@ staged("a queued message another window changed first is not written over unseen
   expect(stage.got()).toEqual(["run", "mine", "mine, better"])
 })
 
+staged("a steered message goes first in the queue, answers no card, and the chat says why: this agent takes none into a turn", async (stage) => {
+  const { app } = await asked(stage, "steer.jsonl")
+  await enter(app, "later")
+  await until(() => queue(app).length === 1, "the queue")
+  app.composer.type("also the docs")
+  expect(app.composer.steers).toBe(true)
+  await app.composer.enter(true)
+  expect(app.composer.draft.text).toBe("")
+  await until(() => queue(app).length === 2 && app.sends.all.length === 0, "it in the queue")
+  expect(queue(app)).toEqual(["also the docs", "later"])
+  await until(() => items(app).some((i) => i.kind === "notice" && i.text.startsWith("Queued first: this CLI cannot take a message")), "the reason")
+  expect([app.session.cards.length, stage.told()]).toEqual([1, []])
+  choose(app, "yes")
+  await until(() => stage.got().length >= 2, "the next turn")
+  expect(stage.got().slice(0, 2)).toEqual(["go on", "also the docs"])
+})
+
+staged("a message steered with no turn running starts one, once", async (stage) => {
+  stage.answers(2)
+  const app = await home(stage)
+  await enter(app, "first")
+  await until(() => settled(app) && said(app, "assistant").length === 1, "the first turn")
+  app.composer.type("too late to steer")
+  await app.composer.enter(true)
+  await until(() => settled(app) && said(app, "assistant").length === 2, "its turn")
+  expect(said(app, "user")).toEqual(["first", "too late to steer"])
+  expect(stage.got()).toEqual(["first", "too late to steer"])
+})
+
 staged("Stop ends the turn and makes the queue wait; one sent now goes on with it", async (stage) => {
   stage.answers(4, true)
   const app = await home(stage)

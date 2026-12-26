@@ -217,6 +217,13 @@ export class Composer {
     return this.cut && !going && !this.app.cardWaits && !this.editing && this.picked === undefined && isEmpty(this.draft)
   }
 
+  /** A turn runs, and what is written could go into it: a command never does. */
+  get steers(): boolean {
+    const { session, sends } = this.app
+    if (session.info?.busy !== true || sends.blocked() !== undefined || this.busy || this.editing) return false
+    return !isEmpty(this.draft) && !this.draft.text.startsWith("/")
+  }
+
   private get cut(): boolean {
     const info = this.app.session.info
     return info?.interrupted === true && !info.busy
@@ -281,13 +288,15 @@ export class Composer {
   /**
    * Enter: saves the queued message being edited, starts a thread on the
    * home screen, or sends. What cannot go stays in the box, with why. Empty,
-   * it goes on with a turn that was cut.
+   * it goes on with a turn that was cut. `steer` (ctrl+Enter): what is sent
+   * goes into the running turn, or first after it; it answers no card.
    */
-  async enter(): Promise<void> {
+  async enter(steer = false): Promise<void> {
     if (this.busy) return
     if (this.editing) return this.save(this.editing)
     if (isEmpty(this.draft)) {
-      if (this.goesOn) this.send({ text: "continue", chips: [] })
+      if (this.goesOn) this.send({ text: "continue", chips: [] }, steer)
+      else if (steer && this.app.cardWaits) this.say("Nothing to steer: type the message first, or answer the card", "warn")
       return
     }
     if (!this.app.session.info) {
@@ -298,13 +307,13 @@ export class Composer {
       this.watch.changed()
       if (!begun) return
     }
-    this.send(this.draft)
+    this.send(this.draft, steer)
   }
 
-  private send(draft: Draft) {
+  private send(draft: Draft, steer: boolean) {
     const { app, cut } = this
     this.hush()
-    if (!app.sends.send(draft)) return
+    if (!app.sends.send(draft, steer)) return
     const session_id = this.key
     if (cut) this.goingOn = { session_id, command: draft.text.startsWith("/") }
     // One that was kept because it had not gone is a sent message now.

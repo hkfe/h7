@@ -12,7 +12,7 @@ import type { Composer as Writing } from "../state/composer"
 import { oneLine } from "../view/unseen"
 import { change, Chips, takePaste } from "./attachments"
 import { CompleteMenu } from "./complete"
-import { boxKey, composes, menuKey, outsideKey, repeats } from "./keys"
+import { boxKey, composes, menuKey, outsideKey, repeats, STEER, typesIn } from "./keys"
 import { Key } from "./marks"
 import { read, tick } from "./watch"
 
@@ -150,6 +150,9 @@ export function Composer(props: { app: App }) {
       case "send":
         void composer.enter()
         return true
+      case "steer":
+        void composer.enter(true)
+        return true
       case "line":
         newLine()
         return true
@@ -180,7 +183,16 @@ export function Composer(props: { app: App }) {
   const before = () => {
     covered = taken()
   }
+  /** ctrl+Enter while a card has the keys: what is written goes, and the card stays. A button of it must not take the key for a press. */
+  const pastCard = (e: KeyboardEvent): boolean => {
+    if (!app.cardWaits || composes(e) || boxKey(e) !== "steer" || typesIn(e.target)) return false
+    if (e.target !== document.body && !(e.target as Element).closest?.(".card, .transcript")) return false
+    e.preventDefault()
+    if (!e.repeat && !root.closest("[inert]") && !document.querySelector(OPEN)) void composer.enter(true)
+    return true
+  }
   const outside = (e: KeyboardEvent) => {
+    if (!e.defaultPrevented && pastCard(e)) return
     if (covered || e.defaultPrevented || composes(e) || composer.busy) return
     if (e.target instanceof Element && e.target.closest(HAS_KEYS)) return
     if (repeats(e)) return e.preventDefault()
@@ -374,6 +386,29 @@ export function SendButton(props: { app: App }) {
         <path d="M7 12V2.5M3 6.5l4-4 4 4" />
       </svg>
     </button>
+  )
+}
+
+/** Before Send, while a turn runs and something is written. */
+export function SteerButton(props: { app: App }) {
+  const { app } = props
+  const { composer, session, sends } = app
+  const [link, thread, words, going] = [tick(app.watch), tick(session.watch), tick(composer.watch), tick(sends.watch)]
+  const shows = createMemo(() => (link(), thread(), words(), going(), composer.steers))
+  return (
+    <Show when={shows()}>
+      <button
+        type="button"
+        class="steer"
+        aria-keyshortcuts={STEER.aria}
+        title={`Into the running turn if the agent can take it now, else first after it (${STEER.name})`}
+        // The text box keeps the focus.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => void composer.enter(true)}
+      >
+        Steer
+      </button>
+    </Show>
   )
 }
 

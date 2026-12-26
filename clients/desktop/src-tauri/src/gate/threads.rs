@@ -363,10 +363,7 @@ impl Threads {
 
 /// `session.send`, to a thread that is [`Threads::mine`]. The server
 /// checks the same; here it saves sending megabytes for nothing.
-pub(super) fn send(attachments: &[Attachment], send_id: Option<&str>, steer: bool) -> Ruling {
-    if steer {
-        return Err(Refusal::forbidden("the app does not steer a turn yet"));
-    }
+pub(super) fn send(attachments: &[Attachment], send_id: Option<&str>) -> Ruling {
     if send_id.is_some_and(|id| id.is_empty() || id.len() > MAX_SEND_ID) {
         return Err(bad(format!("a send_id is 1 to {MAX_SEND_ID} bytes")));
     }
@@ -1111,7 +1108,7 @@ mod tests {
     }
 
     #[test]
-    fn a_message_has_a_short_id_and_never_steers() {
+    fn a_message_has_a_short_id_and_may_steer() {
         let gate = gate();
         let longest = "x".repeat(MAX_SEND_ID);
         for (more, code) in [
@@ -1130,13 +1127,15 @@ mod tests {
             ),
             (json!({"send_id":7}), Some(ErrorCode::BadRequest)),
             (json!({"text":["hi"]}), Some(ErrorCode::BadRequest)),
-            (json!({"steer":true}), Some(ErrorCode::Forbidden)),
+            (json!({"steer":true}), None),
             (json!({"steer":"true"}), Some(ErrorCode::BadRequest)),
         ] {
             assert_eq!(check(&gate, &send(more.clone())).err(), code, "{more}");
         }
-        let twice = r#"{"id":3,"type":"session.send","session_id":"mine","text":"a","steer":false,"steer":true}"#;
-        assert_eq!(check(&gate, twice), Err(ErrorCode::Forbidden));
+        // Into a thread this window did not open, no more than any other.
+        let other =
+            r#"{"id":3,"type":"session.send","session_id":"other","text":"a","steer":true}"#;
+        assert_eq!(check(&gate, other), Err(ErrorCode::Forbidden));
         let twice =
             r#"{"id":3,"type":"session.send","session_id":"mine","session_id":"other","text":"a"}"#;
         assert_eq!(check(&gate, twice), Err(ErrorCode::Forbidden));
