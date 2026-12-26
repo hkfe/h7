@@ -11,7 +11,7 @@ use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{
     Address, ChainHead, Envelope, Kind, LogEntry, entry_hash, genesis_hash, verify_chain,
 };
-use h7_wire::testing::{Collect, Mesh, check_lanes, numbered, send_retrying};
+use h7_wire::testing::{Collect, Mesh, check_lanes, numbered, send_counting_busy, send_retrying};
 use h7_wire::transport::quic::QuicTransport;
 use h7_wire::{NodeConfig, Peer, WireConfig, WireNode};
 
@@ -64,7 +64,14 @@ async fn three_nodes_exchange_envelopes_in_order() {
 #[tokio::test]
 #[ignore = "nightly"]
 async fn a_slow_receiver_gets_busy_and_nothing_is_lost() {
-    let mesh = Mesh::start_with(2, WireConfig::default(), |i| {
+    // Small queues so both kinds of busy happen: `send` answers `Busy` when
+    // the link's queue is full, and the full mailbox refuses deliveries.
+    let wire = WireConfig {
+        submit_buffer: 8,
+        lane_window: 4,
+        ..WireConfig::default()
+    };
+    let mesh = Mesh::start_with(2, wire, |i| {
         if i == 1 {
             Collect::with_cap(8)
         } else {
@@ -78,13 +85,15 @@ async fn a_slow_receiver_gets_busy_and_nothing_is_lost() {
     let to = dst.addr.child("svc", "slow").unwrap();
     let wire = src.wire.clone();
     let feeder = tokio::spawn(async move {
+        let mut busy = 0u32;
         for seq in 0..200 {
-            send_retrying(&wire, numbered(&from, &to, seq))
+            busy += send_counting_busy(&wire, numbered(&from, &to, seq))
                 .await
                 .unwrap();
         }
+        busy
     });
-    // The mailbox fills (8), and the credit window (64) lets a 9th arrive
+    // The mailbox fills (8), and the credit window (4) lets a 9th arrive
     // while it is full: that one is refused.
     dst.inbox.wait_until(8).await;
     dst.inbox.wait_refused(1).await;
@@ -93,35 +102,60 @@ async fn a_slow_receiver_gets_busy_and_nothing_is_lost() {
         dst.inbox.wait_until(1).await;
         all.extend(dst.inbox.take());
     }
-    feeder.await.unwrap();
+    let busy = feeder.await.unwrap();
     assert_eq!(check_lanes(&all), 200);
     assert!(dst.inbox.refusals() > 0, "the full mailbox answered busy");
+    assert!(busy > 0, "the full link queue answered Busy to send");
     mesh.shutdown().await;
 }
 
 #[tokio::test]
 #[ignore = "nightly"]
 async fn a_severed_link_resends_without_loss_or_duplicates() {
-    let mesh = Mesh::start(2).await.unwrap();
+    // Node 1 holds 300 and then refuses, so the lane is stalled with
+    // envelopes unacked or refused when the link is severed.
+    let mesh = Mesh::start_with(2, WireConfig::default(), |i| {
+        if i == 1 {
+            Collect::with_cap(300)
+        } else {
+            Collect::new()
+        }
+    })
+    .await
+    .unwrap();
     let (src, dst) = (&mesh.nodes[0], &mesh.nodes[1]);
     let from = src.addr.child("thread", "1").unwrap();
     let to = dst.addr.child("svc", "sink").unwrap();
     let wire = src.wire.clone();
+    let (feed_from, feed_to) = (from.clone(), to.clone());
     let feeder = tokio::spawn(async move {
         for seq in 0..1000 {
-            send_retrying(&wire, numbered(&from, &to, seq))
+            send_retrying(&wire, numbered(&feed_from, &feed_to, seq))
                 .await
                 .unwrap();
         }
     });
     dst.inbox.wait_until(300).await;
+    dst.inbox.wait_refused(1).await;
     assert!(
         src.wire.sever(&dst.addr),
         "node 0 dialed node 1, so it redials"
     );
+    let mut all = Vec::new();
+    while all.len() < 1000 {
+        dst.inbox.wait_until(1).await;
+        all.extend(dst.inbox.take());
+    }
     feeder.await.unwrap();
-    let got = dst.inbox.wait_until(1000).await;
-    assert_eq!(check_lanes(&got), 1000);
+    // One more after the resend: the new connection carries traffic.
+    send_retrying(&src.wire, numbered(&from, &to, 1000))
+        .await
+        .unwrap();
+    while all.len() < 1001 {
+        dst.inbox.wait_until(1).await;
+        all.extend(dst.inbox.take());
+    }
+    assert_eq!(check_lanes(&all), 1001);
     mesh.shutdown().await;
 }
 
@@ -146,7 +180,8 @@ async fn a_missing_required_feature_is_refused_with_a_code_both_ways() {
         n0.wire.connect(&strict_ep).await.unwrap_err().code(),
         "h7/wire_feature_missing"
     );
-    // strict dials: the refusal comes back the other way.
+    // strict dials: it finds n0 lacks the feature in the welcome and fails
+    // locally.
     assert_eq!(
         strict.connect(&n0.endpoint).await.unwrap_err().code(),
         "h7/wire_feature_missing"

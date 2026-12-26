@@ -668,24 +668,49 @@ impl Mesh {
     }
 
     /// `start` with this wire config, and `inbox(i)` as node i's mailbox.
+    /// On an error, the nodes already started are shut down first.
     pub async fn start_with(
         n: usize,
         wire: WireConfig,
         inbox: impl Fn(usize) -> Arc<Collect>,
     ) -> Result<Mesh, WireError> {
         let mut nodes = Vec::with_capacity(n);
+        if let Err(e) = Mesh::bring_up(&mut nodes, n, &wire, &inbox).await {
+            for m in &nodes {
+                m.wire.shutdown().await;
+            }
+            return Err(e);
+        }
+        Ok(Mesh { nodes })
+    }
+
+    /// Starts `n` nodes into `nodes` and links them; on an error, `nodes`
+    /// holds every node started so far.
+    async fn bring_up(
+        nodes: &mut Vec<MeshNode>,
+        n: usize,
+        wire: &WireConfig,
+        inbox: &impl Fn(usize) -> Arc<Collect>,
+    ) -> Result<(), WireError> {
         for i in 0..n {
             let key = Arc::new(Keypair::generate(KeyKind::Node).map_err(|_| WireError::BadKey)?);
             let addr =
                 Address::new("mesh", &format!("n{i}")).map_err(|_| WireError::BadEndpoint {
                     endpoint: format!("h7://mesh/n{i}"),
                 })?;
+            let quic = Arc::new(QuicTransport::new(&key, wire.max_frame)?);
             let mut cfg = NodeConfig::new(addr.clone(), key.clone(), Arc::new(|_: &Peer| true));
             cfg.wire = wire.clone();
             let inbox = inbox(i);
             let node = WireNode::new(cfg, inbox.clone());
-            node.add_transport(Arc::new(QuicTransport::new(&key, wire.max_frame)?));
-            let endpoint = node.listen("quic:127.0.0.1:0").await?;
+            node.add_transport(quic);
+            let endpoint = match node.listen("quic:127.0.0.1:0").await {
+                Ok(endpoint) => endpoint,
+                Err(e) => {
+                    node.shutdown().await;
+                    return Err(e);
+                }
+            };
             nodes.push(MeshNode {
                 wire: node,
                 addr,
@@ -705,9 +730,10 @@ impl Mesh {
         // on a paused clock, so poll; no deadline (a hang is the job timeout).
         let want = n.saturating_sub(1);
         while nodes.iter().any(|m| m.wire.peers().len() < want) {
+            // test-rules: allow(sleep): WireNode has no peer-change signal and real QUIC cannot run on a paused clock
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        Ok(Mesh { nodes })
+        Ok(())
     }
 
     pub async fn shutdown(self) {
@@ -720,10 +746,22 @@ impl Mesh {
 /// Sends `env`, waiting out `WireError::Busy` (its `retry_after`) and trying
 /// again; any other result is returned.
 pub async fn send_retrying(node: &WireNode, env: Envelope) -> Result<(), WireError> {
+    send_counting_busy(node, env).await.map(|_| ())
+}
+
+/// `send_retrying`, returning how many times `send` answered `Busy` before
+/// it took `env`.
+pub async fn send_counting_busy(node: &WireNode, env: Envelope) -> Result<u32, WireError> {
+    let mut busy = 0u32;
     loop {
         match node.send(env.clone()) {
-            Err(WireError::Busy { retry_after }) => tokio::time::sleep(retry_after).await,
-            other => return other,
+            Err(WireError::Busy { retry_after }) => {
+                busy = busy.saturating_add(1);
+                // test-rules: allow(sleep): honours the sender's Busy.retry_after, as callers must
+                tokio::time::sleep(retry_after).await;
+            }
+            Err(e) => return Err(e),
+            Ok(()) => return Ok(busy),
         }
     }
 }
