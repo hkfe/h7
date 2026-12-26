@@ -19,6 +19,13 @@ on:
       - "tools/h7up/**"
       - ".github/workflows/install.yml"
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check out (default: the caller's ref)."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -33,6 +40,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: shellcheck (POSIX sh)
         run: shellcheck --shell=sh packaging/install/install.sh
       - name: Runs under dash
@@ -50,6 +59,8 @@ jobs:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
       - name: install.ps1 parses in Windows PowerShell 5.1
         if: runner.os == 'Windows'
         shell: powershell
