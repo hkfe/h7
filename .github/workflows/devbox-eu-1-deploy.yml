@@ -18,7 +18,9 @@ name: devbox-eu-1-deploy
 #   keys, the secrets and the storage, then encrypts the secrets into
 #   infra/devboxes/devbox-eu-1/secrets/box.yaml and pushes a branch for a
 #   PR. Phase 2 (full) makes the VM, and refuses to until box.yaml is
-#   encrypted to the box.
+#   encrypted to the box. A full run also pushes a box-secrets branch when
+#   box.yaml lacks a key the state has (VERCEL_DNS_TOKEN, once set, which
+#   turns on docs.intra.adam.lol).
 # CI never holds an age identity: it can encrypt sops files, not decrypt.
 on:
   pull_request:
@@ -111,6 +113,8 @@ jobs:
           path: infra/devboxes/devbox-eu-1/nixos/flake.lock
       - name: Build the box's system
         run: nix build --print-build-logs --no-link "$TOPLEVEL"
+      - name: Build it with docs.intra.adam.lol on
+        run: nix build --print-build-logs --no-link "$FLAKE#checks.aarch64-linux.docs"
 
   cache:
     if: >-
@@ -253,6 +257,7 @@ jobs:
       TF_VAR_budget_alert_emails: ${{ secrets.DEVBOX_BUDGET_ALERT_EMAILS }}
       TF_VAR_tailscale_oauth_client_id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
       TF_VAR_tailscale_oauth_client_secret: ${{ secrets.TAILSCALE_OAUTH_CLIENT_SECRET }}
+      TF_VAR_vercel_dns_token: ${{ secrets.VERCEL_DNS_TOKEN }}
       PHASE: ${{ inputs.phase || 'full' }}
       REPLACE: ${{ inputs.replace || 'none' }}
     defaults:
@@ -374,11 +379,29 @@ jobs:
               fi
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      # Phase 1, or a renewed auth key: the secrets go from the state
-      # straight into sops through a pipe.
+      # A key the state has and box.yaml lacks, such as vercel_dns_token
+      # after VERCEL_DNS_TOKEN is set. Names only; no values are read.
+      - name: Find keys box.yaml lacks
+        id: missing
+        if: steps.guard.outputs.mode == 'full'
+        run: |
+          set -euo pipefail
+          missing=""
+          for key in $(terraform output -json box_secrets | jq -r 'keys[]'); do
+            grep -q "^${key}:" ../secrets/box.yaml || missing="$missing $key"
+          done
+          if [ -n "$missing" ]; then
+            echo "::notice title=New box secrets::box.yaml lacks:$missing"
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          fi
+      # Phase 1, a renewed auth key, or a new key: the secrets go from the
+      # state straight into sops through a pipe.
       - name: Box secrets branch
         if: >-
           steps.guard.outputs.mode == 'phase1' ||
+          steps.missing.outputs.any == 'true' ||
           (steps.plan.outputs.changes == 'true' && startsWith(env.REPLACE, 'tailscale_tailnet_key.'))
         working-directory: infra/devboxes/devbox-eu-1/secrets
         env:
