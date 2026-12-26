@@ -13,7 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use h7_errors::{Code, Coded};
 use h7_identity::Keypair;
 use h7_kernel::store::{BoxFuture, NewEntry};
-use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, taint};
+use h7_kernel::{
+    ActorFault, Address, Behaviour, Body, Ctx, Factory, Grant, Kind, Letter, MsgId, taint,
+};
 use h7_plugins_runtime::error::{DEP_MISSING, PLUGIN_ERROR};
 use h7_plugins_runtime::faults::{Level, Stopped, Verdict};
 use h7_plugins_runtime::outbox::{CallId, OUTBOX, Outbox};
@@ -134,7 +136,12 @@ impl Factory for PluginFactory {
 }
 
 /// What a running incarnation holds; `None` before boot and after stop.
+/// Whoever takes it frees it with [`PluginActor::release`]: `stop`, or
+/// `Drop` when the kernel drops the behaviour without a stop (a park, a
+/// panic, a store fault; review I1).
 struct Live {
+    /// The incarnation's context, for the letters `Drop` still sends.
+    ctx: Ctx,
     vm: h7_plugins_runtime::rt::VmHandle,
     _pump: Pump,
     pending: Pending,
@@ -332,7 +339,14 @@ impl PluginActor {
             .with_get_service(bridge::get_service(uses.names.clone(), locals))
             .with_language(language(me, m.errors.clone()))
             .with_about(self.shared.about.clone());
-        let vm = match self.shared.pool.spawn(&self.name, config) {
+        // `Pool::spawn` waits on the plugin worker, which may be running
+        // another plugin's job: not on a tokio worker (review M5).
+        let pool = Arc::clone(&self.shared.pool);
+        let name = self.name.clone();
+        let spawned = tokio::task::spawn_blocking(move || pool.spawn(&name, config))
+            .await
+            .unwrap_or_else(|e| Err(format!("{}: {e}", self.name)));
+        let vm = match spawned {
             Ok(vm) => vm,
             Err(e) => return Ok(Err(self.load_failed(&e))),
         };
@@ -371,6 +385,7 @@ impl PluginActor {
             inc: self.inc,
         });
         self.live = Some(Live {
+            ctx: ctx.clone(),
             vm,
             _pump: pump,
             pending,
@@ -482,17 +497,29 @@ impl PluginActor {
         let cause = letter.cause;
         match letter.kind {
             Kind::Reply | Kind::StreamChunk | Kind::StreamClose | Kind::Event => {
+                // Only the address the letter went to settles it (review M3).
                 let waiting = {
                     let mut p = lock(&pending);
-                    match (letter.kind, cause) {
-                        (Kind::Reply | Kind::StreamClose, Some(c)) => p.remove(&c),
-                        (_, Some(c)) => p.get(&c).cloned(),
+                    match cause {
+                        Some(c) if p.get(&c).is_some_and(|w| *w.to() == letter.from) => {
+                            if matches!(letter.kind, Kind::Reply | Kind::StreamClose) {
+                                p.remove(&c)
+                            } else {
+                                p.get(&c).cloned()
+                            }
+                        }
                         _ => None,
                     }
                 };
                 self.answered(letter, waiting, faults).await;
             }
             Kind::Call => self.serve_call(ctx, letter, faults).await,
+            // The plugin service has no streams: its sender hears so
+            // instead of waiting forever (review M7).
+            Kind::StreamOpen => {
+                let err = ServiceError::bad_request("the plugin service has no streams");
+                let _ = ctx.reply(&letter, Body::wire(rt::reply(Err(err)).encode_to_vec()));
+            }
             _ => {}
         }
         Ok(None)
@@ -506,12 +533,12 @@ impl PluginActor {
         faults: &mut Vec<Fault>,
     ) {
         match (letter.kind, waiting) {
-            (Kind::Reply, Some(Waiting::Call(id))) => {
+            (Kind::Reply, Some(Waiting::Call { id, .. })) => {
                 let b = bytes_of::<Reply>(&letter.payload).unwrap_or_default();
                 self.job(faults, Entry::Event, move |lua| bridge::reply(lua, id, &b))
                     .await;
             }
-            (Kind::Reply, Some(Waiting::Invoke(id))) => {
+            (Kind::Reply, Some(Waiting::Invoke { id, .. })) => {
                 let b = bytes_of::<Reply>(&letter.payload).unwrap_or_default();
                 let bad = |why: String| future::Failure {
                     code: "h7/bad_request".into(),
@@ -540,7 +567,7 @@ impl PluginActor {
                 self.job(faults, Entry::Event, move |lua| bridge::close(lua, id, &b))
                     .await;
             }
-            (Kind::Event, Some(Waiting::Events { service, event })) => {
+            (Kind::Event, Some(Waiting::Events { service, event, .. })) => {
                 let body = bytes_of::<Event>(&letter.payload)
                     .and_then(|b| Event::decode(b.as_slice()).ok())
                     .map(|e| e.body)
@@ -550,7 +577,7 @@ impl PluginActor {
                 })
                 .await;
             }
-            (Kind::StreamClose, Some(Waiting::Events { service, event })) => {
+            (Kind::StreamClose, Some(Waiting::Events { service, event, .. })) => {
                 self.shared.books.with(&self.name, |b| {
                     b.write(
                         Level::Warn,
@@ -718,7 +745,9 @@ impl PluginActor {
         }
     }
 
-    /// Records every fault in order; the first that stops wins, none is dropped.
+    /// Records every fault in order; the first that stops wins, none is
+    /// dropped. The book ignores `Fault::Dead`, but a running plugin that
+    /// lost its VM can do nothing, so the host stops it (review M1).
     fn verdict(&self, faults: Vec<Fault>) -> Option<Stopped> {
         let now = Instant::now();
         let mut stop = None;
@@ -727,7 +756,54 @@ impl PluginActor {
                 stop.get_or_insert(s);
             }
         }
+        if stop.is_none() && self.live.is_some() && faults.iter().any(|f| matches!(f, Fault::Dead))
+        {
+            stop = Some(self.decided(
+                PLUGIN_ERROR,
+                format!("{} lost its VM", self.name),
+                "its plugin worker no longer has the VM".into(),
+            ));
+        }
         stop
+    }
+
+    /// Frees what a live incarnation holds: the VM leaves the pool, the
+    /// pump stops (with the queued views), every open stream and
+    /// subscription is cancelled (one try each: review M4), and the
+    /// replies owed to the invokes it served and did not answer come back
+    /// for the caller to send (design D9).
+    fn release(&self, live: Live) -> (Ctx, Vec<Letter>) {
+        self.shared.pool.remove(&live.vm);
+        let ctx = live.ctx.clone();
+        let open: Vec<(MsgId, Address)> = lock(&live.pending)
+            .iter()
+            .filter(|(_, w)| w.is_open())
+            .map(|(m, w)| (*m, w.to().clone()))
+            .collect();
+        let owed: Vec<_> = lock(&live.answers).drain().map(|(_, a)| a).collect();
+        drop(live);
+        for (m, to) in open {
+            let _ = ctx.send_letter(letter(
+                &ctx,
+                Kind::Cancel,
+                to,
+                Body::wire(Vec::new()),
+                Some(m),
+            ));
+        }
+        let replies = owed
+            .into_iter()
+            .map(|(from, cause)| {
+                let err = ServiceError::new(
+                    PLUGIN_ERROR.as_str(),
+                    format!("{} stopped", self.name),
+                    format!("/plugin log {}", self.name),
+                );
+                let body = Body::wire(rt::reply(Err(err)).encode_to_vec());
+                letter(&ctx, Kind::Reply, from, body, Some(cause))
+            })
+            .collect();
+        (ctx, replies)
     }
 
     /// Stops this incarnation: the VM goes, the pump goes (with the queued
@@ -737,17 +813,8 @@ impl PluginActor {
     /// address.
     async fn stop(&mut self, ctx: &Ctx, s: Stopped) -> ActorFault {
         if let Some(live) = self.live.take() {
-            self.shared.pool.remove(&live.vm);
-            let owed: Vec<_> = lock(&live.answers).drain().map(|(_, a)| a).collect();
-            drop(live);
-            for (from, cause) in owed {
-                let err = ServiceError::new(
-                    PLUGIN_ERROR.as_str(),
-                    format!("{} stopped", self.name),
-                    format!("/plugin log {}", self.name),
-                );
-                let body = Body::wire(rt::reply(Err(err)).encode_to_vec());
-                let l = letter(ctx, Kind::Reply, from, body, Some(cause));
+            let (_, replies) = self.release(live);
+            for l in replies {
                 let _ = send_waiting(ctx, l, Some(STOP_REPLY_TRIES)).await;
             }
         }
@@ -769,9 +836,31 @@ impl PluginActor {
     }
 }
 
+/// The kernel drops the behaviour without a stop on a park, a panic in
+/// `handle`, or a store fault: the VM is freed and every caller still owed
+/// an answer gets one (review I1). No await here: one try per letter.
+impl Drop for PluginActor {
+    fn drop(&mut self) {
+        if let Some(live) = self.live.take() {
+            let (ctx, replies) = self.release(live);
+            for l in replies {
+                let _ = ctx.send_letter(l);
+            }
+        }
+    }
+}
+
 impl Behaviour for PluginActor {
     fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
         Box::pin(async move {
+            // A restart in place starts the same behaviour again: free
+            // what the last start left first.
+            if let Some(live) = self.live.take() {
+                let (_, replies) = self.release(live);
+                for l in replies {
+                    let _ = send_waiting(ctx, l, Some(STOP_REPLY_TRIES)).await;
+                }
+            }
             match self.boot(ctx).await? {
                 Err(s) => Err(self.stop(ctx, s).await),
                 Ok(()) => {

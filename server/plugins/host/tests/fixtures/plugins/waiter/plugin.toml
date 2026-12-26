@@ -1,0 +1,8 @@
+schema = 3
+name = "waiter"
+version = "1.0.0"
+description = "test"
+[dependencies]
+hang = "^1"
+[load]
+eager = true

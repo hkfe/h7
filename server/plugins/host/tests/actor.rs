@@ -348,3 +348,137 @@ async fn a_clients_bad_action_is_refused_and_never_stops_the_plugin() {
         fx.store.kinds(&addr("hello"))
     );
 }
+
+fn poke(to: &str) -> Letter {
+    Envelope::new(
+        Kind::Event,
+        "h7://you/laptop/client/tui".parse().unwrap(),
+        to.parse().unwrap(),
+        Body::wire(Vec::new()),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_plugin_frees_its_vm() {
+    // Review I1: a park drops the behaviour without a stop; the VM must
+    // leave the pool all the same.
+    let fx = start(&["hello"]);
+    fx.kernel.ensure(&addr("hello")).await.unwrap();
+    until("the first view", || view_text(&fx, "hello")).await;
+    assert!(
+        !support::vm_freed(&fx.shared.pool).await,
+        "hello's VM is on the pool while it runs"
+    );
+    fx.kernel.park(&addr("hello")).await.unwrap();
+    for _ in 0..100 {
+        if support::vm_freed(&fx.shared.pool).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the parked plugin's VM stayed on the pool");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_library_answers_the_invoke_it_was_serving() {
+    // Review I1 and design D9: hang is parked while it serves waiter's
+    // call; waiter's Future fails with h7/plugin_error instead of hanging.
+    let fx = start(&["hang", "waiter"]);
+    fx.kernel.ensure(&addr("waiter")).await.unwrap();
+    until("waiter's view", || {
+        view_text(&fx, "waiter").filter(|t| t == "waiting")
+    })
+    .await;
+    fx.kernel
+        .router()
+        .send(command("waiter", "hold", ""))
+        .unwrap();
+    until("hang serving the call", || {
+        view_text(&fx, "hang").filter(|t| t == "serving")
+    })
+    .await;
+    fx.kernel.park(&addr("hang")).await.unwrap();
+    until("the error in waiter's view", || {
+        view_text(&fx, "waiter").filter(|t| t.contains("h7/plugin_error"))
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_parked_plugin_cancels_its_subscriptions() {
+    // Review M4: the service is told, so a later event never wakes it.
+    let fx = start(&["listen"]);
+    let seen = support::kinds_seen(&fx.kernel, "h7://you/laptop/svc/plugins");
+    fx.kernel.ensure(&addr("listen")).await.unwrap();
+    until("the subscription", || {
+        seen.lock()
+            .unwrap()
+            .contains(&Kind::StreamOpen)
+            .then_some(())
+    })
+    .await;
+    fx.kernel.park(&addr("listen")).await.unwrap();
+    until("the cancel", || {
+        seen.lock().unwrap().contains(&Kind::Cancel).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_from_another_address_settles_nothing() {
+    // Review M3: only the address a call went to may answer it.
+    let fx = start(&["ask"]);
+    let held = support::Held::default();
+    let ok = ListReply::default().encode_to_vec();
+    support::hold_calls(
+        &fx.kernel,
+        "h7://you/laptop/svc/plugins",
+        held.clone(),
+        ok.clone(),
+    );
+    support::hold_calls(&fx.kernel, "h7://you/laptop/svc/impostor", held.clone(), ok);
+    fx.kernel.ensure(&addr("ask")).await.unwrap();
+    until("ask's view", || {
+        view_text(&fx, "ask").filter(|t| t == "waiting")
+    })
+    .await;
+    fx.kernel.router().send(command("ask", "list", "")).unwrap();
+    until("the held call", || held.lock().unwrap().first().cloned()).await;
+    fx.kernel
+        .router()
+        .send(poke("h7://you/laptop/svc/impostor"))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(view_text(&fx, "ask").as_deref(), Some("waiting"));
+    fx.kernel
+        .router()
+        .send(poke("h7://you/laptop/svc/plugins"))
+        .unwrap();
+    until("the real answer", || {
+        view_text(&fx, "ask").filter(|t| t == "answered")
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_open_to_a_plugin_is_refused() {
+    // Review M7: the sender hears no instead of waiting forever.
+    let fx = start(&["hello"]);
+    let seen = support::kinds_seen(&fx.kernel, "h7://you/laptop/svc/probe");
+    fx.kernel.ensure(&addr("hello")).await.unwrap();
+    let call = Call {
+        target: Some(Target::Method("command".into())),
+        args: Vec::new(),
+    };
+    let open = Envelope::new(
+        Kind::StreamOpen,
+        "h7://you/laptop/svc/probe".parse().unwrap(),
+        addr("hello"),
+        Body::wire(call.encode_to_vec()),
+    );
+    fx.kernel.router().send(open).unwrap();
+    until("the refusal", || {
+        seen.lock().unwrap().contains(&Kind::Reply).then_some(())
+    })
+    .await;
+}

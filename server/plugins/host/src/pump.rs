@@ -29,18 +29,45 @@ pub(crate) type Answers = Arc<Mutex<HashMap<CallId, (Address, MsgId)>>>;
 /// Views the pump handed over and the actor has not appended yet.
 pub(crate) type Views = Arc<Mutex<VecDeque<ViewOut>>>;
 
+/// Each entry names the address the letter went to: only a letter from
+/// that address settles it (review M3).
 #[derive(Debug, Clone)]
 pub(crate) enum Waiting {
-    Call(CallId),
+    Call {
+        id: CallId,
+        to: Address,
+    },
     Stream {
         id: CallId,
         to: Address,
     },
-    Invoke(CallId),
+    Invoke {
+        id: CallId,
+        to: Address,
+    },
     Events {
         service: &'static str,
         event: &'static str,
+        to: Address,
     },
+}
+
+impl Waiting {
+    /// The address the letter went to.
+    pub(crate) fn to(&self) -> &Address {
+        match self {
+            Waiting::Call { to, .. }
+            | Waiting::Stream { to, .. }
+            | Waiting::Invoke { to, .. }
+            | Waiting::Events { to, .. } => to,
+        }
+    }
+
+    /// Whether the plugin keeps it open until it cancels it: a stream or a
+    /// subscription, which the actor cancels when it stops (review M4).
+    pub(crate) fn is_open(&self) -> bool {
+        matches!(self, Waiting::Stream { .. } | Waiting::Events { .. })
+    }
 }
 
 pub(crate) struct PumpParts {
@@ -202,8 +229,14 @@ impl PumpParts {
                 let Some(to) = svc_addr(&self.ctx, service) else {
                     return self.failed(id, UNAVAILABLE.as_str(), self.no_route(service));
                 };
-                let l = letter(&self.ctx, Kind::Call, to, call_body(method, request), None);
-                if let Err(e) = self.send(l, Some(Waiting::Call(id))).await {
+                let l = letter(
+                    &self.ctx,
+                    Kind::Call,
+                    to.clone(),
+                    call_body(method, request),
+                    None,
+                );
+                if let Err(e) = self.send(l, Some(Waiting::Call { id, to })).await {
                     self.failed(id, code_of(&e), e.to_string());
                 }
             }
@@ -247,8 +280,9 @@ impl PumpParts {
                 let body = call_body("subscribe", event.as_bytes().to_vec());
                 let why = match svc_addr(&self.ctx, service) {
                     Some(to) => {
-                        let l = letter(&self.ctx, Kind::StreamOpen, to, body, None);
-                        match self.send(l, Some(Waiting::Events { service, event })).await {
+                        let l = letter(&self.ctx, Kind::StreamOpen, to.clone(), body, None);
+                        let w = Waiting::Events { service, event, to };
+                        match self.send(l, Some(w)).await {
                             Ok(_) => return,
                             Err(e) => format!("{}: {e}", code_of(&e)),
                         }
@@ -280,8 +314,8 @@ impl PumpParts {
                 );
                 let (code, message) = match plugin_addr(&self.ctx, &plugin) {
                     Some(to) => {
-                        let l = letter(&self.ctx, Kind::Call, to, body, None);
-                        match self.send(l, Some(Waiting::Invoke(id))).await {
+                        let l = letter(&self.ctx, Kind::Call, to.clone(), body, None);
+                        match self.send(l, Some(Waiting::Invoke { id, to })).await {
                             Ok(_) => return,
                             Err(e) => (code_of(&e), e.to_string()),
                         }
@@ -318,14 +352,20 @@ impl PumpParts {
                     order,
                     tree,
                 };
-                {
+                // A queue that already held views has its wake on the way:
+                // the actor drains the whole queue on one wake (review M6).
+                let was_empty = {
                     let mut views = lock(&self.views);
+                    let was_empty = views.is_empty();
                     match views.iter_mut().find(|q| q.surface == v.surface) {
                         Some(q) => *q = v,
                         None => views.push_back(v),
                     }
+                    was_empty
+                };
+                if was_empty {
+                    self.wake(Wake::Views, Duration::ZERO);
                 }
-                self.wake(Wake::Views, Duration::ZERO);
             }
             Outgoing::Answer { id, result } => {
                 let Some((from, cause)) = lock(&self.answers).remove(&id) else {

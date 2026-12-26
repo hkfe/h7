@@ -16,7 +16,7 @@ use h7_kernel::notice::{Notice, NoticeSink};
 use h7_kernel::store::{ActorStore, BoxFuture, NewEntry, Since, StoreFault};
 use h7_kernel::{
     ActorFault, AddrPattern, Address, Behaviour, Body, ChainHead, Ctx, Envelope, Factory, Grant,
-    Kernel, KernelConfig, Kind, Letter,
+    Kernel, KernelConfig, Kind, Letter, MsgId,
 };
 use h7_plugins_host::actor::{Origin, PluginFactory, PluginSpec, Shared};
 use h7_plugins_host::books::{Books, PluginNotices};
@@ -269,7 +269,9 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
     let shared = Arc::new(Shared {
         owner: "you".into(),
         key,
-        pool: Arc::new(Pool::new(1)),
+        // Two workers: a new VM goes to the emptier one, so a probe VM
+        // shows whether a plugin's VM is still on the pool (`vm_freed`).
+        pool: Arc::new(Pool::new(2)),
         budgets: Budgets::default(),
         plugin_agents: 3,
         specs: Arc::new(RwLock::new(specs)),
@@ -371,4 +373,53 @@ pub fn publish(kernel: &Kernel, at: &str, event: &'static str, body: Vec<u8>) {
     });
     let at: Address = at.parse().unwrap();
     kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
+
+/// The calls a stand-in service holds without answering.
+pub type Held = Arc<Mutex<Vec<(Address, MsgId)>>>;
+
+/// A stand-in at `at` that keeps each call in `held` and answers none;
+/// any other letter makes it reply `reply_ok` to every held call, from
+/// its own address. Two of them sharing `held` let a test forge a reply
+/// from the wrong address.
+pub fn hold_calls(kernel: &Kernel, at: &str, held: Held, reply_ok: Vec<u8>) {
+    let f: Handler = Arc::new(move |ctx, letter| {
+        if letter.kind == Kind::Call {
+            held.lock().unwrap().push((letter.from.clone(), letter.id));
+            return;
+        }
+        for (from, id) in held.lock().unwrap().iter() {
+            let body = Body::wire(rt::reply(Ok(reply_ok.clone())).encode_to_vec());
+            let reply = Envelope::new(Kind::Reply, ctx.addr().clone(), from.clone(), body);
+            let _ = ctx.send_letter(reply.caused_by(*id));
+        }
+    });
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+}
+
+/// A stand-in at `at` that records the kind of every letter it gets and
+/// answers none.
+pub fn kinds_seen(kernel: &Kernel, at: &str) -> Arc<Mutex<Vec<Kind>>> {
+    let seen: Arc<Mutex<Vec<Kind>>> = Arc::default();
+    let log = seen.clone();
+    let f: Handler = Arc::new(move |_, letter| log.lock().unwrap().push(letter.kind));
+    let at: Address = at.parse().unwrap();
+    kernel.register(AddrPattern::exact(&at), Arc::new(StandFactory(f)));
+    seen
+}
+
+/// Whether the pool holds no plugin VM: a probe VM then lands on worker 0
+/// (the first of the emptiest), and on worker 1 while worker 0 has one.
+pub async fn vm_freed(pool: &Arc<Pool>) -> bool {
+    let pool = Arc::clone(pool);
+    tokio::task::spawn_blocking(move || {
+        let config = h7_plugins_runtime::rt::VmConfig::new(Budgets::default());
+        let probe = pool.spawn("probe", config).unwrap();
+        let worker = probe.worker();
+        pool.remove(&probe);
+        worker == 0
+    })
+    .await
+    .unwrap()
 }

@@ -77,8 +77,28 @@ fn hold_of(kernel: Option<&Kernel>, addr: &Address) -> (Presence, Option<Duratio
     (presence, hold)
 }
 
+/// What a stop notice knows of the kernel's hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldRead {
+    /// Read once the kernel let go: `None` holds it until `/plugin reload`.
+    Known(Option<Duration>),
+    /// The kernel never let go in time: the notice claims neither a
+    /// restart time nor a park (review M8).
+    Unknown,
+}
+
+/// The next step a stop notice gives.
+fn next_of(name: &str, hold: HoldRead) -> String {
+    match hold {
+        HoldRead::Known(h) => next_step(name, h),
+        HoldRead::Unknown => {
+            format!("it may restart by itself, or /plugin reload {name} · /plugin log {name}")
+        }
+    }
+}
+
 /// Renders a plugin's stop and hands it to `inner`.
-fn render(inner: &dyn NoticeSink, books: &Books, n: Notice, hold: Option<Duration>) {
+fn render(inner: &dyn NoticeSink, books: &Books, n: Notice, hold: HoldRead) {
     let name = n.addr.id().unwrap_or_default().to_string();
     // A stop the actor decided left its reason in the book; anything
     // else (a panic in the host code, a store fault) is rendered from the
@@ -90,7 +110,7 @@ fn render(inner: &dyn NoticeSink, books: &Books, n: Notice, hold: Option<Duratio
             message: format!("{name} stopped"),
             cause: n.detail.clone(),
         });
-    let detail = s.render(&name, &next_step(&name, hold));
+    let detail = s.render(&name, &next_of(&name, hold));
     inner.notice(Notice::new(
         PLUGIN_ERROR.as_str(),
         n.addr,
@@ -124,10 +144,10 @@ impl NoticeSink for PluginNotices {
         // the actor's task) until it lets go, then read the hold.
         let (presence, hold) = hold_of(self.kernel.get(), &n.addr);
         if presence != Presence::Live {
-            return render(self.inner.as_ref(), &self.books, n, hold);
+            return render(self.inner.as_ref(), &self.books, n, HoldRead::Known(hold));
         }
         let Ok(rt) = tokio::runtime::Handle::try_current() else {
-            return render(self.inner.as_ref(), &self.books, n, None);
+            return render(self.inner.as_ref(), &self.books, n, HoldRead::Unknown);
         };
         let (inner, books, kernel) = (
             Arc::clone(&self.inner),
@@ -136,17 +156,65 @@ impl NoticeSink for PluginNotices {
         );
         rt.spawn(async move {
             let mut waited = Duration::ZERO;
-            let mut hold = None;
+            let mut hold = HoldRead::Unknown;
             while waited < HOLD_WAIT {
                 tokio::time::sleep(HOLD_POLL).await;
                 waited += HOLD_POLL;
                 let (presence, h) = hold_of(kernel.as_ref(), &n.addr);
                 if presence != Presence::Live {
-                    hold = h;
+                    hold = HoldRead::Known(h);
                     break;
                 }
             }
             render(inner.as_ref(), &books, n, hold);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Notice>>);
+
+    impl NoticeSink for Sink {
+        fn notice(&self, n: Notice) {
+            self.0.lock().unwrap().push(n);
+        }
+    }
+
+    fn rendered(hold: HoldRead) -> String {
+        let sink = Sink::default();
+        let addr: Address = "h7://you/laptop/plugin/crash".parse().unwrap();
+        let n = Notice::new(codes::ACTOR_COLD, addr, "it failed", NOTICE_NEXT);
+        render(&sink, &Books::default(), n, hold);
+        let notices = sink.0.lock().unwrap();
+        notices[0].detail.clone()
+    }
+
+    #[test]
+    fn a_hold_never_read_claims_no_park() {
+        let detail = rendered(HoldRead::Unknown);
+        assert!(!detail.contains("stays stopped"), "{detail}");
+        assert!(
+            detail.ends_with(
+                "next:   it may restart by itself, or /plugin reload crash · /plugin log crash"
+            ),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_known_hold_names_the_restart_or_the_park() {
+        let held = rendered(HoldRead::Known(Some(Duration::from_secs(30))));
+        assert!(held.ends_with("it restarts in 30 s, or /plugin reload crash · /plugin log crash"));
+        let parked = rendered(HoldRead::Known(None));
+        assert!(
+            parked.contains("it stays stopped until /plugin reload crash"),
+            "{parked}"
+        );
     }
 }
