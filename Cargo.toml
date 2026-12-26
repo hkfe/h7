@@ -18,6 +18,7 @@ members = [
     "server/wire",
     "server/services/gen",
     "server/services/gen/sample",
+    "server/services/impl/tools",
     "server/statetree",
     "server/store",
     "server/trace",
