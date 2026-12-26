@@ -238,6 +238,26 @@ LUAU_FIXTURES = 'set -euo pipefail\nread -r url sha < <(python3 -c \'import toml
 LUAU_TOOLCHAIN = 'set -euo pipefail\ncargo test --locked -p h7-server --test registry --no-run\ntarget/debug/h7-server plugin tools\ncargo test --locked -p h7-server --test plugin_cmd'
 LUAU_SPECS = 'set -euo pipefail\nplugins=()\nfor dir in plugins/*/; do\n  if compgen -G "${dir}tests/*.spec.luau" > /dev/null; then\n    plugins+=("${dir%/}")\n  fi\ndone\nif [ "${#plugins[@]}" -eq 0 ]; then\n  echo "No plugin has specs."\n  exit 0\nfi\ncargo test --locked -p h7-server --test registry --no-run\nfor dir in "${plugins[@]}"; do\n  echo "::group::$dir"\n  target/debug/h7-server plugin-test "$dir"\n  echo "::endgroup::"\ndone'
 
+# ci.yml's client-parity steps, word for word (check_drift compares them).
+CLIENT_PARITY = """set -o pipefail
+{
+  echo '### Client parity'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/client_parity.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+CHOICE_LINT = """set -o pipefail
+{
+  echo '### Choice lists'
+  echo '```'
+} >> "$GITHUB_STEP_SUMMARY"
+status=0
+python tools/choice_lint.py check 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+echo '```' >> "$GITHUB_STEP_SUMMARY"
+exit "$status\""""
+
 JOBS = [
     # The `changes` job's dependency rules: every pull request runs them.
     Job("deps", None, "changes", [
@@ -247,6 +267,11 @@ JOBS = [
     # The layer-1 testing rules: every pull request runs them.
     Job("test-rules", None, "test-rules", [
         Step("test-rules", "python3 devtools/test-rules/check.py"),
+    ]),
+    # The client parity ledger and the choice-list lint: every pull request runs them.
+    Job("client-parity", None, "client-parity", [
+        Step("Every client marks every ledger item", CLIENT_PARITY),
+        Step("No hard-coded choice lists in client code", CHOICE_LINT),
     ]),
     Job("rust-lint", "rust", "rust", [
         Step("fmt", "cargo fmt --all -- --check"),
