@@ -15,7 +15,7 @@ import { Backend, Key, Logo } from "./marks"
 import { nowEvery, read } from "./watch"
 
 export function Home(props: { app: App; pickChat: () => void }) {
-  const { composer, session, threads, watch } = props.app
+  const { composer, folders, session, threads, watch } = props.app
   const problem = read(session.watch, () => session.problem)
   const notices = read(session.watch, () => session.notices)
   const connected = read(watch, () => props.app.status === "connected")
@@ -28,6 +28,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
   createEffect(() => {
     if (connected()) void threads.loadChats()
   })
+
+  /** On a new machine there is no folder to start in yet. */
+  const nowhere = read(threads.watch, () => threads.chatsListed && folders.current() === undefined)
 
   const open = (at: number) => {
     const chat = recent().chats[at]
@@ -61,6 +64,9 @@ export function Home(props: { app: App; pickChat: () => void }) {
           </p>
         )}
       </For>
+      <Show when={nowhere()}>
+        <p class="notice">Choose a folder under the box, then write what Claude should do there.</p>
+      </Show>
       <Show when={recent().chats.length > 0}>
         <div class="recent">
           <header>

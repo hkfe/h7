@@ -69,7 +69,8 @@ fn find_server(
         .find(|path| path.is_file())
         .ok_or_else(|| {
             OpenError::failed(format!(
-                "h7-server not found: no H7 is installed in {} (install H7, or set H7_SERVER)",
+                "h7-server not found: no H7 is installed in {}. Install it as \
+                 github.com/hkfe/h7 says, then try again (or set H7_SERVER)",
                 home.display()
             ))
         })

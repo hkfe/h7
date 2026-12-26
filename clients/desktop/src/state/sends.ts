@@ -64,6 +64,9 @@ interface Followed {
 /** The most kept of the pictures sent, as base64: past it the oldest go. */
 const KEPT_PICTURES = 48 * 1024 * 1024
 
+/** The server could not start `claude`, as there is no such file (server/h7-claude/src/process.rs, `start_error`). */
+const NO_PROGRAM = /^could not start .*\(os error [23]\)/
+
 export class Sends {
   /** `all` or `picturesOf` changed. The queue is in the thread's record: `session.watch`. */
   readonly watch = new Watch()
@@ -255,7 +258,9 @@ export class Sends {
     }
     // Its turn started, so the server has it, whatever became of the reply: `opened` or its end says the rest.
     if (asked && f.started && !f.stopped && !this.closed.has(session_id)) return f.over ? this.forget(f) : this.become(f, "sending")
-    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}`, "error")
+    // Else the system's words are all a new user gets.
+    const missing = NO_PROGRAM.test(error.message) ? ". Is Claude Code installed? It is at claude.com/claude-code" : ""
+    this.giveBack(f, asked ? "same" : "as it was", `Could not send${this.toOther(f)}: ${error.message}${missing}`, "error")
   }
 
   private takenBy(): Sends | undefined {

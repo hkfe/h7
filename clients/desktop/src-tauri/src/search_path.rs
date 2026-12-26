@@ -200,12 +200,13 @@ fn folders(path: Option<&OsStr>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// One PATH of `first`, the app's `own` folders as they are, and those of
-/// `last` that are there; each folder once. None if they make no PATH.
+/// One PATH of `first`, the app's `own` folders as they are, and `last`,
+/// there or not: the installer of Claude Code makes `~/.local/bin`, and the
+/// server that runs by then should find it. Each folder once. None if they make no PATH.
 fn joined(first: &[PathBuf], own: Option<&OsStr>, last: &[PathBuf]) -> Option<OsString> {
     let own = own.filter(|own| !own.is_empty());
     let own = own.into_iter().flat_map(std::env::split_paths);
-    let last = last.iter().filter(|dir| dir.is_dir()).cloned();
+    let last = last.iter().cloned();
     let mut seen = HashSet::new();
     let all: Vec<PathBuf> = (first.iter().cloned().chain(own).chain(last))
         .filter(|dir| seen.insert(same(dir)))
@@ -738,10 +739,12 @@ pub(crate) mod tests {
         // The app's own stay as they are: a drive may only be away.
         let away = temp.path().join("away");
         let own = path_of(&[&b, &away, &a]);
-        let last = [c.clone(), temp.path().join("gone"), b.clone()];
+        // Not there yet: what is installed later is found all the same.
+        let later = temp.path().join("later");
+        let last = [c.clone(), later.clone(), b.clone()];
         let path = joined(std::slice::from_ref(&a), Some(&own), &last).unwrap();
         let all: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        assert_eq!(all, [a, b, away, c]);
+        assert_eq!(all, [a, b, away, c, later]);
     }
 
     #[test]

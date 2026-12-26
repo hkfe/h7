@@ -53,8 +53,10 @@ page or a log. `H7_HOME` and `H7_SERVER` are not taken. On Windows PATH comes
 from the system's settings, and the app has the variables set there already;
 those of a PowerShell profile are not read. From a terminal the app keeps what
 it has. Either way the folders where `claude` is usually found come last.
+The usual folders are there even before anything is installed in them.
 If `claude` is still not found, and `config.toml` names none, a line over the
-thread says so. A second app started is a second window on the same server.
+thread says so, and what to install. A turn that fails as nobody is signed in
+to Claude Code says to do that in a terminal. A second app started is a second window on the same server.
 
 The sidebar lists the threads the server holds, as the TUI does, and under
 them the ten latest stored chats, which the TUI shows on `ctrl+r` only.
