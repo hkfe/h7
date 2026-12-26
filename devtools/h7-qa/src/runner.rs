@@ -75,7 +75,6 @@ pub const TUI_CAPS: &[&str] = &[
     "ui.list",
     "images",
     "errors.v2",
-    "ui.form",
     "output.delta",
     "commands.claude",
     "update",
