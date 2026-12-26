@@ -13,13 +13,16 @@ use crate::outbox::CallId;
 use crate::rt::Signal;
 
 /// `Await` and the handler `Then` connects. `Await` is Luau, since it
-/// yields.
+/// yields. It marks the Future observed, and once its wait ends it stops
+/// a spawned task whose own Future was cancelled (`tasks`).
 const HELPERS: &str = r#"
-local pending, signal_of, result = ...
+local pending, signal_of, result, observe, stop = ...
 local function await(f)
+    observe(f)
     if pending(f) then
         signal_of(f):Wait()
     end
+    stop()
     return result(f)
 end
 local function after(f, fn)
@@ -61,10 +64,15 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         let error = state.error.borrow().clone();
         Ok((value, error))
     })?;
+    let observe = lua.create_function(|_, f: AnyUserData| {
+        f.borrow::<Future>()?.0.observed.set(true);
+        Ok(())
+    })?;
+    let stop = lua.create_function(|lua, ()| crate::tasks::stop_if_cancelled(lua))?;
     let (await_fn, after_fn): (Function, Function) = lua
         .load(HELPERS)
         .set_name("=h7.future")
-        .call((pending, signal_of, result))?;
+        .call((pending, signal_of, result, observe, stop))?;
     lua.set_app_data(Futures {
         calls: RefCell::new(HashMap::new()),
         await_fn,
@@ -113,19 +121,6 @@ pub fn forget(lua: &Lua, id: CallId) {
     }
 }
 
-/// Whether call `id` is pending with nothing to see its outcome: no
-/// `Then` handler and no task in `Await`. A settled, cancelled or unknown
-/// id is not: the plugin saw it or let it go.
-pub(crate) fn unobserved(lua: &Lua, id: CallId) -> bool {
-    let Ok(fs) = futures(lua) else {
-        return false;
-    };
-    let calls = fs.calls.borrow();
-    calls.get(&id).is_some_and(|state| {
-        state.pending() && state.signal.connections() == 0 && state.signal.waiting() == 0
-    })
-}
-
 /// How many calls wait for a reply.
 pub fn in_flight(lua: &Lua) -> usize {
     futures(lua).map(|fs| fs.calls.borrow().len()).unwrap_or(0)
@@ -157,6 +152,8 @@ struct FutureState {
     error: RefCell<Value>,
     /// Fired once it settles: waiting tasks and `Then` handlers.
     signal: Signal,
+    /// Set for good by `Then` and `Await`: the plugin takes its outcome.
+    observed: Cell<bool>,
 }
 
 impl FutureState {
@@ -166,6 +163,7 @@ impl FutureState {
             value: RefCell::new(Value::Nil),
             error: RefCell::new(Value::Nil),
             signal: Signal::new(lua)?,
+            observed: Cell::new(false),
         })
     }
 
@@ -212,6 +210,23 @@ pub(crate) fn h7_error(lua: &Lua, failure: &Failure) -> mlua::Result<Value> {
 /// A result that comes later (`Future<T>` in Core.d.luau).
 pub struct Future(Rc<FutureState>);
 
+impl Future {
+    /// Another handle on the same Future.
+    pub(crate) fn handle(&self) -> Future {
+        Future(Rc::clone(&self.0))
+    }
+
+    /// Whether it has no outcome yet (not done, failed or cancelled).
+    pub(crate) fn is_pending(&self) -> bool {
+        self.0.pending()
+    }
+
+    /// Whether the plugin ever called `Then` or `Await` on it.
+    pub(crate) fn observed(&self) -> bool {
+        self.0.observed.get()
+    }
+}
+
 impl UserData for Future {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method("State", |_, this, ()| Ok(this.0.status.get().word()));
@@ -243,6 +258,7 @@ impl UserData for Future {
         });
         methods.add_function("Then", |lua, (future, f): (AnyUserData, Function)| {
             let state = Rc::clone(&future.borrow::<Future>()?.0);
+            state.observed.set(true);
             let after = futures(lua)?.after_fn.clone();
             let handler: Function = after.call((future.clone(), f))?;
             state.signal.connect(lua, handler, true)?;

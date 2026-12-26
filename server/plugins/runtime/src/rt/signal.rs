@@ -372,11 +372,6 @@ impl Signal {
             .count()
     }
 
-    /// How many tasks wait on it (`Wait`, a Future's `Await`).
-    pub(crate) fn waiting(&self) -> usize {
-        self.state.waiters.borrow().len()
-    }
-
     /// Disconnects every handler and drops every waiting task, as unload
     /// does for one signal. A destroyed reactive value closes its
     /// `Changed`. A dropped task that [`start`] began runs its
