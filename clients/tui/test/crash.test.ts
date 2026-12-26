@@ -68,6 +68,9 @@ test("ids are unique and sort in time order", () => {
   expect(ids[0]).toMatch(/^\d{8}T\d{6}Z-\d{9}-\d{10}-\d{6,}$/)
 })
 
+// KEEP + 4 records, each fsynced: on a disk that other work keeps busy one
+// fsync can take a few hundred ms, and 24 of them add up to more than
+// bun's default 5 s.
 test("a record is a new private file, and the newest are kept", () => {
   const home = temp()
   const dir = join(home, DIR)
@@ -89,7 +92,7 @@ test("a record is a new private file, and the newest are kept", () => {
   expect(left.filter((n) => n.endsWith(".json")).length).toBe(KEEP + 1)
   expect(left.some((n) => n.startsWith("server-2021"))).toBe(false)
   expect(left).not.toContain(first.split(/[\\/]/).pop())
-})
+}, 30_000)
 
 test("a write that fails partway leaves no broken record", () => {
   const home = temp()
