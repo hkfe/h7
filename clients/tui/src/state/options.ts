@@ -1,0 +1,229 @@
+// Keys for the option picker and the settings form (client parity design
+// sections 1 to 3). Only key handling lives here. The list, the form draft,
+// the pick rules, what a pick or a save sends and the refusals are the
+// SDK's (`OptionPick`, `OptionForm`, `saveSettings`, `selectOptions` from
+// @h7/client), and every label, help and reason is the server's. A key gives
+// a step: nothing, close, a refusal with the server's reason, a picked value
+// (send it with `OptionPicker.send`), or save (send it with
+// `SettingsForm.save`). `ui/options` draws.
+//
+// One picker serves the model, effort, mode, permission mode and any setting
+// of kind choice (the SDK's `OptionPick`). On any change the server writes
+// the whole list again: give the picker the catalog with `adopt`, and the
+// form the new options with `form.adopt`.
+//
+// Keys (local to this client; the registry has no action ids for them yet,
+// so they are a parity gap until the schema adds them):
+// - picker: up, down, page up, page down, home and end move; typing filters
+//   (home and end move the list, as the filter has no text cursor);
+//   backspace widens the filter; enter picks; esc closes.
+// - form: up, down and the page keys move; enter changes the selected option
+//   (or keeps what was typed or picked); esc drops an edit or closes;
+//   ctrl+r puts back the server's value; ctrl+s saves.
+
+import {
+  type ChangeResult,
+  type DecodedOption,
+  type FormOption,
+  type ModelEntry,
+  OptionForm,
+  OptionPick,
+  type PickCatalog,
+  type PickResult,
+  type PickSource,
+  type PickTarget,
+  type Refusal,
+  type Selection,
+  saveSettings,
+  selectOptions,
+  type Warnings,
+} from "@h7/client"
+
+import type { Key } from "../input/key"
+
+/** Rows a page key moves when the caller does not say. */
+export const PAGE_ROWS = 8
+
+/** What a key did: nothing, close, a refusal (with the server's reason when it sent one), a picked value, or save. */
+export type OptionStep = { kind: "none" } | { kind: "close" } | { kind: "pick"; value: string } | { kind: "save" } | Refusal
+
+const NONE: OptionStep = { kind: "none" }
+const CLOSE: OptionStep = { kind: "close" }
+
+/** The catalog calls a save needs (the generated CatalogClient). */
+export type SaveCatalog = Parameters<typeof saveSettings>[1]
+
+/** Up, down and the page keys as a move; undefined for any other key. */
+function move(key: Key, page: number): number | undefined {
+  if (key.ctrl || key.alt) return undefined
+  switch (key.name) {
+    case "up":
+      return -1
+    case "down":
+      return 1
+    case "pageup":
+      return -page
+    case "pagedown":
+      return page
+    case "home":
+      return -Infinity
+    case "end":
+      return Infinity
+    default:
+      return undefined
+  }
+}
+
+/** A typed character (no ctrl or alt), for a filter or a field. */
+const typed = (key: Key): string | undefined => (key.name === "char" && !key.ctrl && !key.alt ? key.char : undefined)
+
+/** A choice picker: the SDK's OptionPick plus its keys. */
+export class OptionPicker {
+  /** The last refusal, with the server's reason when it sent one; cleared by the next key. */
+  refusal: Refusal | undefined
+
+  constructor(
+    private held: OptionPick,
+    private readonly page = PAGE_ROWS,
+  ) {}
+
+  /** A thread option, as `effortOptions(thread)` gives it. */
+  static forThreadOption(option: DecodedOption, thread: string, page = PAGE_ROWS): OptionPicker {
+    return new OptionPicker(OptionPick.forThreadOption(option, thread), page)
+  }
+
+  /** A setting of kind choice, as `settings()` gives it. */
+  static forSetting(option: DecodedOption, page = PAGE_ROWS): OptionPicker {
+    return new OptionPicker(OptionPick.forSetting(option), page)
+  }
+
+  /** The models (`models({ thread })`), starting on the selection's model. */
+  static forModels(models: readonly ModelEntry[], thread: string, selection?: Selection, page = PAGE_ROWS): OptionPicker {
+    return new OptionPicker(OptionPick.forModels(models, thread, selection), page)
+  }
+
+  /** A picker read from the catalog; nothing when the catalog has no such option. */
+  static open(catalog: PickSource, target: PickTarget, page = PAGE_ROWS): OptionPicker | undefined {
+    const pick = OptionPick.open(catalog, target)
+    return pick ? new OptionPicker(pick, page) : undefined
+  }
+
+  /** The SDK picker: its list, title, reason and the value in use. */
+  get pick(): OptionPick {
+    return this.held
+  }
+
+  /**
+   * Takes the server's new whole list from the catalog. False when the
+   * option is gone: close the picker then.
+   */
+  adopt(catalog: PickSource): boolean {
+    const next = this.held.rebuilt(catalog)
+    if (!next) return false
+    this.held = next
+    return true
+  }
+
+  /** Sends a picked value (the SDK call); nothing when it is not a listed value. */
+  send(value: string, catalog: PickCatalog): Promise<PickResult | undefined> {
+    return this.held.send(value, catalog)
+  }
+
+  /** Moves, filters, picks or closes. Enter on a pick gives its value; the caller sends it and closes the picker. */
+  key(key: Key): OptionStep {
+    this.refusal = undefined
+    const list = this.held.list
+    const step = move(key, this.page)
+    if (step !== undefined) {
+      list.moveBy(step)
+      return NONE
+    }
+    if (key.name === "escape") return CLOSE
+    if (key.name === "enter") {
+      const result = list.enter()
+      if (!result) return NONE
+      if (result.kind === "refused") {
+        this.refusal = result
+        return result
+      }
+      return { kind: "pick", value: result.value }
+    }
+    if (key.name === "backspace") {
+      list.backspace()
+      return NONE
+    }
+    const c = typed(key)
+    if (c !== undefined) list.typeChar(c)
+    return NONE
+  }
+}
+
+export interface SettingsFormOptions {
+  /** The thread whose options the form edits; without it the form edits settings. */
+  thread?: string
+  /** Where an Option of a kind this client does not know is reported (design section 4). */
+  warnings?: Warnings
+  page?: number
+}
+
+/**
+ * The generic settings form: the SDK's OptionForm plus its keys. An Option
+ * of an unknown kind is a read-only row.
+ */
+export class SettingsForm {
+  /** The form draft (the SDK's). Give it the server's next whole list with `form.adopt`. */
+  readonly form: OptionForm
+  /** The last refusal, with the server's reason when it sent one; cleared by the next key. */
+  refusal: Refusal | undefined
+  private readonly thread: string | undefined
+  private readonly page: number
+
+  constructor(options: readonly FormOption[], opts: SettingsFormOptions = {}) {
+    this.form = new OptionForm(options, opts.warnings ? { warnings: opts.warnings } : {})
+    this.thread = opts.thread
+    this.page = opts.page ?? PAGE_ROWS
+  }
+
+  /**
+   * Sends the changes with the SDK: `selectOptions` for a thread form,
+   * `saveSettings` for settings. Both mark what the server took, so the
+   * next `form.adopt` drops those edits.
+   */
+  save(catalog: SaveCatalog): Promise<ChangeResult[]> {
+    return this.thread === undefined ? saveSettings(this.form, catalog) : selectOptions(this.thread, this.form.changes(), catalog, this.form)
+  }
+
+  key(key: Key): OptionStep {
+    this.refusal = undefined
+    const form = this.form
+    const open = form.editing !== undefined || form.picking !== undefined
+    if (key.ctrl && key.name === "char" && key.char === "s" && !open) return form.changes().length === 0 ? NONE : { kind: "save" }
+    if (key.ctrl && key.name === "char" && key.char === "r" && !open) {
+      form.reset()
+      return NONE
+    }
+    // While typing, up and down do nothing (the SDK keeps the field open).
+    const step = form.editing ? undefined : move(key, this.page)
+    if (step !== undefined) {
+      form.moveBy(step)
+      return NONE
+    }
+    if (key.name === "escape") {
+      if (!open) return CLOSE
+      form.cancel()
+      return NONE
+    }
+    if (key.name === "enter") {
+      const refused = open ? form.commit() : form.activate()
+      this.refusal = refused
+      return refused ?? NONE
+    }
+    if (key.name === "backspace") {
+      form.backspace()
+      return NONE
+    }
+    const c = typed(key)
+    if (c !== undefined && open) form.typeChar(c)
+    return NONE
+  }
+}

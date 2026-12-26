@@ -7,6 +7,9 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+h7-errors.workspace = true
+h7-identity = { path = "../identity" }
+h7-kernel = { path = "../kernel" }
 lru.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, optional = true, features = ["process"] }
@@ -17,8 +20,16 @@ zeroize.workspace = true
 tokio = ["dep:tokio"]
 
 [dev-dependencies]
+bytes.workspace = true
 criterion.workspace = true
+h7-kernel = { path = "../kernel", features = ["testing"] }
+proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+# Makes directory junctions for the jail tests without spawning `mklink`.
+[target.'cfg(windows)'.dev-dependencies]
+junction = "1"
 
 [[bench]]
 name = "check"

@@ -1,4 +1,4 @@
-# @h7/sdk
+# @h7/client
 
 The TypeScript client of H7 0.6.0 (spec section 9): ProtoWire v1 over the
 WebSocket bridge or the local pipe, the generated service clients, and a

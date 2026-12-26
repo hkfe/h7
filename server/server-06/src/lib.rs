@@ -39,5 +39,49 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             );
             Ok(())
         }
+        Command::Pair { home, pairing } => {
+            let home = boot::resolve_home(home.as_deref());
+            boot::check_home(&home)?;
+            std::fs::create_dir_all(&home).map_err(|e| ServerError::start("the home folder", e))?;
+            let replaced = pair::pair(&home, &pairing)?;
+            println!(
+                "{} client/{}; it can link once the server restarts",
+                if replaced { "re-paired" } else { "paired" },
+                pairing.name
+            );
+            Ok(())
+        }
+        Command::Unpair { home, name } => {
+            let home = boot::resolve_home(home.as_deref());
+            boot::check_home(&home)?;
+            if pair::unpair(&home, &name)? {
+                println!("unpaired client/{name}; a running server drops it at its next restart");
+            } else {
+                println!("client/{name} was not paired");
+            }
+            Ok(())
+        }
+        Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+    }
+}
+
+/// `wire dump`: one JSON line per frame of `input` (stdin if `None`) on
+/// stdout. A reader that closes the pipe early (`| head`) is not an error.
+fn wire_dump(
+    opts: wiredump::DumpOptions,
+    input: Option<&std::path::Path>,
+) -> Result<(), ServerError> {
+    let out = std::io::BufWriter::new(std::io::stdout().lock());
+    let written = match input {
+        Some(path) => {
+            let file = std::fs::File::open(path).map_err(|e| wiredump::open_error(path, e))?;
+            wiredump::dump(std::io::BufReader::new(file), out, opts)
+        }
+        None => wiredump::dump(std::io::stdin().lock(), out, opts),
+    };
+    match written {
+        Ok(_) => Ok(()),
+        Err(h7_wire::WireError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(wiredump::dump_error(e)),
     }
 }
