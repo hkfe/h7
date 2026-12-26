@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{HARNESS_MAX_TAIL, LogHarness, TempDir, ThreadLogs};
+use super::{LogHarness, TempDir, ThreadLogs};
 use crate::config::StoreConfig;
 use crate::error::StoreError;
 use crate::frame::{self, ChainStart};
@@ -186,6 +186,15 @@ impl FakeLogStore {
 
 impl ThreadLogs for FakeLogStore {
     async fn append(&self, thread: &Address, e: NewEntry) -> Result<Appended, StoreError> {
+        // Like the real store: an address too long for a log header is
+        // refused before the thread exists, so it leaves nothing behind.
+        let address_len = thread.to_string().len();
+        if u16::try_from(address_len).is_err() {
+            return Err(StoreError::TooLarge {
+                size: address_len,
+                max: usize::from(u16::MAX),
+            });
+        }
         let mut threads = lock(&self.inner.threads);
         let t = threads.entry(thread.clone()).or_default();
         let (seq, prev_hash) = t.head(thread);
@@ -274,8 +283,9 @@ impl ThreadLogs for FakeLogStore {
     }
 }
 
-/// The real [`LogStore`] on a temp dir, for the contract suite. Its sync
-/// window is an hour, so only `flush` makes entries durable.
+/// The real [`LogStore`] on a temp dir, for the contract suite: the
+/// default options, but a sync window of an hour, so only `flush` makes
+/// entries durable.
 pub struct RealLogs {
     // Field order matters: the store (and its LOCK file) goes before the dir.
     store: LogStore,
@@ -286,13 +296,8 @@ impl RealLogs {
     fn options() -> LogOptions {
         LogOptions {
             sync_window: Duration::from_secs(3600),
-            max_tail_bytes: HARNESS_MAX_TAIL,
-            checkpoint_every: 256,
+            ..LogOptions::from(&StoreConfig::new(""))
         }
-    }
-
-    pub fn dir(&self) -> &std::path::Path {
-        self.dir.path()
     }
 }
 
@@ -307,6 +312,14 @@ impl LogHarness for RealLogs {
 
     fn logs(&self) -> &LogStore {
         &self.store
+    }
+
+    fn max_tail(&self) -> usize {
+        Self::options().max_tail_bytes
+    }
+
+    fn sync_window(&self) -> Duration {
+        Self::options().sync_window
     }
 
     fn reopen(self) -> Result<Self, StoreError> {
@@ -333,18 +346,26 @@ impl LogHarness for RealLogs {
     }
 }
 
-/// [`FakeLogStore`] as a harness for the contract suite.
+/// [`fake_log_store`] as a harness for the contract suite.
 pub struct FakeLogs(FakeLogStore);
 
 impl LogHarness for FakeLogs {
     type Logs = FakeLogStore;
 
     fn open() -> Result<Self, StoreError> {
-        Ok(Self(FakeLogStore::with_options(RealLogs::options())))
+        Ok(Self(fake_log_store()))
     }
 
     fn logs(&self) -> &FakeLogStore {
         &self.0
+    }
+
+    fn max_tail(&self) -> usize {
+        self.0.inner.max_tail_bytes
+    }
+
+    fn sync_window(&self) -> Duration {
+        self.0.inner.retry_after
     }
 
     fn reopen(self) -> Result<Self, StoreError> {

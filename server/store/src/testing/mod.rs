@@ -16,6 +16,7 @@ mod log;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::error::StoreError;
 use crate::kernel::{Address, Hash, LogEntry};
@@ -23,10 +24,6 @@ use crate::log::{Appended, NewEntry, SyncHook, SyncedHead};
 
 pub use blob::{FakeBlobStore, FakeBlobs, RealBlobs, fake_blob_store};
 pub use log::{FakeLogStore, FakeLogs, RealLogs, fake_log_store};
-
-/// The tail cap of the stores a [`LogHarness`] opens: appends past it get
-/// `Busy` until a flush.
-pub const HARNESS_MAX_TAIL: usize = 64 << 10;
 
 /// Hash-chained, append-only logs, one per thread (spec 6).
 pub trait ThreadLogs: Clone + Send + Sync + 'static {
@@ -85,10 +82,14 @@ pub trait Blobs: Send + Sync {
 /// What the log contract suite needs from a store under test.
 pub trait LogHarness: Sized {
     type Logs: ThreadLogs;
-    /// A new, empty store. Its tail cap is [`HARNESS_MAX_TAIL`] and nothing
-    /// becomes durable on its own (no background sync inside a test).
+    /// A new, empty store. Nothing becomes durable on its own (no
+    /// background sync inside a test).
     fn open() -> Result<Self, StoreError>;
     fn logs(&self) -> &Self::Logs;
+    /// The store's tail cap: an append past it gets `Busy` until a flush.
+    fn max_tail(&self) -> usize;
+    /// The store's sync window: the wait a `Busy` asks for.
+    fn sync_window(&self) -> Duration;
     /// A restart: the store is dropped without a flush and opened again on
     /// the same data. Every flushed entry must survive.
     fn reopen(self) -> Result<Self, StoreError>;

@@ -112,9 +112,9 @@ impl BlobHarness for RealBlobs {
     }
 }
 
-/// [`FakeBlobStore`] storage as a harness for the contract suite.
+/// [`fake_blob_store`] storage as a harness for the contract suite.
 pub struct FakeBlobs {
-    spaces: Arc<Mutex<Spaces>>,
+    store: FakeBlobStore,
 }
 
 impl BlobHarness for FakeBlobs {
@@ -122,14 +122,11 @@ impl BlobHarness for FakeBlobs {
 
     fn new() -> Result<Self, StoreError> {
         Ok(Self {
-            spaces: Arc::default(),
+            store: fake_blob_store(&BlobSpace::Imported(Default::default())),
         })
     }
 
     fn open(&self, space: &BlobSpace) -> Result<FakeBlobStore, StoreError> {
-        Ok(FakeBlobStore {
-            key: workspace_key(space),
-            spaces: self.spaces.clone(),
-        })
+        Ok(self.store.open(space))
     }
 }

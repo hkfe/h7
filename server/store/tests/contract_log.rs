@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use h7_store::StoreError;
 use h7_store::kernel::{Address, Hash, MsgId, genesis_hash, hash_entry};
 use h7_store::log::{NewEntry, SyncedHead};
-use h7_store::testing::{FakeLogs, HARNESS_MAX_TAIL, LogHarness, RealLogs, ThreadLogs};
+use h7_store::testing::{FakeLogs, LogHarness, RealLogs, ThreadLogs, fake_log_store};
 
 fn addr(i: usize) -> Address {
     format!("h7://you/laptop/thread/{i}").parse().unwrap()
@@ -206,14 +206,43 @@ async fn the_sync_hook_gets_the_new_durable_heads<H: LogHarness>() {
 async fn a_full_tail_is_busy_until_flushed<H: LogHarness>() {
     let h = H::open().unwrap();
     let a = addr(12);
-    let big = NewEntry::new(actor(), "user", vec![7u8; HARNESS_MAX_TAIL]);
+    let big = NewEntry::new(actor(), "user", vec![7u8; h.max_tail()]);
     // The first entry of an empty tail always fits.
     h.logs().append(&a, big).await.unwrap();
     let err = h.logs().append(&a, ne("more")).await.unwrap_err();
-    assert!(matches!(err, StoreError::Busy { .. }), "{err:?}");
+    let window = h.sync_window();
+    assert!(
+        matches!(err, StoreError::Busy { retry_after } if retry_after == window),
+        "{err:?}"
+    );
     assert_eq!(h.logs().head(&a).await.unwrap().0, 1);
     h.logs().flush(&a).await.unwrap();
     assert_eq!(h.logs().append(&a, ne("more")).await.unwrap().seq, 2);
+}
+
+/// An address over 65,535 bytes as text: too long for a log header.
+fn huge_address() -> Address {
+    let seg = "x".repeat(128);
+    let mut s = String::from("h7://you/laptop");
+    while s.len() <= usize::from(u16::MAX) {
+        s.push_str("/thread/");
+        s.push_str(&seg);
+    }
+    s.parse().unwrap()
+}
+
+/// No sync could ever write such a thread, so append refuses it up front
+/// and the refused thread leaves nothing behind.
+async fn an_address_too_long_for_a_log_header_is_refused<H: LogHarness>() {
+    let h = H::open().unwrap();
+    let a = huge_address();
+    let err = h.logs().append(&a, ne("x")).await.unwrap_err();
+    assert!(
+        matches!(err, StoreError::TooLarge { max, .. } if max == usize::from(u16::MAX)),
+        "{err:?}"
+    );
+    assert_eq!(h.logs().head(&a).await.unwrap(), (0, genesis_hash(&a)));
+    assert!(h.logs().durable_heads().await.unwrap().is_empty());
 }
 
 macro_rules! contract {
@@ -246,4 +275,27 @@ contract!(
     durable_heads_lists_every_thread_with_entries,
     the_sync_hook_gets_the_new_durable_heads,
     a_full_tail_is_busy_until_flushed,
+    an_address_too_long_for_a_log_header_is_refused,
 );
+
+/// The fake's own API, which other crates rely on beyond the contract.
+mod fake_only {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_reopen_of_the_fake_keeps_only_flushed_entries() {
+        let logs = fake_log_store();
+        let a = addr(1);
+        let hashes = append_n(&logs, &a, 3).await;
+        logs.flush(&a).await.unwrap();
+        append_n(&logs, &a, 2).await;
+        assert_eq!(logs.entries(&a).len(), 5);
+        assert_eq!(logs.durable_entries(&a).len(), 3);
+
+        let logs = logs.reopen();
+        assert_eq!(logs.head(&a).await.unwrap(), (3, hashes[2]));
+        let seqs: Vec<u64> = logs.entries(&a).iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 2, 3]);
+        assert_eq!(logs.durable_entries(&a).len(), 3);
+    }
+}
