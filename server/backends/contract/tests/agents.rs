@@ -208,28 +208,35 @@ fn a_second_start_of_a_known_agent_only_corrects_it() {
 }
 
 #[test]
-fn a_long_result_is_cut_on_a_char_boundary() {
-    let mut tree = AgentTree::new();
-    tree.spawn(task("t", None, false));
+fn long_results_and_summaries_are_cut_on_a_char_boundary() {
     // Byte 200 falls inside an `é`, so the cut backs off to byte 199.
-    let long = format!("a{}", "é".repeat(150));
-    let result = finished(&tree.call_result(&id("t"), &long, false))[0]
-        .3
-        .clone();
-    assert_eq!(result.len(), 199);
-    assert!(long.starts_with(&result));
-}
-
-#[test]
-fn a_long_progress_summary_is_cut_too() {
-    let mut tree = AgentTree::new();
-    tree.spawn(task("bg", None, true));
-    let long = "x".repeat(500);
-    let progress = tree.progress(&id("bg"), &long);
-    assert!(matches!(
-        &progress[0].body,
-        EventBody::SubagentProgress { summary, .. } if summary.len() == agents::MAX_RESULT
-    ));
+    let accented = format!("a{}", "é".repeat(150));
+    let plain = "x".repeat(500);
+    let max = agents::MAX_RESULT;
+    let cases = [
+        ("result", &accented, 199),
+        ("result", &plain, max),
+        ("progress", &accented, 199),
+        ("progress", &plain, max),
+        ("task end", &accented, 199),
+        ("task end", &plain, max),
+    ];
+    for (via, long, len) in cases {
+        let mut tree = AgentTree::new();
+        tree.spawn(task("t", None, false));
+        let events = match via {
+            "result" => tree.call_result(&id("t"), long, false),
+            "progress" => tree.progress(&id("t"), long),
+            _ => tree.task_ended(&id("t"), SubagentStatus::Completed, long),
+        };
+        let cut = match &events.last().unwrap().body {
+            EventBody::SubagentFinished { result, .. } => result.clone(),
+            EventBody::SubagentProgress { summary, .. } => summary.clone(),
+            other => panic!("{via}: {other:?}"),
+        };
+        assert_eq!(cut.len(), len, "{via}");
+        assert!(long.starts_with(&cut), "{via}");
+    }
 }
 
 #[test]
@@ -350,4 +357,17 @@ fn a_correction_never_puts_an_agent_under_itself() {
             (None, "bg".into(), SubagentStatus::Completed, "done".into()),
         ]
     );
+}
+
+#[test]
+fn is_open_tracks_an_agent_from_start_to_end() {
+    let mut tree = AgentTree::new();
+    let a = id("a");
+    assert!(!tree.is_open(&a));
+    tree.spawn(task("a", None, false));
+    assert!(tree.is_open(&a));
+    assert!(!tree.is_open(&id("b")));
+    tree.call_result(&a, "done", false);
+    assert!(!tree.is_open(&a));
+    assert_eq!(tree.open_count(), 0);
 }
