@@ -11,6 +11,7 @@ use h7_store::log::{Appended, NewEntry};
 use h7_store::store::Store;
 
 use crate::error::{codes, internal, store_error};
+use crate::subscribe::Subscriptions;
 
 /// `taint` is the entry's `h7_warden::Taint` bits: `ctx.taint().bits()` for an
 /// entry a call writes (PLUGIN for a plugin caller), 0 for the server's own.
@@ -30,6 +31,32 @@ pub async fn append_event<M: prost::Message>(
         .append(log, entry)
         .await
         .map_err(|e| store_error(&e))
+}
+
+/// [`append_event`], then sends the event to its subscribers. `kind` is
+/// `"<service>.<event>"`; the event goes out from `svc/<service>` on `log`'s
+/// node. A kind without a `.` is only appended.
+#[allow(clippy::too_many_arguments)]
+pub async fn append_and_publish<M: prost::Message>(
+    store: &Store,
+    subs: &Subscriptions,
+    log: &Address,
+    actor: &Address,
+    kind: &str,
+    msg: &M,
+    cause: Option<MsgId>,
+    taint: u32,
+) -> Result<Appended, ServiceError> {
+    let appended = append_event(store, log, actor, kind, msg, cause, taint).await?;
+    if let Some((service, event)) = kind.split_once('.') {
+        match log.node_address().child("svc", service) {
+            Ok(from) => {
+                subs.publish(&from, event, &msg.encode_to_vec());
+            }
+            Err(e) => tracing::warn!(kind, error = %e, "an event kind names no service address"),
+        }
+    }
+    Ok(appended)
 }
 
 /// Every entry of a log, oldest first; more than `max` is an error.

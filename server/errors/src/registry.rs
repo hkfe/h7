@@ -519,6 +519,12 @@ pub const BUILTIN: &[ErrorSpec] = &[
               actors.",
     },
     ErrorSpec {
+        code: Code::new("h7/unknown_event"),
+        title: "No such event",
+        next: "check the service docs",
+        doc: "A subscription named an event the service does not declare in its schema.",
+    },
+    ErrorSpec {
         code: Code::new("h7/workspace_unknown"),
         title: "The workspace is not on this node",
         next: "open the thread in a workspace on this node",
