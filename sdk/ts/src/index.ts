@@ -43,3 +43,14 @@ export {
 // Client parity: warnings and tolerant readers (the client decides how to show a warning).
 export * as read from "./client/tolerant.js"
 export { type ClientWarning, type ClientWarningKind, Warnings } from "./client/warnings.js"
+// Client parity: catalog selectors over the replica and Option decoding (the server owns every list).
+export {
+  Catalog,
+  type CommandFilter,
+  type ModelEntry,
+  type ProviderEntry,
+  type Selection,
+  type Where,
+} from "./client/catalog.js"
+export { decodeCommand, type DecodedOption, decodeOption } from "./client/option.js"
+export { type Choice, type Command, type Option, OptionKind } from "./gen/pb/h7/svc/catalog_pb.js"
