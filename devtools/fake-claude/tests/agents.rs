@@ -123,7 +123,8 @@ fn every_codex_message_names_its_own_thread() {
             resume("mine"),
             turn("mine", "hello"),
             turn("mine", "fail"),
-            turn("mine", r#"patch:["/a"]"#),
+            // In the folder: an accepted patch is written.
+            turn("mine", r#"patch:["a"]"#),
             json!({"id":900, "result":{"decision":"accept"}}),
             turn("mine", "approve"),
             json!({"id":3, "method":"turn/interrupt", "params":{}}),
@@ -143,6 +144,111 @@ fn every_codex_message_names_its_own_thread() {
         statuses(&out),
         ["completed", "failed", "completed", "completed"]
     );
+}
+
+#[test]
+fn a_codex_approval_answer_takes_effect_before_the_turn_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let answer = |decision: &str| json!({"id":900, "result":{"decision":decision}});
+    let out = codex(
+        dir.path(),
+        &[
+            resume("t"),
+            turn("t", "approve"),
+            answer("accept"),
+            turn("t", "approve"),
+            answer("decline"),
+            turn("t", r#"patch:["kept.rs"]"#),
+            answer("acceptForSession"),
+            turn("t", r#"patch:["dropped.rs"]"#),
+            answer("cancel"),
+        ],
+    );
+    assert!(out.status.success());
+    let items: Vec<(Value, Value)> = (told(&out, "item/completed").iter())
+        .map(|params| &params["item"])
+        .filter(|item| item["type"] != "agentMessage")
+        .map(|item| (item["id"].clone(), item["status"].clone()))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            (json!("command"), json!("completed")),
+            (json!("command"), json!("declined")),
+            (json!("patch"), json!("completed")),
+            (json!("patch"), json!("declined")),
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("kept.rs")).unwrap(),
+        "new\n"
+    );
+    assert!(!dir.path().join("dropped.rs").exists());
+    assert_eq!(statuses(&out), ["completed"; 4]);
+}
+
+#[test]
+fn codex_spawn_runs_one_agent_on_its_own_thread_inside_the_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = codex(dir.path(), &[resume("t"), turn("t", "spawn")]);
+    assert!(out.status.success());
+    let child = "t-agent-turn-1";
+    // (thread, method, tool or status) of every turn and collab message.
+    let lines: Vec<(Value, Value, Value)> = (parsed(&out.stdout).into_iter())
+        .filter_map(|line| {
+            let params = &line["params"];
+            let what = match line["method"].as_str()? {
+                "turn/started" | "turn/completed" => params["turn"]["status"].clone(),
+                "item/completed" if params["item"]["type"] == "collabAgentToolCall" => {
+                    params["item"]["tool"].clone()
+                }
+                _ => return None,
+            };
+            Some((params["threadId"].clone(), line["method"].clone(), what))
+        })
+        .collect();
+    let at = |thread: &str, method: &str, what: &str| (json!(thread), json!(method), json!(what));
+    assert_eq!(
+        lines,
+        [
+            at("t", "turn/started", "inProgress"),
+            at("t", "item/completed", "spawnAgent"),
+            at(child, "turn/started", "inProgress"),
+            at(child, "turn/completed", "completed"),
+            at("t", "item/completed", "closeAgent"),
+            at("t", "turn/completed", "completed"),
+        ]
+    );
+    let spawned = (told(&out, "item/completed").into_iter())
+        .find(|params| params["item"]["tool"] == "spawnAgent")
+        .unwrap();
+    assert_eq!(spawned["item"]["receiverThreadIds"], json!([child]));
+    let texts: Vec<(Value, Value)> = (told(&out, "item/completed").iter())
+        .filter(|params| params["item"]["type"] == "agentMessage")
+        .map(|params| (params["threadId"].clone(), params["item"]["text"].clone()))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            (json!(child), json!("Agent echo: spawn")),
+            (json!("t"), json!("Codex echo: spawn")),
+        ]
+    );
+}
+
+#[test]
+fn codex_logs_the_environment_it_was_asked_to() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("fake-claude.log-env"),
+        "CODEX_HOME\nNOT_SET_HERE\n",
+    )
+    .unwrap();
+    codex(dir.path(), &[start()]);
+    let first = &log(dir.path(), "fake-codex.log")[0];
+    let home = dir.path().join("codex-home");
+    assert_eq!(first["env"]["CODEX_HOME"], json!(home.to_string_lossy()));
+    assert_eq!(first["env"]["NOT_SET_HERE"], Value::Null);
 }
 
 #[test]
