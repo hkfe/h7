@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import { Catalog } from "../src/client/catalog"
-import { OptionPick, type PickCatalog, type PickRequest, type PickTarget } from "../src/client/pick"
+import { OptionPick, type PickCatalog, type PickRequest, type PickTarget, pickTargetFor } from "../src/client/pick"
 import { H7Error } from "../src/errors"
 import { apply, CATALOG, choiceOption, model, modelAt, newReplica, provider, selection, set, THREAD } from "./support/catalog"
 
@@ -23,6 +23,26 @@ function setup() {
 const EFFORT: PickTarget = { kind: "option", thread: THREAD, id: "effort" }
 const THEME: PickTarget = { kind: "setting", id: "theme" }
 const MODEL: PickTarget = { kind: "model", thread: THREAD }
+
+test.each([
+  ["ui.pick_effort", "effort", ["low", "high", "max"]],
+  ["ui.pick_model", "", [modelAt("a", "m1"), modelAt("b", "m1")]],
+] as const)("the pick action %s opens the server's picker for the thread", (action, title, values) => {
+  const { catalog } = setup()
+  const target = pickTargetFor(action, THREAD)
+  const pick = target && OptionPick.open(catalog, target)
+  expect([pick?.title, pick?.list.choices.map((c) => c.value)]).toEqual([title, [...values]])
+})
+
+test("a pick action opens nothing when the current model has no such option", () => {
+  const { catalog } = setup()
+  const target = pickTargetFor("ui.pick_mode", THREAD)
+  expect(target && OptionPick.open(catalog, target)).toBeUndefined()
+})
+
+test.each(["ui.open_settings", "ui.send"] as const)("the action %s opens no picker", (action) => {
+  expect(pickTargetFor(action, THREAD)).toBeUndefined()
+})
 
 /** A catalog that records each call and answers with `fail` when given. */
 function recorder(fail?: H7Error) {

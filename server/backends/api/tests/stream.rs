@@ -219,11 +219,18 @@ fn out_of_order_and_incomplete_streams_are_typed() {
 
 #[test]
 fn stop_reasons_parse() {
-    assert_eq!(StopReason::parse("refusal"), StopReason::Refusal);
-    assert_eq!(StopReason::parse("pause_turn"), StopReason::PauseTurn);
-    assert_eq!(StopReason::parse("max_tokens"), StopReason::MaxTokens);
-    assert_eq!(StopReason::parse("stop_sequence"), StopReason::StopSequence);
-    assert_eq!(StopReason::parse("something_new"), StopReason::Other);
+    let table = [
+        ("end_turn", StopReason::EndTurn),
+        ("tool_use", StopReason::ToolUse),
+        ("max_tokens", StopReason::MaxTokens),
+        ("stop_sequence", StopReason::StopSequence),
+        ("pause_turn", StopReason::PauseTurn),
+        ("refusal", StopReason::Refusal),
+        ("something_new", StopReason::Other),
+    ];
+    for (text, want) in table {
+        assert_eq!(StopReason::parse(text), want, "{text}");
+    }
 }
 
 #[test]
