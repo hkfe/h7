@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde_json::Value;
 
+use h7_backend_contract::agents::FORKED_SKILL;
 use h7_backend_contract::lenient::lenient;
 use h7_backend_contract::{
     AgentId, AgentTree, BackendEvent, EventBody as Event, LineHandler, ParserOptions, Question,
@@ -174,7 +175,10 @@ impl Parser {
                 event.agent = Some(agent.clone());
             }
             if let Some(agent) = &event.agent {
-                out.extend(self.agents.touch(agent, self.in_turn));
+                // A forked command belongs to the turn that runs it, even
+                // when its lines come before the main agent's first one.
+                let in_turn = self.in_turn || agent.as_str().starts_with(FORKED_SKILL);
+                out.extend(self.agents.touch(agent, in_turn));
             } else if opens_turn(&event.body) {
                 self.in_turn = true;
             }
@@ -205,13 +209,12 @@ impl Parser {
                     status,
                     summary,
                 } => {
-                    let agent = (tool_use_id.as_deref().map(AgentId::new))
-                        .filter(|id| self.agents.is_open(id))
-                        .or_else(|| {
-                            self.agents
-                                .resolve(task_id)
-                                .filter(|id| self.agents.is_open(id))
-                        });
+                    // A notice for any known agent is its end (nothing, if
+                    // it ended already); only unknown tasks (shells) stay
+                    // `TaskEnded`.
+                    let agent = (tool_use_id.as_deref())
+                        .and_then(|id| self.agents.resolve(id))
+                        .or_else(|| self.agents.resolve(task_id));
                     match agent {
                         Some(id) => {
                             let ended = self.agents.task_ended(
@@ -232,6 +235,14 @@ impl Parser {
                 }
                 _ => out.push(event),
             }
+        }
+        // The calls of agents that ended ask for nothing more.
+        if out
+            .iter()
+            .any(|e| matches!(e.body, Event::SubagentFinished { .. }))
+        {
+            let agents = &self.agents;
+            self.calls.retain(|_, agent| agents.is_open(agent));
         }
         out
     }
@@ -753,7 +764,6 @@ fn tool_results(value: &Value) -> Vec<Event> {
         .collect()
 }
 
-/// A line's events as a subagent's when it has a `parent_tool_use_id`.
 /// The subagent a tool call starts, if it starts one.
 fn spawn_request(
     id: &str,
@@ -781,6 +791,7 @@ fn spawn_request(
     })
 }
 
+/// A line's events as a subagent's when it has a `parent_tool_use_id`.
 fn nest(value: &Value, events: Vec<Event>) -> Vec<BackendEvent> {
     let agent = value["parent_tool_use_id"].as_str().map(AgentId::new);
     events

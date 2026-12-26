@@ -874,3 +874,21 @@ fn a_failed_turn_leaves_the_goal_on() {
         [("met".into(), "g".into(), None)]
     );
 }
+
+#[test]
+fn the_calls_of_an_agent_that_ended_are_forgotten() {
+    let mut parser = Parser::new();
+    let lines = [
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","content":[{"type":"tool_use","id":"toolu_t","name":"Task","input":{"description":"d"}}]}}"#,
+        r#"{"type":"assistant","parent_tool_use_id":"toolu_t","message":{"id":"n1","content":[{"type":"tool_use","id":"toolu_n","name":"Bash","input":{"command":"ls"}}]}}"#,
+    ];
+    for line in lines {
+        parser.line(line);
+    }
+    assert!(parser.calls.contains_key("toolu_n"));
+    // The turn ends with the task still open: it is interrupted, and its
+    // unanswered call goes with it.
+    parser.line(r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#);
+    assert!(!parser.agents.is_open(&AgentId::new("toolu_t")));
+    assert!(parser.calls.is_empty());
+}

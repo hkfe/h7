@@ -1190,6 +1190,7 @@ name = "h7-backend-api"
 version = "0.5.0"
 dependencies = [
  "anthropic",
+ "h7-backend-contract",
  "serde_json",
  "thiserror",
  "tokio",
@@ -1228,6 +1229,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
+]
+
+[[package]]
+name = "h7-backend-runtime"
+version = "0.5.0"
+dependencies = [
+ "h7-backend-contract",
+ "h7-errors",
+ "h7-kernel",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -1264,6 +1280,7 @@ dependencies = [
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
+ "h7-errors",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1355,6 +1372,7 @@ dependencies = [
  "bytes",
  "governor",
  "h7-kernel",
+ "h7-statetree",
  "prost",
  "tempfile",
  "thiserror",
@@ -1404,6 +1422,16 @@ dependencies = [
  "thiserror",
  "toml",
  "uuid",
+]
+
+[[package]]
+name = "h7-lints"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "regex",
+ "serde_json",
+ "walkdir",
 ]
 
 [[package]]
@@ -1507,6 +1535,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-server-06"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-errors",
+ "h7-services-api",
+ "h7-trace",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-services-api"
 version = "0.5.0"
 dependencies = [
@@ -1576,9 +1618,12 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-store",
  "prost",
  "tempfile",
  "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1587,6 +1632,7 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "bytes",
+ "criterion",
  "h7-kernel",
  "proptest",
  "redb",
@@ -1611,6 +1657,9 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "file-rotate",
+ "h7-config",
+ "h7-errors",
+ "libc",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
@@ -1646,6 +1695,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "getrandom 0.4.4",
  "h7-identity",
  "h7-kernel",
  "h7-wire",
@@ -2579,6 +2629,7 @@ dependencies = [
  "js-sys",
  "pin-project-lite",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
@@ -2608,6 +2659,7 @@ dependencies = [
  "prost",
  "reqwest",
  "thiserror",
+ "tracing",
 ]
 
 [[package]]
