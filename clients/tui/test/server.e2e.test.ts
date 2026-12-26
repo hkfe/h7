@@ -178,10 +178,12 @@ test.skipIf(!SERVER)(
       expect({ user: count("user"), assistant: count("assistant") }).toEqual(before)
       expect(app.cards).toEqual([])
 
-      // /help is drawn by the TUI when the server asks for it.
+      // /help is drawn by the TUI when the server asks for it. Its key rows
+      // and their wording come from the server's listed actions (none from a
+      // 0.5 server), so only the help's heading is waited for.
       type(app, "/help")
       press(app, "enter")
-      await until(() => hasText(app, "stop the turn"), "the help")
+      await until(() => hasText(app, "Keys"), "the help")
 
       // server.stop: the reply, then the process exits.
       await client.request({ type: "server.stop" })
