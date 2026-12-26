@@ -15,8 +15,11 @@ from devbox_scheduler.cleanup import (
     dir_size_bytes,
     drop_job_inputs,
     ensure_disk,
+    measure_targets,
+    move_target_aside,
     oversized_targets,
     prune_jobs,
+    remove_tree,
     run_cleanup,
 )
 
@@ -105,6 +108,41 @@ class CleanupTest(TempBox):
 
         self.assertEqual(oversized_targets(self.paths, 4, {2}, 25, sizer), [(0, 30 * GB)])
         self.assertEqual(oversized_targets(self.paths, 4, set(), 0, sizer), [], "a cap of 0 is off")
+
+    def test_measure_targets_sizes_busy_slots_too_but_skips_cleaning_ones(self):
+        self.make_targets({0: 300, 1: 100, 2: 200})
+        sizes = {0: 30 * GB, 1: 10 * GB, 2: 40 * GB}
+
+        def sizer(path):
+            return sizes[int(path.parent.name)]
+
+        self.assertEqual(measure_targets(self.paths, 4, skip={1}, sizer=sizer), {0: 30 * GB, 2: 40 * GB})
+
+
+class SlotTrashTest(TempBox):
+    def test_move_target_aside_is_a_rename_into_the_trash(self):
+        target = self.paths.slot_target(2)
+        (target / "debug").mkdir(parents=True)
+        (target / "debug" / "f").write_bytes(b"x" * 100)
+        aside = move_target_aside(self.paths, 2, 1234.0)
+        self.assertFalse(target.exists())
+        self.assertEqual(aside.parent, self.paths.trash)
+        self.assertTrue(aside.name.startswith("slot2-1234-"))
+        self.assertEqual((aside / "debug" / "f").read_bytes(), b"x" * 100)
+        self.assertIsNone(move_target_aside(self.paths, 2, 1235.0), "no target, nothing to move")
+
+    def test_remove_tree_counts_what_it_deletes(self):
+        root = self.tmp / "gone"
+        (root / "a" / "b").mkdir(parents=True)
+        (root / "a" / "f").write_bytes(b"x" * 5000)
+        (root / "a" / "b" / "g").write_bytes(b"y" * 7000)
+        expected = dir_size_bytes(root)
+        progress = [0]
+        freed = remove_tree(root, progress)
+        self.assertFalse(root.exists())
+        self.assertGreaterEqual(freed, expected)
+        self.assertEqual(progress[0], freed)
+        self.assertEqual(remove_tree(root), 0, "a missing tree frees nothing")
 
 
 def old(path, age, now=None):
@@ -276,6 +314,28 @@ class RunCleanupTest(TempBox):
         self.assertGreater(r.freed_gb, 120.0)
         self.assertEqual(r.reason, "low disk, old temp")
         self.assertTrue(self.paths.slot_target(2).exists())
+
+    def test_the_report_counts_deleted_bytes_when_jobs_eat_the_space(self):
+        # Running jobs wrote as much as cleanup deleted: free disk did not
+        # move, but the report still says what went.
+        for n in (0, 1):
+            (self.paths.slot_target(n) / "blob").write_bytes(b"x" * 1_000_000)
+        r = run_cleanup(self.paths, self.cfg, {2, 3}, lambda _p: 10.0, time.time(), uid=None)
+        self.assertEqual([w for w, _ in r.removed], ["slot 0 target", "slot 1 target"])
+        self.assertGreaterEqual(r.target_bytes, 2_000_000)
+        self.assertGreater(r.freed_gb, 0.0)
+
+    def test_the_size_check_reports_every_slot_size(self):
+        def sizer(path):
+            return {"0": 30 * GB, "1": GB, "2": 40 * GB, "3": GB}[path.parent.name]
+
+        with mock.patch("devbox_scheduler.cleanup.dir_size_bytes", sizer):
+            r = run_cleanup(
+                self.paths, self.cfg, {2}, lambda _p: 500.0, time.time(), uid=None, size_check=True, cleaning={3}
+            )
+        self.assertEqual(r.sizes, {0: 0, 1: GB, 2: 40 * GB}, "a removed target counts as empty")
+        self.assertEqual(r.removed, [("slot 0 target", "size cap")], "the busy slot 2 is only reported")
+        self.assertEqual(r.oversized_busy, [2])
 
 
 class PruneJobsTest(TempBox):
