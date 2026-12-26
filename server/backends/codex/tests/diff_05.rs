@@ -290,7 +290,14 @@ impl New06 {
             events.extend(self.parser.finish());
         }
         let replies = (self.parser.take_replies().iter())
-            .map(|reply| serde_json::from_str(reply).expect("a reply is JSON"))
+            .map(|reply| serde_json::from_str::<Value>(reply).expect("a reply is JSON"))
+            .filter(|reply| {
+                let listing = reply["method"] == "model/list";
+                if listing {
+                    normalize::allow("models-offered");
+                }
+                !listing
+            })
             .collect();
         (events, replies)
     }
