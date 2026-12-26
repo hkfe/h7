@@ -1,8 +1,8 @@
 # Fuzzing H7
 
-The workspace tests in [h7-fuzz-targets](../h7-fuzz-targets) write the
-seeds and replay saved regressions. Only a local fuzz run needs nightly
-Rust and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
+The nightly-only tests in [h7-fuzz-targets](../h7-fuzz-targets/tests/seeds.rs)
+write the seeds from the owners' fixtures. A fuzz run needs nightly Rust
+and [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 
 From the repo root, replace `<target>` in both places with `claude_lines`,
 `lenient_json`, `rules`, `scrub` or one of the h7-backend-contract
@@ -11,8 +11,8 @@ targets: `contract_lines`, `contract_lenient`, `contract_rpc`,
 points at the separate workspace under `devtools/`.
 
 ```
-cargo test -p h7-fuzz-targets --test seeds
-cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> --fuzz-dir devtools/fuzz
+cargo test -p h7-fuzz-targets --test seeds -- --ignored
+cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> devtools/fuzz/regressions/<target> --fuzz-dir devtools/fuzz
 ```
 
 A prebuilt cargo-fuzz (for example from `taiki-e/install-action`) is a
@@ -34,19 +34,31 @@ Triage a crash privately. Keep the original input in the ignored
 `artifacts/<target>/` folder. For a security issue, follow
 [SECURITY.md](../../SECURITY.md). Minimize the input, remove any private
 data and commit the reproducer in `regressions/<target>/` with its fix.
-Run `cargo test -p h7-fuzz-targets --test regressions` to replay it.
+The fuzz run reads `regressions/<target>/` as part of its corpus, so the
+nightly replays every reproducer each time it fuzzes that target, and a
+local run like the one above does too. The rule the crash broke gets its
+test in the crate that owns it, not a replay of the input.
 
 ## Nightly
 
-`.github/workflows/quality-nightly.yml` fuzzes each target for ten
-minutes every night (not again on a commit whose last run was green,
-except on Sundays), keeping its corpus in the Actions cache and
-minimizing it on Sundays, and runs the property tests (`*_props` test
-binaries) with `PROPTEST_CASES=50000` (3000 for h7-lua's `api_props`,
-whose cases each build a sandbox). The fuzzer's output never reaches
-the log: a crashing input and that output are the run's
-`fuzz-crash-<target>` artifact for three days (anyone who can read the
-repository can download it). Download it, triage it as above, and never
-paste it into an issue. A red night on the default branch opens or
-updates the issue "Nightly quality broken" (label `nightly`); a night
-where the fuzzers and the property tests all ran green closes it.
+The fuzz suite of `.github/workflows/nightly-tests.yml` (layer 2, see
+RELEASING.md, "Nightly (layer 2)") fuzzes 6 targets a night for 15
+minutes each. `.github/scripts/nightly_plan.py` takes the targets from
+the `[[bin]]` list in `Cargo.toml` here and moves the window 6 places a
+night by the day of the year, so a new target joins the rotation with no
+workflow change, and each comes round every few nights. A manual run
+(*Actions -> Nightly tests -> Run workflow*) can name targets with
+`fuzz`.
+
+Each target's job first runs the seed tests, then fuzzes with three
+folders: its corpus from earlier nights (kept in the Actions cache and
+minimized on Sundays), its seeds and its `regressions/<target>/`. The
+fuzzer's output never reaches the log: a crashing input and that output
+are the run's `fuzz-crash-<target>` artifact for three days (anyone who
+can read the repository can download it). Download it, triage it as
+above, and never paste it into an issue.
+
+A red run on the default branch or on `core-0.6` opens or updates the
+issue "Nightly red: fuzz" (labels `nightly` and `nightly:fuzz`); the
+next run where the fuzz suite is green closes it. An open `nightly`
+issue blocks the next release.

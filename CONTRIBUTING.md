@@ -82,7 +82,7 @@ clients/
 devtools/
   fake-claude/   a stand-in for `claude` in tests
   fuzz/          cargo-fuzz drivers and saved regressions
-  h7-fuzz-targets/  fuzz targets, seed generation and regression tests
+  h7-fuzz-targets/  fuzz targets and the (nightly) seed tests
 plugins/         every plugin, the defaults too: <name>/ and registry.toml
 plugin-registry/ the frozen v1 indexes (index.json, index.v2.json) for 0.4 clients
 tools/h7pkg/     the plugin install handler (Python)
