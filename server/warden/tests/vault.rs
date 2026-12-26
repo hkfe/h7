@@ -269,7 +269,7 @@ fn load_error_rows() -> Vec<LoadError> {
     let parse = || VaultError::Parse(String::new());
     let io = || VaultError::Io(String::new());
     let mut oversized = [&b"[secrets]\nA = \""[..], v].concat();
-    oversized.resize(MAX_VAULT_BYTES, b'x');
+    oversized.resize(MAX_VAULT_BYTES - 1, b'x');
     oversized.extend_from_slice(b"\"\n");
     let mut rows = vec![
         LoadError {
