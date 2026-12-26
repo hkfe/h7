@@ -3,7 +3,7 @@
 //! stop notice for a plugin into the one coded notice the person sees.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use h7_kernel::notice::{Notice, NoticeSink, codes};
@@ -48,7 +48,9 @@ impl Books {
 pub struct PluginNotices {
     inner: Arc<dyn NoticeSink>,
     books: Books,
-    kernel: OnceLock<Kernel>,
+    /// Weak: the kernel holds this sink, so a strong handle would keep
+    /// the kernel alive for ever.
+    kernel: OnceLock<Weak<Kernel>>,
 }
 
 impl PluginNotices {
@@ -61,8 +63,13 @@ impl PluginNotices {
     }
 
     /// The kernel is built with this sink, so it is attached after.
-    pub fn attach(&self, kernel: Kernel) {
-        let _ = self.kernel.set(kernel);
+    pub fn attach(&self, kernel: &Arc<Kernel>) {
+        let _ = self.kernel.set(Arc::downgrade(kernel));
+    }
+
+    /// The kernel, while it runs.
+    fn kernel(&self) -> Option<Arc<Kernel>> {
+        self.kernel.get().and_then(Weak::upgrade)
     }
 }
 
@@ -142,7 +149,7 @@ impl NoticeSink for PluginNotices {
         // The kernel raises `h7/actor_cold` while the dying incarnation is
         // still in its directory, where presence answers `Live`. Wait (off
         // the actor's task) until it lets go, then read the hold.
-        let (presence, hold) = hold_of(self.kernel.get(), &n.addr);
+        let (presence, hold) = hold_of(self.kernel().as_deref(), &n.addr);
         if presence != Presence::Live {
             return render(self.inner.as_ref(), &self.books, n, HoldRead::Known(hold));
         }
@@ -154,13 +161,15 @@ impl NoticeSink for PluginNotices {
             self.books.clone(),
             self.kernel.get().cloned(),
         );
+        // The wait holds the kernel weakly too: each poll upgrades it.
         rt.spawn(async move {
             let mut waited = Duration::ZERO;
             let mut hold = HoldRead::Unknown;
             while waited < HOLD_WAIT {
                 tokio::time::sleep(HOLD_POLL).await;
                 waited += HOLD_POLL;
-                let (presence, h) = hold_of(kernel.as_ref(), &n.addr);
+                let k = kernel.as_ref().and_then(Weak::upgrade);
+                let (presence, h) = hold_of(k.as_deref(), &n.addr);
                 if presence != Presence::Live {
                     hold = HoldRead::Known(h);
                     break;

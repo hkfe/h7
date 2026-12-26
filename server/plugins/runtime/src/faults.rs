@@ -109,6 +109,8 @@ pub struct FaultBook {
     restarts: u32,
     /// The last stop, until `PluginNotices` takes it.
     unnoticed: Option<Stopped>,
+    /// The last stop, until a revive: what `plugins.list` shows.
+    last: Option<Stopped>,
     /// Stopped and not started again: [`FaultBook::record`] logs faults
     /// but never counts them, so a late one does not count the same stop
     /// twice.
@@ -130,6 +132,7 @@ impl FaultBook {
             timeouts: 0,
             restarts: 0,
             unnoticed: None,
+            last: None,
             halted: false,
             log: VecDeque::new(),
             unread: 0,
@@ -150,6 +153,17 @@ impl FaultBook {
     /// The last stop, once: `PluginNotices` raises it.
     pub fn take_unnoticed(&mut self) -> Option<Stopped> {
         self.unnoticed.take()
+    }
+
+    /// The last stop since the last revive, kept after
+    /// [`FaultBook::take_unnoticed`]: what `plugins.list` shows.
+    pub fn last_stop(&self) -> Option<Stopped> {
+        self.last.clone()
+    }
+
+    /// Stopped and not started again (a revive does not start it).
+    pub fn halted(&self) -> bool {
+        self.halted
     }
 
     /// The errors and the timeouts recorded since the book was made, a
@@ -262,6 +276,7 @@ impl FaultBook {
     /// `/plugin reload` or `/plugin log`: the stops count from 0 again.
     pub fn revived(&mut self) {
         self.restarts = 0;
+        self.last = None;
         self.write(Level::Info, "revived");
     }
 
@@ -278,6 +293,7 @@ impl FaultBook {
         self.halted = true;
         self.write(Level::Error, &s.message);
         self.unnoticed = Some(s.clone());
+        self.last = Some(s.clone());
         s
     }
 

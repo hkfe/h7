@@ -1,0 +1,646 @@
+//! The `plugins` service at `svc/plugins` (spec 12, Plan 10 Task 16):
+//! `list`, `log`, `reload`, `install`, `update`, `remove`, the prompt
+//! desk's `reply`, the event-trigger subscriptions of lazy plugins
+//! (decisions 10 and 12), and the `started` and `stopped` subscriptions
+//! of others.
+//!
+//! `list`, `log`, `reply` and subscriptions answer inside `handle`.
+//! `reload`, `install`, `update` and `remove` wait on a park, a start or a
+//! person, so they run on their own tasks and answer with `follow`:
+//! `svc/plugins` keeps taking letters meanwhile (the `reply` an install
+//! waits on among them).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use h7_errors::Coded;
+use h7_kernel::store::{BoxFuture, NewEntry};
+use h7_kernel::{ActorFault, Address, Behaviour, Body, Ctx, Kind, Letter, MsgId};
+use h7_plugins_runtime::faults::{Level, LogLine};
+use h7_services_api::pb::common::{Call, call::Target};
+use h7_services_api::pb::plugins::{
+    InstallReply, InstallRequest, ListReply, LogLine as PbLogLine, LogReply, LogRequest,
+    ReloadRequest, RemoveRequest, UpdateReply, UpdateRequest,
+};
+use h7_services_api::pb::prompt::ReplyRequest;
+use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
+use h7_services_api::registry;
+use h7_services_api::rt::{self, ServiceError};
+use h7_services_host::subscribe::UNKNOWN_EVENT;
+use prost::Message;
+use semver::VersionReq;
+use tokio::sync::oneshot;
+
+use crate::actor::Appended;
+use crate::consent::{Ask, CHOICES, Consent};
+use crate::host::{Asks, HostState, PluginHost, lock};
+use crate::packages::install::InstallError;
+
+/// How long an install waits for a person (spec 9.3: a timeout, never a
+/// server blocked on a client).
+pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// The tries a reply from a task gets while the caller is busy.
+const REPLY_TRIES: u32 = 3;
+/// The shortest wait before a reply is sent again.
+const MIN_RETRY: Duration = Duration::from_millis(10);
+
+/// The prompt ids of this process.
+static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Makes the `svc/plugins` actor over the host's state.
+pub(crate) struct Factory(pub Arc<HostState>);
+
+impl h7_kernel::Factory for Factory {
+    fn make(&self, _: &Address) -> Box<dyn Behaviour> {
+        Box::new(PluginsServiceActor {
+            state: Arc::clone(&self.0),
+            opens: HashMap::new(),
+        })
+    }
+}
+
+/// One event-trigger subscription `svc/plugins` holds for lazy plugins.
+struct Waiting {
+    service: Address,
+    event: String,
+    plugins: BTreeSet<String>,
+}
+
+pub struct PluginsServiceActor {
+    state: Arc<HostState>,
+    /// Our own opens, by id: one per (service, event) (Task 18 keeps one
+    /// subscription per subscriber, service and event).
+    opens: HashMap<MsgId, Waiting>,
+}
+
+/// The body's bytes: wire bytes, or a local prost value.
+fn bytes_of<T: Message + Default + 'static>(body: &Body) -> Option<Vec<u8>> {
+    match body {
+        Body::Wire(b) => Some(b.to_vec()),
+        local => local.get::<T>().map(Message::encode_to_vec),
+    }
+}
+
+fn coded(e: &impl Coded) -> ServiceError {
+    ServiceError::new(
+        e.code().as_str(),
+        e.to_string(),
+        e.next_step().unwrap_or_default(),
+    )
+}
+
+fn decode<T: Message + Default>(args: &[u8]) -> Result<T, ServiceError> {
+    T::decode(args).map_err(ServiceError::bad_request)
+}
+
+fn ms(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+fn level_str(l: Level) -> &'static str {
+    match l {
+        Level::Info => "info",
+        Level::Warn => "warn",
+        Level::Error => "error",
+    }
+}
+
+fn pb_line(l: LogLine) -> PbLogLine {
+    PbLogLine {
+        at: ms(l.at),
+        level: level_str(l.level).into(),
+        text: l.text,
+    }
+}
+
+/// Folds an event name for matching: lower case, no `_`.
+fn fold(s: &str) -> String {
+    s.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// An `event:<service>.<event>` trigger's 0.6 event: (service key, event),
+/// by key and folded name, so `plugins.started` and `Plugins.Started`
+/// both resolve.
+fn resolve_event(value: &str) -> Option<(&'static str, &'static str)> {
+    let (service, event) = value.split_once('.')?;
+    let (service, event) = (fold(service), fold(event));
+    registry::EVENTS
+        .iter()
+        .find(|e| fold(e.service) == service && fold(e.event) == event)
+        .map(|e| (e.service, e.event))
+}
+
+/// Answers `cause` from `to` off the actor's task, waiting out a busy
+/// caller a few times.
+async fn answer(ctx: &Ctx, to: Address, cause: MsgId, result: Result<Vec<u8>, ServiceError>) {
+    let body = rt::reply(result).encode_to_vec();
+    for _ in 0..REPLY_TRIES {
+        match ctx.follow(to.clone(), Kind::Reply, cause, Body::wire(body.clone())) {
+            Ok(_) => return,
+            Err(e) => match e.retry_after() {
+                Some(d) => tokio::time::sleep(d.max(MIN_RETRY)).await,
+                None => {
+                    tracing::warn!(to = %to, error = %e, "a plugins reply was not delivered");
+                    return;
+                }
+            },
+        }
+    }
+    tracing::warn!(to = %to, "a plugins reply was not delivered: the caller stayed busy");
+}
+
+impl PluginsServiceActor {
+    fn host(&self) -> PluginHost {
+        PluginHost(Arc::clone(&self.state))
+    }
+
+    /// A book line for each plugin, which then loads at start: an event
+    /// trigger that cannot fire never leaves a silent lazy plugin.
+    fn eager_instead(&self, plugins: &BTreeSet<String>, why: &str, wake: bool) {
+        let st = &self.state;
+        for p in plugins {
+            st.shared.books.with(p, |b| b.write(Level::Warn, why));
+            st.make_eager(p);
+            if wake {
+                let host = self.host();
+                let p = p.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = host.ensure_plugin(&p).await {
+                        tracing::warn!(plugin = %p, error = %e, "starting a plugin failed");
+                    }
+                });
+            }
+        }
+    }
+
+    /// Opens one subscription per (service, event) the lazy plugins'
+    /// `event:` triggers name.
+    fn subscribe_triggers(&mut self, ctx: &Ctx) {
+        let st = Arc::clone(&self.state);
+        let mut groups: BTreeMap<(&'static str, &'static str), BTreeSet<String>> = BTreeMap::new();
+        for (plugin, value) in st.event_triggers() {
+            match resolve_event(&value) {
+                Some(key) => {
+                    groups.entry(key).or_default().insert(plugin);
+                }
+                None => {
+                    let why = format!(
+                        "{UNKNOWN_EVENT}: event:{value} is not a 0.6 event; it loads at start"
+                    );
+                    self.eager_instead(&BTreeSet::from([plugin]), &why, false);
+                }
+            }
+        }
+        for ((key, event), plugins) in groups {
+            let Ok(service) = st.node.child("svc", key) else {
+                self.eager_instead(&plugins, "event trigger: no service address", false);
+                continue;
+            };
+            let call = Call {
+                target: Some(Target::Method("subscribe".into())),
+                args: event.as_bytes().to_vec(),
+            };
+            let open = ctx.letter(
+                service.clone(),
+                Kind::StreamOpen,
+                Body::wire(call.encode_to_vec()),
+            );
+            let id = open.id;
+            // Our own events: added before the open is sent, so a plugin's
+            // started can never beat it.
+            let own = service == st.svc;
+            if own {
+                st.subs.add(&st.svc, event, st.svc.clone(), id);
+            }
+            match ctx.send_letter(open) {
+                Ok(_) => {
+                    self.opens.insert(
+                        id,
+                        Waiting {
+                            service,
+                            event: event.to_string(),
+                            plugins,
+                        },
+                    );
+                }
+                Err(e) => {
+                    if own {
+                        st.subs.remove(id);
+                    }
+                    let why = format!(
+                        "event:{key}.{event}: the subscription failed ({e}); it loads at start"
+                    );
+                    self.eager_instead(&plugins, &why, false);
+                }
+            }
+        }
+    }
+
+    /// A `subscribe` open: `started` and `stopped` of the plugins.
+    fn on_open(&self, ctx: &Ctx, letter: &Letter) {
+        let st = &self.state;
+        if letter.from == st.svc && self.opens.contains_key(&letter.id) {
+            return; // our own, added before it was sent
+        }
+        let refuse = |e: ServiceError| {
+            let close = rt::stream_close(Some(e)).encode_to_vec();
+            let _ = ctx.follow(
+                letter.from.clone(),
+                Kind::StreamClose,
+                letter.id,
+                Body::wire(close),
+            );
+        };
+        let call = bytes_of::<Call>(&letter.payload).and_then(|b| Call::decode(b.as_slice()).ok());
+        let Some(Call {
+            target: Some(Target::Method(method)),
+            args,
+        }) = call
+        else {
+            return refuse(ServiceError::bad_request("not a call"));
+        };
+        if method != "subscribe" {
+            return refuse(ServiceError::unknown_method("plugins", &method));
+        }
+        let event = String::from_utf8_lossy(&args).into_owned();
+        if registry::event("plugins", &event).is_some() {
+            st.subs.add(&st.svc, &event, letter.from.clone(), letter.id);
+        } else {
+            refuse(ServiceError::new(
+                UNKNOWN_EVENT,
+                format!("plugins has no event {event}"),
+                "plugins publishes started and stopped",
+            ));
+        }
+    }
+
+    /// An event on one of our trigger subscriptions: wake its plugins and
+    /// end it. The event is not replayed (decision 12); a plugin
+    /// subscribes itself once it runs.
+    fn on_event(&mut self, ctx: &Ctx, letter: &Letter) {
+        let Some(open) = letter.cause else { return };
+        let Some(w) = self.opens.remove(&open) else {
+            return;
+        };
+        let st = &self.state;
+        if w.service == st.svc {
+            st.subs.remove(open);
+        } else {
+            let _ = ctx.follow(
+                w.service.clone(),
+                Kind::Cancel,
+                open,
+                Body::wire(Vec::new()),
+            );
+        }
+        for p in w.plugins {
+            let host = self.host();
+            tokio::spawn(async move {
+                if let Err(e) = host.ensure_plugin(&p).await {
+                    tracing::warn!(plugin = %p, error = %e, "waking a lazy plugin failed");
+                }
+            });
+        }
+        tracing::debug!(event = %w.event, "an event trigger fired");
+    }
+
+    /// The service refused or ended one of our trigger subscriptions.
+    fn on_close(&mut self, letter: &Letter) {
+        let Some(open) = letter.cause else { return };
+        let Some(w) = self.opens.remove(&open) else {
+            return;
+        };
+        let why = format!(
+            "event:{}.{}: the service ended the subscription; it loads now",
+            w.service.id().unwrap_or_default(),
+            w.event
+        );
+        self.eager_instead(&w.plugins, &why, true);
+    }
+
+    /// The prompt desk's answer (Plan 8 decision 11): the first one
+    /// settles the install; later ones are ignored.
+    async fn on_reply(
+        &self,
+        ctx: &Ctx,
+        args: &[u8],
+    ) -> Result<Result<Vec<u8>, ServiceError>, ActorFault> {
+        let req: ReplyRequest = match decode(args) {
+            Ok(r) => r,
+            Err(e) => return Ok(Err(e)),
+        };
+        // The desk sends the prompt node's address; a bare id works too.
+        let key = req
+            .prompt
+            .parse::<Address>()
+            .ok()
+            .and_then(|a| a.id().map(String::from))
+            .unwrap_or_else(|| req.prompt.clone());
+        let Some(tx) = lock(&self.state.asks).remove(&key) else {
+            return Ok(Ok(Vec::new()));
+        };
+        let yes = !req.timed_out && req.answer.as_deref() == Some(CHOICES[0]);
+        let closed = PromptClosedEvent {
+            id: key,
+            outcome: if req.timed_out {
+                "timed_out"
+            } else {
+                "answered"
+            }
+            .into(),
+            answer: req.answer,
+            by: req.by,
+        };
+        let e = NewEntry::new(
+            ctx.addr().clone(),
+            "tree.prompt_closed",
+            closed.encode_to_vec(),
+        );
+        let appended = ctx.append(&e).await;
+        if appended.is_ok() {
+            (self.state.appended)(ctx.addr());
+        }
+        // The closed entry lands before the install goes on.
+        let _ = tx.send(yes);
+        appended?;
+        Ok(Ok(Vec::new()))
+    }
+
+    async fn on_call(&mut self, ctx: &Ctx, letter: Letter) -> Result<(), ActorFault> {
+        let call = bytes_of::<Call>(&letter.payload)
+            .ok_or_else(|| ServiceError::bad_request("not a call"))
+            .and_then(|b| decode::<Call>(&b));
+        let (method, args) = match call {
+            Ok(Call {
+                target: Some(Target::Method(m)),
+                args,
+            }) => (m, args),
+            Ok(_) => {
+                let _ = ctx.reply(
+                    &letter,
+                    reply_body(Err(ServiceError::bad_request("no method"))),
+                );
+                return Ok(());
+            }
+            Err(e) => {
+                let _ = ctx.reply(&letter, reply_body(Err(e)));
+                return Ok(());
+            }
+        };
+        let now = match method.as_str() {
+            "list" => Some(Ok(ListReply {
+                plugins: self.host().list(),
+            }
+            .encode_to_vec())),
+            "log" => Some(decode::<LogRequest>(&args).and_then(|r| {
+                self.host()
+                    .log(&r.name)
+                    .map(|lines| {
+                        LogReply {
+                            lines: lines.into_iter().map(pb_line).collect(),
+                        }
+                        .encode_to_vec()
+                    })
+                    .map_err(|e| coded(&e))
+            })),
+            "reply" => Some(self.on_reply(ctx, &args).await?),
+            "reload" | "install" | "update" | "remove" => {
+                self.spawn_call(ctx, &letter, method.as_str(), args);
+                None
+            }
+            other => Some(Err(ServiceError::unknown_method("plugins", other))),
+        };
+        if let Some(result) = now {
+            let _ = ctx.reply(&letter, reply_body(result));
+        }
+        Ok(())
+    }
+
+    /// `reload`, `install`, `update` and `remove` on their own task.
+    fn spawn_call(&self, ctx: &Ctx, letter: &Letter, method: &str, args: Vec<u8>) {
+        let (ctx, from, id) = (ctx.clone(), letter.from.clone(), letter.id);
+        let host = self.host();
+        let state = Arc::clone(&self.state);
+        let method = method.to_string();
+        tokio::spawn(async move {
+            let result = match method.as_str() {
+                "reload" => reload(&host, &args).await,
+                "install" => install(&ctx, &state, &host, &args).await,
+                "update" => update(&ctx, &state, &host, &args).await,
+                _ => remove(&host, &args).await,
+            };
+            answer(&ctx, from, id, result).await;
+        });
+    }
+}
+
+fn reply_body(result: Result<Vec<u8>, ServiceError>) -> Body {
+    Body::wire(rt::reply(result).encode_to_vec())
+}
+
+async fn reload(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: ReloadRequest = decode(args)?;
+    host.reload(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
+async fn remove(host: &PluginHost, args: &[u8]) -> Result<Vec<u8>, ServiceError> {
+    let r: RemoveRequest = decode(args)?;
+    host.forget(&r.name).await.map_err(|e| coded(&e))?;
+    Ok(Vec::new())
+}
+
+fn consent(ctx: &Ctx, state: &HostState) -> PromptConsent {
+    PromptConsent {
+        ctx: ctx.clone(),
+        asks: Arc::clone(&state.asks),
+        appended: Arc::clone(&state.appended),
+    }
+}
+
+/// The installed names an install error leaves behind (a partial one).
+async fn adopt_partial(host: &PluginHost, e: &InstallError) {
+    if let InstallError::Partial { installed, .. } = e {
+        host.adopt(installed).await;
+    }
+}
+
+async fn install(
+    ctx: &Ctx,
+    state: &HostState,
+    host: &PluginHost,
+    args: &[u8],
+) -> Result<Vec<u8>, ServiceError> {
+    let r: InstallRequest = decode(args)?;
+    let wanted = r.version.as_deref().unwrap_or("*");
+    let req = VersionReq::parse(wanted).map_err(|e| {
+        ServiceError::new(
+            "h7/bad_argument",
+            format!("{wanted} is not a version range: {e}"),
+            "give a range such as 1.2 or ^1, or leave the version out",
+        )
+    })?;
+    let consent = consent(ctx, state);
+    match state.installer.install(&r.name, &req, &consent).await {
+        Ok(done) => {
+            let names: Vec<String> = done.iter().map(|(n, _)| n.clone()).collect();
+            host.adopt(&names).await;
+            let version = (done.iter())
+                .find(|(n, _)| *n == r.name)
+                .map(|(_, v)| v.to_string())
+                .unwrap_or_default();
+            Ok(InstallReply { version }.encode_to_vec())
+        }
+        Err(e) => {
+            adopt_partial(host, &e).await;
+            Err(coded(&e))
+        }
+    }
+}
+
+async fn update(
+    ctx: &Ctx,
+    state: &HostState,
+    host: &PluginHost,
+    args: &[u8],
+) -> Result<Vec<u8>, ServiceError> {
+    let r: UpdateRequest = decode(args)?;
+    let consent = consent(ctx, state);
+    match state.installer.update(r.name.as_deref(), &consent).await {
+        Ok(updated) => {
+            host.adopt(&updated).await;
+            Ok(UpdateReply { updated }.encode_to_vec())
+        }
+        Err(e) => {
+            adopt_partial(host, &e).await;
+            Err(coded(&e))
+        }
+    }
+}
+
+impl Behaviour for PluginsServiceActor {
+    fn start<'a>(&'a mut self, ctx: &'a Ctx) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            ctx.set_grant(self.state.grant.clone());
+            self.opens.clear();
+            self.subscribe_triggers(ctx);
+            Ok(())
+        })
+    }
+
+    fn handle<'a>(
+        &'a mut self,
+        ctx: &'a Ctx,
+        letter: Letter,
+    ) -> BoxFuture<'a, Result<(), ActorFault>> {
+        Box::pin(async move {
+            match letter.kind {
+                Kind::Call => return self.on_call(ctx, letter).await,
+                Kind::StreamOpen => self.on_open(ctx, &letter),
+                Kind::Event => self.on_event(ctx, &letter),
+                Kind::StreamClose => self.on_close(&letter),
+                Kind::Cancel => {
+                    // A subscriber of ours ended its subscription.
+                    if let Some(open) = letter.cause {
+                        self.state.subs.remove(open);
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Asks the person through a Prompt node (spec 9.3): `tree.prompt_open` in
+/// `svc/plugins`'s log, answered by the desk's `reply` call (first answer
+/// wins) or closed as timed out after [`PROMPT_TIMEOUT`].
+pub struct PromptConsent {
+    ctx: Ctx,
+    asks: Asks,
+    appended: Appended,
+}
+
+impl PromptConsent {
+    async fn append(&self, kind: &str, payload: Vec<u8>) -> bool {
+        let e = NewEntry::new(self.ctx.addr().clone(), kind, payload);
+        match self.ctx.append(&e).await {
+            Ok(_) => {
+                (self.appended)(self.ctx.addr());
+                true
+            }
+            Err(err) => {
+                tracing::warn!(kind, error = %err, "a prompt entry was not appended");
+                false
+            }
+        }
+    }
+}
+
+impl Consent for PromptConsent {
+    fn ask<'a>(&'a self, ask: Ask) -> crate::consent::BoxFuture<'a, bool> {
+        Box::pin(async move {
+            let now = ms(SystemTime::now());
+            let id = format!("install-{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed));
+            let (tx, rx) = oneshot::channel();
+            lock(&self.asks).insert(id.clone(), tx);
+            let open = PromptOpenEvent {
+                id: id.clone(),
+                question: ask.question(),
+                choices: CHOICES.iter().map(|c| c.to_string()).collect(),
+                timeout_ms: Some(u64::try_from(PROMPT_TIMEOUT.as_millis()).unwrap_or(u64::MAX)),
+            };
+            if !self.append("tree.prompt_open", open.encode_to_vec()).await {
+                lock(&self.asks).remove(&id);
+                return false;
+            }
+            match tokio::time::timeout(PROMPT_TIMEOUT, rx).await {
+                Ok(Ok(yes)) => yes,
+                _ => {
+                    // First wins: a reply that took the ask already closed it.
+                    if lock(&self.asks).remove(&id).is_some() {
+                        let closed = PromptClosedEvent {
+                            id,
+                            outcome: "timed_out".into(),
+                            answer: None,
+                            by: None,
+                        };
+                        self.append("tree.prompt_closed", closed.encode_to_vec())
+                            .await;
+                    }
+                    false
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn event_names_fold_case_and_underscores() {
+        assert_eq!(fold("Turn_Ended"), "turnended");
+        assert_eq!(
+            resolve_event("plugins.started"),
+            Some(("plugins", "started"))
+        );
+        assert_eq!(
+            resolve_event("Plugins.Started"),
+            Some(("plugins", "started"))
+        );
+        assert_eq!(resolve_event("plugins.nope"), None);
+        assert_eq!(resolve_event("no-dot"), None);
+    }
+}

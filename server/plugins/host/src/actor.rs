@@ -52,6 +52,11 @@ const STOP_REPLY_TRIES: u32 = 3;
 /// Tells the replicator that `addr`'s log grew.
 pub type Appended = Arc<dyn Fn(&Address) + Send + Sync>;
 
+/// Sees every entry a plugin appends, after [`Appended`]: (plugin, kind,
+/// payload). The plugin host publishes `plugins.started` and
+/// `plugins.stopped` to the `plugins` service's subscribers through it.
+pub type Life = Arc<dyn Fn(&Address, &str, &[u8]) + Send + Sync>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Registry,
@@ -77,6 +82,8 @@ pub struct Shared {
     pub specs: Arc<RwLock<BTreeMap<String, PluginSpec>>>,
     pub books: Books,
     pub appended: Appended,
+    /// The host's hook on appended entries (`|_, _, _| {}` in tests).
+    pub life: Life,
     pub about: About,
     /// `grant::GRANT_LIFETIME` outside tests.
     pub grant_lifetime: Duration,
@@ -213,6 +220,7 @@ impl PluginActor {
     async fn append(&self, ctx: &Ctx, e: NewEntry) -> Result<(), ActorFault> {
         ctx.append(&e).await?;
         (self.shared.appended)(ctx.addr());
+        (self.shared.life)(ctx.addr(), &e.kind, e.payload.as_ref());
         Ok(())
     }
 
