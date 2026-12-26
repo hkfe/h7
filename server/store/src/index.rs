@@ -64,23 +64,21 @@ fn body<'a>(what: &str, b: &'a [u8]) -> Result<&'a [u8], StoreError> {
     }
 }
 
-/// Runs `f`, turning a panic into its message. redb panics on some damaged
-/// files instead of returning an error (a garbage range in index.redb can
-/// panic inside `Database::create`, or on any read of a damaged page).
-fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+/// Runs `f`, turning a panic into an `Index` error. redb panics on some
+/// damaged files instead of returning an error (a garbage range in
+/// index.redb can panic inside `Database::create`, or on any read of a
+/// damaged page). The index is derived from the logs, so a damaged one is
+/// reported with `h7/store_index` (next step: delete it and restart), never
+/// a panic that takes the server down.
+fn caught<T>(f: impl FnOnce() -> T) -> Result<T, StoreError> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|p| {
-        p.downcast_ref::<&str>()
+        let why = p
+            .downcast_ref::<&str>()
             .map(|s| (*s).to_string())
             .or_else(|| p.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "unknown panic".to_string())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        ix(format!("index.redb is damaged (redb panicked: {why})"))
     })
-}
-
-/// The index is derived from the logs, so a damaged one is reported with
-/// `h7/store_index` (next step: delete it and restart), never a panic that
-/// takes the server down.
-fn panicked(why: &str) -> StoreError {
-    ix(format!("index.redb is damaged (redb panicked: {why})"))
 }
 
 fn versioned(parts: &[&[u8]]) -> Vec<u8> {
@@ -166,8 +164,7 @@ impl Index {
                 created: new_file || no_heads,
                 poisoned: AtomicBool::new(false),
             })
-        })
-        .unwrap_or_else(|why| Err(panicked(&why)))
+        })?
     }
 
     /// Runs one call on the database. A redb panic becomes an `Index` error
@@ -185,9 +182,9 @@ impl Index {
         let Some(db) = self.db.as_ref() else {
             return Err(ix("the index is closed"));
         };
-        caught(|| f(db)).unwrap_or_else(|why| {
+        caught(|| f(db)).unwrap_or_else(|err| {
             self.poisoned.store(true, Ordering::Release);
-            Err(panicked(&why))
+            Err(err)
         })
     }
 
