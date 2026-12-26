@@ -282,8 +282,8 @@ the slot strip and the slot timeline. The settings are `devbox.scheduler.setting
 
 ## Cost
 
-- About 90 EUR a month while the VM is off: the 128 GB Premium OS disk
-  (P10, about 18 EUR), the 512 GB Premium data disk (P20, about 68 EUR)
+- About 56 EUR a month while the VM is off: the 128 GB Premium OS disk
+  (P10, about 18 EUR), the 512 GB Standard SSD data disk (E20, about 35 EUR)
   and the public IP (about 3.40 EUR). Azure list prices for eastus; the
   subscription bills in EUR.
 - 1.99 EUR per running hour for the VM (Standard_F32as_v6).
