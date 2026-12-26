@@ -1540,7 +1540,10 @@ dependencies = [
 name = "h7-backend-acp"
 version = "0.5.0"
 dependencies = [
+ "h7-acp",
+ "h7-backend",
  "h7-backend-contract",
+ "proptest",
  "serde_json",
 ]
 
@@ -1615,6 +1618,7 @@ dependencies = [
  "h7-backend-runtime",
  "h7-errors",
  "h7-kernel",
+ "h7-store",
  "h7-warden",
  "libc",
  "serde",
@@ -1775,6 +1779,7 @@ dependencies = [
  "h7-services-api",
  "h7-services-gen",
  "h7-statetree",
+ "h7-warden",
  "proptest",
  "prost",
  "serde",
@@ -1910,6 +1915,9 @@ dependencies = [
  "h7-errors",
  "h7-kernel",
  "h7-plugins-runtime",
+ "h7-services-api",
+ "h7-statetree",
+ "prost",
  "regex-lite",
  "ring",
  "rustls",
@@ -1929,9 +1937,12 @@ name = "h7-plugins-runtime"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-services-api",
+ "h7-services-gen",
  "memchr",
  "mlua",
  "proptest",
+ "prost",
  "semver",
  "serde",
  "serde_json",
@@ -2018,6 +2029,7 @@ dependencies = [
  "h7-wire",
  "hex",
  "prost",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -2076,6 +2088,27 @@ dependencies = [
  "prost",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "h7-services-host"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "h7-errors",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
 ]
 
 [[package]]
