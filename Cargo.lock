@@ -964,6 +964,8 @@ name = "fake-claude"
 version = "0.5.0"
 dependencies = [
  "h7-backend",
+ "h7-backend-codex",
+ "h7-backend-contract",
  "h7-claude",
  "h7-codex",
  "serde",
@@ -1457,6 +1459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-commands"
+version = "0.5.0"
+dependencies = [
+ "h7-services-api",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-config"
 version = "0.5.0"
 dependencies = [
@@ -1543,7 +1554,6 @@ dependencies = [
  "h7-lua",
  "serde",
  "serde_json",
- "tempfile",
  "toml",
 ]
 
@@ -1878,6 +1888,7 @@ version = "0.5.0"
 dependencies = [
  "arbitrary",
  "bytes",
+ "criterion",
  "futures-util",
  "getrandom 0.4.4",
  "h7-identity",

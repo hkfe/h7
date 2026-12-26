@@ -42,3 +42,5 @@ Each scenario PR adds its row here.
 
 | File | Scenario |
 |---|---|
+| `tests/record_reopen.rs` | A Codex turn (completed, failed, a spawned agent, a backend that dies) is parsed by `CodexParser`, written to the hash-chained log, and the reopened store has the same head. Interim adapter for the 6B recorder. |
+| `tests/approval_warden.rs` | Codex command and patch approvals decided by the Jail take effect (run, written, declined); a vault secret reaches the agent's environment. Interim adapter for `WardenGate`. |
