@@ -4,16 +4,16 @@
 // node.toml read only once a server is up. Plan 11 owns pairing and the
 // server's files; if it picks others, this is the one file to change.
 
-import { spawn } from "node:child_process"
+import { type ChildProcess, spawn } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 
-import { Address, type DialFn, H7Client, H7Error, type Signer } from "@h7/sdk"
+import { Address, DEFAULT_WIRE, type DialFn, H7Client, H7Error, type Signer } from "@h7/sdk"
 import { defaultEndpoint, dialEndpoint, ensureClientKey, loadClientSigner } from "@h7/sdk/node"
 
 import { CLIENT_VERSION } from "../client"
 import { refusalText } from "../refused"
-import { connectOrStart, serverPath06, type Started, startDetached } from "../start"
+import { connectOrStart, nothingListens, serverPath06, type Started, startDetached } from "../start"
 import { logDecoders } from "./decode"
 import { servicePorts } from "./ports"
 import { SdkServer } from "./server"
@@ -62,16 +62,21 @@ export function endpointFor(home: string, env: NodeJS.ProcessEnv = process.env):
 /** A `key = "value"` line's value (the server writes node.toml and clients.toml so). */
 const field = (text: string, key: string) => new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, "m").exec(text)?.[1]
 
-/** The node's address from node.toml; an ENOENT error while no server has written it. */
+/**
+ * The node's address from node.toml; an ENOENT error while no server has
+ * written it. Any other read failure (EACCES, EISDIR) carries no code, so
+ * it is not taken for "nothing listens" or for a pipe an administrator holds.
+ */
 export async function readNode(home: string): Promise<Address> {
   const path = nodeFile(home)
   let text: string
   try {
     text = await readFile(path, "utf8")
   } catch (e) {
-    throw Object.assign(new Error(`${path} is not there yet: no H7 0.6 server has started on this home`), {
-      code: (e as NodeJS.ErrnoException).code ?? "ENOENT",
-    })
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      throw Object.assign(new Error(`${path} is not there yet: no H7 0.6 server has started on this home`), { code: "ENOENT" })
+    }
+    throw new Error(`cannot read ${path}: ${(e as Error).message}`, { cause: e })
   }
   const owner = field(text, "owner")
   const name = field(text, "node")
@@ -111,19 +116,67 @@ export async function prepareClient(home: string, name: string, pair: Pair): Pro
   return { signer, created, paired: true }
 }
 
-/** `h7-server-06 pair <name> <key hex>` on this home, hidden, waited for. */
-export function pairLocal(home: string, name: string, keyHex: string, server: string = serverPath06()): Promise<void> {
+/** How long `pair` may take before the window gives up on it. */
+export const PAIR_TIMEOUT_MS = 30_000
+/** The most of `pair`'s stderr kept for the error (its tail). */
+export const PAIR_STDERR_MAX = 4096
+
+export interface PairOptions {
+  timeoutMs?: number
+  /** node:child_process spawn; tests inject a fake child. */
+  spawn?: (cmd: string, args: string[], opts: { env: NodeJS.ProcessEnv; stdio: ["ignore", "ignore", "pipe"]; windowsHide: boolean }) => ChildProcess
+}
+
+/**
+ * `h7-server-06 pair <name> <key hex>` on this home, hidden, waited for at
+ * most `timeoutMs` (a pair stuck on the home's lock is killed and named).
+ */
+export function pairLocal(
+  home: string,
+  name: string,
+  keyHex: string,
+  server: string = serverPath06(),
+  env: NodeJS.ProcessEnv = process.env,
+  opts: PairOptions = {},
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(server, ["pair", name, keyHex], {
-      env: { ...process.env, H7_HOME: home },
+    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex], {
+      env: { ...env, H7_HOME: home },
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,
     })
+    const timeoutMs = opts.timeoutMs ?? PAIR_TIMEOUT_MS
     let said = ""
-    child.stderr?.on("data", (b: Buffer) => (said += b.toString()))
-    child.on("error", (e) => reject(new Error(`cannot run ${server} pair: ${e.message}`)))
-    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`${server} pair ${name} failed (${code}): ${said.trim()}`))))
+    let done = false
+    const finish = (error?: Error) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      if (error) reject(error)
+      else resolve()
+    }
+    const timer = setTimeout(() => {
+      child.kill()
+      finish(new Error(`${server} pair ${name} did not finish in ${Math.round(timeoutMs / 1000)} s (is another h7-server-06 holding ${home}?)`))
+    }, timeoutMs)
+    child.stderr?.on("data", (b: Buffer) => {
+      said += b.toString()
+      if (said.length > PAIR_STDERR_MAX) said = said.slice(-PAIR_STDERR_MAX)
+    })
+    child.on("error", (e) => finish(new Error(`cannot run ${server} pair: ${e.message}`)))
+    child.on("exit", (code) => finish(code === 0 ? undefined : new Error(`${server} pair ${name} failed (${code}): ${said.trim()}`)))
   })
+}
+
+/** Whether anything listens at a 0.6 endpoint (a dial, closed at once; no handshake). */
+export async function endpointListens(endpoint: string): Promise<boolean> {
+  try {
+    const conn = await dialEndpoint(endpoint, DEFAULT_WIRE)
+    await conn.close().catch(() => {})
+    return true
+  } catch (e) {
+    return !nothingListens(e)
+  }
 }
 
 export async function connectSdk(
@@ -151,7 +204,7 @@ export async function openSdk(
   const env = opts.env ?? process.env
   const name = clientName(env)
   const server = serverPath06(env)
-  const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server)))
+  const fresh = await prepareClient(home, name, opts.pair ?? ((n, k) => pairLocal(home, n, k, server, env)))
   const dial = opts.dial
   try {
     return await connectOrStart<SdkServer>({

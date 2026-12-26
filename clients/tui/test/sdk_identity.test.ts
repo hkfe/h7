@@ -1,12 +1,28 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { EventEmitter } from "node:events"
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { DEFAULT_WIRE, H7Error } from "@h7/sdk"
 import { dialEndpoint } from "@h7/sdk/node"
 
 import { ServerError } from "../src/connection/port"
-import { clientName, clientsFile, endpointFor, isPaired, loadIdentity, nodeFile, openSdk, prepareClient, readNode, UNBOUND } from "../src/connection/sdk/identity"
+import { toServerError } from "../src/connection/sdk/errors"
+import {
+  clientName,
+  clientsFile,
+  endpointFor,
+  endpointListens,
+  isPaired,
+  loadIdentity,
+  nodeFile,
+  openSdk,
+  PAIR_STDERR_MAX,
+  pairLocal,
+  prepareClient,
+  readNode,
+  UNBOUND,
+} from "../src/connection/sdk/identity"
 import { servicePorts } from "../src/connection/sdk/ports"
 import { connectOrStart, nothingListens, serverPath06 } from "../src/connection/start"
 import { stopAny } from "../src/connection/stop"
@@ -169,4 +185,124 @@ test("a server that refuses a key paired before shows the SDK's own refusal text
 
 test("h7 stop with no 0.6 server on the home asks the 0.5 address, and says nothing runs", async () => {
   expect(await stopAny(temp(), freshAddress())).toEqual({ code: 0, text: "h7-server is not running" })
+})
+
+/** A home with node.toml and a paired tui-1 key, so stopAny takes the 0.6 path. */
+async function home06(): Promise<string> {
+  const h = temp()
+  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  await prepareClient(h, "tui-1", noPair)
+  return h
+}
+
+/** A fake 0.6 link whose stop request ends as `outcome` says. */
+function fakeLink(outcome: unknown | "ok") {
+  const link = {
+    closed: false,
+    async request() {
+      if (outcome === "ok") return {}
+      throw outcome
+    },
+    close() {
+      link.closed = true
+    },
+  }
+  return link
+}
+
+test("h7 stop over the SDK: only the link closing (or an answer) is a stop", async () => {
+  const h = await home06()
+  const run = async (outcome: unknown) => {
+    const link = fakeLink(outcome)
+    const got = await stopAny(h, freshAddress(), { env: {}, connect: async () => link })
+    expect(link.closed).toBe(true)
+    return got
+  }
+  expect(await run("ok")).toEqual({ code: 0, text: "" })
+  expect((await run(toServerError(H7Error.sdk("h7/sdk_closed", "the link closed")))).code).toBe(0)
+  expect((await run(toServerError(H7Error.sdk("h7/sdk_reconnected", "the link came back")))).code).toBe(0)
+  // The stub port (Task 12 not bound yet).
+  const unbound = await servicePorts(undefined as never).stop().catch((x: unknown) => x)
+  const r = await run(unbound)
+  expect(r.code).toBe(1)
+  expect(r.text).toStartWith("h7: h7-server did not stop:")
+  // A server with no stop handler, or a gateway between attaches: both map to "unavailable", neither is a stop.
+  for (const code of ["h7/unknown_method", "h7/gateway_no_handler", "h7/gateway_not_attached", "h7/gateway_session_failed", "h7/sdk_not_attached"]) {
+    const e = toServerError(new H7Error(code, `${code} said no`))
+    expect(e.code).toBe("unavailable")
+    expect((await run(e)).code).toBe(1)
+  }
+  expect((await run(new Error("odd"))).code).toBe(1)
+})
+
+test("h7 stop: node.toml there but no key for this window is not 'not running' when a 0.6 server listens", async () => {
+  const h = temp()
+  writeFileSync(nodeFile(h), 'owner = "you"\nnode = "laptop"\n')
+  const seen: string[] = []
+  const up = await stopAny(h, freshAddress(), {
+    env: {},
+    listens: async (e) => {
+      seen.push(e)
+      return true
+    },
+    connect: async () => {
+      throw new Error("must not connect without a key")
+    },
+  })
+  expect(seen).toEqual([endpointFor(h, {})])
+  expect(up.code).toBe(1)
+  expect(up.text).toContain("this window cannot reach it")
+  // Nothing listens on the 0.6 endpoint: the 0.5 address is asked, and nothing runs there either.
+  expect(await stopAny(h, freshAddress(), { env: {}, listens: async () => false })).toEqual({ code: 0, text: "h7-server is not running" })
+  expect(await endpointListens(endpointFor(h, {}))).toBe(false)
+})
+
+test("an unreadable node.toml is named, and is neither 'nothing listens' nor a held pipe", async () => {
+  const h = temp()
+  mkdirSync(nodeFile(h))
+  const e = await readNode(h).catch((x: unknown) => x)
+  expect((e as Error).message).toContain("node.toml")
+  expect((e as { code?: unknown }).code).toBeUndefined()
+  expect(nothingListens(e)).toBe(false)
+})
+
+/** A child process that never exits until killed. */
+function fakeChild() {
+  const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter(), killed: false, kill: () => {} })
+  child.kill = () => {
+    child.killed = true
+    queueMicrotask(() => child.emit("exit", null))
+    return true as never
+  }
+  return child
+}
+
+test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail of its stderr", async () => {
+  const child = fakeChild()
+  let env: NodeJS.ProcessEnv = {}
+  const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server-06", { KEEP: "1" }, {
+    timeoutMs: 20,
+    spawn: (_cmd, args, opts) => {
+      expect(args).toEqual(["pair", "tui-1", "ab"])
+      env = opts.env
+      return child as never
+    },
+  }).catch((x: unknown) => x)
+  child.stderr.emit("data", Buffer.from("x".repeat(PAIR_STDERR_MAX * 3)))
+  const e = await p
+  expect(child.killed).toBe(true)
+  expect((e as Error).message).toContain("did not finish")
+  // The injected env is the child's, with this home.
+  expect(env).toEqual({ KEEP: "1", H7_HOME: "/h" })
+})
+
+test("pairLocal's failure message carries at most the last 4 KiB of stderr", async () => {
+  const child = fakeChild()
+  const p = pairLocal("/h", "tui-1", "ab", "/x/s", {}, { spawn: () => child as never }).catch((x: unknown) => x)
+  child.stderr.emit("data", Buffer.from(`${"a".repeat(PAIR_STDERR_MAX * 2)}END`))
+  child.emit("exit", 3)
+  const msg = (await p as Error).message
+  expect(msg).toEndWith("END")
+  expect(msg.length).toBeLessThan(PAIR_STDERR_MAX + 200)
+  expect(msg).toContain("failed (3)")
 })
