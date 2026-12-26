@@ -93,6 +93,10 @@ impl Driver for WithMcp {
         self.driver.steers()
     }
 
+    fn steer(&mut self, id: &str, text: &str, images: &[Image]) -> io::Result<()> {
+        self.driver.steer(id, text, images)
+    }
+
     fn set_model(&mut self, model: &str) -> io::Result<()> {
         self.driver.set_model(model)
     }

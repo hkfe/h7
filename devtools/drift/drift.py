@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 import time
 from collections import Counter, defaultdict
 from concurrent import futures
@@ -25,8 +26,6 @@ ROOT = HERE.parents[1]
 READS = HERE / "reads.toml"
 SCENARIOS = HERE / "scenarios.toml"
 FIXTURES = ROOT / "server/h7-claude/tests/fixtures"
-STEER_RS = ROOT / "server/h7-claude/src/steer.rs"
-STEER_SINCE = re.compile(r'pub const STEER_SINCE: Option<&str> = Some\("([^"]+)"\);')
 OUT = HERE / "out"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VERSION_TIMEOUT = 15
@@ -40,6 +39,12 @@ STEER_QUIET = 2.0
 # until the CLI has been quiet this long, as H7 keeps it open: a turn the
 # steered line starts only then is recorded too.
 SETTLE_QUIET = 15.0
+# When a scenario's steer line goes in: while the turn waits on its first
+# tool request, while that tool runs, or while the reply is written.
+STEER_AT = ("request", "running", "replying")
+# With "running", the line goes this long after the tool was allowed; a
+# stop goes this long after the line.
+STEER_PAUSE = 1.5
 UUID = re.compile(r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", re.I)
 TYPES = {
     dict: "object", list: "array", str: "string", bool: "boolean",
@@ -249,7 +254,7 @@ def load_scenarios():
             if name in reserved or name in scenarios:
                 raise RecordError(f"scenarios.toml: name already used: {name}")
             scenario = scenarios[name] = {"messages": [], "tools": {}, "steer": None,
-                                          "stop": False}
+                                          "steer_at": "request", "stop": False}
             continue
         key, sep, text = line.partition(" = ")
         if scenario is None or not sep:
@@ -267,6 +272,8 @@ def load_scenarios():
             if not isinstance(value, str) or STEER_MARKER not in value.lower():
                 raise RecordError(f"scenarios.toml:{number}: a steer line asks for {STEER_MARKER}")
             scenario["steer"] = value
+        elif key == "steer_at" and value in STEER_AT:
+            scenario["steer_at"] = value
         elif key == "stop" and value is True and not scenario["stop"]:
             scenario["stop"] = True
         else:
@@ -275,6 +282,8 @@ def load_scenarios():
         raise RecordError("scenarios.toml: expected scenarios with user messages")
     if any(s["stop"] and s["steer"] is None for s in scenarios.values()):
         raise RecordError("scenarios.toml: stop needs a steer line")
+    if any(s["steer_at"] != "request" and s["steer"] is None for s in scenarios.values()):
+        raise RecordError("scenarios.toml: steer_at needs a steer line")
     # The follow-up asks for the steered line's word: it shows the line
     # survived the stop.
     if any(s["stop"] and len(s["messages"]) != 2 for s in scenarios.values()):
@@ -560,6 +569,7 @@ def capture(claude, scenario, scratch, raw, problems):
     steered = steer is not None
     # After the steered request is answered, stop the turn as Esc does.
     stop = scenario.get("stop", False)
+    steer_at = scenario.get("steer_at", "request")
     lines = []
     requested = Counter()
 
@@ -570,11 +580,28 @@ def capture(claude, scenario, scratch, raw, problems):
             proc.stdin.write((json.dumps(value) + "\n").encode("utf-8"))
             proc.stdin.flush()
 
+        def say(text):
+            # With an id, the CLI says what becomes of the message.
+            send({"type": "user", "uuid": str(uuid.uuid4()),
+                  "message": {"role": "user", "content": text}})
+
+        def interrupt():
+            nonlocal stop, stopped
+            send({"type": "control_request", "request_id": "drift-stop",
+                  "request": {"subtype": "interrupt"}})
+            stop, stopped = False, True
+
+        def steer_now():
+            nonlocal steer, due
+            say(steer)
+            steer = None
+            due = (time.monotonic() + STEER_PAUSE, interrupt) if stop else None
+
         def next_turn():
             nonlocal settling
             text = next(messages, None)
             if text is not None:
-                send({"type": "user", "message": {"role": "user", "content": text}})
+                say(text)
             elif steered:
                 settling = True
             else:
@@ -591,14 +618,22 @@ def capture(claude, scenario, scratch, raw, problems):
 
         threading.Thread(target=read, daemon=True).start()
         held = None
+        # What is sent at a set time, however much the CLI writes meanwhile.
+        due = None
         stopped = False
         settling = False
         next_turn()
         while True:
             quiet = STEER_QUIET if held else SETTLE_QUIET if settling else None
+            if due is not None:
+                quiet = max(0.0, due[0] - time.monotonic())
             try:
                 data = incoming.get(timeout=quiet)
             except queue.Empty:
+                if due is not None:
+                    act, due = due[1], None
+                    act()
+                    continue
                 if held is None:
                     settling = False
                     if not proc.stdin.closed:
@@ -607,9 +642,7 @@ def capture(claude, scenario, scratch, raw, problems):
                 send(held)
                 held = None
                 if stop:
-                    send({"type": "control_request", "request_id": "drift-stop",
-                          "request": {"subtype": "interrupt"}})
-                    stop, stopped = False, True
+                    interrupt()
                 continue
             if data is None:
                 break
@@ -627,13 +660,18 @@ def capture(claude, scenario, scratch, raw, problems):
                 if tag(request, "subtype") == "can_use_tool":
                     requested[tag(request, "tool_name")] += 1
                     # Mid-turn: the turn waits on this answer.
-                    if steer is not None:
-                        send({"type": "user", "message": {"role": "user", "content": steer}})
+                    if steer is not None and steer_at == "request":
+                        say(steer)
                         steer = None
                         held = reply
                         continue
                 send(reply)
+                if steer is not None and steer_at == "running" and due is None:
+                    due = (time.monotonic() + STEER_PAUSE, steer_now)
+            elif steer is not None and steer_at == "replying" and writes_reply(line):
+                steer_now()
             elif line.get("type") == "result":
+                due = None
                 # A stopped turn may end as an error.
                 failed = line.get("subtype") != "success" or line.get("is_error") is True
                 if failed and not stopped:
@@ -646,7 +684,8 @@ def capture(claude, scenario, scratch, raw, problems):
         if not proc.stdin.closed and not settling:
             problems.append("claude ended before the final result")
         if steer is not None:
-            problems.append("no tool request to steer during")
+            problems.append("no tool request to steer during" if steer_at == "request"
+                            else f"nothing to steer during ({steer_at})")
 
     with raw.open("wb") as stream:
         _, status = run_claude(args, raw.with_suffix(".stderr"), CAPTURE_TIMEOUT, exchange,
@@ -660,23 +699,51 @@ def capture(claude, scenario, scratch, raw, problems):
     return lines
 
 
-def steer_since():
-    # The version H7 steers from (steer.rs STEER_SINCE), or None while off.
-    found = STEER_SINCE.search(STEER_RS.read_text(encoding="utf-8"))
-    return found.group(1) if found else None
+def writes_reply(line):
+    # The main agent's reply text, as it streams.
+    event = line.get("event")
+    return (line.get("type") == "stream_event" and line.get("parent_tool_use_id") is None
+            and isinstance(event, dict) and tag(event.get("delta"), "type") == "text_delta")
 
 
-def steer_proven(lines, scenario):
-    # One turn that answered the steered line; see steer.rs `proven`.
-    # With stop, the stopped turn and the follow-up's: the steered line, a
-    # denial and a stop start no turn of their own, and the follow-up's
-    # reply names the word, so the line was not lost (steer.rs `stops`).
-    results = [line for line in lines if line.get("type") == "result"]
-    expected = 2 if scenario.get("stop") else 1
-    last = results[-1] if results else {}
-    return (len(results) == expected and last.get("is_error") is not True
-            and isinstance(last.get("result"), str)
-            and STEER_MARKER in last["result"].lower())
+def steer_story(lines):
+    # What the CLI said of the messages, in order, without their text: each
+    # turn's end with how many sends still waited, and each message's state.
+    ids, story = {}, []
+    for line in lines:
+        kind = line.get("type")
+        if kind == "result":
+            named = STEER_MARKER in str(line.get("result", "")).lower()
+            story.append(f"end({line.get('subtype')}, waiting={line.get('queued_turn_count')}"
+                         + (", word)" if named else ")"))
+        elif "lifecycle" in f"{kind} {line.get('subtype')}":
+            state = line.get("state") or line.get("status")
+            ref = line.get("command_uuid") or line.get("uuid")
+            story.append(f"message {ids.setdefault(ref, len(ids) + 1)} {state}")
+        elif kind == "control_response" and tag(line.get("response"), "request_id") == "drift-stop":
+            story.append("stop answered")
+    return " > ".join(story)
+
+
+def steer_followed(lines):
+    # What H7 stands on (server/h7-claude/src/steer.rs): the CLI says of the
+    # steered line, the second message, that it was read or dropped, and a
+    # turn's end before that is followed by another. The last reply names
+    # the word: the line was not lost.
+    queued, settled, owed = [], False, False
+    last = {}
+    for line in lines:
+        if line.get("type") == "command_lifecycle":
+            ref, state = line.get("command_uuid"), line.get("state")
+            if state == "queued":
+                queued.append(ref)
+            elif len(queued) > 1 and ref == queued[1] and state in ("started", "cancelled"):
+                settled, owed = True, state == "started" and owed
+        elif line.get("type") == "result":
+            last = line
+            owed = len(queued) > 1 and not settled
+    return (settled and not owed and last.get("is_error") is not True
+            and STEER_MARKER in str(last.get("result", "")).lower())
 
 
 def sampled_paths(entries, observed, optional):
@@ -740,10 +807,10 @@ def record(args):
         raise RecordError("record requires a TTY on stdin")
     scenarios = load_scenarios()
     if args.scenario is not None:
-        if args.scenario not in scenarios:
+        if not set(args.scenario) <= scenarios.keys():
             raise RecordError("unknown scenario")
-        scenarios = {args.scenario: scenarios[args.scenario]}
-    prompt = "This runs the real claude with your login (about 10 small haiku calls). Go? [y/N]"
+        scenarios = {name: scenarios[name] for name in args.scenario}
+    prompt = "This runs the real claude with your login (about 16 small haiku calls). Go? [y/N]"
     if input(prompt + " ").strip().lower() not in ("y", "yes"):
         print("record cancelled")
         return 2
@@ -780,16 +847,10 @@ def record(args):
         files.append(target)
         issues.extend(("inconclusive", f"{name}: {problem}") for problem in problems)
         if scenario.get("steer") is not None:
-            what = ("two results, the follow-up's naming the steered line's word"
-                    if scenario.get("stop") else "one result that answers the steered line")
-            if steer_proven(lines, scenario):
-                issues.append(("steer", f"{name}: proven ({what})"))
-            elif steer_since() is None:
-                issues.append(("steer", f"{name}: not proven ({what})"))
-            else:
-                # H7 steers this version and later: not proven is drift.
-                issues.append(("breaking", f"steer: {name}: not proven, but H7 steers this CLI; "
-                               "set STEER_SINCE to None or record a new fixture"))
+            issues.append(("steer", f"{name}: {steer_story(lines)}"))
+            if not steer_followed(lines):
+                issues.append(("breaking", f"steer: {name}: the CLI no longer says when it reads a line "
+                               "written into a running turn, so H7 loses count of its turns"))
 
     denied = any("deny" in s["tools"].values() for s in scenarios.values())
     changes = recording_changes(old, list(read_lines(files)), denied)
@@ -806,7 +867,7 @@ def main(argv=None):
     diff.add_argument("old", type=Path)
     diff.add_argument("new", type=Path)
     rec = sub.add_parser("record", help="run real claude scenarios and compare with fixtures")
-    rec.add_argument("--scenario", metavar="NAME")
+    rec.add_argument("--scenario", metavar="NAME", action="append")
     rec.add_argument("--claude", type=Path, metavar="PATH")
     rec.add_argument("--server", type=Path, metavar="PATH")
     args = parser.parse_args(argv)

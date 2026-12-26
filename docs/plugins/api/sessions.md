@@ -239,7 +239,7 @@ Since 2.0. Needs `drive`.
 function Steer(self, text: string): ()
 ```
 
-Write into the running turn instead of queueing, where the backend's caps allow (Backends caps.steer); else queues.
+Write into the running turn, ahead of the queue, where the backend's caps allow (Backends caps.steer); else first in the queue.
 
 Since 2.0. Needs `drive`.
 

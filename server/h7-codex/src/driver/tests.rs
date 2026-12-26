@@ -500,6 +500,110 @@ fn a_late_start_reply_cannot_redirect_an_interrupt_for_the_next_turn() {
     );
 }
 
+fn item(server: &mut Server, id: &str, client: Option<&str>) {
+    server.send(
+        json!({"method":"item/started", "params":{"threadId":"th", "turnId":"t1",
+        "item":{"type":"userMessage", "id":id, "clientId":client, "content":[]}}}),
+    );
+    server.send(
+        json!({"method":"item/completed", "params":{"threadId":"th", "turnId":"t1",
+        "item":{"type":"userMessage", "id":id, "clientId":client, "content":[]}}}),
+    );
+}
+
+fn turn_over(server: &mut Server, status: &str) {
+    server.send(json!({"method":"turn/completed", "params":{
+        "threadId":"th", "turn":{"id":"t1", "items":[], "status":status}
+    }}));
+}
+
+fn steered(id: &str, taken: bool) -> Event {
+    let id = id.into();
+    Event::Steered { id, taken }
+}
+
+/// Waits until the driver says whether it takes a message mid-turn.
+fn wait_steers(driver: &CodexDriver, wanted: bool) {
+    let deadline = Instant::now() + WAIT;
+    while driver.steers() != wanted {
+        assert!(Instant::now() < deadline, "steers() stayed {}", !wanted);
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// A turn that runs, its own message read.
+fn steerable() -> (CodexDriver, Receiver<Event>, Server) {
+    let (mut driver, events, mut server) = start_thread();
+    assert!(!driver.steers());
+    assert!(driver.steer("early", "too early", &[]).is_err());
+    driver.send("go", &[]).unwrap();
+    server.turn();
+    wait_steers(&driver, true);
+    item(&mut server, "i1", None);
+    (driver, events, server)
+}
+
+// A message for the running turn names the turn, and is told once Codex
+// reads it: by its id, or, from a Codex that gives none back, in order.
+#[test]
+fn a_message_goes_into_the_running_turn_and_is_told_once_read() {
+    for echoes in [true, false] {
+        let (mut driver, events, mut server) = steerable();
+        driver.steer("a", "also this", &[]).unwrap();
+        let request = server.request("turn/steer");
+        assert_eq!(
+            request["params"],
+            json!({"threadId":"th", "expectedTurnId":"t1", "clientUserMessageId":"a",
+                "input":[{"type":"text", "text":"also this"}]})
+        );
+        server.send(json!({"id":request["id"], "result":{"turnId":"t1"}}));
+        item(&mut server, "i2", echoes.then_some("a"));
+        assert_eq!(next(&events), steered("a", true));
+        turn_over(&mut server, "completed");
+        assert!(matches!(next(&events), Event::TurnEnded { .. }));
+    }
+}
+
+// Stopped, or ended, before Codex read it: the message is H7's again, and
+// told so before the turn's end.
+#[test]
+fn a_message_the_turn_did_not_read_is_given_back() {
+    let (mut driver, events, mut server) = steerable();
+    driver.steer("a", "also this", &[]).unwrap();
+    let request = server.request("turn/steer");
+    server.send(json!({"id":request["id"], "result":{"turnId":"t1"}}));
+    // The next answer comes after that one is handled.
+    driver.interrupt().unwrap();
+    let interrupt = server.request("turn/interrupt");
+    server.send(json!({"id":interrupt["id"], "error":{"code":-1, "message":"too late"}}));
+    assert!(matches!(next(&events), Event::Notice { .. }));
+    turn_over(&mut server, "interrupted");
+    assert_eq!(next(&events), steered("a", false));
+    assert!(matches!(next(&events), Event::TurnEnded { .. }));
+    assert!(!driver.steers());
+}
+
+// Refused, or answered only after the turn ended: given back with the
+// answer. A Codex without the request is not asked again.
+#[test]
+fn a_refused_message_is_given_back() {
+    for (code, again) in [(-32600, true), (-32601, false)] {
+        let (mut driver, events, mut server) = steerable();
+        driver.steer("a", "also this", &[]).unwrap();
+        let request = server.request("turn/steer");
+        server.send(json!({"id":request["id"], "error":{"code":code, "message":"no"}}));
+        assert_eq!(next(&events), steered("a", false));
+        wait_steers(&driver, again);
+    }
+    let (mut driver, events, mut server) = steerable();
+    driver.steer("a", "also this", &[]).unwrap();
+    let request = server.request("turn/steer");
+    turn_over(&mut server, "completed");
+    assert!(matches!(next(&events), Event::TurnEnded { .. }));
+    server.send(json!({"id":request["id"], "result":{"turnId":"t1"}}));
+    assert_eq!(next(&events), steered("a", false));
+}
+
 #[test]
 fn notifications_from_another_thread_cannot_replace_or_end_the_active_turn() {
     let (mut driver, events, mut server) = start_thread();

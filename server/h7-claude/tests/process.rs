@@ -125,6 +125,32 @@ fn a_text_turn_streams_events_and_writes_the_user_message() {
     assert_eq!(logged_args(dir.path())[0], "-p");
 }
 
+// A message written into the running turn has an id, and an interrupt
+// before Claude read it has the CLI drop it: it would go on with it.
+#[test]
+fn an_interrupt_drops_a_steered_message_claude_has_not_read() {
+    let dir = chat_dir("approval_allow.jsonl");
+    std::fs::write(dir.path().join("fake-claude.steer"), "").unwrap();
+    let (mut claude, events) = start(dir.path());
+    assert!(!claude.steers());
+    claude.send("create a file").unwrap();
+    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+    assert!(claude.steers());
+    claude.steer("a", "also the docs", &[]).unwrap();
+    claude.interrupt().unwrap();
+    let dropped = Event::Steered {
+        id: "a".into(),
+        taken: false,
+    };
+    until(&events, |e| *e == dropped);
+    claude.interrupt().unwrap();
+    claude.stop();
+    let lines = logged(dir.path());
+    assert_eq!(lines[1]["uuid"], "a");
+    assert_eq!(lines[1]["message"]["content"], "also the docs");
+    assert_eq!(lines[2]["request"]["cancel_queued"], true);
+}
+
 #[test]
 fn an_approval_is_answered_with_the_input_it_asked_about() {
     let dir = chat_dir("approval_allow.jsonl");

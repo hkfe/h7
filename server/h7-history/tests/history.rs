@@ -899,6 +899,13 @@ fn a_background_tasks_end_is_read_from_each_line_that_tells_it() {
                "timestamp":"2026-12-03T10:00:00Z"}),
         user(json!(note("a", "completed"))),
         json!({"type":"attachment","attachment":{"type":"queued_command","prompt":note("b", "failed")}}),
+        // Written by the user while Claude worked, then by someone else.
+        json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt",
+               "origin":{"kind":"human"},"prompt":"also the docs"}}),
+        json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt",
+               "prompt":[{"type":"image"},{"type":"text","text":"and this"}]}}),
+        json!({"type":"attachment","attachment":{"type":"queued_command","commandMode":"prompt",
+               "origin":{"kind":"peer"},"prompt":"from another session"}}),
         user(
             json!([{"type":"text","text":format!("{}\n{}\nand go on", note("c", "completed"), note("d", "killed"))}]),
         ),
@@ -921,6 +928,8 @@ fn a_background_tasks_end_is_read_from_each_line_that_tells_it() {
             ended("a", "completed"),
             ended("a", "completed"),
             ended("b", "failed"),
+            Entry::User("also the docs".into()),
+            Entry::User("and this".into()),
             ended("c", "completed"),
             ended("d", "killed"),
             Entry::User("and go on".into()),

@@ -9,7 +9,7 @@ pub mod json;
 pub mod launch;
 mod parse;
 mod process;
-pub mod steer;
+mod steer;
 mod usage;
 mod wire;
 mod workflow;

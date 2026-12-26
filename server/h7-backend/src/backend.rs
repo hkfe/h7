@@ -143,6 +143,24 @@ pub fn without_suffix(model: &str) -> &str {
     }
 }
 
+/// A new random UUID (v4), as [`Driver::steer`] takes them.
+pub fn message_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    // Each `RandomState` has keys of its own, from the system's randomness.
+    let half = |n: u8| u128::from(RandomState::new().hash_one(n));
+    let bits = (half(0) << 64) | half(1);
+    let bits = (bits & !(0xf << 76) & !(0x3 << 62)) | (0x4 << 76) | (0x2 << 62);
+    let hex = format!("{bits:032x}");
+    let parts = [
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..],
+    ];
+    parts.join("-")
+}
+
 /// One running CLI. Nothing here waits for the CLI: writes are queued.
 /// Dropping a driver stops its process on a thread of its own.
 pub trait Driver: Send {
@@ -166,13 +184,18 @@ pub trait Driver: Send {
         answers: &BTreeMap<String, String>,
     ) -> io::Result<()>;
     fn interrupt(&mut self) -> io::Result<()>;
-    /// Whether this running CLI takes a message mid-turn, where the
-    /// backend's caps allow it ([`Caps::steer`]). Asked of each launch: an
-    /// updated CLI next to an old one answers for itself.
-    ///
-    /// [`Caps::steer`]: crate::Caps::steer
+    /// Whether this running CLI takes a message for its running turn now
+    /// ([`Driver::steer`]). Asked of each launch: an updated CLI next to an
+    /// old one answers for itself.
     fn steers(&self) -> bool {
-        true
+        false
+    }
+    /// Gives the running turn a user message: the agent takes it at its
+    /// next step, or right after the turn if no step follows. `id` is a
+    /// UUID of the caller's. Every message this took is answered with one
+    /// [`Event::Steered`], unless the CLI ends first.
+    fn steer(&mut self, _id: &str, _text: &str, _images: &[Image]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     fn set_model(&mut self, model: &str) -> io::Result<()>;
     fn set_mode(&mut self, mode: &str) -> io::Result<()>;

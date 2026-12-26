@@ -1344,8 +1344,8 @@ declare extern type Session with
 	--- @scope drive
 	--- @since 2.0
 	function Send(self, text: string): ()
-	--- Write into the running turn instead of queueing, where the backend's
-	--- caps allow (Backends caps.steer); else queues.
+	--- Write into the running turn, ahead of the queue, where the backend's
+	--- caps allow (Backends caps.steer); else first in the queue.
 	--- @scope drive
 	--- @since 2.0
 	function Steer(self, text: string): ()

@@ -314,15 +314,21 @@ behaviour within a protocol is gated by a capability a client declares
   message goes too, one moved behind it waits). Once `server.stop` is
   answered no queued message starts, and a change to a queue, or a
   message that would be queued, is `unavailable`.
-- `session.send` gains `steer` (the TUI's `ctrl+enter`). A steered
-  message is written into the running turn only where the CLI takes
-  one and the main agent waits on an approval (not a question, not a
-  subagent's request alone); `send_now` writes a queued one in the same
-  way. At any other moment of the turn it goes first in the queue and a
-  notice says so. A stopped turn takes nothing more. While idle it is a
-  plain send. An older server ignores the field and queues the message
-  last. Claude Code says at each launch whether its CLI takes such a
-  line.
+- A message sent while a turn runs is given to the running turn where the
+  agent takes one (Claude Code and Codex both say so at each launch): it
+  reads it at its next step. Until then the message is listed in the
+  queue, and a change to it (`edit`, `withdraw`, `move`) is refused, as
+  one being sent. Read, it leaves the queue and its `user` event comes in
+  the middle of the turn. One the turn did not read is answered in a turn
+  right after it, or waits in the queue if the turn was stopped. A
+  command, a message that brings a plugin's chip, and a plugin's own
+  message wait for a turn of their own, and what was sent after them
+  waits too.
+- `session.send` gains `steer` (the TUI's `ctrl+enter`): the message goes
+  ahead of the queued ones; `send_now` gives a queued one to the running
+  turn in the same way. Where the turn takes none, or was stopped, it goes
+  first in the queue and a notice says so. While idle it is a plain send.
+  An older server ignores the field and queues the message last.
 - `session.send` takes an optional `send_id`, the client's own id for
   the message. Its reply is then `{send_id, state, duplicate}`: `state`
   is `sending`, `queued`, `accepted`, `interrupted` (the server stopped
@@ -340,8 +346,8 @@ behaviour within a protocol is gated by a capability a client declares
   during that turn, the id becomes `unknown`. A reply is `sending` when
   the message is not written yet a moment after (an agent that does not
   read its input): it is `accepted` once it is, and `unknown` if the
-  server stops first. One steered into a running turn (`steer`) is
-  `accepted`. One that the agent stopped before it was written was not
+  server stops first. One given to a running turn is `queued` until the
+  agent read it, then `accepted`. One that the agent stopped before it was written was not
   sent, and may be sent again (the reply is then an error).
 - The `user` event of a message sent with a `send_id` carries it
   (`send_id`), so the window that sent it knows which message's turn

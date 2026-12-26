@@ -42,7 +42,8 @@ pub struct Caps {
     pub history: bool,
     pub compaction: bool,
     pub slash_commands: bool,
-    /// A message can be added to a running turn.
+    /// A message can be added to a running turn, if the CLI's version
+    /// takes that: each launch answers for itself ([`crate::Driver::steers`]).
     pub steer: bool,
     /// A chat can be forked.
     pub fork: bool,

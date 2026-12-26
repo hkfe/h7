@@ -493,6 +493,8 @@ fn convert_whole(event: &Core, cwd: &Path) -> Option<Event> {
         Core::ModelChanged { .. } | Core::ModeChanged { .. } | Core::EffortChanged { .. } => {
             return None;
         }
+        // The session's own: the message comes as a `user` event.
+        Core::Steered { .. } => return None,
         // Clients do not get the limits yet: they come as a session value.
         Core::Limits(_) => return None,
         // The agent it ends comes as an `agent` update.

@@ -103,11 +103,8 @@ pub fn handle(hub: &std::sync::Arc<Hub>, conn: &Conn, message: ClientMessage) ->
                             None => with_session(hub, &session_id, |s| {
                                 sending(hub, conn, s, || {
                                     let before = s.snapshot().queue_next;
-                                    let sent = match (steer, chips) {
-                                        (true, _) => s.steer_as(&text, &images, chips),
-                                        (false, true) => s.send_with(&text, &images),
-                                        (false, false) => s.send_without_chips(&text, &images),
-                                    };
+                                    let sent =
+                                        s.deliver(&text, &images, None, chips, steer).map(|_| ());
                                     queued.set(s.snapshot().queue_next != before);
                                     sent
                                 })

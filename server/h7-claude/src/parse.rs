@@ -6,9 +6,11 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::steer::Steering;
 use h7_backend::{Event, Limits, ModelInfo, QUESTION_TOOL, Question, QuestionOption, live};
 
 /// Parses one session's stdout, line by line.
@@ -53,6 +55,8 @@ pub struct Parser {
     /// no reset ahead of that use is known, so the next one learned is
     /// its period's.
     use_resets: HashMap<String, Option<u64>>,
+    /// Shared with the process's writer (see `steer.rs`).
+    steering: Arc<Steering>,
     /// The time to use instead of the wall clock (Unix ms), for tests.
     clock: Option<u64>,
 }
@@ -76,6 +80,10 @@ impl Parser {
     /// wall clock, so tests can move time on.
     pub fn set_clock(&mut self, now_ms: u64) {
         self.clock = Some(now_ms);
+    }
+
+    pub(crate) fn steering(&self) -> Arc<Steering> {
+        Arc::clone(&self.steering)
     }
 
     /// This parser reads the output of the program with these `names`: keep
@@ -143,13 +151,31 @@ impl Parser {
             "tool_progress" => nest(&value, tool_progress(&value)),
             "result" => self.result(&value),
             "rate_limit_event" => self.limits(&value["rate_limit_info"]),
+            "command_lifecycle" => self.steered(&value),
             _ => Vec::new(),
+        }
+    }
+
+    /// What became of a user line. Only one steered into a turn says
+    /// something new: `started` once Claude reads it, `cancelled` if it
+    /// was dropped before.
+    fn steered(&mut self, value: &Value) -> Vec<Event> {
+        let taken = match value["state"].as_str() {
+            Some("started") => true,
+            Some("cancelled") => false,
+            _ => return Vec::new(),
+        };
+        let id = string(&value["command_uuid"]);
+        match self.steering.settled(&id) {
+            true => vec![Event::Steered { id, taken }],
+            false => Vec::new(),
         }
     }
 
     fn system(&mut self, value: &Value) -> Vec<Event> {
         match value["subtype"].as_str().unwrap_or_default() {
             "init" => {
+                self.steering.learn(&value["capabilities"]);
                 let session_id = string(&value["session_id"]);
                 let model = string(&value["model"]);
                 let mode = string(&value["permissionMode"]);

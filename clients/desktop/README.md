@@ -117,7 +117,7 @@ bypass mode, the page says so and sends the first message only on a second
 
 | Key in the text box | What it does |
 | --- | --- |
-| `enter` | sends; while a turn runs the server queues the message. In the empty box of a thread whose turn was cut: goes on with it |
+| `enter` | sends; while a turn runs the agent reads the message at its next step, and until then it is listed as queued. In the empty box of a thread whose turn was cut: goes on with it |
 | `shift+enter`, `alt+enter`, `ctrl+j` | a new line |
 | `up`, `down` | in the empty box: the queued messages, then those sent before |
 | `esc` | closes the menu, leaves the queue, or stops the turn; on an idle thread it cancels a wait to resume after a usage limit |

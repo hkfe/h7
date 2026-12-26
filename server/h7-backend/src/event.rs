@@ -133,6 +133,15 @@ pub enum Event {
         text: String,
         level: Level,
     },
+    /// What became of a message given to a running turn
+    /// ([`crate::Driver::steer`]), by the id it was given with. `taken`:
+    /// the agent reads it now, in the running turn or in one of its own if
+    /// no turn runs. Else the agent does not have it, and never will: it is
+    /// H7's to send again. For the session only: no client sees it.
+    Steered {
+        id: String,
+        taken: bool,
+    },
     /// A turn finished.
     TurnEnded {
         /// The CLI's `usage` object of the turn, as is.

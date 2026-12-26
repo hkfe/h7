@@ -1210,60 +1210,227 @@ fn steering() -> FakeBackend {
     })
 }
 
-/// The running turn waits on approval `id`: the moment the steer
-/// fixture proves a line goes into the same turn.
-fn waiting_on_approval(handle: &h7_backend::fake::Handle, events: &Receiver<Event>, id: &str) {
-    handle.emit(Event::ApprovalNeeded {
-        request_id: id.into(),
-        tool: "Bash".into(),
-        input: json!({"command": "echo one"}),
-        tool_use_id: None,
-    });
-    until(events, |e| matches!(e, Event::ApprovalNeeded { .. }));
+/// The messages given to the running turn: id and text, oldest first.
+fn steers(handle: &h7_backend::fake::Handle) -> Vec<(String, String)> {
+    (handle.calls().into_iter())
+        .filter_map(|call| match call {
+            Call::Steer { id, text, .. } => Some((id, text)),
+            _ => None,
+        })
+        .collect()
 }
 
-// ctrl+enter (D10): where the backend takes a message mid-turn, it goes
-// into the running turn at once while the turn waits on an approval,
-// and the turn's end sends nothing more.
-#[test]
-fn a_steered_message_goes_into_the_running_turn() {
+fn steered_texts(handle: &h7_backend::fake::Handle) -> Vec<String> {
+    steers(handle).into_iter().map(|(_, text)| text).collect()
+}
+
+/// The agent says what became of the `at`th message given to its turn.
+fn settle(handle: &h7_backend::fake::Handle, at: usize, taken: bool) {
+    let id = steers(handle)[at].0.clone();
+    handle.emit(Event::Steered { id, taken });
+}
+
+fn shown(events: &Receiver<Event>, wanted: &str) {
+    until(
+        events,
+        |e| matches!(e, Event::UserMessage { text, .. } if text == wanted),
+    );
+}
+
+/// Emits `text` and waits for it: every event before it is folded.
+fn synced(handle: &h7_backend::fake::Handle, events: &Receiver<Event>, text: &str) {
+    handle.emit(Event::Text { text: text.into() });
+    until(
+        events,
+        |e| matches!(e, Event::Text { text: t } if t == text),
+    );
+}
+
+/// A session with a turn running that takes messages.
+fn steered_turn() -> (
+    Session,
+    Receiver<Event>,
+    h7_backend::fake::Handle,
+    FakeBackend,
+) {
     let fake = steering();
     let session = on(&fake, None);
     let events = session.subscribe();
     session.send("go").unwrap();
     let handle = fake.handles()[0].clone();
-    waiting_on_approval(&handle, &events, "r1");
-    session.steer_with("also the docs", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go", "also the docs"]);
-    until(
-        &events,
-        |e| matches!(e, Event::UserMessage { text, .. } if text == "also the docs"),
-    );
+    shown(&events, "go");
+    (session, events, handle, fake)
+}
+
+// Any message sent during a turn goes to the agent at once. It waits in
+// the queue until the agent reads it, then it is in the chat, in the same
+// turn, and the turn's end sends nothing more.
+#[test]
+fn a_message_goes_into_the_running_turn() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("also the docs").unwrap();
+    session.send("and the tests").unwrap();
+    assert_eq!(steered_texts(&handle), ["also the docs", "and the tests"]);
+    assert_eq!(queued_texts(&session), ["also the docs", "and the tests"]);
+    settle(&handle, 0, true);
+    settle(&handle, 1, true);
+    shown(&events, "also the docs");
+    shown(&events, "and the tests");
     assert!(queued_texts(&session).is_empty());
-    assert!(session.status().busy);
     handle.emit(turn_ended_with(false));
     ended(&events, &session);
-    assert_eq!(sends(&handle), ["go", "also the docs"]);
+    assert_eq!(sends(&handle), ["go"]);
     assert!(!session.status().busy);
 }
 
-// A slash command steered while the turn waits on an approval is not
-// written into it: it goes first in the queue, and the user is told.
+// Written as the agent ends its turn, the message gets a turn of its own
+// from the agent: the session stays busy between the two, and sends the
+// next message only after the second.
 #[test]
-fn a_steered_slash_command_goes_first_in_the_queue() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    let handle = fake.handles()[0].clone();
-    waiting_on_approval(&handle, &events, "r1");
-    session.steer_with("/compact", &[]).unwrap();
+fn a_message_the_turn_did_not_read_is_answered_after_it() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("late").unwrap();
+    session.send("/compact").unwrap();
+    handle.emit(turn_ended_with(false));
+    until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+    synced(&handle, &events, "tail");
+    assert!(session.status().busy);
+    assert_eq!(queued_texts(&session), ["late", "/compact"]);
+    settle(&handle, 0, true);
+    shown(&events, "late");
+    assert_eq!(sends(&handle), ["go"]);
+    assert_eq!(queued_texts(&session), ["/compact"]);
+    handle.emit(turn_ended_with(false));
+    shown(&events, "/compact");
+    assert_eq!(sends(&handle), ["go", "/compact"]);
+}
+
+// Stopped before the agent read it, a message goes nowhere by itself: it
+// waits in the queue, and the session is idle, whichever the agent says
+// first, the turn's end or that it dropped the message.
+#[test]
+fn a_stop_keeps_a_message_the_agent_did_not_read() {
+    for dropped_first in [true, false] {
+        let (session, events, handle, _fake) = steered_turn();
+        session.send("late").unwrap();
+        session.interrupt().unwrap();
+        if dropped_first {
+            settle(&handle, 0, false);
+            handle.emit(turn_ended_with(true));
+            until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+        } else {
+            handle.emit(turn_ended_with(true));
+            until(&events, |e| matches!(e, Event::TurnEnded { .. }));
+            settle(&handle, 0, false);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while session.status().busy && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!session.status().busy, "dropped first: {dropped_first}");
+        assert_eq!(queued_texts(&session), ["late"]);
+        assert!(session.snapshot().queue_paused);
+        assert_eq!(sends(&handle), ["go"]);
+        // "Send now" sends it once, as a turn of its own.
+        session.send_queued_now("q1", 1).unwrap();
+        assert_eq!(sends(&handle), ["go", "late"]);
+        assert_eq!(steers(&handle).len(), 1);
+    }
+}
+
+// An agent that goes on with the message after the stop all the same
+// (it cannot drop it): the session follows that turn too.
+#[test]
+fn a_message_read_after_the_stop_has_a_turn_of_its_own() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("late").unwrap();
+    session.interrupt().unwrap();
+    handle.emit(turn_ended_with(true));
+    settle(&handle, 0, true);
+    shown(&events, "late");
+    assert!(session.status().busy);
+    assert!(queued_texts(&session).is_empty());
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert!(!session.status().busy);
+    assert_eq!(sends(&handle), ["go"]);
+}
+
+// Refused by a turn that takes none, the message is sent as that turn
+// ends, once, and not offered to it again.
+#[test]
+fn a_message_given_back_is_sent_when_the_turn_ends() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("later").unwrap();
+    settle(&handle, 0, false);
+    synced(&handle, &events, "still at it");
+    assert_eq!(steers(&handle).len(), 1);
+    handle.emit(turn_ended_with(false));
+    shown(&events, "later");
+    assert_eq!(sends(&handle), ["go", "later"]);
+    assert!(session.status().busy);
+}
+
+// Given back only after the turn ended: sent then, by nobody's asking.
+#[test]
+fn a_message_given_back_after_the_turns_end_is_sent() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("later").unwrap();
+    handle.emit(turn_ended_with(false));
+    settle(&handle, 0, false);
+    shown(&events, "later");
+    assert_eq!(sends(&handle), ["go", "later"]);
+    handle.emit(turn_ended_with(false));
+    ended(&events, &session);
+    assert!(!session.status().busy);
+}
+
+// The agent exits with a message unread: it is still in the queue.
+#[test]
+fn an_exit_keeps_a_message_the_agent_did_not_read() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("late").unwrap();
+    handle.exit("gone");
+    until(&events, |e| matches!(e, Event::Ended { .. }));
+    assert!(!session.status().busy);
+    assert_eq!(queued_texts(&session), ["late"]);
+    assert!(session.snapshot().queue_paused);
+}
+
+// On its way, a message can no longer change; "send now" has nothing to do.
+#[test]
+fn a_message_on_its_way_no_longer_changes() {
+    let (session, _events, handle, _fake) = steered_turn();
+    session.send("now").unwrap();
+    assert!(session.edit_queued("q1", 1, "other").is_err());
+    assert!(session.withdraw_queued("q1", 1).is_err());
+    assert!(session.move_queued("q1", 1, 0).is_err());
+    session.send_queued_now("q1", 1).unwrap();
+    assert_eq!(steers(&handle).len(), 1);
+}
+
+// A command and a plugin's message need turns of their own: they wait,
+// and so does what was sent after them. "Send now" gives a plugin's to
+// the running turn.
+#[test]
+fn commands_and_plugins_messages_wait_for_their_own_turn() {
+    let (session, events, handle, _fake) = steered_turn();
+    session.send("/compact").unwrap();
+    session.send("after it").unwrap();
+    assert!(steers(&handle).is_empty());
+    session.steer_with("/clear", &[]).unwrap();
     until(
         &events,
         |e| matches!(e, Event::Notice { text, .. } if text.contains("a command never goes")),
     );
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["/compact"]);
+    assert_eq!(queued_texts(&session), ["/clear", "/compact", "after it"]);
+    session.withdraw_queued("q3", 1).unwrap();
+    session.withdraw_queued("q1", 1).unwrap();
+    assert_eq!(steered_texts(&handle), ["after it"]);
+    session.send_without_chips("a plugin's", &[]).unwrap();
+    assert_eq!(steers(&handle).len(), 1);
+    session.send_queued_now("q4", 1).unwrap();
+    assert_eq!(steered_texts(&handle), ["after it", "a plugin's"]);
 }
 
 // Elsewhere ctrl+enter queues the message first, sent when the turn
@@ -1282,6 +1449,7 @@ fn without_steering_a_steered_message_goes_first_in_the_queue() {
     );
     let handle = fake.handles()[0].clone();
     assert_eq!(sends(&handle), ["go"]);
+    assert!(steers(&handle).is_empty());
     assert_eq!(queued_texts(&session), ["now", "later"]);
     handle.emit(turn_ended_with(false));
     ended(&events, &session);
@@ -1302,14 +1470,10 @@ fn a_steered_message_while_idle_is_sent() {
 // first once it ends.
 #[test]
 fn a_stopped_turn_is_not_steered() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
+    let (session, events, handle, _fake) = steered_turn();
     session.interrupt().unwrap();
     session.steer_with("instead", &[]).unwrap();
-    let handle = fake.handles()[0].clone();
-    assert_eq!(sends(&handle), ["go"]);
+    assert!(steers(&handle).is_empty());
     assert_eq!(queued_texts(&session), ["instead"]);
     handle.emit(turn_ended_with(true));
     ended(&events, &session);
@@ -1322,209 +1486,14 @@ fn a_stopped_turn_is_not_steered() {
 fn each_launch_says_whether_it_is_steered() {
     let fake = steering();
     let (old, new) = (on(&fake, None), on(&fake, None));
-    let (old_events, new_events) = (old.subscribe(), new.subscribe());
     fake.launch_steering(false);
     old.send("go").unwrap();
     fake.launch_steering(true);
     new.send("go").unwrap();
-    let [old_cli, new_cli] = [0, 1].map(|i| fake.handles()[i].clone());
-    waiting_on_approval(&old_cli, &old_events, "r1");
-    waiting_on_approval(&new_cli, &new_events, "r1");
-    old.steer_with("also the docs", &[]).unwrap();
-    new.steer_with("also the docs", &[]).unwrap();
-    until(
-        &old_events,
-        |e| matches!(e, Event::Notice { text, .. } if text.contains("this CLI cannot")),
-    );
-    assert_eq!(sends(&old_cli), ["go"]);
-    assert_eq!(queued_texts(&old), ["also the docs"]);
-    assert_eq!(sends(&new_cli), ["go", "also the docs"]);
-    assert!(queued_texts(&new).is_empty());
-}
-
-// Only the main agent's request: a subagent's open request alone is not
-// a moment the fixtures prove, so the message waits for the turn's end.
-#[test]
-fn a_subagents_request_alone_is_not_steered() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    let handle = fake.handles()[0].clone();
-    handle.emit(Event::ToolCall {
-        id: "t1".into(),
-        name: "Task".into(),
-        input: json!({"description": "look around"}),
-    });
-    handle.emit(Event::ApprovalNeeded {
-        request_id: "sub".into(),
-        tool: "Bash".into(),
-        input: json!({"command": "ls"}),
-        tool_use_id: Some("t1".into()),
-    });
-    until(&events, |e| matches!(e, Event::ApprovalNeeded { .. }));
-    session.steer_with("now", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["now"]);
-    // The main agent asks too: now it is steered.
-    waiting_on_approval(&handle, &events, "r1");
-    session.steer_with("also", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go", "also"]);
-}
-
-// A question the main agent asks is not an approval the fixtures prove:
-// the message waits for the turn's end.
-#[test]
-fn a_pending_question_is_not_steered() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    let handle = fake.handles()[0].clone();
-    handle.emit(Event::Question {
-        request_id: "q1".into(),
-        questions: Vec::new(),
-        input: json!({"questions": []}),
-        tool_use_id: None,
-    });
-    until(&events, |e| matches!(e, Event::Question { .. }));
-    session.steer_with("now", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["now"]);
-}
-
-/// Hooks that never answer: each request stays held for them.
-struct Unanswering;
-
-impl crate::gate::Policy for Unanswering {
-    fn active(&self, _: &std::path::Path) -> bool {
-        true
-    }
-
-    fn decide(
-        &self,
-        _: crate::gate::GateRequest,
-        _: Duration,
-        _: Box<dyn FnOnce(crate::gate::Verdicts) + Send>,
-    ) {
-    }
-}
-
-/// Emits `text` and waits for it: every event before it is folded.
-fn synced(handle: &h7_backend::fake::Handle, events: &Receiver<Event>, text: &str) {
-    handle.emit(Event::Text { text: text.into() });
-    until(
-        events,
-        |e| matches!(e, Event::Text { text: t } if t == text),
-    );
-}
-
-// Held for the hooks, a subagent's request is still a subagent's: alone
-// it does not make the turn steerable. The main agent's held one does.
-#[test]
-fn a_subagents_request_held_for_the_hooks_is_not_steered() {
-    let fake = steering();
-    let session = on(&fake, None);
-    session.set_policy(Arc::new(Unanswering));
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    let handle = fake.handles()[0].clone();
-    handle.emit(Event::ToolCall {
-        id: "t1".into(),
-        name: "Task".into(),
-        input: json!({"description": "look around"}),
-    });
-    handle.emit(Event::ApprovalNeeded {
-        request_id: "sub".into(),
-        tool: "Bash".into(),
-        input: json!({"command": "ls"}),
-        tool_use_id: Some("t1".into()),
-    });
-    synced(&handle, &events, "one");
-    session.steer_with("now", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["now"]);
-    handle.emit(Event::ApprovalNeeded {
-        request_id: "r1".into(),
-        tool: "Bash".into(),
-        input: json!({"command": "echo one"}),
-        tool_use_id: None,
-    });
-    synced(&handle, &events, "two");
-    session.steer_with("also", &[]).unwrap();
-    assert_eq!(sends(&handle), ["go", "also"]);
-}
-
-// "Send now" on a queued message steers it into the running turn too;
-// the others wait for the turn's end as before.
-#[test]
-fn send_now_steers_a_queued_message_into_the_running_turn() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    session.send("a").unwrap();
-    session.send("b").unwrap();
-    let handle = fake.handles()[0].clone();
-    waiting_on_approval(&handle, &events, "r1");
-    session.send_queued_now("q2", 1).unwrap();
-    assert_eq!(sends(&handle), ["go", "b"]);
-    assert_eq!(queued_texts(&session), ["a"]);
-    handle.emit(turn_ended_with(false));
-    ended(&events, &session);
-    assert_eq!(sends(&handle), ["go", "b", "a"]);
-}
-
-// Steered while Claude writes its reply (no approval open), the line
-// could end a turn of its own: it goes first in the queue instead. Two
-// turns' ends then send it once, at the first, and the second leaves
-// the session idle with the rest of the queue still waiting its turn.
-#[test]
-fn a_steer_outside_an_approval_waits_for_the_turns_end() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    session.send("later").unwrap();
-    let handle = fake.handles()[0].clone();
-    handle.emit(Event::Text {
-        text: "All done".into(),
-    });
-    until(&events, |e| matches!(e, Event::Text { .. }));
-    session.steer_with("now", &[]).unwrap();
-    until(
-        &events,
-        |e| matches!(e, Event::Notice { text, .. } if text.contains("only while it waits on an approval")),
-    );
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["now", "later"]);
-    handle.emit(turn_ended_with(false));
-    ended(&events, &session);
-    assert_eq!(sends(&handle), ["go", "now"]);
-    assert_eq!(queued_texts(&session), ["later"]);
-    handle.emit(turn_ended_with(false));
-    ended(&events, &session);
-    assert_eq!(sends(&handle), ["go", "now", "later"]);
-}
-
-// An approval answered, the turn no longer waits: "send now" puts the
-// message next instead of steering it.
-#[test]
-fn send_now_after_the_approval_is_answered_goes_next() {
-    let fake = steering();
-    let session = on(&fake, None);
-    let events = session.subscribe();
-    session.send("go").unwrap();
-    session.send("a").unwrap();
-    let handle = fake.handles()[0].clone();
-    waiting_on_approval(&handle, &events, "r1");
-    session.approve("r1", Approval::Allow).unwrap();
-    session.send_queued_now("q1", 1).unwrap();
-    assert_eq!(sends(&handle), ["go"]);
-    assert_eq!(queued_texts(&session), ["a"]);
-    handle.emit(turn_ended_with(false));
-    ended(&events, &session);
-    assert_eq!(sends(&handle), ["go", "a"]);
+    old.send("also the docs").unwrap();
+    new.send("also the docs").unwrap();
+    assert!(steers(&fake.handles()[0]).is_empty());
+    assert_eq!(steered_texts(&fake.handles()[1]), ["also the docs"]);
 }
 
 fn shell(vars: &[(&str, &str)]) -> crate::ThreadEnv {

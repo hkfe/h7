@@ -10,7 +10,6 @@ use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -21,6 +20,7 @@ use h7_backend::{Approval, Event};
 use serde_json::{Value, json};
 
 use crate::parse::Parser;
+use crate::steer::Steering;
 use crate::wire;
 use crate::workflow::Workflows;
 
@@ -156,6 +156,9 @@ enum Queue {
     Input,
     /// Interrupts go here too so a later approval cannot overtake them.
     Reply,
+    /// A reply that does not overtake the input before it: an interrupt
+    /// that drops steered messages, which must have come.
+    InOrder,
 }
 
 /// One wakeup for either queue. Never hold the lock during pipe I/O.
@@ -172,7 +175,8 @@ struct Stdin {
 #[derive(Default)]
 struct Queues {
     input: VecDeque<String>,
-    replies: VecDeque<String>,
+    /// Each with whether it is a line of input ([`Queue::InOrder`]).
+    replies: VecDeque<(String, bool)>,
     /// When the writer began its current line, for STALL.
     writing: Option<Instant>,
     /// Lines of input queued so far, taken by the writer so far, and
@@ -227,8 +231,12 @@ impl Stdin {
                 queues.queued += 1;
                 false
             }
-            Queue::Reply => {
-                queues.replies.push_back(line);
+            Queue::Reply | Queue::InOrder => {
+                if matches!(queue, Queue::InOrder) {
+                    let Queues { input, replies, .. } = &mut *queues;
+                    replies.extend(input.drain(..).map(|line| (line, true)));
+                }
+                queues.replies.push_back((line, false));
                 queues.replies.len() == REPLY_BACKLOG + 1
             }
         };
@@ -248,7 +256,7 @@ impl Stdin {
         let mut queues = self.lock();
         loop {
             let line = match queues.replies.pop_front() {
-                Some(reply) => Some((reply, false)),
+                Some(reply) => Some(reply),
                 None => queues.input.pop_front().map(|line| (line, true)),
             };
             if let Some((_, true)) = line {
@@ -321,9 +329,9 @@ pub struct Claude {
     /// Shared with the stdout reader for automatic replies.
     stdin: Arc<Stdin>,
     next_request: u64,
-    /// Whether this launch takes a user line mid-turn: false until the
-    /// steer probe answers ([`crate::ClaudeBackend`] asks it).
-    steers: Arc<AtomicBool>,
+    /// Shared with the stdout reader, which learns whether this launch
+    /// takes a user line mid-turn and what becomes of each.
+    steering: Arc<Steering>,
 }
 
 impl Claude {
@@ -374,20 +382,24 @@ impl Claude {
         });
         let mut parser = Parser::with_context(launch.context_tokens)
             .learning([Some(&launch.program), launch.named.as_ref()]);
+        let steering = parser.steering();
         // Queue initialize before either thread starts. Even if the child
         // already exited, the reader must report its stderr in Ended.
         if launch.hooks {
             stdin
                 .lock()
                 .replies
-                .push_back(parser.initialize(crate::wire::HookEvent::ALL));
+                .push_back((parser.initialize(crate::wire::HookEvent::ALL), false));
         } else if std::env::var_os("H7_CLAUDE_INITIALIZE").is_none_or(|v| v != "0") {
-            stdin.lock().replies.push_back(parser.initialize(&[]));
+            stdin
+                .lock()
+                .replies
+                .push_back((parser.initialize(&[]), false));
         }
         let claude = Claude {
             stdin: Arc::clone(&stdin),
             next_request: 0,
-            steers: Arc::default(),
+            steering,
         };
         let (events, receiver) = mpsc::channel();
         let errors = Arc::new(Mutex::new(String::new()));
@@ -462,14 +474,27 @@ impl Claude {
         self.reply(wire::answer(request_id, input, answers))
     }
 
-    /// Whether this launch takes a user line mid-turn (see `steer.rs`).
+    /// Whether this launch takes a user line mid-turn (see `steer.rs`):
+    /// false until its `init` line, which comes with the first turn.
     pub fn steers(&self) -> bool {
-        self.steers.load(Ordering::Relaxed)
+        self.steering.on()
     }
 
-    /// Where the steer probe's answer for this launch goes.
-    pub(crate) fn steering(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.steers)
+    /// Writes a user line into the running turn, known by `uuid`: what
+    /// becomes of it comes as [`Event::Steered`].
+    pub fn steer(
+        &mut self,
+        uuid: &str,
+        text: &str,
+        images: &[h7_backend::Image],
+    ) -> io::Result<()> {
+        // First: the answer can come before `write` returns.
+        self.steering.wrote(uuid);
+        let sent = self.write(wire::steered_message(uuid, text, images));
+        if sent.is_err() {
+            self.steering.settled(uuid);
+        }
+        sent
     }
 
     /// Closes stdin: the CLI finishes its turn and exits.
@@ -478,7 +503,15 @@ impl Claude {
     }
 
     pub fn interrupt(&mut self) -> io::Result<()> {
-        self.request(Queue::Reply, json!({"subtype": "interrupt"}))
+        // Dropped only if it came: with no overtaking.
+        let (queue, request) = match self.steering.drops_now() {
+            true => (
+                Queue::InOrder,
+                json!({"subtype": "interrupt", "cancel_queued": true}),
+            ),
+            false => (Queue::Reply, json!({"subtype": "interrupt"})),
+        };
+        self.request(queue, request)
     }
 
     pub fn set_model(&mut self, model: &str) -> io::Result<()> {
@@ -775,13 +808,8 @@ fn help_text_in(
     cli_text_in(program, "--help", env, cwd)
 }
 
-/// What `program <arg>` prints (`--help`, `--version`); `None` as for
-/// [`help_text`].
-pub(crate) fn cli_text(program: &Path, arg: &str) -> Option<String> {
-    cli_text_in(program, arg, &BTreeMap::new(), &std::env::temp_dir())
-}
-
-/// [`cli_text`] in a thread's environment `env` and folder `cwd`.
+/// What `program <arg>` prints in a thread's environment `env` and folder
+/// `cwd`; `None` as for [`help_text`].
 fn cli_text_in(
     program: &Path,
     arg: &str,
@@ -1114,6 +1142,36 @@ mod tests {
             ]
         );
         assert!(stdin.lock().replies.is_empty());
+    }
+
+    // A stop right after a steered message: it must not come first, or
+    // Claude goes on with the message.
+    #[test]
+    fn an_interrupt_that_drops_messages_goes_after_them() {
+        let stdin = Stdin::default();
+        for (queue, line) in [
+            (Queue::Input, "steered"),
+            (Queue::Reply, "reply"),
+            (Queue::InOrder, "interrupt"),
+            (Queue::Input, "next"),
+            (Queue::Reply, "approval"),
+        ] {
+            stdin.enqueue(queue, line.into()).unwrap();
+        }
+        stdin.close();
+        let sent: Vec<(String, bool)> = std::iter::from_fn(|| stdin.next()).collect();
+        let sent: Vec<(&str, bool)> = sent.iter().map(|(line, i)| (line.as_str(), *i)).collect();
+        assert_eq!(
+            sent,
+            [
+                ("reply", false),
+                ("steered", true),
+                ("interrupt", false),
+                ("approval", false),
+                ("next", true),
+            ]
+        );
+        assert_eq!(stdin.lock().taken, 2);
     }
 
     #[test]

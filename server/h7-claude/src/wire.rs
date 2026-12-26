@@ -88,6 +88,15 @@ pub fn user_message_with(text: &str, images: &[Image]) -> String {
     json!({"type": "user", "message": {"role": "user", "content": content}}).to_string()
 }
 
+/// A user line for the running turn: its `uuid` is what the CLI's
+/// `command_lifecycle` lines name it by.
+pub fn steered_message(uuid: &str, text: &str, images: &[Image]) -> String {
+    let mut line: Value =
+        serde_json::from_str(&user_message_with(text, images)).unwrap_or_else(|_| unreachable!());
+    line["uuid"] = json!(uuid);
+    line.to_string()
+}
+
 pub fn approval(request_id: &str, input: &Value, approval: &Approval) -> String {
     approval_setting_mode(request_id, input, approval, None)
 }
@@ -207,6 +216,14 @@ mod tests {
         assert_eq!(
             parsed(user_message("hi")),
             json!({"type": "user", "message": {"role": "user", "content": "hi"}})
+        );
+    }
+
+    #[test]
+    fn a_steered_message_is_a_user_message_with_an_id() {
+        assert_eq!(
+            parsed(steered_message("u-1", "hi", &[])),
+            json!({"type": "user", "uuid": "u-1", "message": {"role": "user", "content": "hi"}})
         );
     }
 

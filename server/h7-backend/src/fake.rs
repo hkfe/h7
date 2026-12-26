@@ -20,6 +20,12 @@ pub enum Call {
         text: String,
         images: usize,
     },
+    /// Given to the running turn ([`Driver::steer`]).
+    Steer {
+        id: String,
+        text: String,
+        images: usize,
+    },
     Approve {
         request_id: String,
         approval: Approval,
@@ -230,7 +236,7 @@ impl Backend for FakeBackend {
                 reply: self.reply,
                 session_id,
                 started: false,
-                steers: !script.no_steer,
+                steers: self.caps.steer && !script.no_steer,
                 script: Arc::clone(&self.script),
             }),
             receiver,
@@ -352,6 +358,17 @@ impl Driver for FakeDriver {
 
     fn steers(&self) -> bool {
         self.steers
+    }
+
+    /// Recorded as a send; the test says what becomes of it, with the ids
+    /// in [`Handle::steered`].
+    fn steer(&mut self, id: &str, text: &str, images: &[Image]) -> io::Result<()> {
+        self.record(Call::Steer {
+            id: id.into(),
+            text: text.into(),
+            images: images.len(),
+        });
+        Ok(())
     }
 
     fn set_model(&mut self, model: &str) -> io::Result<()> {

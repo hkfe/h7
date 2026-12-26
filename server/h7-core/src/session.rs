@@ -269,9 +269,10 @@ struct State {
     /// Open approvals and questions: request id to the tool and the input
     /// Claude asked about.
     pending: HashMap<String, (String, Value)>,
-    /// Messages sent while a turn ran: each is written when the turn
-    /// before it ends, so one message is one turn and `busy` holds until
-    /// the last one is answered. Left while idle only paused: a kept
+    /// Messages sent while a turn ran, until the agent has them: given to
+    /// that turn where the agent takes it ([`State::hand_over`]), else each
+    /// is written when the turn before it ends, so one message is one turn
+    /// and `busy` holds until the last one is answered. Left while idle only paused: a kept
     /// queue ([`Session::set_queue`]), or one the user stopped, a turn
     /// failed or Claude stopped before (or could not take); it goes on
     /// with [`Session::send_queued_now`]. Each takes the chips when it is
@@ -281,6 +282,16 @@ struct State {
     /// The queued messages sent without the chips (a plugin's, or from a
     /// window that never showed them), by id. Not kept across a restart.
     no_chips: HashSet<String>,
+    /// The queued messages given to the running turn that the agent has
+    /// not read yet, in the order given (see [`State::hand_over`]).
+    handed: Vec<Handed>,
+    /// The queued messages that go as turns of their own, by id: a
+    /// plugin's, and those the agent gave back.
+    own_turn: HashSet<String>,
+    /// The turn ended with messages given to it unread: the agent starts a
+    /// turn for them by itself, so the session stays busy until it says it
+    /// has one, or gives them back.
+    follows: bool,
     /// The queue waits: no turn's end sends its next message (the server
     /// is stopping, and keeps the queue as it is).
     queue_held: bool,
@@ -465,6 +476,9 @@ impl Session {
             pending: HashMap::new(),
             queued: Queue::default(),
             no_chips: HashSet::new(),
+            handed: Vec::new(),
+            own_turn: HashSet::new(),
+            follows: false,
             queue_held: false,
             interrupted: false,
             next_now: None,
@@ -885,6 +899,7 @@ impl Session {
         state
             .fates
             .extend(item.send_id.clone().map(Fate::Withdrawn));
+        state.hand_over();
         state.version += 1;
         Ok(())
     }
@@ -906,19 +921,16 @@ impl Session {
         if !first {
             state.next_now = None;
         }
+        state.hand_over();
         state.version += 1;
         Ok(())
     }
 
     /// Sends queued message `id` now: at once if no turn runs; into the
-    /// running turn where the backend takes that ([`Caps::steer`]) and
-    /// the turn waits on an approval; else it goes next, when the
-    /// running turn ends, even if that turn fails (the others then wait).
-    /// A paused queue goes on: the others follow, one per turn.
-    ///
-    /// [`Caps::steer`]: h7_backend::Caps::steer
+    /// running turn where the agent takes that ([`Driver::steers`]); else
+    /// it goes next, when the running turn ends, even if that turn fails
+    /// (the others then wait). A paused queue goes on: the others follow.
     pub fn send_queued_now(&self, id: &str, rev: u64) -> Result<(), QueueError> {
-        let caps = self.backend().caps().steer;
         // Held from the check to the send: no other window's message
         // starts a turn in between, and this one goes first. The server
         // that stops waits for it (see [`Session::hold_queue`]).
@@ -930,31 +942,32 @@ impl Session {
                 let closed = io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
                 return Err(QueueError::Unsent(closed));
             }
+            if state.is_handed(id) {
+                // The running turn has it already.
+                return Ok(());
+            }
             state.not_sending(id)?;
-            let steers = state.steers(caps);
             let command = state
                 .queued
                 .get(id, rev)
                 .is_ok_and(|item| slash_command(&item.text));
-            if steers && !command && state.steerable() {
-                let item = state.queued.withdraw(id, rev)?;
-                state.queued.resume();
-                let (text, images) = (item.text.clone(), item.images.clone());
-                return (state.steer(&text, &images, Some(item), None)).map_err(QueueError::Unsent);
-            }
             if state.turn_runs() {
                 state.queued.move_to(id, rev, 0)?;
                 state.queued.resume();
                 state.next_now = Some(id.into());
-                let text = match steers {
+                // Asked for now: a plugin's goes into the turn too.
+                state.own_turn.remove(id);
+                state.hand_over();
+                if state.is_handed(id) {
+                    state.version += 1;
+                    return Ok(());
+                }
+                let text = match state.steers() {
                     _ if command => {
                         "It goes next: a command never goes into a running turn, so \
                              it is sent when this turn ends."
                     }
-                    true => {
-                        "It goes next: a message goes into a turn only while it waits \
-                             on an approval, so it is sent when this turn ends."
-                    }
+                    true => "It goes next: it is sent when this turn ends.",
                     false => {
                         "It goes next: this CLI cannot take a message in the middle \
                               of a turn, so it is sent when this turn ends."
@@ -974,9 +987,10 @@ impl Session {
             &item.images,
             None,
             Some(Arc::clone(&item)),
-            None,
-            chips,
-            false,
+            How {
+                chips,
+                ..How::default()
+            },
         );
         sent.map(|_| ()).map_err(|e| {
             // Not lost: it waits first in line again, and the queue
@@ -1178,10 +1192,16 @@ impl Session {
     }
 
     /// Sends a message that does not take the thread's chips: a plugin's
-    /// text, or one from a window that never showed them. They wait for the
-    /// next message.
+    /// text. They wait for the next message.
+    /// Sent during a turn, it waits for a turn of its own: it is a
+    /// plugin's, which waits for its answer.
     pub fn send_without_chips(&self, text: &str, images: &[Image]) -> io::Result<()> {
-        self.deliver(text, images, None, false, false).map(|_| ())
+        let _transition = self.transition();
+        let how = How {
+            own_turn: true,
+            ..How::default()
+        };
+        self.send_held(text, images, None, None, how).map(|_| ())
     }
 
     /// [`Session::send_with`] (or, without `chips`,
@@ -1201,51 +1221,49 @@ impl Session {
     ) -> io::Result<Sent> {
         match steer {
             true => self.steer_sent(text, images, tag, chips),
-            false => self.send_as(text, images, tag, chips, false),
+            false => {
+                let _transition = self.transition();
+                let how = How {
+                    chips,
+                    ..How::default()
+                };
+                self.send_held(text, images, tag, None, how)
+            }
         }
     }
 
     /// Sends [`resume::CONTINUE`] for "resume at", unless a message of the
     /// user's got there first: that one then is the resumed run.
     fn send_continue(&self) -> io::Result<()> {
-        self.send_as(resume::CONTINUE, &[], None, false, true)
+        let _transition = self.transition();
+        let how = How {
+            resuming: true,
+            ..How::default()
+        };
+        self.send_held(resume::CONTINUE, &[], None, None, how)
             .map(|_| ())
     }
 
-    fn send_as(
-        &self,
-        text: &str,
-        images: &[Image],
-        tag: Option<&str>,
-        chips: bool,
-        resuming: bool,
-    ) -> io::Result<Sent> {
-        let _transition = self.transition();
-        self.send_held(text, images, tag, None, None, chips, resuming)
-    }
-
-    /// Steers (`ctrl+enter`, D10): writes the message into the running
-    /// turn where the backend takes that ([`Caps::steer`]) and the turn
-    /// waits on an approval; elsewhere, at any other moment of the turn,
-    /// or while a stopped turn ends, it goes first in the queue, sent
-    /// when the turn ends, and the user is told. With no turn running it
-    /// is sent as any message.
-    ///
-    /// [`Caps::steer`]: h7_backend::Caps::steer
+    /// Steers (`ctrl+enter`, D10): any message goes into the running turn
+    /// where the agent takes that ([`Driver::steers`]); this one goes ahead
+    /// of the messages that wait, and where the agent does not, or while a
+    /// stopped turn ends, it is first in the queue, sent when the turn
+    /// ends, and the user is told. With no turn running it is sent as any
+    /// message.
     pub fn steer_with(&self, text: &str, images: &[Image]) -> io::Result<()> {
         self.steer_as(text, images, true)
     }
 
     /// [`Session::steer_with`] for a message that does not take the
     /// thread's chips (see [`Session::send_without_chips`]) when `chips`
-    /// is false. A line written into the running turn never takes them.
+    /// is false.
     pub fn steer_as(&self, text: &str, images: &[Image], chips: bool) -> io::Result<()> {
         self.steer_sent(text, images, None, chips).map(|_| ())
     }
 
     /// [`Session::steer_as`] for a message sent with `tag` (see
-    /// [`Session::deliver`]). One written into the running turn is
-    /// [`Sent::Now`]: the agent has it.
+    /// [`Session::deliver`]). One given to the running turn is
+    /// [`Sent::Queued`] until the agent reads it.
     fn steer_sent(
         &self,
         text: &str,
@@ -1253,31 +1271,24 @@ impl Session {
         tag: Option<&str>,
         chips: bool,
     ) -> io::Result<Sent> {
-        let caps = self.backend().caps().steer;
         let _transition = self.transition();
-        let steers = {
-            let mut state = self.state();
-            let steers = state.steers(caps);
-            if steers && !slash_command(text) && state.steerable() && !state.closed() {
-                return state.steer(text, images, None, tag).map(|()| Sent::Now);
-            }
-            steers
-        };
-        let why = match steers {
+        let why = match self.state().steers() {
             _ if slash_command(text) => {
                 "Queued first: a command never goes into a running turn, so it \
                  is sent when this turn ends."
             }
-            true => {
-                "Queued first: a message goes into a turn only while it waits on \
-                 an approval, so it is sent when this turn ends."
-            }
+            true => "Queued first: it is sent when this turn ends.",
             false => {
                 "Queued first: this CLI cannot take a message in the middle of a \
                  turn here, so it is sent when this turn ends."
             }
         };
-        self.send_held(text, images, tag, None, Some(why), chips, false)
+        let how = How {
+            first: Some(why),
+            chips,
+            ..How::default()
+        };
+        self.send_held(text, images, tag, None, how)
     }
 
     /// Sends a session's first message: `held` runs once the launch lock
@@ -1292,7 +1303,16 @@ impl Session {
             }
         }
         held();
-        let sent = self.send_held(text, &[], None, None, None, true, false);
+        let sent = self.send_held(
+            text,
+            &[],
+            None,
+            None,
+            How {
+                chips: true,
+                ..How::default()
+            },
+        );
         if sent.is_err() {
             let mut state = self.state();
             if state.claude.is_none() {
@@ -1304,24 +1324,24 @@ impl Session {
 
     /// [`Session::send_with`], with [`Session::transition`] held by the
     /// caller. `queued`: the queued item it is, which waits first in line
-    /// again (as it was) if a turn runs after all. `first`: a new message
-    /// that waits for a running turn goes first in the queue, and the
-    /// user is told this. `chips`: it takes the thread's chips (see
-    /// [`Session::send_without_chips`]). `resuming`: H7's "continue" for
-    /// "resume at", sent only if nothing else is (see
-    /// [`Session::send_continue`]). `tag`: its `send_id` (see
+    /// again (as it was) if a turn runs after all. A resuming one is sent
+    /// only if nothing else is (see [`Session::send_continue`]). `tag`: its
+    /// `send_id` (see
     /// [`Session::deliver`]).
-    #[allow(clippy::too_many_arguments)]
     fn send_held(
         &self,
         text: &str,
         images: &[Image],
         tag: Option<&str>,
         queued: Option<Arc<queue::Item>>,
-        first: Option<&str>,
-        chips: bool,
-        resuming: bool,
+        how: How<'_>,
     ) -> io::Result<Sent> {
+        let How {
+            chips,
+            first,
+            own_turn,
+            resuming,
+        } = how;
         let closed = || io::Error::new(io::ErrorKind::NotConnected, "the session is closed");
         // A sleeping session reads its chat again first.
         self.wake_held()?;
@@ -1341,10 +1361,11 @@ impl Session {
         // and not with a slash command: before it, the CLI would read the
         // command as a prompt. They wait for the next message.
         let with_chips = chips && !resuming && !text.starts_with('/');
-        // A turn runs: the message waits for it to end. Written now, the
-        // CLI would queue it and answer it as a turn of its own after this
-        // one's result, which ends `busy` while Claude still works. A
-        // queued message a turn's end took goes first, too.
+        // A turn runs: the message goes into it, where the agent says what
+        // becomes of one ([`State::hand_over`]). Any other agent would
+        // answer it as a turn of its own after this one's result, which ends
+        // `busy` while it still works: there the message waits for the
+        // turn to end. A queued message a turn's end took goes first, too.
         if state.turn_runs() {
             let new = queued.is_none();
             let item = match queued {
@@ -1380,9 +1401,16 @@ impl Session {
                         // It takes the chips there are when it is written,
                         // unless it was sent without them.
                         let State {
-                            queued, no_chips, ..
+                            queued,
+                            no_chips,
+                            own_turn: own_turns,
+                            ..
                         } = &mut *state;
                         no_chips.retain(|id| queued.contains(id));
+                        own_turns.retain(|id| queued.contains(id));
+                        if own_turn {
+                            own_turns.insert(item.id.clone());
+                        }
                         if !with_chips {
                             no_chips.insert(item.id.clone());
                         }
@@ -1396,7 +1424,18 @@ impl Session {
             if let Some(why) = first.filter(|_| new) {
                 // New, so its rev is its first: the move cannot be refused.
                 let _ = state.queued.move_to(&item.id, item.rev, 0);
-                state.broadcast(Event::notice(why.into()));
+                state.hand_over();
+                match state.is_handed(&item.id) {
+                    true => state.version += 1,
+                    false => state.broadcast(Event::notice(why.into())),
+                }
+                return Ok(Sent::Queued);
+            }
+            // Into the running turn, where the agent takes it: it shows as
+            // queued until the agent reads it, at its next step.
+            state.hand_over();
+            if state.is_handed(&item.id) {
+                state.version += 1;
                 return Ok(Sent::Queued);
             }
             let text = match state.queued.is_paused() {
@@ -2233,6 +2272,27 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     if state.generation != generation {
         return false;
     }
+    // What became of a message given to the running turn.
+    if let Event::Steered { id, taken } = &event {
+        if *taken {
+            state.line_taken(id);
+            state.hand_over();
+            return true;
+        }
+        if !state.line_back(id) {
+            return true;
+        }
+        // Its turn ended before, and none follows after all.
+        state.status.busy = false;
+        state.working = false;
+        state.stopping = None;
+        if std::mem::take(&mut state.interrupted) {
+            state.broadcast(Event::notice(
+                "Stopped before the agent read your message: it waits in the queue.".into(),
+            ));
+        }
+        return go_on(inner, state);
+    }
     // A request clients never saw, withdrawn while its hooks decide (or
     // while it waits for one held before it).
     if let Event::ApprovalCancelled { request_id } = &event
@@ -2272,7 +2332,10 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
     // A turn's end drops the main agent's held requests: a subagent's
     // ask that waited behind one goes now.
     state.release_asks();
-    if turn_ended {
+    if !turn_ended {
+        // The agent may take messages only from some point of its turn on.
+        state.hand_over();
+    } else {
         // A failed turn pauses the queue; a stopped one paused it already.
         let stopped = std::mem::take(&mut state.interrupted);
         let now = state.next_now.take();
@@ -2300,32 +2363,49 @@ fn follow(inner: &Arc<Inner>, generation: u64, mut event: Event) -> bool {
                 ));
             }
         }
-        // With a new setting waiting, the next message restarts `claude`,
-        // which waits for the old one to exit, off this thread.
-        let taken = if state.sending.is_some() {
-            // One is on its way already: the next goes after it, and a
-            // turn's end taken still starts its turn: this end may be
-            // that of a turn Claude started before it went, which it
-            // waited for (see [`Session::send_taken`]).
-            if state.sending_taken {
-                state.status.busy = true;
-            }
-            state.sending_taken
+        // Messages given to the turn that it did not read: the agent goes
+        // on with them by itself.
+        if !state.handed.is_empty() {
+            state.follows = true;
+            state.status.busy = true;
+            state.version += 1;
         } else {
-            // One that left a change of agent pending: the queue waits for
-            // the new handoff ([`Session::renew_handoff`]).
-            !state.swap_pending() && state.next_queued()
-        };
-        if taken {
-            resume_now(inner, &mut state);
-            drop(state);
-            let session = Session {
-                inner: Arc::clone(inner),
-            };
-            thread::spawn(move || session.send_taken());
-            return true;
+            return go_on(inner, state);
         }
     }
+    resume_now(inner, &mut state);
+    true
+}
+
+/// Goes on with the queue once no turn runs, as at a turn's end.
+fn go_on(inner: &Arc<Inner>, mut state: MutexGuard<'_, State>) -> bool {
+    // With a new setting waiting, the next message restarts `claude`,
+    // which waits for the old one to exit, off this thread.
+    let taken = if state.sending.is_some() {
+        // One is on its way already: the next goes after it, and a
+        // turn's end taken still starts its turn: this end may be
+        // that of a turn Claude started before it went, which it
+        // waited for (see [`Session::send_taken`]).
+        if state.sending_taken {
+            state.status.busy = true;
+        }
+        state.sending_taken
+    } else {
+        // One that left a change of agent pending: the queue waits for
+        // the new handoff ([`Session::renew_handoff`]).
+        !state.swap_pending() && state.next_queued()
+    };
+    if taken {
+        resume_now(inner, &mut state);
+        drop(state);
+        let session = Session {
+            inner: Arc::clone(inner),
+        };
+        thread::spawn(move || session.send_taken());
+        return true;
+    }
+    // Those behind the one that went go into its turn.
+    state.hand_over();
     resume_now(inner, &mut state);
     true
 }
@@ -2729,6 +2809,19 @@ fn stored_agents(cwd: &Path, history: &[(Option<u64>, Event)]) -> Agents {
     agents
 }
 
+/// How a message is sent (see [`Session::send_held`]).
+#[derive(Default)]
+struct How<'a> {
+    /// It takes the thread's chips.
+    chips: bool,
+    /// During a turn it goes first in the queue, and this says so.
+    first: Option<&'a str>,
+    /// It never goes into a running turn.
+    own_turn: bool,
+    /// H7's "continue" for "resume at".
+    resuming: bool,
+}
+
 /// A slash command: it starts a turn of its own, so it is never steered
 /// into a running one.
 fn slash_command(text: &str) -> bool {
@@ -2740,6 +2833,16 @@ pub(crate) fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// A queued message given to the running turn (see [`State::hand_over`]).
+struct Handed {
+    /// What the agent knows it by.
+    id: String,
+    /// The queued item's id.
+    item: String,
+    /// What was given: its text, with the chips it took.
+    text: String,
 }
 
 /// An approval held while plugin hooks decide on it.
@@ -2754,8 +2857,6 @@ struct Gating {
     input: Value,
     eligible: Vec<Eligible>,
     offer: Option<Offer>,
-    /// The subagent that asked, if one did.
-    agent_id: Option<String>,
     /// The hooks answered that the user is asked: it waits only for the
     /// requests held before it, so clients see asks in the order the
     /// agent made them (see [`State::release_asks`]).
@@ -2890,7 +2991,7 @@ impl State {
     /// [`QueueError::Gone`] if queued message `id` is on its way: out of
     /// the queue, it can no longer change.
     fn not_sending(&self, id: &str) -> Result<(), QueueError> {
-        match self.sending.as_ref().is_some_and(|item| item.id == id) {
+        match self.is_handed(id) || self.sending.as_ref().is_some_and(|item| item.id == id) {
             true => Err(QueueError::Gone(format!(
                 "queued message {id} is being sent"
             ))),
@@ -2909,69 +3010,105 @@ impl State {
         (self.status.busy && self.claude.is_some()) || self.sending_taken
     }
 
-    /// Whether the running `claude` takes a message mid-turn: the
-    /// backend allows it (`caps`, [`h7_backend::Caps::steer`]) and this
-    /// launch says so ([`Driver::steers`]). Asked of each launch: an old
-    /// and an updated CLI each answer for themselves.
-    fn steers(&self, caps: bool) -> bool {
-        caps && self.claude.as_ref().is_some_and(|c| c.steers())
+    /// Whether the running agent takes a message mid-turn ([`Driver::steers`]).
+    fn steers(&self) -> bool {
+        self.claude.as_ref().is_some_and(|c| c.steers())
     }
 
-    /// A running turn can take a message now: the main agent waits on
-    /// an approval (shown, or held for the hooks), the one moment the
-    /// steer fixtures prove. Not a subagent's request alone, which they
-    /// do not cover, nor a question; not a turn the user stopped, nor
-    /// while a queued message a turn's end took waits to go. Steered as Claude writes its reply,
-    /// the line could end a turn of its own, and the first turn's end
-    /// would send the next queued message too early.
+    /// The running turn takes messages now. Not a turn the user stopped,
+    /// nor while a queued message a turn's end took waits to go. With a new
+    /// setting or a change of agent waiting, the message is for the agent
+    /// as it is after this turn.
     fn steerable(&self) -> bool {
         self.status.busy
-            && self.claude.is_some()
-            && (self.pending.iter().any(|(id, (tool, _))| {
-                tool != h7_backend::QUESTION_TOOL && self.agents.for_request(id).is_none()
-            }) || self.gating.values().any(|held| held.agent_id.is_none()))
+            && self.steers()
             && !self.sending_taken
             && !self.interrupted
             && !self.queue_held
+            && !self.closed()
+            && !self.relaunch
+            && !self.swap_pending()
     }
 
-    /// Writes a message into the running turn ([`State::steerable`]).
-    /// Not sent, the `queued` item it is waits first in line again, the
-    /// queue paused. `tag`: a new message's (see [`Session::deliver`]); a
-    /// queued one's is its own. Written, the agent has it: its receipt is
-    /// told so (it is not the running turn's message).
-    fn steer(
-        &mut self,
-        text: &str,
-        images: &[Image],
-        queued: Option<Arc<queue::Item>>,
-        tag: Option<&str>,
-    ) -> io::Result<()> {
-        let tag = match &queued {
-            Some(item) => item.send_id.clone(),
-            None => tag.map(str::to_string),
-        };
-        let sent = match self.claude.as_mut() {
-            Some(claude) => claude.send(text, images),
-            None => Err(io::Error::new(
-                io::ErrorKind::NotConnected,
-                "claude is not running",
-            )),
-        };
-        if let Err(error) = sent {
-            if let Some(item) = queued {
-                self.queued.put_front(item);
-                self.queued.pause();
-                self.version += 1;
-            }
-            return Err(error);
+    /// Whether queued message `id` was given to the running turn already.
+    fn is_handed(&self, id: &str) -> bool {
+        self.handed.iter().any(|handed| handed.item == id)
+    }
+
+    /// Gives the running turn the queued messages that go, in their order,
+    /// up to the first one that needs a turn of its own: a command, one
+    /// that takes chips, a plugin's. Each stays in the queue until the
+    /// agent says it has it ([`State::line_taken`]), so one the agent never
+    /// reads is not lost.
+    fn hand_over(&mut self) {
+        if self.queued.is_empty() || !self.steerable() {
+            return;
         }
-        self.fates.extend(tag.clone().map(Fate::Steered));
+        for item in self.queued.items() {
+            if self.is_handed(&item.id) {
+                continue;
+            }
+            let with_chips = !self.no_chips.contains(&item.id);
+            if self.queued.waits(&item.id)
+                || self.own_turn.contains(&item.id)
+                || slash_command(&item.text)
+                || (with_chips && self.chips.iter().any(|chip| !chip.sticky))
+            {
+                return;
+            }
+            let text = self.chips_for(&item.text, with_chips);
+            let id = h7_backend::message_id();
+            let given =
+                (self.claude.as_mut()).is_some_and(|c| c.steer(&id, &text, &item.images).is_ok());
+            if !given {
+                self.own_turn.insert(item.id.clone());
+                return;
+            }
+            if with_chips {
+                self.chips_sent();
+            }
+            self.handed.push(Handed {
+                id,
+                item: item.id.clone(),
+                text,
+            });
+        }
+    }
+
+    /// The agent reads the message given to it as `id`: it leaves the queue
+    /// and is in the chat from here. If the turn it was given to ended, it
+    /// has a turn of its own.
+    fn line_taken(&mut self, id: &str) {
+        let Some(at) = self.handed.iter().position(|handed| handed.id == id) else {
+            return;
+        };
+        let handed = self.handed.remove(at);
+        let Some(item) = self.queued.take(&handed.item) else {
+            return;
+        };
+        self.no_chips.remove(&item.id);
+        self.next_now.take_if(|now| *now == item.id);
+        self.follows = false;
+        self.status.busy = true;
+        self.working = true;
+        let send_id = item.send_id.clone();
+        self.fates.extend(send_id.clone().map(Fate::Steered));
         self.broadcast(Event::UserMessage {
-            text: text.into(),
-            send_id: tag,
+            text: handed.text,
+            send_id,
         });
-        Ok(())
+    }
+
+    /// The agent does not have the message given to it as `id`: it waits
+    /// in the queue for a turn of its own. True if the turn it was given to
+    /// ended and it was the last one waited for: no turn runs now.
+    fn line_back(&mut self, id: &str) -> bool {
+        let Some(at) = self.handed.iter().position(|handed| handed.id == id) else {
+            return false;
+        };
+        let handed = self.handed.remove(at);
+        self.own_turn.insert(handed.item);
+        self.handed.is_empty() && std::mem::take(&mut self.follows)
     }
 
     fn env_inputs(&self) -> EnvInputs {
@@ -3014,7 +3151,7 @@ impl State {
         let eligible = self.eligible(tool, input);
         let offer = self.default_offer(tool, input);
         let agent_id = (tool_use_id.as_deref()).and_then(|call| self.agents.owner_of_call(call));
-        let mut ask = self.gate_request(request_id, tool, input, agent_id.clone(), eligible, offer);
+        let mut ask = self.gate_request(request_id, tool, input, agent_id, eligible, offer);
         ask.tool_use_id = tool_use_id.clone();
         self.attempts += 1;
         let attempt = self.attempts;
@@ -3029,7 +3166,6 @@ impl State {
                 input: input.clone(),
                 eligible: ask.eligible.clone(),
                 offer: ask.offer.clone(),
-                agent_id,
                 asks: false,
             },
         );
@@ -3345,6 +3481,9 @@ impl State {
                 }
                 self.interrupted = false;
                 self.next_now = None;
+                // Those it had not read are still in the queue.
+                self.handed.clear();
+                self.follows = false;
                 // Kept, paused: a new `claude` starts only when asked.
                 self.pause_queue("Claude stopped");
                 self.process_over();
