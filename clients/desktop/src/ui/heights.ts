@@ -14,17 +14,22 @@ export interface Range {
 export const apart = (a: Range, b: Range) => Math.max(0, a.first - b.end, b.first - a.end)
 
 /** Characters in a line of the column, about. */
-const LINE_CHARS = 88
-const LINE_HEIGHT = 24
-const TOOL_HEIGHT = 26
+const LINE_CHARS = 84
+const LINE_HEIGHT = 22
+const TOOL_HEIGHT = 24
+/** Thoughts and notices are smaller: more fits in a line, and it is lower. */
+const SMALL_CHARS = 97
+const SMALL_HEIGHT = 20
 /** The room between blocks. */
-const GAP = 14
+const GAP = 10
+/** Around your message: above its band, and inside it. */
+const USER_ROOM = 10 + 2 * 6
 
-const textHeight = (text: string) => {
+const textHeight = (text: string, chars = LINE_CHARS, height = LINE_HEIGHT) => {
   // Counted, not split: an answer may be long, and this runs for every block.
   let lines = 1
   for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) lines++
-  return Math.max(lines, Math.ceil(text.length / LINE_CHARS)) * LINE_HEIGHT
+  return Math.max(lines, Math.ceil(text.length / chars)) * height
 }
 
 /** How high `block` may be, before it was ever drawn. */
@@ -35,11 +40,16 @@ export function guess(block: Block): number {
     switch (item.kind) {
       case "user":
         // Folded when long.
-        height += Math.min(USER_LINES + 1, textHeight(item.text) / LINE_HEIGHT) * LINE_HEIGHT + 20
+        height += Math.min(USER_LINES + 1, textHeight(item.text) / LINE_HEIGHT) * LINE_HEIGHT + USER_ROOM
         break
       case "assistant":
-      case "notice":
         height += textHeight(item.text)
+        break
+      case "notice":
+        height += textHeight(item.text, SMALL_CHARS, SMALL_HEIGHT)
+        break
+      case "thinking":
+        height += SMALL_HEIGHT
         break
       default:
         height += TOOL_HEIGHT

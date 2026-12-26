@@ -13,6 +13,9 @@ import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { guess } from "../src/ui/heights"
+import type { Block } from "../src/view/transcript"
+
 const ROOT = join(import.meta.dir, "..")
 const CTRL = { ctrlKey: true }
 
@@ -287,7 +290,7 @@ if (process.platform === "darwin") {
       expect(await get(`!$(".float")`)).toBe(true)
       await list()
       // As a screen reader presses it: with no press of the mouse before the click.
-      await get(`document.querySelector('.thread[data-depth="sub"]').click()`)
+      await get(`document.querySelector('[data-row="task1"]').click()`)
       await until("start.app.session.viewing")
       expect(await get(`!$(".float")`)).toBe(true)
       await key("Escape")
@@ -328,6 +331,47 @@ if (process.platform === "darwin") {
       expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
     })
 
+    test("in a wide window tools and code have the chat's width, and prose keeps to a measure", async () => {
+      const { get } = await open("thread=tools", 1440, 900)
+      const width = (selector: string) => get<number>(`Math.max(...[...document.querySelectorAll(".transcript ${selector}")].map((e) => e.offsetWidth))`)
+      expect(await width(".tool")).toBeGreaterThan(1000)
+      expect(await width(".code-block")).toBeGreaterThan(1000)
+      expect(await width(".md > p")).toBeLessThanOrEqual(600)
+    })
+
+    test("a tool, a message and a line of an answer are as high as they were guessed", async () => {
+      const { get } = await open("thread=long", 1440, 900)
+      const drawn = await get<{ height: number; block: Block }[]>(`(() => {
+        const page = start.app.session.page, blocks = new Map(page.transcript.blocks().map((block, i) => [i + 1, block]))
+        const places = [...document.querySelectorAll(".block-place")]
+        return places.slice(0, -1).map((place, i) => {
+          const { folded, items } = blocks.get(Number(place.ariaPosInSet))
+          return { height: places[i + 1].getBoundingClientRect().top - place.getBoundingClientRect().top, block: { key: "", folded, items: items.map(({ kind, text }) => ({ kind, text })) } }
+        })
+      })()`)
+      // How many lines a longer one takes is only about known.
+      const plain = drawn.filter(({ block }) => !block.items.some((item) => item.kind === "assistant" && (item.text.length > 80 || item.text.includes("\n"))))
+      expect(new Set(plain.map(({ block }) => block.items[0]!.kind))).toEqual(new Set(["user", "tool", "assistant"]))
+      expect(plain.map(({ height }) => Math.round(height))).toEqual(plain.map(({ block }) => guess(block)))
+    })
+
+    test("the home screen's chats stand right over the box to write in", async () => {
+      const { get } = await open("", 1440, 900)
+      const [home, foot] = await get<{ top: number; bottom: number }[]>(`[box(".recent"), box(".foot")]`)
+      expect(foot!.top - home!.bottom).toBeLessThan(16)
+      expect(Math.abs(home!.top - (900 - foot!.bottom))).toBeLessThan(160)
+    })
+
+    test("in a small window that there is more to read stands under the command, not on it", async () => {
+      const { get, until } = await open("thread=approval", 320, 300)
+      await until(`$(".card-asked > .card-more")`)
+      const [body, more, answers] = await get<{ top: number; bottom: number; height: number }[]>(`[box(".card-body"), box(".card-asked > .card-more"), box(".answers")]`)
+      expect(more!.top).toBeGreaterThanOrEqual(body!.bottom)
+      expect(answers!.top).toBeGreaterThanOrEqual(more!.bottom)
+      // A line of it at least.
+      expect(body!.height).toBeGreaterThanOrEqual(20)
+    })
+
     test("an agent's name is whole or cut to its place, and what stands before it gives way, also in the smallest window", async () => {
       for (const width of [1200, 640, 320]) {
         const { page, get, until, key } = await open("thread=codex", width, 400)
@@ -356,12 +400,13 @@ if (process.platform === "darwin") {
       view = undefined
     })
 
-    const ROWS = `[...document.querySelectorAll(".swarm-list .swarm-name, .swarm-list .swarm-done")].map((row) => row.textContent)`
+    const ROWS = `[...document.querySelectorAll(".swarm-list h3, .swarm-list [data-row]")].map((row) => row.querySelector(".swarm-name")?.textContent ?? row.textContent.trim())`
 
     test("a swarm at work shows at the right by itself; a press shows an agent in the chat's place, also one of another's, and the main agent is the way back", async () => {
       const { get, until, key } = await open("thread=swarm", 1360, 860)
-      const all = ["Main agent", "lead the move", "move the checkout to v2 of the API", "test the new calls", "document the new calls", "write the migration", "remove v1", "review-files", "sum up", "8 done", "write the notes"]
+      const all = ["Main agent", "Needs you 1", "write the migration", "Working 5", "lead the move", "move the checkout to v2 of the API", "test the new calls", "review-files", "sum up", "Failed 1", "remove v1", "Finished10"]
       expect(await get<string[]>(ROWS)).toEqual(all)
+      expect(await get(`$(".swarm-counts").textContent`)).toBe("1 waiting5 working1 failed10 finished")
       // It took no keys: the user did not ask for it.
       expect(await get(`$(".swarm").contains(document.activeElement)`)).toBe(false)
       const row = (id: string) => `$('[data-row="${id}"]')`
@@ -375,10 +420,13 @@ if (process.platform === "darwin") {
       expect(await get<string[]>(ROWS)).toEqual(all)
       await get(`press(${row("main")})`)
       await until(`$("h1.title").textContent === "Move the shop to the new API"`)
-      expect(await get<string[]>(ROWS)).toEqual(["Main agent", "lead the move", ...all.slice(7)])
-      expect(await get(`${row("lead")}.dataset.mark`)).toBe("needs")
-      await get(`${row("done:flow")}.focus()`)
+      expect(await get<string[]>(ROWS)).toEqual([...all.slice(0, 5), ...all.slice(7)])
+      // One of a closed swarm waits: how far it is says so, the mark is its own.
+      expect(await get(`[${row("lead")}.dataset.mark, ${row("lead")}.querySelector(".swarm-part").dataset.waits]`)).toEqual(["working", ""])
+      await get(`${row("in:finished")}.focus()`)
       await key("ArrowRight")
+      expect(await get<string[]>(ROWS)).not.toContain("review:tax.rs")
+      await get(`press(${row("done:flow")})`)
       expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
       // Closed it stays closed, until it is asked for.
       await get(`press($(".swarm-close"))`)
@@ -391,26 +439,87 @@ if (process.platform === "darwin") {
       expect(await get<string[]>(ROWS)).toContain("review:tax.rs")
     })
 
-    test("old failures fold away with the next message, stopped ones are grey, the line under the box leaves the model to the box, and a table cuts no word", async () => {
+    test("old failures are finished with the next message, and grey as stopped ones are, the line under the box leaves the model to the box, and a table cuts no word", async () => {
       const { get, until } = await open("thread=swarm", 1360, 860)
       const play = (...events: object[]) => get(`(mock.play("swarm", ...${JSON.stringify(events)}), 0)`)
       const agent = (n: number, more: object) => ({ kind: "agent", agent: { id: `x${n}`, n: 100 + n, name: `x${n}`, kind: "", started_at: 0, ended_at: 1000, tools: 0, tokens: 0, todos: [], ...more } })
       const [failed, stopped] = [{ state: "failed", result: "It broke" }, { state: "failed", result: "stopped" }]
       await play(...[1, 2, 3, 4].map((n) => agent(n, { state: "done" })), agent(5, failed), agent(6, stopped))
+      await until(`$(".swarm-section[aria-expanded]").textContent === "Finished15"`)
+      await get(`press($('[data-row="in:finished"]'))`)
       await until(`$('[data-row="x6"]')`)
-      const colour = (id: string) => get<string>(`getComputedStyle($('[data-row="${id}"] .swarm-note')).color`)
-      expect(await get(`$('[data-row="x6"] .swarm-note').textContent`)).toBe("Stopped")
-      expect(await colour("x6")).toBe(await colour("x1"))
-      expect(await colour("x5")).not.toBe(await colour("x1"))
+      /** The section one is in, and the colour of its mark. */
+      const stands = (id: string) => get<string[]>(`(() => { const row = $('[data-row="${id}"]'); return [row.dataset.place, getComputedStyle(row.querySelector(".mark"), "::before").backgroundColor] })()`)
+      const [, grey] = await stands("x6")
+      const [, red] = await stands("x5")
+      expect([await stands("x5"), await stands("x6")]).toEqual([["failed", red!], ["finished", grey!]])
+      expect(red).not.toBe(grey)
       const table = "| Audit | What it checks |\n|---|---|\n| Connection | " + "Reconnecting and everything that the server says of a thread. ".repeat(6) + "|"
       await play({ kind: "user", text: "Go on" }, { kind: "text", text: table }, agent(7, failed))
       await until(`$('[data-row="x7"]') && $(".md table")`)
-      expect(await get<string[]>(ROWS)).toEqual(expect.arrayContaining(["x7", "5 done, 1 failed, 1 stopped"]))
-      expect(await get<string[]>(ROWS)).not.toContain("x5")
+      expect([await stands("x7"), await stands("x5")]).toEqual([["failed", red!], ["finished", grey!]])
       // One line high: the word is whole.
       expect(await get<number>(`(() => { const range = document.createRange(); range.selectNodeContents($(".md td")); return range.getClientRects().length })()`)).toBe(1)
       const bar = `$('.under [data-view^="status/"]')`
       expect(await get(`${bar}.innerText.replace(/\\s+/g, " ").trim()`)).toMatch(/^[─ ]*\d+%/)
+    })
+
+    test("nothing in the line under the box is cut but the folder: what has no room is not there, the usual agent's name first", async () => {
+      for (const [width, words] of [[1440, ["main", "Claude Code"]], [1100, []], [600, []], [320, []]] as const) {
+        const { page, get, until } = await open("thread=swarm", width, 700)
+        await until(`document.fonts.status === "loaded"`)
+        await Bun.sleep(100)
+        const cut = await get<string[]>(`[...document.querySelectorAll(".under-end, .under-end *")].filter((e) => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== "inline").map((e) => e.textContent)`)
+        expect([width, cut]).toEqual([width, []])
+        const said = await get<string>(`$(".under-end").innerText`)
+        expect(said).toMatch(/23%[\s\S]*\$1\.84/)
+        for (const word of words) expect(said).toContain(word)
+        expect(await get(`$(".under-end").getBoundingClientRect().right <= $(".under").getBoundingClientRect().right`)).toBe(true)
+        page.close()
+      }
+      view = undefined
+      // The status line is of a thread.
+      const { get } = await open("", 1440, 900)
+      expect(await get(`$('.under [data-view^="status/"]').getClientRects().length`)).toBe(0)
+    })
+
+    test("a list of models too long for its room is cut in the middle of a row, its lines end where its rows do", async () => {
+      const { get, until } = await open("thread=agents", 600, 500)
+      await get(`press($("button.model"))`)
+      await until(`$('.float [role="listbox"]')`)
+      await Bun.sleep(100)
+      const [view, ...rows] = await get<{ top: number; bottom: number; right: number }[]>(`[box(".float-view"), ...[...document.querySelectorAll(".pick-row")].map((row) => { const { top, bottom, right } = row.getBoundingClientRect(); return { top, bottom, right } })]`)
+      expect(rows.at(-1)!.bottom).toBeGreaterThan(view!.bottom)
+      expect(rows.some(({ top, bottom }) => top + 8 < view!.bottom && bottom - 8 > view!.bottom)).toBe(true)
+      expect(Math.abs(rows[0]!.right - (await get<{ right: number }>(`box(".float-foot")`)).right)).toBeLessThan(1)
+    })
+
+    test("on the page of all agents a lost connection is said, with its button, and nothing else of the box is there", async () => {
+      const { get, until } = await open("thread=swarm&agent=api-tests", 1360, 860)
+      const shown = (selector: string) => get<boolean>(`[...document.querySelectorAll(${JSON.stringify(selector)})].some((e) => e.getClientRects().length > 0)`)
+      const expand = `press($(".swarm-expand"))`
+      await get(expand)
+      await until(`$(".agents-page")`)
+      expect([await shown(".foot .say"), await shown(".foot .meta")]).toEqual([false, false])
+      await get(`(mock.kill(), 0)`)
+      await until(`$(".foot .say")?.getClientRects().length > 0`)
+      // Without a subagent's page behind it.
+      await get(`(start.app.session.view(undefined), 0)`)
+      await until(`!$(".agents-page")`)
+      await get(expand)
+      await until(`$(".agents-page")`)
+      expect([await shown(".foot .offline"), await shown(".foot .send"), await shown(".foot .mode"), await shown(".composer")]).toEqual([true, false, false, false])
+    })
+
+    test("in both lists of agents the rows, the heads and the bar end on one line, with a scroll bar or without", async () => {
+      const { get, until } = await open("thread=hive", 1360, 500)
+      const rights = (...of: string[]) => get<number[]>(`[${of.map((one) => `box(${JSON.stringify(one)}).right`).join()}]`)
+      const [bar, time] = await rights(".swarm-bar i:last-child", '.swarm-agent[data-place="working"] .swarm-time')
+      expect(Math.abs(bar! - time!)).toBeLessThan(1)
+      await get(`press($(".swarm-expand"))`)
+      await until(`$(".agents-page")`)
+      const [line, head, cell] = await rights(".swarm-bar i:last-child", ".agents-columns .agents-time", ".agents-row .agents-time")
+      expect(Math.max(line!, head!, cell!) - Math.min(line!, head!, cell!)).toBeLessThan(1)
     })
 
     test("without the room the agents wait for their button, lie over the chat, and go with a press or Esc; nothing of the top bar is cut", async () => {
@@ -438,20 +547,65 @@ if (process.platform === "darwin") {
       view = undefined
     })
 
+    test("the page of all agents takes the thread's place: a filter, a sort by a column, the keys of the sidebar, and Esc goes back and stops nothing", async () => {
+      const { get, until, key } = await open("thread=swarm", 1360, 860)
+      const NAMES = `[...document.querySelectorAll(".agents-row .swarm-name")].map((name) => name.textContent)`
+      const names = () => get<string[]>(NAMES)
+      const at = () => get<string | undefined>("document.activeElement.dataset.row")
+      const show = async () => {
+        await get(`press($(".swarm-expand"))`)
+        await until(`$(".agents-page")?.contains(document.activeElement)`)
+      }
+      await show()
+      expect(await get(`!$(".swarm") && !$(".transcript") && $(".composer").getClientRects().length === 0`)).toBe(true)
+      // Alone in the room beside the threads.
+      expect(await get(`Math.round(box(".agents-page").right) === innerWidth`)).toBe(true)
+      expect((await names()).slice(0, 3)).toEqual(["lead the move", "write the migration", "move the checkout to v2 of the API"])
+      expect(await names()).toHaveLength(17)
+      await key("ArrowLeft")
+      expect(await names()).not.toContain("write the migration")
+      await key("ArrowRight")
+      await key("ArrowDown")
+      expect(await at()).toBe("db")
+      await key("End")
+      expect(await at()).toBe("notes")
+      // One stop for Tab each: the filter, the heads, the rows.
+      expect(await get(`["filters", "columns", "rows"].map((part) => $(".agents-" + part).querySelectorAll('[tabindex="0"]').length)`)).toEqual([1, 1, 1])
+      await get(`press(document.querySelectorAll(".agents-filters button")[3])`)
+      expect(await names()).toEqual(["lead the move", "remove v1"])
+      await get(`press($(".agents-filters button"))`)
+      await get(`press($(".agents-columns .agents-tokens button"))`)
+      expect(await get(`$(".agents-columns .agents-tokens").getAttribute("aria-sort")`)).toBe("descending")
+      expect((await names()).filter((name) => ["lead the move", "review-files", "write the notes"].includes(name))).toEqual(["review-files", "lead the move", "write the notes"])
+      await get(`$('[data-row="lead"]').focus()`)
+      await key("Escape")
+      await until(`!$(".agents-page") && $(".swarm").contains(document.activeElement) && $(".transcript")`)
+      expect(await get("mock.requests('session.interrupt').length")).toBe(0)
+      await show()
+      await get(`$('[data-row="api"]').focus()`)
+      await key("Enter")
+      await until(`!$(".agents-page") && start.app.session.viewing === "api" && $(".swarm")`)
+      // From one's page Esc goes back to it, the button too.
+      await show()
+      await get(`press($(".agents-close"))`)
+      await until(`!$(".agents-page") && $(".swarm")`)
+      expect(await get("start.app.session.viewing")).toBe("api")
+    })
+
     /** A button of the sidebar, by its label. */
     const icon = (label: string) => `$('.sidebar [aria-label="${label}"]')`
     /** A button of the sidebar, by its words. */
     const says = (words: string) => `[...document.querySelectorAll(".sidebar button")].find((b) => b.textContent.includes(${JSON.stringify(words)}))`
     /** One of the two at its bottom. */
     const way = (words: string) => `[...document.querySelectorAll(".side-ways button")].find((b) => b.textContent.includes(${JSON.stringify(words)}))`
-    const TITLES = `[...document.querySelectorAll(".side-list .thread:not([data-depth]) .thread-title")].map((e) => e.textContent)`
+    const TITLES = `[...document.querySelectorAll(".side-list .thread .thread-title")].map((e) => e.textContent)`
     const HEADS = `[...document.querySelectorAll(".side-section h2")].map((e) => e.textContent.trim())`
     /** Nothing has the keys that is not in sight. */
     const SEEN = `document.activeElement === document.body || (document.activeElement.getClientRects().length > 0 && getComputedStyle(document.activeElement).visibility === "visible")`
 
-    test("Create swarm puts the first words in the box, the caret after them, and sends nothing", async () => {
+    test("New swarm puts the first words in the box, the caret after them, and sends nothing", async () => {
       const { get, until } = await open("")
-      await get(`press(${says("Create swarm")})`)
+      await get(`press(${icon("New swarm")})`)
       const box = `$("textarea.composer-text:not(.composer-measure)")`
       await until(`document.activeElement === ${box}`)
       const words = "Use a swarm of agents to "
@@ -465,11 +619,35 @@ if (process.platform === "darwin") {
       const SWARMS = `$('.side-list[aria-label="Swarms"]')`
       await until(`${SWARMS}?.textContent.includes("${title}")`)
       expect((await get<string[]>(TITLES)).filter((one) => one === title)).toHaveLength(1)
-      expect(await get(`Boolean($(".side-card"))`)).toBe(false)
+      expect(await get(`Boolean($(".side-first"))`)).toBe(false)
       await get(`press(${icon("Show the swarms")})`)
       await until(`!${SWARMS}`)
       expect(await get(`${icon("Show the swarms")}.getAttribute("aria-expanded")`)).toBe("false")
       expect(await get<string[]>(TITLES)).not.toContain(title)
+    })
+
+    test("a thread's subagents have no rows on the left: its own says how many work, and stays the current one on their pages", async () => {
+      const { get, until } = await open("thread=swarm")
+      const row = `$('.side-list[aria-label="Swarms"] .thread')`
+      const works = await get<number>(`start.app.session.agents.filter((agent) => ["running", "waiting"].includes(agent.state)).length`)
+      expect(works).toBeGreaterThan(1)
+      await until(`${row}?.querySelector(".thread-agents")?.textContent === "${works} agents"`)
+      expect(await get<string[]>(`[...document.querySelectorAll(".sidebar .thread")].map((e) => e.textContent).filter((text) => text.includes("lead the move"))`)).toEqual([])
+      await get(`(start.app.session.view("lead"), 0)`)
+      await until(`start.app.session.viewing === "lead"`)
+      expect(await get(`${row}.getAttribute("aria-current")`)).toBe("true")
+      await get(`${row}.click()`)
+      await until(`start.app.session.viewing === undefined`)
+    })
+
+    test("the icons are whole pixels, so they are sharp on every screen", async () => {
+      const { get } = await open("")
+      const icons = await get<[number, number, number, string][]>(`[...document.querySelectorAll(".sidebar .icon")].map((icon) => { const { x, y, width } = icon.getBoundingClientRect(); return [x % 1, y % 1, width, icon.firstElementChild.getAttribute("d")] })`)
+      expect(icons.length).toBeGreaterThan(4)
+      for (const [x, y, width, path] of icons) {
+        expect([x, y, width]).toEqual([0, 0, 14])
+        expect(path).not.toContain(".")
+      }
     })
 
     test("the filter shows what needs the user, and Esc closes its menu and nothing else", async () => {
@@ -487,7 +665,7 @@ if (process.platform === "darwin") {
       expect(await get(`document.activeElement.textContent`)).toBe("Needs you")
       await get("document.activeElement.click()")
       await until(`$(".side-note")?.textContent === "Needs you"`)
-      const marks = await get<string[]>(`[...document.querySelectorAll('.side-list[aria-label="Threads"] .thread:not([data-depth])')].map((row) => row.dataset.mark)`)
+      const marks = await get<string[]>(`[...document.querySelectorAll('.side-list[aria-label="Threads"] .thread')].map((row) => row.dataset.mark)`)
       expect(marks.length).toBeGreaterThan(0)
       expect(marks.length).toBeLessThan(all.length)
       expect([...new Set(marks)]).toEqual(["needs"])

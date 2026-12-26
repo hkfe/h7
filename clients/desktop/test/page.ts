@@ -30,6 +30,7 @@ export class Happened {
   keyCode = 0
   detail = 0
   key = ""
+  code = ""
   relatedTarget: Element | null = null
   constructor(
     readonly type: string,

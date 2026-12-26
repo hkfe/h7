@@ -4,11 +4,10 @@
 
 import type { ChatsChangedMessage, SessionsChangedMessage } from "../connection/client"
 import type { Link } from "../connection/link"
-import type { Agent, BackendTag, Chat, SessionInfo } from "../protocol"
+import type { BackendTag, Chat, SessionInfo } from "../protocol"
 import { oneLine, revealed } from "../view/unseen"
 import type { Target } from "./session"
 import type { Swarms } from "./swarms"
-import { agentMark, endsOf, endsSay } from "./tasks"
 import { Watch } from "./watch"
 
 /** What a thread is called in lists: its name (a plugin's, for one it runs in the background), or its chat's title. */
@@ -22,11 +21,13 @@ export const chatTitle = (chat: Chat) => oneLine(chat.name || chat.title) || "(u
 /** What a chat or thread says of the coding agent it runs on; nothing for Claude Code. */
 export const backendName = ({ backend }: { backend?: BackendTag }) => oneLine(backend?.name ?? "")
 
+export const USUAL_AGENT = "Claude Code"
+
 /** The coding agent a thread runs on, Claude Code too; nothing where that is not sure: H7 0.5.0 says it of no thread, and another agent's model gives it away. */
 export const agentName = (info: { backend?: BackendTag; model?: string | null }) =>
-  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : "Claude Code")
+  backendName(info) || (/^(gpt|codex|gemini|o\d)/i.test(info.model ?? "") ? "" : USUAL_AGENT)
 
-/** What the mark before a thread's row says; a subagent's row uses the same. */
+/** What the mark before a thread's row says; a subagent's row, elsewhere, uses the same. */
 export type Mark = "needs" | "working" | "done" | "idle" | "failed" | "stopped" | "dormant"
 
 export interface ThreadRow {
@@ -75,10 +76,8 @@ export interface Side {
 /** One line of the sidebar's list. Its key is stable, so its element stays while what it says changes. */
 export type Line =
   | { kind: "group"; key: string; tone: Group["tone"]; label: string; count: number }
-  | { kind: "thread"; key: string; current: boolean; row: ThreadRow }
-  | { kind: "agent"; key: string; current: boolean; id: string; mark: Mark; title: string; note: string; since: number }
-  /** The finished subagents, folded into one line that shows or hides them. */
-  | { kind: "finished"; key: string; open: boolean; mark: Mark; title: string }
+  /** `agents`: how many subagents are at work in it, as far as the window knows: those of the thread shown. */
+  | { kind: "thread"; key: string; current: boolean; row: ThreadRow; agents: number }
   /** Under the archived chats: opens the list of every stored chat. */
   | { kind: "all"; key: string; title: string }
 
@@ -88,15 +87,9 @@ export interface Shown {
   sessionId?: string
   /** The thread or chat being opened: its row is the current one at once. */
   opening?: Target
-  agents: readonly Agent[]
-  /** The subagent whose page is shown. */
-  viewing?: string
-  /** Whether the finished subagents are unfolded. */
-  unfolded: boolean
+  /** How many of its subagents work or wait. */
+  agents: number
 }
-
-/** More finished subagents than this fold into one line. */
-const FINISHED = 3
 
 /** How many chats the home screen lists. */
 const RECENT = 4
@@ -116,10 +109,19 @@ function markOf(info: SessionInfo): Mark {
   return info.busy ? "working" : "idle"
 }
 
+/** What a thread asks, in words: the server's summary of a tool it has no words for is the tool's name and its raw input. */
+function asksOf(asks: string): string {
+  if (/^ExitPlanMode\b/.test(asks)) return "Plan to approve"
+  const [, server, tool] = /^([\w-]+):([\w.-]+)(?: \{.*)?$/.exec(asks) ?? []
+  if (server) return `Use ${server}: ${tool}`
+  const [, name] = /^(\w+) \{".*$/.exec(asks) ?? []
+  return name ? `Use ${name}` : revealed(asks)
+}
+
 function noteOf(info: SessionInfo, mark: Mark): string {
   switch (mark) {
     case "needs":
-      return info.asks ? `asks: ${revealed(info.asks)}` : "waiting on you"
+      return info.asks ? asksOf(info.asks) : "waiting on you"
     case "working":
       return revealed(info.action || info.background?.action || "thinking")
     case "failed":
@@ -232,47 +234,23 @@ export function archivedOf(sessions: readonly SessionInfo[], chats: readonly Cha
   }
 }
 
-function agentLine(agent: Agent, viewing: string | undefined): Line {
-  return {
-    kind: "agent",
-    key: `agent:${agent.id}`,
-    current: agent.id === viewing,
-    id: agent.id,
-    mark: agentMark(agent),
-    title: oneLine(agent.name),
-    note: revealed((agent.ended_at === undefined ? agent.action : agent.result) ?? ""),
-    since: agent.ended_at ?? agent.started_at,
-  }
-}
-
-/** The shown thread's subagents: the ones at work, then the finished ones, the latest first. */
-function agentLines({ agents, viewing, unfolded }: Shown): Line[] {
-  const live = (agent: Agent) => agent.state === "running" || agent.state === "waiting"
-  const working = agents.filter(live).sort((a, b) => a.n - b.n)
-  const finished = agents.filter((agent) => !live(agent)).sort((a, b) => (b.ended_at ?? 0) - (a.ended_at ?? 0) || b.n - a.n)
-  const lines = working.map((agent) => agentLine(agent, viewing))
-  if (finished.length <= FINISHED) return [...lines, ...finished.map((agent) => agentLine(agent, viewing))]
-  const ends = endsOf(finished)
-  lines.push({ kind: "finished", key: "finished", open: unfolded, mark: ends.failed > 0 ? "failed" : ends.done > 0 ? "done" : "stopped", title: endsSay(ends) })
-  // The one whose page is shown stays in sight.
-  const seen = unfolded ? finished : finished.filter((agent) => agent.id === viewing)
-  return [...lines, ...seen.map((agent) => agentLine(agent, viewing))]
-}
-
 /** The sidebar's list, line by line. */
 export function linesOf(groups: readonly Group[], shown: Shown): Line[] {
   const { opening } = shown
   const isCurrent = ({ key, target }: ThreadRow) =>
     opening
       ? opening.session_id === key || (opening.chat_id !== undefined && opening.chat_id === target.chat_id)
-      : key === shown.sessionId && shown.viewing === undefined
+      : key === shown.sessionId
   return groups.flatMap((group): Line[] => [
     { kind: "group", key: `group:${group.key}`, tone: group.tone, label: group.label, count: group.rows.length },
-    ...group.rows.flatMap((row): Line[] => [
-      { kind: "thread", key: `thread:${row.key}`, current: isCurrent(row), row },
+    ...group.rows.map((row): Line => ({
+      kind: "thread",
+      key: `thread:${row.key}`,
+      current: isCurrent(row),
+      row,
       // A dormant thread runs nothing: no subagents.
-      ...(row.key === shown.sessionId && row.mark !== "dormant" ? agentLines(opening ? { ...shown, viewing: undefined } : shown) : []),
-    ]),
+      agents: row.key === shown.sessionId && row.mark !== "dormant" ? shown.agents : 0,
+    })),
     ...(group.all === undefined ? [] : [{ kind: "all" as const, key: "all", title: `Show all ${group.all}` }]),
   ])
 }
@@ -304,7 +282,7 @@ export function since(time: number, now: number): string {
 /** When the times of `lines` are next worth writing again: each second only while one counts seconds. */
 export function nextTick(lines: readonly Line[], now: number): number {
   const young = lines.some((line) => {
-    const time = line.kind === "thread" ? line.row.since : line.kind === "agent" ? line.since : undefined
+    const time = line.kind === "thread" ? line.row.since : undefined
     return time !== undefined && now - time < 60_000
   })
   return young ? 1000 : 15_000

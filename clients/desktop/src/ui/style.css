@@ -1,24 +1,24 @@
 /* The page's style. In files: the content security policy allows no inline style.
    base.css has what is common to all, the window, the top bar and the foot;
-   lists.css the sidebar, the home screen and the chat list; chat.css the
-   transcript, its rows, Markdown and the cards; approve.css and question.css
+   lists.css the sidebar and the chat list; chat.css the transcript, its
+   rows, Markdown, the home screen and the cards; approve.css and question.css
    their answers; menu.css a button's menu. A later file has the last word.
 
    The classes the components and these files agree on; state goes in data attributes.
    window      .window[data-link][data-side=open|hidden] .scrim .main[data-inside] .start .gone
-   topbar      .topbar[data-inside] .side-open .title .path .back .slash .agent-state .topbar-end .waiting .hints
+   topbar      .topbar[data-inside][data-home] .side-open .title[data-renames](-name -field) .back .slash .agent-state .topbar-end .hints
                .segments[data-bar] .segment
-   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta .mode[data-inside] .own .meter
-   sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-card(.side-tiles) .side-none .side-list
-               .side-ways(.side-way .side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
+   foot        .foot .foot-problem (words, and a button) .say(.say-text .say-hint .say-end) .meta[data-mode] .mode .own .meter
+   sidebar     .sidebar .side-head(.side-icon .side-hide) .side-scroll > .side-section(h2 .side-note .side-back) .side-first .side-none .side-list
+               .side-ways(.side-count) .side-foot > .side-user(.side-avatar[data-link] .link-dot .side-name .side-link) .side-menu(.side-server .side-version)
                .group[data-tone] .group-name .group-count
-               .thread[data-mark][data-current][data-depth=sub][data-all] > .mark .thread-body(.thread-title .thread-note) .thread-time
-   home        .home .logo .problem .notice .recent(-n -title -folder -time)
+               .thread[data-mark][data-current][data-all] > .mark .thread-title .thread-agents .thread-time .thread-note
+   home        .home .logo .problem .notice .recent(-n -title -pin -folder -time)
    chats       .picker(-head -list -foot -filter -title -pin -folder -time) .picker-row[data-current]
-   transcript  .transcript (scrolls) .column (768px, in its middle) .blocks .block-place .below
+   transcript  .transcript (scrolls) .column (--column in base.css, in its middle) .blocks .block-place .below
    rows        .block .items[data-in=batch] .user .context .answer .thought .notice[data-level] .worked
                .tool[data-kind][data-state=running|waiting|done|failed|interrupted]
-                 > .mark .verb .target .leader .said .result .chevron[data-open][data-none]
+                 > .mark .verb .target .said .result .chevron[data-open][data-none]
                .body[data-kind=diff|lines] .row[data-sign=add|del] > .row-n .row-sign .row-text .row-over; .more; [data-tone] on a Bit
    markdown    .md, plain elements in it, .code[data-kind] for a CodeBit, .code-block, .task
    cards       .card(-head -title -from -count -asked -body -more -part -name -what -about -cut -question) .escape
@@ -29,9 +29,9 @@
    menu        .menu-root .menu[data-side=below] .menu-item > .menu-label .menu-note; .mode-said
     writing     ./write.css says its own
    over it     .tell .panel .float .context-menu .lacks and more: see daily.css
-   agents      ./swarm.css says its own
+   agents      ./swarm.css says its own, the sidebar and the page
    plugins     ./plugins.css says its own
-   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .icon (the sidebar's), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
+   anywhere    .said (only for a screen reader), .mark[data-mark], .key (a key's name), .icon (in squares), .side-icon (its button), .backend (the coding agent, but for Claude Code), .button, .button-row (a <button> that looks like a row), .quiet (dim words) */
 
 @import "./tokens.css";
 @import "./fonts.css";

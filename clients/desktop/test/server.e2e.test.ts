@@ -673,7 +673,7 @@ staged("the model and the effort are chosen from the models plugin's list, and e
   await show(other, id)
   await pickModel(app)
   await until(() => list(app)?.title === "model", "the models")
-  expect(list(app)!.ids).toEqual(expect.arrayContaining(["default", "opus", "sonnet"]))
+  expect(list(app)!.ids).toEqual(expect.arrayContaining(["opus", "sonnet"]))
   // Only the window that asked has it.
   expect(list(other)).toBeUndefined()
 

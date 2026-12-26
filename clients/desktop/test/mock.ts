@@ -110,12 +110,12 @@ export const COMMANDS: readonly Command[] = [
   { name: "claude:model", description: "Set the AI model for Claude Code", source: "claude", runs: true, sends: "model" },
 ]
 
-/** What the models plugin offers for a Claude thread, as h7-server 0.5 mounts it. */
+/** What the models plugin offers for a Claude thread: `older` ones come last. */
 const MODELS: Choice[] = [
-  { id: "default", about: "The agent's own default" },
   { id: "opus", about: "The most capable, for complex work" },
   { id: "sonnet", about: "Fast and capable, for everyday tasks" },
   { id: "haiku", about: "The fastest, for quick answers" },
+  { id: "claude-opus-5-5", about: "Opus 5.5, for complex work", older: true },
 ]
 const EFFORTS: Choice[] = [
   { id: "default", about: "What the CLI picks for the model" },
@@ -136,6 +136,7 @@ const MODES: Choice[] = [
 interface Choice {
   id: string
   about: string
+  older?: boolean
 }
 
 /** The list the models plugin has open in one window. */
@@ -143,7 +144,7 @@ interface Pick {
   session_id: string
   title: "model" | "effort" | "permission mode"
   choices: Choice[]
-  current: string
+  current: string | undefined
   selected: string
 }
 
@@ -1082,9 +1083,9 @@ export class MockServer {
     } else if (m.name === "model") {
       if (args === "") {
         const { session_id, model } = thread.info
-        // A full id is none of the list's: then `default` is marked, as in the plugin.
-        const at = MODELS.find((choice) => choice.id === model)?.id ?? "default"
-        this.openPick(c, { session_id, title: "model", choices: MODELS, current: at, selected: at })
+        // A full id is the row of its alias, as in the plugin; with none in use the first is chosen, and no row is marked.
+        const at = (MODELS.find((choice) => choice.id === model) ?? MODELS.find((choice) => model?.includes(choice.id)))?.id
+        this.openPick(c, { session_id, title: "model", choices: MODELS, current: at, selected: at ?? MODELS[0]!.id })
       } else this.play(thread.info.session_id, { kind: "status", model: args.split(" ")[0], mode: thread.info.mode, busy: thread.info.busy })
     } else if (m.name === "tag") act("toast", args === "" ? "no tags" : args.startsWith("-") ? `untagged ${args.slice(1)}` : `tagged ${args}`)
     else if (m.name === "group") act("toast", args === "" ? "grouped by default" : `grouped ${args}`)
@@ -1434,7 +1435,14 @@ function pickTree(pick: Pick): ViewNode {
     const parts = [text(`${i + 1}.`, "t3"), text(id, current ? "accent" : "t1", { bold: current }), text(about, "t3")]
     return { t: "Row", p: { gap: 1 }, c: current ? [...parts, text("(current)", "accent")] : parts }
   }
-  const list: ViewNode = { t: "List", p: { items: pick.choices.map(({ id }) => ({ id })), selected: pick.selected }, c: pick.choices.map(row) }
+  const items = pick.choices.map(({ id }): object => ({ id }))
+  const rows = pick.choices.map(row)
+  const older = pick.choices.findIndex((choice) => choice.older)
+  if (older >= 0) {
+    items.splice(older, 0, { id: "#older", heading: true })
+    rows.splice(older, 0, text("Older", "t3"))
+  }
+  const list: ViewNode = { t: "List", p: { items, selected: pick.selected }, c: rows }
   return { t: "Column", p: {}, c: [text(pick.title, "t2"), list] }
 }
 

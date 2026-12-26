@@ -1,4 +1,4 @@
-/* The transcript, its rows, Markdown and the cards. The class names are listed in style.css. */
+/* The transcript, its rows, Markdown, the home screen and the cards. The class names are listed in style.css. */
 
 .transcript {
   position: relative;
@@ -11,26 +11,40 @@
 }
 
 .column {
-  max-width: calc(768px + 2 * 24px);
+  max-width: calc(var(--column) + 2 * var(--side));
   margin: 0 auto;
-  padding: 24px 24px 16px;
+  padding: 8px var(--side);
   font-size: var(--text-base);
-  line-height: 24px;
+  line-height: 22px;
 }
 
 /* A gap, not margins: the heights are measured with it (transcript.tsx, heights.ts). */
 .blocks {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .block-place {
   min-width: 0;
 }
 
+/* A turn stands apart from the one before it: in the block, so it is measured with it. */
+.block[data-kind="user"] {
+  padding-top: 10px;
+}
+
+/* Prose keeps to lines of about 80 characters; tools, code, tables and diffs have the whole width. */
+.user-text,
+.thought-text,
+.notice,
+.brief p,
+.md > :not(.table, .code-block, .copy-box) {
+  max-width: var(--measure);
+}
+
 .worked {
-  margin-top: 14px;
+  margin-top: 8px;
   padding-left: 24px;
   color: var(--color-t2);
   font-size: var(--text-xs);
@@ -42,7 +56,7 @@
 .below {
   display: flex;
   position: sticky;
-  bottom: 12px;
+  bottom: 8px;
   align-items: flex-end;
   justify-content: center;
   height: 0;
@@ -50,10 +64,10 @@
 
 .below button {
   flex: none;
-  height: 28px;
+  height: 26px;
   padding: 0 12px;
   border: 1px solid var(--color-t4);
-  border-radius: 14px;
+  border-radius: var(--radius-sm);
   background: var(--color-raised);
   font-size: var(--text-xs);
 }
@@ -71,7 +85,7 @@
 /* Rows */
 
 .user {
-  padding: 10px 16px 10px 22px;
+  padding: 6px 12px 6px 22px;
   border-left: 2px solid var(--color-accent);
   background: var(--color-band);
   color: var(--color-band-text);
@@ -84,7 +98,7 @@
 }
 
 .user .more {
-  margin: 4px 0 0;
+  margin: 2px 0 0;
 }
 
 .context {
@@ -152,7 +166,7 @@
 .tool {
   display: flex;
   align-items: center;
-  height: 26px;
+  height: 24px;
   border-radius: var(--radius-sm);
   font: var(--text-sm) / 18px var(--font-mono);
   font-variant-ligatures: none;
@@ -219,10 +233,6 @@
   text-overflow: ellipsis;
 }
 
-.tool:is([data-state="running"], [data-state="waiting"]) .leader {
-  visibility: hidden;
-}
-
 .result {
   flex: none;
   max-width: 50%;
@@ -231,6 +241,11 @@
   font-size: var(--text-xs);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
+  margin-left: 12px;
+}
+
+.result:empty {
+  margin-left: 0;
 }
 
 .tool[data-state="waiting"] .result {
@@ -251,6 +266,7 @@
 }
 
 .chevron {
+  display: flex;
   flex: none;
   margin-left: 8px;
   /* A sign: it needs 3:1. */
@@ -271,8 +287,8 @@
 }
 
 .body {
-  margin: 2px 0 4px 24px;
-  font: var(--text-sm) / 22px var(--font-mono);
+  margin: 0 0 4px 24px;
+  font: var(--text-sm) / 20px var(--font-mono);
   font-variant-ligatures: none;
   tab-size: 4;
 }
@@ -283,7 +299,7 @@
 
 .row {
   display: flex;
-  min-height: 22px;
+  min-height: 20px;
 }
 
 .row-n {
@@ -350,7 +366,7 @@
 
 .more {
   width: fit-content;
-  margin: 2px 0 4px 24px;
+  margin: 0 0 4px 24px;
   color: var(--color-t2);
   font-size: var(--text-xs);
   line-height: 20px;
@@ -363,8 +379,8 @@
 /* A subagent's task, first in its transcript */
 
 .brief {
-  margin-bottom: 14px;
-  padding: 12px 16px 14px 22px;
+  margin-bottom: 10px;
+  padding: 8px 12px 8px 22px;
   border-left: 2px solid var(--color-agent);
   background: var(--color-raised);
 }
@@ -388,7 +404,7 @@
 .md > * + *,
 .md blockquote > * + *,
 .md li > * + * {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .md strong,
@@ -408,7 +424,7 @@
 }
 
 .md > * + :is(h1, h2, h3, h4, h5, h6) {
-  margin-top: 20px;
+  margin-top: 16px;
 }
 
 .md :is(ul, ol) {
@@ -417,7 +433,7 @@
 
 .md li + li,
 .md li > :is(ul, ol) {
-  margin-top: 4px;
+  margin-top: 2px;
 }
 
 .md li::marker {
@@ -470,7 +486,7 @@
 }
 
 .md :is(th, td) {
-  padding: 6px 12px;
+  padding: 4px 10px;
   border: 1px solid var(--color-hair);
   text-align: left;
   vertical-align: top;
@@ -483,7 +499,7 @@
 }
 
 .code-block {
-  padding: 10px 14px;
+  padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--color-raised);
   font: var(--text-sm) / 20px var(--font-mono);
@@ -534,7 +550,7 @@
 .task > .mark {
   position: absolute;
   left: -20px;
-  height: 24px;
+  height: 22px;
   color: var(--color-t2);
 }
 
@@ -548,6 +564,129 @@
 
 .md .task > .mark + * {
   margin-top: 0;
+}
+
+/* Home. It and the box to write in stand in the middle together. */
+
+.home {
+  flex: 0 1 auto;
+  width: 100%;
+  max-width: calc(var(--column) + 2 * var(--side));
+  min-height: 0;
+  margin: auto auto 0;
+  padding: 16px var(--side) 8px;
+  overflow: hidden auto;
+}
+
+.home,
+.home ~ :is(.foot, .picker) {
+  --column: 720px;
+}
+
+.home ~ .foot {
+  margin-block: 0 auto;
+}
+
+.home > .logo {
+  /* Its squares begin where the text in the rows does. */
+  margin-left: 14px;
+}
+
+.problem {
+  margin-top: 12px;
+  padding: 0 14px;
+  color: var(--color-err);
+  font-size: var(--text-base);
+  line-height: 24px;
+  overflow-wrap: anywhere;
+}
+
+/* What the server said with no thread to say it in. */
+.home > .notice {
+  margin-top: 8px;
+  padding: 0 14px;
+}
+
+.recent {
+  margin-top: 20px;
+}
+
+.recent header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 2px;
+  padding: 0 14px 4px;
+}
+
+.recent header h2 {
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.recent header span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.recent .button-row {
+  height: 28px;
+  padding: 0 14px;
+  font-size: var(--text-base);
+  white-space: nowrap;
+}
+
+.recent-n {
+  flex: none;
+  width: 20px;
+  color: var(--color-t2);
+  font: var(--text-xs) / 1 var(--font-mono);
+}
+
+.recent-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-title + .backend,
+.recent-pin,
+.recent-folder {
+  margin-left: 10px;
+}
+
+.recent-pin,
+.recent-folder,
+.recent-time {
+  flex: none;
+  color: var(--color-t2);
+  font-size: var(--text-xs);
+}
+
+.recent-pin {
+  color: var(--color-look);
+}
+
+.recent-time {
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 520px) {
+  .recent header span {
+    display: none;
+  }
+}
+
+/* The title keeps some room beside an agent's name. */
+@media (max-width: 380px) {
+  .backend ~ .recent-folder {
+    display: none;
+  }
 }
 
 /* Cards */
@@ -567,7 +706,7 @@
   display: flex;
   flex: none;
   gap: 16px;
-  padding: 12px 18px 10px;
+  padding: 8px 14px 4px;
 }
 
 .card-title {
@@ -578,7 +717,7 @@
 /* All of what is asked is there: a long one scrolls. */
 .card-body {
   max-height: 40vh;
-  padding: 0 16px;
+  padding: 0 14px;
   overflow: hidden auto;
 }
 
@@ -588,18 +727,15 @@
 }
 
 .card-name {
-  padding: 0 2px 4px;
+  padding: 0;
   font-size: var(--text-xs);
 }
 
 /* Left to right whatever its letters are: a command must read in the order it runs. */
 .card-what {
-  padding: 12px 14px;
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
   color: var(--color-t0);
   direction: ltr;
-  font: var(--text-base) / 22px var(--font-mono);
+  font: var(--text-base) / 20px var(--font-mono);
   font-variant-ligatures: none;
   overflow-wrap: anywhere;
   unicode-bidi: bidi-override;
@@ -623,14 +759,13 @@
 
 /* The words are Claude's: they say what it means to do, not what will run. */
 .card-about {
-  margin-top: 8px;
-  padding: 0 2px;
+  margin-top: 4px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .card-cut {
-  margin-top: 8px;
+  margin-top: 4px;
   color: var(--color-look);
 }
 

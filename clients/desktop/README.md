@@ -74,24 +74,38 @@ Windows and Linux a click does nothing.
 The sidebar has the threads the server holds, each in one place: a thread or
 chat in which this app has seen subagents is under "Swarms", the others are
 under "Threads", what waits for you first. The filter there shows all of
-them, those that need you, or this folder's. "Create swarm" opens a new
-thread with the first words of its message in the box, and sends nothing. At
-the bottom, "In progress" lists the threads at work and "Archived" the latest
-50 stored chats that are not open in H7; both open in the place of the
-threads, and `esc` or their head goes back. H7 has no archive of its own: no
-chat is moved. Your name at the bottom is this computer's account's and stays
-in the window; it opens a menu with the server's version, the state of the
-connection and the keys. The button at the top right hides the sidebar, also
-for the next start; the button in the top bar or `ctrl+b` brings it back.
+them, those that need you, or this folder's. The row of the open thread says
+how many of its agents are at work (`6 agents`); they are listed on the
+right. The plus beside "Swarms", on a new machine "Start a swarm", opens a
+new thread with the first words of its message in the box, and sends
+nothing. At the bottom, "In progress" lists the threads at work and
+"Archived" the latest 50 stored chats that are not open in H7; both open in
+the place of the threads, and `esc` or their head goes back. H7 has no
+archive of its own: no chat is moved. Your name at the bottom is this
+computer's account's and stays in the window; it opens a menu with the
+server's version, the state of the connection and the keys. The button at
+the top right hides the sidebar, also for the next start; the button in the
+top bar or `ctrl+b` brings it back.
+
+A press on the thread's title in the top bar, or Enter on it, makes it a field:
+Enter or leaving it renames the chat, `esc` does not (`src/state/rename.ts`). It
+is `/rename` of the chats plugin; a name that was not kept is told, and the
+words are back in the field.
 
 A thread or chat on another coding agent than Claude Code has that agent's
 name beside its title there. An open thread's agent stands under the message
 box, Claude Code too.
 
-While a thread's subagents work, a sidebar on the right lists them, each under
-the one that started it, with what it does and how it went; the agents of a
-workflow are there too. A press shows one's page in the chat's place, and
-"Main agent" is the way back. Many finished ones fold into one line. In a
+While a thread's subagents work, a sidebar on the right lists them, the agents
+of a workflow too: those that need you, that work, that failed since your last
+message and that are finished, each with its tokens and its time. One that
+works is under the one that started it, whose row counts them all (`4 of 9`);
+with more than eight at work the swarms are closed and each has one line. The
+numbers at the top are those of the sections under them. A
+press shows one's page in the chat's place, and "Main agent" is the way back.
+The button with two corners shows all of them as a table in the chat's place, to
+filter and to sort by a column; `esc` or its close button goes back, and from
+an agent opened there `esc` goes back to the table, as it was left. In a
 window narrower than 1,100 pixels (830 while the left sidebar is hidden) it
 opens over the chat, with the button "Agents" in the top bar, which also
 brings it back once it was closed.
@@ -109,7 +123,7 @@ brings it back once it was closed.
 | `cmd+n`, elsewhere `ctrl+shift+n` | the home screen, to start a new thread |
 | `alt+1` to `alt+4`, on macOS with `cmd` too | on the home screen, a recent chat, while nothing is written |
 | `esc` | in "In progress" and "Archived": back to the threads |
-| `esc`, `[`, `]` | in a subagent: back (to the tasks, if it was opened there), the one before, the one after |
+| `esc`, `[`, `]` | in a subagent: back (to the tasks or the table of all agents, if it was opened there), the one before, the one after |
 | arrows, `enter` | among the agents on the right: move, close and open a swarm, show one |
 | `ctrl+a` | the code or the output the keys are in; again, the whole chat |
 | `ctrl+c` | copy what is selected |
@@ -224,7 +238,8 @@ are in no box, the 20 newest stay. An edit of a queued message is not kept.
 [CONTRIBUTING.md](../../CONTRIBUTING.md#dependency-rules).
 
 The model's button in the box opens the models plugin's own list, first the
-models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). Only a
+models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). It opens
+on the one the thread runs on, which has a tick. Only a
 thread has models to list, so on the home screen it starts the thread first. The
 button runs `/model`, and so does `/model` alone in the text box. The other
 views of H7's own plugins that show here are in `src/state/surfaces.ts`, and
