@@ -161,15 +161,17 @@ class SafetyTest(unittest.TestCase):
         self.assertTrue(blocks(self.tf, "resource", "azurerm_subnet_network_security_group_association"))
         self.assertEqual(blocks(self.tf, "resource", "azurerm_network_security_rule"), {})
 
-    def test_vm_uses_system_identity_and_premium_data_disk(self):
+    def test_vm_uses_system_identity_and_standard_ssd_data_disk(self):
         vm = blocks(self.tf, "resource", "azurerm_linux_virtual_machine")["box"]
         self.assertRegex(vm, r'type\s*=\s*"SystemAssigned"')
         disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
-        self.assertRegex(disk, r'storage_account_type\s*=\s*"Premium_LRS"')
+        # Standard SSD, changed in place (vm.tf). The OS disk stays Premium.
+        self.assertRegex(disk, r'storage_account_type\s*=\s*"StandardSSD_LRS"')
+        self.assertRegex(vm, r'storage_account_type\s*=\s*"Premium_LRS"')
         self.assertTrue(blocks(self.tf, "resource", "azurerm_virtual_machine_data_disk_attachment"))
 
     def test_data_disk_is_512_gb_and_grows_in_place(self):
-        # 512 GB is a P20. The disk size comes from the variable, so raising
+        # 512 GB is an E20. The disk size comes from the variable, so raising
         # it is an in-place update; prevent_destroy refuses a replace.
         disk = blocks(self.tf, "resource", "azurerm_managed_disk")["data"]
         self.assertRegex(disk, r"disk_size_gb\s*=\s*var\.data_disk_size_gb")
