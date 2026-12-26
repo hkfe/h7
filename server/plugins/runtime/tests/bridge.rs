@@ -361,7 +361,11 @@ fn a_declared_services_events_are_subscribed_once_and_fire_their_signals() {
     let (n, stops): (String, i64) = vm
         .run(Entry::Event, |lua| lua.load("return N, STOPS").eval())
         .unwrap();
-    assert_eq!((n.as_str(), stops), ("git", 1), "each event fired its own signal once");
+    assert_eq!(
+        (n.as_str(), stops),
+        ("git", 1),
+        "each event fired its own signal once"
+    );
 }
 
 fn bytes_item(lua: &mlua::Lua, b: &[u8]) -> mlua::Result<mlua::MultiValue> {
@@ -394,8 +398,7 @@ fn get_service_without_a_colon_or_with_a_non_string_name_is_a_bad_argument() {
     let (mut vm, _rx) = vm_with(&[], vec![("UI", echo_local())]);
     let err = vm
         .run(Entry::Event, |lua| {
-            lua.load("return h7.GetService('UI')")
-                .eval::<mlua::Value>()
+            lua.load("return h7.GetService('UI')").eval::<mlua::Value>()
         })
         .unwrap_err();
     assert!(
@@ -457,7 +460,7 @@ fn a_call_in_a_vm_without_the_bridge_state_posts_nothing() {
         future::install(lua)
     })
     .unwrap();
-    let info = h7_services_api::rt::method("plugins", "list").unwrap();
+    let info = h7_services_api::registry::method("plugins", "list").unwrap();
     let err = vm
         .run(Entry::Event, |lua| {
             bridge::Bridge.call(lua, info, Vec::new(), bytes_item)
