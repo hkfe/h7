@@ -209,6 +209,56 @@ async fn a_chat_reopened_from_history_has_its_agents_todos_and_context() {
     assert!(line.contains("45k context"), "{line}");
 }
 
+// Every subagent of a chat read from its file came after its last message,
+// as if each had just ended: the app listed old failures as new ones.
+#[tokio::test]
+async fn a_reopened_chats_agents_are_where_they_ended() {
+    let server = Server::start();
+    let dir = server.temp.path().join("old");
+    fs::create_dir_all(&dir).unwrap();
+    let project = server.claude_dir().join("projects").join(project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let said = |minute: u32, text: &str| {
+        json!({"type":"user","timestamp":format!("2026-01-01T10:{minute:02}:00.000Z"),
+               "message":{"role":"user","content":text},"cwd":dir,"sessionId":"chat-1"})
+    };
+    let started = |minute: u32, id: &str| {
+        json!({"type":"assistant","timestamp":format!("2026-01-01T10:{minute:02}:00.000Z"),
+               "sessionId":"chat-1","message":{"role":"assistant","content":[
+            {"type":"tool_use","id":id,"name":"Task",
+             "input":{"description":id,"subagent_type":"general-purpose","prompt":"go"}}]}})
+    };
+    let failed = |minute: u32, id: &str| {
+        json!({"type":"user","timestamp":format!("2026-01-01T10:{minute:02}:00.000Z"),
+               "sessionId":"chat-1","message":{"role":"user","content":[
+            {"type":"tool_result","tool_use_id":id,"content":"no","is_error":true}]}})
+    };
+    let lines = [
+        said(0, "first"),
+        started(1, "early"),
+        started(2, "late"),
+        failed(3, "early"),
+        said(4, "second"),
+        failed(5, "late"),
+    ];
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    fs::write(project.join("chat-1.jsonl"), text.join("\n")).unwrap();
+
+    let mut client = server.client().await;
+    let opened = client
+        .request(json!({"type":"session.open","chat_id":"chat-1","cwd":dir}))
+        .await
+        .unwrap();
+    let order: Vec<&str> = (opened["transcript"].as_array().unwrap().iter())
+        .filter_map(|e| match e["kind"].as_str() {
+            Some("user") => e["text"].as_str(),
+            Some("agent") => e["agent"]["id"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(order, ["first", "early", "second", "late"]);
+}
+
 // Reopened, a chat said its background subagents had failed, just now: it
 // did not read Claude Code's notes of how they ended.
 #[tokio::test]

@@ -4788,17 +4788,29 @@ fn folder(session: Option<&Session>) -> PathBuf {
 }
 
 /// The log a session starts from: its stored chat, and the subagents and
-/// todos it had, as live ones are kept. Empty for a dormant session.
+/// todos it had, as live ones are kept: each subagent before the first
+/// message sent after it ended. Empty for a dormant session.
 fn stored_log(session: &Session) -> Vec<Event> {
     let cwd = session.status().cwd;
-    let mut log: Vec<Event> = (session.history().iter())
-        .filter_map(|event| events::convert(event, &cwd))
-        .collect();
-    log.extend(session.agents().iter().map(|agent| {
+    let shown = |agent: &h7_core::Agent| {
         events::fit(Event::Agent {
             agent: events::agent(agent),
         })
-    }));
+    };
+    let mut agents = session.agents();
+    let mut log = Vec::new();
+    for (time, event) in session.history_timed() {
+        let Some(event) = events::convert(&event, &cwd) else {
+            continue;
+        };
+        if let (Event::User { .. }, Some(now)) = (&event, time) {
+            let ended = |a: &h7_core::Agent| a.ended_at.is_some_and(|at| at <= now);
+            log.extend(agents.iter().filter(|a| ended(a)).map(shown));
+            agents.retain(|a| !ended(a));
+        }
+        log.push(event);
+    }
+    log.extend(agents.iter().map(shown));
     let todos = session.todos();
     if !todos.is_empty() {
         log.push(events::fit(Event::Todos {
