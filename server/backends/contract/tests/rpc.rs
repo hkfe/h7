@@ -38,17 +38,7 @@ fn requests_notifications_and_responses_are_told_apart() {
 }
 
 #[test]
-fn junk_is_refused() {
-    assert_eq!(parse("not json"), Err(RpcParseError::NotJson));
-    assert_eq!(parse(r#"{"params":{}}"#), Err(RpcParseError::Shape));
-    assert_eq!(
-        parse(r#"{"id":{"x":1},"result":1}"#),
-        Err(RpcParseError::Shape)
-    );
-}
-
-#[test]
-fn replies_and_keys() {
+fn replies_are_written_in_json_rpc_form() {
     let reply: Value = serde_json::from_str(&response(
         &RpcId::Num(9),
         json!({"decision":"decline"}),
@@ -62,6 +52,10 @@ fn replies_and_keys() {
         error,
         json!({"jsonrpc": "2.0", "id": "x", "error": {"code": -32601, "message": "no"}})
     );
+}
+
+#[test]
+fn keys_tell_number_ids_from_string_ids() {
     assert_eq!(key("codex", &RpcId::Num(7)), "codex-n7");
     assert_eq!(key("acp", &RpcId::Str("7".into())), "acp-s7");
 }
@@ -114,9 +108,28 @@ fn an_error_reply_keeps_its_data() {
 }
 
 #[test]
-fn a_reply_needs_a_result_or_an_error() {
-    assert_eq!(parse(r#"{"id":5}"#), Err(RpcParseError::Shape));
-    assert_eq!(parse(r#"{"id":5,"foo":1}"#), Err(RpcParseError::Shape));
+fn lines_that_are_no_json_rpc_message_are_refused() {
+    let cases = [
+        ("not json", RpcParseError::NotJson),
+        // No id, no method.
+        (r#"{"params":{}}"#, RpcParseError::Shape),
+        // An id that is neither a number nor a string.
+        (r#"{"id":{"x":1},"result":1}"#, RpcParseError::Shape),
+        // A reply needs a result or an error.
+        (r#"{"id":5}"#, RpcParseError::Shape),
+        (r#"{"id":5,"foo":1}"#, RpcParseError::Shape),
+        // A method must be a string.
+        (r#"{"id":1,"method":5}"#, RpcParseError::Shape),
+        (r#"{"id":1,"method":5,"result":1}"#, RpcParseError::Shape),
+        (r#"{"method":null}"#, RpcParseError::Shape),
+    ];
+    for (line, error) in cases {
+        assert_eq!(parse(line), Err(error), "{line}");
+    }
+}
+
+#[test]
+fn a_null_result_is_a_result_and_a_null_error_is_none() {
     // A null result is a result; a null error is no error.
     assert_eq!(
         parse(r#"{"id":5,"result":null}"#).unwrap(),
@@ -132,14 +145,4 @@ fn a_reply_needs_a_result_or_an_error() {
             result: Ok(json!(1))
         }
     );
-}
-
-#[test]
-fn a_method_that_is_not_a_string_is_refused() {
-    assert_eq!(parse(r#"{"id":1,"method":5}"#), Err(RpcParseError::Shape));
-    assert_eq!(
-        parse(r#"{"id":1,"method":5,"result":1}"#),
-        Err(RpcParseError::Shape)
-    );
-    assert_eq!(parse(r#"{"method":null}"#), Err(RpcParseError::Shape));
 }

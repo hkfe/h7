@@ -1,0 +1,62 @@
+#:schema ./schema.json
+# Which backends and models exist (from each backend.toml, spec 11) and
+# one-shot helper completions (0.5 Model.Complete; Plan 9's helper queue).
+[service]
+name = "Backends"
+key = "backends"
+version = "1.0.0"
+doc = "Backends, their models, and helper completions."
+
+[types.ModelInfo]
+doc = "A model a backend offers."
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, context = { n = 4, type = "u64" }, max_output = { n = 5, type = "u64" }, efforts = { n = 6, type = "list<string>" }, default_effort = { n = 7, type = "string?" }, images = { n = 8, type = "bool" }, default = { n = 9, type = "bool" }, hidden = { n = 10, type = "bool" }, price_input_per_mtok = { n = 11, type = "f64?" }, price_output_per_mtok = { n = 12, type = "f64?" } }
+
+[types.ModeInfo]
+doc = "A mode a backend offers."
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, description = { n = 3, type = "string" }, bypass = { n = 4, type = "bool" } }
+
+[types.BackendInfo]
+doc = "A backend: kind is cli or api; subagents is none, opaque or mirrored."
+fields = { id = { n = 1, type = "string" }, name = { n = 2, type = "string" }, kind = { n = 3, type = "string" }, fork = { n = 4, type = "bool" }, resume = { n = 5, type = "bool" }, subagents = { n = 6, type = "string" }, images = { n = 7, type = "bool" }, steer = { n = 8, type = "bool" }, models = { n = 9, type = "list<ModelInfo>" }, modes = { n = 10, type = "list<ModeInfo>" }, install_hint = { n = 11, type = "string" } }
+
+[calls.list]
+doc = "Every backend."
+returns = { backends = { n = 1, type = "list<BackendInfo>" } }
+requires = { tool = "backends:read" }
+
+[calls.get]
+doc = "One backend."
+args = { id = { n = 1, type = "string" } }
+returns = { backend = { n = 1, type = "BackendInfo?" } }
+requires = { tool = "backends:read" }
+
+[calls.model_label]
+doc = "A model's display name (its id when unknown)."
+args = { backend = { n = 1, type = "string" }, model = { n = 2, type = "string" } }
+returns = { label = { n = 1, type = "string" } }
+requires = { tool = "backends:read" }
+
+[calls.complete]
+doc = "One helper completion, queued behind the helper limit (spec 10.1)."
+returns = { text = { n = 1, type = "string" }, input_tokens = { n = 2, type = "u64" }, output_tokens = { n = 3, type = "u64" } }
+requires = { tool = "backends:complete", tokens = true }
+errors = ["h7/backends_unknown", "h7/backends_no_helper"]
+
+[calls.complete.args]
+backend = { n = 1, type = "string?" }
+model = { n = 2, type = "string?" }
+system = { n = 3, type = "string?" }
+prompt = { n = 4, type = "string" }
+max_tokens = { n = 5, type = "u32?" }
+
+[errors.backends_unknown]
+doc = "No backend has this id."
+message = "no backend {id}"
+next = "list backends with backends.list"
+fields = { id = { n = 1, type = "string" } }
+
+[errors.backends_no_helper]
+doc = "Helper completions are not available."
+message = "helper completions are not available: {why}"
+next = "set up an API backend account for helpers"
+fields = { why = { n = 1, type = "string" } }

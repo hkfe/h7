@@ -10,8 +10,11 @@ publish = false
 [dependencies]
 bytes.workspace = true
 h7-kernel = { path = "../kernel" }
+h7-store = { path = "../store" }
 prost.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
 
 [features]
 # Fakes and contract suites for tests: `testing::fake_entry_source()`.
