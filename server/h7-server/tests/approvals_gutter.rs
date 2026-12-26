@@ -35,7 +35,7 @@ async fn read_until(
                 return Some(message);
             }
             let line = message.to_string();
-            seen.push(line[..line.len().min(300)].to_string());
+            seen.push(line.chars().take(300).collect::<String>());
         }
         None
     })

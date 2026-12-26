@@ -118,7 +118,7 @@ fn error(
 ) -> mlua::Result<Table> {
     let made = h7_lua::error::plugin_h7error(lua, plugin, code, vars.clone())?;
     let empty = serde_json::Map::new();
-    let details = match &made.details {
+    let details = match made.details.as_deref() {
         Some(serde_json::Value::Object(map)) => map,
         _ => &empty,
     };

@@ -1,0 +1,15 @@
+#:schema ./schema.json
+# The answer to a Prompt node (spec 9.3), sent by the gateway's prompt
+# desk to the prompt's owner. The owner appends tree.prompt_closed for
+# the first reply and ignores the rest (spec 2.6).
+[service]
+name = "Prompt"
+key = "prompt"
+version = "1.0.0"
+doc = "Answers to prompts, sent to the actor that asked."
+
+[calls.reply]
+doc = "The first answer to a prompt, or that it timed out."
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
+returns = {}
+requires = { tool = "prompt:reply", isolation = "I0" }

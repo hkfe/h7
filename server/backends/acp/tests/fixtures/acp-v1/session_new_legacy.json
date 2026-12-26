@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s1","models":{"currentModelId":"fast","availableModels":[{"modelId":"fast","name":"Fast","description":"Quick answers"},{"modelId":"deep","name":"Deep"}]},"modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask","description":"Asks first"},{"id":"code","name":"Code"}]}}}
