@@ -513,3 +513,65 @@ UI:Segment({
     drawn(&mut client, "counter/all#w", |t| t == "on t3").await;
     drawn(&mut client, "counter/held#w", |t| t == "held 3").await;
 }
+
+// A key in a plugin's view that fails says so in the window: in silence it
+// looks like a dead key.
+#[tokio::test]
+async fn a_key_that_fails_in_a_float_is_told() {
+    let server = Server::start_prepared(&[], |home| {
+        rows_plugin(
+            home,
+            "broken",
+            "[commands.broken]\ndescription = \"x\"\n",
+            r#"
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local float = UI:Float({
+	Id = "it",
+	Keys = {
+		x = {
+			Desc = "fail",
+			Run = function(_win)
+				error("no")
+			end,
+		},
+	},
+	Render = function()
+		return UI.Text({ Text = "press x" })
+	end,
+})
+Input:Command({
+	Name = "broken",
+	Description = "x",
+	Run = function(inv)
+		float:Open(inv.Window)
+	end,
+})
+"#,
+        );
+        let manifest = home.join("scripts/broken/plugin.toml");
+        let text = fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("[services]\n", "[services]\ninput = \"^2.0\"\n");
+        fs::write(manifest, text).unwrap();
+    });
+    let mut client = Client::connect(&server.endpoint).await;
+    client.hello_v8(declaration()).await.unwrap();
+    let here = server.temp.path().join("here");
+    fs::create_dir_all(&here).unwrap();
+    let run = json!({"type":"command.run","cwd":here,"name":"broken","args":""});
+    client.request(run).await.unwrap();
+    let mounted = view_until(&mut client, "broken/it#w", |m| m["type"] == "view.mount").await;
+    let press = json!({"type":"view.event","view":mounted["view"],"node":[],"event":"key",
+                       "value":"x","rev":mounted["rev"]});
+    client.request(press).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let message = (client.next_within(left).await).expect("a notice in time");
+        if message["piece"]["kind"] == "notice" {
+            let text = message["piece"]["text"].as_str().unwrap();
+            assert_eq!(text, "broken hit an error (details in server.log)");
+            break;
+        }
+    }
+}

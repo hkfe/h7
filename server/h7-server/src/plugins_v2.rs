@@ -1273,7 +1273,7 @@ impl Inner {
                 .spawn(move || match wait(ran) {
                     Err(Waited::Fault(fault)) => {
                         if let Some(me) = weak.upgrade() {
-                            me.fault(&owner, &vm, &fault);
+                            me.press_failed(&owner, &vm, &fault, window);
                         }
                     }
                     Ok(false) => {
@@ -1290,6 +1290,22 @@ impl Inner {
             ports::toast(&hub, Some(window), None, text, Level::Info);
         }
         Ok(shown)
+    }
+
+    /// What the user did in a float of `plugin` in `window` ended with
+    /// `fault`: acted on as any fault, and told in the window, as for a
+    /// command (a key that failed in silence looks dead). Not again when
+    /// Log:Fail showed it, or the notice that the plugin is off now.
+    fn press_failed(&self, plugin: &str, vm: &VmHandle, fault: &Fault, window: u64) {
+        let shown = self.log.was_failing(plugin, &fault.to_string());
+        let verdict = self.fault(plugin, vm, fault);
+        if shown || matches!(verdict, Verdict::Off(_) | Verdict::Ignored) {
+            return;
+        }
+        if let Some(hub) = self.hub.upgrade() {
+            let text = format!("{plugin} hit an error (details in server.log)");
+            ports::toast(&hub, Some(window), None, text, Level::Warn);
+        }
     }
 
     /// Runs `plugin`'s own action bound to `key` in `window`, if it binds

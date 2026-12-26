@@ -1200,7 +1200,11 @@ pub fn float_event(
         .collect::<Vec<_>>()
         .join(".");
     let kind = kind.to_string();
-    vm.run_as(Entry::Event, &format!("float:{key}"), move |lua| {
+    let entry = match kind.as_str() {
+        "key" => Entry::Key,
+        _ => Entry::Event,
+    };
+    vm.run_as(entry, &format!("float:{key}"), move |lua| {
         let Some(floats) = lua.named_registry_value::<Option<Table>>(FLOATS)? else {
             return Ok(true);
         };
