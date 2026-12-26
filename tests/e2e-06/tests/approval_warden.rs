@@ -6,22 +6,21 @@
 //! the answer goes back through the contract's JSON-RPC encoder. The fake's
 //! log and stdout then show whether the decision took effect.
 //!
-//! TODO(PENDING 'approval through WardenGate/PromptBook'): once Plan 4 Task
-//! 12 (`WardenGate`) and Plan 8 Task 6 (statetree `PromptBook`) merge, put
-//! the approval through `WardenGate` and the prompt through `PromptBook`,
-//! and drop the test-local `decide()`.
+//! TODO: once Plan 4 Task 12 (`WardenGate`) and Plan 8 Task 6 (statetree
+//! `PromptBook`) merge, put the approval through `WardenGate` and the
+//! prompt through `PromptBook`, and drop the test-local `decide()`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use h7_backend_acp::{AcpParser, map};
 use h7_backend_codex::{CodexParser, Prompt};
 use h7_backend_contract::rpc::{self, RpcId};
 use h7_backend_contract::{BackendEvent, EventBody, Lines, StreamParser, TurnStatus};
-use h7_e2e::{Home, fake_claude, require};
+use h7_e2e::{Home, fake_claude};
 use h7_warden::{
     BudgetCaps, BudgetKey, BudgetLevel, Budgets, Charge, Jail, JailError, MemoryBudgets, Refusal,
     SecretName, SecretValue, Vault,
@@ -30,13 +29,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines as ReadLines};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-const SCENARIO: &str = "approval-warden";
 /// Tool calls one chat may make.
 const CAP: u64 = 2;
 /// The test's clock (unix ms): budgets never see the wall clock.
 const NOW_MS: u64 = 1_000;
-/// How long the fake gets for each line.
-const LINE_WAIT: Duration = Duration::from_secs(30);
 
 // ---- the test-local Warden ----
 
@@ -197,9 +193,10 @@ impl Codex {
 
     /// The fake's next line, parsed and fed to the parser.
     async fn read(&mut self) -> (Value, Vec<BackendEvent>) {
-        let line = tokio::time::timeout(LINE_WAIT, self.stdout.next_line())
+        let line = self
+            .stdout
+            .next_line()
             .await
-            .expect("the fake went quiet")
             .unwrap()
             .expect("the fake closed its stdout");
         let value: Value = serde_json::from_str(&line).unwrap();
@@ -288,10 +285,7 @@ impl Codex {
     /// Closes stdin and waits for the fake to exit.
     async fn close(mut self) -> (Vec<Value>, Vec<String>) {
         drop(self.stdin);
-        let status = tokio::time::timeout(LINE_WAIT, self.child.wait())
-            .await
-            .expect("the fake did not exit")
-            .unwrap();
+        let status = self.child.wait().await.unwrap();
         assert!(status.success(), "{status:?}");
         while let Ok(Some(line)) = self.stdout.next_line().await {
             self.told.push(serde_json::from_str(&line).unwrap());
@@ -367,7 +361,7 @@ async fn codex_in(chat: &Path, home: &Home, bin: &Path) -> Codex {
 
 #[tokio::test]
 async fn an_allowed_command_runs_and_completes_the_turn() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, _) = folders(&home);
     let warden = Warden::new(&chat);
@@ -391,7 +385,7 @@ async fn an_allowed_command_runs_and_completes_the_turn() {
 
 #[tokio::test]
 async fn a_command_outside_the_jail_is_declined_and_ends_its_item_as_declined() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, outside) = folders(&home);
     // Jailed elsewhere: the command's folder (the chat's) is outside.
@@ -424,7 +418,7 @@ async fn a_command_outside_the_jail_is_declined_and_ends_its_item_as_declined() 
 
 #[tokio::test]
 async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, outside) = folders(&home);
     let warden = Warden::new(&chat);
@@ -466,7 +460,7 @@ async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
 
 #[tokio::test]
 async fn a_patch_that_climbs_out_with_dot_dots_is_refused() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, outside) = folders(&home);
     let warden = Warden::new(&chat);
@@ -487,7 +481,7 @@ async fn a_patch_that_climbs_out_with_dot_dots_is_refused() {
 
 #[tokio::test]
 async fn the_third_tool_call_is_refused_by_the_budget() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, _) = folders(&home);
     let warden = Warden::new(&chat);
@@ -540,7 +534,7 @@ fn write_vault(home: &Home, name: &str, value: &str) -> PathBuf {
 
 #[tokio::test]
 async fn a_vault_secret_reaches_the_process_and_no_event_or_record() {
-    let bin = require!(SCENARIO, fake_claude());
+    let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, _) = folders(&home);
     let secret = fresh_secret();
@@ -597,10 +591,10 @@ async fn a_vault_secret_reaches_the_process_and_no_event_or_record() {
 
 // ---- the ACP fixture through AcpParser and map::pick_option ----
 
-fn acp_fixture() -> Result<String, String> {
+fn acp_fixture() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../server/backends/acp/tests/fixtures/acp-v1/turn.jsonl");
-    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 /// Replays the ACP fixture; each permission request is decided by
@@ -645,11 +639,11 @@ fn acp_replay(
 
 #[test]
 fn the_acp_fixture_is_allowed_and_denied_by_the_same_decide() {
-    let text = require!(SCENARIO, acp_fixture().map_err(h7_e2e::Skip));
-    if !text.contains("session/request_permission") {
-        h7_e2e::skip(SCENARIO, "the ACP fixture has no permission request");
-        return;
-    }
+    let text = acp_fixture();
+    assert!(
+        text.contains("session/request_permission"),
+        "the ACP fixture has no permission request"
+    );
     let home = Home::new().unwrap();
     let (chat, _) = folders(&home);
 
