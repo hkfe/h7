@@ -5,16 +5,17 @@
 //! and meets each block's limits in turn, so the effective limits are
 //! never wider than any earlier level, whoever wrote the block.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use biscuit_auth::builder::{boolean, date, fact, int, string};
 use biscuit_auth::builder_ext::{AuthorizerExt, BuilderExt};
 use biscuit_auth::error;
+use biscuit_auth::limits::BinaryOpKind;
 use biscuit_auth::{
     Algorithm, Authorizer, AuthorizerBuilder, AuthorizerLimits, Biscuit, BlockBuilder,
-    DeserializationLimits,
+    DeserializationLimits, PrivateKey, UnverifiedBiscuit,
 };
 
 use crate::limits::{level_code, level_from_code};
@@ -310,7 +311,9 @@ pub fn verify(
         .and_then(|id| issuers.by_id(id))
         .ok_or(GrantError::Untrusted)?
         .fingerprint();
-    let now = secs_to_time(now_secs)?;
+    // A clock past what the platform's time type holds is past every
+    // expiry `Limits::validate` lets through.
+    let now = secs_to_time(now_secs).map_err(|_| GrantError::Expired)?;
     // One authorizer for the whole check, with a time limit that a loaded
     // machine does not hit (Biscuit's default is 1 ms in total).
     let mut authorizer = AuthorizerBuilder::new()
@@ -367,7 +370,7 @@ fn read_authority(a: &mut Authorizer) -> Result<Limits, GrantError> {
     let wall: Vec<(i64,)> = a.query("data($v) <- wall_budget_ms($v)").map_err(tok)?;
     let concurrency: Vec<(i64,)> = a.query("data($v) <- concurrency($v)").map_err(tok)?;
     let isolation: Vec<(i64,)> = a.query("data($v) <- isolation($v)").map_err(tok)?;
-    let expiry: Vec<(SystemTime,)> = a.query("data($v) <- expiry($v)").map_err(tok)?;
+    let expiry: Vec<(UnixSecs,)> = a.query("data($v) <- expiry($v)").map_err(tok)?;
 
     let tools = if tools.iter().any(|(t,)| t == ALL_TOOLS) {
         Tools::All
@@ -403,7 +406,7 @@ fn read_authority(a: &mut Authorizer) -> Result<Limits, GrantError> {
             })
             .transpose()?,
         isolation,
-        expires_at: time_to_secs(one(expiry, "expiry")?.0)?,
+        expires_at: one(expiry, "expiry")?.0.0,
     };
     limits.validate()?;
     Ok(limits)
@@ -416,13 +419,108 @@ fn parse(bytes: &[u8], issuers: &TrustedIssuers) -> Result<Biscuit, GrantError> 
     limits.max_token_size = MAX_GRANT_BYTES;
     limits.max_blocks = MAX_BLOCKS;
     limits.allow_attenuations_with_external_signatures = false;
-    Biscuit::from_with_limits(bytes, issuers, &limits).map_err(|e| match e {
+    limits.attenuations.allowed_binary_ops = Some(attenuation_ops());
+    let token = Biscuit::from_with_limits(bytes, issuers, &limits).map_err(|e| match e {
         error::Token::Format(error::Format::UnknownPublicKey) => GrantError::Untrusted,
+        error::Token::Format(error::Format::Signature(_))
+            if !authority_signed_by_trusted(bytes, issuers) =>
+        {
+            GrantError::Untrusted
+        }
         error::Token::Format(error::Format::TokenLimit(
             error::TokenLimit::TokenTooLarge | error::TokenLimit::TooManyBlocks,
         )) => GrantError::TooLarge,
         other => tok(other),
-    })
+    })?;
+    // Some container fields sit outside the signatures (the next key's
+    // algorithm number is one: Biscuit reads an unknown number as
+    // Ed25519), so a changed token could verify to the same limits with
+    // other bytes and another grant_ref. Only the canonical encoding of
+    // what was verified is accepted.
+    if token.to_vec().map_err(tok)? != bytes {
+        return Err(GrantError::Invalid(
+            "the token is not in canonical form".into(),
+        ));
+    }
+    Ok(token)
+}
+
+/// Whether the authority block alone verifies under the trusted key its
+/// root key id names. That id sits outside the signatures, so a forger
+/// copies a trusted one (and two keys can share an id): a token whose
+/// authority block no trusted key signed is `Untrusted`, while a broken
+/// signature after a good authority block is a tampered chain,
+/// `Invalid`. Biscuit checks the whole chain at once, so this checks a
+/// copy cut to the authority block with a throwaway proof: if the
+/// authority signature holds, only the proof fails, which is a
+/// different error from the one an unrelated key gets.
+fn authority_signed_by_trusted(bytes: &[u8], issuers: &TrustedIssuers) -> bool {
+    let Ok(token) = UnverifiedBiscuit::from(bytes) else {
+        return false;
+    };
+    let Some(root) = token
+        .root_key_id()
+        .and_then(|id| issuers.by_id(id))
+        .and_then(|key| biscuit_public(key).ok())
+    else {
+        return false;
+    };
+    let decoy = PrivateKey::new();
+    let Ok(probe) = Biscuit::builder().build(&decoy) else {
+        return false;
+    };
+    let mut head = token.container().clone();
+    head.blocks.clear();
+    head.proof = probe.container().proof.clone();
+    match (head.verify(&root), head.verify(&decoy.public())) {
+        (Ok(()), _) => true,
+        (Err(with_root), Err(with_decoy)) => with_root != with_decoy,
+        (Err(_), Ok(())) => false,
+    }
+}
+
+/// The operators a block after the authority may use. Biscuit charges
+/// one step per operator, so an operator whose work grows with its
+/// input lets a hostile block (anyone holding a grant can append one)
+/// make a single verify cost seconds and gigabytes inside the step
+/// limit: `.matches()` compiles and runs a regex the block names, and
+/// string `+` keeps every intermediate string. H7's own blocks use
+/// neither, so both are refused; every other operator is a bounded step.
+/// The set lists what is allowed, so an operator a later Biscuit adds
+/// stays refused until it is looked at.
+fn attenuation_ops() -> HashSet<BinaryOpKind> {
+    use BinaryOpKind as B;
+    [
+        B::LessThan,
+        B::GreaterThan,
+        B::LessOrEqual,
+        B::GreaterOrEqual,
+        B::Equal,
+        B::NotEqual,
+        B::HeterogeneousEqual,
+        B::HeterogeneousNotEqual,
+        B::Contains,
+        B::Prefix,
+        B::Suffix,
+        B::Sub,
+        B::Mul,
+        B::Div,
+        B::And,
+        B::Or,
+        B::LazyAnd,
+        B::LazyOr,
+        B::Intersection,
+        B::Union,
+        B::BitwiseAnd,
+        B::BitwiseOr,
+        B::BitwiseXor,
+        B::All,
+        B::Any,
+        B::Get,
+        B::TryOr,
+    ]
+    .into_iter()
+    .collect()
 }
 
 /// Datalog limits for verifying a grant. The fact, iteration and step
@@ -470,10 +568,21 @@ fn secs_to_time(secs: u64) -> Result<SystemTime, GrantError> {
         .ok_or(GrantError::BadLimits(LimitsError::TooLarge("expires_at")))
 }
 
-fn time_to_secs(t: SystemTime) -> Result<u64, GrantError> {
-    t.duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .map_err(|_| GrantError::Invalid("expiry before 1970".into()))
+/// A Biscuit date read as Unix seconds. Biscuit's own `SystemTime`
+/// conversion adds the seconds to `UNIX_EPOCH` unchecked and panics on a
+/// date the platform cannot hold (over i64 seconds on Linux, about
+/// 30,000 years on Windows); `Limits::validate` refuses one too large.
+struct UnixSecs(u64);
+
+impl TryFrom<biscuit_auth::builder::Term> for UnixSecs {
+    type Error = error::Token;
+
+    fn try_from(term: biscuit_auth::builder::Term) -> Result<UnixSecs, error::Token> {
+        match term {
+            biscuit_auth::builder::Term::Date(secs) => Ok(UnixSecs(secs)),
+            _ => Err(error::Token::ConversionError("expected a date".into())),
+        }
+    }
 }
 
 fn to_i64(n: u64) -> i64 {
