@@ -101,7 +101,7 @@ jobs:
             if ! bash -c "$2"; then echo "$1" >> "$RUNNER_TEMP/failed"; fi
             echo "::endgroup::"
           }
-          # The commands are quoted on purpose: step runs them in its own bash.
+          # The command expands $RUNNER_TEMP in its own bash.
           # shellcheck disable=SC2016
           step "fields.lock" \
             'cargo run -q -p h7-services-gen -- --schema server/services/schema --lock server/services/schema/fields.lock --out "$RUNNER_TEMP/schema-out" --write-lock'
