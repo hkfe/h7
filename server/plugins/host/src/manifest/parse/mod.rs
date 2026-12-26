@@ -6,7 +6,7 @@ use toml::Value;
 
 use crate::manifest::doc::Doc;
 use crate::manifest::problem::{Level, Problem};
-use crate::manifest::{H7Req, Load, Manifest, Permissions, RESERVED};
+use crate::manifest::{H7Req, Load, Manifest, Permissions, RESERVED, Runs};
 
 /// A key path, from string slices.
 macro_rules! path {
@@ -135,6 +135,7 @@ fn finish(manifest: Option<Manifest>, problems: Vec<Problem>) -> Result<Manifest
 fn blank(name: String) -> Manifest {
     Manifest {
         schema: 1,
+        runs: Runs::Home,
         name,
         version: semver::Version::new(0, 0, 0),
         description: String::new(),

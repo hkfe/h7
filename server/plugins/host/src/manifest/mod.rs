@@ -84,6 +84,8 @@ pub struct Manifest {
     /// 1 for an old manifest (or none), 2 for the v1 plugin API, 3 for
     /// plugin system v2.
     pub schema: u32,
+    /// Schema 3: where the plugin runs (spec 12); only home is meaningful in 0.6.0.
+    pub runs: Runs,
     pub name: String,
     pub version: semver::Version,
     pub description: String,
@@ -119,6 +121,24 @@ pub struct Manifest {
     pub events: BTreeMap<String, EventDecl>,
     /// Problems that do not stop the plugin (warnings and notes).
     pub warnings: Vec<Problem>,
+}
+
+/// Where a plugin runs (`runs`, spec 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Runs {
+    #[default]
+    Home,
+    WithThread,
+}
+
+impl Runs {
+    /// The manifest spelling: `"home"` or `"with-thread"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Runs::Home => "home",
+            Runs::WithThread => "with-thread",
+        }
+    }
 }
 
 /// What H7 the plugin needs.

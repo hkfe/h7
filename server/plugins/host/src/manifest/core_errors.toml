@@ -220,3 +220,8 @@ help = "Fix what the problem names: no globals but h7, no unused variables."
 level = "warn"
 message = "A dependency's exports have no type here: it is not installed, its plugin.toml or src/exports.luau cannot be read, that file holds more than types or leaves a bracket, string or comment open, or its type names clash with another dependency's."
 help = "Ask the dependency's author to add `export type Exports` in src/exports.luau, with types only."
+
+[runs_parked]
+level = "warn"
+message = "runs = \"with-thread\" is not built yet: the plugin runs at home"
+help = "Remove runs, or keep it: the plugin works the same in 0.6.0."

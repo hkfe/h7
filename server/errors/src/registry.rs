@@ -1084,6 +1084,28 @@ pub const BUILTIN: &[ErrorSpec] = &[
         next: "update H7, or use another service",
         doc: "The schema declares the service, but this H7 build does not serve it yet.",
     },
+    // The plugin host's manifest codes (h7_plugins_host::manifest).
+    ErrorSpec {
+        code: Code::new("h7/runs_parked"),
+        title: "runs = \"with-thread\" is not built yet: the plugin runs at home",
+        next: "remove runs, or keep it: the plugin works the same in 0.6.0",
+        doc: "The manifest asks to run the plugin with each thread; 0.6.0 runs every plugin at \
+              home, so the key changes nothing yet.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/manifest_invalid"),
+        title: "A plugin's plugin.toml is not valid, so the plugin is not loaded",
+        next: "fix the key the problem names; h7 plugin check <folder> lists every problem",
+        doc: "The plugin's manifest has an error (an unknown key, a wrong type or a bad value), \
+              so H7 does not load the plugin.",
+    },
+    ErrorSpec {
+        code: Code::new("h7/needs_migrate"),
+        title: "A plugin is plugin API v1 code, which this H7 does not load",
+        next: "this H7 loads plugin API v2 only; port the plugin to schema = 3",
+        doc: "The plugin's manifest is schema 1 or 2 (plugin API v1); H7 loads only schema 3 \
+              plugins.",
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

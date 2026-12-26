@@ -12,10 +12,13 @@ use super::services::{self, Param};
 use super::v2::{QUOTA_DEFAULT, QUOTA_MAX, commands, errors, header, relations, settings};
 use super::{blank, check_name};
 use crate::manifest::hosts::{normalize_host, parse_size};
-use crate::manifest::{Exports, KeyDecl, Manifest, Service, Storage, Store, StoreType, ToolDecl};
+use crate::manifest::{
+    Exports, KeyDecl, Manifest, Runs, Service, Storage, Store, StoreType, ToolDecl,
+};
 
 const TOP: &[&str] = &[
     "schema",
+    "runs",
     "name",
     "version",
     "description",
@@ -159,6 +162,20 @@ pub(super) fn v3(ck: &mut Ck<'_>) -> Option<Manifest> {
     m.schema = 3;
     m.h7.api = semver::VersionReq::parse("^2").unwrap_or(semver::VersionReq::STAR);
     header(ck, t, &mut m);
+    if let Some(v) = t.get("runs") {
+        match v.as_str() {
+            Some("home") => m.runs = Runs::Home,
+            Some("with-thread") => {
+                m.runs = Runs::WithThread;
+                ck.warn(
+                    "runs_parked",
+                    path!["runs"],
+                    "runs = \"with-thread\" is not built yet: the plugin runs at home",
+                );
+            }
+            _ => ck.bad(path!["runs"], "runs is \"home\" or \"with-thread\""),
+        }
+    }
     m.categories = ck.strings(t, &[], "categories", false).unwrap_or_default();
     if let Some(h7) = ck.table(t, &[], "h7") {
         let at = path!["h7"];
