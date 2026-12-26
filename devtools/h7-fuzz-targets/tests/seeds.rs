@@ -1,4 +1,8 @@
 //! Build the starting corpus from the same fixtures as the server tests.
+//!
+//! Nightly only: the fuzz suite of .github/workflows/nightly-tests.yml runs
+//! `cargo test -p h7-fuzz-targets --tests -- --ignored` before it
+//! fuzzes, and the deep suite runs them with every other ignored test.
 
 use std::fs;
 use std::io;
@@ -33,6 +37,7 @@ fn seed_and_replay(
 }
 
 #[test]
+#[ignore = "nightly"]
 fn claude_fixtures() -> io::Result<()> {
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../server/h7-claude/tests/fixtures");
@@ -60,6 +65,7 @@ fn claude_fixtures() -> io::Result<()> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn saved_rules() -> io::Result<()> {
     // Include requests below the floor and a saved rule no approval could make.
     let examples = [
@@ -115,6 +121,7 @@ enum Input {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn scrub_cases() -> Result<(), Box<dyn std::error::Error>> {
     let cases: Cases = toml::from_str(include_str!(
         "../../../server/h7-lua/tests/scrub/cases.toml"
@@ -128,6 +135,7 @@ fn scrub_cases() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+#[ignore = "nightly"]
 fn backend_contract() -> io::Result<()> {
     use targets::contract;
     let stream: &[u8] = b"hi\r\nS\nthere\nm model\nsub text\nf failed\ne\n\xff\xfe\nlast";
