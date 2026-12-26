@@ -1356,12 +1356,15 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "governor",
+ "h7-identity",
  "h7-kernel",
  "h7-statetree",
  "prost",
+ "serde",
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
 ]
 
 [[package]]

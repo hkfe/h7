@@ -97,7 +97,11 @@ fn clients_toml_loads_and_a_missing_file_pairs_nobody() {
     let hex = k.public().to_hex();
     let text = format!(
         "{}\n[websocket]\norigins = [\"https://app.example\"]\n",
-        row("tui-1", &hex, "tools = [\"gateway:attach\", \"prompt:answer\"]")
+        row(
+            "tui-1",
+            &hex,
+            "tools = [\"gateway:attach\", \"prompt:answer\"]"
+        )
     );
     let adm = ClientAdmission::load(&write(dir.path(), &text)).unwrap();
     assert!(adm.admit(&a(CLIENT), &k.public()));
@@ -111,7 +115,10 @@ fn clients_toml_loads_and_a_missing_file_pairs_nobody() {
         }],
         "isolation defaults to I1"
     );
-    assert!(adm.check_origin(None).is_ok(), "native clients send no Origin");
+    assert!(
+        adm.check_origin(None).is_ok(),
+        "native clients send no Origin"
+    );
     assert!(adm.check_origin(Some("https://app.example")).is_ok());
     assert_eq!(
         adm.check_origin(Some("https://evil.example"))
@@ -145,7 +152,10 @@ fn tools_and_isolation_come_from_the_row() {
     let adm = ClientAdmission::load(&write(dir.path(), &text)).unwrap();
     let got = adm.paired();
     assert_eq!(got.len(), 3);
-    assert_eq!((got[0].tools.clone(), got[0].isolation), (Tools::All, Level::I0));
+    assert_eq!(
+        (got[0].tools.clone(), got[0].isolation),
+        (Tools::All, Level::I0)
+    );
     assert_eq!(got[1].key, k2.public(), "upper-case hex is accepted");
     assert_eq!(
         (got[1].tools.clone(), got[1].isolation),
