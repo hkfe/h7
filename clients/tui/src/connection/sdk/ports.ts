@@ -2,7 +2,7 @@
 // node and plugin services once their schemas are merged). Until then
 // every call says it is not bound, so nothing pretends to work.
 
-import type { H7Client } from "@h7/sdk"
+import type { H7Client } from "@h7/client"
 
 import { ServerError } from "../port"
 import type { Ports } from "./types"

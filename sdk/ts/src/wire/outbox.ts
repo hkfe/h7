@@ -147,6 +147,32 @@ export class Outbox {
     }
   }
 
+  /**
+   * Drops every queued or in-flight envelope whose id or cause (hex) is in
+   * `ids`, so a reset does not resend it. For envelopes that belong to a
+   * connection that ended: a stream_open, its cancel and its chunks.
+   */
+  withdraw(ids: ReadonlySet<string>): void {
+    if (ids.size === 0) return
+    const gone = (env: Envelope) => ids.has(idHex(env.id)) || (env.cause !== undefined && ids.has(idHex(env.cause)))
+    for (const [key, lane] of this.lanes) {
+      const before = lane.inflight.length + waitingLen(lane)
+      lane.inflight = lane.inflight.filter((f) => {
+        if (!gone(f.env)) return true
+        this.index.delete(f.id)
+        return false
+      })
+      lane.waiting = lane.waiting.slice(lane.head).filter((env) => {
+        if (!gone(env)) return true
+        this.index.delete(idHex(env.id))
+        return false
+      })
+      lane.head = 0
+      this.count -= before - (lane.inflight.length + lane.waiting.length)
+      if (isEmpty(lane) && lane.pausedUntil === undefined) this.lanes.delete(key)
+    }
+  }
+
   /** When the oldest written and unacked envelope was written; rewound ones do not count. */
   oldestUnackedAt(): number | undefined {
     let oldest: number | undefined
