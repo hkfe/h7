@@ -1,0 +1,21 @@
+[package]
+name = "h7-svc-activity"
+description = "The activity service: Discord Rich Presence through h7-discord."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-discord = { path = "../../../h7-discord" }
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+prost.workspace = true
+
+[dev-dependencies]
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

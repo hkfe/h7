@@ -23,6 +23,8 @@ members = [
     "server/wire-chaos",
     "server/services/gen",
     "server/services/gen/sample",
+    "server/services/impl/activity",
+    "server/services/impl/notify",
     "server/server-06",
     "server/statetree",
     "server/store",
