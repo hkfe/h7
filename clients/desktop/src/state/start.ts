@@ -46,7 +46,10 @@ export class Start {
     })
     const old = this.app
     // The new app opens the thread as after a drop.
-    if (old) app.session.takeOver(old.session)
+    if (old) {
+      app.session.takeOver(old.session)
+      app.asks.takeOver(old.asks)
+    }
     old?.link.close()
     this.app = app
     this.trying = false

@@ -289,10 +289,10 @@ async fn refused(seen: &mut Seen) -> (u64, String, String) {
 #[tokio::test]
 async fn a_request_held_for_a_yes_lets_others_by_and_goes_after_it() {
     let (links, id, mut far, _seen, mut shown) = asking().await;
-    links.send(id, &ask(2), Reach::Later);
-    links.send(id, &auto(3), Reach::Later);
-    links.send(id, &ask(4), Reach::Later);
-    links.send(id, &ask(5), Reach::Later);
+    links.send(id, &ask(2), Reach::Page);
+    links.send(id, &auto(3), Reach::Page);
+    links.send(id, &ask(4), Reach::Page);
+    links.send(id, &ask(5), Reach::Page);
     let yes = asked(&mut shown).await;
     for n in [2, 4, 5] {
         assert_eq!(far.line().await.unwrap()["id"], n);
@@ -324,12 +324,12 @@ async fn an_approval_an_answer_and_a_mode_go_through_on_an_open_thread() {
                "decision":decision})
     };
     // Too soon after it came up, then allowed without a dialog.
-    links.send(id, &approve(2, "r1", "allow").to_string(), Reach::Later);
+    links.send(id, &approve(2, "r1", "allow").to_string(), Reach::Page);
     assert_eq!(refused(&mut seen).await.1, "forbidden");
     let guard = Duration::from_millis(1050);
     tokio::time::sleep(guard).await;
     let allow = approve(3, "r1", "allow");
-    links.send(id, &allow.to_string(), Reach::Later);
+    links.send(id, &allow.to_string(), Reach::Page);
     assert_eq!(far.line().await.unwrap(), allow);
     let gone = json!({"kind":"approval_resolved"});
     ask_user(&mut far, &mut seen, gone.clone(), "r1").await;
@@ -338,7 +338,7 @@ async fn an_approval_an_answer_and_a_mode_go_through_on_an_open_thread() {
     tokio::time::sleep(guard).await;
     let answer = json!({"id":4,"type":"session.answer","session_id":"s","request_id":"r2",
                         "answers":{"Which?":"Red"}});
-    links.send(id, &answer.to_string(), Reach::Later);
+    links.send(id, &answer.to_string(), Reach::Page);
     assert_eq!(far.line().await.unwrap(), answer);
     ask_user(&mut far, &mut seen, gone.clone(), "r2").await;
 
@@ -347,7 +347,7 @@ async fn an_approval_an_answer_and_a_mode_go_through_on_an_open_thread() {
     tokio::time::sleep(guard).await;
     let mut always = approve(5, "r3", "always");
     always["scope"] = "folder".into();
-    links.send(id, &always.to_string(), Reach::Later);
+    links.send(id, &always.to_string(), Reach::Page);
     asked(&mut shown).await.send(YES).unwrap();
     assert_eq!(far.line().await.unwrap(), always);
     ask_user(&mut far, &mut seen, gone.clone(), "r3").await;
@@ -357,14 +357,14 @@ async fn an_approval_an_answer_and_a_mode_go_through_on_an_open_thread() {
     tokio::time::sleep(guard).await;
     always["request_id"] = "r4".into();
     always["id"] = 6.into();
-    links.send(id, &always.to_string(), Reach::Later);
+    links.send(id, &always.to_string(), Reach::Page);
     let yes = asked(&mut shown).await;
     ask_user(&mut far, &mut seen, gone, "r4").await;
     yes.send(YES).unwrap();
     let (n, code, _) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (6, "forbidden"));
 
-    links.send(id, &auto(7), Reach::Later);
+    links.send(id, &auto(7), Reach::Page);
     let Some(Shown::Confirm(question, yes)) = timeout(WAIT, shown.recv()).await.unwrap() else {
         panic!("no question");
     };
@@ -376,31 +376,31 @@ async fn an_approval_an_answer_and_a_mode_go_through_on_an_open_thread() {
 #[tokio::test]
 async fn a_no_or_no_answer_is_declined_and_frees_the_id() {
     let (links, id, mut far, mut seen, mut shown) = asking().await;
-    links.send(id, &auto(3), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
     asked(&mut shown).await.send(Answer::No).unwrap();
     let (n, code, why) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (3, "forbidden"));
     assert!(why.starts_with("declined"), "{why}");
 
-    links.send(id, &auto(3), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
     drop(asked(&mut shown).await);
     let (n, _, why) = refused(&mut seen).await;
     assert!(n == 3 && why.starts_with("declined"), "{why}");
 
-    links.send(id, &ask(3), Reach::Later);
+    links.send(id, &ask(3), Reach::Page);
     assert_eq!(far.line().await.unwrap()["type"], "sessions.list");
 }
 
 #[tokio::test]
 async fn a_yes_as_the_box_comes_up_sends_nothing() {
     let (links, id, mut far, mut seen, mut shown) = asking().await;
-    links.send(id, &auto(3), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
     let soon = Answer::Yes(GUARD - Duration::from_millis(1));
     asked(&mut shown).await.send(soon).unwrap();
     let (n, code, why) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (3, "forbidden"));
     assert!(why.contains("less than a second"), "{why}");
-    links.send(id, &auto(4), Reach::Later);
+    links.send(id, &auto(4), Reach::Page);
     asked(&mut shown).await.send(YES).unwrap();
     assert_eq!(far.line().await.unwrap()["id"], 4);
 }
@@ -409,12 +409,12 @@ async fn a_yes_as_the_box_comes_up_sends_nothing() {
 async fn after_noes_in_a_row_no_dialog_comes_up_for_a_while() {
     let (links, id, _far, mut seen, mut shown) = asking().await;
     for n in 2..4 {
-        links.send(id, &auto(n), Reach::Later);
+        links.send(id, &auto(n), Reach::Page);
         asked(&mut shown).await.send(Answer::No).unwrap();
         assert_eq!(refused(&mut seen).await.0, n);
     }
     for n in 4..50 {
-        links.send(id, &auto(n), Reach::Later);
+        links.send(id, &auto(n), Reach::Page);
         let (refused, code, _) = refused(&mut seen).await;
         assert_eq!((refused, code.as_str()), (n, "busy"));
         assert!(links.pick_folder().await.is_err());
@@ -422,7 +422,7 @@ async fn after_noes_in_a_row_no_dialog_comes_up_for_a_while() {
     assert!(shown.try_recv().is_err());
     // Not for good.
     tokio::time::sleep(PAUSE).await;
-    links.send(id, &auto(50), Reach::Later);
+    links.send(id, &auto(50), Reach::Page);
     asked(&mut shown).await;
 }
 
@@ -456,9 +456,9 @@ fn the_pause_grows_with_each_no_and_ends_with_a_yes() {
 async fn one_box_shows_at_a_time_whatever_the_link() {
     let (links, id, mut far, mut seen, mut shown) = asking().await;
     let (other, _far, mut seen_other) = opened(&links).await;
-    links.send(id, &auto(3), Reach::Later);
-    links.send(id, &auto(4), Reach::Later);
-    links.send(other, &auto(5), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
+    links.send(id, &auto(4), Reach::Page);
+    links.send(other, &auto(5), Reach::Page);
     let (n, code, _) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (4, "busy"));
     let (n, code, _) = refused(&mut seen_other).await;
@@ -466,24 +466,24 @@ async fn one_box_shows_at_a_time_whatever_the_link() {
     assert!(links.pick_folder().await.is_err());
 
     // A held id is taken: the yes must be for one request only.
-    links.send(id, &ask(3), Reach::Later);
+    links.send(id, &ask(3), Reach::Page);
     let (n, code, _) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (3, "bad_request"));
 
     asked(&mut shown).await.send(YES).unwrap();
     assert_eq!(far.line().await.unwrap()["type"], "session.set_mode");
     assert!(shown.try_recv().is_err());
-    links.send(id, &auto(6), Reach::Later);
+    links.send(id, &auto(6), Reach::Page);
     asked(&mut shown).await;
 }
 
 #[tokio::test]
 async fn a_yes_to_what_is_gone_by_then_sends_nothing() {
     let (links, id, mut far, mut seen, mut shown) = asking().await;
-    links.send(id, &auto(3), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
     let yes = asked(&mut shown).await;
     let leave = json!({"id":4,"type":"session.detach","session_id":"s"});
-    links.send(id, &leave.to_string(), Reach::Later);
+    links.send(id, &leave.to_string(), Reach::Page);
     assert_eq!(far.line().await.unwrap()["id"], 4);
     far.say(json!({"type":"ok","id":4,"result":{}})).await;
     assert_eq!(seen.next().await.unwrap()["message"]["id"], 4);
@@ -491,14 +491,14 @@ async fn a_yes_to_what_is_gone_by_then_sends_nothing() {
     let (n, _, why) = refused(&mut seen).await;
     assert_eq!(n, 3);
     assert!(!why.starts_with("declined"), "{why}");
-    links.send(id, &ask(5), Reach::Later);
+    links.send(id, &ask(5), Reach::Page);
     assert_eq!(far.line().await.unwrap()["id"], 5);
 }
 
 #[tokio::test]
 async fn a_link_that_ends_drops_what_it_held() {
     let (links, id, mut far, mut seen, mut shown) = asking().await;
-    links.send(id, &auto(3), Reach::Later);
+    links.send(id, &auto(3), Reach::Page);
     let yes = asked(&mut shown).await;
     links.close(id);
     assert_eq!(far.line().await, None);
@@ -507,12 +507,12 @@ async fn a_link_that_ends_drops_what_it_held() {
     // The box is still up: no second one until it is answered, and its yes
     // is not for the link that came after.
     let (next, mut far, mut seen) = opened(&links).await;
-    links.send(next, &auto(3), Reach::Later);
+    links.send(next, &auto(3), Reach::Page);
     let (_, code, _) = refused(&mut seen).await;
     assert_eq!(code, "busy");
     yes.send(YES).unwrap();
     drop(timeout(WAIT, links.dialog.lock()).await.unwrap());
-    links.send(next, &ask(4), Reach::Later);
+    links.send(next, &ask(4), Reach::Page);
     assert_eq!(far.line().await.unwrap()["id"], 4);
     links.close(next);
     assert_eq!(far.line().await, None);
@@ -530,7 +530,7 @@ async fn messages_waiting_for_the_server_are_bounded_in_bytes() {
     let (n, code, _) = refused(&mut seen).await;
     assert_eq!((n, code.as_str()), (4, "overloaded"));
     // A small one still fits, and room comes back once they are written.
-    links.send(id, &ask(5), Reach::Later);
+    links.send(id, &ask(5), Reach::Page);
     for n in [2, 3, 5] {
         assert_eq!(far.line().await.unwrap()["id"], n);
     }

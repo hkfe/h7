@@ -151,6 +151,21 @@ export class Session {
     this.watch.changed()
   }
 
+  /**
+   * Whether the connection is on the thread shown. Not between a drop and
+   * its next open, nor while the way back to it from another is under way:
+   * the Rust core then knows none of its asks.
+   */
+  get followed(): boolean {
+    return this.info !== undefined && !this.behind && this.on === this.info.session_id
+  }
+
+  /** The server says nothing waits for an answer to `requestId`: its card goes, as when it was answered. */
+  drop(requestId: string) {
+    this.cards = this.cards.filter((card) => card.requestId !== requestId)
+    this.watch.changed()
+  }
+
   /** The page of subagent `id`; the same object until its whole transcript came. */
   agentPage(id: string): Page | undefined {
     if (!this.info) return undefined
@@ -177,7 +192,8 @@ export class Session {
 
   /**
    * A piece of the `ui` channel: a notice for this thread shows in its chat;
-   * the rest has no place here yet. One for every window waits for a thread
+   * ./asks.ts takes the questions whether to trust a folder, and the rest
+   * has no place in the window yet. One for every window waits for a thread
    * to show in: the server says what it could not reopen only once, to the
    * first window, right after hello.
    */
@@ -440,7 +456,7 @@ export class Session {
     const info = this.info
     switch (event.kind) {
       case "approval_needed":
-        this.addCard({ kind: "approval", ...asked(event, live ? this.now() : undefined), tool: event.tool, input: event.input, view: event.view })
+        this.addCard({ kind: "approval", ...asked(event, live ? this.now() : undefined), tool: event.tool, input: event.input, view: event.view, always: event.always, scopes: event.always_scopes })
         return true
       case "question":
         this.addCard({ kind: "question", ...asked(event, live ? this.now() : undefined), questions: event.questions })

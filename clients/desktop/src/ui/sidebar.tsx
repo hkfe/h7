@@ -28,8 +28,8 @@ const MARKS: Record<Mark, string> = {
 export interface SidebarProps {
   app: App
   pickChat: () => void
-  /** A row was opened. */
-  chosen: () => void
+  /** A row was opened; `pressed`: with the pointer. */
+  chosen: (pressed: boolean) => void
   /** Given a function that puts the keys on the list: on the current row, or where ctrl+b starts. */
   reach: (focus: (on: "current" | "start") => void) => void
 }
@@ -110,13 +110,13 @@ export function Sidebar(props: SidebarProps) {
   onMount(() => window.addEventListener("focus", loadChats))
   onCleanup(() => window.removeEventListener("focus", loadChats))
 
-  const open = (line: Line) => {
+  const open = (line: Line, pressed: boolean) => {
     setCursor(line.key)
     if (line.kind === "all") return props.pickChat()
     if (line.kind === "finished") return void setUnfolded(line.open ? undefined : info()?.session_id)
     if (line.kind === "thread") void session.open(line.row.target)
     else if (line.kind === "agent") session.view(line.id)
-    props.chosen()
+    props.chosen(pressed)
   }
 
   const onListKey = (event: KeyboardEvent) => {
@@ -179,7 +179,7 @@ export function Sidebar(props: SidebarProps) {
             tabindex={stop() === row.key ? 0 : -1}
             title={hint()}
             onFocus={() => setCursor(row.key)}
-            onClick={() => open(line())}
+            onClick={(e) => open(line(), e.detail > 0)}
           >
             <Show when={!all()}>
               <span class="mark" role="img" aria-label={MARKS[mark()]} />

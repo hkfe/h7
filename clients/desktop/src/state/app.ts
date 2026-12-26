@@ -8,6 +8,7 @@ import type { Link } from "../connection/link"
 import { type Native, tauriNative } from "../connection/native"
 import type { SessionInfo } from "../protocol"
 import { Views } from "../view/store"
+import { Asks } from "./asks"
 import { Session } from "./session"
 import { Threads } from "./threads"
 import { Watch } from "./watch"
@@ -36,6 +37,8 @@ export class App {
   readonly viewsWatch = new Watch()
   readonly threads: Threads
   readonly session: Session
+  /** What the user answers: approvals, questions, folder trust, and the mode. */
+  readonly asks: Asks
   status: LinkStatus = "connected"
   /** Why the link is gone. */
   reason: string | undefined
@@ -54,6 +57,7 @@ export class App {
   ) {
     this.threads = new Threads(link)
     this.session = new Session(link, this.threads, now)
+    this.asks = new Asks(link, this.session, now)
     this.connected()
     link.onSessions((message) => {
       this.threads.sessionsChanged(message)
@@ -61,7 +65,10 @@ export class App {
     })
     link.onChats((message) => this.threads.chatChanged(message))
     link.onEvent((message) => this.session.event(message))
-    link.onUi((message) => this.session.ui(message))
+    link.onUi((message) => {
+      this.session.ui(message)
+      this.asks.ui(message)
+    })
     link.onView((message) => this.view(message))
     link.onLost((stopped) => this.lost(stopped))
     link.onBack(() => void this.reconnected())
@@ -108,6 +115,7 @@ export class App {
     this.views.clear()
     this.threads.lost()
     this.session.lost()
+    this.asks.lost()
     this.viewsWatch.changed()
     this.watch.changed()
   }

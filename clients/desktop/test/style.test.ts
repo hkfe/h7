@@ -88,3 +88,18 @@ test("the fonts' licences go with the app", () => {
 test("no sheet makes a container: in WebKit a thread would stop following its end when a card comes", () => {
   for (const name of sheets) expect(css(name)).not.toMatch(/container-type|@container/)
 })
+
+test("a line that a screen reader listens to is not hidden while it is empty", () => {
+  for (const line of ["answer-said", "mode-said"]) {
+    const rules = sheets.flatMap((name) => [...css(name).matchAll(new RegExp(`\\.${line}:empty[^{}]*\\{([^}]*)\\}`, "g"))].map((m) => m[1]!))
+    expect(rules).toHaveLength(1)
+    expect(rules[0]).not.toMatch(/display|visibility/)
+  }
+})
+
+test("a row brought into sight is not under the line that there is more", () => {
+  const height = /\.answers-body > \.card-more \{[^}]*height: (\d+)px/.exec(css("approve.css"))?.[1]
+  const kept = /> \.answers-body \{[^}]*scroll-padding-bottom: (\d+)px/.exec(css("approve.css"))?.[1]
+  expect(height).toBeDefined()
+  expect(Number(kept)).toBeGreaterThanOrEqual(Number(height))
+})

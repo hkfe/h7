@@ -1,0 +1,471 @@
+// The user's answers, on their way to h7-server: to the cards of the thread
+// shown (./cards.ts), to the server's question whether to trust a folder,
+// and the thread's mode. It is what the TUI App's approvals, questions and
+// pick-lists do (clients/tui/src/state/app.ts), without the keys.
+//
+// The Rust core checks each answer, and asks in a system dialog before what
+// outlives the moment. So a card stays until the server says that it was
+// answered, and a refusal is said on it, with what was written kept.
+
+import { ServerError, type UiMessage } from "../connection/client"
+import type { Link } from "../connection/link"
+import type { ApproveScope, Decision } from "../protocol"
+import { inexact } from "../view/unseen"
+import type { Approval, Asking, Card, Option } from "./cards"
+import { Questions, type Step } from "./questions"
+import type { Session } from "./session"
+import { trustedFolder } from "./trust"
+import { Watch } from "./watch"
+
+/** How long a card takes no answer after it came into sight, and after a typed character: the TUI's, and the core's. */
+export const GUARD_MS = 1000
+
+/** The most answers begun that are kept, of cards out of sight too. */
+const MOST_KEPT = 64
+
+/** `sending`: on its way. `dialog`: the core asks the user in a system dialog first. */
+export type Stage = "open" | "sending" | "dialog"
+
+/**
+ * Why an answer did not count. `declined`: a no in the system's dialog;
+ * `early`: pressed too soon; `busy`: no dialog may come up now; `gone`:
+ * nothing waits for it any more; `large`: an edit the dialog cannot show
+ * whole; `link`: the connection dropped; `opening`: it is back, but not on
+ * the thread yet; `refused`: anything else.
+ */
+export interface Refusal {
+  kind: "declined" | "early" | "busy" | "gone" | "large" | "link" | "opening" | "refused"
+  text: string
+}
+
+/** Where an answer is; `said`: why the last try did not count, until the next. */
+export interface Sent {
+  stage: Stage
+  said?: Refusal
+}
+
+/** An answer as the user has it so far. It is replaced, never changed in place; but `questions` is. */
+export interface Answering extends Sent {
+  /** What the card shows: the options, the reason of a no, the input to edit, or `allow` to be typed for a cut one. */
+  shows: "options" | "reason" | "edit" | "allow"
+  /** The highlighted option of an approval. */
+  choice: number
+  reason: string
+  /** What was written into a field of the input, by its name. */
+  edits: ReadonlyMap<string, string>
+  /** What is typed so far where `allow` is asked for, and the option it is for. */
+  allow?: { typed: string; option: Option }
+  /** A question card's answers. */
+  questions?: Questions
+}
+
+/** The server's question whether to trust a folder. */
+export interface TrustPick extends Sent {
+  uiId: string
+  folder: string
+  title: string
+  options: readonly { label: string; description?: string; current?: boolean }[]
+}
+
+/** The modes the page may set; never the one without approvals. */
+export const MODES = ["default", "plan", "acceptEdits", "auto"] as const
+export type Mode = (typeof MODES)[number]
+
+/** Those the core asks about in a system dialog. */
+const LOOSER: readonly Mode[] = ["acceptEdits", "auto"]
+
+export interface ModeChange extends Sent {
+  /** The mode asked for last. */
+  to?: Mode
+}
+
+const NEW: Answering = { stage: "open", shows: "options", choice: 0, reason: "", edits: new Map() }
+
+/** A thread's mode with nothing on its way. */
+const NO_CHANGE: ModeChange = { stage: "open" }
+
+export class Asks {
+  /** Anything below changed. */
+  readonly watch = new Watch()
+  /** The folders to trust or not, oldest first: the first shows, before the cards. */
+  picks: readonly TrustPick[] = []
+
+  private readonly answers = new Map<string, Answering>()
+  private readonly keys = new WeakMap<Card, string>()
+  private changes: { session: string; change: ModeChange } | undefined
+  /** The mode each thread was given last, until it shows: the server takes it before Claude does. */
+  private readonly given = new Map<string, Mode>()
+  /** When what is in front came into sight, and when a character was typed last. */
+  private shownAt = Number.NEGATIVE_INFINITY
+  private typedAt = Number.NEGATIVE_INFINITY
+  /** What is in front, the page it is on, and the cards when last looked at. */
+  private front: string | Card | undefined
+  private page: unknown
+  private cards: readonly Card[] = []
+
+  constructor(
+    private readonly link: Link,
+    private readonly session: Session,
+    private readonly now: () => number = Date.now,
+  ) {
+    session.watch.on(() => {
+      const { info } = session
+      if (info && this.given.get(info.session_id) === info.mode) this.given.delete(info.session_id)
+      const gone = this.prune()
+      if (this.look() || gone) this.watch.changed()
+    })
+  }
+
+  /**
+   * True if something else is in front than before. It takes no answer at
+   * first: the card behind one answered elsewhere comes up under a key meant
+   * for that one. So does the same card of a thread opened again, as after a
+   * drop: the core's first second begins anew. While another thread opens no
+   * card is in front: the keys are meant for that thread.
+   */
+  private look(): boolean {
+    const { page, cards, viewing, switching } = this.session
+    // No card shows on a subagent's page.
+    const front = viewing === undefined ? (this.picks[0]?.uiId ?? (switching ? undefined : cards[0])) : undefined
+    const again = page !== this.page
+    if (front === this.front && !again) return false
+    this.front = front
+    this.page = page
+    if (front !== undefined) this.shownAt = this.now()
+    if (again) this.back()
+    return true
+  }
+
+  /** The thread is open: what was said of its not being so holds no more. */
+  private back() {
+    for (const [key, answering] of this.answers) if (answering.said && NOT_NOW.has(answering.said)) this.answers.set(key, { ...answering, said: undefined })
+    if (this.changes?.change.said && NOT_NOW.has(this.changes.change.said)) this.changes = undefined
+  }
+
+  /** Drops the answers begun to asks of the shown thread that wait no more. True if there were any. */
+  private prune(): boolean {
+    const { info, cards } = this.session
+    if (!info || cards === this.cards) return false
+    this.cards = cards
+    const waiting = new Set(cards.map((card) => this.key(card)))
+    const gone = [...this.answers.keys()].filter((key) => key.startsWith(`${info.session_id}\n`) && !waiting.has(key))
+    for (const key of gone) this.answers.delete(key)
+    return gone.length > 0
+  }
+
+  /** A card came into sight: it takes no answer for `GUARD_MS`. */
+  shown() {
+    this.shownAt = this.now()
+    this.watch.changed()
+  }
+
+  /** A character was typed that was not for the card: the next may not be either. */
+  typed() {
+    this.typedAt = this.now()
+    this.watch.changed()
+  }
+
+  /** Another thread opens in place of the one shown, whose cards take no answer meanwhile, as in the TUI. */
+  get leaving(): boolean {
+    return this.session.switching !== undefined
+  }
+
+  /** How many ms what is in front still takes no answer; 0 once it does. */
+  guardLeft(): number {
+    return Math.max(0, Math.max(this.shownAt, this.typedAt) + GUARD_MS - this.now())
+  }
+
+  // Cards.
+
+  /** The answer to `card` so far, kept while another card or thread shows. */
+  of(card: Card): Answering {
+    const key = this.key(card)
+    let answering = this.answers.get(key)
+    if (!answering) {
+      answering = card.kind === "question" ? { ...NEW, questions: new Questions(card.requestId, card.questions, card.cut) } : NEW
+      this.answers.set(key, answering)
+      for (const [old, { stage }] of this.answers) {
+        if (this.answers.size <= MOST_KEPT) break
+        if (stage === "open" && old !== key) this.answers.delete(old)
+      }
+    }
+    return answering
+  }
+
+  /** The user moved, wrote or went back in `card`. Nothing changes while an answer is on its way. */
+  change(card: Card, change: Partial<Pick<Answering, "shows" | "choice" | "reason" | "edits" | "allow">>) {
+    if (this.of(card).stage === "open") this.put(card, change)
+  }
+
+  /**
+   * Option `option` of an approval. A no opens the reason, which `deny`
+   * sends; a yes to an input that was cut waits for `allow` to be typed.
+   */
+  choose(card: Approval, option: Option) {
+    if (option.answer === "no") return this.change(card, { shows: "reason" })
+    if (card.cut) return this.change(card, { shows: "allow", allow: { typed: "", option } })
+    this.allow(card, option)
+  }
+
+  /** `allow` was typed for a cut input. False while it is not. */
+  confirm(card: Approval): boolean {
+    const { allow } = this.of(card)
+    if (!allow || allow.typed.trim().toLowerCase() !== "allow") return false
+    this.allow(card, allow.option)
+    return true
+  }
+
+  /** No, with the reason written, if one was. */
+  deny(card: Approval) {
+    const reason = this.of(card).reason.trim()
+    this.approve(card, "deny", { reason: reason ? `The user said no, and what to do instead: ${reason}` : "The user said no. Stop here: they will say what to do instead." })
+  }
+
+  /** Allows `card` with the fields as written; as it is when none is another. */
+  allowEdited(card: Approval) {
+    const input = editedInput(card.input, this.of(card).edits)
+    this.approve(card, "allow", input === undefined ? {} : { input })
+  }
+
+  /** A step in a question card, such as `(q) => q.choose()`: the last one sends the answers, or dismisses the questions. */
+  step(card: Asking, take: (questions: Questions) => Step | void) {
+    const { stage, questions } = this.of(card)
+    if (stage !== "open" || !questions) return
+    const step = take(questions)
+    if (step === "submit") {
+      const { requestId: request_id } = card
+      this.send(card, "sending", (session_id) => this.link.request({ type: "session.answer", session_id, request_id, answers: { ...questions.answers } }))
+    } else if (step === "cancel") this.approve(card, "deny", { reason: "The user dismissed the questions." })
+    else this.watch.changed()
+  }
+
+  private allow(card: Approval, option: Option) {
+    if (option.answer === "yes") return this.approve(card, "allow", {})
+    // The session is the default: a server without scopes takes it so.
+    this.approve(card, "always", option.scope && option.scope !== "session" ? { scope: option.scope } : {})
+  }
+
+  private approve(card: Card, decision: Decision, more: { input?: unknown; reason?: string; scope?: ApproveScope }) {
+    const { requestId: request_id } = card
+    this.send(card, more.input !== undefined || more.scope !== undefined ? "dialog" : "sending", (session_id) =>
+      this.link.request({ type: "session.approve", session_id, request_id, decision, ...more }),
+    )
+  }
+
+  /** Why nothing can be answered now; none if it can. */
+  private notNow(): Refusal | undefined {
+    if (!this.link.up) return NO_LINK
+    return this.session.followed ? undefined : NOT_OPEN
+  }
+
+  /** Sends one answer to `card`; none while another is on its way, or the connection is not on the thread. */
+  private send(card: Card, stage: Stage, request: (session: string) => Promise<unknown>) {
+    const { info, page } = this.session
+    if (!info || this.leaving || this.of(card).stage !== "open") return
+    const session = info.session_id
+    const why = this.notNow()
+    if (why) return this.put(card, { said: why })
+    const key = this.key(card)
+    this.put(card, { stage, said: undefined })
+    const shown = () => this.session.cards.some((c) => this.key(c) === key)
+    // Taken: the card goes with the server's `approval_resolved`, mostly before the reply. Until then it takes no other answer.
+    const taken = () => void (shown() || this.answers.delete(key))
+    request(session).then(taken, (error: Error) => {
+      const said = refusal(error)
+      const answering = this.answers.get(key)
+      const again = (said?: Refusal) => void (answering && this.answers.set(key, { ...answering, stage: "open", said }))
+      if (this.session.info?.session_id !== session) {
+        // Another thread shows: this one is as it was when the user comes back.
+        again()
+      } else if (!shown()) {
+        // It went meanwhile, and another card may have its id.
+        this.answers.delete(key)
+        if (said.kind === "gone" || said.kind === "refused") this.session.page?.transcript.notice(said.text, "info")
+      } else if (said.kind !== "gone") again(said)
+      // The thread was left or opened again meanwhile: the core had lost sight of the ask, which still waits.
+      else if (this.session.page !== page || !this.session.followed) again(LOST_SIGHT)
+      else {
+        this.session.drop(card.requestId)
+        this.session.page?.transcript.notice(said.text, "info")
+      }
+      this.watch.changed()
+    })
+  }
+
+  private put(card: Card, change: Partial<Answering>) {
+    const answering = this.of(card)
+    const key = this.key(card)
+    // Last again: the first to go is the one nobody touched for longest.
+    this.answers.delete(key)
+    this.answers.set(key, { ...answering, ...change })
+    this.watch.changed()
+  }
+
+  /** What `card` asks and where: the same for the same ask of a thread opened again. */
+  private key(card: Card): string {
+    let key = this.keys.get(card)
+    if (key === undefined) {
+      key = `${this.session.info?.session_id}\n${JSON.stringify({ ...card, at: undefined })}`
+      this.keys.set(card, key)
+    }
+    return key
+  }
+
+  // Folders to trust.
+
+  /** A piece of the `ui` channel: a question whether to trust a folder is kept, or goes once answered in any window. */
+  ui(message: UiMessage) {
+    const { ui_id, piece } = message
+    if (piece.kind === "answered") return this.unpick(piece.ui_id)
+    if (piece.kind !== "pick") return
+    const folder = trustedFolder(piece)
+    // Any other is not shown, nor one that took the id of this one.
+    if (folder === undefined) return this.unpick(ui_id)
+    const { title, options } = piece
+    if (this.picks.some((pick) => pick.uiId === ui_id && pick.title === title)) return
+    this.picks = [...this.picks.filter((pick) => pick.uiId !== ui_id), { uiId: ui_id, folder, title, options, stage: "open" }]
+    this.look()
+    this.watch.changed()
+  }
+
+  /** Answers `pick`: option 0 trusts the folder, 1 does not, null closes the question, which does not either. */
+  trust(pick: TrustPick, value: 0 | 1 | null) {
+    const { uiId } = pick
+    if (this.picks.find((p) => p.uiId === uiId)?.stage !== "open") return
+    if (!this.link.up) return this.putPick(uiId, { stage: "open", said: NO_LINK })
+    this.putPick(uiId, { stage: value === 0 ? "dialog" : "sending", said: undefined })
+    this.link.request({ type: "ui.reply", ui_id: uiId, value }).then(
+      () => this.unpick(uiId),
+      (error: Error) => {
+        const said = refusal(error)
+        // A no that is refused for good closes it all the same: nothing is trusted, and it must not stay in front of the cards.
+        if (said.kind === "gone" || (value !== 0 && said.kind === "refused")) this.unpick(uiId)
+        else this.putPick(uiId, { stage: "open", said })
+      },
+    )
+  }
+
+  private unpick(uiId: string) {
+    if (!this.picks.some((pick) => pick.uiId === uiId)) return
+    this.picks = this.picks.filter((pick) => pick.uiId !== uiId)
+    this.look()
+    this.watch.changed()
+  }
+
+  private putPick(uiId: string, sent: Sent) {
+    this.picks = this.picks.map((pick) => (pick.uiId === uiId ? { ...pick, ...sent } : pick))
+    this.watch.changed()
+  }
+
+  /** Takes the place of `old`, whose connection is gone for good: what was written stays. */
+  takeOver(old: Asks) {
+    for (const [key, answering] of old.answers) this.answers.set(key, { ...answering, stage: "open" })
+  }
+
+  /** The connection dropped: the next one has none of its picks. Answers to cards are refused one by one. */
+  lost() {
+    this.picks = []
+    this.look()
+    this.watch.changed()
+  }
+
+  // The mode.
+
+  /** The change of the shown thread's mode on its way, or why the last did not come about. */
+  get mode(): ModeChange {
+    return this.changes?.session === this.session.info?.session_id ? (this.changes?.change ?? NO_CHANGE) : NO_CHANGE
+  }
+
+  /** Sets the thread's mode. The new one shows once the server says it. */
+  setMode(to: Mode) {
+    const info = this.session.info
+    if (!info || this.mode.stage !== "open") return
+    const session = info.session_id
+    // A change that was taken may not show yet: choosing the mode shown takes that back.
+    if (info.mode === to && !this.given.has(session)) return
+    const put = (change: ModeChange) => {
+      this.changes = { session, change }
+      this.watch.changed()
+    }
+    const why = this.notNow()
+    if (why) return put({ to, stage: "open", said: why })
+    const sent: ModeChange = { to, stage: LOOSER.includes(to) ? "dialog" : "sending" }
+    put(sent)
+    const done = (said?: Refusal) => {
+      // Another thread's change may have taken its place.
+      if (this.changes?.change === sent) put({ to, stage: "open", said })
+    }
+    this.link.request({ type: "session.set_mode", session_id: session, mode: to }).then(
+      () => {
+        // The change may have shown before this reply did.
+        const { info } = this.session
+        if (info?.session_id === session && info.mode === to) this.given.delete(session)
+        else this.given.set(session, to)
+        done()
+      },
+      (error: Error) => done(refusal(error)),
+    )
+  }
+
+  /** The user read why the mode did not change. */
+  dismissMode() {
+    if (this.mode.stage !== "open") return
+    this.changes = undefined
+    this.watch.changed()
+  }
+}
+
+const NO_LINK: Refusal = { kind: "link", text: "There is no connection to h7-server: try again once it is back." }
+const NOT_OPEN: Refusal = { kind: "opening", text: "The thread is being opened again: try again in a moment." }
+/** Said without sending anything: they go once the thread is open. */
+const NOT_NOW: ReadonlySet<Refusal> = new Set([NO_LINK, NOT_OPEN])
+const LOST_SIGHT: Refusal = { kind: "refused", text: "This did not count, as the thread was left or opened again meanwhile: answer again." }
+
+/** What a refusal of the core or the server means. Its words: `src-tauri/src/bridge.rs` and `src-tauri/src/gate/asks.rs`. */
+export function refusal(error: Error): Refusal {
+  if (!(error instanceof ServerError)) return { kind: "link", text: "The connection dropped, so this may not have counted: if it still waits, answer again." }
+  const { code, message } = error
+  if (code === "not_found" || message.startsWith("nothing waits for this answer")) return { kind: "gone", text: "It was answered in another window, or withdrawn." }
+  if (message.includes("less than a second")) return { kind: "early", text: "That was too soon to count: read it, then answer again." }
+  if (message.startsWith("declined")) return { kind: "declined", text: "You said no in the system's dialog: nothing was changed." }
+  if (code === "busy") {
+    if (message.startsWith("another dialog")) return { kind: "busy", text: "Another system dialog is open: answer that one first." }
+    if (message.startsWith("too many dialogs")) return { kind: "busy", text: "Too many dialogs were declined: wait a moment, then try again." }
+    return { kind: "busy", text: `Not now: ${message}` }
+  }
+  if (message.startsWith("what the user said yes to")) return { kind: "refused", text: "It changed while the system's dialog was open: read it, then answer again." }
+  if (message.includes("more than can be shown")) return { kind: "large", text: "This edit is too long for the system's dialog to show whole: make it shorter, or edit it in the terminal window." }
+  return { kind: "refused", text: `Not taken: ${message}` }
+}
+
+/** A field of an input the user may rewrite: a text, with its line ends as a text box has them. */
+export interface Field {
+  name: string
+  text: string
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+const inBox = (text: string) => text.replace(/\r\n?/g, "\n")
+
+/**
+ * The fields of `card`'s input the user may edit: its texts. None when the
+ * page does not have the input whole and exact: an edit sends all of it.
+ */
+export function fieldsOf(card: Approval): Field[] {
+  if (card.cut || inexact(card.input) || !isRecord(card.input)) return []
+  return Object.entries(card.input).flatMap(([name, value]) => (typeof value === "string" ? [{ name, text: inBox(value) }] : []))
+}
+
+/** `input` with `edits` in it; none when they change nothing. A text whose lines all ended in CRLF keeps those. */
+export function editedInput(input: unknown, edits: ReadonlyMap<string, string>): Record<string, unknown> | undefined {
+  if (!isRecord(input)) return undefined
+  let changed = false
+  const fields = Object.entries(input).map(([name, value]): [string, unknown] => {
+    const edit = edits.get(name)
+    if (edit === undefined || typeof value !== "string" || inBox(edit) === inBox(value)) return [name, value]
+    changed = true
+    const crlf = value.includes("\r\n") && !/(?<!\r)\n/.test(value)
+    return [name, crlf ? inBox(edit).replaceAll("\n", "\r\n") : inBox(edit)]
+  })
+  return changed ? Object.fromEntries(fields) : undefined
+}
