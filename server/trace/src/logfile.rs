@@ -51,6 +51,20 @@ pub struct RotatingLog {
     written: u64,
 }
 
+/// Why a `server.log` write failed, carried inside the `io::Error` that
+/// `io::Write` must return (spec 10.2: no plain-string errors).
+#[derive(Debug, thiserror::Error)]
+enum LogFileError {
+    #[error("server.log: starting the log rotation panicked")]
+    StartPanicked,
+    #[error("server.log: the rotation panicked (a rotated log on disk it did not expect)")]
+    RotationPanicked,
+    #[error("server.log: could not be reopened after a rotation")]
+    NotReopened,
+    #[error("server.log: not open")]
+    NotOpen,
+}
+
 /// How every `server.log` is opened, the first one and each one a rotation
 /// starts. `file-rotate` asks for read, create and append.
 fn log_options() -> OpenOptions {
@@ -112,7 +126,7 @@ impl RotatingLog {
                 Some(log_options()),
             )
         })
-        .map_err(|_| io::Error::other("server.log: starting the log rotation panicked"))?;
+        .map_err(|_| io::Error::other(LogFileError::StartPanicked))?;
         self.inner = Some(inner);
         Ok(())
     }
@@ -131,22 +145,17 @@ impl RotatingLog {
         }
         self.start()?;
         let Some(inner) = self.inner.as_mut() else {
-            return Err(io::Error::other("server.log: not open"));
+            return Err(io::Error::other(LogFileError::NotOpen));
         };
-        let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate())).unwrap_or_else(|_| {
-            Err(io::Error::other(
-                "server.log: the rotation panicked (a rotated log on disk it did not expect)",
-            ))
-        });
+        let outcome = catch_unwind(AssertUnwindSafe(|| inner.rotate()))
+            .unwrap_or_else(|_| Err(io::Error::other(LogFileError::RotationPanicked)));
         // `file-rotate` reopens server.log without reporting a failure:
         // the rename moved it away, so it exists only if the reopen worked.
         let outcome = outcome.and_then(|()| {
             if self.path.exists() {
                 Ok(())
             } else {
-                Err(io::Error::other(
-                    "server.log: could not be reopened after a rotation",
-                ))
+                Err(io::Error::other(LogFileError::NotReopened))
             }
         });
         match outcome {
@@ -173,7 +182,7 @@ impl Write for RotatingLog {
         let inner = self
             .inner
             .as_mut()
-            .ok_or_else(|| io::Error::other("server.log: not open"))?;
+            .ok_or_else(|| io::Error::other(LogFileError::NotOpen))?;
         inner.write_all(buf)?;
         self.written = self
             .written

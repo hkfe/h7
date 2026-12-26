@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 /// The kind of actor an address names (its first path kind, or `Agent`
-/// for a thread's subagent). Task 11 adds `ActorKind::of(&Address)`.
+/// for a thread's subagent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActorKind {
     Client,
@@ -15,6 +15,22 @@ pub enum ActorKind {
     Service,
     Node,
     Other,
+}
+
+impl ActorKind {
+    /// Its first path kind; `Agent` for a thread's subagent; `Node` for a
+    /// bare node address.
+    pub fn of(addr: &h7_kernel::Address) -> ActorKind {
+        match addr.pairs().next() {
+            None => ActorKind::Node,
+            Some(("client", _)) => ActorKind::Client,
+            Some(("plugin", _)) => ActorKind::Plugin,
+            Some(("svc", _)) => ActorKind::Service,
+            Some(("thread", _)) if addr.kind() == Some("agent") => ActorKind::Agent,
+            Some(("thread", _)) => ActorKind::Thread,
+            Some(_) => ActorKind::Other,
+        }
+    }
 }
 
 /// One path a tool reads or writes.

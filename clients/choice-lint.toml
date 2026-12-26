@@ -1,0 +1,26 @@
+# Known hits of tools/choice_lint.py (client parity: no hard-coded choice lists).
+#
+# Each [[allow]] entry suppresses hits of one category in one file. With
+# `values`, it covers only the group with exactly those values, so a new
+# list in the same file still fails; give `values` whenever you can. Prefer
+# fixing the code (read the list from the catalog through @h7/client) or an
+# in-place `// choice-lint: allow <reason>` escape. An entry that no longer
+# matches anything prints a warning: delete it then.
+
+[[allow]]
+file = "clients/tui/src/ui/chrome.ts"
+category = "mode"
+values = ["acceptEdits", "plan", "auto", "bypassPermissions"]
+reason = "0.5 TUI code; the tui track replaces it with catalog modes"
+
+[[allow]]
+file = "clients/tui/src/protocol.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "0.5 TUI script action names (the Action union), not commands; the tui track replaces this file"
+
+[[allow]]
+file = "clients/tui/src/state/app.ts"
+category = "command"
+values = ["resume", "help", "quit"]
+reason = "0.5 TUI switch over script action names, not commands; the tui track replaces this file"

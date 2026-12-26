@@ -45,9 +45,18 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
             path: "ts/errors.ts".to_string(),
             contents: errors(ir),
         },
+        OutFile {
+            path: "ts/actions.ts".to_string(),
+            contents: actions(ir),
+        },
+        OutFile {
+            path: "ts/capabilities.ts".to_string(),
+            contents: capabilities(ir),
+        },
     ];
-    let mut index =
-        format!("{head}export * from \"./transport.js\";\nexport * from \"./errors.js\";\n");
+    let mut index = format!(
+        "{head}export * from \"./transport.js\";\nexport * from \"./errors.js\";\nexport * from \"./actions.js\";\nexport * from \"./capabilities.js\";\n"
+    );
     let mut aliases: Vec<String> = Vec::new();
     for s in ir.services.iter().filter(|s| has_client(s)) {
         let stem = file_stem(&s.key);
@@ -67,7 +76,7 @@ pub fn emit(ir: &Ir) -> Vec<OutFile> {
 }
 
 /// The fixed SDK files next to the service files (without `.ts`).
-pub const FIXED_FILES: &[&str] = &["transport", "errors", "index"];
+pub const FIXED_FILES: &[&str] = &["transport", "errors", "actions", "capabilities", "index"];
 
 /// The file stem for a service: its key, or `<key>.svc` when the key names
 /// a fixed SDK file. Keys are snake_case and never hold a dot, so the two
@@ -196,6 +205,35 @@ fn errors(ir: &Ir) -> String {
         );
     }
     o.push_str("} as const;\n\nexport type ErrorCode = keyof typeof ERRORS;\n");
+    o
+}
+
+fn actions(ir: &Ir) -> String {
+    let mut o = format!(
+        "// {HEADER_LINE}\n/** Every client action that keys bind to, by id (`<service key>.<name>`), with the server's label and help. Keys stay local to each client. */\nexport const ACTIONS = {{\n"
+    );
+    for (s, a) in ir.actions() {
+        let _ = writeln!(
+            o,
+            "  {}: {{ service: {}, label: {}, doc: {} }},",
+            js(&a.id),
+            js(&s.key),
+            js(a.label.trim()),
+            js(a.doc.trim())
+        );
+    }
+    o.push_str("} as const;\n\nexport type ActionId = keyof typeof ACTIONS;\n");
+    o
+}
+
+fn capabilities(ir: &Ir) -> String {
+    let mut o = format!(
+        "// {HEADER_LINE}\n/** Every capability this schema can give, one `<service key>.v<major>` per service. A server lists only those of the services it runs in its hello reply, and clients show only listed features. */\nexport const CAPABILITIES = [\n"
+    );
+    for c in ir.capabilities() {
+        let _ = writeln!(o, "  {},", js(&c));
+    }
+    o.push_str("] as const;\n\nexport type Capability = (typeof CAPABILITIES)[number];\n");
     o
 }
 
