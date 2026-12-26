@@ -1,0 +1,26 @@
+[package]
+name = "h7-backend-services"
+description = "The backend side of the services: thread log encoding, backend catalog, CLI history."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+h7-backend-claude = { path = "../claude" }
+h7-backend-contract = { path = "../contract" }
+h7-backend-runtime = { path = "../runtime" }
+h7-kernel = { path = "../../kernel" }
+h7-services-api = { path = "../../services/api" }
+h7-svc-backends = { path = "../../services/impl/backends" }
+h7-svc-history = { path = "../../services/impl/history" }
+prost.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

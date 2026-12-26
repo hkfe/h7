@@ -11,6 +11,7 @@ members = [
     "server/backends/codex",
     "server/backends/contract",
     "server/backends/runtime",
+    "server/backends/services",
     "server/commands",
     "server/config",
     "server/errors",
