@@ -104,7 +104,7 @@ struct Fx {
     /// The commands actor's shared `Pending`.
     pending: h7_commands::calls::Pending,
     _store: h7_store::Store,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
 }
 
 async fn start(timeout: Duration) -> Fx {
@@ -143,7 +143,7 @@ async fn start_with(timeout: Duration, max_running: usize) -> Fx {
         replies,
         pending,
         _store: store,
-        _home: home,
+        home,
     }
 }
 
@@ -410,4 +410,22 @@ async fn the_actor_hands_its_calls_their_replies_only_from_the_callee_and_across
     let bytes = out.await.unwrap().unwrap();
     assert_eq!(RunReply::decode(bytes.as_slice()).unwrap().text, LISTED);
     assert!(fx.pending.is_empty());
+}
+
+#[tokio::test]
+async fn log_runs_through_the_actor_on_the_blocking_pool() {
+    let mut fx = start(Duration::from_secs(5)).await;
+    let logs = fx.home.path().join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(
+        logs.join("server.log"),
+        "2026-12-25T10:00:00.000001Z  INFO h7_server_06: h7-server-06 0.6.0 listening\n",
+    )
+    .unwrap();
+    let id = call(&fx, "run", run_args("/log"), Grant::None);
+    let Some(ReplyResult::Ok(bytes)) = reply_to(&mut fx, id).await.result else {
+        panic!("not ok")
+    };
+    let text = RunReply::decode(bytes.as_slice()).unwrap().text;
+    assert!(text.contains("0.6.0 listening"), "{text}");
 }

@@ -10,6 +10,7 @@ use h7_kernel::{
     ActorFault, Address, AddressError, Behaviour, Body, Ctx, Factory, Kind, Letter, SendError,
 };
 use h7_services_api::commands::{CommandsService, dispatch};
+use h7_services_api::pb::commands::RunRequest;
 use h7_services_api::pb::common::{Call, call::Target};
 use h7_services_api::rt::{self, Dispatched, ServiceError};
 use prost::Message;
@@ -96,6 +97,40 @@ fn busy() -> ServiceError {
     )
 }
 
+fn internal() -> ServiceError {
+    ServiceError::new(
+        "h7/internal",
+        "the command stopped before it answered",
+        "try again; /log shows what the server wrote",
+    )
+}
+
+/// Whether a call does blocking work (`/log` reads `server.log`), so it
+/// runs on the blocking pool and never holds an async worker.
+fn blocks(method: &str, args: &[u8]) -> bool {
+    method == "run"
+        && RunRequest::decode(args).is_ok_and(|r| r.line.trim_start().starts_with("/log"))
+}
+
+/// Dispatches one call to the commands service.
+async fn run(
+    svc: &Commands,
+    caller: &LetterCaller,
+    method: &str,
+    args: &[u8],
+) -> Result<Vec<u8>, ServiceError> {
+    match dispatch(
+        svc as &dyn CommandsService<LetterCaller>,
+        caller,
+        method,
+        args,
+    ) {
+        Ok(Dispatched::Unary(fut)) => fut.await,
+        Ok(_) => Err(ServiceError::bad_request("commands has only unary calls")),
+        Err(e) => Err(e),
+    }
+}
+
 fn decode_call(body: &Body) -> Result<Call, ServiceError> {
     if let Some(call) = body.get::<Call>() {
         return Ok(call.clone());
@@ -180,17 +215,16 @@ impl Behaviour for CommandsActor {
                                     pending,
                                     timeout,
                                 );
-                                match dispatch(
-                                    &*svc as &dyn CommandsService<LetterCaller>,
-                                    &caller,
-                                    &method,
-                                    &args,
-                                ) {
-                                    Ok(Dispatched::Unary(fut)) => fut.await,
-                                    Ok(_) => Err(ServiceError::bad_request(
-                                        "commands has only unary calls",
-                                    )),
-                                    Err(e) => Err(e),
+                                if blocks(&method, &args) {
+                                    // `/log` reads files: off the async workers.
+                                    let rt = tokio::runtime::Handle::current();
+                                    tokio::task::spawn_blocking(move || {
+                                        rt.block_on(run(&svc, &caller, &method, &args))
+                                    })
+                                    .await
+                                    .unwrap_or_else(|_| Err(internal()))
+                                } else {
+                                    run(&svc, &caller, &method, &args).await
                                 }
                             }
                         };
