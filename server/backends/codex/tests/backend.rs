@@ -69,34 +69,29 @@ fn only_bypass_permissions_runs_without_asking() {
 }
 
 #[test]
-fn it_declares_the_sandboxes_and_efforts_codex_takes() {
+fn it_declares_the_sandboxes_codex_takes() {
     let backend = CodexBackend::new().unwrap();
     let caps = &backend.manifest().capabilities;
     assert_eq!(
         caps.sandbox_modes,
         ["read-only", "workspace-write", "danger-full-access"]
     );
-    assert_eq!(
-        caps.efforts,
-        ["none", "minimal", "low", "medium", "high", "xhigh"]
-    );
 }
 
 #[test]
-fn its_effort_setting_defaults_to_medium() {
+fn its_efforts_come_from_the_live_models_not_the_manifest() {
+    // Client parity: each model in the live catalog carries its own effort
+    // option, so the manifest keeps no second, possibly wrong, list.
     let backend = CodexBackend::new().unwrap();
-    let schema = backend.manifest().settings_schema();
-    let effort = &schema["properties"]["effort"];
-    assert_eq!(effort["type"], "string");
-    assert_eq!(effort["default"], "medium");
-    assert_eq!(
-        effort["enum"],
-        serde_json::json!(["none", "minimal", "low", "medium", "high", "xhigh"])
-    );
-    assert!(schema.get("required").is_none());
-    // The setting offers exactly the efforts the capabilities declare.
     let m = backend.manifest();
-    assert_eq!(m.settings["effort"].choices, m.capabilities.efforts);
+    assert!(m.capabilities.efforts.is_empty());
+    let effort = &m.settings["effort"];
+    assert_eq!(effort.kind, SettingKind::String);
+    assert!(effort.choices.is_empty() && effort.default.is_none());
+    let schema = m.settings_schema();
+    assert_eq!(schema["properties"]["effort"]["type"], "string");
+    assert!(schema["properties"]["effort"].get("enum").is_none());
+    assert!(schema.get("required").is_none());
 }
 
 #[test]
