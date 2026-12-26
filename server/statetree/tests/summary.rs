@@ -47,7 +47,7 @@ fn counts_states_and_sums_tokens_under_a_pattern() {
     let all = summarize(&t, &pat("h7://you/laptop/**"));
     assert_eq!(all.tokens, 1045);
     assert!(
-        all.by_type.get("Vault").is_none(),
+        !all.by_type.contains_key("Vault"),
         "server-only nodes are not counted"
     );
     assert_eq!(
