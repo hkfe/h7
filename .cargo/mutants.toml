@@ -19,3 +19,4 @@ exclude_globs = [
 # Heavy tests (`#[ignore = "nightly"]`) stay out of a mutant's test run:
 # each mutant runs the crate's layer-1 contract tests, which are the ones a
 # missed mutant says are too weak.
+# smoke
