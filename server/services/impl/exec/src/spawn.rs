@@ -379,8 +379,10 @@ mod tests {
                 print!("[{input}]");
             }
             Ok("linger") => {
-                // Leaves a process behind that holds stdout for 15 s.
-                std::process::Command::new(std::env::current_exe().unwrap())
+                // Leaves a process behind that holds stdout; never waited
+                // for, on purpose.
+                #[allow(clippy::zombie_processes)]
+                let _left_behind = std::process::Command::new(std::env::current_exe().unwrap())
                     .args(child_args())
                     .env("H7_RUN_CHILD", "sleep")
                     .stdin(std::process::Stdio::null())
