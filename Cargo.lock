@@ -955,6 +955,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "futures"
+version = "0.3.34"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a31d2a3fbaaeb2af2368bbdd904aa8e812d3c04a1ee10d3171f52d556e5d0a3"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "futures-executor",
+ "futures-io",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,6 +1050,7 @@ version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0d50a92467f8ba5dd6e3ee5d4bd04d73ab2e4e1c44474a0674821dfce14b79bc"
 dependencies = [
+ "futures-channel",
  "futures-core",
  "futures-io",
  "futures-macro",
@@ -1174,6 +1190,7 @@ name = "h7-backend-api"
 version = "0.5.0"
 dependencies = [
  "anthropic",
+ "h7-backend-contract",
  "serde_json",
  "thiserror",
  "tokio",
@@ -1195,7 +1212,10 @@ dependencies = [
 name = "h7-backend-codex"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
+ "h7-codex",
+ "proptest",
  "serde",
  "serde_json",
 ]
@@ -1208,6 +1228,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "toml",
 ]
 
 [[package]]
@@ -1283,6 +1304,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-e2e"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures",
+ "h7-backend-acp",
+ "h7-backend-codex",
+ "h7-backend-contract",
+ "h7-config",
+ "h7-errors",
+ "h7-identity",
+ "h7-kernel",
+ "h7-statetree",
+ "h7-store",
+ "h7-warden",
+ "h7-wire",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "h7-errors"
 version = "0.5.0"
 dependencies = [
@@ -1294,6 +1337,8 @@ dependencies = [
 name = "h7-fuzz-targets"
 version = "0.5.0"
 dependencies = [
+ "h7-backend-acp",
+ "h7-backend-codex",
  "h7-backend-contract",
  "h7-claude",
  "h7-core",
@@ -1463,6 +1508,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-services-api"
+version = "0.5.0"
+dependencies = [
+ "futures-core",
+ "h7-errors",
+ "h7-services-gen",
+ "h7-services-gen-sample",
+ "heck",
+ "miette",
+ "mlua",
+ "prost",
+ "prost-reflect",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "h7-services-gen"
 version = "0.5.0"
 dependencies = [
@@ -1487,6 +1549,7 @@ dependencies = [
 name = "h7-services-gen-sample"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "futures-core",
  "h7-services-gen",
  "miette",
@@ -1525,12 +1588,22 @@ version = "0.5.0"
 dependencies = [
  "blake3",
  "bytes",
+ "criterion",
  "h7-kernel",
  "proptest",
  "redb",
  "tantivy",
  "tempfile",
  "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "h7-test-support"
+version = "0.5.0"
+dependencies = [
+ "proptest",
+ "tempfile",
  "tokio",
 ]
 
@@ -1560,6 +1633,7 @@ dependencies = [
 name = "h7-warden"
 version = "0.5.0"
 dependencies = [
+ "criterion",
  "lru",
  "tempfile",
  "thiserror",
@@ -1586,6 +1660,8 @@ dependencies = [
  "protox",
  "quinn",
  "rustls",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
