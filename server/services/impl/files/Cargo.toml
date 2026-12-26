@@ -1,0 +1,24 @@
+[package]
+name = "h7-svc-files"
+description = "The files service: reads and writes in the caller's workspace, through the Warden's folder jail."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+h7-identity = { path = "../../../identity" }
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+h7-store = { path = "../../../store" }
+h7-warden = { path = "../../../warden" }
+prost.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "rt"] }
+
+[dev-dependencies]
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true
