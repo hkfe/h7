@@ -1853,6 +1853,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-wire-chaos"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "futures-util",
+ "h7-identity",
+ "h7-kernel",
+ "h7-wire",
+ "miette",
+ "prost",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

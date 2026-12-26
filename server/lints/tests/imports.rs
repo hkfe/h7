@@ -56,6 +56,8 @@ const AREAS: &[(&str, Area)] = &[
     ("server/store", Area::Store),
     ("server/identity", Area::Identity),
     ("server/wire", Area::Wire),
+    // Dev-only, publish = false: seeded fault injection for nightly suites.
+    ("server/wire-chaos", Area::Wire),
     ("server/warden", Area::Warden),
     ("server/services/gen/", Area::Schema),
     ("server/services/gen", Area::Schema),
@@ -82,6 +84,10 @@ const AREAS: &[(&str, Area)] = &[
 /// (from crate folder, to crate folder) -> the reviewed reason the edge is
 /// allowed. Keep it short.
 const ALLOW: &[((&str, &str), &str)] = &[
+    (
+        ("server/wire-chaos", "server/wire"),
+        "dev only: nightly fault injection wraps h7-wire transports; no product crate uses it",
+    ),
     (
         ("server/services/impl/notify", "server/h7-notify"),
         "spec 15: h7-notify keeps working, re-pointed at the services (until Plan 13)",
