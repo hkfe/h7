@@ -1352,6 +1352,7 @@ dependencies = [
 name = "h7-backend-runtime"
 version = "0.5.0"
 dependencies = [
+ "governor",
  "h7-backend-contract",
  "h7-errors",
  "h7-kernel",
