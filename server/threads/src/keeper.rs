@@ -154,9 +154,14 @@ pub fn limits_address(home: &Address) -> Address {
     addr.unwrap_or(node)
 }
 
-/// The production actions: letters through the kernel's router (as events:
-/// nobody waits for a reply), parks through the kernel, records through the
-/// store the replicator follows.
+/// The production actions: letters through the kernel's router, parks
+/// through the kernel, records through the store the replicator follows.
+///
+/// Letters go as calls, not events: the Warden admits an event only as a
+/// follow-up of an open stream (Plan 4's kind rules), so keeper events
+/// would be refused. Nobody waits for the replies; the thread system
+/// registers a sink at `limits/main` that drops them, which also closes
+/// each call in the Warden's table of open calls.
 pub struct KernelActions {
     kernel: Arc<Kernel>,
     store: Arc<dyn ActorStore>,
@@ -181,14 +186,14 @@ impl KernelActions {
         }
     }
 
-    /// Sends an event letter. With `retry`, a full mailbox does not drop
+    /// Sends a call letter (see the type's doc). With `retry`, a full mailbox does not drop
     /// it: a lost `Cool` would leave the thread marked cooling in the tier
     /// book until its next tier event, so the letter is sent again on its
     /// own task, waiting out the busy mailbox, and the tick goes on.
     /// Without `retry` (adverts) a busy letter is dropped: the next one
     /// replaces it, and resends would pile up and land stale, out of order.
     fn send(&self, to: &Address, body: Body, retry: bool) {
-        let env = Envelope::new(Kind::Event, self.me.clone(), to.clone(), body)
+        let env = Envelope::new(Kind::Call, self.me.clone(), to.clone(), body)
             .with_grant(self.grant.clone());
         match self.kernel.router().send(env) {
             Ok(()) => {}
