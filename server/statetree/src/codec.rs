@@ -193,7 +193,8 @@ fn quote(s: &str) -> String {
 }
 
 fn addr(s: &str) -> Result<Address, TreeError> {
-    s.parse().map_err(|e| bad(format!("address {}: {e}", quote(s))))
+    s.parse()
+        .map_err(|e| bad(format!("address {}: {e}", quote(s))))
 }
 
 pub fn value_to_pb(v: &Value) -> PbValue {
@@ -348,7 +349,9 @@ fn value_from_cells(cells: &[PbCell]) -> Result<Value, TreeError> {
                     }
                 }
                 Some(Open::Map(map, keys)) => {
-                    let key = keys.next().ok_or_else(|| bad("a map has too many values"))?;
+                    let key = keys
+                        .next()
+                        .ok_or_else(|| bad("a map has too many values"))?;
                     if map.insert(key, done).is_some() {
                         return Err(bad("a map repeats a key"));
                     }
@@ -586,14 +589,21 @@ mod tests {
             // A map owing more values than cells left.
             vec![cell(keys(&["a", "b"])), cell(C::Bool(true))],
             // A repeated key.
-            vec![cell(keys(&["a", "a"])), cell(C::Bool(true)), cell(C::Bool(false))],
+            vec![
+                cell(keys(&["a", "a"])),
+                cell(C::Bool(true)),
+                cell(C::Bool(false)),
+            ],
             // Cells left after the whole value.
             vec![cell(C::Bool(true)), cell(C::Bool(false))],
             // A list that ends early inside a list.
             vec![cell(C::List(2)), cell(C::List(1)), cell(C::Bool(true))],
         ];
         for cells in cases {
-            assert!(is_bad(decode_image(&framed(&one_prop(cells.clone())))), "{cells:?}");
+            assert!(
+                is_bad(decode_image(&framed(&one_prop(cells.clone())))),
+                "{cells:?}"
+            );
         }
     }
 
