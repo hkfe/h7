@@ -21,8 +21,9 @@ use crate::directory::{Directory, Slot, SlotRef};
 use crate::error::{KernelError, SendError};
 use crate::gate::Gate;
 use crate::letter::{Body, Letter};
-use crate::mailbox::{Admission, Incarnation, MAX_RETRY};
+use crate::mailbox::{Admission, Incarnation, MAX_RETRY, MIN_RETRY};
 use crate::notice::{Notice, NoticeSink, codes};
+use crate::remote::{LinkError, Remote};
 use crate::runtime::{KernelConfig, SpanHook};
 use crate::store::ActorStore;
 use crate::{AddrPattern, Address};
@@ -70,6 +71,8 @@ pub(crate) struct Shared {
     pub(crate) counters: Counters,
     /// The supervisor every cell is linked to; set once at start.
     pub(crate) sup: OnceLock<ActorCell>,
+    /// The remote link, if the server installed one (Task 12).
+    pub(crate) remote: Option<Remote>,
     /// Set first when the `Kernel` drops: `Router` clones outlive it, and
     /// their letters must get `Stopped`, not wake under a dead supervisor.
     pub(crate) stopped: AtomicBool,
@@ -90,6 +93,7 @@ impl Shared {
             charged: DashMap::new(),
             counters: Counters::default(),
             sup: OnceLock::new(),
+            remote: cfg.remote.map(|(local, link)| Remote { local, link }),
             stopped: AtomicBool::new(false),
         }
     }
@@ -265,10 +269,50 @@ impl Router {
             .map_err(|(code, message)| SendError::Refused { code, message })
     }
 
+    /// A letter for another node: no forwarding of remote input (0.6.0),
+    /// then the link's busy probe (busy hands the letter back unchecked),
+    /// then the gate (this node's Warden opens the call, so the reply that
+    /// comes back through `send_remote` matches it), then the link, which
+    /// takes the checked letter for good (decision 4).
+    fn deliver_remote(
+        &self,
+        letter: Letter,
+        origin: Option<(u64, [u8; 32])>,
+        link: &Remote,
+    ) -> Result<(), SendError> {
+        if origin.is_some() {
+            return Err(SendError::NoRoute { to: letter.to });
+        }
+        if let Some(retry_after) = link.link.busy(&letter.to) {
+            return Err(SendError::Busy {
+                retry_after: retry_after.clamp(MIN_RETRY, MAX_RETRY),
+                letter: Box::new(letter),
+            });
+        }
+        let letter = self.check(letter, None)?;
+        link.link.send(letter).map_err(|err| {
+            // The link took the checked letter and dropped it (decision 4).
+            self.shared
+                .counters
+                .undelivered
+                .fetch_add(1, Ordering::Relaxed);
+            match err {
+                LinkError::NoRoute { to } => SendError::NoRoute { to },
+                LinkError::Refused { code, message } => SendError::Refused { code, message },
+                LinkError::Stopped => SendError::Stopped,
+            }
+        })
+    }
+
     fn deliver(&self, letter: Letter, remote: Option<(u64, [u8; 32])>) -> Result<(), SendError> {
         let shared = &self.shared;
         if shared.is_stopped() {
             return Err(SendError::Stopped);
+        }
+        if let Some(link) = &shared.remote
+            && link.is_remote(&letter.to)
+        {
+            return self.deliver_remote(letter, remote, link);
         }
         let mut letter = letter;
         let mut checked = false;
