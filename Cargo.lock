@@ -1591,6 +1591,8 @@ dependencies = [
  "protox",
  "quinn",
  "rustls",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
