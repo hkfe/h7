@@ -52,12 +52,15 @@ fn duplicate_id() -> Result<Ir, Vec<Diag>> {
     Ok(ir)
 }
 
+/// Why, the schema as the generator sees it, and one problem it must report.
+type Case = (&'static str, Result<Ir, Vec<Diag>>, Diag);
+
 #[test]
 fn bad_unlabelled_and_duplicate_actions_are_refused() {
     let t = |actions: &str| -> Result<Ir, Vec<Diag>> {
         lowered(&[("t.toml", format!("{}{actions}", head("T", "t", "1.0.0")))])
     };
-    let cases: Vec<(&str, Result<Ir, Vec<Diag>>, Diag)> = vec![
+    let cases: Vec<Case> = vec![
         (
             "a name that is not snake_case",
             t("[actions.SendNow]\nlabel = \"Send now\"\n"),

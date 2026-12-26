@@ -81,6 +81,10 @@ visibility = "replicated"
 count = { n = 1, type = "u32", visibility = "replicated", coalesce = true }
 last = { n = 2, type = "Note?", visibility = "replicated" }
 owner_grant = { n = 3, type = "bytes", visibility = "server-only" }
+
+[actions.pin]
+label = "Pin a note"
+doc = "Pins the text in the input to the thread as a note."
 ```
 
 A file without `[service]` holds only `[errors]`, which any call may name:
@@ -170,11 +174,7 @@ A client action that keys bind to, such as sending the message or opening the mo
 | `label` | Required. What clients show for it, in the server's words ("Send", "Pick a model"). |
 | `doc` | What it does: the help clients show. |
 
-```toml
-[actions.pick_model]
-label = "Pick a model"
-doc = "Choose the thread's model."
-```
+The example file above declares `notes.pin` this way.
 
 The generator refuses an action whose name is not snake_case, one without a label, and an id another service already declares. It emits Rust `registry::ACTIONS` (every `ActionInfo { id, service, label, doc }`, sorted by id) with `registry::action(id)`, the TS `ACTIONS` table and `ActionId` type (`ts/actions.ts`), and an Actions section on the service's docs page. The core set lives in `ui.toml`.
 
