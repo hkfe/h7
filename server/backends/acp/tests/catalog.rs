@@ -255,7 +255,7 @@ fn a_set_config_option_answer_reports_the_whole_list_again() {
         feed(&mut parser, &line),
         [
             offered(vec![
-                model("model-1", "model-1", "", &[low.clone()]),
+                model("model-1", "model-1", "", std::slice::from_ref(&low)),
                 model("model-2", "model-2", "", &[low]),
             ]),
             selection(Some("model-1"), &[("thinking", "low")]),
