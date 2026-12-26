@@ -5,6 +5,15 @@ use std::path::Path;
 use h7_store::frame::*;
 use h7_store::kernel::{Address, Bytes, Hash, LogEntry, hash_entry};
 use proptest::prelude::*;
+use proptest::test_runner::Config;
+
+/// Layer-1 case count: `PROPTEST_CASES` when set (nightly sets 20000), else `n`.
+fn cases(n: u32) -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(n)
+}
 
 fn genesis() -> ChainStart {
     ChainStart::genesis(&"h7://o/n/thread/1".parse::<Address>().unwrap())
@@ -45,7 +54,19 @@ fn payloads() -> impl Strategy<Value = Vec<Vec<u8>>> {
     prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 1..20)
 }
 
+/// Start seqs worth trying: any value, and the top of the range, where the
+/// next seq would overflow.
+fn start_seq() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        2 => any::<u64>(),
+        1 => Just(0u64),
+        1 => (u64::MAX - 4)..=u64::MAX,
+    ]
+}
+
 proptest! {
+    #![proptest_config(Config::with_cases(cases(32)))]
+
     #[test]
     fn round_trip(ps in payloads()) {
         let entries = chain(&ps);
@@ -125,5 +146,32 @@ proptest! {
         let scan = scan_bytes(Path::new("p"), &data, 0, genesis(), None).unwrap();
         prop_assert!(scan.torn);
         prop_assert_eq!((scan.head.seq, scan.end), (k as u64, start as u64));
+    }
+
+    /// `body_of` takes any byte buffer, frame or not, without a panic: short
+    /// buffers give nothing, longer ones the bytes between header and trailer.
+    #[test]
+    fn body_of_never_panics_on_any_buffer(buf in prop::collection::vec(any::<u8>(), 0..(FRAME_OVERHEAD * 3))) {
+        let body = body_of(&Bytes::from(buf.clone()));
+        prop_assert_eq!(body.len(), buf.len().saturating_sub(FRAME_OVERHEAD));
+    }
+
+    /// Chain checks from any start seq, `u64::MAX` included, answer Ok or an
+    /// error and never panic or overflow. A genesis chain only continues a
+    /// start at seq 0.
+    #[test]
+    fn chain_checks_from_any_start_seq_never_panic(
+        ps in payloads(),
+        seq in start_seq(),
+        collect_after in prop::option::of(any::<u64>()),
+    ) {
+        let entries = chain(&ps);
+        let (data, _) = bytes_of(&entries);
+        let stored = scan_bytes(Path::new("p"), &data, 0, genesis(), Some(0)).unwrap().entries;
+        let start = ChainStart { seq, hash: genesis().hash };
+        let fits = seq == 0;
+        prop_assert_eq!(verify_chain(start, &entries).is_ok(), fits);
+        prop_assert_eq!(verify_stored(start, &stored).is_ok(), fits);
+        prop_assert_eq!(scan_bytes(Path::new("p"), &data, 0, start, collect_after).is_ok(), fits);
     }
 }
