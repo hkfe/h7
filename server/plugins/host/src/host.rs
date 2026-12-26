@@ -1,0 +1,1009 @@
+//! The plugin host (spec 12, Plan 10 Task 16): reads the installed and dev
+//! plugin folders, registers the plugin route and `svc/plugins`, starts the
+//! eager plugins, and wakes eager plugins whose hold has ended.
+//!
+//! The host's own locks (`specs`, `broken`, `eager`, `asks`, `waking`) are
+//! held for map edits only, never across an `.await`, as `Books` does.
+//! The host keeps the kernel weakly: `svc/plugins` lives in the kernel's
+//! routes and holds the host, so a strong handle would be a cycle.
+//!
+//! `reload`, `adopt` and `forget` change the specs and park or start
+//! plugins, so they take the `manage` lock (a `tokio` mutex) for their
+//! whole run: a reload never puts back a plugin a remove is taking out.
+//! Install and update take it only inside `adopt`, never across the
+//! consent prompt.
+//!
+//! The host reads `<home>/plugins` and `lock.json` without the plugins
+//! lock (`plugins_lock::try_hold`, Task 15). It reads them at start, and
+//! after its own installer has returned (so this process holds no swap
+//! in flight). An `h7 plugin` command in another process swaps a folder
+//! with one atomic rename, so a read sees the old build or the new one,
+//! never half of each; a lock that is busy for minutes (an install that
+//! asks) would only delay a `/plugin reload` for nothing.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, Weak};
+use std::time::Duration;
+
+use h7_errors::{Code, Coded};
+use h7_identity::Keypair;
+use h7_kernel::budget::RestartPolicy;
+use h7_kernel::notice::{Notice, NoticeSink};
+use h7_kernel::{
+    AddrPattern, Address, AddressError, Grant, Kernel, KernelError, PatternError, Presence,
+};
+use h7_plugins_runtime::error::DEP_MISSING;
+use h7_plugins_runtime::faults::{LogLine, next_step};
+use h7_plugins_runtime::rt::lazy::{Load, Trigger, plan};
+use h7_plugins_runtime::rt::{About, Budgets, Pool};
+use h7_services_api::pb::plugins::PluginInfo;
+use h7_services_host::subscribe::Subscriptions;
+use semver::Version;
+use tokio::sync::{Semaphore, oneshot};
+
+use crate::actor::{
+    Appended, Life, NEEDS_MIGRATE, Origin, PLUGIN_UNKNOWN, PluginFactory, PluginSpec, Shared,
+};
+use crate::books::{Books, PluginNotices};
+use crate::catalog;
+use crate::manifest::{self, Manifest};
+use crate::packages::install::{InstallError, Installer};
+use crate::packages::keys::Keys;
+use crate::packages::{Source, lockfile};
+
+/// A plugin whose `plugin.toml` does not parse, or that its set refuses.
+pub const MANIFEST_INVALID: Code = Code::new("h7/manifest_invalid");
+const BUSY: Code = Code::new("h7/busy");
+const INTERNAL: Code = Code::new("h7/internal");
+
+/// The plugin API this host runs (`check_set`'s `api`): schema 3 is `^2`.
+pub const PLUGIN_API: Version = Version::new(2, 0, 0);
+
+/// `Notice::next` of a broken plugin's notice.
+const BROKEN_NEXT: &str = "fix plugin.toml, then /plugin reload";
+const MIGRATE_NEXT: &str = "run h7 plugin migrate, then /plugin reload";
+
+/// How often the restarter looks at the eager plugins.
+const SCAN: Duration = Duration::from_millis(200);
+/// Added to a hold before the restarter wakes the plugin.
+const WAKE_SLACK: Duration = Duration::from_millis(50);
+/// How long reload and log wait for a dying incarnation to go.
+const LET_GO: Duration = Duration::from_secs(1);
+const LET_GO_POLL: Duration = Duration::from_millis(10);
+/// The `reload`, `install`, `update` and `remove` calls in flight at once
+/// (spec 2.2, bounded mailboxes). One more is answered `h7/busy`.
+pub const MANAGE_SLOTS: usize = 64;
+
+/// What the server binary gives the host (Plan 11).
+pub struct PluginHostConfig {
+    /// H7's home: installed plugins are `<home>/plugins/<name>`.
+    pub home: PathBuf,
+    /// `[plugins] dev` folders, one plugin each.
+    pub dev: Vec<PathBuf>,
+    /// This node's address, `h7://<owner>/<node>`.
+    pub node: Address,
+    pub owner: String,
+    pub key: Arc<Keypair>,
+    pub plugin_agents: u32,
+    pub workers: usize,
+    pub budgets: Budgets,
+    pub books: Books,
+    pub notices: Arc<PluginNotices>,
+    pub appended: Appended,
+    pub source: Arc<dyn Source>,
+    pub keys: Keys,
+    pub h7: Version,
+    pub about: About,
+    /// The host's own grant: `svc/plugins`'s event-trigger subscriptions.
+    pub grant: Grant,
+    /// The node's shared event subscriptions (Task 18).
+    pub subs: Arc<Subscriptions>,
+    /// `RestartPolicy::plugin()` outside tests.
+    pub policy: RestartPolicy,
+    /// `grant::GRANT_LIFETIME` outside tests.
+    pub grant_lifetime: Duration,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HostError {
+    #[error("no plugin is named {0}")]
+    // h7-lint: allow(plain-error) the plugin's name, not a message
+    Unknown(String),
+    #[error("the kernel refused: {0}")]
+    Kernel(#[source] KernelError),
+    #[error("could not read the plugins folder: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("the plugin host's address is not valid: {0}")]
+    Address(#[from] AddressError),
+    #[error("the plugin route is not valid: {0}")]
+    Pattern(#[from] PatternError),
+}
+
+impl Coded for HostError {
+    fn code(&self) -> Code {
+        match self {
+            HostError::Unknown(_) => PLUGIN_UNKNOWN,
+            HostError::Kernel(KernelError::Cold { .. }) => BUSY,
+            HostError::Kernel(_)
+            | HostError::Io(_)
+            | HostError::Address(_)
+            | HostError::Pattern(_) => INTERNAL,
+        }
+    }
+
+    fn next_step(&self) -> Option<String> {
+        Some(match self {
+            HostError::Unknown(_) => "/plugin list shows the plugins".into(),
+            HostError::Kernel(KernelError::Cold { addr, .. }) => format!(
+                "it is held; /plugin reload {} clears the hold",
+                addr.id().unwrap_or_default()
+            ),
+            HostError::Kernel(_) => "try again; h7 bug --with-log if it keeps failing".into(),
+            HostError::Io(_) => "check that the plugins folder is readable".into(),
+            HostError::Address(_) | HostError::Pattern(_) => "h7 bug --with-log reports it".into(),
+        })
+    }
+}
+
+/// A plugin that does not run: its manifest, or its set, refuses it.
+#[derive(Debug, Clone)]
+pub(crate) struct Broken {
+    pub name: String,
+    pub version: String,
+    pub code: Code,
+    pub message: String,
+    pub dir: PathBuf,
+    pub origin: Origin,
+    pub tier: &'static str,
+}
+
+/// The prompts an install waits on, by prompt id (first answer wins).
+pub(crate) type Asks = Arc<Mutex<HashMap<String, oneshot::Sender<bool>>>>;
+
+pub(crate) struct HostState {
+    pub kernel: Weak<Kernel>,
+    pub node: Address,
+    /// `svc/plugins`.
+    pub svc: Address,
+    pub shared: Arc<Shared>,
+    pub installer: Installer,
+    pub broken: RwLock<BTreeMap<String, Broken>>,
+    /// The plugins started without waiting for a letter.
+    pub eager: RwLock<BTreeSet<String>>,
+    /// Lazy plugins made eager after start: an event trigger nothing can
+    /// fire (an unknown event, a refused subscription).
+    pub late_eager: Mutex<BTreeSet<String>>,
+    /// Start order, dependencies first (`check_set`).
+    pub order: RwLock<Vec<String>>,
+    pub home: PathBuf,
+    pub notices: Arc<PluginNotices>,
+    pub appended: Appended,
+    pub grant: Grant,
+    pub subs: Arc<Subscriptions>,
+    /// Lives here, not in the actor, so a prompt still settles after a
+    /// `svc/plugins` restart.
+    pub asks: Asks,
+    /// The restarter's pending wakes: one per plugin.
+    pub waking: Mutex<HashSet<String>>,
+    /// Held by `reload`, `adopt` and `forget` for their whole run.
+    pub manage: tokio::sync::Mutex<()>,
+    /// One permit per manage call in flight (`MANAGE_SLOTS`).
+    pub slots: Arc<Semaphore>,
+    /// Set once `PluginHost::start` has started the eager plugins: a
+    /// plugin made eager after that is started by whoever made it eager.
+    pub ready: AtomicBool,
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn read<T>(l: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn write<T>(l: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    l.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl HostState {
+    pub fn kernel(&self) -> Result<Arc<Kernel>, HostError> {
+        self.kernel
+            .upgrade()
+            .ok_or(HostError::Kernel(KernelError::Stopped))
+    }
+
+    /// `h7://<owner>/<node>/plugin/<name>`; a name that is not a segment
+    /// names no plugin.
+    pub fn plugin_addr(&self, name: &str) -> Result<Address, HostError> {
+        self.node
+            .child("plugin", name)
+            .map_err(|_| HostError::Unknown(name.to_string()))
+    }
+
+    pub fn spec(&self, name: &str) -> Option<PluginSpec> {
+        read(&self.shared.specs).get(name).cloned()
+    }
+
+    fn knows(&self, name: &str) -> bool {
+        read(&self.shared.specs).contains_key(name) || read(&self.broken).contains_key(name)
+    }
+
+    /// Where `name`'s files are, from its spec or its broken entry.
+    fn source_of(&self, name: &str) -> Option<(PathBuf, Origin, &'static str)> {
+        if let Some(s) = read(&self.shared.specs).get(name) {
+            return Some((s.dir.clone(), s.origin, s.tier));
+        }
+        read(&self.broken)
+            .get(name)
+            .map(|b| (b.dir.clone(), b.origin, b.tier))
+    }
+
+    pub fn is_eager(&self, name: &str) -> bool {
+        read(&self.eager).contains(name)
+    }
+
+    /// Whether `PluginHost::start` has finished starting the eager set.
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    /// Makes `name` eager for good (until the host starts again).
+    pub fn make_eager(&self, name: &str) {
+        lock(&self.late_eager).insert(name.to_string());
+        self.recompute_eager();
+    }
+
+    /// The eager set from the specs, plus the plugins made eager late.
+    pub fn recompute_eager(&self) {
+        let late = lock(&self.late_eager).clone();
+        let eager: BTreeSet<String> = read(&self.shared.specs)
+            .values()
+            .filter(|s| late.contains(&s.name) || eager_by_manifest(s))
+            .map(|s| s.name.clone())
+            .collect();
+        *write(&self.eager) = eager;
+    }
+
+    /// The eager plugins in start order: `check_set`'s order first, then
+    /// any added since, by name.
+    pub fn eager_in_order(&self) -> Vec<String> {
+        let eager = read(&self.eager).clone();
+        let order = read(&self.order);
+        let mut out: Vec<String> = order
+            .iter()
+            .filter(|n| eager.contains(*n))
+            .cloned()
+            .collect();
+        let seen: BTreeSet<&String> = order.iter().collect();
+        out.extend(eager.iter().filter(|n| !seen.contains(n)).cloned());
+        out
+    }
+
+    /// Lazy plugins' `event:` triggers, as written: (plugin, value).
+    pub fn event_triggers(&self) -> Vec<(String, String)> {
+        let eager = read(&self.eager).clone();
+        let mut out = Vec::new();
+        for s in read(&self.shared.specs).values() {
+            if eager.contains(&s.name) {
+                continue;
+            }
+            if let Ok(Load::Lazy(triggers)) = load_of(s) {
+                for t in triggers {
+                    if let Trigger::Event(v) = t {
+                        out.push((s.name.clone(), v));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn notice_broken(&self, b: &Broken) {
+        notice_broken(&self.notices, &self.node, b);
+    }
+
+    /// Puts a freshly read plugin in place: a spec, or a broken entry.
+    fn place(&self, name: &str, fresh: Result<PluginSpec, Broken>) {
+        match fresh {
+            Ok(spec) => {
+                write(&self.broken).remove(name);
+                write(&self.shared.specs).insert(name.to_string(), spec);
+            }
+            Err(b) => {
+                write(&self.shared.specs).remove(name);
+                self.notice_broken(&b);
+                write(&self.broken).insert(name.to_string(), b);
+            }
+        }
+    }
+}
+
+/// The plugin host. Cheap to clone.
+#[derive(Clone)]
+pub struct PluginHost(pub(crate) Arc<HostState>);
+
+impl PluginHost {
+    /// Reads every plugin, registers `plugin/*` and `svc/plugins`, starts
+    /// `svc/plugins` (it opens the event-trigger subscriptions) and then
+    /// every eager plugin, dependencies first, and starts the restarter.
+    /// One plugin that the kernel cannot start is logged and skipped; only
+    /// a stopped kernel ends the start.
+    ///
+    /// The host keeps `kernel` weakly: the caller keeps its own `Arc`.
+    pub async fn start(
+        kernel: &Arc<Kernel>,
+        cfg: PluginHostConfig,
+    ) -> Result<PluginHost, HostError> {
+        let svc = cfg.node.child("svc", "plugins")?;
+        let pattern = AddrPattern::parse("plugin/*", &cfg.node)?;
+        let (home, dev, h7) = (cfg.home.clone(), cfg.dev.clone(), cfg.h7.clone());
+        let found = tokio::task::spawn_blocking(move || read_all(&home, &dev, &h7))
+            .await
+            .map_err(std::io::Error::other)??;
+        for b in found.broken.values() {
+            notice_broken(&cfg.notices, &cfg.node, b);
+        }
+        let shared = Arc::new(Shared {
+            owner: cfg.owner.clone(),
+            key: Arc::clone(&cfg.key),
+            pool: Arc::new(Pool::new(cfg.workers)),
+            budgets: cfg.budgets,
+            plugin_agents: cfg.plugin_agents,
+            specs: Arc::new(RwLock::new(found.specs)),
+            books: cfg.books.clone(),
+            appended: Arc::clone(&cfg.appended),
+            life: life_hook(Arc::clone(&cfg.subs), svc.clone()),
+            about: cfg.about.clone(),
+            grant_lifetime: cfg.grant_lifetime,
+        });
+        // It finishes a swap a crash interrupted: file work, off the workers.
+        let (home, source, keys, h7) = (cfg.home.clone(), cfg.source, cfg.keys, cfg.h7);
+        let installer =
+            tokio::task::spawn_blocking(move || Installer::new(&home, source, keys, h7))
+                .await
+                .map_err(std::io::Error::other)?;
+        let state = Arc::new(HostState {
+            kernel: Arc::downgrade(kernel),
+            node: cfg.node.clone(),
+            svc: svc.clone(),
+            shared: Arc::clone(&shared),
+            installer,
+            broken: RwLock::new(found.broken),
+            eager: RwLock::default(),
+            late_eager: Mutex::default(),
+            order: RwLock::new(found.order),
+            home: cfg.home,
+            notices: cfg.notices,
+            appended: cfg.appended,
+            grant: cfg.grant,
+            subs: cfg.subs,
+            asks: Arc::default(),
+            waking: Mutex::default(),
+            manage: tokio::sync::Mutex::new(()),
+            slots: Arc::new(Semaphore::new(MANAGE_SLOTS)),
+            ready: AtomicBool::new(false),
+        });
+        state.recompute_eager();
+        kernel.register_with(pattern, Arc::new(PluginFactory { shared }), cfg.policy);
+        kernel.register(
+            AddrPattern::exact(&svc),
+            Arc::new(crate::service::Factory(Arc::clone(&state))),
+        );
+        kernel.ensure(&svc).await.map_err(HostError::Kernel)?;
+        // svc/plugins's start may have made some lazy plugins eager.
+        state.recompute_eager();
+        // From here, a plugin made eager late (a later `svc/plugins` start
+        // whose trigger fails) is started where it is made eager.
+        state.ready.store(true, Ordering::Release);
+        let host = PluginHost(state);
+        for name in host.0.eager_in_order() {
+            match host.ensure_plugin(&name).await {
+                Ok(()) => {}
+                Err(HostError::Kernel(KernelError::Stopped)) => {
+                    return Err(HostError::Kernel(KernelError::Stopped));
+                }
+                // One plugin's Spawn, NoRoute or Park error stops only it.
+                Err(e) => tracing::warn!(plugin = %name, error = %e, "starting a plugin failed"),
+            }
+        }
+        tokio::spawn(restarter(Arc::downgrade(&host.0)));
+        Ok(host)
+    }
+
+    /// Every plugin, broken ones too, by name.
+    pub fn list(&self) -> Vec<PluginInfo> {
+        let s = &self.0;
+        let kernel = s.kernel.upgrade();
+        let mut out: BTreeMap<String, PluginInfo> = read(&s.shared.specs)
+            .values()
+            .map(|spec| (spec.name.clone(), info(s, kernel.as_deref(), spec)))
+            .collect();
+        for b in read(&s.broken).values() {
+            out.entry(b.name.clone()).or_insert_with(|| PluginInfo {
+                name: b.name.clone(),
+                version: b.version.clone(),
+                status: "broken".into(),
+                origin: origin_str(b.origin).into(),
+                code: b.code.to_string(),
+                message: b.message.clone(),
+                next: next_of_broken(b.code).into(),
+                ..PluginInfo::default()
+            });
+        }
+        out.into_values().collect()
+    }
+
+    /// Reads `name`'s folder again, revives it (its hold and restart count
+    /// start over), parks the running incarnation and starts it again if
+    /// it is eager. A lazy plugin starts on its next letter.
+    pub async fn reload(&self, name: &str) -> Result<(), HostError> {
+        let s = &self.0;
+        let _manage = s.manage.lock().await;
+        let (dir, origin, tier) = s
+            .source_of(name)
+            .ok_or_else(|| HostError::Unknown(name.to_string()))?;
+        let addr = s.plugin_addr(name)?;
+        let kernel = s.kernel()?;
+        let fresh = {
+            let dir = dir.clone();
+            tokio::task::spawn_blocking(move || read_one(&dir, origin, tier))
+                .await
+                .map_err(std::io::Error::other)?
+        };
+        let fresh = fresh.and_then(|spec| renamed(name, spec));
+        s.place(name, fresh);
+        let books = &s.shared.books;
+        let_go(&kernel, &addr, books.with(name, |b| b.halted())).await;
+        books.revived(name);
+        kernel.revive(&addr);
+        kernel.park(&addr).await.map_err(HostError::Kernel)?;
+        // A stop during the park is cleared too.
+        kernel.revive(&addr);
+        drop(kernel);
+        s.recompute_eager();
+        if s.is_eager(name) {
+            self.ensure_plugin(name).await?;
+        }
+        Ok(())
+    }
+
+    /// `name`'s last log lines. A stopped plugin is revived (spec 7.4): a
+    /// lazy one starts on its next letter, an eager one at the restarter's
+    /// next scan. Never waits for a start.
+    pub fn log(&self, name: &str) -> Result<Vec<LogLine>, HostError> {
+        let s = &self.0;
+        if !s.knows(name) {
+            return Err(HostError::Unknown(name.to_string()));
+        }
+        let books = s.shared.books.clone();
+        let lines = books.log(name);
+        let (Some(kernel), Ok(addr)) = (s.kernel.upgrade(), s.plugin_addr(name)) else {
+            return Ok(lines);
+        };
+        match kernel.presence(&addr) {
+            Presence::Cold { .. } => {
+                books.revived(name);
+                kernel.revive(&addr);
+            }
+            Presence::Live if books.with(name, |b| b.halted()) => {
+                // The dying incarnation is still in the kernel's directory:
+                // finish the revive off the caller. Outside a runtime it
+                // cannot be finished here; its hold then ends on its own.
+                let Ok(rt) = tokio::runtime::Handle::try_current() else {
+                    return Ok(lines);
+                };
+                let (weak, name) = (Arc::downgrade(&kernel), name.to_string());
+                rt.spawn(async move {
+                    let Some(kernel) = weak.upgrade() else { return };
+                    let_go(&kernel, &addr, true).await;
+                    if matches!(kernel.presence(&addr), Presence::Cold { .. }) {
+                        books.revived(&name);
+                        kernel.revive(&addr);
+                    }
+                });
+            }
+            _ => {}
+        }
+        Ok(lines)
+    }
+
+    /// This node's address.
+    pub fn node_address(&self) -> &Address {
+        &self.0.node
+    }
+
+    /// Wakes `name` and waits for its start. Its own failure to start is
+    /// its stop (the kernel holds it), not an error of the host.
+    pub(crate) async fn ensure_plugin(&self, name: &str) -> Result<(), HostError> {
+        let addr = self.0.plugin_addr(name)?;
+        let kernel = self.0.kernel()?;
+        match kernel.ensure(&addr).await {
+            Ok(()) | Err(KernelError::WakeFailed { .. } | KernelError::Cold { .. }) => Ok(()),
+            Err(e) => Err(HostError::Kernel(e)),
+        }
+    }
+
+    /// After an install or update: reads each installed folder into the
+    /// specs (or the broken set), parks an incarnation still running the
+    /// old files, and starts the eager ones. A dev folder of the same name
+    /// stays in front.
+    pub(crate) async fn adopt(&self, names: &[String]) {
+        let s = &self.0;
+        let _manage = s.manage.lock().await;
+        let tiers = tiers_of(&s.home);
+        for name in names {
+            if s.spec(name).is_some_and(|spec| spec.origin == Origin::Dev) {
+                continue;
+            }
+            let dir = s.home.join("plugins").join(name);
+            let tier = tiers.get(name).copied().unwrap_or(UNVERIFIED);
+            let fresh =
+                tokio::task::spawn_blocking(move || read_one(&dir, Origin::Registry, tier)).await;
+            let fresh = match fresh {
+                Ok(f) => f.and_then(|spec| renamed(name, spec)),
+                Err(e) => {
+                    tracing::warn!(plugin = %name, error = %e, "reading an installed plugin failed");
+                    continue;
+                }
+            };
+            s.place(name, fresh);
+            let (Ok(kernel), Ok(addr)) = (s.kernel(), s.plugin_addr(name)) else {
+                continue;
+            };
+            if matches!(kernel.presence(&addr), Presence::Live | Presence::Parking)
+                && let Err(e) = kernel.park(&addr).await
+            {
+                tracing::warn!(plugin = %name, error = %e, "parking the old build failed");
+            }
+            s.shared.books.revived(name);
+            kernel.revive(&addr);
+        }
+        s.recompute_eager();
+        for name in names {
+            if s.is_eager(name)
+                && let Err(e) = self.ensure_plugin(name).await
+            {
+                tracing::warn!(plugin = %name, error = %e, "starting an installed plugin failed");
+            }
+        }
+    }
+
+    /// Removes an installed plugin: out of the specs, parked, then its
+    /// folder and lock entry go. If the remove fails, it is put back.
+    /// A dev plugin of the same name (it shadows the installed one) is
+    /// never parked, and keeps running.
+    pub(crate) async fn forget(&self, name: &str) -> Result<(), InstallError> {
+        let s = &self.0;
+        let _manage = s.manage.lock().await;
+        let registry = |o: Origin| o == Origin::Registry;
+        let spec = {
+            let mut specs = write(&s.shared.specs);
+            match specs.get(name) {
+                Some(spec) if registry(spec.origin) => specs.remove(name),
+                _ => None,
+            }
+        };
+        let broken = {
+            let mut b = write(&s.broken);
+            match b.get(name) {
+                Some(e) if registry(e.origin) => b.remove(name),
+                _ => None,
+            }
+        };
+        // Only an installed plugin that runs here is parked: not a dev
+        // plugin that shadows it, not a name nobody knows.
+        let parks = spec.is_some() || broken.is_some();
+        let kernel = s.kernel.upgrade();
+        let addr = s.plugin_addr(name).ok();
+        if parks
+            && let (Some(kernel), Some(addr)) = (&kernel, &addr)
+            && let Err(e) = kernel.park(addr).await
+        {
+            tracing::warn!(plugin = %name, error = %e, "parking a removed plugin failed");
+        }
+        let (state, who) = (Arc::clone(s), name.to_string());
+        let removed = tokio::task::spawn_blocking(move || state.installer.remove(&who))
+            .await
+            .unwrap_or_else(|e| {
+                Err(InstallError::Failed {
+                    name: name.to_string(),
+                    why: e.to_string(),
+                })
+            });
+        if let Err(e) = removed {
+            if let Some(spec) = spec {
+                write(&s.shared.specs).insert(name.to_string(), spec);
+            }
+            if let Some(b) = broken {
+                write(&s.broken).insert(name.to_string(), b);
+            }
+            s.recompute_eager();
+            if s.is_eager(name)
+                && let Err(err) = self.ensure_plugin(name).await
+            {
+                tracing::warn!(plugin = %name, error = %err, "restarting a plugin failed");
+            }
+            return Err(e);
+        }
+        if !parks {
+            return Ok(());
+        }
+        if let (Some(kernel), Some(addr)) = (&kernel, &addr) {
+            kernel.revive(addr);
+        }
+        s.shared.books.revived(name);
+        s.recompute_eager();
+        Ok(())
+    }
+}
+
+/// `plugins.list`'s line for a plugin that has a spec.
+fn info(s: &HostState, kernel: Option<&Kernel>, spec: &PluginSpec) -> PluginInfo {
+    let name = &spec.name;
+    let (restarts, last) = s.shared.books.with(name, |b| (b.restarts(), b.last_stop()));
+    let presence = match (kernel, s.plugin_addr(name)) {
+        (Some(k), Ok(addr)) => k.presence(&addr),
+        _ => Presence::Parked,
+    };
+    let (status, next, retry_ms) = match presence {
+        Presence::Live | Presence::Parking => ("running", String::new(), None),
+        Presence::Cold {
+            retry_after: Some(d),
+        } => (
+            "stopped",
+            next_step(name, Some(d)),
+            Some(u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        ),
+        Presence::Cold { retry_after: None } => ("parked", next_step(name, None), None),
+        Presence::Parked => ("waiting", String::new(), None),
+    };
+    PluginInfo {
+        name: name.clone(),
+        version: spec.manifest.version.to_string(),
+        status: status.into(),
+        runs: spec.manifest.runs.as_str().into(),
+        origin: origin_str(spec.origin).into(),
+        restarts,
+        code: last
+            .as_ref()
+            .map(|l| l.code.to_string())
+            .unwrap_or_default(),
+        message: last.map(|l| l.message).unwrap_or_default(),
+        next,
+        retry_ms,
+    }
+}
+
+fn origin_str(o: Origin) -> &'static str {
+    match o {
+        Origin::Dev => "dev",
+        Origin::Registry => "registry",
+    }
+}
+
+/// Waits (up to `LET_GO`) for a stopped incarnation that the kernel still
+/// lists as live to go (Task 14 design D1).
+async fn let_go(kernel: &Kernel, addr: &Address, halted: bool) {
+    if !halted {
+        return;
+    }
+    let mut waited = Duration::ZERO;
+    while waited < LET_GO && kernel.presence(addr) == Presence::Live {
+        tokio::time::sleep(LET_GO_POLL).await;
+        waited += LET_GO_POLL;
+    }
+}
+
+/// Wakes eager plugins whose hold has ended, and eager plugins revived
+/// after a stop (`/plugin log`). Ends when the host or the kernel goes.
+async fn restarter(state: Weak<HostState>) {
+    loop {
+        tokio::time::sleep(SCAN).await;
+        let Some(s) = state.upgrade() else { return };
+        let Some(kernel) = s.kernel.upgrade() else {
+            return;
+        };
+        for name in s.eager_in_order() {
+            let Ok(addr) = s.plugin_addr(&name) else {
+                continue;
+            };
+            let wait = match kernel.presence(&addr) {
+                Presence::Cold {
+                    retry_after: Some(d),
+                } => d + WAKE_SLACK,
+                Presence::Parked if s.shared.books.with(&name, |b| b.halted()) => Duration::ZERO,
+                _ => continue,
+            };
+            if !lock(&s.waking).insert(name.clone()) {
+                continue;
+            }
+            let weak = Arc::downgrade(&s);
+            tokio::spawn(async move {
+                tokio::time::sleep(wait).await;
+                let Some(s) = weak.upgrade() else { return };
+                if let Err(e) = PluginHost(Arc::clone(&s)).ensure_plugin(&name).await {
+                    tracing::warn!(plugin = %name, error = %e, "the restarter could not wake it");
+                }
+                lock(&s.waking).remove(&name);
+            });
+        }
+    }
+}
+
+/// Publishes the plugins' `started` and `stopped` to `svc/plugins`'s
+/// subscribers as each plugin appends them (decision 10).
+fn life_hook(subs: Arc<Subscriptions>, svc: Address) -> Life {
+    Arc::new(move |_, kind, payload| {
+        let event = match kind {
+            "plugins.started" => "started",
+            "plugins.stopped" => "stopped",
+            _ => return,
+        };
+        subs.publish(&svc, event, payload);
+    })
+}
+
+/// One notice per broken plugin, through the plugin notice sink.
+fn notice_broken(notices: &PluginNotices, node: &Address, b: &Broken) {
+    let addr = node
+        .child("plugin", &b.name)
+        .unwrap_or_else(|_| node.clone());
+    notices.notice(Notice::new(
+        b.code.as_str(),
+        addr,
+        format!("{}: {}", b.name, b.message),
+        next_of_broken(b.code),
+    ));
+}
+
+fn next_of_broken(code: Code) -> &'static str {
+    if code == NEEDS_MIGRATE {
+        MIGRATE_NEXT
+    } else {
+        BROKEN_NEXT
+    }
+}
+
+/// What `read_all` found.
+struct Found {
+    specs: BTreeMap<String, PluginSpec>,
+    broken: BTreeMap<String, Broken>,
+    order: Vec<String>,
+}
+
+const UNVERIFIED: &str = "unverified";
+
+/// The tier of each installed plugin, from its lock entry.
+fn tiers_of(home: &Path) -> BTreeMap<String, &'static str> {
+    let lock = match lockfile::read(home) {
+        Ok(lock) => lock,
+        Err(e) => {
+            tracing::warn!(error = %e, "lock.json could not be read: every plugin is unverified");
+            return BTreeMap::new();
+        }
+    };
+    lock.plugins
+        .iter()
+        .map(|(name, e)| {
+            let tier = match e.other.get("tier").and_then(|t| t.as_str()) {
+                Some("official") => "official",
+                Some("verified") => "verified",
+                Some("community") => "community",
+                _ => UNVERIFIED,
+            };
+            (name.clone(), tier)
+        })
+        .collect()
+}
+
+/// The plugin folders in `<home>/plugins` (no dot names, no files).
+fn installed_dirs(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let plugins = home.join("plugins");
+    let entries = match std::fs::read_dir(&plugins) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut dirs = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let dot = entry.file_name().to_string_lossy().starts_with('.');
+        if !dot && entry.file_type()?.is_dir() {
+            dirs.push(entry.path());
+        }
+    }
+    dirs.sort();
+    Ok(dirs)
+}
+
+/// Step 1: every installed plugin, then every dev folder (a dev folder
+/// replaces an installed plugin of the same name), checked one by one and
+/// then as a set.
+fn read_all(home: &Path, dev: &[PathBuf], h7: &Version) -> std::io::Result<Found> {
+    let tiers = tiers_of(home);
+    let mut specs: BTreeMap<String, PluginSpec> = BTreeMap::new();
+    let mut broken: BTreeMap<String, Broken> = BTreeMap::new();
+    let mut put = |fresh: Result<PluginSpec, Broken>| match fresh {
+        Ok(spec) => {
+            broken.remove(&spec.name);
+            specs.insert(spec.name.clone(), spec);
+        }
+        Err(b) => {
+            specs.remove(&b.name);
+            broken.insert(b.name.clone(), b);
+        }
+    };
+    for dir in installed_dirs(home)? {
+        let folder = folder_name(&dir);
+        let tier = tiers.get(&folder).copied().unwrap_or(UNVERIFIED);
+        put(read_one(&dir, Origin::Registry, tier));
+    }
+    for dir in dev {
+        put(read_one(dir, Origin::Dev, UNVERIFIED));
+    }
+    // The set: API, H7 version, dependencies, conflicts, cycles.
+    let origins: Vec<manifest::Origin> = specs
+        .values()
+        .map(|s| match s.origin {
+            Origin::Dev => manifest::Origin::Dev(s.dir.clone()),
+            Origin::Registry => manifest::Origin::Home,
+        })
+        .collect();
+    let set: Vec<(&Manifest, &manifest::Origin)> = specs
+        .values()
+        .map(|s| &s.manifest)
+        .zip(origins.iter())
+        .collect();
+    let checked = manifest::check_set(&set, &PLUGIN_API, h7);
+    for (name, problems) in checked.blocked {
+        let Some(spec) = specs.remove(&name) else {
+            continue;
+        };
+        let first = problems
+            .iter()
+            .find(|p| p.level == manifest::Level::Error)
+            .or(problems.first());
+        let (code, message) = match first {
+            Some(p) if p.code.as_str() == DEP_MISSING.as_str() => (DEP_MISSING, p.message.clone()),
+            Some(p) => (MANIFEST_INVALID, format!("{}: {}", p.code, p.message)),
+            None => (MANIFEST_INVALID, "its plugin set refused it".to_string()),
+        };
+        broken.insert(
+            name.clone(),
+            Broken {
+                name,
+                version: spec.manifest.version.to_string(),
+                code,
+                message,
+                dir: spec.dir,
+                origin: spec.origin,
+                tier: spec.tier,
+            },
+        );
+    }
+    let order = checked.order;
+    Ok(Found {
+        specs,
+        broken,
+        order,
+    })
+}
+
+fn folder_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// One plugin folder: its spec, or why it is broken.
+fn read_one(dir: &Path, origin: Origin, tier: &'static str) -> Result<PluginSpec, Broken> {
+    let broken = |name: String, version: String, code: Code, message: String| Broken {
+        name,
+        version,
+        code,
+        message,
+        dir: dir.to_path_buf(),
+        origin,
+        tier,
+    };
+    let m = match manifest::parse_dir(dir) {
+        Ok(m) => m,
+        Err(problems) => {
+            let name = problems
+                .first()
+                .map(|p| p.plugin.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| folder_name(dir));
+            let message = problems
+                .iter()
+                .find(|p| p.level == manifest::Level::Error)
+                .or(problems.first())
+                .map(|p| p.message.clone())
+                .unwrap_or_else(|| "plugin.toml cannot be read".to_string());
+            return Err(broken(name, String::new(), MANIFEST_INVALID, message));
+        }
+    };
+    if m.schema < 3 {
+        let message = format!(
+            "{} is written for plugin.toml schema {}; this H7 runs schema 3",
+            m.name, m.schema
+        );
+        return Err(broken(
+            m.name.clone(),
+            m.version.to_string(),
+            NEEDS_MIGRATE,
+            message,
+        ));
+    }
+    let spec = PluginSpec {
+        name: m.name.clone(),
+        dir: dir.to_path_buf(),
+        manifest: m,
+        origin,
+        tier,
+    };
+    if let Err(e) = load_of(&spec) {
+        return Err(broken(
+            spec.name.clone(),
+            spec.manifest.version.to_string(),
+            MANIFEST_INVALID,
+            e,
+        ));
+    }
+    Ok(spec)
+}
+
+/// A reload or install that found another name in `plugin.toml`: broken
+/// until the host starts again (the old name's address is the one in use).
+fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Broken> {
+    if spec.name == name {
+        return Ok(spec);
+    }
+    Err(Broken {
+        name: name.to_string(),
+        version: spec.manifest.version.to_string(),
+        code: MANIFEST_INVALID,
+        message: format!(
+            "plugin.toml now names {}: restart H7 to load it under that name",
+            spec.name
+        ),
+        dir: spec.dir,
+        origin: spec.origin,
+        tier: spec.tier,
+    })
+}
+
+/// When `spec` loads, from `[load]` alone (`catalog::uses` is not asked:
+/// a forced plugin is eager whatever it says).
+// h7-lint: allow(plain-error) rt::lazy::plan's message, which plugins.list shows
+fn load_of(spec: &PluginSpec) -> Result<Load, String> {
+    let m = &spec.manifest;
+    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
+    plan(&spec.name, &on, m.load.eager, None)
+}
+
+/// Whether the manifest makes `spec` eager: `[load] eager`, a forced
+/// scope, a manifest the catalog refuses (its stop at start is the
+/// visible error, never a silent lazy plugin), or a lazy trigger nothing
+/// in 0.6.0 fires (`file:`, `folder:`, `row:`, `tool:`; decision 12).
+fn eager_by_manifest(spec: &PluginSpec) -> bool {
+    let m = &spec.manifest;
+    let forced = match catalog::uses(m) {
+        Ok(u) => u.forced,
+        Err(_) => return true,
+    };
+    let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
+    match plan(&spec.name, &on, m.load.eager, forced) {
+        Err(_) | Ok(Load::Eager(_)) => true,
+        Ok(Load::Lazy(triggers)) => triggers.iter().any(|t| {
+            matches!(
+                t,
+                Trigger::File(_) | Trigger::Folder(_) | Trigger::Row(_) | Trigger::Tool(_)
+            )
+        }),
+        Ok(Load::Library) => false,
+    }
+}

@@ -1,0 +1,6 @@
+schema = 3
+name = "hello"
+version = "1.0.0"
+description = "test"
+[load]
+eager = true

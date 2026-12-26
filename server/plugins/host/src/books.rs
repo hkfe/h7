@@ -1,0 +1,229 @@
+//! Fault books outlive incarnations (decision 6): the kernel makes a new
+//! actor on restart, the book stays. `PluginNotices` turns the kernel's
+//! stop notice for a plugin into the one coded notice the person sees.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::time::Duration;
+
+use h7_kernel::notice::{Notice, NoticeSink, codes};
+use h7_kernel::{Address, Kernel, Presence};
+use h7_plugins_runtime::error::PLUGIN_ERROR;
+use h7_plugins_runtime::faults::{FaultBook, Level, LogLine, Stopped, next_step};
+
+/// `Notice::next` is `&'static str`; the exact next step is in the detail.
+pub const NOTICE_NEXT: &str = "it restarts by itself, or /plugin reload · /plugin log";
+
+/// How often, and for how long, a stop notice waits for the kernel to
+/// let go of the stopped incarnation before it reads the hold.
+const HOLD_POLL: Duration = Duration::from_millis(10);
+const HOLD_WAIT: Duration = Duration::from_secs(1);
+
+/// Every plugin's fault book, by name. The plugin host's own lock: held
+/// for in-memory bookkeeping only, never across an `.await`.
+#[derive(Clone, Default)]
+pub struct Books(Arc<Mutex<BTreeMap<String, FaultBook>>>);
+
+impl Books {
+    /// Runs `f` on `name`'s book, which is made on first use.
+    pub fn with<R>(&self, name: &str, f: impl FnOnce(&mut FaultBook) -> R) -> R {
+        let mut map = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        f(map
+            .entry(name.to_string())
+            .or_insert_with(|| FaultBook::new(name)))
+    }
+
+    pub fn log(&self, name: &str) -> Vec<LogLine> {
+        self.with(name, |b| b.log().iter().cloned().collect())
+    }
+
+    pub fn revived(&self, name: &str) {
+        self.with(name, FaultBook::revived);
+    }
+}
+
+/// The kernel's notice sink for a node that runs plugins. Plugin stops
+/// become one `h7/plugin_error` notice in spec 10.2's shape; every other
+/// notice passes through unchanged.
+pub struct PluginNotices {
+    inner: Arc<dyn NoticeSink>,
+    books: Books,
+    /// Weak: the kernel holds this sink, so a strong handle would keep
+    /// the kernel alive for ever.
+    kernel: OnceLock<Weak<Kernel>>,
+}
+
+impl PluginNotices {
+    pub fn new(inner: Arc<dyn NoticeSink>, books: Books) -> Arc<PluginNotices> {
+        Arc::new(PluginNotices {
+            inner,
+            books,
+            kernel: OnceLock::new(),
+        })
+    }
+
+    /// The kernel is built with this sink, so it is attached after.
+    pub fn attach(&self, kernel: &Arc<Kernel>) {
+        let _ = self.kernel.set(Arc::downgrade(kernel));
+    }
+
+    /// The kernel, while it runs.
+    fn kernel(&self) -> Option<Arc<Kernel>> {
+        self.kernel.get().and_then(Weak::upgrade)
+    }
+}
+
+/// The hold the kernel put on `addr`; `None` when it holds it until
+/// `/plugin reload`, or holds nothing.
+fn hold_of(kernel: Option<&Kernel>, addr: &Address) -> (Presence, Option<Duration>) {
+    let presence = kernel.map_or(Presence::Parked, |k| k.presence(addr));
+    let hold = match presence {
+        Presence::Cold { retry_after } => retry_after,
+        _ => None,
+    };
+    (presence, hold)
+}
+
+/// What a stop notice knows of the kernel's hold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HoldRead {
+    /// Read once the kernel let go: `None` holds it until `/plugin reload`.
+    Known(Option<Duration>),
+    /// The kernel never let go in time: the notice claims neither a
+    /// restart time nor a park (review M8).
+    Unknown,
+}
+
+/// The next step a stop notice gives.
+fn next_of(name: &str, hold: HoldRead) -> String {
+    match hold {
+        HoldRead::Known(h) => next_step(name, h),
+        HoldRead::Unknown => {
+            format!("it may restart by itself, or /plugin reload {name} · /plugin log {name}")
+        }
+    }
+}
+
+/// Renders a plugin's stop and hands it to `inner`.
+fn render(inner: &dyn NoticeSink, books: &Books, n: Notice, hold: HoldRead) {
+    let name = n.addr.id().unwrap_or_default().to_string();
+    // A stop the actor decided left its reason in the book; anything
+    // else (a panic in the host code, a store fault) is rendered from the
+    // kernel's own detail.
+    let s = books
+        .with(&name, FaultBook::take_unnoticed)
+        .unwrap_or_else(|| Stopped {
+            code: PLUGIN_ERROR,
+            message: format!("{name} stopped"),
+            cause: n.detail.clone(),
+        });
+    let detail = s.render(&name, &next_of(&name, hold));
+    inner.notice(Notice::new(
+        PLUGIN_ERROR.as_str(),
+        n.addr,
+        detail,
+        NOTICE_NEXT,
+    ));
+}
+
+impl NoticeSink for PluginNotices {
+    fn notice(&self, n: Notice) {
+        if n.addr.kind() != Some("plugin") {
+            return self.inner.notice(n);
+        }
+        if n.code == codes::ACTOR_FAILED {
+            // A failing start raises `h7/actor_failed` and then, once
+            // charged, `h7/actor_cold`. Every plugin failure is charged
+            // (limit 0), so `h7/actor_cold` is the one notice; this one
+            // goes to the plugin's log only.
+            let name = n.addr.id().unwrap_or_default().to_string();
+            self.books.with(&name, |b| {
+                b.write(Level::Error, &format!("{}: {}", n.code, n.detail))
+            });
+            tracing::warn!(code = n.code, addr = %n.addr, detail = %n.detail, "plugin failed");
+            return;
+        }
+        if n.code != codes::ACTOR_COLD {
+            return self.inner.notice(n);
+        }
+        // The kernel raises `h7/actor_cold` while the dying incarnation is
+        // still in its directory, where presence answers `Live`. Wait (off
+        // the actor's task) until it lets go, then read the hold.
+        let (presence, hold) = hold_of(self.kernel().as_deref(), &n.addr);
+        if presence != Presence::Live {
+            return render(self.inner.as_ref(), &self.books, n, HoldRead::Known(hold));
+        }
+        let Ok(rt) = tokio::runtime::Handle::try_current() else {
+            return render(self.inner.as_ref(), &self.books, n, HoldRead::Unknown);
+        };
+        let (inner, books, kernel) = (
+            Arc::clone(&self.inner),
+            self.books.clone(),
+            self.kernel.get().cloned(),
+        );
+        // The wait holds the kernel weakly too: each poll upgrades it.
+        rt.spawn(async move {
+            let mut waited = Duration::ZERO;
+            let mut hold = HoldRead::Unknown;
+            while waited < HOLD_WAIT {
+                tokio::time::sleep(HOLD_POLL).await;
+                waited += HOLD_POLL;
+                let k = kernel.as_ref().and_then(Weak::upgrade);
+                let (presence, h) = hold_of(k.as_deref(), &n.addr);
+                if presence != Presence::Live {
+                    hold = HoldRead::Known(h);
+                    break;
+                }
+            }
+            render(inner.as_ref(), &books, n, hold);
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Sink(Mutex<Vec<Notice>>);
+
+    impl NoticeSink for Sink {
+        fn notice(&self, n: Notice) {
+            self.0.lock().unwrap().push(n);
+        }
+    }
+
+    fn rendered(hold: HoldRead) -> String {
+        let sink = Sink::default();
+        let addr: Address = "h7://you/laptop/plugin/crash".parse().unwrap();
+        let n = Notice::new(codes::ACTOR_COLD, addr, "it failed", NOTICE_NEXT);
+        render(&sink, &Books::default(), n, hold);
+        let notices = sink.0.lock().unwrap();
+        notices[0].detail.clone()
+    }
+
+    #[test]
+    fn a_hold_never_read_claims_no_park() {
+        let detail = rendered(HoldRead::Unknown);
+        assert!(!detail.contains("stays stopped"), "{detail}");
+        assert!(
+            detail.ends_with(
+                "next:   it may restart by itself, or /plugin reload crash · /plugin log crash"
+            ),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_known_hold_names_the_restart_or_the_park() {
+        let held = rendered(HoldRead::Known(Some(Duration::from_secs(30))));
+        assert!(held.ends_with("it restarts in 30 s, or /plugin reload crash · /plugin log crash"));
+        let parked = rendered(HoldRead::Known(None));
+        assert!(
+            parked.contains("it stays stopped until /plugin reload crash"),
+            "{parked}"
+        );
+    }
+}

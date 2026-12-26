@@ -1,0 +1,5 @@
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Greeted = h7.Root:Value("hello")
+UI:Surface({ Id = "hi", Title = "Hi", Place = "status", Render = function() return UI.Text({ Text = Greeted:Get() }) end })
+Input:Command("greet", function(inv) Greeted:Set(inv.Args) end)
