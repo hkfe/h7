@@ -321,6 +321,7 @@ fn prose_line_breaks_become_newlines() {
              [remotes.r]\n{doc}\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\n\
              [nodes.N]\n{doc}\npath = \"t/x\"\nvisibility = \"replicated\"\n\
              [nodes.N.props]\np = {{ n = 1, type = \"string\", visibility = \"replicated\", {doc} }}\n\
+             [actions.go]\n{doc}\nlabel = \"a{sep}b\"\n\
              [errors.gone]\n{doc}\nmessage = \"a{sep}b\"\nnext = \"a{sep}b\"\n"
         );
         let shared_text =
@@ -348,6 +349,8 @@ fn prose_line_breaks_become_newlines() {
             ("error message", &gone.message),
             ("error next", &gone.next),
             ("node prop", &prop.doc),
+            ("action doc", &s.actions[0].doc),
+            ("action label", &s.actions[0].label),
             ("shared error doc", &shared.doc),
             ("shared error message", &shared.message),
             ("shared error next", &shared.next),

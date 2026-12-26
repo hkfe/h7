@@ -1,5 +1,6 @@
-//! The lowered schema: every message, enum, call, event, remote, node and
-//! error, names resolved, fields sorted by number. Emitters read only this.
+//! The lowered schema: every message, enum, call, event, remote, node,
+//! action and error, names resolved, fields sorted by number. Emitters read
+//! only this.
 
 use std::collections::BTreeSet;
 
@@ -72,6 +73,18 @@ pub struct Service {
     pub events: Vec<Event>,
     pub remotes: Vec<Remote>,
     pub nodes: Vec<Node>,
+    pub actions: Vec<Action>,
+}
+
+/// A client action that keys bind to: `[actions.<name>]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Action {
+    pub name: String,
+    /// `<key>.<name>`: the id clients bind keys to.
+    pub id: String,
+    /// What clients show for it, in the server's words.
+    pub label: String,
+    pub doc: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +244,26 @@ impl Ir {
         self.service(key)?.enum_(name)
     }
 
+    /// Every action of every service, as (service, action), sorted by id.
+    pub fn actions(&self) -> Vec<(&Service, &Action)> {
+        let mut out: Vec<(&Service, &Action)> = self
+            .services
+            .iter()
+            .flat_map(|s| s.actions.iter().map(move |a| (s, a)))
+            .collect();
+        out.sort_by(|a, b| a.1.id.cmp(&b.1.id));
+        out
+    }
+
+    /// Every capability the schema can give: one `<key>.v<major>` per
+    /// service, sorted. An upper bound: a server lists only the services it
+    /// runs (schema README, Capabilities).
+    pub fn capabilities(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.services.iter().map(Service::capability).collect();
+        out.sort();
+        out
+    }
+
     /// Whether the message, or any message it holds, has a secret field.
     pub fn message_has_secret(&self, key: &str, name: &str) -> bool {
         let mut seen = BTreeSet::new();
@@ -267,6 +300,21 @@ impl Ir {
 }
 
 impl Service {
+    /// Its feature capability, `<key>.v<major>`, the major taken from its
+    /// semver `version` (validation refuses a version that is not semver).
+    pub fn capability(&self) -> String {
+        let major = match semver::Version::parse(&self.version) {
+            Ok(v) => v.major.to_string(),
+            Err(_) => self
+                .version
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .to_string(),
+        };
+        format!("{}.v{major}", self.key)
+    }
+
     pub fn message(&self, name: &str) -> Option<&Message> {
         self.messages.iter().find(|m| m.name == name)
     }
@@ -308,6 +356,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
                     ("events", f.events.is_empty()),
                     ("remotes", f.remotes.is_empty()),
                     ("nodes", f.nodes.is_empty()),
+                    ("actions", f.actions.is_empty()),
                 ];
                 for (table, empty) in tables {
                     if !empty {
@@ -422,6 +471,7 @@ fn lower_service(
         events: Vec::new(),
         remotes: Vec::new(),
         nodes: Vec::new(),
+        actions: Vec::new(),
     };
     for (name, t) in &f.types {
         let fields = lower_fields(file, &format!("types.{name}.fields"), key, &t.fields, diags);
@@ -546,7 +596,7 @@ fn lower_service(
             ));
         }
         let rate = parse_rate(&r.rate).unwrap_or_else(|e| {
-            diags.push(Diag::new(file, format!("{path}.rate"), e));
+            diags.push(Diag::new(file, format!("{path}.rate"), e.to_string()));
             Rate {
                 count: 1,
                 per: Per::Second,
@@ -624,6 +674,14 @@ fn lower_service(
             children: n.children.clone(),
             message,
             view,
+        });
+    }
+    for (name, a) in &f.actions {
+        s.actions.push(Action {
+            name: name.clone(),
+            id: format!("{key}.{name}"),
+            label: prose(&a.label),
+            doc: prose(&a.doc),
         });
     }
     for (name, e) in &f.errors {

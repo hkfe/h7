@@ -32,6 +32,7 @@ pub fn validate(ir: &Ir) -> Vec<Diag> {
     }
     cycles(ir, &mut d);
     import_cycles(ir, &mut d);
+    actions(ir, &mut d);
     node_paths_unique(ir, &mut d);
     statics_unique(ir, &mut d);
     luau_types_unique(ir, &mut d);
@@ -153,23 +154,30 @@ fn services(ir: &Ir, d: &mut Vec<Diag>) {
     }
 }
 
+/// Why an error message's braces are wrong.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceholderError {
+    #[error("a `}}` without `{{`; braces only wrap a field name")]
+    CloseWithoutOpen,
+    #[error("a `{{` without `}}`")]
+    OpenWithoutClose,
+    #[error("`{{{0}}}`: braces only wrap a snake_case field name")]
+    NotSnake(String),
+}
+
 /// The `{name}` placeholders of an error message; any other brace is an error.
-pub fn placeholders(message: &str) -> Result<Vec<String>, String> {
+pub fn placeholders(message: &str) -> Result<Vec<String>, PlaceholderError> {
     let mut out = Vec::new();
     let mut rest = message;
     while let Some(i) = rest.find(['{', '}']) {
         if rest[i..].starts_with('}') {
-            return Err("a `}` without `{`; braces only wrap a field name".to_string());
+            return Err(PlaceholderError::CloseWithoutOpen);
         }
         let after = &rest[i + 1..];
-        let end = after
-            .find('}')
-            .ok_or_else(|| "a `{` without `}`".to_string())?;
+        let end = after.find('}').ok_or(PlaceholderError::OpenWithoutClose)?;
         let name = &after[..end];
         if !is_snake(name) {
-            return Err(format!(
-                "`{{{name}}}`: braces only wrap a snake_case field name"
-            ));
+            return Err(PlaceholderError::NotSnake(name.to_string()));
         }
         out.push(name.to_string());
         rest = &after[end + 1..];
@@ -250,7 +258,7 @@ fn errors(ir: &Ir, d: &mut Vec<Diag>) {
             }
         }
         match placeholders(&e.message) {
-            Err(why) => d.push(Diag::new(f, at("message"), why)),
+            Err(why) => d.push(Diag::new(f, at("message"), why.to_string())),
             Ok(names) => {
                 for p in names {
                     match fields.iter().find(|fl| fl.name == p) {
@@ -719,6 +727,41 @@ fn node_path(file: &str, n: &Node, d: &mut Vec<Diag>) {
                 format!("nodes.{}.path", n.name),
                 format!("`{{{p}}}` appears twice in `{}`", n.path),
             ));
+        }
+    }
+}
+
+/// Actions (`[actions.<name>]`): a snake_case name, a label, and an id
+/// `<key>.<name>` no other service's action has.
+fn actions(ir: &Ir, d: &mut Vec<Diag>) {
+    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    for s in &ir.services {
+        for a in &s.actions {
+            let at = format!("actions.{}", a.name);
+            if !is_snake(&a.name) {
+                d.push(Diag::new(
+                    &s.file,
+                    at.clone(),
+                    "action names are snake_case",
+                ));
+            }
+            if a.label.trim().is_empty() {
+                d.push(Diag::new(
+                    &s.file,
+                    format!("{at}.label"),
+                    "an action needs a label: what clients show for it",
+                ));
+            }
+            match seen.get(a.id.as_str()) {
+                Some(prev) => d.push(Diag::new(
+                    &s.file,
+                    at,
+                    format!("action id `{}` is already declared in `{prev}`", a.id),
+                )),
+                None => {
+                    seen.insert(a.id.as_str(), s.file.as_str());
+                }
+            }
         }
     }
 }

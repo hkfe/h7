@@ -10,8 +10,12 @@ cargo-fuzz = true
 
 [dependencies]
 h7-fuzz-targets = { path = "../h7-fuzz-targets" }
+# The kernel_* targets include server/kernel/fuzz/checks.rs, which the
+# kernel's own tests (tests/hostile_input_props.rs) share.
+h7-kernel = { path = "../../server/kernel" }
 h7-services-gen = { path = "../../server/services/gen" }
 libfuzzer-sys = "0.4"
+serde_json = "1"
 # The trace_* targets include server/trace/tests/props/mod.rs, which
 # h7-trace's own tests (tests/fuzz_props.rs) share: these are its deps.
 blake3 = "1"
@@ -131,6 +135,76 @@ doc = false
 bench = false
 
 [[bin]]
+name = "kernel_envelope_proto"
+path = "fuzz_targets/kernel_envelope_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_log_entry_proto"
+path = "fuzz_targets/kernel_log_entry_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_envelope_json"
+path = "fuzz_targets/kernel_envelope_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_log_entry_json"
+path = "fuzz_targets/kernel_log_entry_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_address_text"
+path = "fuzz_targets/kernel_address_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_pattern_text"
+path = "fuzz_targets/kernel_pattern_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_workspace_text"
+path = "fuzz_targets/kernel_workspace_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_id_text"
+path = "fuzz_targets/kernel_id_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kernel_msgid_gen"
+path = "fuzz_targets/kernel_msgid_gen.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "acp_lines"
+path = "fuzz_targets/acp_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "services_gen_grammar"
 path = "fuzz_targets/services_gen_grammar.rs"
 test = false
@@ -147,13 +221,6 @@ bench = false
 [[bin]]
 name = "services_gen_lock"
 path = "fuzz_targets/services_gen_lock.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "acp_lines"
-path = "fuzz_targets/acp_lines.rs"
 test = false
 doc = false
 bench = false
