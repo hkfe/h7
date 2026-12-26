@@ -146,12 +146,25 @@ whole.
 
 **`/`** has Claude's commands and those of H7 that work here: `/clear`,
 `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/model`,
-`/usage`, `/wt` and `/backend`. Alone, `/model`, `/rename`, `/usage`, `/wt` and
+`/usage`, `/wt`, `/backend`, `/mode`, `/plugin`, `/plugins` and `/dispatch`.
+Alone, `/model`, `/rename`, `/usage`, `/wt` and
 `/backend` open their plugin's list, field or screen. `/wt new`, `/wt rm` and
 `/wt prune` first ask in a system dialog, and so does the choice in the list of
-`/backend`, which takes no words here. Another one of H7's (`/plugin`, `/mode`,
-`/dispatch`) says that it runs in the terminal window, and is never sent to
-Claude as words.
+`/backend`, which takes no words here. `/mode` opens
+the list at the foot of the window, and `/mode plan` sets the mode as that list
+does: never bypass mode. `/plugins` lists the plugins,
+and `/plugin` alone, `list`, `info` and `search` say what they do in
+the terminal; `list`, `info` and `search` need an installed H7's server.
+`/dispatch status` shows the reports, and a new one asks in a system dialog
+first.
+Installing, updating, removing, reloading, turning on or off and setting up
+plugins stay in the terminal window, and so do `/info`, `/help`, `/version` and
+`/quit`: the window says so, and never sends them to Claude as words.
+
+**Commands of the user's own plugins and scripts** run too, in a thread. The
+first use of each such plugin asks in a system dialog, once until the app is
+closed. Their floats and screens are drawn; their splits, pop-ups, settings
+forms and key bindings are not.
 
 **Nothing written is lost.** Each thread has its own draft, and so has the home
 screen. A message goes with an id, so that one whose answer was lost with the
@@ -171,9 +184,10 @@ The model's button in the box opens the models plugin's own list, first the
 models, then the efforts (`src/state/models.ts`, `src/ui/model.tsx`). Only a
 thread has models to list, so on the home screen it starts the thread first. The
 button runs `/model`, and so does `/model` alone in the text box. The other
-views of H7's own plugins that show here are in `src/state/surfaces.ts`. Any
-other float, split or screen is closed as it comes, and the window says to open
-it in the terminal. A bar's segment and what is on a row draw no fields, tables,
+views of H7's own plugins that show here are in `src/state/surfaces.ts`, and
+floats and screens of the user's own plugins all do. Any other float or screen,
+and every split, is closed as it comes, and the window says to open it in the
+terminal. A bar's segment and what is on a row draw no fields, tables,
 trees or tabs, but their fallback text: nothing there goes to a plugin.
 
 On the rows of a thread it draws what three of H7's plugins put there: the card
@@ -201,7 +215,7 @@ On now:
 | `commands.list` | the folder is known or picked; the thread, if one is named, was opened here |
 | `session.send` | this connection opened the thread; at most 10 PNG, JPEG, GIF or WebP images of 5 MiB each, 12 MiB in all; never with `steer` |
 | `session.queue`, `session.interrupt` | this connection opened the thread |
-| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; never `/plugin`, `/mode` or `/dispatch` |
+| `command.run` | as `commands.list`, and the command is `/clear`, `/resume`, `/pin`, `/unpin`, `/rename`, `/fork`, `/tag`, `/group`, `/usage`, `/model`, `/wt`, `/plugins` or, in a thread, `/backend` with nothing after it, with what it takes on one line; `/wt new`, `rm` and `prune` ask first, and take a plain branch name; `/plugin` alone or with `help`, `list`, `info` or `search` and plain words; `/dispatch` alone or with `status` or `clean`, and with a report, in a thread, once the user said yes to its words; never `/mode`. Or it is of a plugin of the user's own, by the last `commands.list`, and they said yes to that plugin |
 | `session.approve` | the ask is open, on the thread this connection is on, and came up a second ago or more; "don't ask again" is offered in that scope, and beyond the thread its rule (for a folder, the folder too) is short enough for the dialog to show whole; a question is only dismissed, with a no |
 | `session.answer` | the same; there is an answer to each question asked and to no other, and to one cut to be sent only its own options |
 | `session.set_mode` | this connection opened the thread; the mode is `default`, `plan`, `acceptEdits` or `auto`, never `bypassPermissions` |
@@ -224,6 +238,16 @@ closed:
 | `chats/rename` | float | `change` of the name, one line of at most 1024 bytes; `enter` |
 | `worktrees/worktrees` | float | `select` and `activate` of a row |
 | `backend/pick` | float | `select` of an agent; `enter` asks first |
+| `manager/plugins` | screen | `select` and `activate` of a tab or row, the filter, and the keys that show something else; never `i`, `u`, `U`, `x`, `r`, `d` or `s` |
+| `manager/plugin` | screen | `select` of a row; `tab`, `l`, `c`, `q` |
+| `dispatch/confirm` | float | `enter`: `/dispatch` asked for the words |
+| `dispatch/status` | float | `select` and `activate` of a row |
+| any of a plugin of the user's own | float, screen | the keys it takes and what its nodes are for, with values they can have, once the user said yes to that plugin |
+
+The core cannot know what such a plugin does with a command or a press, nor
+whether it was the user or the page that asked. So the yes is the system's, for
+one plugin by name (`src-tauri/src/gate/plugins.rs`), and until the app is
+closed. It adds nothing for H7's own plugins, which keep to this table.
 
 A plugin of the user's own that has the name of one of H7's is not told apart:
 nothing the server sends does. It gets these events and commands, and no others.

@@ -1,10 +1,11 @@
-// The bundled plugins' floats and screens in this window: which are shown,
+// The plugins' floats and screens in this window: which are shown,
 // which one has the keys, and what goes to their plugins. The models' list
 // has rules of its own (./models).
 //
 // What may be sent is the Rust core's to say (src-tauri/src/gate); `KNOWN`
-// follows it. Any other float, split or screen is closed at once: nothing
-// the user cannot see stays open.
+// follows it. Those of the user's own plugins show too: the core asks the
+// user about such a plugin once. Another one of H7's, and any split, is
+// closed at once: nothing the user cannot see stays open.
 //
 // Every patch makes the events sent before it stale. So one event at a time
 // goes out, a value typed meanwhile waits and only its newest is sent, and
@@ -19,6 +20,7 @@ import type { FloatView, ScreenView, View, ViewMessage } from "../view/store"
 import { oneLine } from "../view/unseen"
 import type { App } from "./app"
 import { pickList } from "./models"
+import { ownView } from "./plugins"
 
 /** What a view may do here, by its id up to `#w`. */
 export interface Known {
@@ -29,6 +31,10 @@ export interface Known {
   keys: readonly string[]
   /** Its rows are chosen one by one (`activate`). Without this, by the key `enter` if it has that, else only highlighted. */
   activates?: true
+  /** Of a plugin of the user's own: a press on a row is that, whatever keys it takes. */
+  own?: true
+  /** What is said for a key the plugin takes and the core does not let through. */
+  elsewhere?: string
   /** The command that opens it, for a view about the thread it was run in: it closes when another shows. */
   command?: string
   /** The longest text its field takes, in UTF-16 units. */
@@ -51,12 +57,18 @@ function idleAgent(tree: ViewNode): string | undefined {
   return about[0]?.startsWith("off: ") ? `${name} is ${about[0]}` : undefined
 }
 
+const TERMINAL = "Plugins are installed, updated, removed, reloaded, turned on or off and set up in the terminal window only"
+
 export const KNOWN: Record<string, Known> = {
   "usage/usage": { kind: "screen", name: "Usage", keys: ["tab", "enter", "r"] },
   "usage/turns": { kind: "screen", name: "Recent turns", keys: [] },
   "chats/rename": { kind: "float", name: "Rename this chat", keys: ["enter"], command: "rename", most: MAX_NAME },
   "worktrees/worktrees": { kind: "float", name: "Worktrees", keys: [], activates: true },
   "backend/pick": { kind: "float", name: "Coding agent", keys: ["enter"], command: "backend", idle: idleAgent },
+  "manager/plugins": { kind: "screen", name: "Plugins", keys: ["tab", "shift+tab", "1", "2", "3", "4", "5", "/", "enter", "backspace", "l", "c", "o", "p", "e", "w", "?", "q"], elsewhere: TERMINAL },
+  "manager/plugin": { kind: "screen", name: "Plugin", keys: ["tab", "l", "c", "q"], elsewhere: TERMINAL },
+  "dispatch/confirm": { kind: "float", name: "Report a problem", keys: ["enter"] },
+  "dispatch/status": { kind: "float", name: "Reports", keys: [], activates: true },
 }
 
 /** The decorations drawn on rows, by view id up to `#w`, and whether a press goes to the plugin. */
@@ -68,7 +80,7 @@ export const DECORATIONS: Record<string, { activates: boolean }> = {
 }
 
 /** The plugins whose commands are nothing to Claude when they are off: the words are not sent to it. */
-const PLUGINS: Record<string, string> = { usage: "usage", rename: "chats", wt: "worktrees", backend: "backend" }
+const PLUGINS: Record<string, string> = { usage: "usage", rename: "chats", wt: "worktrees", backend: "backend", plugins: "manager", dispatch: "dispatch" }
 
 /** The bundled plugin that `/command` is of, if it is one that opens a view here. */
 export const pluginOf = (command: string): string | undefined => (Object.hasOwn(PLUGINS, command) ? PLUGINS[command] : undefined)
@@ -79,6 +91,9 @@ export const nameOf = (view: string): string => view.split("#w", 1)[0]!
 /** The rule for `view`; none when it is not shown here. */
 export function knownOf(view: View): Known | undefined {
   const name = nameOf(view.view)
+  const own = ownView(name)
+  const { surface } = view
+  if (own !== undefined && (surface.kind === "float" || surface.kind === "screen")) return { kind: surface.kind, name: own, keys: surface.keys ?? [], activates: true, own: true }
   const known = Object.hasOwn(KNOWN, name) ? KNOWN[name] : undefined
   return known?.kind === view.surface.kind ? known : undefined
 }
@@ -152,7 +167,7 @@ export class Surfaces {
     if (did.event.event === "activate") {
       const view = this.app.views.get(id)
       const known = view && knownOf(view)
-      if (known?.keys.includes("enter")) return this.press(id, "enter")
+      if (!known?.own && known?.keys.includes("enter")) return this.press(id, "enter")
       if (!known?.activates) return
     }
     this.queue(id, did)
@@ -216,7 +231,7 @@ export class Surfaces {
     for (const view of [...views.floats(), ...views.splits(), ...views.screens()]) {
       if (knownOf(view) || pickList(view)) continue
       this.close(view.view)
-      this.app.tells.tell("A plugin opened something this window does not show: open it in the terminal window", "warn")
+      this.app.tells.tell(`This window does not show what the plugin ${nameOf(view.view).split("/", 1)[0]} opened: open it in the terminal window`, "warn")
     }
   }
 

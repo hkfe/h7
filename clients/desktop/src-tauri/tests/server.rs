@@ -529,7 +529,7 @@ async fn a_window_writes_queues_and_stops_in_its_own_thread() {
     assert_eq!(said["result"]["handled"], true, "{said}");
     for request in [
         run("mode", "bypassPermissions"),
-        run("plugin", "list"),
+        run("plugin", "install x"),
         run("rename", "a\n/mode auto"),
         json!({"type":"session.send","session_id":thread,"text":"steered in","steer":true}),
         json!({"type":"session.send","session_id":"no-such","text":"lost"}),
@@ -2146,15 +2146,109 @@ async fn the_mark_of_an_approval_rule_is_pressed_on_the_window_s_own_thread() {
     window.takes_no(&mark, &[], "activate", json!(null)).await;
 }
 
-// They publish or install: no view of theirs opens from here.
+// What installs a plugin, sets any mode or files a report does not run by the
+// page alone.
 #[tokio::test]
-async fn the_commands_of_the_closed_screens_are_refused() {
+async fn the_commands_that_publish_or_install_are_refused_or_asked_about() {
     let Some(stage) = Stage::new() else { return };
     let mut window = Window::on(&stage, &[]).await;
-    for name in ["dispatch", "plugin", "plugins", "mode"] {
-        for args in ["", "status"] {
-            let request = window.run(name, args);
-            window.refuses(request).await;
-        }
+    for (name, args) in [
+        ("plugin", "install x"),
+        ("plugin", "update"),
+        ("mode", ""),
+        ("mode", "plan"),
+    ] {
+        let request = window.run(name, args);
+        window.refuses(request).await;
     }
+    let report = window.run("dispatch", "The list is empty");
+    let (question, said) = window.decides(report, Answer::No).await;
+    assert!(question.text.contains("The list is empty"));
+    assert_eq!(said["code"], "forbidden", "{said}");
+    // The list of reports, which are none here.
+    let list = window.run("dispatch", "status");
+    window.passes(list).await;
+    window.shows("dispatch/status", "float").await;
+}
+
+/// Puts the test's own plugin, of a command with a float and one with a
+/// screen, where the user's are.
+fn own_plugin(stage: &Stage) {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/plugin/notes");
+    let to = stage.address.home.join("scripts/notes");
+    std::fs::create_dir_all(to.join("src")).unwrap();
+    for file in ["plugin.toml", "src/init.luau"] {
+        std::fs::copy(from.join(file), to.join(file)).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_plugin_of_the_user_s_own_is_used_after_one_yes() {
+    let Some(stage) = Stage::new() else { return };
+    own_plugin(&stage);
+    let mut window = Window::on(&stage, &[]).await;
+    // Whose it is comes with the list: before that no yes could be for it.
+    let notes = window.run("notes", "");
+    window.refuses(notes.clone()).await;
+    let list = window.mine(
+        "commands.list",
+        &json!({"cwd":stage.temp.path().join("chat")}),
+    );
+    let listed = window.ask(list).await;
+    assert!(listed.to_string().contains("\"notes\""), "{listed}");
+
+    let (question, said) = window.decides(notes.clone(), Answer::No).await;
+    assert!(question.text.contains("│ notes"), "{}", question.text);
+    assert_eq!(said["code"], "forbidden", "{said}");
+    let (_, said) = window.decides(notes, YES).await;
+    assert_eq!(said["result"]["handled"], true, "{said}");
+
+    // The float: a row it has, and nothing it does not take.
+    let mut float = window.shows("notes/list", "float").await;
+    window.takes_no(&float, &[], "key", json!("x")).await;
+    window
+        .takes_no(&float, &[], "activate", json!("three"))
+        .await;
+    window.does(&mut float, &[], "activate", "two").await;
+    // The screen it opens, by the same yes.
+    let mut page = window.shows("notes/page", "screen").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("opened two"))
+        .await;
+    window.does(&mut page, &[], "key", "r").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("pressed r"))
+        .await;
+    window.does(&mut page, &[1, 0], "change", "milk").await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("milk"))
+        .await;
+    let submit = Window::event_on(&page, &[1], "submit", &Value::Null);
+    window.passes(submit).await;
+    window
+        .becomes(&mut page, |tree| tree.to_string().contains("saved milk"))
+        .await;
+    window.does(&mut page, &[], "key", "esc").await;
+    window.takes_no(&page, &[], "key", json!("r")).await;
+    let note = window.run("note", "buy\nmilk");
+    window.passes(note).await;
+    assert!(window.boxes.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn the_plugins_are_shown_and_none_is_changed() {
+    let Some(stage) = Stage::new() else { return };
+    let mut window = Window::on(&stage, &[]).await;
+    let run = window.run("plugins", "");
+    window.passes(run).await;
+    let mut list = window.shows("manager/plugins", "screen").await;
+    window
+        .becomes(&mut list, |tree| tree.to_string().contains("worktrees"))
+        .await;
+    for key in ["d", "u", "U", "x", "r", "i", "s"] {
+        window.takes_no(&list, &[], "key", json!(key)).await;
+    }
+    window.does(&mut list, &[], "key", "tab").await;
+    window.does(&mut list, &[], "key", "esc").await;
+    window.takes_no(&list, &[], "key", json!("tab")).await;
 }

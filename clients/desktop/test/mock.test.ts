@@ -415,7 +415,7 @@ test("a float is only sent to a window that draws them, and a plugin that is off
 test("only a model or an effort can be chosen: the list of modes, under the same id, can only be closed", async () => {
   const mock = new MockServer()
   const { a, id, run, float, title, press, select } = await picking(mock)
-  for (const name of ["mode", "plugin", "MODEL"]) expect(await code(run(name))).toBe("forbidden")
+  for (const name of ["mode", "info", "MODEL"]) expect(await code(run(name))).toBe("forbidden")
   await run("model")
   await waitFor(() => title() === "model", "the models")
   expect(await code(select("bypassPermissions"))).toBe("forbidden")

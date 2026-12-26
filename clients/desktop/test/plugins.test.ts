@@ -368,7 +368,7 @@ test("a server that starts again takes the views along, and what waited goes now
 test("a float, split or screen this window does not know is closed and told", async () => {
   const w = await world()
   const text = { t: "Text", p: { text: "hello" } }
-  w.mock.openView("one", "other/thing", { kind: "float", focus: true }, text)
+  w.mock.openView("one", "agents/thing", { kind: "float", focus: true }, text)
   await waitFor(() => w.told()?.includes("does not show") === true, "the words")
   // A known name on another kind of surface is not the one known.
   w.mock.openView("one", "chats/rename", { kind: "screen", title: "x" }, text)
@@ -396,4 +396,63 @@ test("a plugin turned off: its command goes to nobody as words", async () => {
   await w.settle()
   expect(w.mock.requests("session.send")).toEqual([])
   expect(w.get(".main").textContent).toContain("the chats plugin is off")
+})
+
+const COLUMNS = [{ key: "name" }]
+const noteRows = { t: "Table", p: { columns: COLUMNS, rows: [{ id: "a", cells: { name: "first" } }, { id: "b", cells: { name: "second" } }], selected: "a" } }
+
+test("a float of the user's own plugin is drawn, takes its keys and presses after a yes, and closes", async () => {
+  const w = await world()
+  const asked: string[] = []
+  w.mock.confirm = (dialog) => (asked.push(dialog.about), "yes")
+  w.mock.openView("one", "notes/list", { kind: "float", focus: true, keys: ["x", "?"] }, noteRows)
+  await waitFor(() => w.has(".surface"), "the float")
+  expect(w.get(".surface").attributes.get("aria-label")).toBe("notes")
+  expect(w.get(".surface").textContent).toContain("second")
+  w.press("x")
+  // Not the window's list of keys: the plugin asked for it.
+  w.press("?")
+  w.press("ArrowDown")
+  await waitFor(() => w.events().length === 3, "the events")
+  expect(w.events()).toEqual([["key", "x"], ["key", "?"], ["select", "b"]])
+  expect(asked).toEqual(["plugin notes"])
+  w.press("Escape")
+  expect(w.has(".surface")).toBe(false)
+  await w.settle()
+  expect(w.mock.opened()).toEqual([])
+})
+
+test("/plugins: a key that changes plugins says where it works, and the filter that opens is typed in", async () => {
+  const w = await world()
+  const form = { t: "Form", p: { cancel: true }, c: [{ t: "TextField", p: { label: "/", value: "" } }] }
+  const surface = { kind: "screen" as const, title: "h7 plugins", keys: ["/", "d", "enter", "tab"] }
+  w.mock.openView("one", "manager/plugins", surface, { t: "Column", p: {}, c: [noteRows] })
+  await waitFor(() => w.has(".surface"), "the list")
+  w.press("d")
+  expect(w.told()).toContain("in the terminal window only")
+  await w.settle()
+  expect(w.events()).toEqual([])
+  w.mock.drawView("one", "manager/plugins", { t: "Column", p: {}, c: [form, noteRows] })
+  await waitFor(() => w.has(".surface input"), "the filter")
+  expect(w.focused().tag).toBe("input")
+})
+
+test("/mode alone opens the list at the foot", async () => {
+  const w = await world()
+  w.app.composer.put({ text: "/mode", chips: [] })
+  await w.app.composer.enter()
+  await waitFor(() => w.has('[role="menu"]'), "the list")
+  expect(w.get('[role="menu"]').textContent).not.toContain("ypass")
+  expect(w.mock.requests("command.run")).toEqual([])
+})
+
+test("a plugin's text goes into an empty box, and never over what is written", async () => {
+  const w = await world()
+  const compose = (arg: string) => w.mock.compose("one", arg)
+  compose("/dispatch The list is empty")
+  await waitFor(() => w.app.composer.draft.text !== "", "the text")
+  expect(w.app.composer.draft.text).toBe("/dispatch The list is empty")
+  compose("another")
+  await waitFor(() => w.told()?.includes("something is written there") === true, "the words")
+  expect(w.app.composer.draft.text).toBe("/dispatch The list is empty")
 })

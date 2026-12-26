@@ -6,6 +6,7 @@
 
 import { createEffect, createSignal, Index, type JSX, onCleanup, Show } from "solid-js"
 
+import type { Watch } from "../state/watch"
 import { menuStep, placed } from "./menus"
 
 export interface MenuItem {
@@ -25,6 +26,8 @@ export interface MenuButtonProps {
   /** Dim, and it does not open. It keeps the focus. */
   off?: boolean
   opened?: () => void
+  /** Opens it too. */
+  asked?: Watch
   choose: (id: string) => void
   /** What the button shows. */
   children: JSX.Element
@@ -62,6 +65,9 @@ export function MenuButton(props: MenuButtonProps) {
   createEffect(() => {
     if (props.off) close(root.contains(document.activeElement))
   })
+
+  const deaf = props.asked?.on(show)
+  if (deaf) onCleanup(deaf)
 
   const keydown = (e: KeyboardEvent) => {
     if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return

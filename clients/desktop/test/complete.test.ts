@@ -8,6 +8,7 @@ import { join } from "node:path"
 import type { Link } from "../src/connection/link"
 import type { Command } from "../src/protocol"
 import { Commands, Complete, countOf, exactAt, exactOnly, filter, fuzzy, grouped, listHeight, mentionAt, menuAria, parseCommand, type Place, query, routeOf, tag } from "../src/state/complete"
+import { ownView } from "../src/state/plugins"
 import { noNative } from "./mock"
 
 const command = (name: string, source: Command["source"], extra: Partial<Command> = {}): Command => ({ name, description: "does things", source, runs: true, ...extra })
@@ -138,11 +139,11 @@ test("every command the core lets through is offered here, or left out on purpos
   const rust = readFileSync(join(import.meta.dir, "../src-tauri/src/gate/settings.rs"), "utf8")
   const rule = /fn command\([\s\S]*?\n}/.exec(rust)![0]
   const passes = new Set([...rule.matchAll(/^ {8}((?:"\w+"(?: \| )?)+)/gm)].flatMap((m) => [...m[1]!.matchAll(/"(\w+)"/g)].map((n) => n[1]!)))
-  expect([...passes].sort()).toEqual(["backend", "clear", "fork", "group", "model", "pin", "rename", "resume", "tag", "unpin", "usage", "wt"])
+  expect([...passes].sort()).toEqual(["backend", "clear", "dispatch", "fork", "group", "model", "pin", "plugin", "plugins", "rename", "resume", "tag", "unpin", "usage", "wt"])
   const all = [...passes].map((name) => command(name, "script"))
   const routes = [...passes].map((name) => [name, routeOf(`/${name} x`, all).kind])
-  // The five take no words, as the core has it.
-  expect(routes.filter(([, kind]) => kind === "refused").map(([name]) => name).sort()).toEqual(["backend", "clear", "pin", "resume", "unpin"])
+  // Five take no words, and /plugin only some, as the core has it.
+  expect(routes.filter(([, kind]) => kind === "refused").map(([name]) => name).sort()).toEqual(["backend", "clear", "pin", "plugin", "resume", "unpin"])
   const none = /"clear"[^\n]*if args\.is_empty\(\)/.exec(rule)![0]
   for (const name of ["clear", "resume", "pin", "unpin"]) {
     expect(none).toContain(`"${name}"`)
@@ -153,7 +154,7 @@ test("every command the core lets through is offered here, or left out on purpos
 })
 
 test("H7's other commands stay here with why, and never go to Claude as words", () => {
-  for (const name of ["plugin", "mode", "dispatch", "constructor", "toString"]) {
+  for (const name of ["info", "help", "quit", "constructor", "toString"]) {
     expect(routeOf(`/${name} x`, [command(name, "script")])).toEqual({ kind: "refused", why: `/${name} runs in the terminal window only` })
   }
   // The core asks about what lasts, so the words go on as they are.
@@ -174,8 +175,41 @@ test("Claude's commands and what is no command are sent", () => {
 test("on the home screen only /resume runs", () => {
   expect(routeOf("/resume", LIST, true)).toEqual({ kind: "run", name: "resume", args: "" })
   expect(routeOf("/fork", LIST, true)).toEqual({ kind: "refused", why: "/fork needs a thread: write a message first" })
-  expect(routeOf("/plugin", LIST, true)).toEqual({ kind: "refused", why: "/plugin runs in the terminal window only" })
+  expect(routeOf("/help", LIST, true)).toEqual({ kind: "refused", why: "/help runs in the terminal window only" })
+  // A plugin of the user's own may have taken it over: that one needs a thread.
+  expect(routeOf("/resume", [command("resume", "script", { detail: "notes/src/init.luau" })], true)).toEqual({ kind: "refused", why: "/resume needs a thread: write a message first" })
   expect(routeOf("/compact", LIST, true)).toEqual({ kind: "send" })
+})
+
+test("/mode sets only what the app's own list has, and /plugin only shows", () => {
+  const all = [...LIST, command("dispatch", "script", { detail: "dispatch/src/init.luau" })]
+  for (const text of ["/mode", "/mode plan", "/mode ACCEPTEDITS", "/plugin", "/plugin list", "/plugin info git", "/plugin search git status", "/dispatch status", "/dispatch The list is empty"]) expect([text, routeOf(text, all).kind]).toEqual([text, "run"])
+  const why = (text: string) => (routeOf(text, all) as { why?: string }).why
+  for (const word of ["bypassPermissions", "bypasspermissions"]) expect(why(`/mode ${word}`)).toContain("never turns approvals off")
+  expect(why("/mode dontAsk")).toBe("The mode is one of default, plan, acceptEdits, auto")
+  for (const verb of ["install", "update", "remove", "reset-defaults", "allow"]) expect(why(`/plugin ${verb} x`)).toContain("terminal window only")
+  expect(why("/plugin settings git")).toContain("changed in the terminal window only")
+  expect(why("/plugin info")).toContain("the name of one plugin")
+})
+
+test("a command of the user's own plugin or script runs, also one that took over a name of H7's", () => {
+  const of = (name: string, detail: string) => [command(name, "script", { detail })]
+  expect(routeOf("/note a\nb", of("note", "notes/src/init.luau"))).toEqual({ kind: "run", name: "note", args: "a\nb", own: "notes" })
+  expect(routeOf("/note", of("note", "note.luau"))).toEqual({ kind: "run", name: "note", args: "", own: "note.luau" })
+  expect(routeOf("/pin x", of("pin", "notes\\init.luau"))).toEqual({ kind: "run", name: "pin", args: "x", own: "notes" })
+  expect(routeOf("/note", of("note", "notes/src/init.luau"), true)).toEqual({ kind: "refused", why: "/note needs a thread: write a message first" })
+  // One more of H7's own is not known here.
+  expect(routeOf("/more", of("more", "usage/src/init.luau")).kind).toBe("refused")
+})
+
+test("H7's own plugins are the same here, in the core and in the registry", () => {
+  const read = (path: string) => readFileSync(join(import.meta.dir, path), "utf8")
+  const names = [...read("../../../plugins/registry.toml").matchAll(/^\[plugins\.(.+)\]\ntier = "official"/gm)].map((m) => m[1]!).sort()
+  const rust = /const H7S[^=]*= \[([^\]]*)\]/.exec(read("../src-tauri/src/gate/plugins.rs"))![1]!
+  expect([...rust.matchAll(/"([^"]+)"/g)].map((m) => m[1]!)).toEqual(names)
+  for (const name of names) expect(ownView(`${name}/x#w1#float`)).toBeUndefined()
+  expect([...read("../src/state/plugins.ts").matchAll(/^ {2}"([a-z-]+)",$/gm)].map((m) => m[1]!)).toEqual(names)
+  expect(ownView("notes/x#w1#float")).toBe("notes")
 })
 
 // The `/` menu.
@@ -183,12 +217,12 @@ test("on the home screen only /resume runs", () => {
 test("/ lists what works here, by group, and nothing the core refuses", async () => {
   const w = world()
   await w.type("/")
-  expect(w.names()).toEqual(["/clear", "/model", "/rename", "/resume", "/fork", "/tidy", "/acme:lint", "/compact"])
-  expect(w.complete.menu!.entries.map((entry) => entry.group)).toEqual(["H7", undefined, undefined, undefined, undefined, "Your commands", "Plugins", "Claude Code"])
-  expect(w.complete.menu).toMatchObject({ kind: "command", at: 0, total: 8 })
+  expect(w.names()).toEqual(["/plugin", "/clear", "/model", "/mode", "/rename", "/resume", "/fork", "/tidy", "/acme:lint", "/compact"])
+  expect(w.complete.menu!.entries.map((entry) => entry.group)).toEqual(["H7", undefined, undefined, undefined, undefined, undefined, undefined, "Your commands", "Plugins", "Claude Code"])
+  expect(w.complete.menu).toMatchObject({ kind: "command", at: 0, total: 10 })
   expect(w.asked).toEqual([{ type: "commands.list", cwd: "/w", session_id: "s" }])
   await w.type("/mod")
-  expect(w.names()).toEqual(["/model"])
+  expect(w.names()).toEqual(["/model", "/mode"])
   // The folder's list, without a thread: H7's commands but /resume need one.
   const home = world()
   await home.type("/", HOME)
@@ -198,10 +232,10 @@ test("/ lists what works here, by group, and nothing the core refuses", async ()
 
 test("one left out says why once its name is typed in full", async () => {
   const w = world()
-  await w.type("/plugi")
+  await w.type("/hel")
   expect(w.complete.menu).toBeUndefined()
-  await w.type("/plugin")
-  expect(w.complete.menu).toMatchObject({ entries: [], at: -1, note: "/plugin runs in the terminal window only" })
+  await w.type("/help")
+  expect(w.complete.menu).toMatchObject({ entries: [], at: -1, note: "/help runs in the terminal window only" })
   // Enter is not the menu's: the text goes on to `routeOf`, which refuses it.
   expect(w.choose("enter")).toBeUndefined()
   expect(w.complete.menu).toBeUndefined()
@@ -547,8 +581,8 @@ test("the count says how many are in view, and the box names the chosen row", as
   const w = world()
   await w.type("/")
   const menu = w.complete.menu!
-  expect(countOf(menu, 8, false)).toBe("8 commands")
-  expect(countOf(menu, 5, true)).toBe("5 of 8 commands, more below")
+  expect(countOf(menu, 10, false)).toBe("10 commands")
+  expect(countOf(menu, 5, true)).toBe("5 of 10 commands, more below")
   expect(countOf({ ...menu, kind: "file", total: 1 }, 1, false)).toBe("1 file")
   expect(menuAria(menu)).toEqual({ "aria-autocomplete": "list", "aria-expanded": true, "aria-controls": "complete-list", "aria-activedescendant": "complete-0" })
   expect(menuAria({ ...menu, at: -1 })["aria-activedescendant"]).toBeUndefined()

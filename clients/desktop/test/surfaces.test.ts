@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 
 import type { ViewNode, ViewSurface } from "../src/protocol"
 import type { App } from "../src/state/app"
-import { nameOf, Surfaces } from "../src/state/surfaces"
+import { knownOf, nameOf, Surfaces } from "../src/state/surfaces"
 import { Watch } from "../src/state/watch"
 import { edited, fieldOf } from "../src/view/forms"
 import { selects } from "../src/view/collections"
@@ -255,10 +255,25 @@ test("a view mounted again as it was keeps its thread and what waits", () => {
 test("what this window does not show is closed and told, a split too", () => {
   const p = page()
   p.mount("other/side", { kind: "split", side: "right" })
-  p.mount("other/float", float())
+  p.mount("agents/float", float())
   // By its kind, not by its id, which ends the same.
   p.mount("chats/rename", screen())
   expect(p.sent).toEqual(["key esc", "key esc", "key esc"])
   expect(p.told.length).toBe(3)
+  expect(p.told[0]).toBe("This window does not show what the plugin other opened: open it in the terminal window")
   expect(p.views.splits()).toEqual([])
+})
+
+test("a view of the user's own plugin shows, with every key it asked for and a press on a row as that", () => {
+  const p = page()
+  p.mount("notes/list", float("enter", "x"), table)
+  p.mount("notes/page", screen("y"), table)
+  expect(p.open()).toEqual(["notes/list", "notes/page"])
+  const [list] = p.surfaces.open
+  expect(knownOf(list!)).toMatchObject({ kind: "float", name: "notes" })
+  for (const key of ["x", "y"]) p.surfaces.press("notes/list#w1#float", key)
+  p.surfaces.act("notes/list#w1#float", { path: [], event: { event: "activate", value: "a" } })
+  p.surfaces.press("notes/page#w1#float", "y")
+  expect(p.sent).toEqual(["key x", "key y"])
+  expect(p.told).toEqual([])
 })

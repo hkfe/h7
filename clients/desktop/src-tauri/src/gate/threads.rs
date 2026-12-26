@@ -158,6 +158,7 @@ impl Threads {
             Some(
                 Asked::Agent | Asked::Choose { .. } | Asked::Close { .. } | Asked::Backend { .. },
             )
+            | Some(Asked::Commands)
             | None => {}
         }
     }

@@ -8,7 +8,7 @@ import type { EventMessage, Results, SessionsChangedMessage } from "../connectio
 import type { Command, Event, Queued, SessionInfo } from "../protocol"
 import type { App } from "./app"
 import { attachmentsOf, type Draft, type Message, messageOf, type Picture, tooBig } from "./attachments"
-import { parseCommand, routeOf } from "./complete"
+import { modeOf, parseCommand, routeOf } from "./complete"
 import { pickModel } from "./models"
 import { pluginOf } from "./surfaces"
 import { label } from "./threads"
@@ -160,12 +160,21 @@ export class Sends {
         if (route.kind === "refused") throw new Error(route.why)
         if (route.kind === "run") {
           // The `chats` plugin's opens a thread nobody wrote in yet: here the first message makes it. A script's own is run.
-          if (route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
+          if (route.own === undefined && route.name === "clear" && commands.some(({ name, runs, detail }) => name === "clear" && runs && /^chats[\\/]/.test(detail ?? ""))) {
             this.forget(f)
             if (this.app.session.info?.session_id === session_id) this.app.newThread(cwd)
             return
           }
-          if (route.name === "model" && route.args === "") {
+          if (route.own === undefined && route.name === "mode") {
+            this.forget(f)
+            // The button's own list and its ways: the plugin's has bypass mode too.
+            if (this.app.session.info?.session_id !== session_id) return
+            const mode = modeOf(route.args)
+            if (mode) this.app.asks.setMode(mode)
+            else this.app.modeAsked.changed()
+            return
+          }
+          if (route.own === undefined && route.name === "model" && route.args === "") {
             this.forget(f)
             // As the button does: the list is for the thread it was asked in.
             if (this.app.session.info?.session_id === session_id) void pickModel(this.app)
@@ -175,6 +184,7 @@ export class Sends {
           const { handled } = await link.request({ type: "command.run", session_id, cwd, name: route.name, args: route.args })
           if (handled) return this.forget(f)
           // Turned off since it was listed: as words, `/wt rm old` would have Claude do it.
+          if (route.own !== undefined) throw new Error(`${route.own} has no /${route.name} any more`)
           const plugin = pluginOf(route.name)
           if (plugin !== undefined) throw new Error(`the ${plugin} plugin is off`)
         }
