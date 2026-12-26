@@ -1687,6 +1687,7 @@ dependencies = [
  "criterion",
  "dashmap",
  "futures",
+ "h7-kernel",
  "hex",
  "proptest",
  "prost",
