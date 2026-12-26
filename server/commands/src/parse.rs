@@ -9,6 +9,8 @@ pub enum Line {
     Help,
     Quit,
     Version,
+    /// `/log [lines] [warn|error] [h7/<code>]`.
+    Log(crate::log::LogQuery),
     /// `/plugin ...`.
     Plugin(crate::plugin::PluginVerb),
 }
@@ -21,6 +23,7 @@ pub enum ParseError {
     /// A slash and nothing after it.
     NotACommand,
     /// A name that is not built in (without the slash, as typed).
+    // h7-lint: allow(plain-error) holds the typed name, not error text; it maps to h7/command_unknown
     Unknown(String),
     /// A built-in with the wrong words; the usage line to show.
     Usage(&'static str),
@@ -64,6 +67,9 @@ pub fn parse(line: &str) -> Result<Line, ParseError> {
         "help" => bare(Line::Help, "/help"),
         "quit" => bare(Line::Quit, "/quit"),
         "version" => bare(Line::Version, "/version"),
+        "log" => crate::log::parse_words(&rest)
+            .map(Line::Log)
+            .map_err(ParseError::Usage),
         "plugin" | "plugins" => crate::plugin::parse_words(&rest)
             .map(Line::Plugin)
             .map_err(ParseError::Usage),

@@ -17,9 +17,10 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{Notify, OnceCell};
+use tokio::time::Instant;
 
 use crate::atomic;
 use crate::config::StoreConfig;
@@ -194,7 +195,6 @@ impl State {
 }
 
 /// A read view of one thread for catch-up and snapshots.
-#[allow(dead_code)] // `idx`, `first`, `head` and `mark` are read by catch-up (Task 8)
 pub(crate) struct View {
     pub path: PathBuf,
     pub idx: PathBuf,
@@ -231,11 +231,13 @@ fn lock_dir(dir: &Path) -> Result<File, StoreError> {
         .truncate(false)
         .write(true)
         .open(&path)?;
-    let until = Instant::now() + LOCK_WAIT;
+    // Wall-clock time: open blocks its thread while it waits, so a paused
+    // tokio clock would never move.
+    let until = std::time::Instant::now() + LOCK_WAIT;
     loop {
         match f.try_lock() {
             Ok(()) => return Ok(f),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => {
+            Err(TryLockError::WouldBlock) if std::time::Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5))
             }
             Err(TryLockError::WouldBlock) => {
@@ -246,6 +248,11 @@ fn lock_dir(dir: &Path) -> Result<File, StoreError> {
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
     }
+}
+
+/// After a successful sync: the thread's next failure waits one window.
+fn backoff_clear(t: &ThreadLog) {
+    *lock(&t.retry) = Backoff::default();
 }
 
 /// What loading a thread found.
@@ -365,9 +372,9 @@ impl LogStore {
     /// the syncer, which stops when the last handle is dropped. Dropping
     /// without `flush_all` loses at most one window. Blocks the calling
     /// thread for up to 2 s while a just-dropped store releases the lock:
-    /// call it at startup (or inside `spawn_blocking`). On a current-thread
-    /// runtime, a reopen right after a drop can time out with `Locked` if
-    /// the old syncer was mid-pass (it cannot finish while `open` blocks).
+    /// call it at startup (or inside `spawn_blocking`). A dropped store's
+    /// background writes run on blocking threads and hold the lock only
+    /// until they end, so this works on a current-thread runtime too.
     pub fn open(dir: &Path, opts: LogOptions) -> Result<Self, StoreError> {
         let rt = tokio::runtime::Handle::try_current().map_err(StoreError::from_task)?;
         let opts = LogOptions {
@@ -403,7 +410,17 @@ impl LogStore {
         *lock(&self.inner.hook) = Some(hook);
     }
 
+    /// `TooLarge` when the thread's address is too long for a log header:
+    /// no sync could ever write such a thread, so its tail would stay dirty.
     pub async fn append(&self, thread: &Address, e: NewEntry) -> Result<Appended, StoreError> {
+        // Checked before `thread()`, so a refused address leaves no entry.
+        let address_len = thread.to_string().len();
+        if u16::try_from(address_len).is_err() {
+            return Err(StoreError::TooLarge {
+                size: address_len,
+                max: usize::from(u16::MAX),
+            });
+        }
         let t = self.inner.thread(thread);
         let st = self.inner.load(&t).await?;
         let out = {
@@ -575,17 +592,20 @@ impl LogStore {
         let Some(t) = t else {
             return Ok(());
         };
-        if let Some(head) = sync::sync_thread(&self.inner, &t).await? {
+        if let Some(head) = sync::sync_thread(&Arc::downgrade(&self.inner), &t).await? {
             self.inner.run_hook(vec![head]).await;
         }
-        self.inner.backoff_clear(&t);
+        backoff_clear(&t);
         Ok(())
     }
 
     /// Forces every loaded thread's tail to disk (clean shutdown, tests).
     pub async fn flush_all(&self) -> Result<(), StoreError> {
-        let all: Vec<_> = lock(&self.inner.threads).values().cloned().collect();
-        let (heads, err) = sync::sync_many(&self.inner, all).await;
+        let all: Vec<_> = lock(&self.inner.threads)
+            .values()
+            .map(sync::Queued::of)
+            .collect();
+        let (heads, err) = sync::sync_many(&Arc::downgrade(&self.inner), all).await;
         self.inner.run_hook(heads).await;
         err.map_or(Ok(()), Err)
     }
@@ -663,7 +683,8 @@ impl LogStore {
     }
 
     /// Drops an idle thread's memory (call when its actor parks). False if
-    /// it has a pending tail or is in use.
+    /// it has a pending tail or is in use. A queued or running background
+    /// sync does not count as a use, so `flush` then `evict` evicts.
     pub fn evict(&self, thread: &Address) -> bool {
         let id = file_id(thread);
         let mut threads = lock(&self.inner.threads);
@@ -845,10 +866,6 @@ impl Inner {
             MAX_BACKOFF.max(self.opts.sync_window),
         );
         b.until = Some(Instant::now() + b.delay);
-    }
-
-    fn backoff_clear(&self, t: &ThreadLog) {
-        *lock(&t.retry) = Backoff::default();
     }
 
     /// Whether the syncer should leave `t` for a later pass.

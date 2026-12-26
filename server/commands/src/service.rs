@@ -72,6 +72,7 @@ impl Commands {
                 req.client.as_ref(),
                 req.thread.as_deref(),
             )),
+            Line::Log(q) => crate::log::read(&self.log_dir, &q).map(builtin::show),
             Line::Plugin(verb) => crate::plugin::run(verb, caller).await.map(builtin::show),
         }
     }

@@ -30,6 +30,7 @@ pub enum PluginVerb {
     },
 }
 
+// h7-lint: allow(plain-error) the error is the usage line; parse() wraps it in ParseError::Usage -> h7/command_usage
 pub fn parse_words(words: &[&str]) -> Result<PluginVerb, &'static str> {
     let verb = words.first().map(|w| w.to_ascii_lowercase());
     match (verb.as_deref(), &words[words.len().min(1)..]) {
