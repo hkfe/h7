@@ -18,6 +18,13 @@
 //! token cap) are tested in `h7-warden` (`tests/jail.rs`,
 //! `tests/budgets.rs`), and ACP's permission mapping in
 //! `h7-backend-acp`, not here.
+//!
+//! Not covered until `WardenGate` and the 6B recorder land: "a refusal
+//! charges nothing" (the order inside the test-local `decide()`) and "a
+//! secret never reaches an event or a record" (no H7 recorder runs here,
+//! and the fake never writes its environment to stdout). The vault test
+//! covers only what H7 code does: `Vault::inject` puts the value in the
+//! child's environment, and a variable the vault does not name is unset.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -128,7 +135,7 @@ struct Decided {
 }
 
 /// One `fake-claude app-server` in a chat folder, read through
-/// `CodexParser`. Everything the test sends or keeps is in `recorded`.
+/// `CodexParser`.
 struct Codex {
     dir: PathBuf,
     child: Child,
@@ -139,9 +146,6 @@ struct Codex {
     next_id: i64,
     /// Lines the fake wrote, as JSON.
     told: Vec<Value>,
-    /// Every string the test records: lines it sent and the events'
-    /// debug text.
-    recorded: Vec<String>,
 }
 
 fn command(bin: &Path, dir: &Path, codex_home: &Path) -> std::process::Command {
@@ -152,7 +156,8 @@ fn command(bin: &Path, dir: &Path, codex_home: &Path) -> std::process::Command {
         .env("CODEX_HOME", codex_home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        // In the job's log: a failing fake says why there.
+        .stderr(Stdio::inherit());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -178,7 +183,6 @@ impl Codex {
             thread: String::new(),
             next_id: 1,
             told: Vec::new(),
-            recorded: Vec::new(),
         };
         codex.call("initialize", json!({})).await;
         let started = codex
@@ -196,7 +200,6 @@ impl Codex {
         self.stdin.write_all(line.as_bytes()).await.unwrap();
         self.stdin.write_all(b"\n").await.unwrap();
         self.stdin.flush().await.unwrap();
-        self.recorded.push(line);
     }
 
     /// The fake's next line, parsed and fed to the parser.
@@ -207,8 +210,6 @@ impl Codex {
         let value: Value = serde_json::from_str(&line).unwrap();
         self.told.push(value.clone());
         let events = self.parser.feed(format!("{line}\n").as_bytes());
-        self.recorded
-            .extend(events.iter().map(|e| format!("{e:?}")));
         (value, events)
     }
 
@@ -287,15 +288,16 @@ impl Codex {
         }
     }
 
-    /// Closes stdin and waits for the fake to exit.
-    async fn close(mut self) -> (Vec<Value>, Vec<String>) {
+    /// Closes stdin, reads stdout to its end, then waits for the fake to
+    /// exit (in that order, so a full pipe cannot hold the fake).
+    async fn close(mut self) -> Vec<Value> {
         drop(self.stdin);
-        let status = self.child.wait().await.unwrap();
-        assert!(status.success(), "{status:?}");
-        while let Ok(Some(line)) = self.stdout.next_line().await {
+        while let Some(line) = self.stdout.next_line().await.unwrap() {
             self.told.push(serde_json::from_str(&line).unwrap());
         }
-        (self.told, self.recorded)
+        let status = self.child.wait().await.unwrap();
+        assert!(status.success(), "{status:?}");
+        self.told
     }
 }
 
@@ -380,7 +382,7 @@ async fn an_allowed_command_runs_and_completes_the_turn() {
     assert_eq!(warden.calls(), 1);
     assert_eq!(results(&bodies), [("command".to_owned(), false)]);
     assert!(ended_completed(&bodies), "{bodies:?}");
-    let (told, _) = codex.close().await;
+    let told = codex.close().await;
 
     assert_eq!(answers_logged(&chat), [json!("accept")]);
     assert_eq!(
@@ -407,12 +409,10 @@ async fn a_command_outside_the_jail_is_declined_and_ends_its_item_as_declined() 
         matches!(denied.jail, Some(JailError::Outside(_))),
         "{denied:?}"
     );
-    // A refusal charges nothing.
-    assert_eq!(warden.calls(), 0);
     assert_eq!(results(&bodies), [("command".to_owned(), true)]);
     // Codex goes on after a declined call: the turn still completes.
     assert!(ended_completed(&bodies), "{bodies:?}");
-    let (told, _) = codex.close().await;
+    let told = codex.close().await;
 
     assert_eq!(answers_logged(&chat), [json!("decline")]);
     assert_eq!(
@@ -452,7 +452,7 @@ async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
     );
     assert_eq!(results(&bodies), [("patch".to_owned(), true)]);
     assert!(ended_completed(&bodies), "{bodies:?}");
-    let (told, _) = codex.close().await;
+    let told = codex.close().await;
 
     assert!(!escaped.exists());
     assert_eq!(answers_logged(&chat), [json!("accept"), json!("decline")]);
@@ -463,10 +463,9 @@ async fn a_patch_inside_the_chat_is_written_and_one_outside_never_is() {
             ("patch".to_owned(), "declined".to_owned()),
         ]
     );
-    assert_eq!(warden.calls(), 1);
 }
 
-// ---- (c) a secret reaches the process and nothing else ----
+// ---- (c) a secret reaches the process's environment ----
 
 /// A secret no source file holds: made from the clock and the pid.
 fn fresh_secret() -> String {
@@ -490,7 +489,7 @@ fn write_vault(home: &Home, name: &str, value: &str) -> PathBuf {
 
 #[tokio::test]
 #[ignore = "nightly"]
-async fn a_vault_secret_reaches_the_process_and_no_event_or_record() {
+async fn a_vault_secret_reaches_the_process_environment_and_nothing_else_is_set() {
     let bin = fake_claude();
     let home = Home::new().unwrap();
     let (chat, _) = folders(&home);
@@ -509,39 +508,16 @@ async fn a_vault_secret_reaches_the_process_and_no_event_or_record() {
     vault.inject(&[("E2E_TOKEN", &name)], &mut launch).unwrap();
     let warden = Warden::new(&chat);
     let mut codex = Codex::start(launch, &chat).await;
-    let (echo, _) = codex.turn("hello", &warden).await;
-    let (approved, decided) = codex.turn("approve", &warden).await;
+    let (_, decided) = codex.turn("approve", &warden).await;
     assert!(decided[0].result.is_ok(), "{decided:?}");
-    let (told, recorded) = codex.close().await;
+    codex.close().await;
 
-    // The process got it: its first log line is the environment.
+    // The process got it: its first log line is the environment. No
+    // assertion message quotes the secret.
     let env = &logged(&chat)[0]["env"];
     assert!(
         env["E2E_TOKEN"].as_str() == Some(secret.as_str()),
         "the secret did not arrive"
     );
     assert_eq!(env["E2E_UNSET"], Value::Null);
-
-    // And nothing else did. No assertion message quotes the secret.
-    let leaks = |text: &str| text.contains(&secret);
-    let events: Vec<String> = (echo.iter().chain(&approved))
-        .map(|body| serde_json::to_string(body).unwrap())
-        .collect();
-    assert!(!events.is_empty());
-    assert!(
-        !events.iter().any(|e| leaks(e)),
-        "a parsed event holds the secret"
-    );
-    assert!(
-        !recorded.iter().any(|r| leaks(r)),
-        "a recorded line holds the secret"
-    );
-    assert!(
-        !told.iter().any(|line| leaks(&line.to_string())),
-        "the fake's stdout holds the secret"
-    );
-    assert!(
-        !decided.iter().any(|d| leaks(&format!("{d:?}"))),
-        "a decision holds the secret"
-    );
 }

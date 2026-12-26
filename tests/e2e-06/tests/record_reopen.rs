@@ -2,14 +2,18 @@
 //! `app-server` speaks JSON-RPC on stdio, its lines go through the real
 //! `CodexParser` (via the contract's `Lines`), and a small adapter here
 //! writes each finished event to the thread's hash-chained log in a
-//! throwaway `H7_HOME`. It follows the 6B rule that live events (deltas)
-//! are never logged, only their finished form.
+//! throwaway `H7_HOME`. The adapter leaves out live events (deltas), as the
+//! 6B recorder will.
 //!
 //! Release layer only: every test is `#[ignore = "nightly"]`, and only the
 //! release-checks job runs them (`cargo test -p h7-e2e -- --ignored`).
 //!
 //! The adapter is interim: it stands in for the 6B recorder, and this file
-//! switches to the real `h7` binary with Plan 11b Task 12 (serve).
+//! switches to the real `h7` binary with Plan 11b Task 12 (serve). Until
+//! then the 6B rule "live events are never logged" is NOT covered here:
+//! the adapter's own filter decides it, so no H7 code is under test for it.
+//! What is covered: the real parser's events, the store's chain, its
+//! reopen, and the child logs' addresses.
 //!
 //! Park and wake are not tested here: they are the kernel's contract, and
 //! reopen-and-append is the store's. The recorded-head test checks only
@@ -471,8 +475,6 @@ async fn a_message_is_recorded_and_the_reopened_log_has_the_same_head() {
             Some(&"backend.turn_ended"),
             "{what}: {kinds:?}"
         );
-        // Live events stream but are never logged.
-        assert!(!kinds.contains(&"backend.text_delta"), "{what}: {kinds:?}");
         match case.status {
             TurnStatus::Completed => {
                 assert!(
@@ -578,11 +580,10 @@ async fn subagent_events_go_to_child_logs_and_the_parent_keeps_start_and_end() {
             })
             .map(|(kind, _)| *kind)
             .collect();
-        assert!(
-            about
-                .iter()
-                .all(|k| *k == "backend.subagent_spawned" || *k == "backend.subagent_finished"),
-            "the parent holds only the start and end of {id:?}: {about:?}"
+        assert_eq!(
+            about,
+            ["backend.subagent_spawned", "backend.subagent_finished"],
+            "the parent holds the start and the end of {id:?}, and nothing else"
         );
         let entries = assert_holds(&run.home, &run.store, &child, &run.recorded, None);
         let kinds: Vec<&str> = entries.iter().map(|e| e.kind.as_str()).collect();
