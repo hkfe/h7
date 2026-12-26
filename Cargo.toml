@@ -25,6 +25,7 @@ members = [
     "server/trace",
     "server/warden",
     "devtools/fake-claude", "devtools/h7-fuzz-targets", "devtools/h7-qa", "devtools/h7-snap",
+    "tests/e2e-06",
 ]
 exclude = ["devtools/fuzz", "spike"]
 resolver = "3"
@@ -48,6 +49,7 @@ bytes = "1"
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 ed25519-dalek = { version = "3", features = ["pkcs8", "alloc", "zeroize"] }
 file-rotate = "0.9"
+futures = "0.3"
 futures-core = "0.3"
 futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
