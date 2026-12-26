@@ -6,4 +6,3 @@ server/config
 server/gateway
 server/statetree
 server/warden
-server/test-support

@@ -33,12 +33,18 @@ python -m unittest discover -s devtools/test-rules -p "test_*.py" -v
   skipped.
 - Test code: `<crate>/tests/**/*.rs` (not `tests/fixtures/` or
   `tests/golden/`), `src/**/tests.rs`, `src/**/tests/*.rs`, a file pulled
-  in by `#[cfg(test)] mod x;`, and the body of an inline
-  `#[cfg(test)] mod x { .. }` (also with other attributes between the cfg
-  and `mod`, and in the middle of a file).
-- Skipped: a test fn with `#[ignore = "nightly"]`, and a whole file with
-  `#![cfg(feature = "nightly")]` or
-  `#![cfg_attr(not(feature = "nightly"), ignore)]`.
+  in by a test-gated `mod x;`, the body of an inline test-gated
+  `mod x { .. }` (also with other attributes between the cfg and `mod`, and
+  in the middle of a file), a test-gated fn, and a `#[test]` fn anywhere in
+  `src/`. Test-gated means a `cfg` with `test` outside a `not(..)`
+  (`cfg(test)`, `cfg(all(test, ..))`, `cfg(any(test, ..))`) or with
+  `feature = "testing"`: fakes run in every layer-1 test that uses them, so
+  they follow the same rules.
+- Skipped: a test fn with `#[ignore = "nightly"]`. That is the only
+  marker: the nightly job runs `-- --ignored` with no features, so
+  `#![cfg(feature = "nightly")]` compiles tests out of both layers and a
+  crate-level `#![cfg_attr(not(feature = "nightly"), ignore)]` ignores
+  nothing. Both are `ignore-reason` hits, and the file is still scanned.
 
 A small lexer blanks comments (nested too), strings, raw strings
 (`r#".."#`) and char literals while keeping line numbers, so a rule word
@@ -52,10 +58,10 @@ several lines are read whole. Test fn bodies are found by brace matching.
 | `sleep` | `std::thread::sleep` (always); `tokio::time::sleep`, `time::sleep(`, a bare `sleep(` imported from tokio | tokio sleep in a `#[tokio::test(start_paused = true)]` fn, or in a helper of a file whose every tokio test is paused |
 | `network` | a non-loopback literal (`0.0.0.0`, `[::]`, a non-127 IPv4, a hostname) or `UNSPECIFIED` passed to `TcpListener::bind`, `TcpStream::connect`, `UdpSocket::bind`, quinn `Endpoint::server`/`client`, `connect_async`; any `reqwest::`, `ureq::` or hyper client use | loopback (`127.x`, `localhost`, `[::1]`); an address string that is only parsed, not passed to one of those calls |
 | `agent-cli` | `Command::new` or `which()` with `claude`, `codex`, `gemini`, `opencode`, `cursor-agent` or `amp` (any path, `.exe` too) | other commands, such as `Command::new("true")`; use `fake_backend()` |
-| `snapshot` | `insta::`, `assert_*snapshot!`, `expect_file!`, reading a `*_BLESS` env var, a path with a `golden` or `snapshots` segment or a `.snap` file, any `tests/golden/`, `tests/snapshots/` or `snapshots/` dir | input files under `tests/fixtures/` |
-| `cases` | a `proptest!` block, `#[proptest]` or `TestRunner` whose config is missing, is the default, or sets `with_cases(N)` / `cases: N` with a literal N > 64 | a config built with `cases(..)` (`h7_test_support::cases`, or the same logic inlined), or a literal N <= 64. A config named by a fn or const in the same file is followed one level |
-| `ignore-reason` | `#[ignore]` with no reason or a reason other than `"nightly"`; `#[cfg_attr(cond, ignore..)]` (except under `miri`) | `#[ignore = "nightly"]` |
-| `timeout` | `tokio::time::timeout` in a test (or its helper) on a real clock. **Warning only, never fails** | a paused clock; run time is reported, never limited |
+| `snapshot` | `insta::`, `assert_*snapshot!`, `expect_file!`, reading a `*_BLESS` or `UPDATE_*` env var, a path with a `golden` or `snapshots` segment or a `.snap` file, any `tests/golden/`, `tests/snapshots/` or `snapshots/` dir | input files under `tests/fixtures/` |
+| `cases` | a `proptest!` block, `#[proptest]` or `TestRunner` whose config is missing or the default, or whose count is above 64 or cannot be resolved. The count is read from `with_cases(N)`, `cases: N`, `cases(N)` and `prop::config(N)` | `prop::config(32)` (`h7_test_support::prop`), `with_cases(cases(32))` (`h7_test_support::cases`, or the same logic inlined), or any N <= 64. N is a literal or a const of the same file; a config fn of the same file is followed, with a call's arguments put in for its parameters |
+| `ignore-reason` | `#[ignore]` with no reason or a reason other than `"nightly"`; `#[cfg_attr(cond, ignore..)]` (except under `miri`); any `cfg(feature = "nightly")` | `#[ignore = "nightly"]` |
+| `timeout` | `tokio::time::timeout` in a test (or its helper) on a real clock | a paused clock; run time is reported, never limited |
 
 Each hit is one line:
 
@@ -78,7 +84,13 @@ Several rules may share one comment: `allow(sleep, timeout): <reason>`.
 The reason is required: an allow without one, or with an unknown rule id,
 is itself a hit (rule `allow-reason`) and suppresses nothing. Every allow
 that suppressed a hit is printed (`test-rules: allowed ...`), so exceptions
-stay visible in the job log.
+stay visible in the job log, and so is every allow that suppresses nothing
+(`test-rules: stale allow ...`), so it can be removed.
+
+Loopback is allowed only where the transport is the contract. A loopback
+HTTP client (for example a gateway transport test calling `127.0.0.1`) is
+still a `network` hit, because the rule cannot tell which contract a test
+covers: mark it with an allow that says so.
 
 ## Report or enforce
 
@@ -88,10 +100,11 @@ stay visible in the job log.
 - Under GitHub Actions (`GITHUB_ACTIONS` set), a hit in an enforced crate is
   an `::error` annotation and any other hit a `::warning`, so both show on
   the PR's diff.
-- The exit code is 1 only when an enforced crate has a hit (`timeout` never
-  counts). `--all` makes a hit in any crate fail, for a local look at the
-  whole tree.
+- The exit code is 1 when an enforced crate has a hit. `--all` makes a hit
+  in any crate fail, for a local look at the whole tree.
 - A line `*` enforces every crate.
+- Every other line must name a scanned crate: a typo or a moved crate would
+  enforce nothing, so the check exits 2 and names the line.
 
 ### Adding a crate
 

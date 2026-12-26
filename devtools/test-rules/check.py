@@ -10,11 +10,13 @@ by walking, so the script needs no edit when one is added. tests/e2e-06 is
 the release layer and is skipped.
 
 Test code: <crate>/tests/**/*.rs (minus tests/fixtures/ and tests/golden/),
-src/**/tests.rs, src/**/tests/*.rs, files a `#[cfg(test)] mod x;` pulls in,
-and the bodies of inline `#[cfg(test)] mod x { .. }` modules. A test fn with
-`#[ignore = "nightly"]` is skipped, and so is a file with
-`#![cfg(feature = "nightly")]` or `#![cfg_attr(not(feature = "nightly"),
-ignore)]`: those run in the nightly layer.
+src/**/tests.rs, src/**/tests/*.rs, files a test-gated `mod x;` pulls in,
+the bodies of inline test-gated `mod x { .. }` modules and fns, and any
+`#[test]` fn. Test-gated: a cfg with `test` outside `not(..)`, or with
+`feature = "testing"` (the fakes). A test fn with `#[ignore = "nightly"]` is
+skipped: the nightly job runs it. That is the only marker; a
+`cfg(feature = "nightly")` or a conditional ignore is an `ignore-reason`
+hit.
 
 Rules (README.md has the details):
 
@@ -26,20 +28,21 @@ Rules (README.md has the details):
     cases          a property test running more than 64 cases by default
     ignore-reason  an #[ignore] whose reason is not "nightly"
     timeout        a per-test tokio timeout without a paused clock
-                   (warning only, never fails)
 
 A reviewed exception is a comment on the line of the hit or the line above:
 
     // test-rules: allow(<rule>): <reason>
 
 The reason is required (an allow without one is itself a hit, rule
-`allow-reason`), and every allow that suppressed a hit is printed.
+`allow-reason`), every allow that suppressed a hit is printed, and so is
+every allow that suppressed nothing.
 
 Each hit prints `test-rules: <rule> <file>:<line> <fn>: <what to do>`. Under
 GitHub Actions (GITHUB_ACTIONS set) hits in the crates listed in
 devtools/test-rules/enforced.txt (read from ROOT) are `::error` annotations
-and the rest `::warning`. The exit code is 1 only when an enforced crate has
-a hit, or when any crate has one and --all is given. `timeout` never fails.
+and the rest `::warning`. The exit code is 1 when an enforced crate has a
+hit, or when any crate has one and --all is given, and 2 when enforced.txt
+names a folder that is not a scanned crate.
 """
 
 from __future__ import annotations
@@ -61,7 +64,7 @@ RULES = (
     "timeout",
 )
 ALLOW_RULE = "allow-reason"
-WARN_ONLY = {"timeout"}
+WARN_ONLY: Set[str] = set()
 MAX_CASES = 64
 AGENT_CLIS = {"claude", "codex", "gemini", "opencode", "cursor-agent", "amp"}
 TEST_ATTRS = {
@@ -87,8 +90,8 @@ FIX = {
     '#[ignore = "nightly"]',
     "agent-cli": "never run a real agent CLI: use fake_backend()",
     "snapshot": "assert the specific outcome instead of a snapshot file",
-    "cases": "build the config with Config::with_cases(cases(32)) "
-    "(h7_test_support::cases); nightly raises PROPTEST_CASES",
+    "cases": "build the config with h7_test_support::prop::config(32) or "
+    "Config::with_cases(cases(32)); nightly raises PROPTEST_CASES",
     "ignore-reason": 'use #[ignore = "nightly"] for a heavy test, or delete it',
     "timeout": "drop the per-test timeout or pause the clock: run time is "
     "reported, never limited",
@@ -245,36 +248,59 @@ class Attr:
         m = re.match(r"[\w:]+", self.text)
         self.name = m.group(0) if m else ""
         self.literals = [s[2] for s in lx.strings_in(self.body_start, self.body_end)]
+        # the attribute with string contents kept and all spaces dropped
+        self.raw = re.sub(r"\s+", "", lx.src[self.body_start : self.body_end])
 
-    def is_cfg_test(self) -> bool:
+    def is_test_gate(self) -> bool:
+        """A `cfg` that compiles the item for tests: `test` anywhere outside a
+        `not(..)` (`cfg(test)`, `cfg(all(test, ..))`, `cfg(any(test, ..))`)
+        or `feature = "testing"`, where the fakes live."""
         if self.name != "cfg":
             return False
-        t = self.text.replace(" ", "")
-        if t == "cfg(test)":
-            return True
-        return t.startswith("cfg(all(") and re.search(r"[(,]test[,)]", t) is not None and "not(test" not in t
+        t = _drop_not(self.raw)
+        return re.search(r'(?<![\w"])test(?![\w"])', t) is not None or 'feature="testing"' in t
 
-    def is_nightly_marker(self) -> bool:
-        """`ignore = "nightly"`, `cfg(feature = "nightly")` or
-        `cfg_attr(not(feature = "nightly"), ignore)`."""
-        t = self.text.replace(" ", "")
-        if "nightly" not in self.literals:
-            return False
-        if self.name == "ignore" and re.fullmatch(r'ignore="\s*"', t):
-            return True
-        if self.name == "cfg" and re.fullmatch(r'cfg\(feature="\s*"\)', t):
-            return True
-        return self.name == "cfg_attr" and re.match(r'cfg_attr\(not\(feature="\s*"\),ignore', t) is not None
+    def is_nightly_ignore(self) -> bool:
+        """`#[ignore = "nightly"]`, the only marker that moves a test from
+        layer 1 to the nightly job (which runs `-- --ignored`)."""
+        return self.name == "ignore" and self.raw == 'ignore="nightly"'
+
+    def nightly_misuse(self) -> Optional[str]:
+        """Why a marker keyed on a `nightly` feature fails the convention, or
+        None. The nightly job sets no features, so `cfg(feature = "nightly")`
+        compiles the tests out of both layers, and a crate-level
+        `#![cfg_attr(.., ignore)]` ignores nothing."""
+        if 'feature="nightly"' not in self.raw:
+            return None
+        if self.name == "cfg":
+            return 'cfg(feature = "nightly") compiles the tests out of the nightly job too'
+        if self.name == "cfg_attr" and re.search(r",ignore(?:[=,)]|$)", self.raw):
+            if self.inner:
+                return "a crate-level #![cfg_attr(.., ignore)] ignores nothing"
+            return "conditional ignore on a feature the nightly job never sets"
+        return None
+
+
+def _drop_not(t: str) -> str:
+    """`t` with every `not(..)` group removed."""
+    while True:
+        m = re.search(r"(?<![\w])not\(", t)
+        if not m:
+            return t
+        close = match_close(t, m.end() - 1)
+        t = t[: m.start()] + t[(close + 1 if close is not None else len(t)) :]
 
 
 class Fn:
     def __init__(self, name: str, kw: int, body: Optional[Tuple[int, int]], attrs: List[Attr]):
         self.name, self.kw, self.body, self.attrs = name, kw, body, attrs
+        self.params: List[str] = []
         names = {a.name for a in attrs}
         self.is_test = bool(names & TEST_ATTRS)
         self.tokio = next((a for a in attrs if a.name == "tokio::test"), None)
         self.paused = self.tokio is not None and re.search(r"start_paused\s*=\s*true", self.tokio.text) is not None
-        self.nightly = any(a.is_nightly_marker() for a in attrs if a.name in ("ignore", "cfg_attr"))
+        self.nightly = any(a.is_nightly_ignore() for a in attrs)
+        self.gated = any(a.is_test_gate() for a in attrs)
 
     def contains(self, off: int) -> bool:
         return self.body is not None and self.body[0] <= off <= self.body[1]
@@ -303,7 +329,9 @@ class Parsed:
         self._attr_by_end = {a.end: a for a in self.attrs}
         self.fns: List[Fn] = []
         for m in _FN_RE.finditer(code):
-            self.fns.append(Fn(m.group(1), m.start(), self._fn_body(m.end()), self.attrs_before(m.start())))
+            f = Fn(m.group(1), m.start(), self._fn_body(m.end()), self.attrs_before(m.start()))
+            f.params = self._fn_params(m.end(), f.body)
+            self.fns.append(f)
         first_brace = code.find("{")
         self.file_attrs = [a for a in self.attrs if a.inner and (first_brace < 0 or a.start < first_brace)]
 
@@ -323,6 +351,18 @@ class Parsed:
                 return (i, close if close is not None else len(code))
             i += 1
         return None
+
+    def _fn_params(self, i: int, body: Optional[Tuple[int, int]]) -> List[str]:
+        """The parameter names of the fn whose name ends at `i`."""
+        code = self.lx.code
+        end = body[0] if body else len(code)
+        p = code.find("(", i, end)
+        if p < 0:
+            return []
+        close = match_close(code, p)
+        if close is None:
+            return []
+        return [m.group(1) for m in re.finditer(r"(?:^|,)\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:(?!:)", code[p + 1 : close])]
 
     def attrs_before(self, pos: int) -> List[Attr]:
         """The outer attributes of the item whose keyword is at `pos`, through
@@ -357,11 +397,12 @@ class Parsed:
 
     def test_mods(self) -> Tuple[List[Tuple[int, int]], List[Tuple[str, Optional[str]]]]:
         """Inline `#[cfg(test)] mod x { .. }` bodies, and `#[cfg(test)] mod
-        x;` declarations as (name, #[path] value)."""
+        x;` declarations as (name, #[path] value). Any test gate counts
+        (see Attr.is_test_gate), `feature = "testing"` included."""
         bodies, decls = [], []
         for m in _MOD_RE.finditer(self.lx.code):
             attrs = self.attrs_before(m.start())
-            if not any(a.is_cfg_test() for a in attrs):
+            if not any(a.is_test_gate() for a in attrs):
                 continue
             if m.group(2) == "{":
                 close = match_close(self.lx.code, m.end() - 1)
@@ -474,15 +515,18 @@ class FileCheck:
         self.hits: List[Hit] = []
         self.allows: Dict[Tuple[int, str], str] = {}
         self.honoured: List[Allow] = []
-        if whole:
+        self.stale: List[Allow] = []
+        if whole or any(a.is_test_gate() for a in self.p.file_attrs):
             self.regions = [(0, len(code))]
         else:
-            self.regions = self.p.test_mods()[0]
+            # test-gated modules, plus test fns and test-gated fns outside them
+            self.regions = list(self.p.test_mods()[0])
+            for f in self.p.fns:
+                if (f.is_test or f.gated) and f.body:
+                    self.regions.append((f.attrs[0].start if f.attrs else f.kw, f.body[1]))
         self.skip = [f.body for f in self.p.fns if f.nightly and f.body] + [
             (a.start, a.end) for f in self.p.fns if f.nightly for a in f.attrs
         ]
-        if any(a.is_nightly_marker() for a in self.p.file_attrs):
-            self.regions = []
         self.test_fns = [f for f in self.p.fns if f.is_test and self.in_scope(f.kw)]
         tokio_tests = [f for f in self.test_fns if f.tokio is not None and not f.nightly]
         self.all_paused = bool(tokio_tests) and all(f.paused for f in tokio_tests)
@@ -539,6 +583,7 @@ class FileCheck:
         self.apply_allows()
 
     def collect_allows(self) -> None:
+        self._allow_at: Dict[Tuple[int, str], str] = {}
         for off, text in self.lx.comments:
             m = _ALLOW_RE.search(text)
             if not m:
@@ -560,16 +605,22 @@ class FileCheck:
             for r in rules:
                 self.allows[(line, r)] = reason
                 self.allows[(line + 1, r)] = reason
+                self._allow_at[(line, r)] = reason
 
     def apply_allows(self) -> None:
         kept = []
+        used: Set[Tuple[int, str]] = set()
         for h in self.hits:
             reason = self.allows.get((h.line, h.rule))
             if reason is not None and h.rule != ALLOW_RULE:
                 self.honoured.append(Allow(h.rule, h.file, h.line, reason))
+                used.add((h.line, h.rule) if (h.line, h.rule) in self._allow_at else (h.line - 1, h.rule))
             else:
                 kept.append(h)
         self.hits = kept
+        for (line, rule), reason in sorted(self._allow_at.items()):
+            if (line, rule) not in used:
+                self.stale.append(Allow(rule, self.rel, line, reason))
 
     def _calls(self, pattern: str) -> Iterable[re.Match]:
         code = self.lx.code
@@ -636,8 +687,8 @@ class FileCheck:
             self.hit("snapshot", m.start(), FIX["snapshot"])
         for m in self._calls(r"(?<![\w.])(?:env::)?var(?:_os)?\s*\(|(?<![\w])(?:option_)?env!\s*\("):
             a, b = self.arg_span(m.end() - 1)
-            if any(re.search(r"(?:^|_)BLESS$", s[2]) for s in self.lx.strings_in(a, b)):
-                self.hit("snapshot", m.start(), FIX["snapshot"] + " (no bless switch)")
+            if any(re.search(r"(?:^|_)BLESS$|^UPDATE_\w+$", s[2]) for s in self.lx.strings_in(a, b)):
+                self.hit("snapshot", m.start(), FIX["snapshot"] + " (no bless or update switch)")
         for start, _end, value in self.lx.strings:
             if not self.in_scope(start):
                 continue
@@ -678,28 +729,64 @@ class FileCheck:
                         self.hit("cases", a.start, "%s (%s)" % (FIX["cases"], problem))
 
     def config_problem(self, expr: str, depth: int = 0) -> Optional[str]:
+        """Why a proptest config runs too many layer-1 cases, or None. The
+        count is read from `with_cases(N)`, `cases: N`, `cases(N)` (the
+        helper or its inlined copy) and `prop::config(N)` (h7-test-support),
+        where N is a literal or a same-file const; a count that cannot be
+        resolved is a problem. A same-file fn or const is followed, with a
+        call's arguments put in for the fn's parameters."""
         e = re.sub(r"\s+", "", expr)
-        if re.search(r"(?<![\w])cases\(", e):
+        helper = r"(?:h7_test_support::)?prop::config"
+        if self.imports("h7_test_support", "config"):
+            helper += r"|(?<![\w:])config"
+        found = False
+        for m in re.finditer(r"(?<![\w])(?:with_cases|cases|%s)\(|(?<![\w])cases(?::(?!:)|=(?!=))" % helper, e):
+            found = True
+            if m.group(0).endswith("("):
+                close = match_close(e, m.end() - 1)
+                arg = e[m.end() : close if close is not None else len(e)]
+            else:
+                arg = _first_arg(e[m.end() :].split("}", 1)[0])
+            problem = self.count_problem(arg, depth)
+            if problem:
+                return problem
+        if found:
             return None
-        m = re.search(r"with_cases\((\d[\d_]*)", e) or re.search(r"(?<![\w])cases[:=](\d[\d_]*)", e)
+        ref = re.fullmatch(r"(?:[\w:]+::)?(\w+)(?:\((.*)\))?", e)
+        if ref and depth < 3 and not e.endswith("::default()"):
+            body = self.definition(ref.group(1), ref.group(2))
+            if body is not None:
+                return self.config_problem(body, depth + 1)
+        return "default config, so 256 cases"
+
+    def count_problem(self, arg: str, depth: int) -> Optional[str]:
+        a = arg.strip()
+        m = re.fullmatch(r"(?:[\w:]+::)?cases\((.*)\)", a)
+        if m:
+            return self.count_problem(m.group(1), depth)
+        m = re.fullmatch(r"(\d[\d_]*)(?:_?(?:u|i)(?:8|16|32|64|size))?", a)
         if m:
             n = int(m.group(1).replace("_", ""))
             return "%d cases" % n if n > MAX_CASES else None
-        if re.search(r"with_cases\(|(?<![\w])cases[:=]", e):
-            return None
-        ref = re.fullmatch(r"(?:[\w:]+::)?(\w+)(\(\))?", e)
-        if ref and depth == 0 and not e.endswith("::default()"):
-            found = self.definition(ref.group(1))
-            if found is not None:
-                return self.config_problem(found, depth + 1)
-        return "default config, so 256 cases"
+        m = re.fullmatch(r"(?:[\w:]+::)?([A-Za-z_]\w*)", a)
+        if m and depth < 3:
+            body = self.definition(m.group(1), None, consts_only=True)
+            if body is not None:
+                return self.count_problem(body, depth + 1)
+        return "case count %s is not a literal or a same-file const" % (a or "(none)")
 
-    def definition(self, name: str) -> Optional[str]:
-        """The body of `fn name` or the initializer of `const/static NAME`."""
+    def definition(self, name: str, call_args: Optional[str] = None, consts_only: bool = False) -> Optional[str]:
+        """The body of `fn name` (its parameters replaced by `call_args`) or
+        the initializer of `const/static NAME`."""
         code = self.lx.code
-        for f in self.p.fns:
-            if f.name == name and f.body:
-                return code[f.body[0] : f.body[1]]
+        if not consts_only:
+            for f in self.p.fns:
+                if f.name == name and f.body:
+                    body = code[f.body[0] : f.body[1]]
+                    args = _split_args(call_args) if call_args else []
+                    for param, value in zip(f.params, args):
+                        body = re.sub(r"(?<![\w:])%s(?![\w])" % re.escape(param), lambda _m, v=value: v, body)
+                    return body
         m = re.search(r"\b(?:const|static)\s+%s\b[^=;]*=" % re.escape(name), code)
         if m:
             end = code.find(";", m.end())
@@ -708,25 +795,40 @@ class FileCheck:
 
     def rule_ignore(self) -> None:
         for a in self.p.attrs:
-            if a.inner or not self.in_scope(a.start):
+            if not self.in_scope(a.start):
                 continue
-            t = a.text.replace(" ", "")
-            if a.name == "ignore":
-                if t == "ignore":
+            misuse = a.nightly_misuse()
+            if misuse:
+                self.hit_attr(a, misuse)
+            elif a.inner:
+                continue
+            elif a.name == "ignore":
+                if a.raw == "ignore":
                     self.hit_attr(a, "no reason")
-                elif not a.is_nightly_marker():
-                    self.hit_attr(a, "reason %r" % (a.literals[0] if a.literals else t))
-            elif (
-                a.name == "cfg_attr"
-                and re.search(r",ignore(?:[=,)]|$)", t)
-                and not a.is_nightly_marker()
-                and not t.startswith("cfg_attr(miri,")
-            ):
+                elif not a.is_nightly_ignore():
+                    self.hit_attr(a, "reason %r" % (a.literals[0] if a.literals else a.raw))
+            elif a.name == "cfg_attr" and re.search(r",ignore(?:[=,)]|$)", a.raw) and not a.raw.startswith("cfg_attr(miri,"):
                 self.hit_attr(a, "conditional ignore")
 
     def hit_attr(self, a: Attr, what: str) -> None:
         fn = next((f for f in self.p.fns if a in f.attrs), None)
         self.hits.append(Hit("ignore-reason", self.rel, self.lx.line(a.start), fn.name if fn else "-", "%s (%s)" % (FIX["ignore-reason"], what), self.crate))
+
+
+def _split_args(args: str) -> List[str]:
+    """Top-level comma-separated arguments."""
+    res, depth, start = [], 0, 0
+    for i, ch in enumerate(args):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            res.append(args[start:i].strip())
+            start = i + 1
+    if args[start:].strip():
+        res.append(args[start:].strip())
+    return res
 
 
 def _first_arg(arg: str) -> str:
@@ -803,8 +905,15 @@ def snapshot_dirs(root: Path, crate: Path, crate_rel: str) -> List[Hit]:
 
 def scan(root: Path) -> Tuple[List[Hit], List[Allow], List[str]]:
     """Every hit and honoured allow under ROOT, and the crate dirs scanned."""
+    hits, allows, _stale, crates = scan_all(root)
+    return hits, allows, crates
+
+
+def scan_all(root: Path) -> Tuple[List[Hit], List[Allow], List[Allow], List[str]]:
+    """scan(), plus the allows that suppressed nothing."""
     hits: List[Hit] = []
     allows: List[Allow] = []
+    stale: List[Allow] = []
     crates = find_crates(root)
     for crate in crates:
         crate_rel = crate.relative_to(root).as_posix()
@@ -836,17 +945,18 @@ def scan(root: Path) -> Tuple[List[Hit], List[Allow], List[str]]:
                             files[cand] = True
                             changed = True
         for f, whole in sorted(files.items()):
-            if not whole and not re.search(r"cfg\s*\(\s*(?:all\s*\()?\s*test", texts[f]):
+            if not whole and "test" not in texts[f]:
                 continue
             fc = FileCheck(root, crate_rel, f, texts[f], whole)
             fc.run()
             hits.extend(fc.hits)
             allows.extend(fc.honoured)
+            stale.extend(fc.stale)
         hits.extend(snapshot_dirs(root, crate, crate_rel))
     uniq: Dict[Tuple[str, int, str], Hit] = {}
     for h in hits:
         uniq.setdefault(h.key(), h)
-    return sorted(uniq.values(), key=lambda h: h.key()), allows, [c.relative_to(root).as_posix() for c in crates]
+    return sorted(uniq.values(), key=lambda h: h.key()), allows, stale, [c.relative_to(root).as_posix() for c in crates]
 
 
 def load_enforced(root: Path) -> Set[str]:
@@ -869,6 +979,10 @@ def _escape(s: str) -> str:
     return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _escape_prop(s: str) -> str:
+    return _escape(s).replace(":", "%3A").replace(",", "%2C")
+
+
 def main(argv: List[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
     flags = {a for a in argv if a.startswith("--")}
@@ -878,8 +992,13 @@ def main(argv: List[str]) -> int:
         return 2
     root = Path(args[0]) if args else Path(__file__).resolve().parents[2]
     root = root.resolve()
-    hits, allows, crates = scan(root)
+    hits, allows, stale, crates = scan_all(root)
     enforced = load_enforced(root)
+    unknown_crates = sorted(e for e in enforced if e != "*" and e not in crates)
+    if unknown_crates:
+        for e in unknown_crates:
+            print("test-rules: %s lists %s, which is not a scanned crate" % (ENFORCED_FILE, e), file=sys.stderr)
+        return 2
     gha = bool(os.environ.get("GITHUB_ACTIONS"))
     failing = 0
     per_crate: Dict[str, int] = {}
@@ -890,11 +1009,13 @@ def main(argv: List[str]) -> int:
         per_crate[h.crate] = per_crate.get(h.crate, 0) + 1
         if gha:
             level = "error" if enf and not h.warn_only else "warning"
-            print("::%s file=%s,line=%d::%s" % (level, h.file, h.line, _escape(h.text())))
+            print("::%s file=%s,line=%d::%s" % (level, _escape_prop(h.file), h.line, _escape(h.text())))
         else:
             print(h.text())
     for a in allows:
         print("test-rules: allowed %s %s:%d: %s" % (a.rule, a.file, a.line, a.reason))
+    for a in stale:
+        print("test-rules: stale allow %s %s:%d suppresses nothing, remove it" % (a.rule, a.file, a.line))
     for crate in sorted(per_crate):
         print("test-rules: %s: %d hit(s), %s" % (crate, per_crate[crate], "enforced" if is_enforced(crate, enforced) else "report only"))
     print(

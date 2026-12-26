@@ -248,6 +248,14 @@ class SnapshotRule(RuleCase):
             ["snapshot"],
         )
 
+    def test_an_update_switch_is_a_hit(self):
+        self.assertHits(
+            """
+            fn update() -> bool { std::env::var_os("UPDATE_GOLDENS").is_some() }
+            """,
+            ["snapshot"],
+        )
+
     def test_a_snapshot_dir_is_a_hit(self):
         hits, _, _ = scan_files({"server/demo/tests/snapshots/a.snap": "x\n"})
         self.assertEqual([(h.rule, h.file) for h in hits], [("snapshot", "server/demo/tests/snapshots")])
@@ -302,6 +310,76 @@ class CasesRule(RuleCase):
             ["cases"],
         )
 
+    def test_the_shared_prop_config_helper_is_fine(self):
+        for form in (
+            "#![proptest_config(h7_test_support::prop::config(32))]",
+            "#![proptest_config(prop::config(32))]",
+        ):
+            with self.subTest(form=form):
+                self.assertHits(
+                    """
+                    proptest! {
+                        %s
+                        #[test]
+                        fn p(x in 0u8..) {}
+                    }
+                    """
+                    % form,
+                    [],
+                )
+        self.assertHits(
+            """
+            #[test]
+            fn p() { let mut r = TestRunner::new(h7_test_support::prop::config(32)); }
+            """,
+            [],
+        )
+
+    def test_a_large_count_through_the_helper_is_a_hit(self):
+        self.assertHits(
+            """
+            #[test]
+            fn p() { let mut r = TestRunner::new(prop::config(5000)); }
+            """,
+            ["cases"],
+        )
+
+    def test_a_local_config_fn_with_an_argument_is_followed(self):
+        src = """
+            fn cfg(n: u32) -> ProptestConfig { ProptestConfig::with_cases(cases(n)) }
+            proptest! {
+                #![proptest_config(cfg(%s))]
+                #[test]
+                fn p(x in 0u8..) {}
+            }
+            """
+        self.assertHits(src % "32", [])
+        self.assertHits(src % "100_000", ["cases"])
+
+    def test_large_or_unresolved_counts_are_hits(self):
+        table = [
+            ("ProptestConfig::with_cases(cases(100_000))", ["cases"]),
+            ("ProptestConfig::with_cases(N)", ["cases"]),
+            ("ProptestConfig { cases: N, ..ProptestConfig::default() }", ["cases"]),
+            ("ProptestConfig::with_cases(cases(M))", []),
+            ("ProptestConfig::with_cases(count())", ["cases"]),
+        ]
+        for config, want in table:
+            with self.subTest(config=config):
+                self.assertHits(
+                    """
+                    const N: u32 = 10_000;
+                    const M: u32 = 32;
+                    proptest! {
+                        #![proptest_config(%s)]
+                        #[test]
+                        fn p(x in 0u8..) {}
+                    }
+                    """
+                    % config,
+                    want,
+                )
+
     def test_a_default_test_runner_is_a_hit(self):
         self.assertHits(
             """
@@ -354,7 +432,7 @@ class TimeoutRule(RuleCase):
             [],
         )
 
-    def test_a_real_clock_timeout_warns_and_never_fails(self):
+    def test_a_real_clock_timeout_fails_in_an_enforced_crate(self):
         tree = Tree(
             {
                 "server/demo/tests/t.rs": """
@@ -368,7 +446,7 @@ class TimeoutRule(RuleCase):
             hits, _, _ = tree.scan()
             self.assertEqual([h.rule for h in hits], ["timeout"])
             with contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(check.main([str(tree.root), "--all"]), 0)
+                self.assertEqual(check.main([str(tree.root)]), 1)
         finally:
             tree.close()
 
@@ -461,23 +539,55 @@ class Lexer(RuleCase):
             [],
         )
 
-    def test_a_nightly_file_is_skipped(self):
+    def test_feature_nightly_markers_are_hits_and_do_not_skip(self):
+        table = [
+            '#![cfg(feature = "nightly")]',
+            '#![cfg_attr(not(feature = "nightly"), ignore)]',
+        ]
+        for marker in table:
+            with self.subTest(marker=marker):
+                self.assertHits(
+                    """
+                    %s
+                    #[test]
+                    fn heavy() { std::thread::sleep(d); }
+                    """
+                    % marker,
+                    ["ignore-reason", "sleep"],
+                )
         self.assertHits(
             """
-            #![cfg(feature = "nightly")]
             #[test]
+            #[cfg_attr(not(feature = "nightly"), ignore)]
             fn heavy() { std::thread::sleep(d); }
             """,
-            [],
+            ["ignore-reason", "sleep"],
         )
-        self.assertHits(
-            """
-            #![cfg_attr(not(feature = "nightly"), ignore)]
-            #[test]
-            fn heavy() { std::thread::sleep(d); }
-            """,
-            [],
+
+    def test_cfg_any_test_and_testing_code_is_scanned(self):
+        table = [
+            "#[cfg(any(test, unix))]\nmod tests {\n    #[test]\n    fn t() { std::thread::sleep(d); }\n}\n",
+            '#[cfg(any(test, feature = "testing"))]\npub mod fakes {\n    pub fn fake_clock() { std::thread::sleep(d); }\n}\n',
+            '#[cfg(feature = "testing")]\npub fn fake_link() { std::thread::sleep(d); }\n',
+            "#[test]\nfn t() { std::thread::sleep(d); }\n",
+        ]
+        for src in table:
+            with self.subTest(src=src):
+                hits, _, _ = scan_files({"server/demo/src/lib.rs": "pub fn real() {}\n" + src})
+                self.assertEqual([h.rule for h in hits], ["sleep"])
+
+    def test_a_testing_gated_mod_declaration_pulls_in_its_file(self):
+        hits, _, _ = scan_files(
+            {
+                "server/demo/src/lib.rs": '#[cfg(feature = "testing")]\npub mod testing;\n',
+                "server/demo/src/testing.rs": "pub fn fake_x() { std::thread::sleep(d); }\n",
+            }
         )
+        self.assertEqual([(h.rule, h.file) for h in hits], [("sleep", "server/demo/src/testing.rs")])
+
+    def test_cfg_not_test_code_is_not_scanned(self):
+        hits, _, _ = scan_files({"server/demo/src/lib.rs": "#[cfg(not(test))]\nmod real {\n    fn f() { std::thread::sleep(d); }\n}\n"})
+        self.assertEqual(hits, [])
 
     def test_fixtures_golden_and_e2e_are_out_of_scope(self):
         hits, _, crates = scan_files(
@@ -510,6 +620,25 @@ class Allows(RuleCase):
         )
         self.assertEqual(hits, [])
         self.assertEqual([(a.rule, a.line) for a in allows], [("sleep", 5), ("sleep", 6)])
+
+    def test_an_allow_that_suppresses_nothing_is_reported_stale(self):
+        tree = Tree(
+            {
+                "server/demo/tests/t.rs": """
+                #[test]
+                fn t() {
+                    // test-rules: allow(sleep): no longer sleeps
+                    let x = 1;
+                }
+                """
+            }
+        )
+        try:
+            hits, allows, stale, _ = check.scan_all(tree.root)
+            self.assertEqual((hits, allows), ([], []))
+            self.assertEqual([(a.rule, a.line) for a in stale], [("sleep", 4)])
+        finally:
+            tree.close()
 
     def test_an_allow_without_a_reason_is_itself_a_hit(self):
         self.assertHits(
@@ -551,7 +680,7 @@ class Enforcement(unittest.TestCase):
 
     def test_hits_fail_only_in_enforced_crates(self):
         src = {"server/demo/tests/t.rs": "#[test]\nfn t() { std::thread::sleep(d); }\n"}
-        report = Tree(src, enforced="server/other\n")
+        report = Tree(src, enforced="# nothing enforced\n")
         enforce = Tree(src, enforced="# comment\nserver/demo\n")
         try:
             code, out = self.run_main(report, gha=True)
@@ -564,6 +693,15 @@ class Enforcement(unittest.TestCase):
         finally:
             report.close()
             enforce.close()
+
+    def test_an_enforced_entry_that_is_not_a_crate_is_an_error(self):
+        tree = Tree({"server/demo/tests/t.rs": "#[test]\nfn t() {}\n"}, enforced="server/demo\nserver/dmeo\n")
+        try:
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(self.run_main(tree)[0], 2)
+            self.assertIn("server/dmeo", err.getvalue())
+        finally:
+            tree.close()
 
     def test_a_star_enforces_every_crate(self):
         tree = Tree({"server/demo/tests/t.rs": "#[test]\nfn t() { std::thread::sleep(d); }\n"}, enforced="*\n")
@@ -578,6 +716,7 @@ class RealRepo(unittest.TestCase):
         hits, _, crates = check.scan(REPO)
         self.assertIn("server/errors", crates)
         enforced = check.load_enforced(REPO)
+        self.assertEqual(sorted(e for e in enforced if e != "*" and e not in crates), [])
         failing = [h.text() for h in hits if check.is_enforced(h.crate, enforced) and not h.warn_only]
         self.assertEqual(failing, [])
 
