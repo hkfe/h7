@@ -244,6 +244,10 @@ pub struct Agent {
     /// (the first, if several were); none if none was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todo: Option<String>,
+    /// Protocol 8: the id of the subagent that started it; none for one
+    /// the main agent started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
