@@ -8,6 +8,7 @@
 import { create, fromBinary, type MessageInitShape, toBinary } from "@bufbuild/protobuf"
 
 import { Address } from "../address.js"
+import { type Clock, realClock, type Timer } from "../clock.js"
 import { type Envelope, envelope, type Kind, PROTOWIRE_VERSION } from "../envelope.js"
 import { H7Error } from "../errors.js"
 import { type MsgIdGen, randomBytes } from "../msgid.js"
@@ -220,17 +221,17 @@ function refused(r: Refusal, by: string, me: string): H7Error {
 }
 
 /** Races the handshake against the timeout; a timeout closes the connection so nothing stays parked on it. */
-function within<T>(ms: number, conn: Conn, p: Promise<T>): Promise<T> {
+function within<T>(ms: number, conn: Conn, p: Promise<T>, clock: Clock = realClock): Promise<T> {
   // The loser of the race must not surface as an unhandled rejection.
   p.catch(() => {})
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let timer: Timer | undefined
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
+    timer = clock.setTimer(() => {
       reject(H7Error.sdk("h7/sdk_timeout", "during the handshake"))
       conn.close().catch(() => {})
     }, ms)
   })
-  return Promise.race([p, late]).finally(() => clearTimeout(timer))
+  return Promise.race([p, late]).finally(() => timer?.cancel())
 }
 
 /** Any failure closes the connection: a refused or broken handshake leaves no link behind. */
@@ -243,8 +244,8 @@ async function closingOnError<T>(conn: Conn, p: Promise<T>): Promise<T> {
   }
 }
 
-export function dialHandshake(conn: Conn, local: LocalHello, timeoutMs: number, gen: MsgIdGen): Promise<Peer> {
-  return within(timeoutMs, conn, closingOnError(conn, dial(conn, local, gen)))
+export function dialHandshake(conn: Conn, local: LocalHello, timeoutMs: number, gen: MsgIdGen, clock: Clock = realClock): Promise<Peer> {
+  return within(timeoutMs, conn, closingOnError(conn, dial(conn, local, gen)), clock)
 }
 
 function checkWelcome(local: LocalHello, w: Extract<HandshakeMsg["msg"], { case: "welcome" }>["value"]): Peer {
