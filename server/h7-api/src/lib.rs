@@ -17,6 +17,7 @@
 pub mod error;
 pub mod glue;
 mod grant;
+mod meter;
 pub mod rt;
 mod services;
 pub mod stdlib;

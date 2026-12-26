@@ -468,12 +468,14 @@ dependencies = [
 name = "h7-api"
 version = "0.5.0"
 dependencies = [
+ "libc",
  "memchr",
  "mlua",
  "proptest",
  "semver",
  "serde_json",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -576,6 +578,7 @@ dependencies = [
  "h7-core",
  "h7-manifest",
  "h7-protocol",
+ "libc",
  "memchr",
  "mlua",
  "proptest",
@@ -584,6 +587,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
