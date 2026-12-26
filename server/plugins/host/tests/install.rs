@@ -1,14 +1,15 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use h7_errors::Coded;
 use h7_plugins_host::consent::{Ask, BoxFuture, CHOICES, Consent};
 use h7_plugins_host::packages::Folder;
 use h7_plugins_host::packages::install::{InstallError, Installer};
 use h7_plugins_host::packages::keys::Keys;
+use h7_plugins_host::packages::lockfile;
 use semver::{Version, VersionReq};
 
 mod registry;
@@ -31,17 +32,60 @@ fn yes() -> Yes {
     Yes(AtomicUsize::new(0), true)
 }
 
-fn plugin_toml(name: &str, deps: &str) -> String {
+/// Answers yes and keeps every question.
+#[derive(Default)]
+struct Record(Mutex<Vec<Ask>>);
+
+impl Consent for Record {
+    fn ask<'a>(&'a self, ask: Ask) -> BoxFuture<'a, bool> {
+        self.0.lock().unwrap().push(ask);
+        Box::pin(async { true })
+    }
+}
+
+/// Answers yes after making a folder of the person's own at `.0`, as if
+/// they made it while the prompt was open.
+struct Squat(PathBuf);
+
+impl Consent for Squat {
+    fn ask<'a>(&'a self, _ask: Ask) -> BoxFuture<'a, bool> {
+        std::fs::create_dir_all(&self.0).unwrap();
+        std::fs::write(self.0.join("plugin.toml"), "mine").unwrap();
+        Box::pin(async { true })
+    }
+}
+
+fn plugin_toml(name: &str, version: &str, deps: &str) -> String {
     format!(
-        "schema = 3\nname = \"{name}\"\nversion = \"1.0.0\"\ndescription = \"d\"\n[dependencies]\n{deps}"
+        "schema = 3\nname = \"{name}\"\nversion = \"{version}\"\ndescription = \"d\"\n[dependencies]\n{deps}"
     )
 }
 
 fn files(name: &str, deps: &str) -> [(&'static str, String); 2] {
+    files_at(name, "1.0.0", deps)
+}
+
+fn files_at(name: &str, version: &str, deps: &str) -> [(&'static str, String); 2] {
     [
-        ("plugin.toml", plugin_toml(name, deps)),
+        ("plugin.toml", plugin_toml(name, version, deps)),
         ("src/init.luau", String::new()),
     ]
+}
+
+/// A lock that names `git` 1.0.0 from the registry.
+fn lock_naming_git(home: &Path) {
+    let mut lock = lockfile::read(home).unwrap();
+    lock.plugins.insert(
+        "git".into(),
+        lockfile::Entry {
+            version: "1.0.0".into(),
+            hash: String::new(),
+            source: "registry".into(),
+            requires: Vec::new(),
+            other: Default::default(),
+        },
+    );
+    lockfile::write(home, &lock).unwrap();
 }
 
 fn installer(reg: &Path, home: &Path, keys: Keys) -> Installer {
@@ -53,7 +97,7 @@ fn installer(reg: &Path, home: &Path, keys: Keys) -> Installer {
     )
 }
 
-fn git_and_manager(reg: &Path) -> Keys {
+fn git_and_manager_registry(reg: &Path) -> registry::Registry {
     registry::Registry::new(reg)
         .add("git", "1.0.0", &[], &files("git", ""))
         .add(
@@ -62,7 +106,10 @@ fn git_and_manager(reg: &Path) -> Keys {
             &[("git", "^1")],
             &files("manager", "git = \"^1\""),
         )
-        .write()
+}
+
+fn git_and_manager(reg: &Path) -> Keys {
+    git_and_manager_registry(reg).write()
 }
 
 #[tokio::test]
@@ -162,6 +209,8 @@ async fn an_interrupted_swap_is_finished_by_new() {
     std::fs::create_dir_all(&trash).unwrap();
     std::fs::write(trash.join("plugin.toml"), "x").unwrap();
     std::fs::create_dir_all(home.path().join("plugins/.staging/git")).unwrap();
+    // An update that crashed before it wrote the lock: git is still named.
+    lock_naming_git(home.path());
     let reg = tempfile::tempdir().unwrap();
     let keys = registry::Registry::new(reg.path()).write();
     let _ = installer(reg.path(), home.path(), keys);
@@ -171,6 +220,153 @@ async fn an_interrupted_swap_is_finished_by_new() {
     );
     assert!(!home.path().join("plugins/.staging").exists());
     assert!(!home.path().join("plugins/.trash").exists());
+}
+
+#[tokio::test]
+async fn a_remove_that_crashed_after_writing_the_lock_stays_removed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    // remove: the folder moved aside and the lock written, then a crash.
+    let trash = home.path().join("plugins/.trash/git");
+    std::fs::create_dir_all(trash.parent().unwrap()).unwrap();
+    std::fs::rename(home.path().join("plugins/git"), &trash).unwrap();
+    let mut lock = inst.installed().unwrap();
+    lock.plugins.remove("git");
+    lockfile::write(home.path(), &lock).unwrap();
+    drop(inst);
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    assert!(
+        !home.path().join("plugins/git").exists(),
+        "not brought back as a plugin of your own"
+    );
+    assert!(!home.path().join("plugins/.trash").exists());
+    // So it installs again from the registry.
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    assert!(inst.installed().unwrap().plugins.contains_key("git"));
+}
+
+#[tokio::test]
+async fn installing_a_name_the_registry_lacks_is_unknown_and_asks_nothing() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    let yes = yes();
+    let err = inst
+        .install("nope", &VersionReq::STAR, &yes)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstallError::Unknown { .. }), "{err}");
+    assert_eq!(err.code(), "h7/plugin_unknown");
+    assert_eq!(yes.0.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn the_question_gives_each_dependency_its_tier() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    let record = Record::default();
+    inst.install("manager", &VersionReq::STAR, &record)
+        .await
+        .unwrap();
+    let asks = record.0.lock().unwrap();
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0].name, "manager");
+    assert_eq!(asks[0].dependencies, ["git 1.0.0 (community)".to_string()]);
+}
+
+#[tokio::test]
+async fn a_failure_after_a_dependency_was_placed_says_what_stayed() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let inst = installer(reg.path(), home.path(), git_and_manager(reg.path()));
+    let squat = Squat(home.path().join("plugins/manager"));
+    let err = inst
+        .install("manager", &VersionReq::STAR, &squat)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, InstallError::Partial { .. }), "{err}");
+    assert_eq!(err.code(), "h7/plugin_install");
+    let next = err.next_step().unwrap();
+    assert!(next.contains("git 1.0.0"), "{next}");
+    assert!(!next.contains("nothing was changed"), "{next}");
+    assert!(inst.installed().unwrap().plugins.contains_key("git"));
+    assert!(!inst.installed().unwrap().plugins.contains_key("manager"));
+}
+
+#[tokio::test]
+async fn update_replaces_the_folder_and_keeps_explicit() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("manager", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let r = r.add(
+        "manager",
+        "1.1.0",
+        &[("git", "^1")],
+        &files_at("manager", "1.1.0", "git = \"^1\""),
+    );
+    r.write();
+    let done = inst.update(None, &yes()).await.unwrap();
+    assert!(done.contains(&"manager".to_string()), "{done:?}");
+    let toml = std::fs::read_to_string(home.path().join("plugins/manager/plugin.toml")).unwrap();
+    assert!(toml.contains("version = \"1.1.0\""), "{toml}");
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["manager"].version, "1.1.0");
+    assert_eq!(lock.plugins["manager"].other["explicit"], true);
+    assert_eq!(lock.plugins["git"].other["explicit"], false);
+    assert!(!home.path().join("plugins/.trash").exists());
+    assert!(!home.path().join("plugins/.staging").exists());
+}
+
+#[tokio::test]
+async fn updating_a_dependency_by_name_keeps_it_a_dependency() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("manager", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
+    r.write();
+    assert_eq!(
+        inst.update(Some("git"), &yes()).await.unwrap(),
+        ["git".to_string()]
+    );
+    let lock = inst.installed().unwrap();
+    assert_eq!(lock.plugins["git"].version, "1.1.0");
+    assert_eq!(lock.plugins["git"].other["explicit"], false);
+}
+
+#[tokio::test]
+async fn update_of_everything_leaves_a_pinned_plugin_alone() {
+    let reg = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let r = git_and_manager_registry(reg.path());
+    let inst = installer(reg.path(), home.path(), r.write());
+    inst.install("git", &VersionReq::STAR, &yes())
+        .await
+        .unwrap();
+    let mut lock = inst.installed().unwrap();
+    let git = lock.plugins.get_mut("git").unwrap();
+    git.other.insert("pinned".into(), true.into());
+    lockfile::write(home.path(), &lock).unwrap();
+    let r = r.add("git", "1.1.0", &[], &files_at("git", "1.1.0", ""));
+    r.write();
+    let again = yes();
+    assert!(inst.update(None, &again).await.unwrap().is_empty());
+    assert_eq!(again.0.load(Ordering::SeqCst), 0);
+    assert_eq!(inst.installed().unwrap().plugins["git"].version, "1.0.0");
 }
 
 #[tokio::test]

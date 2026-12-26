@@ -61,8 +61,8 @@ impl Registry {
     }
 
     /// Writes index.json and its detached signature; returns the keys that
-    /// trust it.
-    pub fn write(self) -> Keys {
+    /// trust it. Can be called again after more `add`s (same key).
+    pub fn write(&self) -> Keys {
         let index =
             serde_json::to_vec(&serde_json::json!({ "format": 3, "plugins": self.plugins }))
                 .unwrap();

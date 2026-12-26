@@ -132,10 +132,11 @@ pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: Code::new("h7/plugin_install"),
         title: "A plugin could not be installed",
-        next: "nothing was changed; try again",
-        doc: "Installing, updating or removing a registry plugin failed before anything was \
-              changed: the registry could not be reached, a build failed its checks, or \
-              another plugin needs the one being removed.",
+        next: "try again; the message names anything that stayed installed",
+        doc: "Installing, updating or removing a registry plugin failed: the registry could \
+              not be reached, a build failed its checks, or another plugin needs the one \
+              being removed. Nothing was changed unless the message names what stayed \
+              installed; trying again finishes the rest.",
     },
     ErrorSpec {
         code: Code::new("h7/plugin_declined"),
@@ -147,8 +148,9 @@ pub const BUILTIN: &[ErrorSpec] = &[
     ErrorSpec {
         code: Code::new("h7/plugin_unknown"),
         title: "No plugin has that name",
-        next: "/plugin list shows what is installed",
-        doc: "The plugin named is not installed (or, for an install, not in the registry).",
+        next: "check the name; /plugin list shows what is installed",
+        doc: "The plugin named is not installed, or (for an install or update) not in the \
+              plugin registry.",
     },
 ];
 

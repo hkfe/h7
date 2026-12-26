@@ -23,7 +23,7 @@ pub struct Ask {
     pub tier: String,
     /// The tools its grant would hold, over every build installed.
     pub tools: Vec<String>,
-    /// The dependencies installed with it, as `name version`.
+    /// The dependencies installed with it, as `name version (tier)`.
     pub dependencies: Vec<String>,
 }
 

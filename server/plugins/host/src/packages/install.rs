@@ -5,6 +5,12 @@
 //! first read to the last write, the consent prompt included. Nothing is
 //! written before the person says yes, and every build is fetched and
 //! checked before they are asked.
+//!
+//! The prompt can wait minutes, and other plugin commands fail after
+//! `LOCK_WAIT` meanwhile. Whoever loads or restarts plugins while an
+//! install may be asking (Task 16's host) must treat a busy plugins lock
+//! (`plugins_lock::try_hold` giving `None`) as "try again later", never as
+//! a failure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
@@ -38,6 +44,14 @@ const FROM_REGISTRY: &str = "registry";
 pub enum InstallError {
     #[error("cannot install {name}: {why}")]
     Failed { name: String, why: String },
+    /// Failed after some builds were placed: `installed` stays installed
+    /// and the lock names it.
+    #[error("cannot install {name}: {why} (installed so far: {})", .installed.join(", "))]
+    Partial {
+        name: String,
+        why: String,
+        installed: Vec<String>,
+    },
     #[error("installing {name} was declined")]
     Declined { name: String },
     #[error("no plugin is named {name}")]
@@ -47,7 +61,7 @@ pub enum InstallError {
 impl Coded for InstallError {
     fn code(&self) -> Code {
         match self {
-            InstallError::Failed { .. } => PLUGIN_INSTALL,
+            InstallError::Failed { .. } | InstallError::Partial { .. } => PLUGIN_INSTALL,
             InstallError::Declined { .. } => PLUGIN_DECLINED,
             InstallError::Unknown { .. } => PLUGIN_UNKNOWN,
         }
@@ -58,8 +72,14 @@ impl Coded for InstallError {
             InstallError::Failed { .. } => {
                 "nothing was changed; try again, or h7 bug --with-log if it keeps failing".into()
             }
+            InstallError::Partial { installed, .. } => format!(
+                "{} stayed installed; try again to finish",
+                installed.join(", ")
+            ),
             InstallError::Declined { name } => format!("/plugin install {name} asks again"),
-            InstallError::Unknown { .. } => "/plugin list shows what is installed".into(),
+            InstallError::Unknown { .. } => {
+                "check the name; /plugin list shows what is installed".into()
+            }
         })
     }
 }
@@ -87,6 +107,9 @@ struct Prepared {
     lock: lockfile::Lock,
     fetched: Vec<Fetched>,
     ask: Option<Ask>,
+    /// An install (the picks asked for become the person's own); `false`
+    /// for an update, which never changes who asked for a plugin.
+    mark_explicit: bool,
 }
 
 /// Installs, updates and removes registry plugins in `<home>/plugins`.
@@ -108,7 +131,7 @@ impl Installer {
             h7,
         };
         if let Some(_held) = plugins_lock::try_hold(&me.home) {
-            recover(&lockfile::plugins_dir(&me.home));
+            recover(&me.home);
         }
         me
     }
@@ -257,19 +280,28 @@ fn explicit(e: &lockfile::Entry) -> bool {
 }
 
 /// A crash mid-swap leaves `.trash/<name>` (the old folder) and maybe
-/// `.staging/<name>`: put the old folder back where none is, drop the rest.
-fn recover(dir: &Path) {
+/// `.staging/<name>`. The lock decides: a folder it still names goes back
+/// where none is (an update or remove that never wrote the lock); one it
+/// no longer names was removed, so it is deleted, never brought back as a
+/// plugin of the person's own. A lock that cannot be read leaves the trash
+/// alone.
+fn recover(home: &Path) {
+    let dir = lockfile::plugins_dir(home);
     let trash = dir.join(".trash");
+    let _ = std::fs::remove_dir_all(dir.join(".staging"));
+    let Ok(lock) = lockfile::read(home) else {
+        return;
+    };
     if let Ok(entries) = std::fs::read_dir(&trash) {
         for e in entries.flatten() {
             let to = dir.join(e.file_name());
-            if !to.exists() {
+            let named = (e.file_name().to_str()).is_some_and(|n| lock.plugins.contains_key(n));
+            if named && !to.exists() {
                 let _ = std::fs::rename(e.path(), to);
             }
         }
     }
     let _ = std::fs::remove_dir_all(&trash);
-    let _ = std::fs::remove_dir_all(dir.join(".staging"));
 }
 
 /// The lock's plugins as the resolver sees them. A dependency listed only
@@ -330,6 +362,16 @@ fn prepare(
         .and_then(|bytes| Index::verified(&bytes, &source.get("index.json.sig")?, keys))
         .map_err(|e| failed(label, e))?;
     let mut lock = lockfile::read(home).map_err(|e| failed(label, e))?;
+    // Checked again under the plugins lock: a remove may have run since
+    // `update` looked.
+    if let Some(w) = wants.iter().find(|w| {
+        (!mark_explicit && !lock.plugins.contains_key(&w.name))
+            || !index.plugins.contains_key(&w.name)
+    }) {
+        return Err(InstallError::Unknown {
+            name: w.name.clone(),
+        });
+    }
     let installed = installed_map(&lock);
     let picks: Vec<Pick> = (plan(&index, &installed, wants, h7).map_err(|e| failed(label, e))?)
         .into_iter()
@@ -357,6 +399,7 @@ fn prepare(
             lock,
             fetched: Vec::new(),
             ask: None,
+            mark_explicit,
         });
     };
     let mut fetched = Vec::new();
@@ -378,15 +421,25 @@ fn prepare(
         version: first.version.clone(),
         tier: first.build.tier.as_str().into(),
         tools: tools.into_iter().collect(),
+        // Each with its own tier: a dependency may be trusted less than
+        // the plugin asked for.
         dependencies: (fetched.iter())
             .filter(|f| f.pick.name != first.name)
-            .map(|f| format!("{} {}", f.pick.name, f.pick.version))
+            .map(|f| {
+                format!(
+                    "{} {} ({})",
+                    f.pick.name,
+                    f.pick.version,
+                    f.pick.build.tier.as_str()
+                )
+            })
             .collect(),
     };
     Ok(Prepared {
         lock,
         fetched,
         ask: Some(ask),
+        mark_explicit,
     })
 }
 
@@ -398,16 +451,32 @@ fn commit(
     prepared: Prepared,
 ) -> Result<Vec<(String, Version)>, InstallError> {
     let Prepared {
-        mut lock, fetched, ..
+        mut lock,
+        fetched,
+        mark_explicit,
+        ..
     } = prepared;
-    let mut done = Vec::new();
+    let mut done: Vec<(String, Version)> = Vec::new();
+    // Once a build is placed and recorded, a later failure must say so.
+    let fail = |name: &str, why: String, done: &[(String, Version)]| {
+        if done.is_empty() {
+            failed(name, why)
+        } else {
+            InstallError::Partial {
+                name: name.to_string(),
+                why,
+                installed: done.iter().map(|(n, v)| format!("{n} {v}")).collect(),
+            }
+        }
+    };
     for Fetched { pick, files } in fetched {
         let name = pick.name.clone();
-        own_folder(home, &lock, &name).map_err(|e| failed(&name, e))?;
-        place(&lockfile::plugins_dir(home), &name, &files).map_err(|e| failed(&name, e))?;
-        let entry = entry(&lock, &pick, registry);
+        own_folder(home, &lock, &name).map_err(|e| fail(&name, e, &done))?;
+        place(&lockfile::plugins_dir(home), &name, &files)
+            .map_err(|e| fail(&name, e.to_string(), &done))?;
+        let entry = entry(&lock, &pick, registry, mark_explicit);
         lock.record(name.clone(), entry);
-        lockfile::write(home, &lock).map_err(|e| failed(&name, e))?;
+        lockfile::write(home, &lock).map_err(|e| fail(&name, e.to_string(), &done))?;
         done.push((name, pick.version));
     }
     Ok(done)
@@ -453,14 +522,19 @@ fn place(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) -> io::Result<()> 
     Ok(())
 }
 
-/// The lock entry, as 0.5's engine wrote it (`Entry::other` keys).
-fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str) -> lockfile::Entry {
+/// The lock entry, as 0.5's engine wrote it (`Entry::other` keys). Only an
+/// install makes a plugin the person's own: `update git` keeps a dependency
+/// a dependency.
+fn entry(lock: &lockfile::Lock, p: &Pick, registry: &str, mark_explicit: bool) -> lockfile::Entry {
     let was_explicit = lock.plugins.get(&p.name).is_some_and(explicit);
     let deps: serde_json::Map<String, serde_json::Value> = (p.build.dependencies.iter())
         .map(|(n, r)| (n.clone(), r.to_string().into()))
         .collect();
     let mut other = BTreeMap::new();
-    other.insert("explicit".into(), (p.explicit || was_explicit).into());
+    other.insert(
+        "explicit".into(),
+        ((p.explicit && mark_explicit) || was_explicit).into(),
+    );
     other.insert("tier".into(), p.build.tier.as_str().into());
     other.insert("sha256".into(), p.build.sha256.to_ascii_lowercase().into());
     other.insert("dependencies".into(), deps.into());
