@@ -136,7 +136,18 @@ pub fn run(smoke: bool) -> tauri::Result<()> {
         true => Drafts::default(),
         false => Drafts::new(transport::resolve_home()),
     }));
-    app.run(move |_, event| {
+    app.run(move |app, event| {
+        // The app is opened again: from the Dock, or by a click on one of
+        // its notifications. Its window may be minimised.
+        #[cfg(target_os = "macos")]
+        if let RunEvent::Reopen { .. } = event
+            && let Some(window) = app.get_webview_window("main")
+        {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
         // Only the page's report passes a smoke run (`smoke_done`).
         if smoke && matches!(event, RunEvent::Exit) {
             say("smoke: the app was closed before the page reported");

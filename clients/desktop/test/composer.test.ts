@@ -882,6 +882,36 @@ describe("the queue", () => {
   })
 })
 
+describe("steering", () => {
+  const steers = (mock: MockServer) => mock.requests("session.send").map((m) => (m as Extract<ClientMessage, { type: "session.send" }>).steer)
+
+  test("with nothing written it answers no card, and says so", async () => {
+    const { mock, app } = await world()
+    await say(app, "go")
+    mock.play("a", { kind: "approval_needed", request_id: "r", tool: "Bash", input: { command: "ls" } })
+    await waitFor(() => app.session.cards.length === 1)
+    await app.composer.enter(true)
+    expect(said(app)).toBe("Nothing to steer: type the message first, or answer the card")
+    expect([app.session.cards.length, mock.requests("session.approve").length, sent(mock)]).toEqual([1, 0, ["go"]])
+  })
+
+  test("on a queued message being edited it saves, as Enter does", async () => {
+    const { mock, app } = await waiting(["one"])
+    await app.composer.edit(app.sends.queue()[0]!)
+    app.composer.type("one, better")
+    await app.composer.enter(true)
+    expect(ops(mock)).toEqual([{ kind: "edit", text: "one, better" }])
+    expect(sent(mock)).toEqual([])
+  })
+
+  test("idle, and with a cut turn, it does what Enter does", async () => {
+    const { mock, app } = await world({ interrupted: true })
+    await app.composer.enter(true)
+    await waitFor(() => sent(mock).length === 1, "the continue")
+    expect([sent(mock), steers(mock)]).toEqual([["continue"], [true]])
+  })
+})
+
 describe("stopping and going on", () => {
   test("Esc stops the turn, but not while a card waits; an idle thread's cancels a wait to resume, which only the server knows", async () => {
     const { mock, app } = await world()

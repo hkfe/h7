@@ -26,6 +26,7 @@ use crate::dialogs::Question;
 
 mod asks;
 mod floats;
+mod plugins;
 mod settings;
 mod text;
 mod threads;
@@ -100,6 +101,10 @@ enum Asked {
     /// Leaves this thread.
     Detach(String),
     Agent,
+    /// The list of commands.
+    Commands,
+    /// What the server says of a folder: also whether to trust it.
+    Load,
     /// Chooses `id` in the list of agents, float `view` as opened then.
     Choose {
         view: String,
@@ -151,6 +156,8 @@ pub struct Picked {
     /// The page may write to threads of a server too old to say whether
     /// they may be in bypass mode.
     untold: AtomicBool,
+    /// The plugins of the user's own that the page may use, by name.
+    plugins: Mutex<HashSet<String>>,
 }
 
 impl Picked {
@@ -160,6 +167,10 @@ impl Picked {
 
     fn bypass(&self) -> MutexGuard<'_, HashSet<String>> {
         self.bypass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn plugins(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.plugins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn add(&self, folder: String) {
@@ -191,6 +202,10 @@ pub struct Gate {
     threads: threads::Threads,
     asks: asks::Asks,
     floats: floats::Floats,
+    commands: plugins::Commands,
+    picked: std::sync::Arc<Picked>,
+    /// The connection's number in the server, which is the window's.
+    window: Option<u64>,
     /// The requests without an answer yet, by id.
     waiting: HashMap<u64, Asked>,
 }
@@ -198,11 +213,19 @@ pub struct Gate {
 impl Gate {
     pub fn new(picked: std::sync::Arc<Picked>) -> Gate {
         Gate {
-            threads: threads::Threads::new(picked),
+            threads: threads::Threads::new(picked.clone()),
             asks: asks::Asks::default(),
             floats: floats::Floats::default(),
+            commands: plugins::Commands::default(),
+            picked,
+            window: None,
             waiting: HashMap::new(),
         }
+    }
+
+    /// Hello is said: the server knows this window as `conn`.
+    pub fn is_window(&mut self, conn: Option<u64>) {
+        self.window = conn;
     }
 
     /// Learns from a message of the server. Called before the page gets it,
@@ -212,6 +235,7 @@ impl Gate {
         self.threads.heard(message, answers.as_ref());
         self.asks.heard(message, answers.as_ref(), now);
         self.floats.heard(message, answers.as_ref());
+        self.commands.heard(message, answers.as_ref());
     }
 
     /// Whether a new thread may use `folder` on this link.
@@ -272,6 +296,8 @@ impl Gate {
             ClientMessage::SessionOpen { .. } => Asked::Open,
             ClientMessage::SessionDetach { session_id, .. } => Asked::Detach(session_id.clone()),
             ClientMessage::SessionAgent { .. } => Asked::Agent,
+            ClientMessage::CommandsList { .. } => Asked::Commands,
+            ClientMessage::UiLoad { .. } => Asked::Load,
             ClientMessage::ViewEvent {
                 view,
                 node,
@@ -340,6 +366,9 @@ impl Gate {
                 {
                     self.threads.may_write(session_id, question);
                 }
+                if let Some(plugin) = self.own_plugin(&message) {
+                    self.picked.plugins().insert(plugin.to_owned());
+                }
                 Ok(())
             }
             Ok(Some(_)) => Err((
@@ -348,6 +377,24 @@ impl Gate {
             )),
             Err(Refusal { code, why }) => Err((code, why)),
         }
+    }
+
+    /// The plugin of the user's own that `request` uses.
+    fn own_plugin(&self, request: &ClientMessage) -> Option<&str> {
+        match request {
+            ClientMessage::CommandRun { name, .. } => self.commands.own(name),
+            ClientMessage::ViewEvent { view, .. } => self.floats.own(view),
+            _ => None,
+        }
+    }
+
+    /// Passes a use of `plugin`, one of the user's own, once they said yes
+    /// to it; `wants` is what the page uses it for.
+    fn uses(&self, plugin: &str, wants: &str) -> Ruling {
+        if self.picked.plugins().contains(plugin) {
+            return Ok(None);
+        }
+        plugins::question(plugin, wants)
     }
 
     /// Whether a `/backend` has no answer yet.
@@ -438,12 +485,14 @@ impl Gate {
                 text: _,
                 attachments,
                 send_id,
-                steer,
+                // Into the turn that runs, as `SendNow` below may: it
+                // answers no approval, and needs the same yes as any words.
+                steer: _,
             } => {
                 on(Page)?;
                 threads.mine(session_id)?;
                 let attachments = attachments.as_deref().unwrap_or_default();
-                threads::send(attachments, send_id.as_deref(), *steer)?;
+                threads::send(attachments, send_id.as_deref())?;
                 Ok(threads.unasked(session_id))
             }
             M::SessionQueue {
@@ -493,6 +542,30 @@ impl Gate {
                 let unasked = || threads.unasked(session_id).filter(|_| words);
                 Ok(asked.or_else(unasked))
             }
+            // Keeps a notification from coming: only for what is on the
+            // screen.
+            M::SessionSeen {
+                id: _,
+                session_id,
+                request_id,
+            } => {
+                on(Page)?;
+                threads.mine(session_id)?;
+                self.asks.seen(session_id, request_id)
+            }
+            // So does this: the page speaks for its own window only.
+            M::WindowState {
+                id: _,
+                window,
+                focused: _,
+                idle_ms: _,
+            } => {
+                on(Page)?;
+                if self.window != Some(*window) {
+                    return Err(Refusal::forbidden("that is not this window"));
+                }
+                Ok(None)
+            }
             M::SessionAnswer {
                 id: _,
                 session_id,
@@ -511,6 +584,12 @@ impl Gate {
             } => {
                 on(Page)?;
                 self.asks.pick(ui_id, *value, now)
+            }
+            // Has the server ask whether to trust the folder, which it does
+            // by itself only on the way from one folder to another.
+            M::UiLoad { id: _, cwd } => {
+                on(Page)?;
+                threads.place(None, cwd)
             }
             // The smoke run needs a thread whose model is known, for the
             // status plugin to draw something.
@@ -541,6 +620,12 @@ impl Gate {
             } => {
                 on(Page)?;
                 threads.place(session_id.as_deref(), cwd)?;
+                // One that took over a name of H7's is the user's own too.
+                if let Some(plugin) = self.commands.own(name) {
+                    plugins::arguments(args)?;
+                    let name = text::inline(name, text::FOLDER);
+                    return self.uses(plugin, &format!("It is to run its command /{name}."));
+                }
                 // Two at once, and nobody could say whose list is up.
                 if name == settings::BACKEND && self.backend_waits() {
                     return Err(Refusal::forbidden("the last /backend has no answer yet"));
@@ -565,8 +650,14 @@ impl Gate {
                     kind: *event,
                     value: value.as_ref(),
                 };
-                self.floats
-                    .event(view, &event, threads, self.choice_waits(view))
+                let ruling = (self.floats).event(view, &event, threads, self.choice_waits(view))?;
+                match self.floats.own(view) {
+                    Some(plugin) if !event.closes() => self.uses(
+                        plugin,
+                        "It is to get what is typed and pressed in what it shows.",
+                    ),
+                    _ => Ok(ruling),
+                }
             }
             // Never: they stop the server, watch other clients, drive the
             // plugins, or have had no review of their own.
@@ -578,14 +669,11 @@ impl Gate {
             | M::DebugState { .. }
             | M::SessionClose { .. }
             | M::SessionChipRemove { .. }
-            | M::SessionSeen { .. }
             | M::UiFormReply { .. }
-            | M::UiLoad { .. }
             | M::UiKey { .. }
             | M::BackendsList { .. }
             | M::ViewSize { .. }
-            | M::ClipboardReply { .. }
-            | M::WindowState { .. } => Err(never()),
+            | M::ClipboardReply { .. } => Err(never()),
         }
     }
 }

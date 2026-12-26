@@ -86,6 +86,9 @@ pub struct Core {
     backend_settings: std::sync::Mutex<(toml::Table, Option<String>)>,
     /// The backend warnings last written to the server log.
     logged_backend_warnings: std::sync::Mutex<Option<Vec<String>>>,
+    /// Chats whose automatic name could not be removed from chats.json (see
+    /// [`Core::named_or_given`]).
+    unsaved_given: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 /// A new thread, and why it is not on `default_backend`'s backend.
@@ -111,6 +114,7 @@ impl Core {
         Ok(Core {
             backend_settings: std::sync::Mutex::new((settings, None)),
             logged_backend_warnings: std::sync::Mutex::new(None),
+            unsaved_given: std::sync::Mutex::default(),
             h7_home,
             claude_dir,
             config,
@@ -275,10 +279,7 @@ impl Core {
             Scope::Here(dir) => h7_history::list_folder_chats(&self.claude_dir, dir),
             Scope::All(dir) => h7_history::list_chats(&self.claude_dir, dir),
         };
-        let extras = home::load_extras(&self.h7_home);
-        let mut chats: Vec<_> = (listed.into_iter())
-            .map(|c| self.named_or_given(c, &extras))
-            .collect();
+        let mut chats = self.named_or_given(listed);
         chats.sort_by_key(|(_, e)| !e.pinned);
         chats
     }
@@ -286,33 +287,38 @@ impl Core {
     /// One chat, in any folder, with H7's extras; its name is its title.
     pub fn chat(&self, id: &str) -> Option<(ChatSummary, ChatExtras)> {
         let chat = h7_history::find_chat(&self.claude_dir, id)?;
-        Some(self.named_or_given(chat, &home::load_extras(&self.h7_home)))
+        self.named_or_given(vec![chat]).pop()
     }
 
-    /// [`named`], but a name the user gave the chat in Claude Code goes
-    /// before one autotitle gave it, which is then removed from chats.json.
-    fn named_or_given(
-        &self,
-        chat: ChatSummary,
-        extras: &home::AllExtras,
-    ) -> (ChatSummary, ChatExtras) {
-        let (id, given) = (chat.id.clone(), chat.given.clone());
-        let (mut chat, mut extra) = named(chat, extras);
-        if let Some(given) = given
-            && extra.named_by.as_deref() == Some(AUTOTITLE)
-        {
-            chat.title = given;
-            extra.name = None;
-            extra.named_by = None;
-            // Not saved now, it is done again with the next list.
-            let _ = self.update_extras(&id, |e| {
-                if e.named_by.as_deref() == Some(AUTOTITLE) {
-                    e.name = None;
-                    e.named_by = None;
+    /// [`named`], but a name the user gave a chat in Claude Code goes
+    /// before one autotitle gave it, which is then removed from chats.json:
+    /// one write for them all.
+    fn named_or_given(&self, chats: Vec<ChatSummary>) -> Vec<(ChatSummary, ChatExtras)> {
+        let extras = home::load_extras(&self.h7_home);
+        let mut replaced = Vec::new();
+        let chats = (chats.into_iter())
+            .map(|chat| {
+                let given = chat.given.clone();
+                let (mut chat, mut extra) = named(chat, &extras);
+                if let Some(given) = given
+                    && extra.named_automatically()
+                {
+                    chat.title = given;
+                    extra.name = None;
+                    extra.named_by = None;
+                    replaced.push(chat.id.clone());
                 }
-            });
+                (chat, extra)
+            })
+            .collect();
+        let unsaved = || (self.unsaved_given.lock()).unwrap_or_else(|e| e.into_inner());
+        replaced.retain(|id| !unsaved().contains(id));
+        if !replaced.is_empty() && home::drop_automatic_names(&self.h7_home, &replaced).is_err() {
+            // Each list shows them right all the same: not tried again at
+            // every one, but by the next server.
+            unsaved().extend(replaced);
         }
-        (chat, extra)
+        chats
     }
 
     /// Claude's own title for a chat (its `/rename`, its generated title,
@@ -804,9 +810,6 @@ pub fn clean_name(name: &str) -> Option<String> {
         .collect();
     Some(h7_history::one_line(&one)).filter(|n| !n.is_empty())
 }
-
-/// The bundled plugin that names chats by itself: its names are no user's.
-const AUTOTITLE: &str = "autotitle";
 
 /// A chat with its extras; its H7 name, if any, is its title.
 fn named(mut chat: ChatSummary, extras: &home::AllExtras) -> (ChatSummary, ChatExtras) {

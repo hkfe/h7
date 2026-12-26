@@ -90,17 +90,19 @@ pub(super) fn is_mode(id: &str) -> bool {
 /// plugins, each read for what it does and what its arguments reach. Left
 /// out on purpose:
 ///
-/// - `plugin`, `plugins`: install, update and turn plugins on;
-/// - `mode`: sets any mode, bypass too, past the rule above;
-/// - `dispatch`: files issues and starts agents;
+/// - `plugin` with what installs, updates, removes or sets up a plugin:
+///   `plugins` shows them all, and [`super::floats`] lets nothing through
+///   there that changes one;
+/// - `mode`: sets any mode, bypass too, past the rule above. The page has
+///   its own list for it, and `session.set_mode`;
 /// - `backend` with an agent's name: its list is the one way, as there a
 ///   dialog can say what the choice does ([`super::floats`]);
 /// - `info`: shows the thread's environment;
 /// - `help`, `version`, `quit`: about the terminal window;
-/// - whatever another plugin adds.
+/// - whatever else a plugin of H7's adds.
 ///
-/// A plugin of the user's own may take one of these names over: that is
-/// the user's choice, and the same as in the terminal.
+/// Commands of the user's own plugins do not come here
+/// ([`super::plugins`]), also when they take one of these names over.
 ///
 /// `thread` is the one it is run in, if any.
 pub(super) fn command(name: &str, args: &str, thread: Option<&Thread>) -> Ruling {
@@ -123,6 +125,10 @@ pub(super) fn command(name: &str, args: &str, thread: Option<&Thread>) -> Ruling
         "usage" => no("/usage takes a number of days"),
         "model" => model_command(args),
         "wt" => wt(args, thread),
+        // Shows a tab of the list of plugins, filtered by the words.
+        "plugins" => Ok(None),
+        "plugin" => plugin(args),
+        "dispatch" => dispatch(args, thread),
         // Its list says what each agent does to the thread it is run in.
         "backend" if args.is_empty() && thread.is_some() => Ok(None),
         "backend" if args.is_empty() => no("/backend needs a thread"),
@@ -150,6 +156,52 @@ fn model_command(args: &str) -> Ruling {
         return no("/model takes a model and an effort");
     }
     Ok(None)
+}
+
+/// `/plugin`: what only reads. Its names are plain words, never an option:
+/// `--registry` would have the server read another address.
+fn plugin(args: &str) -> Ruling {
+    let plain = |word: &str| {
+        word.starts_with(|c: char| c.is_alphanumeric())
+            && (word.chars()).all(|c| c.is_alphanumeric() || "-_.".contains(c))
+    };
+    let words: Vec<&str> = args.split(' ').filter(|word| !word.is_empty()).collect();
+    match words.as_slice() {
+        [] | ["help" | "list"] => Ok(None),
+        ["info", name] if plain(name) => Ok(None),
+        ["search", words @ ..] if words.iter().all(|word| plain(word)) => Ok(None),
+        _ => no("plugins are installed, changed and set up in the terminal window only"),
+    }
+}
+
+/// `/dispatch`: its list, and the cleanup that opening the list does too,
+/// pass. A report asks, with all of what it says: once the user has seen
+/// its title, it is made public and starts an agent without approvals.
+fn dispatch(args: &str, thread: Option<&Thread>) -> Ruling {
+    if matches!(args, "" | "status" | "clean") {
+        return Ok(None);
+    }
+    let Some(thread) = thread else {
+        return no("/dispatch needs a thread");
+    };
+    let report = quoted(args, TASK);
+    if report.cut {
+        return no("the report is too long for the system's dialog to show whole");
+    }
+    Ok(Some(Question {
+        title: "Report a problem with H7?".into(),
+        text: format!(
+            "{}\n\nYour report:\n{}\n\n\
+             A model makes an issue of it, with what this thread did last, and H7 \
+             shows you its title. If you go on there, it is public on GitHub under \
+             your name, and an agent starts on this machine to fix it. That agent \
+             changes files and runs commands without asking you, unless the \
+             plugin's settings say otherwise.",
+            thread.shown, report.text
+        ),
+        yes: "Go on".into(),
+        about: format!("dispatch {:?} {args:?}", thread.id),
+    }))
 }
 
 /// `/wt`: its list passes, and what changes the disk asks, with all of what
@@ -456,6 +508,16 @@ mod tests {
             ("wt", ""),
             ("wt", " list "),
             ("backend", " "),
+            ("plugins", ""),
+            ("plugins", "logs git"),
+            ("plugin", ""),
+            ("plugin", "list"),
+            ("plugin", " info  git "),
+            ("plugin", "search"),
+            ("plugin", "search git status"),
+            ("dispatch", ""),
+            ("dispatch", " status "),
+            ("dispatch", "clean"),
         ] {
             assert!(passes(&command(name, args)), "/{name} {args}");
         }
@@ -465,10 +527,7 @@ mod tests {
     fn no_other_command_passes_however_it_is_written() {
         for name in [
             // What installs, runs something or changes the approvals.
-            "plugin",
-            "plugins",
             "mode",
-            "dispatch",
             "info",
             "quit",
             "help",
@@ -494,6 +553,62 @@ mod tests {
                 assert!(refused(&command(name, args)), "/{name:.40} {args}");
             }
         }
+    }
+
+    #[test]
+    fn nothing_that_changes_a_plugin_passes() {
+        for args in [
+            "install x",
+            "install x --yes",
+            "update",
+            "remove x",
+            "reset-defaults",
+            "allow x exec",
+            "settings x",
+            "available",
+            "list --registry /evil",
+            "info",
+            "info x y",
+            "info --registry=/evil",
+            "info ../x",
+            "search --registry http://evil",
+            "search \"a b\"",
+            "Install x",
+            "info \u{a0}x",
+        ] {
+            assert!(refused(&command("plugin", args)), "/plugin {args}");
+        }
+    }
+
+    #[test]
+    fn a_report_is_made_only_with_a_yes_that_shows_all_of_it() {
+        let report = |args: &str| match command("dispatch", args) {
+            Ok(Some(question)) => question,
+            other => panic!("/dispatch {args}: {other:?}"),
+        };
+        let question = report(" The list\u{202e} is empty ");
+        assert!(question.text.starts_with(THREAD), "{}", question.text);
+        assert!(question.text.contains("│ The list<U+202E> is empty"));
+        assert!(question.text.contains("without asking you"));
+        assert!(!question.text.contains("  "), "{}", question.text);
+        assert_ne!(question.about, report("another").about);
+        // No subcommand but as the plugin reads it.
+        for args in ["Status", "status now", "edit x"] {
+            report(args);
+        }
+        let most = "x".repeat(MAX_ARGS);
+        let long = Thread {
+            shown: "x".repeat(1100),
+            ..thread()
+        };
+        let Ok(Some(question)) = super::command("dispatch", &most, Some(&long)) else {
+            panic!("no question");
+        };
+        assert!(question.text.contains(&most) && question.readable().is_some());
+        for args in [&"\u{200b}x".repeat(200), "edit\ntitle\nbody"] {
+            assert!(refused(&command("dispatch", args)), "{args:.20}");
+        }
+        assert!(refused(&super::command("dispatch", "x", None)));
     }
 
     fn asked(args: &str) -> Question {

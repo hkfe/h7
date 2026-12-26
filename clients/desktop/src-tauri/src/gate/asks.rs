@@ -82,6 +82,12 @@ impl Asks {
         match (message["type"].as_str(), answers) {
             (Some("ok"), Some(Asked::Open)) => self.opened(&message["result"], now),
             (Some("ok"), Some(Asked::Detach(session))) => self.left(session),
+            // Its pieces are what a `ui` message has.
+            (Some("ok"), Some(Asked::Load)) => {
+                for item in list(&message["result"]["pieces"]) {
+                    self.piece(item, now);
+                }
+            }
             (Some("transcript"), Some(Asked::Open)) => self.part(message, now),
             (Some("event"), _) => {
                 let session = message["session_id"].as_str();
@@ -270,6 +276,16 @@ impl Asks {
             own |= !chosen;
         }
         Ok(own)
+    }
+
+    /// `session.seen`: of the open asks only the oldest is on the screen.
+    pub(super) fn seen(&self, session: &str, request: &str) -> Ruling {
+        let thread = self.thread.as_ref().filter(|t| t.session == session);
+        let front = thread.and_then(|t| t.open.first()).and_then(Ask::id);
+        if front != Some(request) {
+            return Err(Refusal::forbidden("that ask is not on the screen"));
+        }
+        Ok(None)
     }
 
     /// `ui.reply`: the chosen index of a pick that trusts a folder, or none

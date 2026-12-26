@@ -9,7 +9,10 @@
 //!   no test ever shows a real notification. Set but empty, nothing is
 //!   shown at all.
 //! - `H7_NOTIFY=off`: nothing is shown; showing fails with a reason.
-//! - otherwise the system's.
+//! - otherwise the system's. On macOS a note comes from an app, whose name
+//!   and icon it has and which a click on it opens: Terminal, or the app
+//!   whose bundle id `H7_NOTIFY_APP` gives. The desktop app sets it for the
+//!   server it starts.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::OpenOptions;
@@ -23,6 +26,21 @@ pub const SINK_ENV: &str = "H7_NOTIFY_SINK";
 
 /// The variable that turns notifications off (`off`).
 pub const SWITCH_ENV: &str = "H7_NOTIFY";
+
+/// The variable naming the macOS app that notes come from, by bundle id.
+pub const APP_ENV: &str = "H7_NOTIFY_APP";
+
+/// The app notes come from when none is named.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+const TERMINAL: &str = "com.apple.Terminal";
+
+/// The app that notes come from, `named` in the environment or not.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn app(named: Option<String>) -> String {
+    named
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| TERMINAL.into())
+}
 
 /// How much a note asks for attention.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -148,10 +166,11 @@ impl Notifier for System {
         #[cfg(target_os = "macos")]
         {
             // The app the notes come from. Set once; naming one here keeps
-            // the library from asking AppleScript for a default.
+            // the library from asking AppleScript for a default. One that
+            // is not installed leaves the library with Terminal.
             static APP: std::sync::Once = std::sync::Once::new();
             APP.call_once(|| {
-                let _ = notify_rust::set_application("com.apple.Terminal");
+                let _ = notify_rust::set_application(&app(std::env::var(APP_ENV).ok()));
             });
         }
         let mut n = notify_rust::Notification::new();
@@ -365,6 +384,13 @@ mod tests {
             let mode = std::fs::metadata(&path).unwrap().permissions().mode();
             assert_eq!(mode & 0o077, 0, "{mode:o}");
         }
+    }
+
+    #[test]
+    fn notes_come_from_the_app_named_or_terminal() {
+        assert_eq!(app(None), TERMINAL);
+        assert_eq!(app(Some(" ".into())), TERMINAL);
+        assert_eq!(app(Some("lol.adam.h7".into())), "lol.adam.h7");
     }
 
     #[test]

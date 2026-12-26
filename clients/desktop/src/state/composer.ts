@@ -57,6 +57,9 @@ const TOAST = 300
 /** The home screen's draft, among the threads'. */
 const HOME = ""
 
+/** Claude reads the folder's settings as it starts: the answer comes before the message, as in the TUI. */
+const TRUST_FIRST = "Answer first whether to trust the folder"
+
 const UP_BRINGS_IT = "Up in an empty input brings it back."
 /** The words of what only has to wait: for the link, or for a thread to show. */
 const PASSING = / once it is (back|shown|there)$/
@@ -115,6 +118,9 @@ export class Composer {
   constructor(private readonly app: App) {
     app.watch.on(() => this.follow())
     app.session.watch.on(() => this.follow())
+    app.asks.watch.on(() => {
+      if (this.said?.text === TRUST_FIRST && app.asks.picks.length === 0) this.hush()
+    })
     this.disk = new DraftsOnDisk(app.native)
     this.watch.on(() => this.keepOnDisk())
   }
@@ -281,15 +287,18 @@ export class Composer {
   /**
    * Enter: saves the queued message being edited, starts a thread on the
    * home screen, or sends. What cannot go stays in the box, with why. Empty,
-   * it goes on with a turn that was cut.
+   * it goes on with a turn that was cut. `steer` (ctrl+Enter): what is sent
+   * goes into the running turn, or first after it; it answers no card.
    */
-  async enter(): Promise<void> {
+  async enter(steer = false): Promise<void> {
     if (this.busy) return
     if (this.editing) return this.save(this.editing)
     if (isEmpty(this.draft)) {
-      if (this.goesOn) this.send({ text: "continue", chips: [] })
+      if (this.goesOn) this.send({ text: "continue", chips: [] }, steer)
+      else if (steer && this.app.cardWaits) this.say("Nothing to steer: type the message first, or answer the card", "warn")
       return
     }
+    if (this.app.asks.picks.length > 0) return this.say(TRUST_FIRST, "warn")
     if (!this.app.session.info) {
       this.beginning = true
       this.watch.changed()
@@ -298,13 +307,13 @@ export class Composer {
       this.watch.changed()
       if (!begun) return
     }
-    this.send(this.draft)
+    this.send(this.draft, steer)
   }
 
-  private send(draft: Draft) {
+  private send(draft: Draft, steer: boolean) {
     const { app, cut } = this
     this.hush()
-    if (!app.sends.send(draft)) return
+    if (!app.sends.send(draft, steer)) return
     const session_id = this.key
     if (cut) this.goingOn = { session_id, command: draft.text.startsWith("/") }
     // One that was kept because it had not gone is a sent message now.
@@ -327,6 +336,7 @@ export class Composer {
     // Not a word more is waited for with any other text: what is opened next would be overtaken.
     const { text } = messageOf(draft)
     if (text.startsWith("/") && (await this.commandAtHome(draft, text, cwd))) return false
+    if (!(await this.cleared(cwd))) return false
     if (!(await this.startIn(cwd, draft))) return false
     // By the user's own config.toml or Claude's settings, and the home screen could not know: nothing runs before they saw it.
     const { mode, may_bypass } = app.session.info ?? {}
@@ -336,6 +346,17 @@ export class Composer {
       return false
     }
     return true
+  }
+
+  /** Whether a thread may start in `cwd`: not before the server said whether the user must trust it first, and they answered. */
+  private async cleared(cwd: string): Promise<boolean> {
+    const { app } = this
+    await app.meet(cwd)
+    // Meanwhile the user went elsewhere, or the link dropped.
+    if (app.session.info) return false
+    const why = app.sends.blocked() ?? (app.asks.picks.length > 0 ? TRUST_FIRST : undefined)
+    if (why !== undefined) this.say(why, "warn")
+    return why === undefined
   }
 
   /** Starts a thread in `cwd` and takes there what is written: `draft`, or what it became since. False if none came: the reason is in `session.problem`, or it was overtaken. */

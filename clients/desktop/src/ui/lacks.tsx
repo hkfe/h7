@@ -12,8 +12,9 @@ export function Lacks(props: { start: Start }) {
     <Show when={lacks().includes("claude")}>
       <div class="lacks" role="alert">
         <p>
-          Claude Code was not found, so no chat can run on it. Install it, or name its program on the first line of H7's <code>config.toml</code>, as in{" "}
-          <code>claude = '/path/to/claude'</code>. Then run <code>h7 stop</code> in a terminal and open H7 again.
+          Claude Code was not found, so no chat can run on it. Install it from claude.com/claude-code, run <code>claude</code> once in a terminal to sign in, then write your
+          message here. If it is still not found, name its program in the file <code>config.toml</code> in H7's folder, <code>.h7</code> in your home folder, on two lines:{" "}
+          <code>[backends.claude]</code> and <code>program = '/path/to/claude'</code>.
         </p>
         <button type="button" class="button" onClick={() => props.start.dismissLacks()}>
           Dismiss
