@@ -1,0 +1,196 @@
+name: Release checks
+
+# Layer 3 of the test plan (RELEASING.md, "Release checks (layer 3)"): what
+# only a release pays for. Real binaries on Linux, Windows and macOS, the
+# tests/e2e-06 scenarios, the soaks and the installers, plus the nightly
+# block: a release waits while any open issue carries the `nightly` label.
+# The PR gate (`ci`) never runs any of this, and this is the only place the
+# macOS legs run.
+#
+# Triggers: every pull request into master (the release PRs and hotfix PRs);
+# a dispatch with a ref, which is how Prepare release starts it on the
+# release branch (that branch is pushed with GITHUB_TOKEN, so it starts no
+# pull_request runs); and workflow_call, for other workflows. Each job's
+# slice is its timeout-minutes: a suite that runs past it is red. No test
+# inside has a timeout of its own.
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check (default: the ref the run starts on)."
+        type: string
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      ref:
+        description: "Branch, tag or SHA to check (default: the caller's ref)."
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: read # the nightly block lists open `nightly` issues
+
+# Not github.workflow: a called workflow (install.yml, upgrade.yml) names
+# its group after the caller's workflow, and must not share this group.
+concurrency:
+  group: layer3-${{ github.event.pull_request.number || inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # A red nightly opens an issue labelled `nightly`; while one is open the
+  # release waits. Fix the suite (its next green run closes the issue) or
+  # close the issue by hand with a reason.
+  nightly-clear:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: No open nightly issue
+        run: |
+          set -euo pipefail
+          open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
+            --json number,title,url --jq '.[] | "#\(.number) \(.title) \(.url)"')"
+          if [ -n "$open" ]; then
+            echo "::error::A red nightly blocks the release. Open issues labelled nightly:"
+            echo "$open"
+            exit 1
+          fi
+          echo "No open issue is labelled nightly."
+
+  # The whole-app scenarios in tests/e2e-06 (crate h7-e2e), against the
+  # fake agent CLIs in devtools/fake-claude. They are #[ignore]d so no other
+  # layer runs them. A ref without the crate fails here: a release check that
+  # skips covers nothing.
+  e2e:
+    name: e2e (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: tests/e2e-06 is present
+        run: |
+          if [ ! -f tests/e2e-06/Cargo.toml ]; then
+            echo "::error::tests/e2e-06 is absent from this ref, so the e2e release scenarios cannot run. A release needs them: land tests/e2e-06 (crate h7-e2e) first."
+            exit 1
+          fi
+      - uses: ./.github/actions/rust
+        with:
+          cache-key: release-checks
+      - name: Build fake-claude
+        run: cargo build --locked -p fake-claude
+      - name: The e2e scenarios
+        run: cargo test --locked -p h7-e2e -- --ignored
+
+  # Every soak script in the server tree (server/**/soak.sh), side by side,
+  # for SOAK_MINUTES each. None on the ref is a notice, not a failure: the
+  # soaks are added crate by crate.
+  soak:
+    name: soak (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      SOAK_MINUTES: "20"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - name: Find the soak scripts
+        id: find
+        run: |
+          set -euo pipefail
+          find server -type f -name soak.sh | sort > "$RUNNER_TEMP/soaks.txt"
+          if [ ! -s "$RUNNER_TEMP/soaks.txt" ]; then
+            echo "::notice::No server/**/soak.sh on this ref: nothing to soak."
+            echo "any=false" >> "$GITHUB_OUTPUT"
+          else
+            cat "$RUNNER_TEMP/soaks.txt"
+            echo "any=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/rust
+        if: steps.find.outputs.any == 'true'
+        with:
+          cache-key: release-checks
+      - name: Soak
+        if: steps.find.outputs.any == 'true'
+        run: |
+          set -uo pipefail
+          # The wire chaos soak reads its length in seconds.
+          export H7_CHAOS_SECS=$((SOAK_MINUTES * 60))
+          n=0
+          pids=()
+          while IFS= read -r script; do
+            n=$((n + 1))
+            bash "$script" > "$RUNNER_TEMP/soak-$n.log" 2>&1 &
+            pids+=("$!")
+            echo "$script" > "$RUNNER_TEMP/soak-$n.name"
+          done < "$RUNNER_TEMP/soaks.txt"
+          failed=0
+          for i in $(seq 1 "$n"); do
+            if wait "${pids[$((i - 1))]}"; then status=passed; else status=failed; failed=1; fi
+            name="$(cat "$RUNNER_TEMP/soak-$i.name")"
+            echo "::group::$name ($status)"
+            cat "$RUNNER_TEMP/soak-$i.log"
+            echo "::endgroup::"
+            if [ "$status" = failed ]; then echo "::error::$name failed"; fi
+          done
+          exit "$failed"
+
+  # The install scripts against a fake release, on the 3 OS.
+  installers:
+    uses: ./.github/workflows/install.yml
+    permissions:
+      contents: read
+
+  # A source install of the last old-layout release updates to this ref, on
+  # the 3 OS. After installers, not beside it: both name their concurrency
+  # group after this workflow and the same ref, so side by side one would
+  # cancel the other.
+  upgrade:
+    needs: installers
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/upgrade.yml
+    permissions:
+      contents: read
+
+  # The one check to require: green only when every job above passed.
+  release-checks:
+    if: always()
+    needs: [nightly-clear, e2e, soak, installers, upgrade]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every release check passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad="$(echo "$NEEDS" | jq -r '[to_entries[] | select(.value.result != "success") | .key] | join(", ")')"
+          if [ -n "$bad" ]; then
+            echo "::error::Release checks not green: $bad"
+            exit 1
+          fi

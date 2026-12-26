@@ -19,6 +19,7 @@ permissions:
   contents: write # push the tag, create the release
   pull-requests: write # open the back-merge pull request
   actions: write # start CI on the back-merge branch
+  issues: read # the nightly block lists open `nightly` issues
 
 # One release at a time, and never cancel one halfway.
 concurrency:
@@ -29,6 +30,9 @@ jobs:
   tag:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       created: ${{ steps.tag.outputs.created }}
@@ -55,6 +59,16 @@ jobs:
             echo "::notice::master moved on past $GITHUB_SHA; the run for the newer push tags it."
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          # A red nightly blocks the release (RELEASING.md, "Release checks
+          # (layer 3)"). Re-run this workflow once the nightly issues are
+          # closed: it tags the same commit if master has not moved.
+          open="$(gh issue list --repo "$GH_REPO" --label nightly --state open --limit 200 \
+            --json number,title,url --jq '.[] | "#\(.number) \(.title) \(.url)"')"
+          if [ -n "$open" ]; then
+            echo "::error::A red nightly blocks the release: $tag is not tagged. Open issues labelled nightly:"
+            echo "$open"
+            exit 1
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

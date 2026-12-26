@@ -26,6 +26,7 @@ on:
       from:
         description: "Release tag to upgrade from (must be an ancestor of the ref)"
         default: v0.2.1
+  workflow_call:
 
 permissions:
   contents: read
