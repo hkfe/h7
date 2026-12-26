@@ -287,5 +287,9 @@ fn a_build_error_is_coded() {
     let e = BuildError::NoMessages;
     assert_eq!(h7_errors::Coded::code(&e), codes::typed::API_REQUEST);
     assert_eq!(h7_errors::Coded::code(&e).as_str(), codes::API_REQUEST);
-    assert!(h7_errors::Coded::next_step(&e).is_some());
+    let next = h7_errors::Registry::builtin()
+        .get(codes::typed::API_REQUEST)
+        .unwrap()
+        .next;
+    assert_eq!(h7_errors::Coded::next_step(&e).as_deref(), Some(next));
 }

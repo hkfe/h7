@@ -16,8 +16,11 @@ pub const ALL: [&str; 3] = [API_HTTP, API_TOOL_INPUT, API_REQUEST];
 pub mod typed {
     use h7_errors::Code;
 
+    /// Same as the text constant of the same name.
     pub const API_HTTP: Code = Code::new(super::API_HTTP);
+    /// Same as the text constant of the same name.
     pub const API_TOOL_INPUT: Code = Code::new(super::API_TOOL_INPUT);
+    /// Same as the text constant of the same name.
     pub const API_REQUEST: Code = Code::new(super::API_REQUEST);
 
     /// Every code above, in the order of [`super::ALL`].

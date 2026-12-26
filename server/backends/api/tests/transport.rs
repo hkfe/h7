@@ -152,3 +152,25 @@ fn the_api_codes_are_registered() {
         assert!(!spec.next.is_empty(), "{code}");
     }
 }
+
+/// Counts the text codes and the typed codes written in a `codes.rs`, so a
+/// new constant left out of `ALL` or `typed` fails a test.
+fn count_codes(src: &str) -> (usize, usize) {
+    let text = src
+        .lines()
+        .filter(|l| l.starts_with("pub const ") && l.contains(": &str = \"h7/"))
+        .count();
+    let typed = src
+        .lines()
+        .filter(|l| l.trim_start().starts_with("pub const ") && l.contains(": Code = Code::new("))
+        .count();
+    (text, typed)
+}
+
+#[test]
+fn every_written_api_code_is_in_all_and_typed() {
+    let (text, typed) = count_codes(include_str!("../src/codes.rs"));
+    assert_eq!(text, codes::ALL.len());
+    assert_eq!(typed, codes::typed::ALL.len());
+    assert_eq!(codes::typed::ALL.map(|c| c.as_str()), codes::ALL);
+}

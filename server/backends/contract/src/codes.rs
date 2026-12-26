@@ -54,18 +54,31 @@ pub const ALL: [&str; 13] = [
 pub mod typed {
     use h7_errors::Code;
 
+    /// Same as the text constant of the same name.
     pub const BAD_LINE: Code = Code::new(super::BAD_LINE);
+    /// Same as the text constant of the same name.
     pub const TURN_FAILED: Code = Code::new(super::TURN_FAILED);
+    /// Same as the text constant of the same name.
     pub const TURN_STOPPED: Code = Code::new(super::TURN_STOPPED);
+    /// Same as the text constant of the same name.
     pub const REFUSED: Code = Code::new(super::REFUSED);
+    /// Same as the text constant of the same name.
     pub const UNSUPPORTED: Code = Code::new(super::UNSUPPORTED);
+    /// Same as the text constant of the same name.
     pub const DECLINED: Code = Code::new(super::DECLINED);
+    /// Same as the text constant of the same name.
     pub const BACKEND_ERROR: Code = Code::new(super::BACKEND_ERROR);
+    /// Same as the text constant of the same name.
     pub const MANIFEST: Code = Code::new(super::MANIFEST);
+    /// Same as the text constant of the same name.
     pub const CATALOG_EMPTY_ID: Code = Code::new(super::CATALOG_EMPTY_ID);
+    /// Same as the text constant of the same name.
     pub const CATALOG_DUPLICATE: Code = Code::new(super::CATALOG_DUPLICATE);
+    /// Same as the text constant of the same name.
     pub const CATALOG_BAD_DEFAULT: Code = Code::new(super::CATALOG_BAD_DEFAULT);
+    /// Same as the text constant of the same name.
     pub const CATALOG_MANY_DEFAULTS: Code = Code::new(super::CATALOG_MANY_DEFAULTS);
+    /// Same as the text constant of the same name.
     pub const CATALOG_NO_LABEL: Code = Code::new(super::CATALOG_NO_LABEL);
 
     /// Every code above, in the order of [`super::ALL`].
