@@ -355,3 +355,137 @@ fn local_paths() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_head_link_pointing_outside_the_jail_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = mkdir(dir.path());
+    let secret = base.join("secret");
+    repo(&secret, "secret-branch");
+    let proj = mkdir(&base.join("proj"));
+    mkdir(&proj.join(".git"));
+    std::os::unix::fs::symlink(secret.join(rel(".git/HEAD")), proj.join(rel(".git/HEAD")))
+        .unwrap();
+    assert_eq!(
+        repo_facts(&proj, Some(&proj)),
+        RepoFacts {
+            root: Some(proj.clone()),
+            branch: None
+        },
+        "at I1 a HEAD leading out is not read"
+    );
+    assert_eq!(
+        repo_facts(&proj, None).branch.as_deref(),
+        Some("secret-branch"),
+        "I0 follows it"
+    );
+
+    // A HEAD link that stays inside is read.
+    std::fs::remove_file(proj.join(rel(".git/HEAD"))).unwrap();
+    std::fs::write(proj.join("head-file"), "ref: refs/heads/inner\n").unwrap();
+    std::os::unix::fs::symlink(proj.join("head-file"), proj.join(rel(".git/HEAD"))).unwrap();
+    assert_eq!(
+        repo_facts(&proj, Some(&proj)).branch.as_deref(),
+        Some("inner")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_git_file_link_pointing_outside_the_jail_is_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = mkdir(dir.path());
+    let outside = mkdir(&base.join(rel("elsewhere/.git")));
+    std::fs::write(outside.join("HEAD"), "ref: refs/heads/secret\n").unwrap();
+    // A `.git` link to a `gitdir:` file outside, naming a git dir inside.
+    let proj = mkdir(&base.join("proj"));
+    repo(&proj.join("inner"), "inner");
+    std::fs::write(
+        base.join("gitfile"),
+        format!("gitdir: {}\n", proj.join(rel("inner/.git")).display()),
+    )
+    .unwrap();
+    let wt = mkdir(&proj.join("wt"));
+    std::os::unix::fs::symlink(base.join("gitfile"), wt.join(".git")).unwrap();
+    assert_eq!(
+        repo_facts(&wt, Some(&proj)),
+        RepoFacts {
+            root: Some(wt.clone()),
+            branch: None
+        },
+        "the link leads out: its target is not read"
+    );
+}
+
+#[test]
+fn head_is_read_by_its_first_line_and_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = mkdir(dir.path());
+    repo(&root, "main");
+    let head = root.join(rel(".git/HEAD"));
+
+    std::fs::write(&head, "ref: refs/heads/main\nextra\n").unwrap();
+    assert_eq!(
+        repo_facts(&root, None).branch.as_deref(),
+        Some("main"),
+        "the first line only"
+    );
+    std::fs::write(&head, "ref: refs/heads/main\r\n").unwrap();
+    assert_eq!(repo_facts(&root, Some(&root)).branch.as_deref(), Some("main"));
+
+    // A big HEAD: only its start is read.
+    let mut big = b"ref: refs/heads/main\n".to_vec();
+    big.resize(8 << 20, b'x');
+    std::fs::write(&head, &big).unwrap();
+    assert_eq!(repo_facts(&root, Some(&root)).branch.as_deref(), Some("main"));
+
+    // A first line past the limit is not git's: no branch, still a repo.
+    let long = format!("ref: refs/heads/{}", "y".repeat(5000));
+    std::fs::write(&head, long).unwrap();
+    assert_eq!(
+        repo_facts(&root, None),
+        RepoFacts {
+            root: Some(root.clone()),
+            branch: None
+        }
+    );
+
+    // Not UTF-8.
+    std::fs::write(&head, b"ref: refs/heads/\xff\n").unwrap();
+    assert_eq!(repo_facts(&root, None).branch, None);
+}
+
+#[test]
+fn a_long_git_file_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = mkdir(dir.path());
+    repo(&root, "outer");
+    let wt = mkdir(&root.join(rel(".git/worktrees/l")));
+    std::fs::write(wt.join("HEAD"), "ref: refs/heads/l\n").unwrap();
+    let linked = mkdir(&root.join("linked"));
+    let padded = format!("gitdir: {}{}", wt.display(), " ".repeat(5000));
+    std::fs::write(linked.join(".git"), padded).unwrap();
+    assert_eq!(
+        repo_facts(&linked, None).branch.as_deref(),
+        Some("outer"),
+        "a `.git` file with no line end within 4 KiB is skipped"
+    );
+}
+
+#[test]
+fn a_dir_outside_the_jail_finds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = mkdir(dir.path());
+    repo(&base, "main");
+    std::fs::write(base.join("marker"), "x").unwrap();
+    let jail = mkdir(&base.join("jail"));
+    let other = mkdir(&base.join("other"));
+    assert_eq!(repo_facts(&other, Some(&jail)), RepoFacts::default());
+    assert_eq!(search_up(&other, "marker", Some(&jail)), None);
+    assert_eq!(
+        search_up(&other, "marker", None),
+        Some(base.join("marker")),
+        "I0 finds it"
+    );
+}

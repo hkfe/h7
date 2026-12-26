@@ -9,10 +9,15 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// The longest name [`derive_name`] gives (a workspace segment's limit).
 const MAX_NAME: usize = h7_kernel::MAX_SEGMENT;
+
+/// The most of a `.git` file or a `HEAD` read: their first line is a few
+/// dozen bytes, and a longer one is not git's.
+const LINE_LIMIT: u64 = 4096;
 
 /// What a folder's repository looks like.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,6 +105,16 @@ pub fn inside(a: &Path, b: &Path) -> bool {
     compare_key(a).starts_with(compare_key(b))
 }
 
+/// Whether `a` and `b` name the same path by the rules of [`inside`].
+pub(crate) fn same(a: &Path, b: &Path) -> bool {
+    compare_key(a) == compare_key(b)
+}
+
+/// How deep `path` is by the rules of [`inside`].
+pub(crate) fn depth(path: &Path) -> usize {
+    compare_key(path).components().count()
+}
+
 /// `path` resolved as far as it exists (links and `..` in that part
 /// settled by the system), the rest with `.` dropped and `..` applied by
 /// hand: only the folders really above it, whatever `..` it has. A path
@@ -160,10 +175,78 @@ pub fn search_up(dir: &Path, name: &str, jail: Option<&Path>) -> Option<PathBuf>
         .find(|candidate| fs::symlink_metadata(candidate).is_ok())
 }
 
+/// The first line of the regular file `path` leads to, without its line
+/// end, reading at most [`LINE_LIMIT`] bytes; `None` when it is not a
+/// file, is not UTF-8 or has no line end within the limit. With a `jail`
+/// the file must be in it, through every link: checked before it is
+/// opened and again on the opened file (on Unix by its device and inode),
+/// so a link swapped in between is not followed out.
+fn first_line(path: &Path, jail: Option<&Path>) -> Option<String> {
+    let target = match jail {
+        Some(jail) => {
+            let real = fs::canonicalize(path).ok()?;
+            if !inside(&real, jail) {
+                return None;
+            }
+            real
+        }
+        None => path.to_path_buf(),
+    };
+    if !fs::metadata(&target).ok()?.is_file() {
+        return None;
+    }
+    let file = fs::File::open(&target).ok()?;
+    if let Some(jail) = jail
+        && !still_inside(&file, path, jail)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LINE_LIMIT).read_to_end(&mut bytes).ok()?;
+    let line = match bytes.iter().position(|b| *b == b'\n') {
+        Some(end) => &bytes[..end],
+        // Cut at the limit: not a whole line.
+        None if bytes.len() as u64 >= LINE_LIMIT => return None,
+        None => &bytes[..],
+    };
+    let text = std::str::from_utf8(line).ok()?;
+    Some(text.strip_suffix('\r').unwrap_or(text).to_owned())
+}
+
+/// Whether the opened `file` is still the plain file `path` leads to in
+/// the `jail`.
+fn still_inside(file: &fs::File, path: &Path, jail: &Path) -> bool {
+    let Ok(real) = fs::canonicalize(path) else {
+        return false;
+    };
+    if !inside(&real, jail) {
+        return false;
+    }
+    let Ok(there) = fs::symlink_metadata(&real) else {
+        return false;
+    };
+    if !there.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(opened) = file.metadata() else {
+            return false;
+        };
+        opened.dev() == there.dev() && opened.ino() == there.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = file;
+        true
+    }
+}
+
 /// The git dir a folder's `.git` names, as a path (not yet checked):
 /// the folder itself, a link's target, or a `gitdir:` file's first line.
 /// `None` when `.git` is none of those.
-fn named_git_dir(folder: &Path, dot_git: &Path) -> Option<PathBuf> {
+fn named_git_dir(folder: &Path, dot_git: &Path, jail: Option<&Path>) -> Option<PathBuf> {
     let meta = fs::symlink_metadata(dot_git).ok()?;
     if meta.file_type().is_symlink() {
         let to = fs::read_link(dot_git).ok()?;
@@ -173,66 +256,86 @@ fn named_git_dir(folder: &Path, dot_git: &Path) -> Option<PathBuf> {
         return Some(dot_git.to_path_buf());
     }
     if meta.is_file() {
-        let text = fs::read_to_string(dot_git).ok()?;
-        let named = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+        let line = first_line(dot_git, jail)?;
+        let named = line.strip_prefix("gitdir:")?.trim();
         return Some(lexical_join(folder, Path::new(named)));
     }
     None
 }
 
 /// Whether `git_dir` is a git dir: a local folder holding a `HEAD` file.
-fn is_git_dir(git_dir: &Path) -> bool {
-    local(git_dir) && git_dir.is_dir() && git_dir.join("HEAD").is_file()
+/// With a `jail`, a `HEAD` link that leads out of it counts (its target
+/// is not looked at further, and the branch is not read).
+fn is_git_dir(git_dir: &Path, jail: Option<&Path>) -> bool {
+    if !local(git_dir) || !git_dir.is_dir() {
+        return false;
+    }
+    let head = git_dir.join("HEAD");
+    match jail {
+        None => head.is_file(),
+        Some(jail) => match fs::canonicalize(&head) {
+            Ok(real) if inside(&real, jail) => real.is_file(),
+            Ok(_) => true,
+            Err(_) => false,
+        },
+    }
 }
 
-/// The branch a git dir's `HEAD` names; `None` when detached.
-fn branch_of(git_dir: &Path) -> Option<String> {
-    let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+/// The branch a `HEAD` line names; `None` when detached.
+fn branch_of(head: &str) -> Option<String> {
     let branch = head.trim().strip_prefix("ref: refs/heads/")?;
     (!branch.is_empty()).then(|| branch.to_owned())
 }
 
+/// The repository root `folder` with no branch: its git dir is past the
+/// jail.
+fn unread(folder: &Path) -> RepoFacts {
+    RepoFacts {
+        root: Some(folder.to_path_buf()),
+        branch: None,
+    }
+}
+
 /// The repository containing `dir` and its branch, from `.git` and
-/// `HEAD` alone. A folder is a repository root when its `.git` is a git
-/// dir, or a `gitdir:` file (or link) naming one. With a `jail` the walk
-/// stops at its root, and a git dir outside the jail is never read: that
-/// folder counts as a repository root with no branch.
+/// `HEAD` alone (their first line, at most 4 KiB). A folder is a
+/// repository root when its `.git` is a git dir, or a `gitdir:` file (or
+/// link) naming one. With a `jail` the walk stops at its root, and
+/// nothing outside the jail is read: a folder whose git dir or `HEAD`
+/// leads out counts as a repository root with no branch.
 pub fn repo_facts(dir: &Path, jail: Option<&Path>) -> RepoFacts {
     if !local(dir) || jail.is_some_and(|j| !inside(dir, j)) {
         return RepoFacts::default();
     }
     for folder in walk(dir, jail) {
         let dot_git = folder.join(".git");
-        let Some(named) = named_git_dir(folder, &dot_git) else {
+        let Some(named) = named_git_dir(folder, &dot_git, jail) else {
             continue;
         };
-        if let Some(jail) = jail {
-            // Named outside the jail: never looked at.
-            if !inside(&named, jail) {
-                return RepoFacts {
-                    root: Some(folder.to_path_buf()),
-                    branch: None,
-                };
-            }
-            match fs::canonicalize(&named) {
-                Ok(resolved) if inside(&resolved, jail) => {}
-                // A link inside that leads out.
-                Ok(_) => {
-                    return RepoFacts {
-                        root: Some(folder.to_path_buf()),
-                        branch: None,
-                    };
+        let git_dir = match jail {
+            None => named,
+            Some(jail) => {
+                // Named outside the jail: never looked at.
+                if !inside(&named, jail) {
+                    return unread(folder);
                 }
-                // Names nothing: not a repository, as at I0.
-                Err(_) => continue,
+                match fs::canonicalize(&named) {
+                    // From here on the resolved path, not the named one.
+                    Ok(resolved) if inside(&resolved, jail) => resolved,
+                    // A link inside that leads out.
+                    Ok(_) => return unread(folder),
+                    // Names nothing: not a repository, as at I0.
+                    Err(_) => continue,
+                }
             }
-        }
-        if !is_git_dir(&named) {
+        };
+        if !is_git_dir(&git_dir, jail) {
             continue;
         }
         return RepoFacts {
             root: Some(folder.to_path_buf()),
-            branch: branch_of(&named),
+            branch: first_line(&git_dir.join("HEAD"), jail)
+                .as_deref()
+                .and_then(branch_of),
         };
     }
     RepoFacts::default()

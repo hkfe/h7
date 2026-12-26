@@ -22,6 +22,8 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use h7_kernel::WorkspaceRef;
 
+use crate::folders;
+
 /// The book's file in the H7 home.
 pub const BOOK_FILE: &str = "workspaces.toml";
 
@@ -38,7 +40,10 @@ pub enum AddError {
     #[error("{0:?} is not a workspace name: use 1 to 128 of A-Z a-z 0-9 - _ . ~, not . or ..")]
     BadName(String),
     /// The book's file could not be read or written.
-    #[error("the workspace book: {0}")]
+    #[error(
+        "the workspace book: {0}: check that the H7 home is writable and \
+         that workspaces.toml parses as TOML"
+    )]
     Io(#[from] io::Error),
 }
 
@@ -60,16 +65,23 @@ fn invalid(file: &Path, what: impl std::fmt::Display) -> io::Error {
     )
 }
 
-/// A stored root: canonical when it exists, else as written.
+/// A stored root: canonical when it is on a local disk and exists, else
+/// as written. A network share is never touched (opening it connects to
+/// that computer with the user's credentials and can hang the server).
 fn canonical(path: &str) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path))
+    let path = PathBuf::from(path);
+    if !folders::local(&path) {
+        return path;
+    }
+    std::fs::canonicalize(&path).unwrap_or(path)
 }
 
 impl WorkspaceBook {
     /// Opens `<home>/workspaces.toml` for the node `owner`/`node`; a
     /// missing file is an empty book, one that does not parse an error.
     /// Entries whose name is not a workspace name, or whose value is not
-    /// a string, are skipped (and kept in the file).
+    /// a string holding an absolute path, are skipped (and kept in the
+    /// file, their name taken).
     pub fn open(home: &Path, owner: &str, node: &str) -> io::Result<Arc<WorkspaceBook>> {
         let book = WorkspaceBook {
             file: home.join(BOOK_FILE),
@@ -100,7 +112,10 @@ impl WorkspaceBook {
         table
             .iter()
             .filter(|(name, _)| self.handle(name).is_some())
-            .filter_map(|(name, value)| value.as_str().map(|p| (name.clone(), canonical(p))))
+            .filter_map(|(name, value)| value.as_str().map(|p| (name, p)))
+            // A relative root would resolve against the server's cwd.
+            .filter(|(_, p)| Path::new(p).is_absolute())
+            .map(|(name, p)| (name.clone(), canonical(p)))
             .collect()
     }
 
@@ -133,7 +148,7 @@ impl WorkspaceBook {
         let mut roots = self.roots_of(&doc);
         if let Some(existing) = roots
             .iter()
-            .find(|(_, r)| **r == root)
+            .find(|(_, r)| folders::same(r, &root))
             .map(|(n, _)| n.clone())
         {
             let found = self
@@ -142,7 +157,12 @@ impl WorkspaceBook {
             self.swap(roots);
             return Ok((found, false));
         }
-        if roots.contains_key(name) {
+        let taken = doc
+            .get(TABLE)
+            .and_then(toml::Value::as_table)
+            .is_some_and(|t| t.contains_key(name));
+        if taken {
+            // Also a skipped entry: the user's value is never replaced.
             self.swap(roots);
             return Err(AddError::NameTaken(name.to_owned()));
         }
@@ -157,7 +177,12 @@ impl WorkspaceBook {
             .ok_or_else(|| invalid(&self.file, format!("`{TABLE}` is not a table")))?;
         table.insert(name.to_owned(), toml::Value::String(text));
         let bytes = toml::to_string(&doc).map_err(|e| invalid(&self.file, e))?;
-        h7_store::atomic::write(&self.file, bytes.as_bytes())?;
+        // The user's file: its mode is kept, and the rename made durable
+        // before the add answers.
+        h7_store::atomic::write_keeping_mode(&self.file, bytes.as_bytes(), || Ok(()))?;
+        if let Some(home) = self.file.parent() {
+            h7_store::atomic::sync_dir(home)?;
+        }
         roots.insert(name.to_owned(), root);
         self.swap(roots);
         Ok((handle, true))
@@ -168,13 +193,14 @@ impl WorkspaceBook {
     }
 
     /// The workspace whose root holds `path` (the deepest, when roots
-    /// nest), compared component-wise.
+    /// nest), compared component-wise by [`folders::inside`]'s rules (on
+    /// Windows without case or the `\\?\` prefix).
     pub fn handle_for(&self, path: &Path) -> Option<WorkspaceRef> {
         let roots = self.snapshot();
         roots
             .iter()
-            .filter(|(_, root)| path.starts_with(root))
-            .max_by_key(|(_, root)| root.components().count())
+            .filter(|(_, root)| folders::inside(path, root))
+            .max_by_key(|(_, root)| folders::depth(root))
             .and_then(|(name, _)| self.handle(name))
     }
 

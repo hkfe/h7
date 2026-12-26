@@ -288,3 +288,121 @@ fn add_error_messages_name_the_problem() {
             .contains("\"b c\"")
     );
 }
+
+fn write_book(dir: &Path, entries: &[(&str, toml::Value)]) {
+    let mut ws = toml::Table::new();
+    for (k, v) in entries {
+        ws.insert((*k).into(), v.clone());
+    }
+    let mut doc = toml::Table::new();
+    doc.insert("workspaces".into(), toml::Value::Table(ws));
+    std::fs::write(dir.join("workspaces.toml"), toml::to_string(&doc).unwrap()).unwrap();
+}
+
+#[test]
+fn a_relative_root_is_skipped_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = folder(dir.path(), "a");
+    write_book(dir.path(), &[("rel", "src".into())]);
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    assert!(book.entries().is_empty(), "a relative root is not a jail root");
+    assert!(matches!(book.add("rel", a.clone()), Err(AddError::NameTaken(_))));
+    book.add("a", a).unwrap();
+    let doc: toml::Table = std::fs::read_to_string(dir.path().join("workspaces.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(doc["workspaces"]["rel"].as_str(), Some("src"), "kept as written");
+}
+
+#[test]
+fn a_skipped_entry_keeps_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = folder(dir.path(), "a");
+    write_book(dir.path(), &[("num", toml::Value::Integer(3))]);
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    assert!(book.entries().is_empty());
+    match book.add("num", a) {
+        Err(AddError::NameTaken(name)) => assert_eq!(name, "num"),
+        other => panic!("{other:?}"),
+    }
+    let doc: toml::Table = std::fs::read_to_string(dir.path().join("workspaces.toml"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert_eq!(
+        doc["workspaces"]["num"].as_integer(),
+        Some(3),
+        "the user's value is not replaced"
+    );
+}
+
+#[test]
+fn a_root_missing_at_open_matches_once_it_exists() {
+    let dir = tempfile::tempdir().unwrap();
+    // Written without the `\\?\` prefix canonical paths have on Windows.
+    let base = canon(dir.path());
+    let base = base.to_str().unwrap().trim_start_matches(r"\\?\");
+    let later = Path::new(base).join("later");
+    write_book(dir.path(), &[("later", later.to_str().unwrap().into())]);
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    let made = folder(dir.path(), "later");
+    assert_eq!(
+        book.handle_for(&made.join("x")),
+        Some(handle("ws://you/laptop/later")),
+        "the written root and the canonical path compare as one"
+    );
+    assert_eq!(
+        book.add("again", made).unwrap(),
+        (handle("ws://you/laptop/later"), false),
+        "the same folder keeps its name"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn handle_for_ignores_case_and_the_verbatim_prefix_on_windows() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = folder(dir.path(), "a");
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    book.add("a", a.clone()).unwrap();
+    let plain = a.to_str().unwrap().trim_start_matches(r"\\?\").to_uppercase();
+    assert_eq!(
+        book.handle_for(&Path::new(&plain).join("x")),
+        Some(handle("ws://you/laptop/a"))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_share_root_is_kept_as_written() {
+    let dir = tempfile::tempdir().unwrap();
+    write_book(dir.path(), &[("s", r"\\host\share\x".into())]);
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    assert_eq!(
+        book.root(&handle("ws://you/laptop/s")),
+        Some(PathBuf::from(r"\\host\share\x"))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn add_keeps_the_files_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let a = folder(dir.path(), "a");
+    let file = dir.path().join("workspaces.toml");
+    std::fs::write(&file, "[workspaces]\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let book = WorkspaceBook::open(dir.path(), "you", "laptop").unwrap();
+    book.add("a", a).unwrap();
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644);
+}
+
+#[test]
+fn an_io_error_says_what_to_do() {
+    let text = AddError::Io(std::io::Error::other("boom")).to_string();
+    assert!(text.contains("boom"), "{text}");
+    assert!(text.contains("check that"), "{text}");
+}
