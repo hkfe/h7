@@ -51,7 +51,7 @@ pub fn generate_sample(out: &Path) {
         check: false,
         rust: RustOptions { luau: true },
     };
-    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(17))));
+    assert!(matches!(generate::run(&opts), Ok(Outcome::Written(19))));
 }
 
 /// Drift check for a committed product artifact (the format's JSON Schema,

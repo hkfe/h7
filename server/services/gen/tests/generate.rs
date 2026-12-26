@@ -50,6 +50,8 @@ fn every_output_is_listed_in_path_order_with_its_generated_header() {
             "proto/h7/svc/other.proto",
             "proto/h7/svc/sample.proto",
             "rust/services.rs",
+            "ts/actions.ts",
+            "ts/capabilities.ts",
             "ts/errors.ts",
             "ts/index.ts",
             "ts/sample.ts",
@@ -77,7 +79,7 @@ fn check_mode_passes_on_a_fresh_run() {
     let dir = tempfile::tempdir().unwrap();
     common::generate_sample(dir.path());
     match generate::run(&sample_opts(dir.path().to_path_buf(), true)) {
-        Ok(Outcome::Current(n)) => assert_eq!(n, 17),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 19),
         other => panic!("{other:?}"),
     }
 }
@@ -185,11 +187,13 @@ fn arguments() {
     assert!(
         parse_args(["--bogus".to_string()])
             .unwrap_err()
+            .to_string()
             .contains("unknown argument")
     );
     assert!(
         parse_args(Vec::<String>::new())
             .unwrap_err()
+            .to_string()
             .contains("usage")
     );
     let w = parse_args(
@@ -200,11 +204,13 @@ fn arguments() {
     assert!(
         parse_args(["--help".to_string()])
             .unwrap_err()
+            .to_string()
             .starts_with("usage")
     );
     assert!(
         parse_args(["-h".to_string()])
             .unwrap_err()
+            .to_string()
             .starts_with("usage")
     );
 }
@@ -212,9 +218,12 @@ fn arguments() {
 #[test]
 fn a_flag_is_not_taken_as_a_missing_value() {
     let err = parse_args(["--schema", "--check", "--lock", "l", "--out", "o"].map(String::from))
-        .unwrap_err();
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("`--schema` needs a value"), "{err}");
-    let err = parse_args(["--schema", "s", "--lock", "l", "--out"].map(String::from)).unwrap_err();
+    let err = parse_args(["--schema", "s", "--lock", "l", "--out"].map(String::from))
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("`--out` needs a value"), "{err}");
 }
 
@@ -233,7 +242,8 @@ fn write_lock_and_check_cannot_be_combined() {
         ]
         .map(String::from),
     )
-    .unwrap_err();
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("cannot be combined"), "{err}");
 }
 
@@ -313,6 +323,6 @@ fn rerunning_leaves_unchanged_files_alone() {
     );
     assert!(matches!(
         generate::run(&sample_opts(dir.path().to_path_buf(), true)),
-        Ok(Outcome::Current(17))
+        Ok(Outcome::Current(19))
     ));
 }

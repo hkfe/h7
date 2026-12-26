@@ -22,6 +22,8 @@ fn clients_cover_calls_events_remotes_and_nodes() {
         [
             "ts/transport.ts",
             "ts/errors.ts",
+            "ts/actions.ts",
+            "ts/capabilities.ts",
             "ts/sample.ts",
             "ts/index.ts"
         ]
