@@ -83,7 +83,10 @@ fn assert_coded(err: &WireError) {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+    #![proptest_config(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::with_cases(cases(32))
+    })]
 
     /// encode, frame, cut the stream anywhere, unframe, decode: the same
     /// envelopes in the same order, and nothing left over.

@@ -1,0 +1,5 @@
+{"type":"control_response","response":{"subtype":"success","request_id":"p1","response":{"mode":"plan"}}}
+{"type":"control_response","response":{"subtype":"error","request_id":"p3","error":"Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions","error_code":"bypass_not_launched"}}
+{"type":"control_response","response":{"subtype":"success","request_id":"p4","response":{"mode":"default"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"p2","response":{"mode":"default"}}}
+{"type":"control_response","response":{"subtype":"success","request_id":"m1","response":{"model":"claude-haiku-5-5"}}}
