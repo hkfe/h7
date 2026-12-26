@@ -1,0 +1,106 @@
+#:schema ./schema.json
+[service]
+name = "Ui"
+key = "ui"
+version = "1.0.0"
+doc = "Client actions that keys bind to; keys stay local to each client."
+
+[actions.send]
+label = "Send"
+doc = "Send the message; while the agent works, queue it."
+
+[actions.steer]
+label = "Steer"
+doc = "Add the message to the running turn, or send it first after the turn."
+
+[actions.newline]
+label = "New line"
+doc = "Start a new line in the input."
+
+[actions.stop]
+label = "Stop the turn"
+doc = "Stop the running turn."
+
+[actions.history_prev]
+label = "Previous message"
+doc = "Recall the previous sent or queued message."
+
+[actions.history_next]
+label = "Next message"
+doc = "Recall the next sent or queued message."
+
+[actions.commands]
+label = "Commands"
+doc = "Open the command list."
+
+[actions.recent_chats]
+label = "Recent chats"
+doc = "Open another chat."
+
+[actions.next_waiting_thread]
+label = "Next thread that needs you"
+doc = "Go to the next thread waiting on you."
+
+[actions.expand_tools]
+label = "Expand tools"
+doc = "Unfold tool calls and thoughts."
+
+[actions.tool_detail]
+label = "Tool details"
+doc = "Show the newest tool's whole input and output."
+
+[actions.attach_file]
+label = "Attach a file"
+doc = "Pick a file to add to the message."
+
+[actions.paste_image]
+label = "Paste an image"
+doc = "Paste an image from the clipboard."
+
+[actions.scroll_up]
+label = "Scroll up"
+doc = "Scroll the chat up."
+
+[actions.scroll_down]
+label = "Scroll down"
+doc = "Scroll the chat down."
+
+[actions.scroll_bottom]
+label = "Back to the bottom"
+doc = "Scroll the chat to the newest message."
+
+[actions.shortcuts]
+label = "Shortcuts"
+doc = "Show the keyboard shortcuts."
+
+[actions.approve]
+label = "Approve"
+doc = "Answer an approval: yes."
+
+[actions.approve_edit]
+label = "Edit, then approve"
+doc = "Answer an approval: edit the input first."
+
+[actions.deny]
+label = "Deny"
+doc = "Answer an approval: no."
+
+[actions.quit]
+label = "Quit"
+doc = "Close the client."
+
+[actions.pick_model]
+label = "Pick a model"
+doc = "Choose the thread's model."
+
+[actions.pick_effort]
+label = "Pick effort"
+doc = "Choose how hard the model thinks."
+
+[actions.pick_mode]
+label = "Pick a mode"
+doc = "Choose the thread's mode."
+
+[actions.open_settings]
+label = "Settings"
+doc = "Open the settings."
