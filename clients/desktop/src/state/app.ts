@@ -12,7 +12,9 @@ import { Asks } from "./asks"
 import { Commands, Complete } from "./complete"
 import { Composer } from "./composer"
 import { Folders } from "./folders"
+import type { Card } from "./cards"
 import { ModelPicker } from "./models"
+import { Presence } from "./presence"
 import { Sends } from "./sends"
 import { Session, targetOf } from "./session"
 import { Surfaces } from "./surfaces"
@@ -63,6 +65,10 @@ export class App {
   readonly models: ModelPicker
   /** The bundled plugins' floats and screens. */
   readonly surfaces: Surfaces
+  /** Whether someone looks at this window, as the server is told. */
+  readonly presence: Presence
+  /** The asks the server was told are on the screen. */
+  private readonly seen = new Set<string>()
   status: LinkStatus = "connected"
   /** Why the link is gone. */
   reason: string | undefined
@@ -100,6 +106,7 @@ export class App {
     }
     this.models = new ModelPicker(this)
     this.surfaces = new Surfaces(this)
+    this.presence = new Presence(link, { now })
     this.connected()
     link.onSessions((message) => this.sessionsChanged(message))
     link.onChats((message) => this.threads.chatChanged(message))
@@ -214,10 +221,28 @@ export class App {
     if (info) void this.session.open(targetOf(info))
   }
 
+  /**
+   * The card of `card` is on the screen: tells the server, once, so that no
+   * notification calls for what the user looks at. Questions too, unlike the
+   * TUI: they take longer to read.
+   */
+  cardShown({ requestId: request_id }: Card) {
+    const session_id = this.session.info?.session_id
+    if (session_id === undefined || !this.link.caps.includes("approvals.seen")) return
+    const key = `${session_id}\n${request_id}`
+    if (this.seen.has(key)) return
+    // Kept small: what no longer waits is not shown again.
+    if (this.seen.size > 256) this.seen.clear()
+    this.seen.add(key)
+    // Not told after all: it may be when the card is next looked at.
+    this.link.request({ type: "session.seen", session_id, request_id }).catch(() => this.seen.delete(key))
+  }
+
   /** Takes over what the new connection says of its server. */
   private connected() {
     this.serverVersion = this.link.serverVersion
     this.protocol = this.link.protocol
+    this.presence.connected()
   }
 
   /** The connection dropped: the window says so and waits for it to come back; `stopped`: on purpose. */
@@ -230,6 +255,7 @@ export class App {
     this.threads.lost()
     this.session.lost()
     this.asks.lost()
+    this.seen.clear()
     this.commands.clear()
     this.wanted = undefined
     this.viewsWatch.changed()

@@ -269,6 +269,16 @@ impl Asks {
         Ok(None)
     }
 
+    /// `session.seen`: of the open asks only the oldest is on the screen.
+    pub(super) fn seen(&self, session: &str, request: &str) -> Ruling {
+        let thread = self.thread.as_ref().filter(|t| t.session == session);
+        let front = thread.and_then(|t| t.open.first()).and_then(Ask::id);
+        if front != Some(request) {
+            return Err(Refusal::forbidden("that ask is not on the screen"));
+        }
+        Ok(None)
+    }
+
     /// `ui.reply`: the chosen index of a pick that trusts a folder, or none
     /// if it was dismissed. Any other pick is refused.
     pub(super) fn pick(&self, ui: &str, value: Option<u64>, now: Instant) -> Ruling {
