@@ -1,6 +1,7 @@
 //! Test support shared by this crate's tests and other crates' tests (only
 //! with feature `testing`): a fake bounded mailbox, numbered envelopes,
-//! lane checks and peers. Task 13 adds the QUIC mesh harness here.
+//! lane checks, peers and the fake transport. Task 13 adds the QUIC mesh
+//! harness here.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::missing_panics_doc)]
 
 use std::collections::{HashMap, HashSet};
@@ -16,6 +17,7 @@ use crate::WireError;
 use crate::handshake::{FEATURES, Peer, PeerKind};
 use crate::inbox::{Deliver, Refused};
 use crate::link::LinkCtx;
+use crate::transport::mem::MemTransport;
 
 type RefusePred = Box<dyn Fn(&Envelope) -> bool + Send + Sync>;
 
@@ -179,4 +181,10 @@ pub fn node_ctx(local: &str, peer: &str) -> LinkCtx {
         local.parse().expect("a test address"),
         node_peer(&peer.parse().expect("a test address")),
     )
+}
+
+/// The in-memory transport under its fake name (docs/contributing/testing.md).
+/// `tests/conformance.rs` runs the same contract over it and the real ones.
+pub fn fake_transport() -> MemTransport {
+    MemTransport::new(256)
 }
