@@ -60,7 +60,9 @@ pub struct Shell {
     pub vars: Vec<Var>,
 }
 
-/// What came of asking the login shell.
+/// What came of asking the login shell. Windows has none: there only the
+/// tests make the last two.
+#[cfg_attr(windows, allow(dead_code))]
 enum Asked {
     /// There is none to ask, or no need to.
     Nobody,
