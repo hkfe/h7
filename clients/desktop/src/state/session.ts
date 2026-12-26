@@ -223,6 +223,13 @@ export class Session {
     this.watch.changed()
   }
 
+  /** Nothing was said in the thread shown yet: the next message starts its chat, and may as well start it in another folder. */
+  get unsaid(): boolean {
+    const { info, page, turn } = this
+    if (!info || info.chat_id || info.busy || turn.started !== undefined) return false
+    return page?.transcript.blocks().every(({ items }) => items.every(({ kind }) => kind === "notice")) !== false
+  }
+
   /**
    * Whether the connection is on the thread shown. Not between a drop and
    * its next open, nor while the way back to it from another is under way:

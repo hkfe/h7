@@ -163,12 +163,23 @@ export class World {
     return Client.connect(socketTransport(this.home))
   }
 
-  /** `h7 stop`: only the server of this home. */
+  /** `h7 stop`: only the server of this home. Done once nothing answers there. */
   async stopServer() {
     const client = await this.terminal().catch(() => undefined)
     if (!client) return
-    await client.request({ type: "shutdown" } as never).catch(() => undefined)
+    // It may be gone before its answer is.
+    await client.request({ type: "server.stop" }).catch((error) => {
+      if (/unknown|bad_request/i.test(String(error))) throw error
+    })
     client.close()
+    await until("the server to stop", () => this.terminal().then((still) => (still.close(), false), () => true))
+  }
+
+  /** Stops the server and starts it again, as an update does: the app waits for one, and starts none itself. */
+  async restartServer() {
+    await this.stopServer()
+    Bun.spawn([SERVER!], { cwd: this.temp, env: this.env, stdio: ["ignore", "ignore", "ignore"] }).unref()
+    await until("the server to be back", () => this.terminal().then((client) => (client.close(), true), () => false))
   }
 
   async end() {
@@ -303,7 +314,6 @@ export class Robot {
   /** Starts a thread in `folder`, picked in the system's box. */
   async newThread(folder: string): Promise<void> {
     await this.click("New thread")
-    await this.sees("Working in")
     await this.click("", ".folder-name")
     await this.click("Another folder…")
     await this.answers(folder)

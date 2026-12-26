@@ -532,12 +532,13 @@ async fn ends_at(stage: Stage) {
         }
         let rows = thread.rows().await;
         let listed: Vec<&Value> = rows.iter().map(|row| &row["id"]).collect();
-        match chat {
-            FIRST => assert_eq!(listed, [FIRST]),
-            _ => assert!(listed.is_empty(), "{rows:?}"),
-        }
+        assert_eq!(listed, [chat]);
 
         let codex = matches!(stage, Stage::Swapped | Stage::FirstTurn | Stage::Settled);
+        // Both name the agent that gets the next message.
+        let on = if codex { json!("codex") } else { Value::Null };
+        assert_eq!(rows[0]["backend"]["id"], on, "{rows:?}");
+        assert_eq!(thread.info().await["backend"]["id"], on);
         let now = match stage {
             Stage::Swapped => {
                 let handed: Handed = (&["one", "pong"], &[]);

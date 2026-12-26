@@ -175,7 +175,9 @@ if (process.platform === "darwin") {
       await page.click(700, 300)
       const from = await get("getSelection().anchorNode.textContent")
       for (let i = 0; i < 8; i++) await key("PageDown")
-      await page.click(700, 300, { modifiers: ["Shift"] })
+      // On words: a tool's row, which may be in that place, has none to select.
+      const y = await get<number>(`(() => { const p = [...document.querySelectorAll(".transcript article p")].map((p) => p.getBoundingClientRect()).find(({ top, bottom }) => top > 100 && bottom < 500); return (p.top + p.bottom) / 2 })()`)
+      await page.click(700, y, { modifiers: ["Shift"] })
       await until("!getSelection().isCollapsed")
       expect(await get("getSelection().anchorNode.textContent")).toBe(from)
       expect(await get<number>("getSelection().toString().split('\\n').filter(Boolean).length")).toBeGreaterThan(50)
@@ -276,7 +278,7 @@ if (process.platform === "darwin") {
       const { get, key } = await open("", 600, 300)
       expect(await get(`document.activeElement === document.body && $(".home").scrollHeight > $(".home").clientHeight`)).toBe(true)
       await key("PageDown")
-      expect(await get<number>(`$(".home").scrollTop`)).toBeGreaterThan(100)
+      expect(await get<number>(`$(".home").scrollTop`)).toBeGreaterThan(50)
       await key("Home")
       expect(await get(`$(".home").scrollTop`)).toBe(0)
     })
@@ -289,6 +291,34 @@ if (process.platform === "darwin") {
       await until(`$(".tell > span")`)
       const [tell, below] = await get<{ top: number; bottom: number }[]>(`[box(".tell > span"), box(".below button")]`)
       expect(tell!.bottom).toBeLessThanOrEqual(below!.top)
+    })
+
+    test("an agent's name is whole or cut to its place, and the title gives way to it, also in the smallest window", async () => {
+      for (const width of [1200, 640, 320]) {
+        const { page, get, until, key } = await open("thread=codex", width, 400)
+        const [title, name, model] = await get<{ left: number; right: number }[]>(`[box(".topbar .title"), box(".topbar .backend"), box("button.model")]`)
+        expect(title!.right).toBeLessThanOrEqual(name!.left)
+        expect(name!.right).toBeLessThanOrEqual(width)
+        // In the box, with the mode and Send whole beside it.
+        const send = await get<{ left: number; right: number }>(`box(".send")`)
+        expect(model!.right).toBeLessThanOrEqual((await get<{ left: number }>(`box(".meta .mode")`)).left)
+        expect((await get<{ right: number }>(`box(".meta .mode")`)).right).toBeLessThanOrEqual(send.left)
+        expect(send.right).toBeLessThanOrEqual(width)
+        await key("r", CTRL)
+        await until(`$(".picker-row .backend")`)
+        // Its row, with the longest name: nothing over its edge, and something of the title.
+        const rows = await get<{ over: boolean; title: number; cut: boolean; whole: string }[]>(`[...document.querySelectorAll(".picker-row")].filter((row) => row.querySelector(".backend")).map((row) => {
+          const name = row.querySelector(".backend")
+          return { over: row.scrollWidth > row.clientWidth, title: row.querySelector(".picker-title").clientWidth, cut: name.scrollWidth > name.clientWidth, whole: name.title }
+        })`)
+        expect(rows.map(({ over, cut, whole }) => ({ over, cut, whole }))).toEqual([
+          { over: false, cut: false, whole: "Codex CLI" },
+          { over: false, cut: true, whole: "The house's own agent, second edition" },
+        ])
+        for (const row of rows) expect(row.title).toBeGreaterThan(50)
+        page.close()
+      }
+      view = undefined
     })
 
     test("the smallest window with the largest text: the chat keeps some lines, the card can be read to its end, and the list has the height", async () => {

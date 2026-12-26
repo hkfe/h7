@@ -5,7 +5,7 @@ import { expect, test } from "bun:test"
 
 import type { Link } from "../src/connection/link"
 import type { Agent, Chat, SessionInfo } from "../src/protocol"
-import { chatTitle, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
+import { agentName, chatTitle, groupsOf, label, type Line, linesOf, matching, moved, nextTick, type Shown, since, startOf, Threads } from "../src/state/threads"
 import { sessionInfo } from "./helpers"
 
 const NOW = 10_000_000
@@ -27,6 +27,8 @@ const agent = (n: number, more: Partial<Agent> = {}): Agent => ({
   todos: [],
   ...more,
 })
+
+const CODEX = { id: "codex", name: "Codex" }
 
 const chat = (id: string, more: Partial<Chat> = {}): Chat => ({ id, title: `chat ${id}`, cwd: "/w/api", updated_at: 1, pinned: false, ...more })
 
@@ -179,6 +181,29 @@ test("the filter finds a chat by its name, folder or the start of its id", () =>
   expect(found("")).toEqual(["abc", "bcd"])
 })
 
+test("the filter finds the chats of an agent by its name", () => {
+  const chats = [chat("a", { backend: CODEX }), chat("b"), chat("c", { title: "move to codex" })]
+  expect(matching(chats, "codex").map((c) => c.id)).toEqual(["a", "c"])
+})
+
+test("each row names the agent of its thread or chat, but for Claude Code", () => {
+  const sessions = [
+    sessionInfo("asks", { waiting: true, backend: CODEX }),
+    sessionInfo("open", { backend: { id: "own", name: "Our\n\u202eagent" } }),
+    sessionInfo("claude"),
+    sessionInfo("slept", { dormant: true, backend: CODEX }),
+  ]
+  const rows = groupsOf(sessions, [chat("x", { backend: CODEX }), chat("y")]).flatMap((g) => g.rows)
+  expect(rows.map((r) => [r.key, r.backend])).toEqual([["asks", "Codex"], ["claude", ""], ["open", "Our agent"], ["slept", "Codex"], ["chat:x", "Codex"], ["chat:y", ""]])
+})
+
+test("a thread on another agent that is a stored chat too has one row", () => {
+  const chats = Array.from({ length: 12 }, (_, i) => chat(`c${i}`, { updated_at: 100 - i, backend: CODEX }))
+  const groups = groupsOf([sessionInfo("s", { chat_id: "c0", backend: CODEX }), sessionInfo("t", { chat_id: "c1", dormant: true, backend: CODEX })], chats)
+  expect(groups.map((g) => [g.label, g.rows.length, g.all])).toEqual([["w", 1, undefined], ["Dormant", 1, undefined], ["Recent", 10, undefined]])
+  expect(groups.at(-1)!.rows.map((r) => r.target.chat_id)).toEqual(chats.slice(2).map((c) => c.id))
+})
+
 /** A link that keeps each request until the test answers it. */
 function world() {
   const asked: { message: Record<string, unknown>; answer: (result: unknown) => void; fail: (error: Error) => void }[] = []
@@ -256,6 +281,41 @@ test("a list asked for before a drop does not count after it, and the next conne
   expect([ids(), threads.chatsListed]).toEqual([["new"], false])
 })
 
+test("a chat is on the agent its thread is on now, whichever was heard of first, and stays on it once the thread is gone", async () => {
+  const { threads, asked } = world()
+  const agents = () => threads.chats?.map((c) => [c.id, c.backend?.name])
+  const says = (rev: number, more: Partial<SessionInfo>) => threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { rev, ...more })] })
+  const loaded = threads.loadChats()
+  says(1, { chat_id: "a", backend: CODEX })
+  // Read before the other agent took over.
+  asked[0]!.answer({ chats: [chat("a"), chat("b")] })
+  await loaded
+  expect(agents()).toEqual([["a", "Codex"], ["b", undefined]])
+  // Back on Claude Code, then on Codex under another id.
+  says(2, { chat_id: "a" })
+  expect(agents()).toEqual([["a", undefined], ["b", undefined]])
+  says(3, { chat_id: "new", aliases: ["a"], backend: CODEX })
+  expect(agents()).toEqual([["a", "Codex"], ["b", undefined]])
+  threads.chatChanged({ type: "chats_changed", chat: chat("a", { name: "renamed" }) })
+  expect(threads.chats!.find((c) => c.id === "a")).toMatchObject({ name: "renamed", backend: CODEX })
+  // The list is another one only when something in it is.
+  const before = threads.chats
+  says(4, { chat_id: "new", aliases: ["a"], backend: CODEX, busy: true })
+  expect(threads.chats).toBe(before)
+  threads.sessionsChanged({ type: "sessions_changed", sessions: [], removed: ["s"] })
+  expect(agents()).toContainEqual(["a", "Codex"])
+})
+
+test("a thread that changed agent and is then renamed has one chat, its new one", async () => {
+  const { threads, asked } = world()
+  const loaded = threads.loadChats()
+  asked[0]!.answer({ chats: [chat("first"), chat("other")] })
+  await loaded
+  threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "second", aliases: ["first"], backend: CODEX })] })
+  threads.chatChanged({ type: "chats_changed", chat: chat("second", { name: "renamed", backend: CODEX }) })
+  expect(threads.chats!.map((c) => c.id).sort()).toEqual(["other", "second"])
+})
+
 test("a chat is opened as the thread that has it, else by its own id", () => {
   const { threads } = world()
   threads.sessionsChanged({ type: "sessions_changed", sessions: [sessionInfo("s", { chat_id: "now", aliases: ["before"], title: "t" })] })
@@ -290,4 +350,11 @@ test("a name that would turn the row around, or break it, reads in its own order
   const agent = { id: "a", n: 1, name: "\u202eaudit", kind: "", state: "running" as const, action: "Run \u202ex", started_at: 0, tools: 0, tokens: 0, todos: [] }
   const line = linesOf([group!], { sessionId: "s", agents: [agent], unfolded: false }).at(-1)
   expect(line).toMatchObject({ title: "audit", note: "Run <U+202E>x" })
+})
+
+test("a thread's agent is said as the server names it, and as Claude Code only where no model says otherwise", () => {
+  expect(agentName({ backend: { id: "codex", name: "Codex CLI" }, model: "gpt-5.2-codex" })).toBe("Codex CLI")
+  expect(agentName({ model: "claude-opus-5-5" })).toBe("Claude Code")
+  expect(agentName({})).toBe("Claude Code")
+  expect(agentName({ model: "gpt-5.2-codex" })).toBe("")
 })

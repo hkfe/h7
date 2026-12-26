@@ -1,18 +1,16 @@
-// The top line: the shown thread's title, its folder, and the plugins'
-// `top` segments (the git branch). Inside a subagent it is the way back:
+// The top line: the shown thread's title and its agent; its folder, its
+// branch and its model are at the box under it (./foot.tsx). Inside a subagent it is the way back:
 // `← thread / agent`, its state, and how many wait for you.
 
 import { Show } from "solid-js"
 
 import type { Agent } from "../protocol"
 import type { App } from "../state/app"
-import { label } from "../state/threads"
+import { backendName, label } from "../state/threads"
 import { oneLine } from "../view/unseen"
 import { beside } from "./keys"
-import { Key } from "./marks"
-import { ModelButton } from "./model"
-import { agentState, shortPath } from "./says"
-import { Segments } from "./segments"
+import { Backend, Key } from "./marks"
+import { agentState } from "./says"
 import { nowEvery, read } from "./watch"
 
 export interface BarProps {
@@ -40,15 +38,7 @@ export function TopBar(props: BarProps) {
     <header class="topbar">
       <SideButton open={props.openSide} shown={props.side} />
       <h1 class="title">{info() ? label(info()!) : "Home"}</h1>
-      <Show when={info()?.cwd}>
-        {(cwd) => (
-          <span class="path" title={oneLine(cwd())}>
-            {shortPath(cwd())}
-          </span>
-        )}
-      </Show>
-      <Segments app={props.app} bar="top" />
-      <ModelButton app={props.app} />
+      <Backend name={info() ? backendName(info()!) : ""} />
     </header>
   )
 }

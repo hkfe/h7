@@ -129,6 +129,20 @@ mod swapped {
         listed["chats"].as_array().unwrap().clone()
     }
 
+    /// What a thread or chat on Codex says of its agent.
+    fn codex_tag() -> Value {
+        json!({"id":"codex","name":"Codex CLI"})
+    }
+
+    /// The one chat listed is `chat`, the thread named `Mine`, on `backend`.
+    async fn one_row(client: &mut Client, dir: &Path, chat: &str, backend: Value) {
+        let rows = chats(client, dir).await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!((&row["id"], &row["title"]), (&json!(chat), &json!("Mine")));
+        assert_eq!(row["backend"], backend, "{row}");
+    }
+
     /// The user and agent texts of the thread's transcript.
     async fn said(client: &mut Client, dir: &Path, target: Value) -> (String, Vec<String>) {
         let mut request = json!({"type":"session.open","cwd":dir});
@@ -229,6 +243,9 @@ mod swapped {
         // do not read.
         let now = session(&mut client, &id).await;
         assert_eq!(now["chat_id"], FIRST);
+        // The agent is the one that gets the next message.
+        assert_eq!(now["backend"], codex_tag());
+        one_row(&mut client, &dir, FIRST, codex_tag()).await;
         let record = kept(&server, "backend-threads.json", |t| t["id"] == id.as_str());
         assert_eq!(record["backend"], Value::Null, "{record}");
         assert_eq!(record["swap"]["pending"]["backend"], "codex", "{record}");
@@ -244,12 +261,15 @@ mod swapped {
         let sent = to_codex(&dir);
         assert!(sent[0].starts_with("<h7-handoff>") && sent[0].contains("> one"));
         assert!(sent[0].ends_with("</h7-handoff>\n\ntwo"), "{}", sent[0]);
-        assert_eq!(chats(&mut client, &dir).await, Vec::<Value>::new());
+        assert_eq!(now["backend"], codex_tag());
+        one_row(&mut client, &dir, CODEX, codex_tag()).await;
 
         // Settled: no handoff any more. Back: only what Claude missed.
         turn(&mut client, &id, "three").await;
         assert_eq!(to_codex(&dir)[1], "three");
         swap(&mut client, &id, "claude").await.unwrap();
+        assert_eq!(session(&mut client, &id).await["backend"], Value::Null);
+        one_row(&mut client, &dir, CODEX, Value::Null).await;
         turn(&mut client, &id, "four").await;
         let now = on_chat(&mut client, &id, FIRST).await;
         assert_eq!(now["aliases"], json!([CODEX]));
@@ -258,8 +278,7 @@ mod swapped {
         assert_eq!(resumed.as_deref(), Some(FIRST));
         assert!(text.contains("two") && text.contains("three") && text.contains("four"));
         assert!(!text.contains("> one"), "{text}");
-        let row = &chats(&mut client, &dir).await[0];
-        assert_eq!((&row["id"], &row["title"]), (&json!(FIRST), &json!("Mine")));
+        one_row(&mut client, &dir, FIRST, Value::Null).await;
 
         // H7's own transcript has all of it, also after a restart.
         let all = [

@@ -203,6 +203,8 @@ pub struct Snapshot {
     /// thread takes it from here, not from [`Session::backend_id`], which
     /// may already be the next one.
     pub backend: String,
+    /// That backend's name for people.
+    pub backend_name: String,
     /// What it remembers of its earlier agents: none if it never changed
     /// agent. Some means H7's own transcript is the thread's history.
     pub swap: Option<SwapMemory>,
@@ -1066,6 +1068,7 @@ impl Session {
     }
 
     fn snapshot_of(&self, state: &State) -> Snapshot {
+        let backend = self.backend();
         // A swap sets the backend with this lock held.
         Snapshot {
             status: state.status.clone(),
@@ -1085,7 +1088,8 @@ impl Session {
                 .collect(),
             asked_mode: state.asked_mode.clone(),
             turns: state.turns,
-            backend: self.backend_id(),
+            backend: backend.id().into(),
+            backend_name: backend.name().into(),
             swap: state.swap.clone(),
         }
     }
