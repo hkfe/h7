@@ -24,8 +24,8 @@ impl AgentId {
 
 /// One thing a backend session did. `agent` is `None` for the main agent,
 /// else the subagent it belongs to. For `SubagentSpawned`,
-/// `SubagentProgress` and `SubagentFinished`, `agent` is the parent (where
-/// the child was started) and the body's `id` is the child.
+/// `SubagentProgress`, `SubagentFinished` and `SubagentUsage`, `agent` is the
+/// parent (where the child was started) and the body's `id` is the child.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BackendEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +162,12 @@ pub enum EventBody {
         status: SubagentStatus,
         /// Its answer's first line, cut to 200 bytes; may be empty.
         result: String,
+    },
+    /// A subagent's totals, when the backend reports them at its end.
+    SubagentUsage {
+        id: AgentId,
+        total_tokens: u64,
+        duration_ms: u64,
     },
     /// Output tokens of one finished model message.
     Usage {

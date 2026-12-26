@@ -205,3 +205,21 @@ fn an_image_debug_shows_its_length_not_its_data() {
     );
     assert!(!shown.contains("QUJD"), "{shown}");
 }
+
+#[test]
+fn subagent_usage_round_trips() {
+    let event = BackendEvent::main(EventBody::SubagentUsage {
+        id: AgentId::new("toolu_k1"),
+        total_tokens: 1234,
+        duration_ms: 5600,
+    });
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(
+        value,
+        json!({"type": "subagent_usage", "id": "toolu_k1", "total_tokens": 1234, "duration_ms": 5600})
+    );
+    assert_eq!(
+        serde_json::from_value::<BackendEvent>(value).unwrap(),
+        event
+    );
+}

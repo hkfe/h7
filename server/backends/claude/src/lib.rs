@@ -3,10 +3,12 @@
 //! Pure: Plan 6B starts the CLI.
 
 pub mod history;
+pub mod keyed;
 pub mod limits;
 mod parse;
 pub mod wire;
 
+pub use keyed::AgentKeys;
 pub use limits::RateLimits;
 pub use parse::{Parser, content_text};
 pub use wire::HookEvent;
