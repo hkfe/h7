@@ -1,0 +1,8 @@
+schema = 3
+name = "user"
+version = "1.0.0"
+description = "test"
+[dependencies]
+lib = "^1"
+[load]
+eager = true

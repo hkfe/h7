@@ -1,0 +1,7 @@
+local UI = h7:GetService("UI")
+local Input = h7:GetService("Input")
+local Tasks = h7:GetService("Tasks")
+local Lib = h7:GetService("Plugins"):Get("lib")
+local Said = h7.Root:Value("")
+UI:Surface({ Id = "said", Title = "Said", Place = "status", Render = function() return UI.Text({ Text = Said:Get() }) end })
+Input:Command("ask", function() Tasks:Spawn(function() local v = Lib.Hello("bob"):Await() Said:Set(v) end) end)
