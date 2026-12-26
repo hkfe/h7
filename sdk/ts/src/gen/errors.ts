@@ -9,6 +9,12 @@ export const ERRORS = {
   "h7/catalog_unknown_option": { message: "no option {id}", next: "pick one the client lists" },
   "h7/denied": { message: "the grant does not allow this call", next: "ask for a grant with the facts the docs list for it" },
   "h7/internal": { message: "the server failed", next: "see /log; the failure also shows as a coded notice" },
+  "h7/thread_closed": { message: "{thread} is closed", next: "open a new thread, or fork this one" },
+  "h7/thread_exists": { message: "{thread} already exists", next: "create the thread with a new address" },
+  "h7/thread_no_request": { message: "nothing is waiting for an answer with id {request_id}", next: "it was answered or withdrawn already; nothing to do" },
+  "h7/threads_bad_cwd": { message: "{cwd} is not a folder", next: "pick an existing folder" },
+  "h7/threads_bad_position": { message: "entry {seq} with that hash is not on this thread's log", next: "read again from 0, or from a position a page returned" },
+  "h7/threads_not_found": { message: "no thread {thread}", next: "list threads with threads.list" },
   "h7/unknown_method": { message: "the service has no such method", next: "update the client, or check the method name" },
 } as const;
 
