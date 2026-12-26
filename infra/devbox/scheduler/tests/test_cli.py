@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import unittest
+from unittest import mock
 
 from _support import POSIX, AsyncTempBox, FakeRunner, TempBox, config
 
@@ -28,6 +29,11 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(a.timeout, 60)
         self.assertFalse(a.bundle_stdin)
         self.assertEqual(a.command, ["cargo", "test", "--", "-q"])
+
+    def test_clean_takes_a_slot_number(self):
+        self.assertEqual(cli.parse(["clean", "3"]).slot, 3)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.parse(["clean", "x"])
 
     def test_run_needs_a_command(self):
         with self.assertRaises(SystemExit):
@@ -158,7 +164,7 @@ class SocketTest(AsyncTempBox):
         code, out = await asyncio.to_thread(self.cli, ["status", "--json"])
         self.assertEqual(code, 0)
         st = json.loads(out)
-        self.assertEqual(st["slots"], [{"slot": 0, "job": None}])
+        self.assertEqual(st["slots"], [{"slot": 0, "job": None, "state": "idle"}])
         self.assertEqual(st["queue"], [])
         self.assertEqual(st["free_mem_gb"], 64.0)
 
@@ -171,3 +177,31 @@ class SocketTest(AsyncTempBox):
         self.scheduler.last_cleanup = {"at": 1, "removed": ["slot 1 target"], "freed_gb": 20.5, "reason": "low disk"}
         code, out = await asyncio.to_thread(self.cli, ["status"])
         self.assertIn(b"last cleanup: low disk, freed 20.5 GB: slot 1 target", out)
+
+    async def test_clean_marks_a_busy_slot_and_status_shows_it(self):
+        first = self.scheduler.submit(JobRequest(base="abc", argv=["work", "a"]))
+        await self.runner.started("a")
+        code, out = await asyncio.to_thread(self.cli, ["clean", "0"])
+        self.assertEqual(code, 0)
+        self.assertIn(b"devbox: slot 0: clean-pending", out)
+        code, out = await asyncio.to_thread(self.cli, ["status"])
+        self.assertIn(("  slot 0: %s (clean pending: requested)" % first.id).encode(), out)
+        code, out = await asyncio.to_thread(self.cli, ["status", "--json"])
+        self.assertEqual(json.loads(out)["slots"][0]["state"], "clean-pending")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.runner.finish("a")
+            await first.done.wait()
+            await self.scheduler.wait_for_trash()
+
+    async def test_clean_of_a_bad_slot_is_a_devbox_error(self):
+        code, out = await asyncio.to_thread(self.cli, ["clean", "7"])
+        self.assertEqual(code, 125)
+        self.assertIn(b"devbox: error: no slot 7", out)
+
+    async def test_status_lists_a_cleaning_slot(self):
+        status = self.scheduler.status()
+        status["slots"][0].update(state="cleaning", clean_reason="size cap", freeing_bytes=103 * 1024**3)
+        with mock.patch.object(self.scheduler, "status", return_value=status):
+            code, out = await asyncio.to_thread(self.cli, ["status"])
+        self.assertIn(b"slots: 0/1 busy, 1 cleaning", out)
+        self.assertIn(b"  slot 0: cleaning (size cap, 103.0 GB)", out)
