@@ -208,7 +208,7 @@ impl Catalog {
                     });
                     (name, values)
                 })
-                .collect()
+                .collect::<BTreeMap<_, _>>()
         })
         .await
         .map_err(|e| internal(format!("reading plugin settings: {e}")))
