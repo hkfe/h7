@@ -57,12 +57,23 @@ async fn two_nodes_talk_both_ways_over_one_link() {
     let ep = nb.listen("mem:b").await.unwrap();
     assert_eq!(ep, "mem:b");
     let peer = na.connect(&ep).await.unwrap();
-    assert_eq!((peer.kind, peer.addr.clone()), (PeerKind::Node, a("h7://o/b")));
-    na.send(numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/thread/2"), 0))
-        .unwrap();
+    assert_eq!(
+        (peer.kind, peer.addr.clone()),
+        (PeerKind::Node, a("h7://o/b"))
+    );
+    na.send(numbered(
+        &a("h7://o/a/thread/1"),
+        &a("h7://o/b/thread/2"),
+        0,
+    ))
+    .unwrap();
     got_b.wait_for(1, Duration::from_secs(10)).await.unwrap();
     // B learned A from the handshake and can answer over the same link.
-    send_until_ok(&nb, numbered(&a("h7://o/b/thread/2"), &a("h7://o/a/thread/1"), 0)).await;
+    send_until_ok(
+        &nb,
+        numbered(&a("h7://o/b/thread/2"), &a("h7://o/a/thread/1"), 0),
+    )
+    .await;
     got_a.wait_for(1, Duration::from_secs(10)).await.unwrap();
     na.shutdown().await;
     nb.shutdown().await;
@@ -73,7 +84,11 @@ async fn sending_to_an_unknown_node_is_no_route() {
     let mem = Arc::new(MemTransport::new(64));
     let na = node("a", &mem, Collect::new(), |_| {});
     let err = na
-        .send(numbered(&a("h7://o/a/thread/1"), &a("h7://o/zzz/thread/1"), 0))
+        .send(numbered(
+            &a("h7://o/a/thread/1"),
+            &a("h7://o/zzz/thread/1"),
+            0,
+        ))
         .unwrap_err();
     assert_eq!(err.code(), "h7/wire_no_route");
 }
@@ -82,9 +97,14 @@ async fn sending_to_an_unknown_node_is_no_route() {
 async fn admission_refuses_unknown_peers() {
     let mem = Arc::new(MemTransport::new(64));
     let na = node("a", &mem, Collect::new(), |_| {});
-    let nb = node("b", &mem, Collect::new(), |c| c.admit = Arc::new(|_: &Peer| false));
+    let nb = node("b", &mem, Collect::new(), |c| {
+        c.admit = Arc::new(|_: &Peer| false)
+    });
     let ep = nb.listen("mem:b").await.unwrap();
-    assert_eq!(na.connect(&ep).await.unwrap_err().code(), "h7/wire_not_admitted");
+    assert_eq!(
+        na.connect(&ep).await.unwrap_err().code(),
+        "h7/wire_not_admitted"
+    );
     assert!(nb.peers().is_empty());
 }
 
@@ -125,7 +145,11 @@ async fn a_full_queue_answers_busy_instead_of_growing() {
     na.connect(&ep).await.unwrap();
     let mut busy = None;
     for seq in 0..100 {
-        match na.send(numbered(&a("h7://o/a/thread/1"), &a("h7://o/b/thread/2"), seq)) {
+        match na.send(numbered(
+            &a("h7://o/a/thread/1"),
+            &a("h7://o/b/thread/2"),
+            seq,
+        )) {
             Ok(()) => tokio::task::yield_now().await,
             Err(e) => {
                 busy = Some(e);
@@ -134,7 +158,8 @@ async fn a_full_queue_answers_busy_instead_of_growing() {
         }
     }
     assert_eq!(
-        busy.expect("send must answer busy once the queue is full").code(),
+        busy.expect("send must answer busy once the queue is full")
+            .code(),
         "h7/wire_busy"
     );
 }
@@ -145,7 +170,10 @@ async fn simultaneous_dials_settle_on_one_link() {
     let (got_a, got_b) = (Collect::new(), Collect::new());
     let na = node("a", &mem, got_a.clone(), |_| {});
     let nb = node("b", &mem, got_b.clone(), |_| {});
-    let (ea, eb) = (na.listen("mem:a").await.unwrap(), nb.listen("mem:b").await.unwrap());
+    let (ea, eb) = (
+        na.listen("mem:a").await.unwrap(),
+        nb.listen("mem:b").await.unwrap(),
+    );
     let (ra, rb) = tokio::join!(na.connect(&eb), nb.connect(&ea));
     ra.unwrap();
     rb.unwrap();
@@ -199,7 +227,10 @@ async fn a_client_links_with_its_own_key_and_gets_replies_by_address() {
         .send(numbered(&me, &a("h7://o/desk/svc/files"), 0))
         .await
         .unwrap();
-    got_server.wait_for(1, Duration::from_secs(10)).await.unwrap();
+    got_server
+        .wait_for(1, Duration::from_secs(10))
+        .await
+        .unwrap();
     assert!(
         server
             .peers()
@@ -214,10 +245,17 @@ async fn a_client_links_with_its_own_key_and_gets_replies_by_address() {
             0,
         ))
         .unwrap();
-    got_client.wait_for(1, Duration::from_secs(10)).await.unwrap();
+    got_client
+        .wait_for(1, Duration::from_secs(10))
+        .await
+        .unwrap();
     // Other local addresses do not route to the client.
     let err = server
-        .send(numbered(&a("h7://o/desk/svc/files"), &a("h7://o/desk/thread/1"), 0))
+        .send(numbered(
+            &a("h7://o/desk/svc/files"),
+            &a("h7://o/desk/thread/1"),
+            0,
+        ))
         .unwrap_err();
     assert_eq!(err.code(), "h7/wire_no_route");
     link.abort();
