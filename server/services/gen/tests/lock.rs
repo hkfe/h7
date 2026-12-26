@@ -299,6 +299,8 @@ fn a_broken_lock_is_refused() {
                 .any(|x| x.file == "fields.lock" && x.path == path && x.message.contains(phrase)),
             "{phrase}: {d:#?}"
         );
+        // The lock is refused before the schema is read.
+        assert!(d.iter().all(|x| x.file == "fields.lock"), "{d:#?}");
     }
 }
 

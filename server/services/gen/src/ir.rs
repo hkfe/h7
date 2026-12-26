@@ -412,7 +412,7 @@ pub fn lower(files: &[(String, SchemaFile)]) -> Result<Ir, Vec<Diag>> {
 /// as `\n`. A lone CR, U+2028 or U+2029 would otherwise end a `//` comment
 /// in TS, a `--` comment in Luau or a Markdown table row early (the rest of
 /// the line then reads as code), and rustc refuses a bare CR in a doc comment.
-pub fn prose(text: &str) -> String {
+pub(crate) fn prose(text: &str) -> String {
     text.replace("\r\n", "\n")
         .replace(['\r', '\u{2028}', '\u{2029}'], "\n")
 }

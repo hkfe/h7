@@ -1756,6 +1756,7 @@ dependencies = [
  "h7-core",
  "h7-kernel",
  "h7-lua",
+ "h7-services-gen",
  "h7-wire",
  "prost",
  "serde",

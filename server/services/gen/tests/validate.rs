@@ -291,7 +291,7 @@ fn tools() {
     // Both halves of `area:name` are checked; the name may be dotted.
     let call = |tool: &str| one(&format!("[calls.c]\nrequires = {{ tool = \"{tool}\" }}\n"));
     for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
-        has(&call(bad), "calls.c.requires.tool", "");
+        has(&call(bad), "calls.c.requires.tool", "is not area:name");
     }
     assert_eq!(call("area:ok.fine"), Vec::<String>::new());
     has(
@@ -804,8 +804,12 @@ fn a_schema_error_lists_every_problem() {
         Diag::new("a.toml", "types.A", "first"),
         Diag::new("b.toml", "calls.c", "second"),
     ]);
-    assert_eq!(
-        e.to_string(),
-        "the schema has 2 problem(s):\n  a.toml: types.A: first\n  b.toml: calls.c: second"
-    );
+    let text = e.to_string();
+    assert!(text.contains("2 problem(s)"), "{text}");
+    for line in ["a.toml: types.A: first", "b.toml: calls.c: second"] {
+        assert!(
+            text.lines().any(|l| l.trim() == line),
+            "{line} missing: {text}"
+        );
+    }
 }

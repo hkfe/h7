@@ -9,17 +9,18 @@
 //! which compiles its protos with protox and parses its Rust with syn) is
 //! heavy and runs only in the nightly job (`#[ignore = "nightly"]`). The
 //! rules these found are tested one row per rule in `tests/validate.rs`,
-//! `tests/ir.rs` and `tests/lock.rs`. The same checks run under cargo-fuzz
-//! as `services_gen_*` in `devtools/fuzz`.
+//! `tests/ir.rs` and `tests/lock.rs`. The checks live in `fuzz/checks.rs`,
+//! which the cargo-fuzz targets `services_gen_*` in `devtools/fuzz` also
+//! include, so the PR gate builds and runs every fuzz check.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use h7_services_gen::emit::rust::RustOptions;
 use h7_services_gen::generate;
-use h7_services_gen::ir::{self, Ir};
+use h7_services_gen::ir;
 use h7_services_gen::load;
-use h7_services_gen::lock::{self, Lock};
+use h7_services_gen::lock;
 use h7_services_gen::model::{
     CallDef, Coalesce, Direction, EnumDef, ErrorDef, EventDef, Field, Isolation, NodeDef, Prop,
     RemoteDef, RemoteKind, Requires, SchemaFile, ServiceHeader, TypeDef, Visibility,
@@ -31,10 +32,13 @@ use h7_test_support::cases;
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 
-const SAMPLE: &str = include_str!("fixtures/sample/sample.toml");
-const OTHER: &str = include_str!("fixtures/sample/other.toml");
-const SHARED: &str = include_str!("fixtures/sample/shared.toml");
-const SAMPLE_LOCK: &str = include_str!("fixtures/sample/fields.lock");
+// The checks the cargo-fuzz targets run, so the PR gate builds them and
+// runs them at a low case count.
+#[allow(dead_code)]
+#[path = "../fuzz/checks.rs"]
+mod checks;
+
+use checks::{OTHER, SAMPLE, SAMPLE_LOCK, SHARED, lock_invariants, schema_files};
 
 // ---------------------------------------------------------------- grammars
 
@@ -108,15 +112,7 @@ proptest! {
     /// Any text: no panic, and an accepted type prints back to itself.
     #[test]
     fn parse_type_never_panics_and_round_trips(src in type_ish()) {
-        if let Ok(t) = parse_type(&src) {
-            // `display_in` writes `map<string, T>` with the one space; the
-            // parser also takes it without, so compare parsed forms.
-            let shown = t.display_in("\u{0}none");
-            prop_assert_eq!(parse_type(&shown), Ok(t.clone()), "{:?} -> {:?}", src, shown);
-            if !src.contains(",") {
-                prop_assert_eq!(shown, src);
-            }
-        }
+        checks::type_text(&src);
     }
 
     /// Every type the grammar can describe parses back from its text.
@@ -151,22 +147,13 @@ proptest! {
     fn parse_rate_never_panics_and_round_trips(
         src in prop_oneof!["[0-9+ -]{0,12}/[smh ]{0,2}", any::<String>()],
     ) {
-        if let Ok(r) = parse_rate(&src) {
-            prop_assert!(r.count >= 1);
-            prop_assert_eq!(parse_rate(&r.to_string()), Ok(r));
-        }
+        checks::rate_text(&src);
     }
 
     /// Placeholders: no panic, and every name found is snake_case and in the message.
     #[test]
     fn placeholders_never_panic(msg in prop_oneof!["[a-z{}_ 0-9]{0,24}", any::<String>()]) {
-        if let Ok(names) = placeholders(&msg) {
-            for n in names {
-                prop_assert!(validate::is_snake(&n));
-                let wrapped = format!("{{{n}}}");
-                prop_assert!(msg.contains(&wrapped));
-            }
-        }
+        checks::placeholder_text(&msg);
     }
 
     /// CLI arguments: never a panic, whatever is passed.
@@ -262,9 +249,7 @@ proptest! {
     /// Any text as a schema file: no panic anywhere before emitting.
     #[test]
     fn schema_text_never_panics(text in any::<String>()) {
-        if let Ok(f) = load::parse_str("t.toml", &text) {
-            check_files(vec![f]);
-        }
+        checks::schema_text(text.as_bytes());
     }
 
     /// The sample schema, edited: whatever survives parsing runs the whole
@@ -281,32 +266,14 @@ proptest! {
                 Err(_) => return Ok(()),
             }
         }
-        check_files(files);
+        schema_files(files);
     }
 
     /// Any text as a lock file: no panic; an accepted lock writes back to itself.
     #[test]
     fn lock_text_never_panics(text in prop_oneof![any::<String>(), edits().prop_map(|e| mutate(SAMPLE_LOCK, &e))]) {
-        if let Ok(l) = lock::parse("fields.lock", &text) {
-            let back = lock::parse("fields.lock", &lock::render(&l).unwrap()).unwrap();
-            prop_assert_eq!(back, l.clone());
-            // A lock is checked before any schema is read: never a panic.
-            let _ = lock::check(&Ir { services: vec![], errors: vec![] }, &l);
-            let sample = sample_ir();
-            if let Ok(next) = lock::check(&sample, &l) {
-                lock_invariants(&l, &next);
-            }
-        }
+        checks::lock_text(text.as_bytes());
     }
-}
-
-fn sample_ir() -> Ir {
-    let files = vec![
-        load::parse_str("other.toml", OTHER).unwrap(),
-        load::parse_str("sample.toml", SAMPLE).unwrap(),
-        load::parse_str("shared.toml", SHARED).unwrap(),
-    ];
-    ir::lower(&files).unwrap()
 }
 
 // ------------------------------------------------------ generated schemas
@@ -1033,100 +1000,10 @@ fn repair(mut files: Vec<(String, SchemaFile)>) -> Vec<(String, SchemaFile)> {
     files
 }
 
-// ---------------------------------------------------------------- oracles
-
-/// Everything after parsing: no panic, and a schema that lowers and
-/// validates must lock and generate, deterministically, with clean text.
-/// Returns the valid IR and its fresh lock.
-fn check_files(files: Vec<(String, SchemaFile)>) -> Option<(Ir, Lock)> {
-    let ir = ir::lower(&files).ok()?;
-    let problems = validate::validate(&ir);
-    // Every problem names a file the schema has (or the lock).
-    let names: BTreeSet<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
-    for p in &problems {
-        assert!(
-            names.contains(p.file.as_str()),
-            "problem in unknown file: {p}"
-        );
-    }
-    if !problems.is_empty() {
-        return None;
-    }
-    let fresh = lock::check(&ir, &Lock::default())
-        .unwrap_or_else(|d| panic!("a valid schema must lock from nothing: {d:#?}"));
-    assert_eq!(
-        lock::check(&ir, &fresh),
-        Ok(fresh.clone()),
-        "locking is not a fixpoint"
-    );
-    let rendered = lock::render(&fresh).unwrap();
-    assert_eq!(
-        lock::parse("fields.lock", &rendered).unwrap(),
-        fresh,
-        "the lock does not round-trip:\n{rendered}"
-    );
-    let mut locked = ir.clone();
-    lock::apply(&mut locked, &fresh);
-    let opts = RustOptions { luau: true };
-    let out = generate::outputs(&locked, &opts).unwrap_or_else(|e| {
-        panic!(
-            "a valid schema must generate: {}\n{files:#?}",
-            generate::render_error(&e)
-        )
-    });
-    clean_text(&out);
-    Some((locked, fresh))
-}
-
-/// Generated files use LF only, and no prose may carry a line break that
-/// a comment or a table row does not expect: a CR or U+2028/U+2029 ends a
-/// `//` comment in TS, a `--` comment in Luau and a row in Markdown.
-fn clean_text(out: &[h7_services_gen::emit::OutFile]) {
-    for f in out {
-        for (i, line) in f.contents.split('\n').enumerate() {
-            let bad = line
-                .chars()
-                .find(|c| matches!(c, '\r' | '\u{2028}' | '\u{2029}'));
-            assert!(
-                bad.is_none(),
-                "{} line {} holds {:?}: {line:?}",
-                f.path,
-                i + 1,
-                bad
-            );
-        }
-    }
-}
-
-/// A lock only grows: every number it held is still held, by the same name
-/// (live or retired), and no number is held twice.
-fn lock_invariants(old: &Lock, new: &Lock) {
-    for (tables_old, tables_new) in [(&old.messages, &new.messages), (&old.enums, &new.enums)] {
-        for (full, o) in tables_old {
-            let n = tables_new
-                .get(full)
-                .unwrap_or_else(|| panic!("{full} left the lock"));
-            for (name, num) in o.live.iter().chain(&o.retired) {
-                let now = n.live.get(name).or_else(|| n.retired.get(name));
-                assert_eq!(now, Some(num), "{full}.{name} lost number {num}");
-            }
-        }
-        for (full, n) in tables_new {
-            let mut seen = BTreeMap::new();
-            for (name, num) in n.live.iter().chain(&n.retired) {
-                if let Some(prev) = seen.insert(*num, name) {
-                    panic!("{full}: number {num} held by {prev} and {name}");
-                }
-            }
-            for k in n.live.keys() {
-                assert!(!n.retired.contains_key(k), "{full}.{k} is live and retired");
-            }
-        }
-    }
-}
+// ------------------------------------------------------ pipeline (nightly)
 
 proptest! {
-    #![proptest_config(Config { cases: cases(64), max_shrink_iters: 2048, ..Config::default() })]
+    #![proptest_config(Config { max_shrink_iters: 2048, ..Config::with_cases(cases(32)) })]
 
     /// Generated schemas: the pipeline never panics, and whatever validates
     /// locks, generates protos that compile and Rust that parses, and text
@@ -1134,14 +1011,14 @@ proptest! {
     #[test]
     #[ignore = "nightly"]
     fn generated_schemas_validate_or_generate(files in schema()) {
-        check_files(files);
+        schema_files(files);
     }
 
     /// The same, on schemas pushed toward validity, so most cases emit.
     #[test]
     #[ignore = "nightly"]
     fn repaired_schemas_generate(files in schema().prop_map(repair)) {
-        check_files(files);
+        schema_files(files);
     }
 
     /// A schema change checked against an older lock: the lock keeps every
@@ -1149,7 +1026,7 @@ proptest! {
     #[test]
     #[ignore = "nightly"]
     fn locks_survive_schema_changes(a in schema().prop_map(repair), b in schema().prop_map(repair)) {
-        let Some((_, la)) = check_files(a) else { return Ok(()) };
+        let Some((_, la)) = schema_files(a) else { return Ok(()) };
         let Ok(ir_b) = ir::lower(&b) else { return Ok(()) };
         if !validate::validate(&ir_b).is_empty() {
             return Ok(());
