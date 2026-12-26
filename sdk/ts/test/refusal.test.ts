@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 
 import { Address } from "../src/address"
 import { envelope } from "../src/envelope"
-import { H7Error } from "../src/errors"
+import { H7Error, serverText } from "../src/errors"
 import { MsgIdGen } from "../src/msgid"
 import { HandshakeMsgSchema, PeerKind, type Refusal } from "../src/gen/pb/h7/wire/v1/link_pb"
 import { memPair } from "../src/wire/conn"
@@ -167,4 +167,16 @@ test("a version refusal's refusal text holds the upgrade step once", async () =>
     const text = refusalText(err) ?? ""
     expect([row, err.next.length > 0, count(text, err.next)]).toEqual([row, true, 1])
   }
+})
+
+test("server text is the message, then the next step once, and empty when the server sent no words", () => {
+  const rows: [string, string, string][] = [
+    ["the message", "the next step", "the message\nthe next step"],
+    ["the message", "", "the message"],
+    ["the message: the next step", "the next step", "the message: the next step"],
+    ["", "the next step", "the next step"],
+    ["", "", ""],
+    ["  ", " ", ""],
+  ]
+  for (const [message, next, text] of rows) expect([message, next, serverText({ message, next })]).toEqual([message, next, text])
 })
