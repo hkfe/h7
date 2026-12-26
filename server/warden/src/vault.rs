@@ -264,6 +264,48 @@ impl Vault {
         }
         Ok(vault)
     }
+
+    /// The vault file's text, the format `load` reads: `[secrets]` and one
+    /// `"NAME" = "value"` line per secret (names are quoted because `.` is
+    /// allowed in them). Zeroized on drop; the capacity is reserved first
+    /// so no unwiped copy is left behind by a reallocation. The caller writes
+    /// it with an owner-only atomic writer (`h7_store::atomic::write`).
+    ///
+    /// The text holds every secret in clear, and its `Debug` prints it:
+    /// never log or format it.
+    pub fn to_toml(&self) -> Zeroizing<String> {
+        use std::fmt::Write as _;
+        // Worst case per char is a 6-byte `\uXXXX`, and every char is at
+        // least one byte; each line adds the name and 8 bytes of quoting.
+        let cap = 16
+            + self
+                .secrets
+                .iter()
+                .map(|(name, value)| name.as_str().len() + value.0.len() * 6 + 8)
+                .sum::<usize>();
+        let mut out = Zeroizing::new(String::with_capacity(cap));
+        out.push_str("[secrets]\n");
+        for (name, value) in &self.secrets {
+            out.push('"');
+            out.push_str(name.as_str());
+            out.push_str("\" = \"");
+            for c in value.0.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    c if c.is_control() => {
+                        let _ = write!(out, "\\u{:04X}", u32::from(c));
+                    }
+                    c => out.push(c),
+                }
+            }
+            out.push_str("\"\n");
+        }
+        out
+    }
 }
 
 /// A parsed vault file whose strings are zeroed on drop. Only strings can
