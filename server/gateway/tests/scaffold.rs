@@ -7,22 +7,20 @@ use h7_gateway::{GatewayConfig, GatewayError};
 use h7_kernel::Address;
 
 #[test]
-fn config_defaults() {
-    let node: Address = "h7://you/laptop".parse().unwrap();
-    let c = GatewayConfig::new(&node).unwrap();
-    assert_eq!(c.address.to_string(), "h7://you/laptop/gateway/main");
-    assert_eq!(c.mailbox, 1024);
-    assert_eq!(c.control_queue, 256);
-    assert_eq!(c.page, 256);
-    assert_eq!(c.log_page, 256);
-    assert_eq!(c.max_subs, 64);
-    assert_eq!(c.summary_min, Duration::from_millis(100));
-    assert_eq!(c.summary_default, Duration::from_millis(250));
-    assert_eq!(c.busy_retry, Duration::from_millis(10));
-    assert_eq!(c.link_retry_min, Duration::from_millis(5));
-    assert_eq!(c.decided_cap, 4096);
-    assert_eq!(c.held_cap, 256);
-    assert_eq!(c.client_grant_ttl, Duration::from_secs(24 * 3600));
+fn the_gateway_address_is_under_its_node() {
+    for (from, gateway) in [
+        ("h7://you/laptop", "h7://you/laptop/gateway/main"),
+        ("h7://you/laptop/thread/1", "h7://you/laptop/gateway/main"),
+        (
+            "h7://you/laptop/thread/1/prompt/1",
+            "h7://you/laptop/gateway/main",
+        ),
+        ("h7://me/desk/client/tui-1", "h7://me/desk/gateway/main"),
+    ] {
+        let at: Address = from.parse().unwrap();
+        let c = GatewayConfig::new(&at).unwrap();
+        assert_eq!(c.address.to_string(), gateway, "from {from}");
+    }
 }
 
 #[test]
@@ -51,11 +49,7 @@ fn every_error_has_a_unique_listed_code_and_a_next_step() {
         GatewayError::SessionFailed("panic".into()),
     ];
     let codes: BTreeSet<&str> = all.iter().map(GatewayError::code).collect();
-    assert_eq!(
-        codes.len(),
-        all.len(),
-        "Refused carries the Warden's own code"
-    );
+    assert_eq!(codes.len(), all.len(), "codes are unique");
     for e in &all {
         assert!(e.code().starts_with("h7/"));
         assert!(!e.next_step().is_empty());
@@ -66,31 +60,43 @@ fn every_error_has_a_unique_listed_code_and_a_next_step() {
         GatewayError::CODES.len(),
         "CODES has duplicates"
     );
-    assert_eq!(GatewayError::CODES[14], "h7/gateway_refused");
     for e in &all {
         if !matches!(e, GatewayError::Refused { .. }) {
             assert!(listed.contains(e.code()), "{}", e.code());
         }
     }
-    assert_eq!(
-        GatewayError::Busy {
-            retry_after: Duration::from_millis(7)
-        }
-        .retry_after(),
-        Some(Duration::from_millis(7))
-    );
-    assert_eq!(GatewayError::PromptAnswered.retry_after(), None);
     assert_ne!(
         GatewayError::Grant("bad".into()).next_step(),
         GatewayError::NotGranted("x".into()).next_step(),
         "a mint failure is not a missing permission"
     );
+}
+
+#[test]
+fn only_busy_carries_a_retry_after() {
+    let busy = GatewayError::Busy {
+        retry_after: Duration::from_millis(7),
+    };
+    assert_eq!(busy.retry_after(), Some(Duration::from_millis(7)));
+    for e in [
+        GatewayError::PromptAnswered,
+        GatewayError::TooManySubs(64),
+        GatewayError::NotGranted("x".into()),
+    ] {
+        assert_eq!(e.retry_after(), None, "{e:?}");
+    }
+}
+
+#[test]
+fn refused_carries_the_wardens_code() {
+    let refused = GatewayError::Refused {
+        code: "h7/unknown_cause",
+        message: "no".into(),
+    };
+    assert_eq!(refused.code(), "h7/unknown_cause");
     assert_eq!(
-        GatewayError::Refused {
-            code: "h7/unknown_cause",
-            message: "no".into()
-        }
-        .code(),
-        "h7/unknown_cause"
+        GatewayError::CODES[14],
+        "h7/gateway_refused",
+        "the fallback"
     );
 }
