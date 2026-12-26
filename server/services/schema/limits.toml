@@ -1,0 +1,20 @@
+#:schema ./schema.json
+# Limits sent to clients (spec 10.1: "Limits are sent to clients so they
+# can show 3 waiting"). The limits keeper (Plan 9) appends limits.changed
+# to h7://<owner>/<node>/limits/main; Plan 9's deriver sets the Limits node,
+# which tree.toml declares (node children must be nodes of the same service).
+[service]
+name = "Limits"
+key = "limits"
+version = "1.0.0"
+doc = "The node's tiers, memory budget and what waits."
+
+[types.RateWait]
+doc = "Callers waiting on one rate bucket (account and model)."
+fields = { key = { n = 1, type = "string" }, waiting = { n = 2, type = "u32" } }
+
+[events.changed]
+doc = "The limits keeper's numbers changed (at most once a second)."
+visibility = "replicated"
+log = true
+fields = { hot = { n = 1, type = "u32" }, warm = { n = 2, type = "u32" }, parked = { n = 3, type = "u32" }, hot_mb = { n = 4, type = "u64" }, budget_mb = { n = 5, type = "u64" }, rate = { n = 6, type = "list<RateWait>" }, spawns_waiting = { n = 7, type = "u32" }, helpers_waiting = { n = 8, type = "u32" }, at_ms = { n = 9, type = "time" } }
