@@ -8,6 +8,7 @@ pub mod codes;
 mod event;
 pub mod lenient;
 mod lines;
+mod manifest;
 mod parser;
 pub mod rpc;
 
@@ -17,6 +18,10 @@ pub use catalog::{
 };
 pub use event::*;
 pub use lines::{Line, LineBuffer};
+pub use manifest::{
+    BackendInfo, BackendKind, BackendManifest, Capabilities, EffortWhen, Install, ManifestError,
+    ModeSpec, ModelSpec, SettingField, SettingKind, SubagentSupport, VersionCheck, version_parts,
+};
 pub use parser::{
     Backend, LineHandler, Lines, ParserOptions, StreamParser, TurnGate, opens_turn, replay,
 };
