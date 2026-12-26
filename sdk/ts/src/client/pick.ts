@@ -43,6 +43,9 @@ export type PickResult = { readonly ok: true } | { readonly ok: false; readonly 
 /** The calls a pick needs; the generated CatalogClient fits. */
 export type PickCatalog = Pick<CatalogClient, "select" | "set">
 
+/** The selectors a picker reads its list from; the Catalog fits. */
+export type PickSource = Pick<Catalog, "effortOptions" | "settings" | "models" | "selection">
+
 const modelRows = (models: readonly ModelEntry[]): ListChoice[] =>
   models.map((m) => ({ value: m.address, label: m.label, help: m.help, enabled: m.enabled, ...(m.reason === undefined ? {} : { reason: m.reason }) }))
 
@@ -90,7 +93,7 @@ export class OptionPick {
   }
 
   /** Opens a picker from the catalog; nothing when the catalog has no such option. */
-  static open(catalog: Catalog, target: PickTarget): OptionPick | undefined {
+  static open(catalog: PickSource, target: PickTarget): OptionPick | undefined {
     switch (target.kind) {
       case "option": {
         const option = catalog.effortOptions(target.thread).find((o) => o.id === target.id)
@@ -114,7 +117,7 @@ export class OptionPick {
    * The filter is kept, and the highlight stays on the same value when it is
    * still offered. Nothing when the option is gone (close the picker then).
    */
-  rebuilt(catalog: Catalog): OptionPick | undefined {
+  rebuilt(catalog: PickSource): OptionPick | undefined {
     const fresh = OptionPick.open(catalog, this.target)
     if (!fresh) return undefined
     return new OptionPick(this.target, fresh.over, fresh.title, fresh.reason, fresh.current, fresh.models, this.list.rebuilt(fresh.over))
