@@ -3,6 +3,7 @@
 // The parts it holds have their own modules here (cards, views, agents,
 // keys, lists, forms); `ui/*` draws them and nothing here draws.
 
+import type { CapabilitySet } from "@h7/client"
 import type {
   ChipsMessage,
   ClipboardAnswer,
@@ -14,11 +15,12 @@ import type {
   UiMessage,
   ViewMessage,
 } from "../connection/port"
+import { linkCaps } from "../input/actions"
 import { Burst, type Input } from "../input/burst"
 import { MAX_CLIPBOARD_READ, clipboardImage, clipboardText, cutUtf8, filesIn, fuzzy, imageOf, mention, mentionAt, messageTooBig, pastedPath, readImage } from "../input/attach"
 import { Composer, type Draft, draftText, keptOf, sameDraft, unedited } from "../input/composer"
 import type { Key } from "../input/key"
-import { H7_HELP, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
+import { h7Help, keyReserved, pluginRows, step as keyStep, WHICH_KEY_MS, whichKey as whichKeyRows } from "../input/keymap"
 import type { Agent, ApproveScope, Chat, Chip, Command, Decision, Event, KeyBinding, QueueOp, Queued, SessionInfo, Transition, UiPiece } from "../protocol"
 import { Blends } from "../view/blend"
 import { Animator, FALLBACK_MOTION, type Motion, motionFrom, spinAt } from "../view/motion"
@@ -2464,10 +2466,15 @@ export class App {
     return { keys: chord.keys, next: whichKeyRows(this.bindings, chord.keys) }
   }
 
+  /** The capabilities the server listed, which gate H7's actions in `/help` and the `?` box; see `linkCaps`. */
+  actionCaps(): CapabilitySet {
+    return linkCaps(this.server.caps ?? [])
+  }
+
   /** `/help`: the keys, then the commands grouped by where they come from. */
   help() {
     const lines: Line[] = [[span("Keys", { fg: "accent", bold: true })]]
-    const help = [...H7_HELP, ...pluginRows(this.bindings)]
+    const help = [...h7Help(this.actionCaps()), ...pluginRows(this.bindings)]
     const keyWidth = Math.max(...help.map(([k]) => k.length))
     for (const [keys, what] of help) lines.push([span("  "), span(keys.padEnd(keyWidth + 2)), span(what, { dim: true })])
     for (const group of GROUPS) {

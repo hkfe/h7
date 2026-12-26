@@ -7,8 +7,9 @@ use bytes::Bytes;
 use h7_identity::{KeyKind, Keypair};
 use h7_kernel::{Address, Envelope, Kind};
 use h7_wire::handshake::{
-    FEATURES, HANDSHAKE_ADDR, LocalHello, MAX_VER, MIN_VER, Peer, PeerKind, accept_handshake,
-    check_features, client_version, dial_handshake, pick_version,
+    FEATURES, HANDSHAKE_ADDR, LocalHello, MAX_VER, MIN_VER, Peer, PeerKind, REFUSAL_CODE_MAX,
+    REFUSAL_TEXT_MAX, accept_handshake, check_features, client_version, dial_handshake,
+    pick_version,
 };
 use h7_wire::pb::{self, handshake_msg::Msg};
 use h7_wire::{Conn, Side, WireError};
@@ -422,6 +423,39 @@ async fn against_fake_acceptor(
         decode(&ca.rx.recv().await.unwrap().unwrap())
     };
     tokio::join!(dial_handshake(&mut cd, d, T), fake)
+}
+
+#[tokio::test]
+async fn a_refusal_from_the_peer_cannot_forge_or_flood_the_logs() {
+    let d = local("h7://o/laptop");
+    let (mut cd, mut ca) = Conn::pair(8);
+    let refusal = pb::Refusal {
+        code: format!("h7/x\nINFO forged{}", "c".repeat(200)),
+        detail: format!("line1\r\nline2\u{1b}[31m{}", "d".repeat(1 << 20)),
+        ..Default::default()
+    };
+    let fake = async {
+        let Msg::Hello(_) = decode(&ca.rx.recv().await.unwrap().unwrap()) else {
+            panic!("hello")
+        };
+        ca.tx
+            .send(raw(Msg::Refusal(refusal), "h7://o/desk"))
+            .await
+            .unwrap();
+    };
+    let (pd, ()) = tokio::join!(dial_handshake(&mut cd, &d, T), fake);
+    let (code, detail) = match pd {
+        Err(WireError::Refused { code, detail }) => (code, detail),
+        other => panic!("expected a plain refusal, got {other:?}"),
+    };
+    for text in [&code, &detail] {
+        assert!(!text.chars().any(char::is_control), "{text:?}");
+    }
+    assert!(code.starts_with("h7/x INFO forged"), "{code:?}");
+    assert_eq!(code.chars().count(), REFUSAL_CODE_MAX + 3);
+    assert!(detail.starts_with("line1  line2 [31m"), "{detail:?}");
+    assert_eq!(detail.chars().count(), REFUSAL_TEXT_MAX + 3);
+    assert!(detail.ends_with("..."));
 }
 
 fn hand_welcome(k: &Keypair, node: &str) -> pb::Welcome {
