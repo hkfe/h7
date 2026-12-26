@@ -85,15 +85,23 @@ pub enum Effort {
 }
 
 impl Effort {
+    /// The effort named `name`, as the API spells it. The SDK's
+    /// `EffortLevel` decides which names exist: a name this SDK does not
+    /// know is `None`, since it could not be sent.
     pub fn parse(name: &str) -> Option<Effort> {
-        Some(match name {
-            "low" => Effort::Low,
-            "medium" => Effort::Medium,
-            "high" => Effort::High,
-            "xhigh" => Effort::XHigh,
-            "max" => Effort::Max,
+        Some(match EffortLevel::try_from(name).ok()? {
+            EffortLevel::Low => Effort::Low,
+            EffortLevel::Medium => Effort::Medium,
+            EffortLevel::High => Effort::High,
+            EffortLevel::XHigh => Effort::XHigh,
+            EffortLevel::Max => Effort::Max,
             _ => return None,
         })
+    }
+
+    /// The SDK's level for this effort.
+    pub fn level(self) -> EffortLevel {
+        effort(self)
     }
 }
 
