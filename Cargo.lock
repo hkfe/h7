@@ -1604,6 +1604,7 @@ dependencies = [
 name = "h7-backend-runtime"
 version = "0.5.0"
 dependencies = [
+ "blake3",
  "governor",
  "h7-backend-contract",
  "h7-errors",
@@ -1884,6 +1885,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-placement"
+version = "0.5.0"
+dependencies = [
+ "h7-errors",
+ "h7-kernel",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-plugins-host"
 version = "0.5.0"
 dependencies = [
@@ -2099,7 +2111,10 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "h7-kernel",
+ "h7-statetree",
  "h7-store",
+ "h7-test-support",
+ "proptest",
  "prost",
  "tempfile",
  "thiserror",

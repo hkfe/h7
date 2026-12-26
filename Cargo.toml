@@ -17,6 +17,7 @@ members = [
     "server/gateway",
     "server/identity",
     "server/kernel",
+    "server/placement",
     "server/lints",
     "server/plugins/runtime",
     "server/plugins/host",
