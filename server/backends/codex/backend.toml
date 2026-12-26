@@ -24,7 +24,8 @@ mode_live = true
 model_live = true
 questions = true
 effort = "per-turn"
-efforts = ["none", "minimal", "low", "medium", "high", "xhigh"]
+# No efforts list: each model in the live catalog (model/list) carries its
+# own effort option, from supportedReasoningEfforts (client parity).
 
 [[modes]]
 id = "default"
@@ -60,8 +61,8 @@ hint = "Install the Codex CLI: npm install -g @openai/codex"
 
 # Plan 6B: send this only when the user set it. Otherwise send the live
 # model's own default effort (model/list defaultReasoningEffort), as 0.5 did.
+# The choices come from that model's supportedReasoningEfforts, never from
+# a list here, so this is a free string with no default.
 [settings.effort]
-type = "enum"
-description = "Reasoning effort for each turn"
-choices = ["none", "minimal", "low", "medium", "high", "xhigh"]
-default = "medium"
+type = "string"
+description = "Reasoning effort for each turn (one of the model's efforts)"
