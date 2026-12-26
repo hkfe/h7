@@ -198,25 +198,27 @@ impl Index {
     /// that finds nothing new keeps every `updated_ms`. A stored row this
     /// version cannot read is overwritten.
     pub fn refill_heads(&self, rows: &[ThreadRow]) -> Result<(), StoreError> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let tx = self.db.begin_write().map_err(ix)?;
-        {
-            let mut t = tx.open_table(THREADS).map_err(ix)?;
-            for r in rows {
-                let known = match t.get(r.address.as_str()).map_err(ix)? {
-                    Some(v) => decode_row(&r.address, v.value())
-                        .is_ok_and(|known| known.head_seq >= r.head_seq),
-                    None => false,
-                };
-                if !known {
-                    t.insert(r.address.as_str(), encode_row(r).as_slice())
-                        .map_err(ix)?;
+        guarded(|| {
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let tx = self.db.begin_write().map_err(ix)?;
+            {
+                let mut t = tx.open_table(THREADS).map_err(ix)?;
+                for r in rows {
+                    let known = match t.get(r.address.as_str()).map_err(ix)? {
+                        Some(v) => decode_row(&r.address, v.value())
+                            .is_ok_and(|known| known.head_seq >= r.head_seq),
+                        None => false,
+                    };
+                    if !known {
+                        t.insert(r.address.as_str(), encode_row(r).as_slice())
+                            .map_err(ix)?;
+                    }
                 }
             }
-        }
-        tx.commit().map_err(ix)
+            tx.commit().map_err(ix)
+        })
     }
 
     /// True when the last run ended with a clean `Store::close` (every head
