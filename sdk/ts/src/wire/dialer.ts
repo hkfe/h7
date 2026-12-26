@@ -6,7 +6,7 @@
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import type { Envelope } from "../envelope.js"
-import { asH7, H7Error } from "../errors.js"
+import { asH7, H7Error, serverText } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
 import { DEFAULT_WIRE, type WireConfig } from "./config.js"
@@ -58,9 +58,7 @@ export const FATAL_CODES: ReadonlySet<string> = new Set([
  */
 export function refusalText(error: Pick<H7Error, "code" | "message" | "next">): string | undefined {
   if (!FATAL_CODES.has(error.code)) return undefined
-  const next = error.next.trim()
-  if (!next || error.message.trimEnd().endsWith(next)) return error.message
-  return `${error.message}\n${error.next}`
+  return serverText(error)
 }
 
 export class Dialer {
