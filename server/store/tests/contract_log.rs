@@ -187,7 +187,7 @@ async fn the_sync_hook_gets_the_new_durable_heads<H: LogHarness>() {
         seq: 2,
         hash: ha[1],
     };
-    assert_eq!(*seen.lock().unwrap(), [head_a.clone()]);
+    assert_eq!(*seen.lock().unwrap(), std::slice::from_ref(&head_a));
 
     // Nothing new: no call.
     h.logs().flush(&a).await.unwrap();
