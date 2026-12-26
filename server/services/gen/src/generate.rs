@@ -127,15 +127,55 @@ fn walk(dir: &Path, rel: &str) -> Result<Vec<String>, GenError> {
     Ok(found)
 }
 
-fn write(path: &Path, text: &str) -> Result<(), GenError> {
+/// Writes `text` to `path` through a temporary file in the same folder and a
+/// rename, so neither a concurrent reader (`--check`, an IDE, `include!`) nor
+/// a crash ever sees a half-written file. That matters most for
+/// `fields.lock`: cut off at a line break it still parses, and the numbers it
+/// lost would be handed out again. An existing file keeps its permissions.
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), GenError> {
+    use std::io::Write as _;
     let io = |source| GenError::Io {
         path: path.display().to_string(),
         source,
     };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io)?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent).map_err(io)?;
+    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".h7-gen-")
+        .tempfile_in(parent)
+        .map_err(io)?;
+    tmp.write_all(text.as_bytes()).map_err(io)?;
+    match perms {
+        Some(p) => tmp.as_file().set_permissions(p).map_err(io)?,
+        None => default_permissions(tmp.as_file()).map_err(io)?,
     }
-    std::fs::write(path, text).map_err(io)
+    tmp.as_file().sync_all().map_err(io)?;
+    // `std::fs::rename`, not `persist`: on Windows it uses POSIX rename
+    // semantics, so it replaces a file another process has open for reading
+    // (`MoveFileEx`, which `persist` uses, fails with "Access is denied").
+    // Dropping the path on failure removes the temporary file.
+    let tmp = tmp.into_temp_path();
+    std::fs::rename(&tmp, path).map_err(io)?;
+    // Renamed away: nothing is left to delete.
+    let _ = tmp.keep();
+    Ok(())
+}
+
+/// A new file is `rw-r--r--` like one `std::fs::write` makes under the usual
+/// umask, not the temporary file's private `rw-------`.
+#[cfg(unix)]
+fn default_permissions(f: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    f.set_permissions(std::fs::Permissions::from_mode(0o644))
+}
+
+#[cfg(not(unix))]
+fn default_permissions(_f: &std::fs::File) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Renders an error for the terminal: `error[<code>]: <message>`, then
@@ -153,17 +193,47 @@ pub fn render_error(e: &GenError) -> String {
     s
 }
 
-/// The value after `flag`; a missing value or another flag is an error.
-fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<PathBuf, String> {
-    match args.next() {
-        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
-        _ => Err(format!("`{flag}` needs a value\n{USAGE}")),
+/// Why the CLI arguments do not parse. Its text is the message to print;
+/// every variant ends with (or is) the usage line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArgsError {
+    /// `--help`, or a required flag is missing.
+    Usage,
+    NeedsValue(&'static str),
+    UnknownArgument(String),
+    WriteLockAndCheck,
+}
+
+impl std::fmt::Display for ArgsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Usage => return f.write_str(USAGE),
+            Self::NeedsValue(flag) => write!(f, "`{flag}` needs a value")?,
+            Self::UnknownArgument(arg) => write!(f, "unknown argument `{arg}`")?,
+            Self::WriteLockAndCheck => {
+                f.write_str("`--write-lock` and `--check` cannot be combined")?;
+            }
+        }
+        write!(f, "\n{USAGE}")
     }
 }
 
-/// Parses the CLI arguments (without the program name). The error is the
-/// message to print.
-pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, String> {
+impl std::error::Error for ArgsError {}
+
+/// The value after `flag`; a missing value or another flag is an error.
+fn value(
+    args: &mut impl Iterator<Item = String>,
+    flag: &'static str,
+) -> Result<PathBuf, ArgsError> {
+    match args.next() {
+        Some(v) if !v.starts_with("--") => Ok(PathBuf::from(v)),
+        _ => Err(ArgsError::NeedsValue(flag)),
+    }
+}
+
+/// Parses the CLI arguments (without the program name). The error's text
+/// is the message to print.
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, ArgsError> {
     let (mut schema, mut lock, mut out) = (None, None, None);
     let (mut write_lock, mut check, mut luau) = (false, false, true);
     let mut args = args.into_iter();
@@ -175,19 +245,17 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Options, Str
             "--write-lock" => write_lock = true,
             "--check" => check = true,
             "--no-luau" => luau = false,
-            "-h" | "--help" => return Err(USAGE.to_string()),
-            other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
+            "-h" | "--help" => return Err(ArgsError::Usage),
+            other => return Err(ArgsError::UnknownArgument(other.to_string())),
         }
     }
     if write_lock && check {
-        return Err(format!(
-            "`--write-lock` and `--check` cannot be combined\n{USAGE}"
-        ));
+        return Err(ArgsError::WriteLockAndCheck);
     }
     Ok(Options {
-        schema: schema.ok_or_else(|| USAGE.to_string())?,
-        lock: lock.ok_or_else(|| USAGE.to_string())?,
-        out: out.ok_or_else(|| USAGE.to_string())?,
+        schema: schema.ok_or(ArgsError::Usage)?,
+        lock: lock.ok_or(ArgsError::Usage)?,
+        out: out.ok_or(ArgsError::Usage)?,
         write_lock,
         check,
         rust: RustOptions { luau },
