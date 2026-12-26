@@ -361,7 +361,12 @@ fn copies_refuse_functions_cycles_and_depth() {
         .load("local t = {} local c = t for i = 1, 40 do c.x = {} c = c.x end return t")
         .eval()
         .unwrap();
-    assert!(exports::copy_of(&deep).unwrap_err().contains("deep"));
+    assert!(
+        exports::copy_of(&deep)
+            .unwrap_err()
+            .to_string()
+            .contains("deep")
+    );
     let cyc: mlua::Value = lua.load("local t = {} t.self = t return t").eval().unwrap();
     assert!(exports::copy_of(&cyc).is_err());
 }

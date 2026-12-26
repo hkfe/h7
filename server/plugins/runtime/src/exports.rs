@@ -425,14 +425,47 @@ fn begin(lua: &Lua, id: CallId, function: &str, args: &str, depth: u32) -> mlua:
     )
 }
 
+/// Why a value cannot be copied between plugins.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum CopyError {
+    #[error("more than {} values, too many to copy", COPY_ITEMS)]
+    TooMany,
+    #[error("more than {} bytes of text, too much to copy", COPY_BYTES)]
+    TooLong,
+    #[error("tables nested more than {} deep", COPY_DEPTH)]
+    TooDeep,
+    #[error("a number that is not finite")]
+    NotFinite,
+    #[error("a string that is not UTF-8")]
+    NotUtf8,
+    #[error("a key that is not UTF-8")]
+    KeyNotUtf8,
+    #[error("a table that holds itself, which cannot be copied")]
+    HoldsItself,
+    #[error("a function, which cannot be passed")]
+    Function,
+    #[error("a live value, which cannot pass between plugins")]
+    Live,
+    #[error("a {0}, which cannot be passed")]
+    Kind(&'static str),
+    #[error("a {0} key, which cannot be copied")]
+    Key(&'static str),
+    #[error("a table with both list items and named keys")]
+    Mixed,
+    #[error("a list with holes")]
+    Holes,
+    #[error("a table that could not be read: {0}")]
+    Read(#[from] mlua::Error),
+}
+
 /// A deep copy of `value` as JSON data, or why it cannot be copied.
-pub fn copy_of(value: &Value) -> Result<serde_json::Value, String> {
+pub fn copy_of(value: &Value) -> Result<serde_json::Value, CopyError> {
     copy_with(value, &mut Size::default())
 }
 
 /// [`copy_of`], counting into `size`, so that several values copied for
 /// one Export or one call share the limits.
-fn copy_with(value: &Value, size: &mut Size) -> Result<serde_json::Value, String> {
+fn copy_with(value: &Value, size: &mut Size) -> Result<serde_json::Value, CopyError> {
     copy(value, &mut Vec::new(), size)
 }
 
@@ -444,12 +477,10 @@ struct Size {
 }
 
 impl Size {
-    fn text(&mut self, text: &str) -> Result<(), String> {
+    fn text(&mut self, text: &str) -> Result<(), CopyError> {
         self.bytes += text.len();
         if self.bytes > COPY_BYTES {
-            return Err(format!(
-                "more than {COPY_BYTES} bytes of text, too much to copy"
-            ));
+            return Err(CopyError::TooLong);
         }
         Ok(())
     }
@@ -459,10 +490,10 @@ fn copy(
     value: &Value,
     path: &mut Vec<usize>,
     size: &mut Size,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, CopyError> {
     size.items += 1;
     if size.items > COPY_ITEMS {
-        return Err(format!("more than {COPY_ITEMS} values, too many to copy"));
+        return Err(CopyError::TooMany);
     }
     Ok(match value {
         Value::Nil => serde_json::Value::Null,
@@ -470,32 +501,30 @@ fn copy(
         Value::Integer(n) => serde_json::Value::from(*n),
         Value::Number(n) => serde_json::Number::from_f64(*n)
             .map(serde_json::Value::Number)
-            .ok_or("a number that is not finite")?,
+            .ok_or(CopyError::NotFinite)?,
         Value::String(text) => match text.to_str() {
             Ok(text) => {
                 size.text(&text)?;
                 serde_json::Value::String(text.to_string())
             }
-            Err(_) => return Err("a string that is not UTF-8".into()),
+            Err(_) => return Err(CopyError::NotUtf8),
         },
         Value::Table(table) => {
             let here = table.to_pointer() as usize;
             if path.contains(&here) {
-                return Err("a table that holds itself, which cannot be copied".into());
+                return Err(CopyError::HoldsItself);
             }
             if path.len() >= COPY_DEPTH {
-                return Err(format!("tables nested more than {COPY_DEPTH} deep"));
+                return Err(CopyError::TooDeep);
             }
             path.push(here);
             let out = copy_table(table, path, size);
             path.pop();
             out?
         }
-        Value::Function(_) => return Err("a function, which cannot be passed".into()),
-        Value::UserData(data) if data.is::<ReadValue>() => {
-            return Err("a live value, which cannot pass between plugins".into());
-        }
-        other => return Err(format!("a {}, which cannot be passed", other.type_name())),
+        Value::Function(_) => return Err(CopyError::Function),
+        Value::UserData(data) if data.is::<ReadValue>() => return Err(CopyError::Live),
+        other => return Err(CopyError::Kind(other.type_name())),
     })
 }
 
@@ -505,11 +534,11 @@ fn copy_table(
     table: &Table,
     path: &mut Vec<usize>,
     size: &mut Size,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, CopyError> {
     let mut named = serde_json::Map::new();
     let mut listed: Vec<(usize, serde_json::Value)> = Vec::new();
     for pair in table.pairs::<Value, Value>() {
-        let (key, value) = pair.map_err(|err| err.to_string())?;
+        let (key, value) = pair?;
         let index = match key {
             Value::Integer(n) => usize::try_from(n).ok(),
             Value::Number(n) if n.fract() == 0.0 && n >= 1.0 && n <= u32::MAX as f64 => {
@@ -517,7 +546,7 @@ fn copy_table(
             }
             Value::String(text) => {
                 let Ok(text) = text.to_str() else {
-                    return Err("a key that is not UTF-8".into());
+                    return Err(CopyError::KeyNotUtf8);
                 };
                 size.text(&text)?;
                 named.insert(text.to_string(), copy(&value, path, size)?);
@@ -527,14 +556,14 @@ fn copy_table(
         };
         match index {
             Some(index) if index >= 1 => listed.push((index, copy(&value, path, size)?)),
-            _ => return Err(format!("a {} key, which cannot be copied", key.type_name())),
+            _ => return Err(CopyError::Key(key.type_name())),
         }
     }
     if listed.is_empty() {
         return Ok(serde_json::Value::Object(named));
     }
     if !named.is_empty() {
-        return Err("a table with both list items and named keys".into());
+        return Err(CopyError::Mixed);
     }
     listed.sort_by_key(|(index, _)| *index);
     if listed
@@ -542,7 +571,7 @@ fn copy_table(
         .enumerate()
         .any(|(at, (index, _))| *index != at + 1)
     {
-        return Err("a list with holes".into());
+        return Err(CopyError::Holes);
     }
     Ok(serde_json::Value::Array(
         listed.into_iter().map(|(_, value)| value).collect(),

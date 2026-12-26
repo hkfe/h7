@@ -15,7 +15,7 @@ declare extern type H7 with
 	function GetService(self, name: "Tasks"): Tasks
 	function GetService(self, name: "Plugins"): Plugins
 	-- GENERATED: the h7:GetService overloads of Plan 5's luau/Global.d.luau
-	-- (none yet beyond the ones above)
+	function GetService(self, name: "Catalog"): Catalog
 
 	--- A scope that lives as long as the plugin: plugin-wide reactive state.
 	--- @since 2.0
