@@ -122,8 +122,8 @@ help = { n = 2, type = "string", visibility = "replicated", doc = "One line on t
 options = { n = 3, type = "list<Option>", visibility = "replicated", doc = "Its options, such as effort, mode and permission mode. Option.value is unset here: a thread's current value lives only in Selection.options, and default is what applies when the thread sets none." }
 default = { n = 4, type = "bool", visibility = "replicated", doc = "Whether it is the provider's default model." }
 order = { n = 5, type = "u32", visibility = "replicated", doc = "Display position among the provider's models, lowest first." }
-hidden = { n = 6, type = "bool", visibility = "replicated", doc = "Whether the provider hides it from pickers." }
-images = { n = 7, type = "bool", visibility = "replicated", doc = "Whether it accepts images." }
+hidden = { n = 6, type = "bool?", visibility = "replicated", doc = "Set to true when the provider hides it from pickers; unset means shown." }
+images = { n = 7, type = "bool?", visibility = "replicated", doc = "Whether it accepts images, when the provider says." }
 context_window = { n = 8, type = "u32?", visibility = "replicated", doc = "Its context window in tokens, when the provider says." }
 
 [nodes.Selection]
