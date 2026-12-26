@@ -70,6 +70,8 @@ struct Load {
     flush_p50: Duration,
     flush_p99: Duration,
     /// The most entries thread 0 was ahead of its durable head (one every ~5 ms).
+    /// `head` and `durable_head` are read one after the other, so a sample can
+    /// over-read by an entry or two.
     lag_max: u64,
 }
 
@@ -181,6 +183,32 @@ async fn group_commit_syncs_per_window_is_o1() {
         ms(slowest),
         ms(WINDOW)
     );
+    // A counter that never moves, or a syncer that stalls, gives 0 per window
+    // at every N and would pass the ratio too. With an append every 5 ms and
+    // fsync faster than the window, a healthy syncer makes about one pass per
+    // window at N=1 and keeps thread 0 within about one window of durable.
+    for l in &rows {
+        assert!(
+            l.syncs > 0,
+            "not a measurement: no syncs counted at N={}",
+            l.busy
+        );
+    }
+    let base = &rows[0];
+    assert!(
+        base.per_window >= 0.5,
+        "not a measurement: N=1 made {:.2} syncs per window, a running syncer makes about 1 (flush p50 {:.3}ms)",
+        base.per_window,
+        ms(base.flush_p50)
+    );
+    // Spec: a thread is synced at most one window after an append. Allow
+    // three windows of entries (one every ~5 ms) for scheduling slack.
+    let lag_limit = (3 * WINDOW.as_millis() / 5) as u64;
+    assert!(
+        base.lag_max <= lag_limit,
+        "syncer fell behind at N=1: thread 0 ran {} entries ahead of durable (limit {lag_limit})",
+        base.lag_max
+    );
     let one = rows[0].per_window;
     let hundred = rows[3].per_window;
     let limit = f64::max(4.0, 2.0 * one);
@@ -191,20 +219,31 @@ async fn group_commit_syncs_per_window_is_o1() {
     );
 }
 
-/// Spec 1.2: waking a parked thread with a 100,000-entry log costs under
-/// 50 ms at p99, because the load starts at the last checkpoint.
-#[ignore = "measured; devbox release"]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wake_p99_with_100k_entry_log() {
-    const ENTRIES: u64 = 100_000;
-    const WAKES: usize = 200;
+struct Wakes {
+    entries: u64,
+    file_len: u64,
+    fill: Duration,
+    open: Duration,
+    first: Duration,
+    p50: Duration,
+    p99: Duration,
+    max: Duration,
+    /// Wakes that loaded from a checkpoint, out of `WAKES`.
+    cold_loads: u64,
+}
+
+const WAKES: usize = 200;
+
+/// Fills one thread with `entries` (flush every 1000), reopens the store,
+/// then times `head()` right after `evict` `WAKES` times.
+async fn measure_wakes(entries: u64) -> Wakes {
     let dir = tempfile::tempdir().unwrap();
     let t = thread(1);
     let fill = Instant::now();
     let head = {
         let s = LogStore::open(dir.path(), opts()).unwrap();
         let mut head = (0, Hash::default());
-        for i in 1..=ENTRIES {
+        for i in 1..=entries {
             head = append(&s, &t, i).await;
             assert_eq!(head.0, i);
             if i % 1000 == 0 {
@@ -215,23 +254,20 @@ async fn wake_p99_with_100k_entry_log() {
         assert_eq!(s.durable_head(&t).await.unwrap(), head);
         head
     };
+    let fill = fill.elapsed();
     let file_len = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap())
         .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
         .map(|e| e.metadata().unwrap().len())
         .sum::<u64>();
-    println!(
-        "wake: filled {ENTRIES} entries ({file_len} bytes) in {:.1}ms",
-        ms(fill.elapsed())
-    );
 
     let opened = Instant::now();
     let s = LogStore::open(dir.path(), opts()).unwrap();
-    println!("wake: open {:.3}ms", ms(opened.elapsed()));
+    let open = opened.elapsed();
     let first = Instant::now();
     assert_eq!(s.head(&t).await.unwrap(), head);
-    println!("wake: first head after open {:.3}ms", ms(first.elapsed()));
+    let first = first.elapsed();
 
     let loads = s.checkpoint_loads();
     let mut wake = Vec::with_capacity(WAKES);
@@ -242,21 +278,70 @@ async fn wake_p99_with_100k_entry_log() {
         wake.push(at.elapsed());
         assert_eq!(got, head);
     }
-    let cold_loads = s.checkpoint_loads() - loads;
-    let p50 = quantile(&mut wake, 0.50);
-    let p99 = quantile(&mut wake, 0.99);
-    let max = quantile(&mut wake, 1.0);
-    println!(
-        "wake: head() after evict x{WAKES}: p50={:.3}ms p99={:.3}ms max={:.3}ms checkpoint_loads={}",
-        ms(p50),
-        ms(p99),
-        ms(max),
-        s.checkpoint_loads()
+    Wakes {
+        entries,
+        file_len,
+        fill,
+        open,
+        first,
+        p50: quantile(&mut wake, 0.50),
+        p99: quantile(&mut wake, 0.99),
+        max: quantile(&mut wake, 1.0),
+        cold_loads: s.checkpoint_loads() - loads,
+    }
+}
+
+/// Spec 1.2: waking a parked thread with a 100,000-entry log costs under
+/// 50 ms at p99, because the load starts at the last checkpoint.
+///
+/// "Cold" means cold in memory only: the thread is evicted, but the log
+/// stays in the OS page cache, so no wake here reads the disk. Dropping
+/// the page cache needs root, so a disk-cold wake is out of scope.
+#[ignore = "measured; devbox release"]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wake_p99_with_100k_entry_log() {
+    let small = measure_wakes(10_000).await;
+    let big = measure_wakes(100_000).await;
+    for w in [&small, &big] {
+        println!(
+            "wake: {} entries ({} bytes) filled in {:.1}ms, open {:.3}ms, first head {:.3}ms",
+            w.entries,
+            w.file_len,
+            ms(w.fill),
+            ms(w.open),
+            ms(w.first)
+        );
+        println!(
+            "wake: {} entries, head() after evict x{WAKES}: p50={:.3}ms p99={:.3}ms max={:.3}ms checkpoint_loads={}",
+            w.entries,
+            ms(w.p50),
+            ms(w.p99),
+            ms(w.max),
+            w.cold_loads
+        );
+        // A wake that ignores the checkpoint sidecar (a full scan) is
+        // caught here whatever the timing.
+        assert!(
+            w.cold_loads >= WAKES as u64,
+            "{} entries: {} of {WAKES} wakes started at a checkpoint",
+            w.entries,
+            w.cold_loads
+        );
+    }
+    // A wake that starts at an old checkpoint still counts as a checkpoint
+    // load, but its scan grows with the log: 10x the entries gives about 10x
+    // the median. A load from the last checkpoint is flat in log length.
+    let flat = 3 * small.p50 + Duration::from_millis(1);
+    assert!(
+        big.p50 <= flat,
+        "wake grows with log length: p50 {:.3}ms at 100k vs {:.3}ms at 10k (limit {:.3}ms)",
+        ms(big.p50),
+        ms(small.p50),
+        ms(flat)
     );
     assert!(
-        cold_loads >= WAKES as u64,
-        "{cold_loads} of {WAKES} wakes started at a checkpoint"
+        big.p99 < Duration::from_millis(50),
+        "wake p99 {:.3}ms",
+        ms(big.p99)
     );
-    assert!(s.checkpoint_loads() >= WAKES as u64);
-    assert!(p99 < Duration::from_millis(50), "wake p99 {:.3}ms", ms(p99));
 }
