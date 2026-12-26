@@ -13,7 +13,7 @@ points at the separate workspace under `devtools/`.
 
 ```
 cargo test -p h7-fuzz-targets --test seeds
-cargo test -p h7-fuzz-targets --test seeds_backends -- --include-ignored
+cargo test -p h7-fuzz-targets --test seeds_backends -- --ignored
 cargo +nightly fuzz run <target> devtools/fuzz/seeds/<target> --fuzz-dir devtools/fuzz
 ```
 
@@ -29,10 +29,11 @@ not depend on the split, that turns start and end in pairs, that
 subagent events follow their spawn, that every warning or error has a
 `h7_backend_contract::codes` code and that each bad or oversized line
 gives exactly one `h7/backend_bad_line` warning.
-Their seeds (`tests/seeds_backends.rs`) are `#[ignore = "nightly"]`:
-the backends' own tests cover the same streams in the PR gate, so only
-the nightly fuzz job, or a local run with `--include-ignored`, writes
-them.
+Their seeds (`tests/seeds_backends.rs`) are `#[ignore = "nightly"]`,
+so a plain `cargo test` skips them: write them with the `-- --ignored`
+command above. `--test regressions` does not replay saved reproducers
+for these two targets; replay one by running the fuzzer over its folder
+only: `cargo +nightly fuzz run codex_lines devtools/fuzz/regressions/codex_lines --fuzz-dir devtools/fuzz -- -runs=0`.
 
 The `trace_*` targets (`trace_tree_root`, `trace_cause_spans`,
 `trace_rotating_log`, `trace_rotating_log_faults`) include

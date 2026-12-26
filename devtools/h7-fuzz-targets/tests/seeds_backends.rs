@@ -1,11 +1,12 @@
 //! Seed corpora for the 0.6 backend line parser targets (`codex_lines`,
 //! `acp_lines`), built from the backends' recorded fixtures.
 //!
-//! Nightly only: the stream rules these inputs exercise are the backends'
-//! own layer-1 tests (the Backend contract suite and `tests/parse.rs` in
-//! each backend). The nightly fuzz job runs this file with
-//! `--include-ignored` to write `devtools/fuzz/seeds/<target>` before
-//! fuzzing.
+//! Nightly only (`#[ignore = "nightly"]`): each test writes
+//! `devtools/fuzz/seeds/<target>` and replays every input through the
+//! target. Run them with
+//! `cargo test -p h7-fuzz-targets --test seeds_backends -- --ignored`;
+//! the nightly fuzz job must do so before it fuzzes these targets, or
+//! they start from an empty seed folder.
 
 use std::fs;
 use std::io;
