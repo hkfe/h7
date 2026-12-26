@@ -2,3 +2,5 @@
 export * from "./transport.js";
 export * from "./errors.js";
 export * as catalog from "./catalog.js";
+export * as plugin from "./plugin.js";
+export * as plugins from "./plugins.js";

@@ -9,6 +9,10 @@ export const ERRORS = {
   "h7/catalog_unknown_option": { message: "no option {id}", next: "pick one the client lists" },
   "h7/denied": { message: "the grant does not allow this call", next: "ask for a grant with the facts the docs list for it" },
   "h7/internal": { message: "the server failed", next: "see /log; the failure also shows as a coded notice" },
+  "h7/plugin_declined": { message: "installing {name} was declined", next: "run it again and accept the prompt" },
+  "h7/plugin_install": { message: "cannot install {name}: {why}", next: "check the name and your connection, then try again" },
+  "h7/plugin_stopped": { message: "{name} is stopped", next: "it restarts by itself, or /plugin reload revives it now" },
+  "h7/plugin_unknown": { message: "no plugin is named {name}", next: "/plugin list shows the plugins" },
   "h7/unknown_method": { message: "the service has no such method", next: "update the client, or check the method name" },
 } as const;
 
