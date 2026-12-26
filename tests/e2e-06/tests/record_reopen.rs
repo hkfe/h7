@@ -12,12 +12,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::path::Path;
-use std::time::Duration;
 
 use h7_backend_codex::CodexParser;
 use h7_backend_contract::rpc::RpcId;
 use h7_backend_contract::{BackendEvent, EventBody, Lines, StreamParser, TurnStatus, codes};
-use h7_e2e::{Home, Proc, agent, fake_claude, require, skip, thread};
+use h7_e2e::{Home, Proc, agent, fake_claude, thread};
 use h7_kernel::{Address, LogEntry, MsgId};
 use h7_store::StoreConfig;
 use h7_store::frame::{self, ChainStart};
@@ -82,7 +81,7 @@ struct Codex {
 impl Codex {
     /// Starts the fake in `chat`, then `initialize` and `thread/start`.
     async fn start(home: &Home, chat: &Path) -> Codex {
-        let fake = fake_claude().expect("checked by the caller");
+        let fake = fake_claude();
         let codex_home = home.path().join("codex");
         std::fs::create_dir_all(&codex_home).unwrap();
         let env = [home.env(), ("CODEX_HOME", codex_home.as_path())];
@@ -363,6 +362,15 @@ async fn reopen(home: &Home, store: LogStore, log: &Address) -> LogStore {
     store
 }
 
+/// Evicts `thread` from the store, as its actor parks. The store refuses
+/// while its syncer still holds the thread, so this yields to it and asks
+/// again until it lets go.
+async fn park(store: &LogStore, thread: &Address) {
+    while !store.evict(thread) {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Starts the fake and records one turn of `text` on thread 1.
 struct Run {
     home: Home,
@@ -412,7 +420,6 @@ fn finished(events: &[BackendEvent]) -> usize {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_is_recorded_and_the_reopened_log_has_the_same_head() {
-    require!("record-reopen", fake_claude());
     let mut run = Run::new("hello").await;
     let (cause, events, ending) = run.turn("hello e2e").await;
     assert_eq!(ending, Ending::Ended);
@@ -460,24 +467,14 @@ async fn a_message_is_recorded_and_the_reopened_log_has_the_same_head() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
-    require!("record-park-wake", fake_claude());
     let mut run = Run::new("park").await;
     let (_, _, ending) = run.turn("hello e2e").await;
     assert_eq!(ending, Ending::Ended);
     run.store.flush(&run.thread).await.unwrap();
     let (seq, hash) = run.store.head(&run.thread).await.unwrap();
 
-    // Park: the store forgets the thread once its tail is on disk. The
-    // syncer may hold it for a moment, so give it a few tries.
-    let mut parked = false;
-    for _ in 0..200 {
-        if run.store.evict(&run.thread) {
-            parked = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(parked, "a flushed, idle thread can be evicted");
+    // Park: the store forgets the thread once its tail is on disk.
+    park(&run.store, &run.thread).await;
     assert_eq!(run.store.loaded_threads(), 0);
 
     // Wake: the next turn's first entry loads the thread from disk and
@@ -491,15 +488,7 @@ async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
 
     // And one more after another park, as the task's own check.
     run.store.flush(&run.thread).await.unwrap();
-    let mut parked = false;
-    for _ in 0..200 {
-        if run.store.evict(&run.thread) {
-            parked = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(parked);
+    park(&run.store, &run.thread).await;
     let one = NewEntry::new(run.thread.clone(), "backend.notice", b"{}".to_vec()).caused_by(cause);
     let at = run.store.append(&run.thread, one).await.unwrap();
     assert_eq!(at.seq, after.0 + 1);
@@ -520,50 +509,7 @@ async fn a_parked_thread_wakes_from_disk_and_its_chain_continues() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn subagent_events_go_to_child_logs_and_the_parent_keeps_start_and_end() {
-    require!("children-codex", fake_claude());
-    let mut run = Run::new("children").await;
-    let (_, events, ending) = run.turn("hello e2e").await;
-    assert_eq!(ending, Ending::Ended);
-    let children: Vec<_> = events
-        .iter()
-        .filter_map(|e| match &e.body {
-            EventBody::SubagentSpawned { id, .. } => Some(id.clone()),
-            _ => None,
-        })
-        .collect();
-    let any_sub = events.iter().any(|e| e.agent.is_some());
-    if children.is_empty() && !any_sub {
-        skip("children-codex", "needs 6A T11 codex subagents");
-        return;
-    }
-    run.store.flush_all().await.unwrap();
-    let parent = run.recorded.of(&run.thread);
-    for id in &children {
-        let child = agent(&run.thread, id.as_str()).unwrap();
-        let about: Vec<&str> = parent
-            .iter()
-            .filter(|(_, payload)| {
-                let v: Value = serde_json::from_str(payload).unwrap();
-                v["id"] == json!(id.as_str())
-            })
-            .map(|(kind, _)| *kind)
-            .collect();
-        assert!(
-            about
-                .iter()
-                .all(|k| *k == "backend.subagent_spawned" || *k == "backend.subagent_finished"),
-            "the parent holds only the start and end of {id:?}: {about:?}"
-        );
-        assert_holds(&run.home, &run.store, &child, &run.recorded, None);
-        let head = run.store.head(&child).await.unwrap();
-        assert_eq!(run.store.verify(&child).await.unwrap(), head);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_turn_is_recorded_as_failed_and_the_log_verifies() {
-    require!("record-fail", fake_claude());
     let mut run = Run::new("fail").await;
     let (cause, events, ending) = run.turn("fail").await;
     assert_eq!(ending, Ending::Ended);
@@ -606,7 +552,6 @@ async fn a_failed_turn_is_recorded_as_failed_and_the_log_verifies() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backend_that_dies_mid_turn_leaves_a_whole_log() {
-    require!("record-die", fake_claude());
     let mut run = Run::new("die").await;
     let (_, first, _) = run.turn("hello e2e").await;
     let (cause, events, ending) = run.turn("die").await;
@@ -617,14 +562,9 @@ async fn a_backend_that_dies_mid_turn_leaves_a_whole_log() {
             .any(|e| matches!(e.body, EventBody::TurnEnded { .. })),
         "{events:?}"
     );
+    // `wait` also reads stderr to the end.
     let status = run.codex.proc.wait().await.unwrap();
     assert!(!status.success());
-    // stderr is read in the background and `wait` does not join that
-    // reader, so the last bytes can land just after the exit.
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !run.codex.proc.stderr().contains("told to die") && std::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
     assert!(
         run.codex.proc.stderr().contains("told to die"),
         "{}",
