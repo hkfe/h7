@@ -1,0 +1,60 @@
+[backend]
+id = "claude"
+name = "Claude Code"
+kind = "cli"
+protocol = "claude-stream-json"
+
+[capabilities]
+fork = true
+resume = true
+subagents = "mirrored"
+images = true
+effort = "at-launch"
+efforts = ["low", "medium", "high"]
+
+[[models]]
+id = "opus"
+name = "Opus"
+description = "The most capable"
+context = 1000000
+max_output = 128000
+price_input_per_mtok = 4.0
+price_output_per_mtok = 20.0
+default = true
+
+[[models]]
+id = "haiku"
+name = "Haiku"
+context = 1000000
+max_output = 128000
+
+[[modes]]
+id = "default"
+name = "Default"
+description = "Ask before edits and commands"
+h7 = "default"
+
+[[modes]]
+id = "bypassPermissions"
+name = "Bypass permissions"
+description = "Run every tool without asking"
+h7 = "bypassPermissions"
+bypass = true
+
+[install]
+program = "claude"
+min_version = "2.1.346"
+checked_version = "2.1.356"
+hint = "npm install -g @anthropic-ai/claude-code"
+
+[settings.effort]
+type = "enum"
+description = "How hard Claude thinks"
+choices = ["default", "low", "high"]
+default = "default"
+
+[settings.hooks]
+type = "bool"
+description = "Register H7's hooks"
+default = false
+replicated = true
