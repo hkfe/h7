@@ -1,0 +1,32 @@
+[package]
+name = "h7-services-api"
+description = "The generated service API: prost types, service traits and dispatch, remotes, the permission registry, typed errors, canonical JSON, and Luau bindings behind `luau`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[features]
+luau = ["dep:mlua"]
+
+[dependencies]
+futures-core.workspace = true
+h7-errors = { path = "../../errors" }
+heck.workspace = true
+# The generated `rt` and `errors` modules derive `miette::Diagnostic`.
+miette = { workspace = true, features = ["derive"] }
+mlua = { workspace = true, optional = true }
+prost.workspace = true
+prost-reflect.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+h7-services-gen = { path = "../gen" }
+
+[dev-dependencies]
+h7-services-gen-sample = { path = "../gen/sample" }
+
+[lints]
+workspace = true
