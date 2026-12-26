@@ -101,7 +101,8 @@ async fn child_main(work: &Path) {
     )
     .unwrap();
     let (a, b, c) = (addr(1), addr(2), addr(3));
-    let mut out = String::new();
+    // libtest prints `test child_trace ... ` first, with no newline.
+    let mut out = String::from("\n");
     writeln!(out, "H7PATH logs {}", logs.display()).unwrap();
     for (name, t) in [("a", &a), ("b", &b), ("c", &c)] {
         writeln!(out, "H7PATH {name} {}", s.path_for(t).display()).unwrap();
