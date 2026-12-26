@@ -33,7 +33,7 @@ fn every_output_matches_golden() {
 fn check_mode_passes_on_the_golden_tree() {
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     match generate::run(&sample_opts(golden, true)) {
-        Ok(Outcome::Current(n)) => assert_eq!(n, 17),
+        Ok(Outcome::Current(n)) => assert_eq!(n, 19),
         other => panic!("{other:?}"),
     }
 }
@@ -291,6 +291,6 @@ fn rerunning_leaves_unchanged_files_alone() {
     );
     assert!(matches!(
         generate::run(&sample_opts(dir.path().to_path_buf(), true)),
-        Ok(Outcome::Current(17))
+        Ok(Outcome::Current(19))
     ));
 }
