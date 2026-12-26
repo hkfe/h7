@@ -1238,11 +1238,14 @@ dependencies = [
  "h7-backend-contract",
  "h7-errors",
  "h7-kernel",
+ "h7-warden",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
