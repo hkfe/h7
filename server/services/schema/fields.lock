@@ -1798,6 +1798,40 @@ messages = "u64"
 model = "string"
 output_tokens = "u64"
 
+[messages."h7.svc.limits.ChangedEvent".live]
+at_ms = 9
+budget_mb = 5
+helpers_waiting = 8
+hot = 1
+hot_mb = 4
+parked = 3
+rate = 6
+spawns_waiting = 7
+warm = 2
+
+[messages."h7.svc.limits.ChangedEvent".retired]
+
+[messages."h7.svc.limits.ChangedEvent".types]
+at_ms = "time"
+budget_mb = "u64"
+helpers_waiting = "u32"
+hot = "u32"
+hot_mb = "u64"
+parked = "u32"
+rate = "list<RateWait>"
+spawns_waiting = "u32"
+warm = "u32"
+
+[messages."h7.svc.limits.RateWait".live]
+key = 1
+waiting = 2
+
+[messages."h7.svc.limits.RateWait".retired]
+
+[messages."h7.svc.limits.RateWait".types]
+key = "string"
+waiting = "u32"
+
 [messages."h7.svc.net.Header".live]
 name = 1
 value = 2
@@ -2780,6 +2814,32 @@ body = "string"
 kind = "string"
 title = "string"
 
+[messages."h7.svc.thread.ChildDoneEvent".live]
+child = 1
+status = 2
+tokens = 3
+
+[messages."h7.svc.thread.ChildDoneEvent".retired]
+
+[messages."h7.svc.thread.ChildDoneEvent".types]
+child = "address"
+status = "string"
+tokens = "u64"
+
+[messages."h7.svc.thread.ChildSpawnedEvent".live]
+child = 1
+kind = 2
+queued = 4
+title = 3
+
+[messages."h7.svc.thread.ChildSpawnedEvent".retired]
+
+[messages."h7.svc.thread.ChildSpawnedEvent".types]
+child = "address"
+kind = "string"
+queued = "bool"
+title = "string"
+
 [messages."h7.svc.thread.CloseReply".live]
 
 [messages."h7.svc.thread.CloseReply".retired]
@@ -2842,9 +2902,14 @@ id = "string"
 
 [messages."h7.svc.thread.CreatedEvent".live]
 backend = 2
+background = 11
+chain = 12
 cwd = 4
 forked_from = 7
 from_seq = 8
+kind = 9
+mirrored = 13
+mode = 10
 model = 3
 parent = 6
 title = 1
@@ -2854,9 +2919,14 @@ workspace = 5
 
 [messages."h7.svc.thread.CreatedEvent".types]
 backend = "string"
+background = "bool?"
+chain = "list<bytes>"
 cwd = "string"
 forked_from = "address?"
 from_seq = "u64?"
+kind = "string?"
+mirrored = "bool?"
+mode = "string?"
 model = "string?"
 parent = "address?"
 title = "string?"
@@ -2915,6 +2985,16 @@ tool_use_id = 3
 event = "string"
 input_json = "string"
 tool_use_id = "string?"
+
+[messages."h7.svc.thread.ImagesEvent".live]
+hashes = 1
+media_types = 2
+
+[messages."h7.svc.thread.ImagesEvent".retired]
+
+[messages."h7.svc.thread.ImagesEvent".types]
+hashes = "list<bytes>"
+media_types = "list<string>"
 
 [messages."h7.svc.thread.InitReply".live]
 
@@ -3093,6 +3173,16 @@ title = 1
 
 [messages."h7.svc.thread.RenamedEvent".types]
 title = "string"
+
+[messages."h7.svc.thread.RuleAddedEvent".live]
+rule = 2
+scope = 1
+
+[messages."h7.svc.thread.RuleAddedEvent".retired]
+
+[messages."h7.svc.thread.RuleAddedEvent".types]
+rule = "string"
+scope = "string"
 
 [messages."h7.svc.thread.SendReply".live]
 seq = 1
@@ -3273,6 +3363,24 @@ request_id = 1
 
 [messages."h7.svc.thread.ThreadNoRequestDetails".types]
 request_id = "string"
+
+[messages."h7.svc.thread.TierEvent".live]
+reason = 2
+tier = 1
+
+[messages."h7.svc.thread.TierEvent".retired]
+
+[messages."h7.svc.thread.TierEvent".types]
+reason = "string"
+tier = "string"
+
+[messages."h7.svc.thread.TitledEvent".live]
+title = 1
+
+[messages."h7.svc.thread.TitledEvent".retired]
+
+[messages."h7.svc.thread.TitledEvent".types]
+title = "string"
 
 [messages."h7.svc.thread.ToolCallEvent".live]
 id = 1
@@ -3636,6 +3744,7 @@ name = 1
 phases_done = 4
 phases_total = 5
 status = 2
+tier = 7
 tokens = 3
 
 [messages."h7.svc.tree.AgentNode".retired]
@@ -3646,6 +3755,7 @@ name = "string"
 phases_done = "u64"
 phases_total = "u64"
 status = "string"
+tier = "string?"
 tokens = "u64"
 
 [messages."h7.svc.tree.AgentView".live]
@@ -3654,6 +3764,7 @@ name = 1
 phases_done = 4
 phases_total = 5
 status = 2
+tier = 7
 tokens = 3
 
 [messages."h7.svc.tree.AgentView".retired]
@@ -3664,7 +3775,60 @@ name = "string"
 phases_done = "u64"
 phases_total = "u64"
 status = "string"
+tier = "string?"
 tokens = "u64"
+
+[messages."h7.svc.tree.LimitsNode".live]
+budget_mb = 5
+helpers_waiting = 9
+hot = 1
+hot_mb = 4
+parked = 3
+rate = 7
+rate_waiting = 6
+spawns_waiting = 8
+updated_ms = 10
+warm = 2
+
+[messages."h7.svc.tree.LimitsNode".retired]
+
+[messages."h7.svc.tree.LimitsNode".types]
+budget_mb = "u64"
+helpers_waiting = "u64"
+hot = "u64"
+hot_mb = "u64"
+parked = "u64"
+rate = "Value"
+rate_waiting = "u64"
+spawns_waiting = "u64"
+updated_ms = "time"
+warm = "u64"
+
+[messages."h7.svc.tree.LimitsView".live]
+budget_mb = 5
+helpers_waiting = 9
+hot = 1
+hot_mb = 4
+parked = 3
+rate = 7
+rate_waiting = 6
+spawns_waiting = 8
+updated_ms = 10
+warm = 2
+
+[messages."h7.svc.tree.LimitsView".retired]
+
+[messages."h7.svc.tree.LimitsView".types]
+budget_mb = "u64"
+helpers_waiting = "u64"
+hot = "u64"
+hot_mb = "u64"
+parked = "u64"
+rate = "Value"
+rate_waiting = "u64"
+spawns_waiting = "u64"
+updated_ms = "time"
+warm = "u64"
 
 [messages."h7.svc.tree.NoticeClearedEvent".live]
 id = 1
@@ -3816,10 +3980,12 @@ status = "string"
 
 [messages."h7.svc.tree.ThreadNode".live]
 backend = 6
+model = 10
 phases_done = 4
 phases_total = 5
 session_id = 8
 status = 2
+tier = 9
 title = 1
 tokens = 3
 updated_ms = 7
@@ -3828,19 +3994,23 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadNode".types]
 backend = "string"
+model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 session_id = "string"
 status = "string"
+tier = "string?"
 title = "string"
 tokens = "u64"
 updated_ms = "time"
 
 [messages."h7.svc.tree.ThreadView".live]
 backend = 6
+model = 10
 phases_done = 4
 phases_total = 5
 status = 2
+tier = 9
 title = 1
 tokens = 3
 updated_ms = 7
@@ -3849,9 +4019,11 @@ updated_ms = 7
 
 [messages."h7.svc.tree.ThreadView".types]
 backend = "string"
+model = "string?"
 phases_done = "u64"
 phases_total = "u64"
 status = "string"
+tier = "string?"
 title = "string"
 tokens = "u64"
 updated_ms = "time"
@@ -3944,6 +4116,8 @@ phase = 3
 phases_done = 4
 phases_total = 5
 status = 2
+tier = 6
+tokens = 7
 
 [messages."h7.svc.tree.WorkflowNode".retired]
 
@@ -3953,6 +4127,8 @@ phase = "string"
 phases_done = "u64"
 phases_total = "u64"
 status = "string"
+tier = "string?"
+tokens = "u64?"
 
 [messages."h7.svc.tree.WorkflowView".live]
 name = 1
@@ -3960,6 +4136,8 @@ phase = 3
 phases_done = 4
 phases_total = 5
 status = 2
+tier = 6
+tokens = 7
 
 [messages."h7.svc.tree.WorkflowView".retired]
 
@@ -3969,6 +4147,8 @@ phase = "string"
 phases_done = "u64"
 phases_total = "u64"
 status = "string"
+tier = "string?"
+tokens = "u64?"
 
 [messages."h7.svc.usage.Budget".live]
 concurrency = 4
