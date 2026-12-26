@@ -38,8 +38,11 @@ const PHASE_LIMIT: Duration = Duration::from_secs(600);
 const SETTLE_LIMIT: Duration = Duration::from_secs(60);
 
 /// RSS budget for 100,000 distinct addresses cycled once (heavy shape 1).
-const DISTINCT_RSS_MIB: f64 = 32.0;
+/// Five devbox release runs grew 1.66 to 1.80 MiB; 8 MiB leaves 4x room
+/// and still catches a leak of about 65 bytes a cycle.
+const DISTINCT_RSS_MIB: f64 = 8.0;
 /// RSS budget between cycle 10,000 and 100,000 on one address (shape 2).
+/// Five devbox release runs grew 0.15 to 0.24 MiB.
 const ONE_RSS_MIB: f64 = 8.0;
 /// Wall clock budget for heavy shape 1 in release (spike cold_ms ~3.3 s).
 const DISTINCT_RELEASE_LIMIT: Duration = Duration::from_secs(30);
