@@ -3,9 +3,10 @@
 //! Every `[isolation]` setting, every split of it across `config.toml` and
 //! the environment, and every parent and child level, checked against a
 //! model of plan 11a Decision 5 and spec 8. No sampling: the space is
-//! small enough to walk, but too slow for the PR gate: both tests run
-//! nightly (`cargo test -p h7-config -- --ignored`). tests/isolation.rs
-//! keeps the layer-1 cases of the same rules.
+//! small enough to walk. The start matrix (about 40,000 in-memory checks)
+//! runs in the PR gate. The 4096-case load matrix writes a file per case,
+//! so it runs nightly (`cargo test -p h7-config -- --ignored`), and
+//! tests/load.rs and tests/isolation.rs keep its layer-1 cases.
 
 use std::ffi::OsString;
 
@@ -411,7 +412,6 @@ fn every_setting_and_split_loads_as_the_model_says() {
 // Starting threads: every Isolation, parent and child
 
 #[test]
-#[ignore = "nightly"]
 fn every_isolation_parent_and_child_starts_as_the_model_says() {
     let mut n = 0;
     for d in L {

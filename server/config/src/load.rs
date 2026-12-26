@@ -25,6 +25,14 @@ pub struct Layer {
 
 impl Layer {
     /// The file at `path`, or `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Read`] when the file cannot be read,
+    /// [`ConfigError::Toml`] when it is not TOML, and
+    /// [`ConfigError::Shape`], naming the line, for an unknown key or a
+    /// wrong type in `[limits]` or `[isolation]`. Ranges and isolation
+    /// levels are checked later, by [`Config::from_layers`].
     pub fn file(path: &Path) -> Result<Option<Layer>, ConfigError> {
         let at = Source::File(path.to_path_buf());
         let text = match std::fs::read_to_string(path) {
@@ -36,6 +44,13 @@ impl Layer {
     }
 
     /// A layer from TOML text, named `name` in errors and origins.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Toml`] when `text` is not TOML, and
+    /// [`ConfigError::Shape`], naming the line, for an unknown key or a
+    /// wrong type in `[limits]` or `[isolation]`. Ranges and isolation
+    /// levels are checked later, by [`Config::from_layers`].
     pub fn inline(name: &'static str, text: &str) -> Result<Layer, ConfigError> {
         Layer::from_text(Source::Inline(name), text)
     }

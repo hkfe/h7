@@ -216,22 +216,29 @@ impl miette::Diagnostic for Named {
 }
 
 #[test]
-fn a_typed_cause_is_kept_as_its_whole_chain() {
+fn the_later_of_with_cause_and_with_source_wins() {
+    let e = H7Error::new(PLUGIN_ERROR, "stopped")
+        .with_cause("first")
+        .with_source(std::io::Error::other("disk"));
+    assert_eq!(e.cause_text().as_deref(), Some("disk"));
+    let e = e.with_cause("text again");
+    assert_eq!(e.cause_text().as_deref(), Some("text again"));
+}
+
+#[test]
+fn a_typed_source_is_kept_as_its_whole_chain() {
     #[derive(Debug, thiserror::Error)]
     #[error("middle")]
     struct Middle(#[source] std::io::Error);
-    let e = H7Error::new(PLUGIN_ERROR, "stopped")
-        .with_cause("first")
-        .with_source(Middle(std::io::Error::other("disk")));
-    // The later of with_cause and with_source wins; the cause line is the
-    // whole chain, and the typed source stays reachable.
+    let e =
+        H7Error::new(PLUGIN_ERROR, "stopped").with_source(Middle(std::io::Error::other("disk")));
+    // The cause line is the whole chain, and the typed source stays
+    // reachable link by link.
     assert_eq!(e.cause_text().as_deref(), Some("middle: disk"));
     let source = std::error::Error::source(&e).unwrap();
     assert_eq!(source.to_string(), "middle");
     let deeper = std::error::Error::source(source).map(ToString::to_string);
     assert_eq!(deeper.as_deref(), Some("disk"));
-    let e = e.with_cause("text again");
-    assert_eq!(e.cause_text().as_deref(), Some("text again"));
 }
 
 #[test]

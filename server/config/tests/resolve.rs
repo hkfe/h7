@@ -113,22 +113,57 @@ fn hot_memory_takes_a_number_of_mb() {
     assert_eq!((l.hot_memory, l.hot_memory_mb), (HotMemory::Mb(4096), 4096));
 }
 
+/// `"auto"` is 40% of RAM rounded down, never below 256 MB, and 2048 MB
+/// when RAM is unknown. On hosts no machine has, `ram * 40` saturates.
 #[test]
-fn auto_without_a_known_ram_size_uses_the_fallback() {
-    let (l, _) = resolve_with("", Host { total_ram_mb: 0 }).unwrap();
-    assert_eq!(l.hot_memory_mb, 2048);
+fn auto_hot_memory_is_40_percent_of_ram_with_a_floor() {
+    for (ram, auto) in [
+        (0, 2048),
+        (1, 256),
+        (300, 256),
+        (639, 256), // 255.6 rounds down, then the floor
+        (640, 256),
+        (641, 256),
+        (643, 257),
+        (16_384, 6_553),
+        (u64::MAX / 40, u64::MAX / 40 * 40 / 100),
+        (u64::MAX / 40 + 1, u64::MAX / 100),
+        (u64::MAX, u64::MAX / 100),
+    ] {
+        let host = Host { total_ram_mb: ram };
+        assert_eq!(host.auto_hot_memory_mb(), auto, "ram {ram}");
+        let (l, _) = resolve_with("", host).unwrap();
+        assert_eq!(
+            (l.hot_memory, l.hot_memory_mb),
+            (HotMemory::Auto, auto),
+            "ram {ram}"
+        );
+    }
+}
+
+/// MB to bytes saturates at `u64::MAX` instead of wrapping.
+#[test]
+fn hot_memory_bytes_saturate_instead_of_wrapping() {
+    let (l, _) = resolve_with(
+        "",
+        Host {
+            total_ram_mb: u64::MAX,
+        },
+    )
+    .unwrap();
+    assert_eq!(l.hot_memory_bytes(), u64::MAX);
+    let (l, _) = resolve_with(
+        "[limits]\nhot_memory_mb = 9223372036854775807",
+        Host { total_ram_mb: 0 },
+    )
+    .unwrap();
+    assert_eq!(l.hot_memory_bytes(), u64::MAX);
 }
 
 #[test]
 fn detected_ram_gives_a_usable_auto_budget() {
     // Depends on the machine, so only the floor is checked.
     assert!(Host::detect().auto_hot_memory_mb() >= 256);
-}
-
-#[test]
-fn auto_never_goes_below_the_minimum() {
-    let (l, _) = resolve_with("", Host { total_ram_mb: 300 }).unwrap();
-    assert_eq!(l.hot_memory_mb, 256);
 }
 
 #[test]

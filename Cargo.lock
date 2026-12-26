@@ -2169,6 +2169,7 @@ dependencies = [
  "file-rotate",
  "h7-config",
  "h7-errors",
+ "h7-test-support",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",

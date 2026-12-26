@@ -11,7 +11,6 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use h7_config::rate::RateLimit;
 use h7_config::{CONFIG_INVALID, Config, ConfigError, Host, HotMemory, Layer, Level, Source};
@@ -648,7 +647,8 @@ fn host_and_model() -> impl Strategy<Value = (u64, Model)> {
 #[derive(Clone, Copy, Debug)]
 enum Off {
     Below,
-    Above,
+    /// Any value past the maximum that still fits a u32.
+    Above(u64),
     U64Max,
     PastU32,
 }
@@ -656,7 +656,8 @@ enum Off {
 #[derive(Clone, Copy, Debug)]
 enum HotOff {
     Below(u64),
-    Above,
+    /// Any value past the host's maximum that TOML can still write.
+    Above(u64),
     U64Max,
 }
 
@@ -761,13 +762,13 @@ const TYPOS: [&str; 9] = [
 fn fault() -> impl Strategy<Value = Fault> {
     let off = prop_oneof![
         Just(Off::Below),
-        Just(Off::Above),
+        any::<u64>().prop_map(Off::Above),
         Just(Off::U64Max),
         Just(Off::PastU32)
     ];
     let hot = prop_oneof![
-        prop::sample::select(vec![0u64, 1, 255]).prop_map(HotOff::Below),
-        Just(HotOff::Above),
+        (0..HOT_MIN).prop_map(HotOff::Below),
+        any::<u64>().prop_map(HotOff::Above),
         Just(HotOff::U64Max),
     ];
     let name = prop_oneof![
@@ -834,8 +835,9 @@ fn apply(f: &Fault, m: &mut Model, ram: u64) -> (Injected, WantErr) {
                     let v = u64::from(n.min) - 1;
                     (v.to_string(), WantErr::Range(n.key, v))
                 }
-                Off::Above => {
-                    let v = u64::from(n.max) + 1;
+                Off::Above(r) => {
+                    let max = u64::from(n.max);
+                    let v = max + 1 + r % (u64::from(u32::MAX) - max);
                     (v.to_string(), WantErr::Range(n.key, v))
                 }
                 Off::U64Max => (u64::MAX.to_string(), WantErr::TomlOrShape),
@@ -851,9 +853,10 @@ fn apply(f: &Fault, m: &mut Model, ram: u64) -> (Injected, WantErr) {
             let below = |v: u64| (v.to_string(), WantErr::Range("hot_memory_mb", v));
             let (v, w) = match *off {
                 HotOff::Below(v) => below(v),
-                HotOff::Above if ram == 0 || ram >= I64_MAX => below(255),
-                HotOff::Above => {
-                    let v = model_hot_max(ram) + 1;
+                HotOff::Above(_) if ram == 0 || ram >= I64_MAX => below(255),
+                HotOff::Above(r) => {
+                    let max = model_hot_max(ram);
+                    let v = max + 1 + r % (I64_MAX - max);
                     (v.to_string(), WantErr::Range("hot_memory_mb", v))
                 }
                 HotOff::U64Max => (u64::MAX.to_string(), WantErr::TomlOrShape),
@@ -993,10 +996,6 @@ fn mentions_line(text: &str, n: usize) -> bool {
 fn load(name: &'static str, text: &str, host: Host) -> Result<Config, ConfigError> {
     let layer = Layer::inline(name, text)?;
     Config::from_layers(&[layer], host)
-}
-
-fn no_panic<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, TestCaseError> {
-    catch_unwind(AssertUnwindSafe(f)).map_err(|_| TestCaseError::fail(format!("panicked: {what}")))
 }
 
 const P: &str = "p";
@@ -1200,7 +1199,7 @@ proptest! {
     fn valid_files_load_to_the_model((ram, m) in host_and_model(), tape in tape()) {
         let (text, _) = render(&m, None, &tape);
         let host = Host { total_ram_mb: ram };
-        let c = no_panic(&text, || load(P, &text, host))?;
+        let c = load(P, &text, host);
         let c = match c {
             Ok(c) => c,
             Err(e) => return Err(TestCaseError::fail(format!("{}\n--- text ---\n{text}", chain(&e)))),
@@ -1233,7 +1232,7 @@ proptest! {
         let (text, line) = render(&m, Some(&inj), &tape);
         let line = line.expect("the fault is in the text");
         let host = Host { total_ram_mb: ram };
-        let e = match no_panic(&text, || load(FAULT, &text, host))? {
+        let e = match load(FAULT, &text, host) {
             Ok(_) => return Err(TestCaseError::fail(format!("loaded, want {want_err:?}\n--- text ---\n{text}"))),
             Err(e) => e,
         };
@@ -1297,7 +1296,7 @@ proptest! {
     /// (3a) Any text: never a panic; every error is `h7/config_invalid`.
     #[test]
     fn any_text_never_panics(text in any::<String>(), ram in host_ram()) {
-        let r = no_panic(&text, || load("fuzz", &text, Host { total_ram_mb: ram }))?;
+        let r = load("fuzz", &text, Host { total_ram_mb: ram });
         if let Err(e) = r {
             prop_assert_eq!(e.code(), CONFIG_INVALID);
             prop_assert!(!e.next_step().is_empty());
@@ -1308,7 +1307,7 @@ proptest! {
     #[test]
     fn any_bytes_never_panic(bytes in prop::collection::vec(any::<u8>(), 0..512), ram in host_ram()) {
         let text = String::from_utf8_lossy(&bytes).into_owned();
-        let r = no_panic(&text, || load("fuzz", &text, Host { total_ram_mb: ram }))?;
+        let r = load("fuzz", &text, Host { total_ram_mb: ram });
         if let Err(e) = r {
             prop_assert_eq!(e.code(), CONFIG_INVALID);
         }
@@ -1317,7 +1316,7 @@ proptest! {
     /// (3c) TOML-like fragments, which reach past the parser more often.
     #[test]
     fn toml_fragments_never_panic(text in tomlish(), ram in host_ram()) {
-        let r = no_panic(&text, || load("fuzz", &text, Host { total_ram_mb: ram }))?;
+        let r = load("fuzz", &text, Host { total_ram_mb: ram });
         if let Err(e) = r {
             prop_assert_eq!(e.code(), CONFIG_INVALID);
             prop_assert!(!e.next_step().is_empty());
@@ -1331,11 +1330,8 @@ proptest! {
         vars in prop::collection::vec((env_name(), env_value()), 0..6),
         ram in host_ram(),
     ) {
-        let what = format!("{vars:?}");
-        let r = no_panic(&what, || -> Result<Config, ConfigError> {
-            let layers = Layer::env(vars)?;
-            Config::from_layers(&layers, Host { total_ram_mb: ram })
-        })?;
+        let r = Layer::env(vars)
+            .and_then(|layers| Config::from_layers(&layers, Host { total_ram_mb: ram }));
         if let Err(e) = r {
             prop_assert_eq!(e.code(), CONFIG_INVALID);
             prop_assert!(!e.next_step().is_empty());
@@ -1384,7 +1380,7 @@ proptest! {
             }
             merged.merge(&m);
         }
-        let r = no_panic(&texts, || Config::from_layers(&built, host))?;
+        let r = Config::from_layers(&built, host);
         let at = |key: &str| origins.get(key).cloned().unwrap_or(Source::Default);
         match (model_iso(&merged), r) {
             (Ok(_), Ok(c)) => {
@@ -1411,9 +1407,10 @@ proptest! {
         }
     }
 
-    /// (5b) `"auto"` on any host.
+    /// (5) `"auto"` and numbers around the bounds on any host. resolve.rs
+    /// owns the fixed edge hosts.
     #[test]
-    fn hot_memory_on_any_host(ram in any::<u64>()) {
+    fn hot_memory_on_any_host(ram in host_ram()) {
         check_hot(ram)?;
     }
 }
@@ -1425,15 +1422,15 @@ proptest! {
 fn check_hot(ram: u64) -> Result<(), TestCaseError> {
     let host = Host { total_ram_mb: ram };
     let auto = model_auto(ram);
-    prop_assert_eq!(no_panic("auto", || host.auto_hot_memory_mb())?, auto);
+    prop_assert_eq!(host.auto_hot_memory_mb(), auto);
     for text in ["", "[limits]\nhot_memory_mb = \"auto\""] {
-        let c = no_panic(text, || load(P, text, host))?.unwrap();
+        let c = load(P, text, host).unwrap();
         let l = c.limits();
         prop_assert_eq!(l.hot_memory, HotMemory::Auto);
         prop_assert_eq!(l.hot_memory_mb, auto, "ram {}", ram);
-        let bytes = no_panic("bytes", || l.hot_memory_bytes())?;
-        // Saturates on absurd hosts (see `hot_memory_bytes_saturates`),
-        // never wraps.
+        let bytes = l.hot_memory_bytes();
+        // Saturates on absurd hosts (see resolve.rs
+        // `hot_memory_bytes_saturate_instead_of_wrapping`), never wraps.
         prop_assert_eq!(bytes, auto.saturating_mul(1 << 20));
         prop_assert!(bytes >= auto);
     }
@@ -1452,7 +1449,7 @@ fn check_hot(ram: u64) -> Result<(), TestCaseError> {
     numbers.retain(|n| *n <= I64_MAX);
     for n in numbers {
         let text = format!("[limits]\nhot_memory_mb = {n}");
-        let r = no_panic(&text, || load(P, &text, host))?;
+        let r = load(P, &text, host);
         let ok = n >= HOT_MIN && (ram == 0 || n <= ram.max(HOT_MIN));
         match r {
             Ok(c) => {
@@ -1478,56 +1475,4 @@ fn check_hot(ram: u64) -> Result<(), TestCaseError> {
         }
     }
     Ok(())
-}
-
-#[test]
-fn hot_memory_on_edge_hosts() {
-    for ram in [
-        0,
-        1,
-        255,
-        256,
-        639,
-        640,
-        641,
-        u64::MAX / 100,
-        u64::MAX / 40,
-        u64::MAX / 40 + 1,
-        I64_MAX,
-        u64::MAX,
-    ] {
-        check_hot(ram).unwrap_or_else(|e| panic!("ram {ram}: {e}"));
-    }
-}
-
-#[test]
-fn auto_hot_memory_edges_are_exact() {
-    let auto = |ram| Host { total_ram_mb: ram }.auto_hot_memory_mb();
-    assert_eq!(auto(0), 2048);
-    assert_eq!(auto(1), 256);
-    assert_eq!(auto(639), 256); // 255.6 rounds down, then the floor
-    assert_eq!(auto(640), 256);
-    assert_eq!(auto(641), 256);
-    assert_eq!(auto(643), 257);
-    assert_eq!(auto(16_384), 6_553);
-}
-
-/// Documents a limit: on hosts no machine has (over about 2^44 MB of
-/// RAM), `ram * 40` and then MB to bytes saturate at `u64::MAX` instead of
-/// wrapping.
-#[test]
-fn hot_memory_bytes_saturates() {
-    let host = Host {
-        total_ram_mb: u64::MAX,
-    };
-    assert_eq!(host.auto_hot_memory_mb(), u64::MAX / 100);
-    let c = load(P, "", host).unwrap();
-    assert_eq!(c.limits().hot_memory_bytes(), u64::MAX);
-    let c = load(
-        P,
-        "[limits]\nhot_memory_mb = 9223372036854775807",
-        Host { total_ram_mb: 0 },
-    )
-    .unwrap();
-    assert_eq!(c.limits().hot_memory_bytes(), u64::MAX);
 }
