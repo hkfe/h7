@@ -63,3 +63,27 @@ fn an_error_names_the_file_and_line() {
         .unwrap_err();
     assert!(err.to_string().contains("src/init.luau:3"), "{err}");
 }
+
+#[test]
+fn every_spelling_of_one_file_is_one_module() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    fs::create_dir_all(src.join("sub")).unwrap();
+    fs::write(
+        src.join("init.luau"),
+        "local a = require('./sub/a'); local b = require('./sub/./a'); \
+         local c = require('./sub//a.luau'); Same = a == b and b == c",
+    )
+    .unwrap();
+    fs::write(
+        src.join("sub").join("a.luau"),
+        "Loads = (Loads or 0) + 1; return {}",
+    )
+    .unwrap();
+    let mut vm = Vm::new("p", VmConfig::new(Budgets::default())).unwrap();
+    vm.run(Entry::Load, |lua| loader::load(lua, &src)).unwrap();
+    let (same, loads): (bool, i64) = vm
+        .run(Entry::Event, |lua| lua.load("return Same, Loads").eval())
+        .unwrap();
+    assert_eq!((same, loads), (true, 1));
+}

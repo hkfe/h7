@@ -56,7 +56,10 @@ struct Loading {
 }
 
 /// `./a/b` (or `./a/b.luau`) to `a/b`. Anything else is refused: no `./`,
-/// `..`, a root, a drive, a backslash or an empty name.
+/// `..`, a root, a drive, a backslash or an empty name. The name is the
+/// module's key, so every spelling of one file gives the same one:
+/// `./a/./b` and `./a//b` are `a/b`, and on a file system that ignores
+/// case (Windows, macOS) the name is lower-cased, so `./A` is `./a`.
 fn module_name(name: &str) -> mlua::Result<String> {
     let rel = name.strip_prefix("./").ok_or_else(|| {
         bad_argument(format!(
@@ -74,7 +77,19 @@ fn module_name(name: &str) -> mlua::Result<String> {
             "require({name:?}): only files under src/, as \"./name\" or \"./folder/name\""
         )));
     }
-    Ok(rel.to_string())
+    let parts: Vec<&str> = Path::new(rel)
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(part) => part.to_str(),
+            _ => None,
+        })
+        .collect();
+    let key = parts.join("/");
+    if cfg!(any(windows, target_os = "macos")) {
+        Ok(key.to_lowercase())
+    } else {
+        Ok(key)
+    }
 }
 
 fn require(
@@ -128,6 +143,8 @@ mod tests {
         assert_eq!(module_name("./a").ok().as_deref(), Some("a"));
         assert_eq!(module_name("./a.luau").ok().as_deref(), Some("a"));
         assert_eq!(module_name("./ui/list").ok().as_deref(), Some("ui/list"));
+        assert_eq!(module_name("./ui/./list").ok().as_deref(), Some("ui/list"));
+        assert_eq!(module_name("./ui//list").ok().as_deref(), Some("ui/list"));
         for bad in [
             "a",
             "./",
@@ -146,5 +163,11 @@ mod tests {
                 "{bad}: {err:?}"
             );
         }
+    }
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn module_names_ignore_case_where_the_file_system_does() {
+        assert_eq!(module_name("./UI/List").ok().as_deref(), Some("ui/list"));
     }
 }

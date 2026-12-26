@@ -7,8 +7,22 @@
 -- (a Value, a Computed) as it is now, and gives anything else back.
 
 local peek = ...
-local NODE = {}
+-- The builtins this chunk uses, read once: the plugin's globals are
+-- writable, and a plugin that replaces `pairs` must not change how its
+-- tree is read.
+local pairs, ipairs, type, tostring, error, pcall = pairs, ipairs, type, tostring, error, pcall
+local setmetatable = setmetatable
+local insert, freeze = table.insert, table.freeze
+-- Every node `helpers.node` made (weak keys): a node is one of these, so
+-- a plugin cannot forge one. NODE is locked: getmetatable on a node gives
+-- "UI node", not the table.
+local made = setmetatable({}, { __mode = "k" })
+local NODE = freeze({ __metatable = "UI node" })
 local helpers = {}
+
+local function isNode(v)
+	return type(v) == "table" and made[v] == true
+end
 
 function helpers.node(kind, props)
 	if props == nil then
@@ -23,7 +37,9 @@ function helpers.node(kind, props)
 			p[k] = v
 		end
 	end
-	return setmetatable({ t = kind, k = props.Key, p = p, c = props.Children }, NODE)
+	local node = setmetatable({ t = kind, k = props.Key, p = p, c = props.Children }, NODE)
+	made[node] = true
+	return node
 end
 
 local EMPTY = { t = "Text", p = { Text = "" }, c = {} }
@@ -37,12 +53,12 @@ local function listItems(use, items)
 	end
 	for _, item in ipairs(items) do
 		if type(item) == "table" and item.Id ~= nil then
-			table.insert(wire, { id = tostring(item.Id), depth = item.Depth, heading = item.Heading, dim = item.Dim })
+			insert(wire, { id = tostring(item.Id), depth = item.Depth, heading = item.Heading, dim = item.Dim })
 			local content = use(item.Content)
 			if type(content) == "string" then
 				content = helpers.node("Text", { Text = content })
 			end
-			table.insert(kids, content)
+			insert(kids, content)
 		end
 	end
 	return wire, kids
@@ -56,7 +72,7 @@ local function tableParts(use, columns, rows)
 	if type(columns) == "table" then
 		for _, c in ipairs(columns) do
 			if type(c) == "table" and c.Key ~= nil then
-				table.insert(cols, {
+				insert(cols, {
 					key = tostring(c.Key),
 					title = c.Title,
 					align = c.Align,
@@ -73,8 +89,8 @@ local function tableParts(use, columns, rows)
 		if type(v) == "string" or type(v) == "number" then
 			return tostring(v)
 		end
-		if type(v) == "table" and getmetatable(v) == NODE then
-			table.insert(kids, v)
+		if isNode(v) then
+			insert(kids, v)
 			return { node = #kids - 1 }
 		end
 		return nil
@@ -88,7 +104,7 @@ local function tableParts(use, columns, rows)
 						cells[tostring(k)] = cell(v)
 					end
 				end
-				table.insert(wire, {
+				insert(wire, {
 					id = tostring(r.Id),
 					cells = cells,
 					glyph = cell(r.Glyph),
@@ -115,12 +131,12 @@ local function treeItems(use, nodes)
 		end
 		for _, item in ipairs(list) do
 			if type(item) == "table" and item.Id ~= nil then
-				table.insert(wire, { id = tostring(item.Id), depth = depth })
+				insert(wire, { id = tostring(item.Id), depth = depth })
 				local content = use(item.Content)
 				if type(content) == "string" then
 					content = helpers.node("Text", { Text = content })
 				end
-				table.insert(kids, content)
+				insert(kids, content)
 				walk(item.Children, depth + 1)
 			end
 		end
@@ -137,7 +153,7 @@ local function tabList(use, tabs)
 			if type(tab) == "table" and tab.Id ~= nil then
 				local title = use(tab.Title)
 				local badge = use(tab.Badge)
-				table.insert(wire, {
+				insert(wire, {
 					id = tostring(tab.Id),
 					title = if title == nil then "" else tostring(title),
 					badge = if badge == nil then nil else tostring(badge),
@@ -155,7 +171,7 @@ local function optionList(options)
 		for _, o in ipairs(options) do
 			if type(o) == "table" and o.Value ~= nil then
 				local label = if o.Label == nil then o.Value else o.Label
-				table.insert(wire, { value = tostring(o.Value), label = tostring(label) })
+				insert(wire, { value = tostring(o.Value), label = tostring(label) })
 			end
 		end
 	end
@@ -176,11 +192,14 @@ local MAPPED = {
 -- and Values) is kept by its path on the wire ("0.2"), for its events.
 local function resolve(use, value, depth, map, path)
 	value = use(value)
-	if type(value) ~= "table" or getmetatable(value) ~= NODE then
+	if not isNode(value) then
 		return nil
 	end
 	if depth > MAX_DEPTH then
 		error("h7/bad_argument: a view nests more than " .. MAX_DEPTH .. " deep", 0)
+	end
+	if type(value.p) ~= "table" or type(value.t) ~= "string" then
+		error("h7/bad_argument: a UI node was changed after it was made: its t or p is gone", 0)
 	end
 	if map ~= nil then
 		map[path] = value
@@ -231,7 +250,7 @@ local function resolve(use, value, depth, map, path)
 				r = EMPTY
 			end
 			if r ~= nil then
-				table.insert(c, r)
+				insert(c, r)
 			end
 		end
 	end
@@ -239,7 +258,10 @@ local function resolve(use, value, depth, map, path)
 end
 
 -- Sets a two-way prop the client moved (a List's Selected, a field's
--- Value): only a Value the plugin can set. Whether there was one.
+-- Value): only a Value the plugin can set. Whether it was set. A
+-- read-only one (a Computed, a core proxy) refuses the Set: that is the
+-- client's mistake (`act` answers h7/bad_argument), never an error of
+-- the plugin's.
 local function setValue(target, value)
 	if target == nil then
 		return false
@@ -247,11 +269,10 @@ local function setValue(target, value)
 	local ok, set = pcall(function()
 		return target.Set
 	end)
-	if ok and type(set) == "function" then
-		target:Set(value)
-		return true
+	if not ok or type(set) ~= "function" then
+		return false
 	end
-	return false
+	return (pcall(set, target, value))
 end
 
 -- What an event on a node does: a collection's selection moved, an item

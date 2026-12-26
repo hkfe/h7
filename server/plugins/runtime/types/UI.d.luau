@@ -289,11 +289,14 @@ export type Place = "status" | "top" | "split" | "float" | "screen" | "panel" | 
 --- @since 2.0
 export type SurfaceSpec = {
 	--- One address segment: A-Z a-z 0-9 - _ . ~ (1 to 128 characters). A
-	--- second surface with the same Id replaces the first.
+	--- second surface with the same Id replaces the first (a new Title,
+	--- Place or Order shows at once). A plugin has at most 64 surfaces.
 	Id: string,
+	--- At most 256 bytes.
 	Title: string,
 	Place: Place,
-	--- Orders the surfaces of one place, lowest first. Default 0.
+	--- Orders the surfaces of one place, lowest first. Default 0. A
+	--- finite number.
 	Order: number?,
 	--- Builds the tree. It runs again whenever a value the plugin holds
 	--- changes; what it makes in `scope` lives until the next render. nil
@@ -387,7 +390,8 @@ export type KeyInvocation = {
 --- @since 2.0
 declare extern type Input with
 	--- Runs `run` for /name. The manifest declares the command. A second
-	--- handler for the same name replaces the first.
+	--- handler for the same name replaces the first. A name is at most 64
+	--- bytes; a plugin registers at most 256 commands and 256 keys.
 	--- @since 2.0
 	function Command(self, name: string, run: (inv: Invocation) -> ()): Handle
 	--- Runs `run` for the manifest's [keys.<name>] action.

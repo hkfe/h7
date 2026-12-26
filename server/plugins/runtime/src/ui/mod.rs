@@ -24,7 +24,7 @@ use std::time::Instant;
 use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, ObjectLike, RegistryKey, Table, Value};
 
 use crate::error::{INTERNAL, bad_argument, thrown};
-use crate::glue::{check_json_size, field, receiver};
+use crate::glue::{JSON_ENTRIES, field, receiver};
 use crate::outbox::{Outbox, Outgoing};
 use crate::rt::Vm;
 use crate::rt::reactive::{self, ReadValue};
@@ -33,6 +33,23 @@ use crate::view::{Node, Recompute, RecomputeLimit, Views};
 /// How deep a plugin's view may nest. Below the wire's own limit
 /// ([`crate::view::MAX_DEPTH`]), as in 0.5.
 pub const MAX_DEPTH: usize = 64;
+
+/// How many entries one draw of a surface may hold: its nodes and every
+/// table entry of their props, counted together (a table used as a prop
+/// of many nodes counts once per node, as each node is converted).
+pub const VIEW_ENTRIES: usize = JSON_ENTRIES;
+
+/// The longest surface Title, in bytes.
+pub const MAX_TITLE: usize = 256;
+
+/// How many surfaces one VM may hold at once (a replaced id counts once).
+pub const MAX_SURFACES: usize = 64;
+
+/// The longest command or key name, in bytes.
+pub const MAX_NAME: usize = 64;
+
+/// How many commands, and how many keys, one VM may register.
+pub const MAX_HANDLERS: usize = 256;
 
 /// Where a surface shows.
 pub const PLACES: [&str; 7] = [
@@ -76,12 +93,18 @@ const HELPERS: &str = include_str!("helpers.luau");
 const SURFACE_USAGE: &str =
     "UI:Surface takes a table: UI:Surface({ Id = ..., Title = ..., Place = ..., Render = ... })";
 
-struct Surface {
-    /// Tells this surface from a later one with the same id, for handles.
-    serial: u64,
+/// What a client shows a surface with, besides its tree.
+#[derive(Clone, PartialEq)]
+struct Header {
     title: String,
     place: String,
     order: f64,
+}
+
+struct Surface {
+    /// Tells this surface from a later one with the same id, for handles.
+    serial: u64,
+    header: Header,
     render: RegistryKey,
     /// The last draw: `{ scope = <its scope>, map = <nodes by path> }`.
     /// Destroying the scope ends what the render made.
@@ -104,6 +127,10 @@ struct Ui {
     helpers: RegistryKey,
     surfaces: RefCell<BTreeMap<String, Surface>>,
     views: RefCell<Views>,
+    /// The header each surface clients show was last sent with. A
+    /// surface with no entry is not shown. A replacement with a new
+    /// header but the same tree is sent again because of it.
+    shown: RefCell<BTreeMap<String, Header>>,
     /// The reactive epoch as the last flush left it.
     seen: Cell<u64>,
     serial: Cell<u64>,
@@ -151,6 +178,7 @@ fn ensure(lua: &Lua) -> mlua::Result<Rc<Ui>> {
         helpers: lua.create_registry_value(helpers)?,
         surfaces: RefCell::default(),
         views: RefCell::default(),
+        shown: RefCell::default(),
         seen: Cell::new(0),
         serial: Cell::new(0),
         commands: RefCell::default(),
@@ -214,8 +242,28 @@ fn surface(lua: &Lua, spec: Value) -> mlua::Result<Table> {
     }
     let render: Function = field(&spec, "SurfaceSpec", "Render")?;
     let title: String = field(&spec, "SurfaceSpec", "Title")?;
+    if title.len() > MAX_TITLE {
+        return Err(bad_argument(format!(
+            "UI:Surface: Title is at most {MAX_TITLE} bytes, got {}",
+            title.len()
+        )));
+    }
     let order: Option<f64> = field(&spec, "SurfaceSpec", "Order")?;
+    let order = order.unwrap_or(0.0);
+    if !order.is_finite() {
+        return Err(bad_argument(format!(
+            "UI:Surface: Order is a finite number, got {order}"
+        )));
+    }
     let ui = ensure(lua)?;
+    {
+        let surfaces = ui.surfaces.borrow();
+        if !surfaces.contains_key(&id) && surfaces.len() >= MAX_SURFACES {
+            return Err(bad_argument(format!(
+                "UI:Surface: a plugin has at most {MAX_SURFACES} surfaces; Remove one first"
+            )));
+        }
+    }
     let render = lua.create_registry_value(render)?;
     let serial = ui.next_serial();
     {
@@ -230,9 +278,11 @@ fn surface(lua: &Lua, spec: Value) -> mlua::Result<Table> {
             id.clone(),
             Surface {
                 serial,
-                title,
-                place,
-                order: order.unwrap_or(0.0),
+                header: Header {
+                    title,
+                    place,
+                    order,
+                },
                 render,
                 live,
                 dirty: true,
@@ -271,16 +321,8 @@ fn surface_handle(lua: &Lua, id: String, serial: u64) -> mlua::Result<Table> {
 /// What [`flush`] does with one surface.
 enum Step {
     Skip,
-    Remove {
-        title: String,
-        place: String,
-        order: f64,
-        live: Option<RegistryKey>,
-    },
-    Draw {
-        serial: u64,
-        render: Function,
-    },
+    Remove { header: Header },
+    Draw { serial: u64, render: Function },
 }
 
 /// Draws the surfaces that need it, in id order, and posts the trees
@@ -325,12 +367,10 @@ fn step(lua: &Lua, ui: &Ui, id: &str, now: Instant, moved: bool) -> mlua::Result
         let removed = surfaces.get(id).map(|s| s.removed);
         match removed {
             None => Step::Skip,
-            Some(true) => match surfaces.remove(id) {
+            // Taken out of `surfaces` only once its removal went out.
+            Some(true) => match surfaces.get(id) {
                 Some(s) => Step::Remove {
-                    title: s.title,
-                    place: s.place,
-                    order: s.order,
-                    live: s.live,
+                    header: s.header.clone(),
                 },
                 None => Step::Skip,
             },
@@ -363,29 +403,29 @@ fn step(lua: &Lua, ui: &Ui, id: &str, now: Instant, moved: bool) -> mlua::Result
     };
     match plan {
         Step::Skip => Ok(false),
-        Step::Remove {
-            title,
-            place,
-            order,
-            live,
-        } => {
-            let change = ui.views.borrow_mut().render(id, None);
-            if change.is_some() {
+        Step::Remove { header } => {
+            let shown = ui.views.borrow().tree(id).is_some() || ui.shown.borrow().contains_key(id);
+            if shown {
+                // Not sent (a full backlog): it stays removed, and pending,
+                // so the next flush tries again.
                 Outbox::post(
                     lua,
                     Outgoing::View {
                         surface: id.to_string(),
-                        title,
-                        place,
-                        order,
+                        title: header.title,
+                        place: header.place,
+                        order: header.order,
                         tree: None,
                     },
                 )?;
             }
-            if let Some(live) = live {
+            ui.views.borrow_mut().render(id, None);
+            ui.shown.borrow_mut().remove(id);
+            let gone = ui.surfaces.borrow_mut().remove(id);
+            if let Some(live) = gone.and_then(|s| s.live) {
                 destroy(lua, &live)?;
             }
-            Ok(change.is_some())
+            Ok(shown)
         }
         Step::Draw { serial, render } => draw(lua, ui, id, serial, render),
     }
@@ -399,7 +439,8 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
     let map = lua.create_table()?;
     let drawn = render.call::<Value>(scope.clone()).and_then(|out| {
         let tree: Value = ui.helper(lua, "tree")?.call((out, map.clone()))?;
-        to_node(lua, &tree, 1)
+        let mut left = VIEW_ENTRIES;
+        to_node(lua, &tree, 0, &mut left)
     });
     let node = match drawn {
         Ok(node) => node,
@@ -416,37 +457,63 @@ fn draw(lua: &Lua, ui: &Ui, id: &str, serial: u64, render: Function) -> mlua::Re
         let mut surfaces = ui.surfaces.borrow_mut();
         match surfaces.get_mut(id) {
             // The Render replaced its own surface: the new one draws next.
-            Some(s) if s.serial == serial => Some((
-                s.live.replace(key),
-                s.title.clone(),
-                s.place.clone(),
-                s.order,
-            )),
+            Some(s) if s.serial == serial => Some((s.live.replace(key), s.header.clone())),
             _ => None,
         }
     };
-    let Some((old, title, place, order)) = kept else {
+    let Some((old, header)) = kept else {
         end_scope(lua, &scope);
         return Ok(false);
     };
     let tree = node.as_ref().map(Node::to_json);
     let change = ui.views.borrow_mut().render(id, node);
-    if change.is_some() {
-        Outbox::post(
+    // What clients should show next to what they were last sent: a new
+    // Title, Place or Order goes out even when the tree is the same.
+    let want = tree.is_some().then(|| header.clone());
+    let stale = ui.shown.borrow().get(id) != want.as_ref();
+    let posted = if change.is_some() || stale {
+        let sent = Outbox::post(
             lua,
             Outgoing::View {
                 surface: id.to_string(),
-                title,
-                place,
-                order,
+                title: header.title,
+                place: header.place,
+                order: header.order,
                 tree,
             },
-        )?;
-    }
+        );
+        match sent {
+            Ok(()) => {
+                let mut shown = ui.shown.borrow_mut();
+                if let Some(header) = want {
+                    shown.insert(id.to_string(), header);
+                } else {
+                    shown.remove(id);
+                }
+                Ok(true)
+            }
+            Err(err) => {
+                // Not sent: forget the tree, so that the next draw (at the
+                // next frame) sends it whole.
+                ui.views.borrow_mut().render(id, None);
+                if let Some(s) = ui.surfaces.borrow_mut().get_mut(id) {
+                    s.dirty = true;
+                }
+                Err(err)
+            }
+        }
+    } else {
+        Ok(false)
+    };
+    // The last draw ends whether or not this one went out.
     if let Some(old) = old {
-        destroy(lua, &old)?;
+        match (&posted, destroy(lua, &old)) {
+            (Ok(_), Err(err)) => return Err(err),
+            (Err(_), Err(err)) => Vm::note(lua, &err),
+            (_, Ok(())) => {}
+        }
     }
-    Ok(change.is_some())
+    posted
 }
 
 /// Ends a draw: destroys the scope its Render ran in.
@@ -465,8 +532,10 @@ fn end_scope(lua: &Lua, scope: &AnyUserData) {
 
 /// A resolved tree (`{ t, k, p, c }`, from `helpers.tree`) as a [`Node`]:
 /// the component and prop names in snake_case, functions and other
-/// values JSON has no form for left out. Not a table: no node.
-fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>> {
+/// values JSON has no form for left out. Not a table: no node. `left` is
+/// what is left of the draw's [`VIEW_ENTRIES`]; the root is at depth 0,
+/// as in `helpers.luau`.
+fn to_node(lua: &Lua, value: &Value, depth: usize, left: &mut usize) -> mlua::Result<Option<Node>> {
     let Value::Table(table) = value else {
         return Ok(None);
     };
@@ -475,7 +544,17 @@ fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>>
             "a view nests more than {MAX_DEPTH} deep"
         )));
     }
-    let kind: String = table.raw_get("t")?;
+    take(left)?;
+    let kind = match table.raw_get::<Value>("t")? {
+        Value::String(s) => Some(s.to_str()?.to_string()),
+        _ => None,
+    };
+    let Some(kind) = kind.filter(|k| COMPONENTS.contains(&k.as_str())) else {
+        return Err(bad_argument(format!(
+            "a view node is one of the UI components ({})",
+            COMPONENTS.join(", ")
+        )));
+    };
     let mut node = Node::new(snake_case(&kind));
     node.k = table.raw_get("k")?;
     if let Some(props) = table.raw_get::<Option<Table>>("p")? {
@@ -490,7 +569,8 @@ fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>>
             ) {
                 continue;
             }
-            check_json_size(&value)?;
+            take(left)?;
+            charge(&value, left)?;
             let json: serde_json::Value = lua
                 .from_value(value)
                 .map_err(|err| bad_argument(format!("UI.{kind} prop {key}: {err}")))?;
@@ -499,12 +579,54 @@ fn to_node(lua: &Lua, value: &Value, depth: usize) -> mlua::Result<Option<Node>>
     }
     if let Some(children) = table.raw_get::<Option<Table>>("c")? {
         for child in children.sequence_values::<Value>() {
-            if let Some(child) = to_node(lua, &child?, depth + 1)? {
+            if let Some(child) = to_node(lua, &child?, depth + 1, left)? {
                 node.c.push(child);
             }
         }
     }
     Ok(Some(node))
+}
+
+/// Takes one entry from what is left of a draw's [`VIEW_ENTRIES`].
+fn take(left: &mut usize) -> mlua::Result<()> {
+    if *left == 0 {
+        return Err(bad_argument(format!(
+            "a view has more than {VIEW_ENTRIES} entries"
+        )));
+    }
+    *left -= 1;
+    Ok(())
+}
+
+/// Takes the table entries in `value` from `left`, before `from_value`
+/// converts it, as `glue::check_json_size` does for one value. A table
+/// reached twice counts twice. A table that holds itself, or one nested
+/// deeper than the conversion's own limit, is not walked further: the
+/// conversion refuses it.
+fn charge(value: &Value, left: &mut usize) -> mlua::Result<()> {
+    fn walk(
+        value: &Value,
+        left: &mut usize,
+        path: &mut Vec<*const std::ffi::c_void>,
+    ) -> mlua::Result<()> {
+        let Value::Table(table) = value else {
+            return Ok(());
+        };
+        let at = table.to_pointer();
+        if path.len() >= DEPTH || path.contains(&at) {
+            return Ok(());
+        }
+        path.push(at);
+        table.for_each(|_: Value, value: Value| {
+            take(left)?;
+            walk(&value, left, path)
+        })?;
+        path.pop();
+        Ok(())
+    }
+    /// mlua's `recursion_limit`.
+    const DEPTH: usize = 128;
+    walk(value, left, &mut Vec::new())
 }
 
 /// `BorderColor` as the wire names it: `border_color`.
@@ -589,6 +711,7 @@ pub fn clear(lua: &Lua) -> Vec<String> {
     };
     let surfaces = std::mem::take(&mut *ui.surfaces.borrow_mut());
     let drawn = ui.views.borrow_mut().clear();
+    ui.shown.borrow_mut().clear();
     ui.commands.borrow_mut().clear();
     ui.keys.borrow_mut().clear();
     ui.seen.set(0);
@@ -656,7 +779,21 @@ fn register(lua: &Lua, method: &str, which: Which, name: Value, run: Value) -> m
     if name.is_empty() {
         return Err(usage());
     }
+    if name.len() > MAX_NAME {
+        return Err(bad_argument(format!(
+            "Input:{method}: a name is at most {MAX_NAME} bytes, got {}",
+            name.len()
+        )));
+    }
     let ui = ensure(lua)?;
+    {
+        let handlers = which.of(&ui).borrow();
+        if !handlers.contains_key(&name) && handlers.len() >= MAX_HANDLERS {
+            return Err(bad_argument(format!(
+                "Input:{method}: a plugin registers at most {MAX_HANDLERS}; Remove one first"
+            )));
+        }
+    }
     let serial = ui.next_serial();
     let run = lua.create_registry_value(run)?;
     which
