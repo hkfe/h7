@@ -73,7 +73,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [claude_lines, lenient_json, rules, scrub]
+        target: [claude_lines, lenient_json, rules, scrub, contract_lines, contract_lenient, contract_rpc, contract_event_json, contract_agents, contract_parser]
     steps:
       - uses: actions/checkout@v4
         with:
