@@ -3,11 +3,13 @@
 //! Pure: Plan 6B starts the CLI.
 
 mod catalog;
+mod driver;
 pub mod history;
 pub mod limits;
 mod parse;
 pub mod wire;
 
+pub use driver::{ClaudeDriver, ClaudeTaint};
 pub use limits::RateLimits;
 pub use parse::{Parser, content_text};
 pub use wire::HookEvent;
