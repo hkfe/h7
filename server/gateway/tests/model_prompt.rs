@@ -65,7 +65,13 @@ struct Model {
 
 impl Model {
     fn new(cap: usize) -> Model {
-        Model { cap: cap.max(1), open: BTreeMap::new(), memory: VecDeque::new(), outbox: VecDeque::new(), made: 0 }
+        Model {
+            cap: cap.max(1),
+            open: BTreeMap::new(),
+            memory: VecDeque::new(),
+            outbox: VecDeque::new(),
+            made: 0,
+        }
     }
 
     fn remembered(&self, addr: &Address) -> Option<Outcome> {
@@ -81,13 +87,23 @@ impl Model {
     }
 
     fn decide(&mut self, p: OpenPrompt, answer: Option<(Address, u32)>) {
-        let outcome = if answer.is_some() { Outcome::Answered } else { Outcome::TimedOut };
+        let outcome = if answer.is_some() {
+            Outcome::Answered
+        } else {
+            Outcome::TimedOut
+        };
         self.remember(p.addr.clone(), outcome);
         let (by, answer) = match answer {
             Some((by, v)) => (Some(by), Some(v)),
             None => (None, None),
         };
-        self.outbox.push_back(Decided { prompt: p.addr, owner: p.owner, answer, by, timed_out: outcome == Outcome::TimedOut });
+        self.outbox.push_back(Decided {
+            prompt: p.addr,
+            owner: p.owner,
+            answer,
+            by,
+            timed_out: outcome == Outcome::TimedOut,
+        });
         self.made += 1;
     }
 
@@ -123,7 +139,12 @@ impl Model {
     }
 
     fn expire(&mut self, now: u64) -> usize {
-        let due: Vec<Address> = self.open.values().filter(|p| p.deadline_ms <= now).map(|p| p.addr.clone()).collect();
+        let due: Vec<Address> = self
+            .open
+            .values()
+            .filter(|p| p.deadline_ms <= now)
+            .map(|p| p.addr.clone())
+            .collect();
         for addr in &due {
             let p = self.open.remove(addr).unwrap();
             self.decide(p, None);
@@ -139,12 +160,23 @@ impl Model {
 #[derive(Clone, Debug)]
 enum Op {
     /// Open prompt `p` with a deadline `delta` ms after now.
-    Open { p: u8, delta: u64 },
+    Open {
+        p: u8,
+        delta: u64,
+    },
     /// Client `c` answers prompt `p` after `advance` ms.
-    Answer { p: u8, c: u8, advance: u64 },
+    Answer {
+        p: u8,
+        c: u8,
+        advance: u64,
+    },
     /// Time out everything due after `advance` ms.
-    Expire { advance: u64 },
-    Close { p: u8 },
+    Expire {
+        advance: u64,
+    },
+    Close {
+        p: u8,
+    },
     Pop,
     /// Put the most recently delivered decision back.
     Unpop,
@@ -163,9 +195,18 @@ fn op() -> impl Strategy<Value = Op> {
 
 fn check_views(book: &PromptBook<u32>, model: &Model) -> Result<(), TestCaseError> {
     prop_assert_eq!(book.open_count(), model.open.len(), "open_count");
-    prop_assert_eq!(book.next_deadline(), model.next_deadline(), "next_deadline is the minimum open deadline");
+    prop_assert_eq!(
+        book.next_deadline(),
+        model.next_deadline(),
+        "next_deadline is the minimum open deadline"
+    );
     for p in 0..PROMPTS {
-        prop_assert_eq!(book.is_open(&prompt(p)), model.open.contains_key(&prompt(p)), "is_open({})", p);
+        prop_assert_eq!(
+            book.is_open(&prompt(p)),
+            model.open.contains_key(&prompt(p)),
+            "is_open({})",
+            p
+        );
     }
     Ok(())
 }
@@ -180,7 +221,11 @@ fn run_model(cap: usize, ops: &[Op]) -> Result<(), TestCaseError> {
         let v = i as u32;
         match op {
             Op::Open { p, delta } => {
-                let o = OpenPrompt { addr: prompt(*p), owner: owner(*p), deadline_ms: now + delta };
+                let o = OpenPrompt {
+                    addr: prompt(*p),
+                    owner: owner(*p),
+                    deadline_ms: now + delta,
+                };
                 let was_open = model.open.get(&o.addr).cloned();
                 let want = model.open(o.clone());
                 let got = book.open(o);
@@ -188,7 +233,11 @@ fn run_model(cap: usize, ops: &[Op]) -> Result<(), TestCaseError> {
                 if !want {
                     // Decided and not closed: the prompt must stay decided.
                     prop_assert!(was_open.is_none());
-                    prop_assert!(!book.is_open(&prompt(*p)), "step {}: open on a decided prompt reopened it", i);
+                    prop_assert!(
+                        !book.is_open(&prompt(*p)),
+                        "step {}: open on a decided prompt reopened it",
+                        i
+                    );
                 }
             }
             Op::Answer { p, c, advance } => {
@@ -234,9 +283,23 @@ fn run_model(cap: usize, ops: &[Op]) -> Result<(), TestCaseError> {
     prop_assert_eq!(book.pop(), None, "nothing left after the drain");
     prop_assert_eq!(delivered.len(), model.made, "each decision delivered once");
     for d in &delivered {
-        prop_assert_eq!(d.timed_out, d.answer.is_none(), "timed_out iff no answer: {:?}", d);
-        prop_assert_eq!(d.answer.is_none(), d.by.is_none(), "answer and by together: {:?}", d);
-        prop_assert_eq!(&d.owner, &d.prompt.parent().unwrap(), "decision goes to the prompt's owner");
+        prop_assert_eq!(
+            d.timed_out,
+            d.answer.is_none(),
+            "timed_out iff no answer: {:?}",
+            d
+        );
+        prop_assert_eq!(
+            d.answer.is_none(),
+            d.by.is_none(),
+            "answer and by together: {:?}",
+            d
+        );
+        prop_assert_eq!(
+            &d.owner,
+            &d.prompt.parent().unwrap(),
+            "decision goes to the prompt's owner"
+        );
     }
     Ok(())
 }
@@ -256,16 +319,34 @@ proptest! {
 #[test]
 fn a_reopened_prompt_keeps_its_decided_slot() {
     let mut b: PromptBook<u32> = PromptBook::new(2);
-    let open = |b: &mut PromptBook<u32>, p: u8| b.open(OpenPrompt { addr: prompt(p), owner: owner(p), deadline_ms: 100 });
+    let open = |b: &mut PromptBook<u32>, p: u8| {
+        b.open(OpenPrompt {
+            addr: prompt(p),
+            owner: owner(p),
+            deadline_ms: 100,
+        })
+    };
     assert!(open(&mut b, 0));
-    assert_eq!(b.answer(&prompt(0), &client(1), 1, 10), Answer::Won { owner: owner(0) });
+    assert_eq!(
+        b.answer(&prompt(0), &client(1), 1, 10),
+        Answer::Won { owner: owner(0) }
+    );
     b.close(&prompt(0));
     assert!(open(&mut b, 0), "closed: a new prompt at the same address");
-    assert_eq!(b.answer(&prompt(0), &client(2), 2, 20), Answer::Won { owner: owner(0) });
+    assert_eq!(
+        b.answer(&prompt(0), &client(2), 2, 20),
+        Answer::Won { owner: owner(0) }
+    );
     assert!(open(&mut b, 1));
-    assert_eq!(b.answer(&prompt(1), &client(3), 3, 30), Answer::Won { owner: owner(1) });
+    assert_eq!(
+        b.answer(&prompt(1), &client(3), 3, 30),
+        Answer::Won { owner: owner(1) }
+    );
     // Two decisions held, cap is two: P0 is still decided and not closed.
-    assert_eq!(b.answer(&prompt(0), &client(4), 4, 40), Answer::AlreadyAnswered);
+    assert_eq!(
+        b.answer(&prompt(0), &client(4), 4, 40),
+        Answer::AlreadyAnswered
+    );
     assert!(!open(&mut b, 0), "decided and not closed: must not reopen");
     let mut n = 0;
     while b.pop().is_some() {
@@ -280,15 +361,31 @@ fn a_reopened_prompt_keeps_its_decided_slot() {
 #[test]
 fn a_closed_decision_does_not_cost_a_live_one_its_slot() {
     let mut b: PromptBook<u32> = PromptBook::new(2);
-    let open = |b: &mut PromptBook<u32>, p: u8| b.open(OpenPrompt { addr: prompt(p), owner: owner(p), deadline_ms: 100 });
+    let open = |b: &mut PromptBook<u32>, p: u8| {
+        b.open(OpenPrompt {
+            addr: prompt(p),
+            owner: owner(p),
+            deadline_ms: 100,
+        })
+    };
     for p in 0..2 {
         assert!(open(&mut b, p));
-        assert_eq!(b.answer(&prompt(p), &client(1), 1, 10), Answer::Won { owner: owner(p) });
+        assert_eq!(
+            b.answer(&prompt(p), &client(1), 1, 10),
+            Answer::Won { owner: owner(p) }
+        );
     }
     b.close(&prompt(1));
     assert!(open(&mut b, 2));
-    assert_eq!(b.answer(&prompt(2), &client(1), 1, 20), Answer::Won { owner: owner(2) });
-    assert_eq!(b.answer(&prompt(0), &client(2), 2, 30), Answer::AlreadyAnswered, "P0 is decided and not closed");
+    assert_eq!(
+        b.answer(&prompt(2), &client(1), 1, 20),
+        Answer::Won { owner: owner(2) }
+    );
+    assert_eq!(
+        b.answer(&prompt(0), &client(2), 2, 30),
+        Answer::AlreadyAnswered,
+        "P0 is decided and not closed"
+    );
     assert!(!open(&mut b, 0), "decided and not closed: must not reopen");
 }
 
@@ -297,7 +394,13 @@ fn a_closed_decision_does_not_cost_a_live_one_its_slot() {
 #[test]
 fn a_reopened_timed_out_prompt_keeps_its_decided_slot() {
     let mut b: PromptBook<u32> = PromptBook::new(2);
-    let open = |b: &mut PromptBook<u32>, p: u8, d: u64| b.open(OpenPrompt { addr: prompt(p), owner: owner(p), deadline_ms: d });
+    let open = |b: &mut PromptBook<u32>, p: u8, d: u64| {
+        b.open(OpenPrompt {
+            addr: prompt(p),
+            owner: owner(p),
+            deadline_ms: d,
+        })
+    };
     assert!(open(&mut b, 0, 10));
     assert_eq!(b.expire(10), 1);
     b.close(&prompt(0));
@@ -306,7 +409,10 @@ fn a_reopened_timed_out_prompt_keeps_its_decided_slot() {
     assert!(open(&mut b, 1, 30));
     assert_eq!(b.expire(30), 1);
     assert_eq!(b.answer(&prompt(0), &client(1), 1, 31), Answer::Expired);
-    assert!(!open(&mut b, 0, 100), "timed out and not closed: must not reopen");
+    assert!(
+        !open(&mut b, 0, 100),
+        "timed out and not closed: must not reopen"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -335,7 +441,10 @@ struct Round {
 }
 
 fn iters() -> usize {
-    std::env::var("H7_PROMPT_RACE_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(10_000)
+    std::env::var("H7_PROMPT_RACE_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000)
 }
 
 /// Small deterministic generator so a failing round can be replayed.
@@ -378,8 +487,13 @@ fn sixteen_threads_one_decision() {
 
     let workers: Vec<_> = (0..THREADS)
         .map(|t| {
-            let (book, current, results, start, end) =
-                (book.clone(), current.clone(), results.clone(), start.clone(), end.clone());
+            let (book, current, results, start, end) = (
+                book.clone(),
+                current.clone(),
+                results.clone(),
+                start.clone(),
+                end.clone(),
+            );
             let me = a(&format!("h7://you/laptop/client/r{t}"));
             thread::spawn(move || {
                 for _ in 0..rounds {
@@ -390,9 +504,21 @@ fn sixteen_threads_one_decision() {
                         (r.addr.clone(), r.roles[t])
                     };
                     let res = match role {
-                        Role::OnTime => Res::Answer(book.lock().unwrap().answer(&addr, &me, t as u32, DEADLINE - 1 - t as u64)),
-                        Role::Late => Res::Answer(book.lock().unwrap().answer(&addr, &me, t as u32, DEADLINE + t as u64)),
-                        Role::Expire => Res::Expired(book.lock().unwrap().expire(DEADLINE + t as u64)),
+                        Role::OnTime => Res::Answer(book.lock().unwrap().answer(
+                            &addr,
+                            &me,
+                            t as u32,
+                            DEADLINE - 1 - t as u64,
+                        )),
+                        Role::Late => Res::Answer(book.lock().unwrap().answer(
+                            &addr,
+                            &me,
+                            t as u32,
+                            DEADLINE + t as u64,
+                        )),
+                        Role::Expire => {
+                            Res::Expired(book.lock().unwrap().expire(DEADLINE + t as u64))
+                        }
                     };
                     results.lock().unwrap().push((t, res));
                     end.wait();
@@ -404,8 +530,15 @@ fn sixteen_threads_one_decision() {
     for round in 0..rounds {
         let addr = a(&format!("h7://you/laptop/thread/race/prompt/{round}"));
         let roles = roles_for(round);
-        assert!(book.lock().unwrap().open(OpenPrompt { addr: addr.clone(), owner: own.clone(), deadline_ms: DEADLINE }));
-        *current.lock().unwrap() = Some(Round { addr: addr.clone(), roles });
+        assert!(book.lock().unwrap().open(OpenPrompt {
+            addr: addr.clone(),
+            owner: own.clone(),
+            deadline_ms: DEADLINE
+        }));
+        *current.lock().unwrap() = Some(Round {
+            addr: addr.clone(),
+            roles,
+        });
         start.wait();
         end.wait();
 
@@ -413,20 +546,39 @@ fn sixteen_threads_one_decision() {
         assert_eq!(res.len(), THREADS, "round {round}");
         let mut b = book.lock().unwrap();
         let decided = b.pop();
-        assert_eq!(b.pop(), None, "round {round}: exactly one decision, {res:?}");
+        assert_eq!(
+            b.pop(),
+            None,
+            "round {round}: exactly one decision, {res:?}"
+        );
         let d = decided.unwrap_or_else(|| panic!("round {round}: no decision, {res:?}"));
         assert_eq!(d.prompt, addr);
         assert_eq!(d.owner, own);
         assert!(!b.is_open(&addr));
         assert_eq!(b.open_count(), 0);
 
-        let won: Vec<usize> = res.iter().filter(|(_, r)| matches!(r, Res::Answer(Answer::Won { .. }))).map(|(t, _)| *t).collect();
-        let expired_by_sweep: usize = res.iter().map(|(_, r)| if let Res::Expired(n) = r { *n } else { 0 }).sum();
+        let won: Vec<usize> = res
+            .iter()
+            .filter(|(_, r)| matches!(r, Res::Answer(Answer::Won { .. })))
+            .map(|(t, _)| *t)
+            .collect();
+        let expired_by_sweep: usize = res
+            .iter()
+            .map(|(_, r)| if let Res::Expired(n) = r { *n } else { 0 })
+            .sum();
         assert!(won.len() <= 1, "round {round}: two winners {won:?}");
         assert!(expired_by_sweep <= 1, "round {round}: swept twice, {res:?}");
-        assert!(!res.iter().any(|(_, r)| matches!(r, Res::Answer(Answer::Unknown))), "round {round}: {res:?}");
+        assert!(
+            !res.iter()
+                .any(|(_, r)| matches!(r, Res::Answer(Answer::Unknown))),
+            "round {round}: {res:?}"
+        );
         if !roles.iter().any(|r| *r != Role::OnTime) {
-            assert_eq!(won.len(), 1, "round {round}: only on-time answers, one must win");
+            assert_eq!(
+                won.len(),
+                1,
+                "round {round}: only on-time answers, one must win"
+            );
         }
 
         if let [w] = won.as_slice() {
@@ -438,12 +590,17 @@ fn sixteen_threads_one_decision() {
             for (t, r) in &res {
                 match r {
                     Res::Answer(Answer::Won { owner }) => assert_eq!(owner, &own),
-                    Res::Answer(x) => assert_eq!(x, &Answer::AlreadyAnswered, "round {round}: thread {t}"),
+                    Res::Answer(x) => {
+                        assert_eq!(x, &Answer::AlreadyAnswered, "round {round}: thread {t}")
+                    }
                     Res::Expired(_) => {}
                 }
             }
         } else {
-            assert!(d.timed_out && d.answer.is_none() && d.by.is_none(), "round {round}: {d:?}");
+            assert!(
+                d.timed_out && d.answer.is_none() && d.by.is_none(),
+                "round {round}: {d:?}"
+            );
             for (t, r) in &res {
                 if let Res::Answer(x) = r {
                     assert_eq!(x, &Answer::Expired, "round {round}: thread {t}");
@@ -452,7 +609,11 @@ fn sixteen_threads_one_decision() {
         }
 
         b.close(&addr);
-        assert_eq!(b.answer(&addr, &own, 0, 0), Answer::Unknown, "round {round}: closed");
+        assert_eq!(
+            b.answer(&addr, &own, 0, 0),
+            Answer::Unknown,
+            "round {round}: closed"
+        );
         assert_eq!(b.pop(), None);
     }
 
