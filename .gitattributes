@@ -28,3 +28,10 @@ sdk/ts/src/gen/** text eol=lf
 sdk/ts/scripts/*.sh text eol=lf
 # The TUI's devbox script runs on Linux: a CRLF line breaks `set -euo pipefail`.
 clients/tui/scripts/*.sh text eol=lf
+# Backend manifest fixtures: tests edit them with LF-only patterns.
+server/backends/contract/tests/fixtures/manifest/** text eol=lf
+server/*/tests/golden/** text eol=lf
+# Bench and sanitizer tooling runs on the nightly-deep Linux runner: a CRLF
+# line breaks bash and the tests.
+bench/** text eol=lf
+devtools/sanitizers/** text eol=lf

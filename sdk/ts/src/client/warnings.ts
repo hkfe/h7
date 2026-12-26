@@ -1,0 +1,73 @@
+// Client warnings (client parity design section 4): a server newer than the
+// client may send an Option kind, a node type or a choice this client does
+// not know. The client keeps working and raises a warning here; how (or
+// whether) the warning is shown is up to each client. The SDK never draws.
+
+import { Signal } from "../signal.js"
+
+/**
+ * - `unknown_option_kind`: an Option whose `kind` is not choice, toggle, text or number.
+ * - `unknown_node`: a node type under `catalog/` (or another read subtree) this client does not know.
+ * - `unknown_choice`: an Option whose `value` is not among its `choices` (raised by Option decoding).
+ */
+export type ClientWarningKind = "unknown_option_kind" | "unknown_node" | "unknown_choice"
+
+export interface ClientWarning {
+  readonly kind: ClientWarningKind
+  /** The state tree address the warning is about, when there is one. */
+  readonly address?: string
+  /**
+   * The identifier that was not understood (a kind, type or choice name), for
+   * logs and for clients that show it. Put only that identifier here, never a
+   * free value: each distinct detail is kept until `reset()`.
+   */
+  readonly detail: string
+}
+
+export class Warnings {
+  /** Fires once per distinct warning (kind, address, detail), as it is raised. */
+  readonly emitted = new Signal<ClientWarning>()
+
+  private readonly seen = new Set<string>()
+  private readonly raised: ClientWarning[] = []
+
+  /** Raise a warning. The same kind, address and detail fire only once, so a redraw does not repeat it. */
+  warn(w: ClientWarning): void {
+    const key = JSON.stringify([w.kind, w.address ?? null, w.detail])
+    if (this.seen.has(key)) return
+    this.seen.add(key)
+    this.raised.push(w)
+    this.emitted.fire(w)
+  }
+
+  /** Every distinct warning raised so far, oldest first. */
+  current(): readonly ClientWarning[] {
+    return [...this.raised]
+  }
+
+  /**
+   * Get every warning: first the ones already raised (a warning from the first
+   * snapshot, raised before the client listened, is not lost), then each new
+   * one as it is raised. Returns a function that stops the new ones.
+   */
+  connect(fn: (w: ClientWarning) => void): () => void {
+    const stop = this.emitted.connect(fn)
+    for (const w of [...this.raised]) {
+      try {
+        fn(w)
+      } catch (e) {
+        Signal.onError(e)
+      }
+    }
+    return stop
+  }
+
+  /**
+   * Forget the warnings raised so far, so they can fire again. Follow-up: the
+   * replica or H7Client calls this after a full tree resync; nothing calls it yet.
+   */
+  reset(): void {
+    this.seen.clear()
+    this.raised.length = 0
+  }
+}
