@@ -26,5 +26,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 name = "cold_wake"
 harness = false
 
+[[bench]]
+name = "budget"
+harness = false
+
 [lints]
 workspace = true
