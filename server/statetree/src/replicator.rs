@@ -730,7 +730,7 @@ mod tests {
             "{} senders kept for threads nobody listens to",
             rep.log_signal_count()
         );
-        let mut rx = rep.log_signal(&kept);
+        let rx = rep.log_signal(&kept);
         rep.appended(&kept);
         assert!(
             rx.has_changed().unwrap(),
