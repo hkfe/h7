@@ -1,0 +1,39 @@
+[package]
+name = "h7-desktop"
+description = "The H7 desktop app's Rust core: finds or starts h7-server and passes messages between it and the page."
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+publish = false
+
+# A workspace of its own, so building H7 needs none of Tauri's system
+# libraries (scripts/check-deps.py, STANDALONE).
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+h7-client = { path = "../../../protocol/client" }
+h7-protocol = { path = "../../../protocol/rust" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+tauri = { version = "2", features = [] }
+tokio = { version = "1.51", features = ["rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+codegen-units = 4

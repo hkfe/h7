@@ -339,28 +339,31 @@ fn ms(time: std::time::SystemTime) -> u64 {
 impl ChatPort for HubChats {
     fn get(&self, chat_id: &str) -> Option<ChatRecord> {
         let hub = hub(&self.me)?;
-        // A Claude file, else a closed thread whose chat only H7 keeps
-        // (Codex, ACP).
-        let found = hub.core.chat(chat_id).or_else(|| {
+        // A Claude file, else a thread whose chat only H7 lists (Codex,
+        // ACP), open or closed. Without its title, which a plugin's entry
+        // would wait for: a long chat's whole file is read for it.
+        let found = (hub.core.chat_place(chat_id)).or_else(|| {
             let all = h7_core::Scope::All(PathBuf::new());
-            (hub.closed_chats(&all).into_iter()).find(|(summary, _)| summary.id == chat_id)
+            (hub.own_chats(&all).into_iter())
+                .find(|(summary, ..)| summary.id == chat_id)
+                .map(|(summary, extras, _)| (summary.cwd, summary.modified, extras))
         });
-        let Some((summary, extras)) = found else {
-            // An open thread's chat with neither (another backend's, or a
-            // first turn not written yet) is what chats.json and the thread
+        let Some((cwd, modified, extras)) = found else {
+            // An open thread's chat with neither (an id it had before, or
+            // a first turn not written yet) is what chats.json and the thread
             // know of it.
             return live_record(chat_id, &hub.infos(), &hub.core.chat_extras());
         };
         Some(ChatRecord {
-            id: summary.id,
-            // One given in Claude Code is the user's as well.
-            name: extras.name.or(summary.given),
+            id: chat_id.to_string(),
+            // With the one given in Claude Code: the user's as well.
+            name: extras.name,
             named_by: extras.named_by,
             pinned: extras.pinned,
-            cwd: (summary.cwd)
+            cwd: cwd
                 .map(|c| c.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            updated_at_ms: ms(summary.modified),
+            updated_at_ms: ms(modified),
         })
     }
 

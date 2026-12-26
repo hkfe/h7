@@ -195,6 +195,26 @@ echo "H7_MANIFEST=$PWD/target/debug/h7-manifest" >> "$GITHUB_ENV\""""
 
 SERVER = "$GITHUB_WORKSPACE/target/debug/h7-server"
 
+DESKTOP_SMOKE = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
+# A TOML literal string: a Windows path has backslashes.
+echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+app=clients/desktop/src-tauri/target/debug/h7-desktop
+if [ "$RUNNER_OS" = Linux ]; then
+  xvfb-run -a "$app" --smoke
+else
+  "$app" --smoke
+fi"""
+# The slot's one target dir (CARGO_TARGET_DIR) holds both workspaces' builds.
+DESKTOP_SMOKE_LOCAL = """mkdir -p "$H7_HOME" "$CLAUDE_CONFIG_DIR"
+echo "claude = '$FAKE_CLAUDE'" > "$H7_HOME/config.toml"
+xvfb-run -a "${CARGO_TARGET_DIR:-clients/desktop/src-tauri/target}/debug/h7-desktop" --smoke"""
+# tauri.conf.json builds the page with npm; the same build, with bun.
+DESKTOP_BUILD_LOCAL = (
+    "bun run build --debug --config '{\"build\":{\"beforeBuildCommand\":\"bun run build:page\"}}'"
+)
+# The box has them from PR #944 on. Until then the page's steps still run.
+TAURI_LIBS = "pkg-config --exists webkit2gtk-4.1"
+
 # The slot's target dir is outside the checkout (CARGO_TARGET_DIR).
 MANIFEST_LOCAL = """cargo build --locked -p h7-manifest
 echo "H7_MANIFEST=${CARGO_TARGET_DIR:-$PWD/target}/debug/h7-manifest" >> "$GITHUB_ENV\""""
@@ -244,6 +264,28 @@ JOBS = [
              cwd="clients/tui", env={
                  "H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "e2e",
                  "NO_SKIPS": "1", "SNAP_OUT": "$RUNNER_TEMP/snap",
+             }),
+    ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
+    Job("desktop", "desktop", "desktop", [
+        Step("Lock dir backstop", LOCK_DIR),
+        Step("npm ci", NPM_CI, run=BUN_INSTALL, why=BUN_WHY, cwd="clients/desktop"),
+        Step("typecheck", "npm run typecheck", run="bun run typecheck", why=BUN_WHY, cwd="clients/desktop"),
+        Step("build the server", "cargo build --locked -p h7-server -p fake-claude"),
+        Step("bun test", '../../.github/scripts/bun-test.sh "$RUNNER_TEMP/junit" desktop', cwd="clients/desktop",
+             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home", "JOB": "desktop", "NO_SKIPS": "1"}),
+        Step("Page build", "npm run build:page", run="bun run build:page", why=BUN_WHY, cwd="clients/desktop"),
+        Step("fmt", "cargo fmt -- --check", cwd="clients/desktop/src-tauri"),
+        Step("clippy", "cargo clippy --locked --all-targets -- -D warnings", cwd="clients/desktop/src-tauri",
+             when=TAURI_LIBS),
+        Step("cargo test", "cargo test --locked", cwd="clients/desktop/src-tauri", when=TAURI_LIBS,
+             env={"H7_SERVER": SERVER, "H7_HOME": "$RUNNER_TEMP/h7-home"}),
+        Step("Build the app", "npm run build -- --debug", run=DESKTOP_BUILD_LOCAL, why=BUN_WHY,
+             cwd="clients/desktop", when=TAURI_LIBS),
+        Step("Smoke test", DESKTOP_SMOKE, run=DESKTOP_SMOKE_LOCAL,
+             why="the slot's target dir is outside the checkout",
+             when=TAURI_LIBS + " && command -v xvfb-run", env={
+                 "H7_SERVER": SERVER, "FAKE_CLAUDE": "$GITHUB_WORKSPACE/target/debug/fake-claude",
+                 "H7_HOME": "$RUNNER_TEMP/h7-smoke/home", "CLAUDE_CONFIG_DIR": "$RUNNER_TEMP/h7-smoke/claude",
              }),
     ], env={"CARGO_TERM_COLOR": "always", "CARGO_INCREMENTAL": "0"}, link_target=True),
     Job("qa", "qa", "qa", [
@@ -337,6 +379,10 @@ SKIPPED = {
     # Python); the box runs the Linux leg's whole tools/ step.
     "python": [("modules=(tools/test_*.py)", "the Windows leg's split of tools/; the box is Linux")],
     "e2e": [(KILL_SERVERS, KILL_WHY)],
+    "desktop": [
+        ("sudo apt-get update", "the box's NixOS configuration has the packages (infra/devbox/nixos)"),
+        (KILL_SERVERS, KILL_WHY),
+    ],
     "qa": [
         ("if python3 -c \"\" > /dev/null 2>&1; then py=python3; else py=python; fi\n\"$py\" - \"$RUNNER_TEMP/qa/results.jsonl\"",
          "a failure summary for GitHub; the scenario output is in the job log"),
@@ -356,6 +402,9 @@ SKIPPED = {
 NOT_RUN = [
     ("rust, qa, snap (windows, macos)", "the box is Linux"),
     ("tui, e2e, python (windows)", "the box is Linux"),
+    ("desktop (windows, macos)", "the box is Linux"),
+    ("desktop's clippy, cargo test and app build", "skipped while the box lacks Tauri's libraries (webkit2gtk-4.1)"),
+    ("desktop's smoke test", "skipped while the box lacks those or xvfb-run"),
     ("python on its oldest versions", "CI's first four python steps use 3.10 (3.9 on Windows); the box has 3.12"),
     ("build", "release archives for every target (build.yml)"),
     ("coverage", "staging pushes only"),

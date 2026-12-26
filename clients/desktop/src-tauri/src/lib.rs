@@ -1,0 +1,10 @@
+//! The desktop app's Rust core: finds or starts h7-server and passes
+//! messages between it and the page. What the messages mean is the page's
+//! business; which of them may be sent is `commands::ALLOWED`'s.
+
+pub mod address;
+pub mod app;
+pub mod bridge;
+pub mod commands;
+pub mod error;
+pub mod start;

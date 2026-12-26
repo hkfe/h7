@@ -724,7 +724,7 @@ fn listed(chats: &Value, id: &str) -> Vec<Value> {
 async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() {
     let mut server = Server::start();
     configure(&server, "codex", true);
-    let dir = server.trusted_folder("codex", "text.jsonl");
+    let dir = server.trusted_folder("codex.app", "text.jsonl");
     let mut client = server.client().await;
     let opened = open(&mut client, &dir).await;
     let id = opened["session"]["session_id"].clone();
@@ -750,6 +750,7 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
     assert_eq!(found.len(), 1, "{chats}");
     assert_eq!(found[0]["cwd"], dir.to_string_lossy().as_ref());
     assert_eq!(found[0]["title"], "before close");
+    assert_eq!(found[0]["backend"], codex_tag());
     assert!(found[0]["updated_at"].as_u64().unwrap() > 0);
     // Another folder's list leaves it out; the list of all has it.
     let elsewhere = server.trusted_folder("elsewhere", "text.jsonl");
@@ -763,6 +764,14 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
         .await
         .unwrap();
     assert_eq!(listed(&all, &chat_id).len(), 1);
+    // The folder written otherwise, as Claude's own chats are found: one
+    // key stands for `codex.app` and `codex-app`.
+    let otherwise = dir.with_file_name("codex-app");
+    let here = client
+        .request(json!({"type":"chats.list", "cwd":otherwise, "scope":"here"}))
+        .await
+        .unwrap();
+    assert_eq!(listed(&here, &chat_id).len(), 1, "{here}");
 
     client.request(json!({"type":"server.stop"})).await.unwrap();
     drop(client);
@@ -803,18 +812,210 @@ async fn a_closed_codex_thread_is_listed_and_reopens_on_codex_after_a_restart() 
             .any(|r| r["method"] == "thread/resume" && r["params"]["threadId"] == chat_id.as_str()),
         "{log}"
     );
-    // Held again, it leaves the closed list: it is not listed as closed.
+    // Held again, it leaves the closed list: it is listed once, as open.
     let chats = client
         .request(json!({"type":"chats.list", "cwd":dir, "scope":"all"}))
         .await
         .unwrap();
-    assert!(listed(&chats, &chat_id).is_empty(), "{chats}");
+    assert_eq!(listed(&chats, &chat_id).len(), 1, "{chats}");
     // An id no closed thread has is still Claude's to find.
     let unknown = client
         .request(json!({"type":"session.open", "chat_id":"no-such-chat", "cwd":dir}))
         .await
         .unwrap_err();
     assert_eq!(unknown["code"], "not_found");
+}
+
+/// What a chat or thread on Codex says of its agent.
+fn codex_tag() -> Value {
+    json!({"id":"codex", "name":"Codex CLI"})
+}
+
+/// The chats of `scope` for folder `dir`.
+async fn chats(client: &mut Client, dir: &Path, scope: &str) -> Value {
+    client
+        .request(json!({"type":"chats.list", "cwd":dir, "scope":scope}))
+        .await
+        .unwrap()
+}
+
+/// Thread `id`'s record.
+async fn record(client: &mut Client, id: &Value) -> Value {
+    let all = client
+        .request(json!({"type":"sessions.list"}))
+        .await
+        .unwrap();
+    (all["sessions"].as_array().unwrap().iter())
+        .find(|s| s["session_id"] == *id)
+        .unwrap_or_else(|| panic!("no {id} in {all}"))
+        .clone()
+}
+
+// An open Codex thread is in the chat list, once and with its agent, as
+// Claude's chats are without one: from its first message, renamed and
+// pinned, asleep after a restart, and with Codex turned off in config.toml
+// meanwhile, then closed.
+#[tokio::test]
+async fn an_open_codex_thread_is_listed_once_with_its_agent() {
+    let mut server = Server::start();
+    let config = fs::read_to_string(server.home.join("config.toml")).unwrap();
+    let claude = (config.lines())
+        .find(|line| line.starts_with("claude ="))
+        .unwrap()
+        .to_string();
+    mixed_config(&server, &claude, Some("codex"));
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let elsewhere = server.trusted_folder("elsewhere", "text.jsonl");
+    // A chat of Claude's in the same folder, last used long ago.
+    let project = (server.claude_dir().join("projects")).join(support::project_key(&dir));
+    fs::create_dir_all(&project).unwrap();
+    let user = json!({"type":"user","message":{"role":"user","content":"earlier"},
+                      "cwd":dir,"sessionId":CLAUDE_CHAT});
+    let file = project.join(format!("{CLAUDE_CHAT}.jsonl"));
+    fs::write(&file, format!("{user}\n")).unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    (fs::File::options().write(true).open(&file).unwrap())
+        .set_modified(old)
+        .unwrap();
+
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    assert_eq!(record(&mut client, &id).await["backend"], codex_tag());
+    // Nothing was said in it: no chat yet.
+    let before = chats(&mut client, &dir, "all").await;
+    assert_eq!(before["chats"].as_array().unwrap().len(), 1, "{before}");
+
+    send(&mut client, &id, "hello").await;
+    let chat_id = record(&mut client, &id).await["chat_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let here = chats(&mut client, &dir, "here").await;
+    let ids: Vec<&Value> = (here["chats"].as_array().unwrap().iter())
+        .map(|c| &c["id"])
+        .collect();
+    assert_eq!(ids, [&json!(chat_id), &json!(CLAUDE_CHAT)], "newest first");
+    let row = &here["chats"][0];
+    assert_eq!(row["backend"], codex_tag());
+    assert_eq!(row["title"], "hello");
+    assert_eq!(row["cwd"], dir.to_string_lossy().as_ref());
+    assert_eq!(
+        row["updated_at"],
+        record(&mut client, &id).await["since_ms"],
+        "when it last did something"
+    );
+    let claude_row = here["chats"][1].as_object().unwrap();
+    assert!(!claude_row.contains_key("backend"), "{claude_row:?}");
+    // Another folder's list leaves it out; the list of all has it once.
+    let other = chats(&mut client, &elsewhere, "here").await;
+    assert!(listed(&other, &chat_id).is_empty(), "{other}");
+    let all = chats(&mut client, &elsewhere, "all").await;
+    assert_eq!(listed(&all, &chat_id).len(), 1, "{all}");
+
+    // Its name and pin; every window hears of it as the list has it.
+    let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"rename",
+                     "args":"Mine"});
+    client.request(run).await.unwrap();
+    let changed = loop {
+        let message = client.next().await.unwrap();
+        if message["type"] == "chats_changed" {
+            break message["chat"].clone();
+        }
+    };
+    assert_eq!(changed["title"], "Mine", "{changed}");
+    let now = chats(&mut client, &dir, "here").await;
+    assert_eq!(listed(&now, &chat_id), [changed]);
+    let run = json!({"type":"command.run", "cwd":dir, "session_id":id, "name":"pin", "args":""});
+    client.request(run).await.unwrap();
+    let pinned = loop {
+        let message = client.next().await.unwrap();
+        if message["type"] == "chats_changed" {
+            break message["chat"].clone();
+        }
+    };
+    assert_eq!(pinned["pinned"], true, "{pinned}");
+    assert_eq!(pinned["backend"], codex_tag());
+
+    // A Claude thread has no agent in its record.
+    let opened = client
+        .request(json!({"type":"session.open", "chat_id":CLAUDE_CHAT, "cwd":dir}))
+        .await
+        .unwrap();
+    let session = opened["session"].as_object().unwrap();
+    assert!(!session.contains_key("backend"), "{session:?}");
+    // The listed chat opens the thread that holds it.
+    let opened = client
+        .request(json!({"type":"session.open", "chat_id":chat_id, "cwd":dir}))
+        .await
+        .unwrap();
+    assert_eq!(opened["session"]["session_id"], id);
+
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    configure(&server, "claude", false);
+    server.restart();
+    let mut client = server.client().await;
+    let kept = record(&mut client, &id).await;
+    assert_eq!(kept["dormant"], true, "{kept}");
+    assert_eq!(kept["backend"], codex_tag());
+    let now = chats(&mut client, &dir, "all").await;
+    // It did nothing since: the same row.
+    assert_eq!(listed(&now, &chat_id), [pinned]);
+
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    let now = chats(&mut client, &dir, "here").await;
+    let closed = listed(&now, &chat_id);
+    assert_eq!(closed.len(), 1, "{now}");
+    assert_eq!(closed[0]["backend"], codex_tag());
+    assert_eq!(closed[0]["title"], "Mine");
+}
+
+// A closed thread's agent has the name config.toml gives it, turned off
+// too, and goes by its id once config.toml no longer has it.
+#[tokio::test]
+async fn a_closed_thread_of_another_agent_is_listed_with_its_name() {
+    let mut server = Server::start();
+    configure(&server, "codex", true);
+    let dir = server.trusted_folder("codex", "text.jsonl");
+    let mut client = server.client().await;
+    let id = open(&mut client, &dir).await["session"]["session_id"].clone();
+    send(&mut client, &id, "hello").await;
+    client
+        .request(json!({"type":"session.close", "session_id":id}))
+        .await
+        .unwrap();
+    client.request(json!({"type":"server.stop"})).await.unwrap();
+    drop(client);
+    assert!(server.wait_exit().success());
+    // No ACP agent has a fake here: its record is this one with its id.
+    let path = server.home.join("closed-threads.json");
+    let mut closed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(closed["threads"][0]["backend"], "codex");
+    closed["threads"][0]["backend"] = json!("my-agent");
+    fs::write(&path, closed.to_string()).unwrap();
+    server.restart();
+
+    let mut client = server.client().await;
+    let config = server.home.join("config.toml");
+    let without = fs::read_to_string(&config).unwrap();
+    let table = "[backends.my-agent]\nkind = \"acp\"\nname = \"My Agent\"\n\
+                 command = [\"no-such-agent\"]\nenabled = false\n";
+    for (config_text, name) in [
+        (format!("{without}{table}"), "My Agent"),
+        (without.clone(), "my-agent"),
+    ] {
+        fs::write(&config, config_text).unwrap();
+        let now = chats(&mut client, &dir, "here").await;
+        assert_eq!(now["chats"].as_array().unwrap().len(), 1, "{now}");
+        assert_eq!(
+            now["chats"][0]["backend"],
+            json!({"id":"my-agent", "name":name})
+        );
+    }
 }
 
 // The closed list cannot be read while the server runs: the other threads

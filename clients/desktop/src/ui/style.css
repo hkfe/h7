@@ -1,0 +1,66 @@
+/* The page's style. In a file: the content security policy allows no inline style. */
+
+:root {
+  color-scheme: dark;
+  background: var(--h7-bg, #0c0c0c);
+  color: #d0d0d0;
+  font: 13px/1.5 ui-monospace, "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  padding: 16px;
+}
+
+h1 {
+  margin: 0 0 12px;
+  font-size: 15px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0 16px;
+  margin: 0;
+}
+
+dt,
+.bar-name {
+  color: #808080;
+}
+
+dd {
+  margin: 0;
+}
+
+.threads {
+  margin: 12px 0;
+  padding-left: 16px;
+}
+
+.bar {
+  display: flex;
+  gap: 16px;
+  padding: 4px 0;
+  border-top: 1px solid #262626;
+}
+
+/* No wider than the room it has, so what is too long ends in an ellipsis. */
+.segment {
+  min-width: 0;
+}
+
+.gone {
+  margin: 12px 0;
+}
+
+button {
+  padding: 4px 12px;
+  border: 1px solid #404040;
+  background: #1a1a1a;
+  color: inherit;
+  font: inherit;
+}
