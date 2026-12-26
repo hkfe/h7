@@ -7,12 +7,12 @@ which part of H7 changes and what the change does.
 ## Format
 
 ```
-area/sub: Summary (n/m)
+(area/sub): Summary (n/m)
 ```
 
-- `area/sub` is the scope: the part of the tree that the pull request
-  changes. Use lower case. Take it from the table below.
-- `: ` is one colon and one space.
+- `(area/sub)` is the scope in parentheses: the part of the tree that the
+  pull request changes. Use lower case. Take it from the table below.
+- `: ` is one colon and one space, after the closing parenthesis.
 - `Summary` starts with an approved verb in the imperative ("Add", not
   "Adds" or "Added"), then says what changes.
 - `(n/m)` is only for a stack. See [Stacks](#stacks).
@@ -22,11 +22,11 @@ area/sub: Summary (n/m)
 Examples:
 
 ```
-server/store: Test catch-up across eviction and reopen
-backends/claude: Add the Claude parser from 0.5
-clients/tui: Show the server's refusal text as sent
-infra/devbox: Stop the devbox after 5 minutes idle
-ci: Run the upgrade smoke only on pull requests into staging and master
+(server/store): Test catch-up across eviction and reopen
+(backends/claude): Add the Claude parser from 0.5
+(clients/tui): Show the server's refusal text as sent
+(infra/devbox): Stop the devbox after 5 minutes idle
+(ci): Run the upgrade smoke only on pull requests into staging and master
 ```
 
 ## Scopes
@@ -34,7 +34,7 @@ ci: Run the upgrade smoke only on pull requests into staging and master
 Use the path of the code, with `server/` dropped for families that have
 many members (`backends/`, `services/`). If one pull request changes two
 scopes, use the scope of the main change. If no scope is correct, use the
-top-level area alone (for example `server` or `docs`).
+top-level area alone (for example `(server)` or `(docs)`).
 
 | Scope | Path |
 | --- | --- |
@@ -137,7 +137,7 @@ The summary follows the rules of ASD-STE100 Simplified Technical English.
 
 ### Length
 
-- The full title is 72 characters or fewer. 50 to 60 is best.
+- The full title, with the parentheses, is 72 characters or fewer. 50 to 60 is best.
 - The summary has 12 words or fewer.
 
 ## Stacks
@@ -155,9 +155,9 @@ one before it, or must merge after it.
 - Name the base pull request in the body ("Builds on #1298").
 
 ```
-server/store: Add log compaction (1/3)
-server/store: Use log compaction in the facade (2/3)
-server/store: Test log compaction across crashes (3/3)
+(server/store): Add log compaction (1/3)
+(server/store): Use log compaction in the facade (2/3)
+(server/store): Test log compaction across crashes (3/3)
 ```
 
 ## Release and merge pull requests
@@ -170,27 +170,27 @@ reads `Release` at the start of a title.
 | staging into master | `Release v0.6.0` |
 | master back into staging after a release | `Back-merge v0.6.0 into staging` |
 
-Merge pull requests that people open use the `merge` scope:
+Merge pull requests that people open use the `(merge)` scope:
 
 | Pull request | Title |
 | --- | --- |
-| staging into core-0.6 | `merge: Merge staging into core-0.6` |
-| core-0.6 into staging | `merge: Merge core-0.6 into staging for v0.6.0` |
-| a hotfix | `<scope>: Fix <what> (hotfix)` |
+| staging into core-0.6 | `(merge): Merge staging into core-0.6` |
+| core-0.6 into staging | `(merge): Merge core-0.6 into staging for v0.6.0` |
+| a hotfix | `(<scope>): Fix <what> (hotfix)` |
 
 ## Examples from H7
 
 | Bad | Good |
 | --- | --- |
-| `Services: history (Plan 7 Task 23)` | `services/history: Add the history service` |
-| `Kernel: timers (Plan 1B Task 7)` | `server/kernel: Add actor timers` |
-| `Wire: fuzz the framing, bound what a length prefix can allocate` | `server/wire: Prevent large allocations from a length prefix` |
-| `Store: log tests on a paused clock, and a dropped store frees its lock` | split it, or `server/store: Make log tests use a paused clock` |
-| `TUI: show the server's refusal text as sent` | `clients/tui: Show the server's refusal text as sent` |
-| `Client parity: ledger, check and fix, TUI parity.toml` | `parity: Add the parity ledger and its check` |
-| `nextest: CI profiles report slow tests, never stop them` | `ci: Stop nextest from ending slow tests in CI` |
-| `Devbox: stop after 5 minutes idle` | `infra/devbox: Stop the devbox after 5 minutes idle` |
-| `Throwaway: run #1260's secret nightly tests once (do not merge)` | `ci/nightly: Run the secret tests once (do not merge)` |
+| `Services: history (Plan 7 Task 23)` | `(services/history): Add the history service` |
+| `Kernel: timers (Plan 1B Task 7)` | `(server/kernel): Add actor timers` |
+| `Wire: fuzz the framing, bound what a length prefix can allocate` | `(server/wire): Prevent large allocations from a length prefix` |
+| `Store: log tests on a paused clock, and a dropped store frees its lock` | split it, or `(server/store): Make log tests use a paused clock` |
+| `TUI: show the server's refusal text as sent` | `(clients/tui): Show the server's refusal text as sent` |
+| `Client parity: ledger, check and fix, TUI parity.toml` | `(parity): Add the parity ledger and its check` |
+| `nextest: CI profiles report slow tests, never stop them` | `(ci): Stop nextest from ending slow tests in CI` |
+| `Devbox: stop after 5 minutes idle` | `(infra/devbox): Stop the devbox after 5 minutes idle` |
+| `Throwaway: run #1260's secret nightly tests once (do not merge)` | `(ci/nightly): Run the secret tests once (do not merge)` |
 
 What is wrong with the bad titles:
 
