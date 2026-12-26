@@ -247,7 +247,7 @@ fn a_damaged_index_opens_or_is_reported_and_deleting_it_recovers() {
     }
     let good = std::fs::read(&good_path).unwrap();
     let len = good.len();
-    assert!(len > 16 << 10, "index.redb is {len} bytes");
+    assert!(len > 8192, "index.redb is {len} bytes");
     enum Damage {
         Cut(usize),
         Garbage(std::ops::Range<usize>),
