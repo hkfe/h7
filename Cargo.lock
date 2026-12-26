@@ -1882,8 +1882,11 @@ dependencies = [
  "bytes",
  "h7-config",
  "h7-errors",
+ "h7-gateway",
+ "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-store",
  "h7-trace",
  "h7-warden",
  "h7-wire",
@@ -1893,6 +1896,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "toml",
  "tracing",
 ]
 
