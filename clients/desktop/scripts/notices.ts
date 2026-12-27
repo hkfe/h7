@@ -76,7 +76,7 @@ export function offersMit(licence: string): boolean {
 export function textsIn(folder: string, licence: string): string[] {
   const files: string[] = []
   for (const name of readdirSync(folder).sort()) {
-    if (!/^(un)?licen[cs]e|^copying|^copyright|^notice/i.test(name) || /\.(rs|js|ts|json|toml|py|sh)$/i.test(name)) continue
+    if (!/^(un)?licen[cs]e|^[a-z0-9.]+-licen[cs]e|^copying|^copyright|^notice/i.test(name) || /\.(rs|js|ts|json|toml|py|sh)$/i.test(name)) continue
     const path = join(folder, name)
     if (statSync(path).isDirectory()) files.push(...readdirSync(path).sort().map((inner) => join(path, inner)).filter((inner) => statSync(inner).isFile()))
     else files.push(path)
@@ -118,8 +118,16 @@ export function crateParts(crates: Crate[]): Part[] {
       else if (offersApache(licence) && apacheFrom(own) !== undefined) texts = [apacheFrom(own)!]
       else throw new Error(`${crate.name} ${crate.version} (${licence}) comes without a licence text: add one to scripts/notices.ts`)
     }
-    return { name: `${crate.name} ${crate.version}`, licence, source: `https://crates.io/crates/${crate.name}/${crate.version}`, texts }
+    return { name: `${crate.name} ${crate.version}`, licence, source: `https://crates.io/crates/${crate.name}/${crate.version}`, texts: withNotices(texts) }
   })
+}
+
+/** A short text (an Apache NOTICE, a pointer to the other files) goes with the first full licence text, not alone. */
+function withNotices(texts: string[]): string[] {
+  const short = (text: string) => text.length < 200
+  const full = texts.filter((text) => !short(text))
+  if (full.length === 0 || full.length === texts.length) return texts
+  return [[full[0], ...texts.filter(short)].join("\n\n"), ...full.slice(1)]
 }
 
 /** The MPL names no holder: its text is the same in every crate. */
