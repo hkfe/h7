@@ -2,8 +2,9 @@
 
 mod common;
 
-use h7_services_gen::validate::{placeholders, validate};
-use h7_services_gen::{ir, load};
+use h7_services_gen::types::parse_type;
+use h7_services_gen::validate::{is_pascal, is_snake, placeholders, validate};
+use h7_services_gen::{Diag, GenError, ir, load};
 
 fn problems(files: &[(&str, &str)]) -> Vec<String> {
     let parsed: Vec<_> = files
@@ -101,6 +102,23 @@ fn numbers() {
     has(&p, "types.A.fields.y", "also `x`");
     has(&p, "types.A.fields.z", "19000..=19999");
     has(&p, "types.A.fields.w", "outside");
+}
+
+#[test]
+fn field_numbers_end_at_the_protobuf_maximum() {
+    let field = |n: u32| {
+        one(&format!(
+            "[types.A.fields]\nx = {{ n = {n}, type = \"string\" }}\n"
+        ))
+    };
+    for n in [1, 536_870_911] {
+        assert_eq!(field(n), Vec::<String>::new(), "{n}");
+    }
+    has(
+        &field(536_870_912),
+        "types.A.fields.x",
+        "outside 1..=536870911",
+    );
 }
 
 #[test]
@@ -270,11 +288,12 @@ fn remotes() {
 
 #[test]
 fn tools() {
-    has(
-        &one("[calls.c]\nrequires = { tool = \"Bad Tool\" }\n"),
-        "calls.c.requires.tool",
-        "area:name",
-    );
+    // Both halves of `area:name` are checked; the name may be dotted.
+    let call = |tool: &str| one(&format!("[calls.c]\nrequires = {{ tool = \"{tool}\" }}\n"));
+    for bad in ["Bad Tool", "Bad:name", "area:Bad", "area:ok.Bad"] {
+        has(&call(bad), "calls.c.requires.tool", "is not area:name");
+    }
+    assert_eq!(call("area:ok.fine"), Vec::<String>::new());
     has(
         &one(
             "[remotes.r]\nkind = \"event\"\ndirection = \"both\"\nrate = \"1/s\"\nrequires = { tool = \"t\" }\n",
@@ -577,4 +596,220 @@ fn flat_luau_type_names_are_unique_across_services() {
         ("b.toml", &svc("SampleItem", "sample_item", &ty("X"))),
     ]);
     has(&p, "types.X.fields", "Luau type `SampleItemX`");
+}
+
+#[test]
+fn rust_keywords_with_no_raw_form_are_refused() {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for kw in ["self", "super", "crate"] {
+        rows.push((format!("[calls.{kw}]\n"), format!("calls.{kw}")));
+        rows.push((
+            format!("[events.{kw}]\nvisibility = \"replicated\"\n"),
+            format!("events.{kw}"),
+        ));
+        rows.push((
+            format!("[remotes.{kw}]\nkind = \"function\"\nrate = \"1/s\"\n"),
+            format!("remotes.{kw}"),
+        ));
+    }
+    rows.push((
+        "[calls.get]\nerrors = [\"h7/self\"]\n[errors.self]\nmessage = \"m\"\nnext = \"n\"\n"
+            .into(),
+        "errors.self".into(),
+    ));
+    rows.push(("[types.Self]\n".into(), "types.Self".into()));
+    rows.push((
+        "[enums.Self]\nvalues = { a = 1 }\n".into(),
+        "enums.Self".into(),
+    ));
+    for (body, path) in rows {
+        has(&one(&body), &path, "Rust keyword");
+    }
+}
+
+#[test]
+fn enum_numbers_fit_in_int32() {
+    has(
+        &one("[enums.Phase]\nvalues = { a = 2147483648 }\n"),
+        "enums.Phase.values.a",
+        "above 2147483647",
+    );
+    assert_eq!(
+        one("[enums.Phase]\nvalues = { a = 2147483647 }\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn services_never_import_each_other_in_a_cycle() {
+    let p = problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                "[types.X.fields]\ny = { n = 1, type = \"b.Y?\" }\n",
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[types.Y.fields]\nz = { n = 1, type = \"list<c.Z>\" }\n",
+            ),
+        ),
+        (
+            "c.toml",
+            &svc(
+                "C",
+                "c",
+                "[types.Z.fields]\nx = { n = 1, type = \"map<string, a.X>\" }\n",
+            ),
+        ),
+    ]);
+    // Every edge on the cycle is reported, each in its own file.
+    for (file, path) in [
+        ("a.toml", "types.X.fields.y"),
+        ("b.toml", "types.Y.fields.z"),
+        ("c.toml", "types.Z.fields.x"),
+    ] {
+        assert!(
+            p.iter()
+                .any(|p| p.starts_with(&format!("{file}: {path}: ")) && p.contains("cannot cycle")),
+            "{file}: {path}: {p:#?}"
+        );
+    }
+    let one_way = problems(&[
+        (
+            "a.toml",
+            &svc(
+                "A",
+                "a",
+                "[types.X.fields]\ny = { n = 1, type = \"b.Y?\" }\n",
+            ),
+        ),
+        (
+            "b.toml",
+            &svc(
+                "B",
+                "b",
+                "[types.Y.fields]\nz = { n = 1, type = \"string\" }\n",
+            ),
+        ),
+    ]);
+    assert_eq!(one_way, Vec::<String>::new());
+}
+
+#[test]
+fn a_map_of_enums_is_never_named_with_a_keyword() {
+    let holder = |name: &str, ty: &str| {
+        one(&format!(
+            "[enums.Phase]\nvalues = {{ a = 1 }}\n[types.Holder.fields]\n{name} = {{ n = 1, type = \"{ty}\" }}\n"
+        ))
+    };
+    for kw in ["type", "match", "async", "gen", "try", "ref"] {
+        has(
+            &holder(kw, "map<string, Phase>"),
+            &format!("types.Holder.fields.{kw}"),
+            "map of enums",
+        );
+    }
+    // Every other shape takes a keyword name.
+    for ty in ["Phase", "Phase?", "list<Phase>", "map<string, string>"] {
+        assert_eq!(holder("type", ty), Vec::<String>::new(), "{ty}");
+    }
+}
+
+#[test]
+fn name_cases_hold_at_their_boundaries() {
+    // (name, is PascalCase, is snake_case)
+    let table: &[(&str, bool, bool)] = &[
+        ("FooBar", true, false),
+        ("Foo2", true, false),
+        ("Foo", true, false),
+        ("foo_bar", false, true),
+        ("foo2", false, true),
+        ("", false, false),
+        ("Foo_bar", false, false),
+        ("fooBar", false, false),
+        ("FOO", false, false),
+        ("foo-bar", false, false),
+        ("foo__bar", false, false),
+        ("foo_", false, false),
+        ("2foo", false, false),
+    ];
+    for (name, pascal, snake) in table {
+        assert_eq!(
+            (is_pascal(name), is_snake(name)),
+            (*pascal, *snake),
+            "{name:?}"
+        );
+    }
+    has(
+        &problems(&[("t.toml", &svc("", "t", ""))]),
+        "service.name",
+        "PascalCase",
+    );
+}
+
+#[test]
+fn half_braced_node_ids_are_not_placeholders() {
+    let p = one(
+        "[nodes.A]\npath = \"x/{a\"\nvisibility = \"server-only\"\n[nodes.B]\npath = \"x/{b\"\nvisibility = \"server-only\"\n",
+    );
+    has(&p, "nodes.A.path", "kind/id pairs");
+    has(&p, "nodes.B.path", "kind/id pairs");
+    assert!(
+        !p.iter().any(|p| p.contains("matches the same addresses")),
+        "`{{a` and `{{b` are different ids, not placeholders: {p:#?}"
+    );
+}
+
+#[test]
+fn an_enum_and_a_message_sharing_a_name_are_reported_once() {
+    let p = one(
+        "[types.Foo]\nfields = { a = { n = 1, type = \"string\" } }\n[enums.Foo]\nvalues = { a = 1 }\n",
+    );
+    let shared: Vec<_> = p
+        .iter()
+        .filter(|p| p.contains("an enum and a message share this name"))
+        .collect();
+    assert_eq!(shared.len(), 1, "{p:#?}");
+    assert!(
+        !p.iter().any(|p| p.contains("Luau type")),
+        "the Luau rule is only for names across services: {p:#?}"
+    );
+}
+
+#[test]
+fn qualified_type_names_need_two_identifiers_and_a_capital() {
+    // (type text, parses)
+    let table = [
+        ("other.Foo", true),
+        ("other.Foo-x", false),
+        ("9x.Foo", false),
+        ("other.foo", false),
+        ("other.", false),
+        (".Foo", false),
+    ];
+    for (text, ok) in table {
+        assert_eq!(parse_type(text).is_ok(), ok, "{text:?}");
+    }
+}
+
+#[test]
+fn a_schema_error_lists_every_problem() {
+    let e = GenError::Schema(vec![
+        Diag::new("a.toml", "types.A", "first"),
+        Diag::new("b.toml", "calls.c", "second"),
+    ]);
+    let text = e.to_string();
+    assert!(text.contains("2 problem(s)"), "{text}");
+    for line in ["a.toml: types.A: first", "b.toml: calls.c: second"] {
+        assert!(
+            text.lines().any(|l| l.trim() == line),
+            "{line} missing: {text}"
+        );
+    }
 }
