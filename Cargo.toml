@@ -24,6 +24,7 @@ members = [
     "server/plugins/host",
     "server/services/api",
     "server/services/host",
+    "server/services/impl/catalog",
     "server/services/impl/net",
     "server/wire",
     "server/wire-chaos",

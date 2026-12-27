@@ -1,0 +1,217 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::collections::BTreeMap;
+
+use h7_kernel::{Address, LogEntry};
+use h7_services_api::pb::catalog as c;
+use h7_services_api::registry;
+use h7_statetree::Value;
+use h7_statetree::derive::{DeriveError, Deriver, Op, Tx};
+use h7_statetree::traits::TreeRead;
+use h7_svc_catalog::{CatalogDeriver, KINDS};
+use prost::Message;
+
+struct Empty;
+
+impl TreeRead for Empty {
+    fn get(&self, _addr: &Address, _prop: &str) -> Option<&Value> {
+        None
+    }
+
+    fn exists(&self, _addr: &Address) -> bool {
+        false
+    }
+}
+
+fn a(s: &str) -> Address {
+    s.parse().unwrap()
+}
+
+fn catalog() -> Address {
+    a("h7://you/laptop/catalog/main")
+}
+
+fn entry(kind: &str, payload: Vec<u8>) -> LogEntry {
+    LogEntry {
+        seq: 1,
+        prev_hash: h7_kernel::Hash::default(),
+        time_ms: 0,
+        cause: None,
+        actor: a("h7://you/laptop/svc/catalog"),
+        kind: kind.into(),
+        taint: 0,
+        payload: payload.into(),
+    }
+}
+
+fn derive(owner: &Address, kind: &str, msg: &impl Message) -> Result<Vec<Op>, DeriveError> {
+    let mut tx = Tx::new(&Empty);
+    CatalogDeriver.derive(owner, &entry(kind, msg.encode_to_vec()), &mut tx)?;
+    Ok(tx.into_ops())
+}
+
+fn set(addr: &str, prop: &str, value: impl Into<Value>) -> Op {
+    Op::Set {
+        addr: a(addr),
+        prop: prop.into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn the_kinds_are_catalog_log_kinds_and_the_name_is_fixed() {
+    for k in KINDS {
+        let e = registry::event_by_log_kind(k).unwrap_or_else(|| panic!("{k} is not logged"));
+        assert_eq!(e.service, "catalog");
+    }
+    assert_eq!(CatalogDeriver.kinds(), &KINDS);
+    assert_eq!(CatalogDeriver.name(), "h7-svc-catalog/catalog");
+}
+
+#[test]
+fn a_provider_set_replaces_the_provider_and_all_its_models() {
+    let p = c::ProviderSetEvent {
+        id: "claude".into(),
+        label: "Claude".into(),
+        enabled: true,
+        order: 2,
+        models: vec![
+            c::ModelEntry {
+                id: "opus".into(),
+                label: "Opus".into(),
+                default: true,
+                context_window: Some(200_000),
+                ..Default::default()
+            },
+            c::ModelEntry {
+                id: "haiku".into(),
+                label: "Haiku".into(),
+                hidden: true,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let ops = derive(&catalog(), "catalog.provider_set", &p).unwrap();
+    let node = "h7://you/laptop/catalog/main/provider/claude";
+    let opus = "h7://you/laptop/catalog/main/provider/claude/model/opus";
+    let haiku = "h7://you/laptop/catalog/main/provider/claude/model/haiku";
+    assert_eq!(
+        ops[0],
+        Op::Remove { addr: a(node) },
+        "the old models go first"
+    );
+    for op in [
+        set(node, "label", "Claude"),
+        set(node, "enabled", true),
+        set(node, "order", 2u64),
+        set(opus, "label", "Opus"),
+        set(opus, "default", true),
+        set(opus, "order", 0u64),
+        set(opus, "context_window", 200_000u64),
+        set(opus, "options", Value::List(Vec::new())),
+        set(haiku, "order", 1u64),
+        set(haiku, "hidden", true),
+    ] {
+        assert!(ops.contains(&op), "{op:?} is missing from {ops:?}");
+    }
+    let unset = |addr: &str, prop: &str| {
+        !ops.iter()
+            .any(|op| matches!(op, Op::Set { addr: x, prop: p, .. } if *x == a(addr) && p == prop))
+    };
+    assert!(unset(node, "reason"), "an enabled provider has no reason");
+    assert!(unset(opus, "hidden"), "a shown model leaves hidden unset");
+}
+
+#[test]
+fn a_removed_provider_removes_its_node() {
+    let ops = derive(
+        &catalog(),
+        "catalog.provider_removed",
+        &c::ProviderRemovedEvent { id: "codex".into() },
+    )
+    .unwrap();
+    assert_eq!(
+        ops,
+        [Op::Remove {
+            addr: a("h7://you/laptop/catalog/main/provider/codex")
+        }]
+    );
+}
+
+#[test]
+fn the_merged_lists_are_written_whole_as_encoded_items() {
+    let commands = vec![
+        c::Command {
+            name: "help".into(),
+            source: "builtin".into(),
+            ..Default::default()
+        },
+        c::Command {
+            name: "ship".into(),
+            source: "plugin:ship".into(),
+            ..Default::default()
+        },
+    ];
+    let ops = derive(
+        &catalog(),
+        "catalog.commands_set",
+        &c::CommandsSetEvent {
+            commands: commands.clone(),
+        },
+    )
+    .unwrap();
+    let [Op::Set { addr, prop, value }] = ops.as_slice() else {
+        panic!("one set: {ops:?}");
+    };
+    assert_eq!((addr, prop.as_str()), (&catalog(), "commands"));
+    let Value::List(items) = value else {
+        panic!("a list: {value:?}")
+    };
+    let back: Vec<c::Command> = items
+        .iter()
+        .map(|v| match v {
+            Value::Bytes(b) => c::Command::decode(b.as_ref()).unwrap(),
+            other => panic!("not bytes: {other:?}"),
+        })
+        .collect();
+    assert_eq!(back, commands);
+}
+
+#[test]
+fn a_selection_goes_to_the_threads_selection_node() {
+    let s = c::SelectedEvent {
+        thread: "h7://you/laptop/thread/t1".into(),
+        provider: "claude".into(),
+        model: "opus".into(),
+        options: BTreeMap::from([("effort".to_owned(), "high".to_owned())]),
+    };
+    let ops = derive(&catalog(), "catalog.selected", &s).unwrap();
+    let node = "h7://you/laptop/thread/t1/selection/current";
+    assert_eq!(
+        ops,
+        [
+            set(node, "provider", "claude"),
+            set(node, "model", "opus"),
+            set(
+                node,
+                "options",
+                Value::Map(BTreeMap::from([(
+                    "effort".to_owned(),
+                    Value::Str("high".into())
+                )]))
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_log_that_is_not_the_catalogs_is_an_address_error_with_no_ops() {
+    let err = derive(
+        &a("h7://you/laptop/plugin/notes"),
+        "catalog.provider_removed",
+        &c::ProviderRemovedEvent { id: "x".into() },
+    )
+    .unwrap_err();
+    assert!(matches!(err, DeriveError::Address(_)), "{err:?}");
+}
