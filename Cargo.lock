@@ -2177,6 +2177,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-config"
+version = "0.5.0"
+dependencies = [
+ "h7-config",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "toml",
+]
+
+[[package]]
 name = "h7-svc-exec"
 version = "0.5.0"
 dependencies = [
