@@ -38,6 +38,28 @@ pub const MAX_LIST: usize = 2_000;
 /// so slow folder walks cannot pile up blocking threads.
 pub const SOURCE_CALLS: usize = 4;
 
+/// Why a source call failed: the text goes back to the caller as
+/// `h7/history_failed`, prefixed with the backend.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{why}")]
+pub struct SourceError {
+    pub why: String,
+}
+
+impl From<String> for SourceError {
+    fn from(why: String) -> SourceError {
+        SourceError { why }
+    }
+}
+
+impl From<&str> for SourceError {
+    fn from(why: &str) -> SourceError {
+        SourceError {
+            why: why.to_owned(),
+        }
+    }
+}
+
 /// One agent CLI's stored chats. Blocking (file reads); the service calls
 /// it in `spawn_blocking`, at most [`SOURCE_CALLS`] at a time.
 ///
@@ -47,14 +69,18 @@ pub trait HistorySource: Send + Sync + 'static {
     /// The backend id these chats belong to (`claude`, `codex`...).
     fn backend(&self) -> &str;
     /// Stored chats; with `cwd`, those that ran there have `here` set.
-    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String>;
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError>;
     /// A chat's entries, the last `limit`. `None`: no such chat.
-    fn read(&self, id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String>;
+    fn read(
+        &self,
+        id: &str,
+        limit: Option<u32>,
+    ) -> Result<Option<Vec<h::HistoryEntry>>, SourceError>;
     /// What changed since `cursor` (the source's own format), at most
     /// `max_bytes` read.
-    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String>;
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, SourceError>;
     /// Tokens by day and model since `since_ms`.
-    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, String>;
+    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError>;
 }
 
 /// The `history` service over its sources, one per backend.
@@ -107,7 +133,7 @@ impl History {
 /// came from; a panic's text stays in the server log.
 async fn blocking<T: Send + 'static>(
     source: Source,
-    f: impl FnOnce(&dyn HistorySource) -> Result<T, String> + Send + 'static,
+    f: impl FnOnce(&dyn HistorySource) -> Result<T, SourceError> + Send + 'static,
 ) -> Result<T, HistoryError> {
     let backend = source.port.backend().to_owned();
     let failed = |why: &str| HistoryError::HistoryFailed {
@@ -125,7 +151,7 @@ async fn blocking<T: Send + 'static>(
     });
     match job.await {
         Ok(Ok(v)) => Ok(v),
-        Ok(Err(why)) => Err(failed(&why)),
+        Ok(Err(e)) => Err(failed(&e.why)),
         Err(e) if e.is_panic() => {
             tracing::error!(backend = %backend, error = %e, "history source panicked");
             Err(failed("the history source panicked"))

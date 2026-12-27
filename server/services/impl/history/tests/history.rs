@@ -12,7 +12,7 @@ use h7_services_api::{registry, rt};
 use h7_services_host::testing::{TestEnv, unary};
 use h7_services_host::{CallCtx, Hosted, check_requires};
 use h7_svc_history::{
-    DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_LIST, MAX_SCAN, SOURCE_CALLS,
+    DEFAULT_LIMIT, History, HistorySource, MAX_LIMIT, MAX_LIST, MAX_SCAN, SOURCE_CALLS, SourceError,
 };
 use h7_warden::{PathAccess, Paths, Taint};
 use prost::Message;
@@ -79,7 +79,7 @@ impl HistorySource for Fake {
     fn backend(&self) -> &str {
         "claude"
     }
-    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
         self.asked.lock().unwrap().push(cwd.map(Path::to_path_buf));
         Ok(vec![
             chat("claude", "old", false, 1),
@@ -87,17 +87,21 @@ impl HistorySource for Fake {
             chat("claude", "new", false, 9),
         ])
     }
-    fn read(&self, id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+    fn read(
+        &self,
+        id: &str,
+        limit: Option<u32>,
+    ) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
         Ok((id == "here").then(|| vec![entry(&format!("limit {limit:?}"))]))
     }
-    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String> {
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, SourceError> {
         Ok(h::ScanReply {
             cursor: format!("{cursor:?}/{max_bytes}"),
             done: true,
             ..Default::default()
         })
     }
-    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
         Err("disk on fire".into())
     }
 }
@@ -257,26 +261,30 @@ impl HistorySource for Rec {
     fn backend(&self) -> &str {
         self.name
     }
-    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+    fn list(&self, cwd: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
         self.seen
             .lock()
             .unwrap()
             .push(format!("list {}", cwd.is_some()));
         Ok(self.chats.clone())
     }
-    fn read(&self, _id: &str, limit: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+    fn read(
+        &self,
+        _id: &str,
+        limit: Option<u32>,
+    ) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
         self.seen.lock().unwrap().push(format!("read {limit:?}"));
         Ok(Some(
             (0..self.entries).map(|i| entry(&i.to_string())).collect(),
         ))
     }
-    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, String> {
+    fn scan(&self, cursor: Option<&str>, max_bytes: u64) -> Result<h::ScanReply, SourceError> {
         Ok(h::ScanReply {
             cursor: format!("{cursor:?}/{max_bytes}"),
             ..Default::default()
         })
     }
-    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+    fn usage(&self, since_ms: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
         self.seen
             .lock()
             .unwrap()
@@ -484,19 +492,19 @@ impl HistorySource for Broken {
     fn backend(&self) -> &str {
         "claude"
     }
-    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
         if self.panics {
             panic!("source bug");
         }
         Err("disk on fire".into())
     }
-    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
         Err("disk on fire".into())
     }
-    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, String> {
+    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, SourceError> {
         Err("disk on fire".into())
     }
-    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
         Err("disk on fire".into())
     }
 }
@@ -753,7 +761,7 @@ impl HistorySource for Slow {
     fn backend(&self) -> &str {
         "claude"
     }
-    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, String> {
+    fn list(&self, _: Option<&Path>) -> Result<Vec<h::HistoryChat>, SourceError> {
         self.started.fetch_add(1, Ordering::SeqCst);
         let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
         self.most.fetch_max(now, Ordering::SeqCst);
@@ -761,13 +769,13 @@ impl HistorySource for Slow {
         self.running.fetch_sub(1, Ordering::SeqCst);
         Ok(Vec::new())
     }
-    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, String> {
+    fn read(&self, _: &str, _: Option<u32>) -> Result<Option<Vec<h::HistoryEntry>>, SourceError> {
         Ok(None)
     }
-    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, String> {
+    fn scan(&self, _: Option<&str>, _: u64) -> Result<h::ScanReply, SourceError> {
         Ok(h::ScanReply::default())
     }
-    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, String> {
+    fn usage(&self, _: Option<u64>) -> Result<Vec<h::UsageRow>, SourceError> {
         Ok(Vec::new())
     }
 }

@@ -2165,6 +2165,7 @@ dependencies = [
  "h7-services-host",
  "h7-warden",
  "prost",
+ "thiserror",
  "tokio",
  "tracing",
 ]

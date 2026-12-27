@@ -13,6 +13,7 @@ h7-services-api = { path = "../../api" }
 h7-services-host = { path = "../../host" }
 h7-warden = { path = "../../../warden" }
 prost.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync"] }
 tracing.workspace = true
 
