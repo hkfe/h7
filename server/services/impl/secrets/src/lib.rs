@@ -19,7 +19,7 @@ use h7_services_api::pb::secrets as s;
 use h7_services_api::rt;
 use h7_services_api::secrets::{self, SecretsService};
 use h7_services_host::{CallCtx, Hosted};
-use h7_warden::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault};
+use h7_warden::{MAX_VAULT_BYTES, SecretName, SecretSink, SecretValue, Vault, VaultError};
 use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
@@ -62,6 +62,12 @@ fn failed(why: impl ToString) -> SecretsError {
     }
 }
 
+/// A Warden vault error with its `h7/vault_*` code in front, since the
+/// Warden's messages carry no code. Its messages never quote a value.
+fn vault_failed(e: VaultError) -> SecretsError {
+    failed(format!("{}: {e}", e.code()))
+}
+
 fn name(n: &str) -> Result<SecretName, SecretsError> {
     SecretName::new(n).map_err(|_| SecretsError::SecretsBadName { name: n.to_owned() })
 }
@@ -76,10 +82,10 @@ impl SecretSink for Collect {
     }
 }
 
-/// The vault in `file`; a missing file is an empty vault. The Warden's
-/// errors carry their `h7/vault_*` code and never a value.
+/// The vault in `file`; a missing file is an empty vault. Errors carry the
+/// Warden's `h7/vault_*` code and never a value.
 fn load(file: &Path) -> Result<Vault, SecretsError> {
-    Vault::load(file).map_err(failed)
+    Vault::load(file).map_err(vault_failed)
 }
 
 /// Every stored value, by name, in name order.
@@ -87,7 +93,7 @@ fn values(file: &Path) -> Result<Vec<(String, Zeroizing<String>)>, SecretsError>
     let vault = load(file)?;
     let wanted: Vec<(&str, &SecretName)> = vault.names().map(|n| (n.as_str(), n)).collect();
     let mut sink = Collect(Vec::new());
-    vault.inject(&wanted, &mut sink).map_err(failed)?;
+    vault.inject(&wanted, &mut sink).map_err(vault_failed)?;
     Ok(sink.0)
 }
 
