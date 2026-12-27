@@ -368,11 +368,24 @@ impl Behaviour for LimitsInbox {
 }
 
 /// The kernel needs its notice sink before the keeper (whose actions need
-/// the kernel) exists: this forwards once the keeper is up.
+/// the kernel) exists: this forwards once the keeper is up. The server
+/// binary puts it in its notice chain before its kernel starts, and
+/// [`ThreadSystem::start_on`] fills it.
 #[derive(Default)]
-struct LateNotices(OnceLock<KeeperHandle>);
+pub struct KeeperSlot(OnceLock<KeeperHandle>);
 
-impl NoticeSink for LateNotices {
+impl KeeperSlot {
+    pub fn new() -> Arc<KeeperSlot> {
+        Arc::new(KeeperSlot::default())
+    }
+
+    /// The first fill wins; a second is ignored.
+    pub(crate) fn fill(&self, handle: KeeperHandle) {
+        let _ = self.0.set(handle);
+    }
+}
+
+impl NoticeSink for KeeperSlot {
     fn notice(&self, notice: Notice) {
         match self.0.get() {
             Some(k) => NoticeSink::notice(k, notice),
@@ -412,9 +425,8 @@ pub struct ThreadSystem {
 }
 
 impl ThreadSystem {
-    /// Starts the kernel, registers the thread factory, the placement actor,
-    /// the caller and the `limits/main` inbox, applies `[approvals]`, and
-    /// spawns the keeper. Must run inside a tokio runtime.
+    /// Starts its own kernel (the keeper as its notice sink), then
+    /// [`ThreadSystem::start_on`] it. Must run inside a tokio runtime.
     pub fn start(
         cfg: SystemConfig,
         store: Arc<dyn ActorStore>,
@@ -425,19 +437,49 @@ impl ThreadSystem {
         tune: impl FnOnce(Keeper) -> Keeper,
     ) -> Result<ThreadSystem, SystemError> {
         let home = cfg.home.node_address();
-        let me = caller_address(&home)?;
-        let late = Arc::new(LateNotices::default());
+        caller_address(&home)?;
+        let slot = KeeperSlot::new();
         let kernel = Kernel::start(kernel_config(
             store.clone(),
             gate,
             &cfg.limits,
-            late.clone(),
+            slot.clone(),
         ))
         .map_err(|e| ThreadError::State {
             addr: home.clone(),
             source: ThreadError::source_of(e),
         })?;
-        let kernel = Arc::new(kernel);
+        ThreadSystem::start_on(
+            Arc::new(kernel),
+            slot,
+            cfg,
+            store,
+            deps,
+            probe,
+            tree_notices,
+            tune,
+        )
+    }
+
+    /// Everything `start` does after the kernel starts, on a kernel it is
+    /// given (the server binary's one kernel, Plan 11b decision 16):
+    /// registers the thread factory, the placement actor, the caller and
+    /// the `limits/main` inbox, applies `[approvals]`, fills `slot` with the
+    /// keeper and spawns it. `slot` must be the kernel's notice sink (or in
+    /// its chain). Must run inside a tokio runtime.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_on(
+        kernel: Arc<Kernel>,
+        slot: Arc<KeeperSlot>,
+        cfg: SystemConfig,
+        store: Arc<dyn ActorStore>,
+        deps: ThreadDeps,
+        probe: Box<dyn MemoryProbe>,
+        tree_notices: Arc<dyn TreeNoticeSink>,
+        tune: impl FnOnce(Keeper) -> Keeper,
+    ) -> Result<ThreadSystem, SystemError> {
+        let home = cfg.home.node_address();
+        let me = caller_address(&home)?;
 
         let actions: Arc<dyn KeeperActions> = Arc::new(KernelActions::new(
             kernel.clone(),
@@ -447,8 +489,7 @@ impl ThreadSystem {
         ));
         let (keeper, handle) = Keeper::new(cfg.keeper.clone(), home.clone(), probe, actions);
         let keeper = tune(keeper);
-        // Set once, here: the cell is new.
-        let _ = late.0.set(handle.clone());
+        slot.fill(handle.clone());
         let limits_inbox: Arc<dyn Factory> =
             Arc::new(|a: &Address| -> Box<dyn Behaviour> { Box::new(LimitsInbox(a.clone())) });
         kernel.register(AddrPattern::exact(&limits_address(&home)), limits_inbox);
