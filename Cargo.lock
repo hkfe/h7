@@ -1962,6 +1962,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "tracing",
  "ureq",
 ]
 
