@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use h7_backend_contract::{BackendEvent, EventBody};
-use h7_backend_runtime::hot::{Children, NoChildren};
+use h7_backend_contract::{BackendEvent, EventBody, TurnStatus};
+use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{Input, SessionEvent, SessionStart};
 use h7_config::Isolation;
@@ -31,6 +31,7 @@ use crate::ThreadError;
 use crate::approval::gate::{ApprovalHooks, NoHooks};
 use crate::approval::kept::{KeptRules, RULES_FILE, SharedRules};
 use crate::budgets::LogBudgets;
+use crate::children::{Opened, ThreadChildren};
 use crate::codes;
 use crate::facts::{JsonFacts, RecordFacts};
 use crate::grants::{IssuedGrant, NodeGrants, check_create};
@@ -40,6 +41,7 @@ use crate::session::{
     GrantTools, HeatRequest, HotSession, SessionHost, TAP_CAPACITY, TAP_TICK, ToolCheck,
 };
 use crate::signals::{NullTier, TierEvent, TierSink};
+use crate::spawnq::SpawnQueue;
 use crate::state::{ThreadState, encode_created};
 
 pub struct ThreadDeps {
@@ -252,6 +254,14 @@ pub struct ThreadActor {
     /// Set while `cool` reads what is left on the tap: asks then deny at
     /// once instead of opening a prompt that the stop would cancel.
     pub(crate) cooling: bool,
+    /// Subagents the CLI opened, created on the next drain (Task 15).
+    pub(crate) opened: Arc<Mutex<Opened>>,
+    /// Spawns waiting for a free slot (memory only, Decision 7).
+    pub(crate) spawns: SpawnQueue,
+    /// This child already told its parent it is done (Task 15).
+    pub(crate) reported: bool,
+    /// The main agent's turn ended in this drain; report after the fold.
+    pub(crate) turn_done: Option<TurnStatus>,
 }
 
 fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) -> ActorFault {
@@ -286,6 +296,7 @@ fn last_line(stderr_tail: &str) -> String {
 impl ThreadActor {
     pub fn new(me: Address, deps: Arc<ThreadDeps>) -> ThreadActor {
         let state = ThreadState::new(&me);
+        let spawns = SpawnQueue::new(deps.spawn_queue);
         ThreadActor {
             me,
             deps,
@@ -298,6 +309,10 @@ impl ThreadActor {
             asks: BTreeMap::new(),
             prompt_timers: BTreeMap::new(),
             cooling: false,
+            opened: Arc::new(Mutex::new(Opened::default())),
+            spawns,
+            reported: false,
+            turn_done: None,
         }
     }
 
@@ -441,7 +456,7 @@ impl ThreadActor {
     }
 
     pub(crate) fn children_hook(&self) -> Arc<dyn Children> {
-        Arc::new(NoChildren)
+        Arc::new(ThreadChildren::new(self.opened.clone()))
     }
 
     async fn heat(&mut self, ctx: &Ctx) -> Result<(), ThreadError> {
@@ -563,11 +578,19 @@ impl ThreadActor {
                     if !expected {
                         self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
+                    self.exited_unreported();
                 }
             }
         }
         self.cooling = false;
         self.tap = None;
+        // Subagents opened since the last drain still get their thread.
+        self.open_mirrored(ctx).await?;
+        // A turn that ended on what was read here still reports.
+        if let Some(status) = self.turn_done.take() {
+            self.sync_state().await?;
+            self.report_done(ctx, status).await;
+        }
         let Some(hot) = self.hot.take() else {
             return Ok(());
         };
@@ -714,6 +737,8 @@ impl ThreadActor {
     /// Reads the tap: turn ends charge budgets, exits go warm, asks go to
     /// the approval flow.
     async fn drain(&mut self, ctx: &Ctx) -> Result<(), ActorFault> {
+        // Before the tap is read, so it runs even when the tap is empty.
+        self.open_mirrored(ctx).await?;
         let mut events = Vec::new();
         if let Some(rx) = self.tap.as_mut() {
             while let Ok(ev) = rx.try_recv() {
@@ -737,6 +762,7 @@ impl ThreadActor {
                     if !expected {
                         self.notice(codes::THREAD_SESSION_FAILED, last_line(&stderr_tail));
                     }
+                    self.exited_unreported();
                     self.deps.tiers.tier(TierEvent::Busy {
                         thread: self.me.clone(),
                         busy: false,
@@ -747,6 +773,9 @@ impl ThreadActor {
             }
         }
         self.sync_state().await?;
+        if let Some(status) = self.turn_done.take() {
+            self.report_done(ctx, status).await;
+        }
         self.snapshot(false).await;
         self.arm_drain(ctx);
         Ok(())
@@ -765,7 +794,7 @@ impl ThreadActor {
                     busy: true,
                 });
             }
-            EventBody::TurnEnded { usage, .. } if agent.is_none() => {
+            EventBody::TurnEnded { status, usage, .. } if agent.is_none() => {
                 let tokens = usage.input_tokens.saturating_add(usage.output_tokens);
                 if let Some(g) = &self.grant {
                     self.deps
@@ -782,6 +811,7 @@ impl ThreadActor {
                 self.deps.tiers.tier(TierEvent::Active {
                     thread: self.me.clone(),
                 });
+                self.turn_done = Some(status);
             }
             body @ (EventBody::ApprovalNeeded { .. }
             | EventBody::Question { .. }
@@ -817,16 +847,15 @@ impl ThreadActor {
         self.prompt_deadline(ctx, id).await
     }
 
-    /// Thread messages Task 15 handles (spawns and finished children).
+    /// Spawns and finished children (`children.rs`); `from` is the
+    /// letter's sender (only a child reports itself done).
     pub(crate) async fn on_children(
         &mut self,
-        _ctx: &Ctx,
-        _msg: ThreadMsg,
+        ctx: &Ctx,
+        msg: ThreadMsg,
+        from: &Address,
     ) -> Result<ThreadReply, ActorFault> {
-        Ok(ThreadReply::failed(&ThreadError::BadMessage {
-            addr: self.me.clone(),
-            what: "spawns are not handled by this build",
-        }))
+        self.children_msg(ctx, msg, from).await
     }
 
     /// Bodies that are not thread messages: prompt replies.
@@ -871,7 +900,7 @@ impl ThreadActor {
             }
             ThreadMsg::Status => ThreadReply::Info(self.state.info(&self.me)),
             msg @ (ThreadMsg::Spawn(_) | ThreadMsg::ChildDone(_)) => {
-                self.on_children(ctx, msg).await?
+                self.on_children(ctx, msg, &letter.from).await?
             }
         })
     }
@@ -887,6 +916,7 @@ impl Behaviour for ThreadActor {
                 self.set_tier(ctx, "warm", "restart").await?;
             }
             self.cancel_asks(ctx).await?;
+            self.drop_queued(ctx).await?;
             // An address that was never created is no thread to count
             // (`on_create` signals `Woke` when it is created).
             if self.state.created.is_some() {
@@ -911,6 +941,11 @@ impl Behaviour for ThreadActor {
                 Ok(SelfMsg::PromptTimeout(id)) => return self.on_prompt_timeout(ctx, id).await,
                 Err(body) => body,
             };
+            // Answers to this thread's own sends (a child's `Create` and
+            // `Say`, a parent's `ChildDone`): only a child's failure acts.
+            if letter.kind == Kind::Reply {
+                return self.child_reply(ctx, &letter.from, body).await;
+            }
             let reply = match body.take::<ThreadMsg>() {
                 Ok(msg) => {
                     // Use, not reads: a client polling `Status` must not
