@@ -227,7 +227,7 @@ impl ToolsService<CallCtx> for Tools {
                     req.description.len()
                 )));
             }
-            let input_schema_json = schema::check(&req.input_schema_json).map_err(bad)?;
+            let input_schema_json = schema::check(&req.input_schema_json).map_err(|r| bad(r.0))?;
             let owner = ctx.caller().to_string();
             let tool = t::ToolInfo {
                 name: req.name,

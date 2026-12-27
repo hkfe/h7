@@ -9,17 +9,24 @@ use serde_json::Value;
 
 use crate::MAX_SCHEMA;
 
-// Why a schema is refused: text for the tool's author.
-pub(crate) const TOO_BIG: &str = "its input schema is over 16 KiB";
-pub(crate) const NOT_JSON: &str = "its input schema is not JSON";
-pub(crate) const NOT_OBJECT: &str = "its input schema must be an object with \"type\": \"object\"";
-pub(crate) const MALFORMED: &str = "its input schema is malformed: check type, properties, items, required and enum at every level";
+/// Why a schema is refused. It becomes the `why` of `h7/tools_bad_tool`,
+/// the coded error the caller gets; the text is for the tool's author.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused(pub(crate) &'static str);
+
+pub(crate) const TOO_BIG: Refused = Refused("its input schema is over 16 KiB");
+pub(crate) const NOT_JSON: Refused = Refused("its input schema is not JSON");
+pub(crate) const NOT_OBJECT: Refused =
+    Refused("its input schema must be an object with \"type\": \"object\"");
+pub(crate) const MALFORMED: Refused = Refused(
+    "its input schema is malformed: check type, properties, items, required and enum at every level",
+);
 
 /// Checks a tool's input schema, given as JSON text, and returns it in
 /// canonical form: no spaces, every object's keys sorted, and a key given
 /// twice kept once (the last, as the check saw it). What is stored is
 /// what was checked, whatever parser reads it later.
-pub(crate) fn check(schema_json: &str) -> Result<String, &'static str> {
+pub(crate) fn check(schema_json: &str) -> Result<String, Refused> {
     // Size first, so the checks below never parse or walk a huge schema.
     if schema_json.len() > MAX_SCHEMA {
         return Err(TOO_BIG);
@@ -349,7 +356,7 @@ mod tests {
 
     use super::*;
 
-    fn checked(schema: &Value) -> Result<(), &'static str> {
+    fn checked(schema: &Value) -> Result<(), Refused> {
         check(&schema.to_string()).map(|_| ())
     }
 
