@@ -268,3 +268,30 @@ test("reconnect: a drop keeps the transcript and live entries resume", async () 
   await waitFor(() => hasText(w!.app, "after the drop"), "the live entry")
   expect(hasText(w.app, "before the drop")).toBe(true)
 })
+
+test("prompt: a prompt with no choices is a question card, and the typed text is its answer", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/9`
+  w.gw.set(at, "Prompt", "question", "Name the branch", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.some((c) => c.kind === "questions"))
+  w.advance(GUARD_MS)
+  press(w.app, "enter")
+  type(w.app, "fix/tokens")
+  press(w.app, "enter")
+  await waitFor(() => w!.gw.answers.length > 0, "the answer")
+  expect(w.gw.answers).toEqual([{ prompt: at, answer: "fix/tokens", from: "h7://you/laptop/client/tui-1" }])
+  expect(w.calls.filter((c) => c.startsWith("approve"))).toEqual([])
+})
+
+test("prompt: a free-text prompt answered elsewhere takes its card away", async () => {
+  w = await sdkWorld()
+  const at = `${T1}/prompt/9`
+  w.gw.set(at, "Prompt", "question", "Name the branch", T1)
+  w.gw.set(at, "Prompt", "choices", [], T1)
+  w.gw.set(at, "Prompt", "status", "open", T1)
+  await changedUntil(w.app, () => w!.app.cards.length > 0)
+  w.gw.set(at, "Prompt", "status", "answered", T1)
+  await changedUntil(w.app, () => w!.app.cards.length === 0)
+})
