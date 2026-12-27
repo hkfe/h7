@@ -23,6 +23,7 @@ members = [
     "server/plugins/host",
     "server/services/api",
     "server/services/host",
+    "server/services/impl/threads",
     "server/wire",
     "server/wire-chaos",
     "server/services/gen",
