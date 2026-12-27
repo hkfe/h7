@@ -6,8 +6,9 @@ kind = "cli"
 protocol = "codex-app-server"
 
 [capabilities]
-# 0.5 refused Codex forks. Plan 6B checks for app-server thread/fork in
-# 0.178.0 (spec 1.1) and turns this on if it exists.
+# 0.5 refused Codex forks. H7 asks thread/fork and falls back to a new
+# thread; set true once a devtools/drift recording shows codex-cli answers it
+# (Plan 6B Decision 7).
 fork = false
 resume = true
 # Collaboration agents: synthetic fixture only, see
