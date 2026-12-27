@@ -146,6 +146,7 @@ impl ServicesSystem {
         let hosted: Vec<Arc<dyn Hosted>> = vec![
             Arc::new(h7_svc_workspace::Workspace::new(book)),
             Arc::new(h7_svc_exec::Exec),
+            Arc::new(h7_svc_git::Git),
             Arc::new(h7_svc_net::Net::new()),
             Arc::new(h7_svc_notices::Notices::new(store.clone())),
             Arc::new(h7_svc_config::Configuration::new(
