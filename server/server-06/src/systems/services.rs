@@ -107,7 +107,7 @@ impl Classify<Body> for HostedClassify {
             .to
             .pairs()
             .find(|(kind, _)| *kind == "svc")
-            .is_some_and(|(_, id)| self.keys.iter().any(|k| *k == id));
+            .is_some_and(|(_, id)| self.keys.contains(&id));
         if hosted {
             self.inner.action(env)
         } else {
