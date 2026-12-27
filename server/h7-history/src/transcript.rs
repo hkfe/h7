@@ -297,15 +297,28 @@ pub fn last_context(path: &Path) -> Option<u64> {
 /// A line that is not UTF-8, cut mid-character by a crash while Claude
 /// wrote it, is skipped, not the rest of the file. A read error stops the
 /// reading, and is returned: it would only come again.
-pub(crate) fn each_line(mut reader: impl BufRead, mut each: impl FnMut(&str)) -> io::Result<()> {
+pub(crate) fn each_line(reader: impl BufRead, mut each: impl FnMut(&str)) -> io::Result<()> {
+    lines_while(reader, |line| {
+        each(line);
+        true
+    })
+}
+
+/// [`each_line`], until `each` says to stop: nothing after is read.
+pub(crate) fn lines_while(
+    mut reader: impl BufRead,
+    mut each: impl FnMut(&str) -> bool,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
         if reader.read_until(b'\n', &mut line)? == 0 {
             return Ok(());
         }
-        if let Ok(text) = std::str::from_utf8(&line) {
-            each(text.trim_end_matches(['\n', '\r']));
+        if let Ok(text) = std::str::from_utf8(&line)
+            && !each(text.trim_end_matches(['\n', '\r']))
+        {
+            return Ok(());
         }
     }
 }
