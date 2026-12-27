@@ -2206,6 +2206,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-approvals"
+version = "0.5.0"
+dependencies = [
+ "futures-util",
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-catalog"
 version = "0.5.0"
 dependencies = [
@@ -2251,6 +2265,19 @@ dependencies = [
  "tokio",
  "tracing",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-files"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tokio",
 ]
 
 [[package]]
@@ -2322,6 +2349,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-storage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+]
+
+[[package]]
 name = "h7-svc-tools"
 version = "0.5.0"
 dependencies = [
@@ -2332,6 +2372,19 @@ dependencies = [
  "h7-store",
  "prost",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-usage"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
  "tokio",
 ]
 
