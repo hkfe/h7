@@ -48,11 +48,9 @@ export function fakePorts(calls: string[]): Ports & { delta: (d: Delta) => void 
     answer: none,
     interrupt: async () => void calls.push("interrupt"),
     queue: async () => ({}),
-    setModel: none,
-    setMode: none,
-    commands: async () => [],
+    select: async (req) => void calls.push(`select ${req.thread} ${JSON.stringify(req)}`),
+    set: async (id, value) => void calls.push(`set ${id} ${value}`),
     runCommand: async () => ({ handled: true }),
-    backends: async () => [],
     stop: async () => void calls.push("stop"),
     viewEvent: async () => ({}),
     onDelta: (fn) => {
