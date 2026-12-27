@@ -27,6 +27,8 @@ h7-wire = { path = "../../server/wire" }
 prost.workspace = true
 tokio-util.workspace = true
 toml.workspace = true
+# tests/seeds_services_gen.rs includes server/services/gen/fuzz/checks.rs.
+h7-services-gen = { path = "../../server/services/gen" }
 
 [lints]
 workspace = true

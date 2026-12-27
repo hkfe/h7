@@ -11,6 +11,7 @@ use h7_warden::{Origin, Paths, Refusal, Warden};
 
 use crate::ctx::CallCtx;
 use crate::error::{denied, refused};
+use crate::subscribe;
 
 pub trait Hosted: Send + Sync + 'static {
     /// The schema key: `files`.
@@ -111,4 +112,35 @@ pub fn admit_call(
     let runs_as = Warden::runs_as(&grant).map_err(|r| refused(&r))?;
     check_requires(&info.requires, &grant.effective, runs_as)?;
     Ok((grant, runs_as))
+}
+
+/// What the host checks before it keeps a subscription (Plan 10 decision
+/// 10): the caller's grant again, its `<key>:subscribe` tool, and that the
+/// schema declares the event. The answer is the event name.
+pub fn admit_subscribe(
+    warden: &Warden,
+    letter: &Letter,
+    key: &str,
+    args: &[u8],
+    now_ms: u64,
+) -> Result<String, ServiceError> {
+    let grant = warden
+        .caller(
+            Origin::Local,
+            &letter.from,
+            &letter.to,
+            &letter.grant,
+            now_ms,
+        )
+        .map_err(|r| refused(&r))?;
+    let tool = subscribe::tool(key);
+    if !grant.effective.tools.allows(&tool) {
+        return Err(refused(&Refusal::ToolNotGranted(tool)));
+    }
+    let event = std::str::from_utf8(args)
+        .map_err(|_| ServiceError::bad_request("a subscription names its event in UTF-8"))?;
+    if registry::event(key, event).is_none() {
+        return Err(subscribe::unknown_event(key, event));
+    }
+    Ok(event.to_owned())
 }
