@@ -96,6 +96,26 @@ describe("settings form", () => {
     expect(form.key(key("escape"))).toEqual({ kind: "close" })
   })
 
+  test("with unsaved edits, esc or ctrl+c asks first and the second one closes", () => {
+    // Each row: the keys after one edit is kept, then the step of the last; ctrl+c is `close()`.
+    const cases: { name: string; steps: ("esc" | "ctrl+c" | "down")[]; want: OptionStep[] }[] = [
+      { name: "esc twice", steps: ["esc", "esc"], want: [{ kind: "none" }, { kind: "close" }] },
+      { name: "ctrl+c twice", steps: ["ctrl+c", "ctrl+c"], want: [{ kind: "none" }, { kind: "close" }] },
+      { name: "esc then ctrl+c", steps: ["esc", "ctrl+c"], want: [{ kind: "none" }, { kind: "close" }] },
+      { name: "another key between keeps the form", steps: ["esc", "down", "esc"], want: [{ kind: "none" }, { kind: "none" }, { kind: "none" }] },
+    ]
+    for (const c of cases) {
+      const form = new SettingsForm([option({ id: "beta", kind: OptionKind.TOGGLE, value: "false" })])
+      form.key(key("enter"))
+      const got = c.steps.map((s) => (s === "ctrl+c" ? form.close() : form.key(key(s === "esc" ? "escape" : "down"))))
+      expect([c.name, got]).toEqual([c.name, c.want])
+    }
+  })
+
+  test("with no edits, ctrl+c closes at once", () => {
+    expect(new SettingsForm([option({ id: "beta", kind: OptionKind.TOGGLE, value: "false" })]).close()).toEqual({ kind: "close" })
+  })
+
   test("a refused change is kept until the next key", () => {
     const form = new SettingsForm([option({ id: "beta", kind: OptionKind.TOGGLE, enabled: false, reason: "Managed by the admin" })])
     form.key(key("enter"))

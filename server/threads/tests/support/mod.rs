@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use h7_backend_contract::{Approval, BackendEvent, EventBody, TurnStatus};
+use h7_backend_runtime::hot::Children;
 use h7_backend_runtime::mirror::MirrorState;
 use h7_backend_runtime::warm::WarmState;
 use h7_backend_runtime::{BoxFuture, EngineError, Input, RunEnd, SessionEvent, SessionStart};
@@ -77,6 +78,25 @@ pub fn create(title: &str) -> ThreadMsg {
     })
 }
 
+/// `create` with the root level's concurrency and isolation chosen
+/// (Task 15's spawn tests).
+pub fn create_with(title: &str, concurrency: Option<u32>, isolation: Level) -> ThreadMsg {
+    let mut chain = root_chain();
+    chain[0].concurrency = concurrency;
+    chain[0].isolation = isolation;
+    ThreadMsg::Create(CreateThread {
+        kind: ThreadKind::Thread,
+        title: title.into(),
+        backend: "fake".into(),
+        model: None,
+        mode: None,
+        cwd: std::env::temp_dir(),
+        background: false,
+        mirrored: false,
+        chain,
+    })
+}
+
 pub struct AllowAll;
 
 impl<P> Gate<P> for AllowAll {
@@ -142,6 +162,8 @@ pub struct Seen {
     pub starts: Mutex<Vec<SessionStart>>,
     pub inputs: Mutex<Vec<String>>,
     pub approvals: Mutex<Vec<(String, Approval)>>,
+    /// The thread log's head seq when each approval reached the CLI.
+    pub approval_heads: Mutex<Vec<u64>>,
     pub answers: Mutex<Vec<(String, std::collections::BTreeMap<String, String>)>>,
     pub stops: AtomicUsize,
 }
@@ -151,7 +173,10 @@ pub struct Seen {
 /// thread's log and sends the same events on the tap. A message `ask:<tool>`
 /// asks for approval of `<tool>` instead (request id `r1`); `question`
 /// asks a question (request id `q1`); `exit` makes the process exit;
-/// `gone` makes the write itself fail (`EngineError::Gone`).
+/// `gone` makes the write itself fail (`EngineError::Gone`); `askcancel`
+/// asks for `Bash` and takes the ask back; `askexit` asks for `Bash` and
+/// then exits; `sub` opens the mirrored subagent `agent/x` (Plan 6B
+/// `Children::opened`) and ends the turn.
 pub struct FakeHost {
     pub store: Arc<dyn ActorStore>,
     pub seen: Arc<Seen>,
@@ -181,6 +206,7 @@ impl SessionHost for FakeHost {
             seen: self.seen.clone(),
             thread: req.thread.clone(),
             start: req.start,
+            children: req.children,
             tap: req.tap,
         };
         Box::pin(async move {
@@ -201,6 +227,7 @@ pub struct FakeSession {
     seen: Arc<Seen>,
     thread: Address,
     start: SessionStart,
+    children: Arc<dyn Children>,
     tap: mpsc::Sender<SessionEvent>,
 }
 
@@ -247,6 +274,19 @@ impl HotSession for FakeSession {
                             .await;
                         return Ok(());
                     }
+                    if text == "sub" {
+                        let child = self.thread.child("agent", "x").unwrap();
+                        self.children.opened(&child, &self.thread, false);
+                        self.record(
+                            "agent_started",
+                            serde_json::json!({"record": "agent_started", "child": child.to_string(),
+                                "parent": self.thread.to_string(), "kind": "agent", "description": "explore",
+                                "subagent_type": null, "background": false, "implicit": false, "opaque": false}),
+                        )
+                        .await;
+                        self.end_turn().await;
+                        return Ok(());
+                    }
                     self.record(
                         "turn_started",
                         serde_json::json!({"record": "event", "type": "turn_started"}),
@@ -270,6 +310,31 @@ impl HotSession for FakeSession {
                         .await;
                         return Ok(());
                     }
+                    if text == "askcancel" || text == "askexit" {
+                        self.emit(EventBody::ApprovalNeeded {
+                            request_id: "r1".into(),
+                            tool: "Bash".into(),
+                            input: serde_json::json!({"command": "cargo test"}),
+                            tool_use_id: Some("tu1".into()),
+                        })
+                        .await;
+                        if text == "askcancel" {
+                            self.emit(EventBody::ApprovalCancelled {
+                                request_id: "r1".into(),
+                            })
+                            .await;
+                        } else {
+                            let _ = self
+                                .tap
+                                .send(SessionEvent::Exited {
+                                    code: Some(1),
+                                    expected: false,
+                                    stderr_tail: "boom".into(),
+                                })
+                                .await;
+                        }
+                        return Ok(());
+                    }
                     if text == "question" {
                         self.record(
                             "question",
@@ -286,6 +351,8 @@ impl HotSession for FakeSession {
                     approval,
                     ..
                 } => {
+                    let head = self.store.head(&self.thread).await.unwrap().seq;
+                    self.seen.approval_heads.lock().unwrap().push(head);
                     self.seen
                         .approvals
                         .lock()
@@ -417,6 +484,11 @@ pub async fn rig_with(tweak: impl FnOnce(ThreadDeps) -> ThreadDeps) -> Rig {
         Arc::new(move |_a: &Address| -> Box<dyn Behaviour> { Box::new(Inbox(tx.clone())) });
     kernel.register(
         "h7://you/laptop/client/*".parse::<AddrPattern>().unwrap(),
+        inbox.clone(),
+    );
+    // The gateway's prompt desk sends `prompt.reply` from here (Plan 8).
+    kernel.register(
+        "h7://you/laptop/gateway/*".parse::<AddrPattern>().unwrap(),
         inbox,
     );
     Rig {
@@ -454,7 +526,18 @@ impl Rig {
         body: Body,
         grant: h7_kernel::Grant,
     ) -> Body {
-        let mut env = Envelope::new(Kind::Call, Rig::client(), to.clone(), body);
+        self.call_body_from(&Rig::client(), to, body, grant).await
+    }
+
+    /// `call_body_as` from a chosen sender (a client or the gateway).
+    pub async fn call_body_from(
+        &mut self,
+        from: &Address,
+        to: &Address,
+        body: Body,
+        grant: h7_kernel::Grant,
+    ) -> Body {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), body);
         env.grant = grant;
         self.kernel.router().send(env).unwrap();
         let letter = tokio::time::timeout(Duration::from_secs(5), self.replies.recv())
@@ -463,6 +546,15 @@ impl Rig {
             .unwrap();
         assert_eq!(letter.kind, Kind::Reply);
         letter.payload
+    }
+
+    /// Sends `msg` as a call from `from` (a thread, so its reply goes
+    /// there, not to the test). Follow with a `call` to the same thread to
+    /// know it was handled.
+    pub fn send_from(&self, from: &Address, to: &Address, msg: ThreadMsg) {
+        let mut env = Envelope::new(Kind::Call, from.clone(), to.clone(), Body::local(msg));
+        env.grant = self.grant.clone();
+        self.kernel.router().send(env).unwrap();
     }
 
     pub async fn call(&mut self, to: &Address, msg: ThreadMsg) -> ThreadReply {

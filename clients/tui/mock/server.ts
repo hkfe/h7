@@ -6,6 +6,7 @@ import { createServer, type Server as NetServer, type Socket } from "node:net"
 import { encode, LineReader } from "../src/connection/lines"
 import { userItem } from "../src/view/transcript"
 import { type Attachment, type Chat, type Chip, type ClientMessage, type Command, type ErrorCode, type Event, MIN_PROTOCOL, PROTOCOL, type Queued, type SendState, type ServerMessage, type SessionInfo, type UiPiece, type ViewCaps, type ViewNode, type ViewOp } from "../src/protocol"
+import { catalogCommand, MockCatalog, mockModels, threadAt } from "./catalog"
 import { withView } from "./view"
 
 /** How often the server looks whether a held interrupt can go (`ASK_POLL`). */
@@ -97,20 +98,6 @@ export const BUILTINS: Command[] = [
   { name: "status", description: "Toggle a footer segment", source: "script", detail: "demo.luau", runs: true },
   { name: "panel", description: "Toggle a panel", source: "script", detail: "demo.luau", runs: true },
 ]
-
-/**
- * As h7-server's `session.send` for a client with `commands.claude`:
- * `/claude:name rest` goes to Claude as `/name rest`, unless `claude:name`
- * is a real command; an H7 built-in's name is refused.
- */
-export function claudeText(text: string, commands: Command[]): string | { error: string } {
-  const name = /^\/(claude:\S*)/.exec(text)?.[1]
-  if (name === undefined) return text
-  const claude = name.slice("claude:".length)
-  if (claude === "" || commands.some((c) => c.name === name && c.sends === undefined)) return text
-  if (commands.some((c) => c.source === "h7" && c.name === claude)) return { error: `/${name}: H7's /${claude} stands in for Claude's, which is not sent` }
-  return `/${claude}${text.slice(1 + name.length)}`
-}
 
 interface Session {
   info: SessionInfo
@@ -241,7 +228,9 @@ function cutId(id: string): string {
 }
 
 /** The capabilities the mock grants: h7-server's `caps::ALL` but `ui.form`, `debug` and `debug.lock` (it answers no `debug.*`). */
-const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "commands.claude", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
+const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "lanes", "output.delta", "update", "view", "chips", "clipboard", "approvals.seen", "window.state"]
+/** The services the mock lists as an H7 0.6 server does, whatever the client declared: its catalog and the shared actions. Not as an older server (`caps` given). */
+const SERVICE_CAPS = ["catalog.v1", "ui.v1"]
 
 /** What a debug client may ask, as h7-server: the lists (and `debug.*`, which the mock does not grant). */
 const READ_ONLY = new Set(["sessions.list", "chats.list", "backends.list"])
@@ -336,6 +325,7 @@ export class MockServer {
   /** Folders gone from disk: a new chat there is refused, as the server's is. */
   readonly missing = new Set<string>()
   onStop: (() => void) | undefined
+  private served: MockCatalog | undefined
 
   constructor(
     private script: Script,
@@ -343,7 +333,19 @@ export class MockServer {
     private options: { stepDelay?: number; caps?: string[] } = {},
   ) {}
 
-  listen(address: string): Promise<void> {
+  /** The catalog it serves through its gateway: the commands, the models and each thread's selection. */
+  get catalog(): MockCatalog {
+    if (!this.served) throw new Error("the mock serves its catalog once it listens")
+    return this.served
+  }
+
+  /** The server lists its commands again (a plugin's changed): the catalog's list is written again, whole, from the script's. */
+  relist() {
+    this.catalog.writeCommands([...BUILTINS, ...(this.script.commands ?? [])].map(catalogCommand))
+  }
+
+  async listen(address: string): Promise<void> {
+    this.served ??= await MockCatalog.create([...BUILTINS, ...(this.script.commands ?? [])], mockModels(this.script.model))
     return new Promise((resolve, reject) => {
       this.server = createServer((socket) => this.connect(socket))
       this.server.once("error", reject)
@@ -644,7 +646,7 @@ export class MockServer {
                 (cap !== "view" || draws) &&
                 // Read-only, a debug client could not answer a clipboard request, nor say what its user does.
                 ((cap !== "clipboard" && cap !== "window.state") || declared?.kind !== "debug"),
-            )
+            ).concat(this.options.caps || declared?.kind === "debug" ? [] : SERVICE_CAPS.filter((cap) => !this.script.without?.includes(cap)))
           : []
       c.caps = caps
       c.debug = declared?.kind === "debug"
@@ -688,7 +690,9 @@ export class MockServer {
         const stored = m.chat_id ? this.chats(m.cwd).find((chat) => chat.id === m.chat_id) : undefined
         if (m.chat_id && !stored) return this.error(c, m.id, "not_found", `no chat ${m.chat_id}`)
         if (this.missing.has(stored?.cwd ?? m.cwd)) return this.error(c, m.id, "bad_request", `${m.cwd} is not a folder`)
-        const id = `s${this.epoch}-${this.nextId++}`
+        // A thread's address, as a 0.6 server names it: the catalog's selection is under it.
+        const id = threadAt(`s${this.epoch}-${this.nextId++}`)
+        this.catalog.opened(id)
         const s: Session = {
           info: {
             session_id: id,
@@ -747,8 +751,7 @@ export class MockServer {
           this.refuseSends--
           return this.error(c, m.id, "claude_failed", "the send was cut off")
         }
-        const text = c.caps?.includes("commands.claude") ? claudeText(m.text, [...BUILTINS, ...(this.script.commands ?? [])]) : m.text
-        if (typeof text !== "string") return this.error(c, m.id, "bad_request", text.error)
+        const text = m.text
         if (this.script.refuseSend?.includes(m.text)) return this.error(c, m.id, "bad_request", "refused")
         const sendId = m.send_id
         if (sendId !== undefined) {
@@ -911,8 +914,7 @@ export class MockServer {
           return this.error(c, m.id, "busy", "the plugins did not list their commands in time")
         }
         const commands = [...BUILTINS, ...(this.script.commands ?? [])]
-        if (c.caps?.includes("commands.claude")) return this.ok(c, m.id, { commands })
-        // As h7-server without commands.claude: Claude's row keeps its own name and does not run.
+        // As h7-server for a client without commands.claude (this TUI): Claude's row keeps its own name and does not run.
         return this.ok(c, m.id, { commands: commands.map(({ sends, ...row }) => (sends === undefined ? row : { ...row, name: sends, runs: false })) })
       }
       case "command.run":
