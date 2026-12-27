@@ -3,7 +3,7 @@
 
 import { type AnswerResult, answerPrompt, Catalog, type Changes, type ClientWarning, H7Error, type H7Client, type LinkStatus, type LogSub, type ReplicaNode, serverText, type TreeSub } from "@h7/client"
 
-import type { Event, SessionInfo, SessionResult } from "../../protocol"
+import type { Agent, Event, SessionInfo, SessionResult } from "../../protocol"
 import type { Attached, CatalogPick, EventMessage, LinkedServer, Request, Results, SessionsChangedMessage, UiMessage } from "../port"
 import { ServerError } from "../port"
 import { toServerError } from "./errors"
@@ -83,6 +83,8 @@ export class SdkServer implements LinkedServer {
   private readonly revs = new Map<string, number>()
   private readonly prompts = new Set<string>()
   private readonly notices = new Set<string>()
+  /** Agent nodes seen, by address: their number in their thread, and when this window first saw them run and end. */
+  private readonly agentsSeen = new Map<string, { n: number; started: number; ended?: number }>()
   private readonly stops: (() => void)[] = []
   /** connect() resolved, so the link is up when this is made. */
   private status: LinkStatus = "up"
@@ -240,7 +242,7 @@ export class SdkServer implements LinkedServer {
       case "session.agent": {
         const node = this.node(`${r.session_id}/agent/${r.agent_id}`)
         if (!node) throw new ServerError("not_found", `no agent ${r.agent_id}`)
-        return { agent: agentInfo(node, 1), events: [], more: false, next: 0 }
+        return { agent: this.agentOf(node), events: [], more: false, next: 0 }
       }
       case "sessions.list":
         return { sessions: this.sessions() }
@@ -353,8 +355,12 @@ export class SdkServer implements LinkedServer {
       }
       this.shown = thread
       const session = this.session(thread)
+      // The thread's agents as the tree has them now: the replay draws them.
+      const agents = this.ofType("Agent")
+        .filter((n) => threadOf(n.address) === thread)
+        .map((n): Event => ({ kind: "agent", agent: this.agentOf(n) }))
       for (const w of waiters.splice(0)) {
-        const res: SessionResult = { session, transcript: [...transcript], more: false, seq: entry.seq }
+        const res: SessionResult = { session, transcript: [...transcript, ...agents], more: false, seq: entry.seq }
         w.attached?.(res)
         w.resolve(res)
       }
@@ -501,7 +507,8 @@ export class SdkServer implements LinkedServer {
         const rev = (this.revs.get(address) ?? 0) + 1
         this.revs.set(address, rev)
         changedSessions.push(sessionInfo(node, rev, this.attachedTo(address)))
-      } else if (node.type === "Prompt") this.promptChanged(node)
+      } else if (node.type === "Agent") this.agentChanged(node)
+      else if (node.type === "Prompt") this.promptChanged(node)
       else if (node.type === "Notice") this.noticeChanged(node)
     }
     for (const address of c.removed) {
@@ -522,6 +529,36 @@ export class SdkServer implements LinkedServer {
       }
       for (const fn of this.sessionsFns) fn(msg)
     }
+  }
+
+  /**
+   * An Agent node as the App's agent record: numbered in its thread in the
+   * order this window saw them, its id the path below `<thread>/agent/`
+   * (what `session.agent` reads), its times when this window saw it start
+   * and end (the node has none).
+   */
+  private agentOf(node: ReplicaNode): Agent {
+    const thread = threadOf(node.address) ?? ""
+    let seen = this.agentsSeen.get(node.address)
+    if (!seen) {
+      const n = [...this.agentsSeen.keys()].filter((a) => threadOf(a) === thread).length + 1
+      seen = { n, started: Date.now() }
+      this.agentsSeen.set(node.address, seen)
+    }
+    const agent = agentInfo(node, seen.n)
+    agent.id = node.address.slice(`${thread}/agent/`.length)
+    agent.started_at = seen.started
+    const parent = node.address.slice(0, node.address.lastIndexOf("/agent/"))
+    if (parent !== thread) agent.parent = parent.slice(`${thread}/agent/`.length)
+    if (agent.state === "done" || agent.state === "failed") agent.ended_at = seen.ended ??= Date.now()
+    return agent
+  }
+
+  /** An Agent node changed: the App's agent record, live, for its thread. */
+  private agentChanged(node: ReplicaNode): void {
+    const thread = threadOf(node.address)
+    if (!thread) return
+    this.emit({ type: "event", session_id: thread, seq: this.open.get(thread)?.seq ?? 0, event: { kind: "agent", agent: this.agentOf(node) } })
   }
 
   /**
