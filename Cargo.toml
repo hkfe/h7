@@ -32,6 +32,7 @@ members = [
     "server/services/gen/sample",
     "server/services/impl/config",
     "server/services/impl/exec",
+    "server/services/impl/files",
     "server/services/impl/history",
     "server/services/impl/notices",
     "server/services/impl/search",
