@@ -1030,7 +1030,7 @@ fn acks_lost_on_every_other_connection_never_duplicate() {
             let (ack, _) = inbox.receive(env, &mail, now);
             acks.push(ack);
         }
-        if round % 2 == 0 {
+        if round.is_multiple_of(2) {
             out.reset();
         } else {
             for ack in acks {
