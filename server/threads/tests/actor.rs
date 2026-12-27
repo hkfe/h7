@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use h7_backend_runtime::EngineError;
 use h7_kernel::Presence;
-use h7_kernel::store::{ActorStore, NewEntry};
+use h7_kernel::store::NewEntry;
 use h7_threads::codes;
 use h7_threads::kinds::backend;
 use h7_threads::msg::{Say, ThreadKind, ThreadMsg, ThreadReply, Tier};

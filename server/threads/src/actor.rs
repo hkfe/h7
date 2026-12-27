@@ -258,6 +258,11 @@ fn fault(code: &'static str, e: impl std::error::Error + Send + Sync + 'static) 
     ActorFault::failed(code, e)
 }
 
+/// The store still answers `Fork` or `Ahead` after a replay from genesis.
+#[derive(Debug, thiserror::Error)]
+#[error("the log of {0} does not fit even after a replay from genesis")]
+struct LogMismatch(Address);
+
 /// Most characters of a CLI's stderr line a notice carries.
 const STDERR_NOTICE_CHARS: usize = 200;
 
@@ -338,10 +343,7 @@ impl ThreadActor {
                     // One replay from genesis; a store that still does not
                     // fit is a fault, not a loop.
                     if reset {
-                        return Err(fault(
-                            codes::THREAD_STATE,
-                            std::io::Error::other("the log does not fit even from genesis"),
-                        ));
+                        return Err(fault(codes::THREAD_STATE, LogMismatch(self.me.clone())));
                     }
                     reset = true;
                     self.state = ThreadState::new(&self.me);

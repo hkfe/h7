@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::atomic;
-use crate::error::StoreError;
+use crate::error::{FsError, StoreError};
 use crate::kernel::{Hash, WorkspaceRef};
 
 /// Temp file counter, shared by every `BlobStore` in the process so two
@@ -219,7 +219,7 @@ impl BlobStore {
         }
         let dest = self.path_of(hash);
         let Some(dir) = dest.parent() else {
-            return Err(io::Error::other("blob path has no folder"));
+            return Err(io::Error::other(FsError::NoFolder { path: dest }));
         };
         let fresh = make_dirs(dir)?;
         match atomic::replace(tmp, &dest) {

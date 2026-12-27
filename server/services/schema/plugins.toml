@@ -1,0 +1,99 @@
+#:schema ./schema.json
+[service]
+name = "Plugins"
+key = "plugins"
+version = "1.0.0"
+doc = "The plugin host (spec 12): list, log, reload, install, update and remove plugins."
+
+[types.PluginInfo]
+doc = "One plugin as the host sees it."
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, status = { n = 3, type = "string", doc = "running, waiting (lazy), stopped, parked or broken." }, runs = { n = 4, type = "string" }, origin = { n = 5, type = "string", doc = "registry or dev." }, restarts = { n = 6, type = "u32" }, code = { n = 7, type = "string" }, message = { n = 8, type = "string" }, next = { n = 9, type = "string", doc = "For a stopped or parked plugin: what happens next (spec 10.2)." }, retry_ms = { n = 10, type = "u64?", doc = "The hold left, from the kernel." } }
+
+[types.LogLine]
+doc = "One line of a plugin's log."
+fields = { at = { n = 1, type = "time" }, level = { n = 2, type = "string" }, text = { n = 3, type = "string" } }
+
+[calls.list]
+doc = "Every plugin."
+args = {}
+returns = { plugins = { n = 1, type = "list<PluginInfo>" } }
+requires = { tool = "plugins:read" }
+
+[calls.log]
+doc = "A plugin's last log lines. A stopped plugin is revived (spec 7.4)."
+args = { name = { n = 1, type = "string" } }
+returns = { lines = { n = 1, type = "list<LogLine>" } }
+requires = { tool = "plugins:read" }
+errors = ["h7/plugin_unknown"]
+
+[calls.reload]
+doc = "Stops a plugin, reads its files again and starts it; a stopped plugin is revived."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
+
+[calls.install]
+doc = "Installs a plugin from the registry, after the person agrees."
+args = { name = { n = 1, type = "string" }, version = { n = 2, type = "string?" } }
+returns = { version = { n = 1, type = "string" } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_install", "h7/plugin_declined"]
+
+[calls.update]
+doc = "Updates one plugin, or every registry plugin when name is empty."
+args = { name = { n = 1, type = "string?" } }
+returns = { updated = { n = 1, type = "list<string>" } }
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown", "h7/plugin_install", "h7/plugin_declined"]
+
+[calls.remove]
+doc = "Stops and removes an installed plugin."
+args = { name = { n = 1, type = "string" } }
+returns = {}
+requires = { tool = "plugins:manage", isolation = "I1" }
+errors = ["h7/plugin_unknown"]
+
+[events.started]
+doc = "A plugin started."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, version = { n = 2, type = "string" }, runs = { n = 3, type = "string" } }
+
+[events.stopped]
+doc = "A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them."
+visibility = "replicated"
+log = true
+fields = { name = { n = 1, type = "string" }, code = { n = 2, type = "string" }, message = { n = 3, type = "string" }, cause = { n = 4, type = "string" }, restarts = { n = 5, type = "u32", doc = "Stops since the last revive." } }
+
+[errors.plugin_unknown]
+doc = "No plugin has that name."
+message = "no plugin is named {name}"
+next = "/plugin list shows the plugins"
+fields = { name = { n = 1, type = "string" } }
+
+[errors.plugin_install]
+doc = "A plugin could not be installed or updated."
+message = "cannot install {name}: {why}"
+next = "check the name and your connection, then try again"
+fields = { name = { n = 1, type = "string" }, why = { n = 2, type = "string" } }
+
+[errors.plugin_declined]
+doc = "The person said no, or nobody answered in time."
+message = "installing {name} was declined"
+next = "run it again and accept the prompt"
+fields = { name = { n = 1, type = "string" } }
+
+[nodes.Plugin]
+doc = "One plugin, as clients see it."
+path = "plugin/{name}"
+visibility = "replicated"
+
+[nodes.Plugin.props]
+version = { n = 1, type = "string", visibility = "replicated" }
+status = { n = 2, type = "string", visibility = "replicated" }
+runs = { n = 3, type = "string", visibility = "replicated" }
+restarts = { n = 4, type = "u32", visibility = "replicated" }
+code = { n = 5, type = "string", visibility = "replicated" }
+message = { n = 6, type = "string", visibility = "replicated" }
+cause = { n = 7, type = "string", visibility = "replicated" }

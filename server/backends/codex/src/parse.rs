@@ -10,6 +10,7 @@ use h7_backend_contract::{
 };
 use serde_json::{Value, json};
 
+use crate::catalog::{Listing, MODELS_CHANGED};
 use crate::map::{COMMAND_APPROVAL, FILE_APPROVAL, Mapper, declined};
 
 /// The most of a collaboration prompt a child's description keeps.
@@ -39,6 +40,8 @@ pub struct CodexParser {
     replies: Vec<String>,
     /// Replies to H7's own requests, for Plan 6B.
     responses: Vec<RpcResponse>,
+    /// The model listing the parser drives itself.
+    models: Listing,
 }
 
 impl CodexParser {
@@ -61,6 +64,14 @@ impl CodexParser {
 
     pub fn mapper_mut(&mut self) -> &mut Mapper {
         &mut self.mapper
+    }
+
+    /// The `model/list` request line that starts a fresh listing, for
+    /// Plan 6B to write at startup. The parser asks for the later pages
+    /// itself (through `take_replies`) and reports the whole list as one
+    /// `ModelsOffered`; its replies never reach `take_responses`.
+    pub fn list_models(&mut self) -> String {
+        self.models.start()
     }
 
     /// The child agent a message's `threadId` names, if it is one.
@@ -104,6 +115,10 @@ impl CodexParser {
                 vec![BackendEvent::of(agent, event)]
             }
             RpcMessage::Notification { method, params } => {
+                if method == MODELS_CHANGED {
+                    let line = self.models.start();
+                    self.replies.push(line);
+                }
                 if method == "serverRequest/resolved" {
                     return self.resolved(&params);
                 }
@@ -115,6 +130,11 @@ impl CodexParser {
                 }
                 let bodies = self.mapper.notification(&method, &params);
                 self.main_events(&method, &params, bodies)
+            }
+            RpcMessage::Response { id, result } if Listing::owns(&id) => {
+                let (bodies, next) = self.models.reply(&id, result);
+                self.replies.extend(next);
+                bodies.into_iter().map(BackendEvent::main).collect()
             }
             RpcMessage::Response { id, result } => {
                 if self.thread.is_none()
