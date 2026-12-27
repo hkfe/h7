@@ -266,7 +266,6 @@ pub fn versions() -> String {
 /// One line per backend this build ships that runs a CLI: its version,
 /// or why there is none.
 fn backend_versions() -> String {
-    use h7_threads::host::EngineFactory as _;
     let Ok(engines) = crate::systems::threads::engines(Arc::new(h7_warden::Vault::new())) else {
         return "backends: the manifests do not load\n".into();
     };
