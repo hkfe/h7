@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Added to the Info.plist tauri writes (bundle.macOS.infoPlist). h7-server is
+     started by the app, so macOS asks in H7's name when the server, claude or a
+     command claude runs reaches one of these. These lines say why. From Apple
+     events down, macOS refuses without asking, or ends the program that asked,
+     when its line is missing; in a terminal the same command is asked about. -->
+<plist version="1.0">
+<dict>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Claude reads and changes files in the folders you open in H7.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Claude reads and changes files in the folders you open in H7.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Claude reads and changes files in the folders you open in H7.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Claude reads and changes files in the folders you open in H7.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Claude reads and changes files in the folders you open in H7.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to reach a device on your network.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to control another app.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use Bluetooth.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your calendars.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your calendars.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your reminders.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your reminders.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your contacts.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use your photos.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use the camera.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to use the microphone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>A command that Claude runs in H7 wants to recognise speech.</string>
+</dict>
+</plist>

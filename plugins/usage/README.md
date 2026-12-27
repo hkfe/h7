@@ -8,7 +8,7 @@
 | Model | The same per model, most tokens first. |
 | Thread | What the backend reported for each turn, per thread, most costly first. Enter shows the thread's last 50 turns. |
 | Plugins | Model calls that plugins made (autotitle's titles, say), with their tokens and costs. |
-| Limits | Your plan's 5-hour and weekly windows, how much is used, and when each resets. |
+| Limits | Each agent's 5-hour and weekly windows, and how much is used. Asked when you open the tab, which can take a few seconds. |
 
 | Key | What it does |
 |---|---|

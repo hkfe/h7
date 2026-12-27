@@ -1,4 +1,4 @@
-//! Claude's subagents (its `Task` tool) and todo lists, followed from a
+//! Claude's subagents (its `Task` tool), workflows and todo lists, followed from a
 //! session's events.
 //!
 //! A subagent starts with a `Task` (or `Agent`) tool call; what it does
@@ -9,6 +9,10 @@
 //! CLI's task notification ([`Event::TaskEnded`]). While one of its
 //! approvals or questions is open it is waiting. Its todos are its latest
 //! `TodoWrite`; the main agent's are kept apart.
+//!
+//! A `Workflow` call, which runs a script that starts agents of its own, is
+//! followed as one such background agent, of the kind `workflow`. The
+//! agents it starts are its nested ones (h7-claude's `workflow.rs`).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +22,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 /// Tools that start a subagent.
-const TASK_TOOLS: &[&str] = &["Task", "Agent"];
+const TASK_TOOLS: &[&str] = &["Task", "Agent", WORKFLOW];
+const WORKFLOW: &str = "Workflow";
 const TODO_TOOL: &str = "TodoWrite";
 
 /// The `parent_tool_use_id` of a forked skill's (`/<skill>`) forwarded
@@ -69,6 +74,8 @@ pub struct Agent {
     pub result: Option<String>,
     /// The main todo in progress when it started (the first, if several).
     pub todo: Option<String>,
+    /// The agent whose own call started it, for a nested agent.
+    pub parent: Option<String>,
 }
 
 /// What changed, for the session's listeners.
@@ -97,8 +104,6 @@ struct Entry {
     /// Once a background agent's launch notice came: its task id (the
     /// notice's `agentId`, empty if it gave none).
     launched: Option<String>,
-    /// The agent whose own Task started it, for a nested agent.
-    parent: Option<String>,
 }
 
 #[derive(Default)]
@@ -109,6 +114,10 @@ pub struct Agents {
     owners: HashMap<String, String>,
     /// Open approvals and questions of subagents: request id to agent id.
     waiting: HashMap<String, String>,
+    /// Open approvals and questions for calls no subagent is known to have
+    /// made: tool call id to request id. A workflow's calls are read from a
+    /// file, and may come after their approval.
+    unowned: HashMap<String, String>,
     todos: Vec<Todo>,
 }
 
@@ -134,7 +143,6 @@ impl Agents {
                 events: Vec::new(),
                 background: false,
                 launched: None,
-                parent: None,
             });
         }
         let ended = Event::Ended {
@@ -202,7 +210,7 @@ impl Agents {
     pub fn fold(&mut self, event: &Event, now_ms: u64) -> Vec<Change> {
         match event {
             Event::ToolCall { id, name, input } if TASK_TOOLS.contains(&name.as_str()) => {
-                vec![Change::Agent(self.start(id, input, now_ms))]
+                vec![Change::Agent(self.start(id, name, input, None, now_ms))]
             }
             Event::ToolCall { name, input, .. } if name == TODO_TOOL => {
                 self.todos = todos(input);
@@ -238,6 +246,7 @@ impl Agents {
                     return vec![Change::Withdrawn(request_id.clone())];
                 }
                 let Some(agent_id) = self.owners.get(call).cloned() else {
+                    self.unowned.insert(call.clone(), request_id.clone());
                     return Vec::new();
                 };
                 self.waiting.insert(request_id.clone(), agent_id.clone());
@@ -246,8 +255,14 @@ impl Agents {
             Event::ApprovalCancelled { request_id } | Event::ApprovalResolved { request_id } => {
                 self.answered(request_id)
             }
+            // Those of the main agent's calls end with its turn.
+            Event::TurnEnded { .. } => {
+                self.unowned.clear();
+                Vec::new()
+            }
             Event::Ended { .. } => {
                 self.waiting.clear();
+                self.unowned.clear();
                 let open: Vec<String> = self
                     .entries
                     .iter()
@@ -271,6 +286,7 @@ impl Agents {
 
     /// An approval or question was answered (or withdrawn): its agent runs on.
     pub fn answered(&mut self, request_id: &str) -> Vec<Change> {
+        self.unowned.retain(|_, request| request != request_id);
         let Some(agent_id) = self.waiting.remove(request_id) else {
             return Vec::new();
         };
@@ -280,9 +296,26 @@ impl Agents {
         self.set_state(&agent_id, AgentState::Running)
     }
 
-    fn start(&mut self, id: &str, input: &Value, now_ms: u64) -> Agent {
-        let kind = str_field(input, "subagent_type");
-        let name = match str_field(input, "description") {
+    fn start(
+        &mut self,
+        id: &str,
+        tool: &str,
+        input: &Value,
+        parent: Option<&str>,
+        now_ms: u64,
+    ) -> Agent {
+        let workflow = tool == WORKFLOW;
+        let kind = if workflow {
+            "workflow".into()
+        } else {
+            str_field(input, "subagent_type")
+        };
+        let said = if workflow {
+            workflow_name(input)
+        } else {
+            str_field(input, "description")
+        };
+        let name = match said {
             d if !d.is_empty() => d,
             _ if !kind.is_empty() => kind.clone(),
             _ => "agent".into(),
@@ -303,14 +336,14 @@ impl Agents {
             todo: (self.todos.iter())
                 .find(|t| t.status == "in_progress")
                 .map(|t| t.content.clone()),
+            parent: parent.map(str::to_string),
         };
         self.owners.insert(id.into(), id.into());
         self.entries.push(Entry {
             agent: agent.clone(),
             events: Vec::new(),
-            background: input["run_in_background"].as_bool() == Some(true),
+            background: workflow || input["run_in_background"].as_bool() == Some(true),
             launched: None,
-            parent: None,
         });
         agent
     }
@@ -391,7 +424,7 @@ impl Agents {
         if state == AgentState::Failed {
             let children: Vec<String> = (self.entries.iter())
                 .filter(|e| {
-                    e.parent.as_deref() == Some(id)
+                    e.agent.parent.as_deref() == Some(id)
                         && e.launched.is_none()
                         && matches!(e.agent.state, AgentState::Running | AgentState::Waiting)
                 })
@@ -408,11 +441,17 @@ impl Agents {
         let mut changes = Vec::new();
         if self.entry(parent).is_none() {
             if parent.starts_with(FORKED_SKILL) {
-                self.start(parent, &json!({"description": "skill"}), now_ms);
+                self.start(
+                    parent,
+                    "Task",
+                    &json!({"description": "skill"}),
+                    None,
+                    now_ms,
+                );
                 changes = self.finish(parent, AgentState::Done, "", now_ms);
             } else {
                 // A subagent whose Task call came before H7 saw the session.
-                self.start(parent, &Value::Null, now_ms);
+                self.start(parent, "Task", &Value::Null, None, now_ms);
             }
         }
         let cwd = self.cwd.clone();
@@ -453,15 +492,23 @@ impl Agents {
             && TASK_TOOLS.contains(&name.as_str())
             && self.entry(id).is_none()
         {
-            changes.push(Change::Agent(self.start(id, input, now_ms)));
-            if let Some(child) = self.entry_mut(id) {
-                child.parent = Some(parent.into());
-            }
+            let child = self.start(id, name, input, Some(parent), now_ms);
+            changes.push(Change::Agent(child));
         }
         // The call itself is the parent's: an approval for it makes the
         // parent wait.
         if let Some(call) = owned {
+            let asked = self.unowned.remove(&call);
             self.owners.insert(call, parent.into());
+            let failed = |e: &Entry| e.agent.state == AgentState::Failed;
+            if let Some(request_id) = asked {
+                if self.entry(parent).is_some_and(failed) {
+                    changes.push(Change::Withdrawn(request_id));
+                    return changes;
+                }
+                self.waiting.insert(request_id, parent.into());
+                changes.extend(self.set_state(parent, AgentState::Waiting));
+            }
         }
         // A subagent's own Task (or a forked skill's) is answered in its
         // parent's stream: that ends the child agent.
@@ -500,10 +547,37 @@ impl Agents {
     }
 }
 
-/// The `agentId` of a background agent's launch notice, else empty.
+/// What a `Workflow` call runs: its saved name, the name in its script's
+/// `meta`, or its script file's; empty if none of them says.
+fn workflow_name(input: &Value) -> String {
+    let named = str_field(input, "name");
+    if !named.is_empty() {
+        return named;
+    }
+    let script = str_field(input, "script");
+    let meta = script.split_once("meta").map_or("", |(_, rest)| rest);
+    let quoted = meta.split_once("name:").and_then(|(_, rest)| {
+        let rest = rest.trim_start();
+        let quote = rest.chars().next().filter(|c| "'\"`".contains(*c))?;
+        rest[1..].split_once(quote).map(|(name, _)| name)
+    });
+    let path = str_field(input, "scriptPath");
+    let file = (path.rsplit(['/', '\\']).next())
+        .and_then(|f| f.split('.').next())
+        .unwrap_or_default();
+    // A kept script's file is its name and its run: `review-wf_1a2b3c`.
+    let file = file.split_once("-wf_").map_or(file, |(name, _)| name);
+    cut(quoted.unwrap_or(file).trim(), 80)
+}
+
+/// The `agentId` of a background agent's launch notice, or the `Task ID`
+/// of a workflow's; else empty.
 fn task_id(notice: &str) -> String {
     (notice.lines())
-        .find_map(|l| l.trim().strip_prefix("agentId:"))
+        .find_map(|l| {
+            let agent = l.trim().strip_prefix("agentId:");
+            agent.or_else(|| l.split_once("Task ID:").map(|(_, id)| id))
+        })
         .and_then(|rest| rest.split_whitespace().next())
         .unwrap_or_default()
         .to_string()
