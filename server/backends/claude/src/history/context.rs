@@ -70,7 +70,7 @@ mod tests {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, text};
+    use crate::history::fuzz::text;
     use proptest::prelude::*;
 
     // As h7-core's `chips::with_context` writes a block.
@@ -94,7 +94,7 @@ mod props {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn splitting_never_panics_and_leaves_a_suffix(s in prop_oneof![text(), any::<String>()]) {
