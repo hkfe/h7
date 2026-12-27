@@ -91,7 +91,7 @@ test("first run through openSdk: the key is made and paired, and a server that a
 
 test("main.tsx opens the window over the SDK and stops the 0.6 server", () => {
   const main = readFileSync(join(import.meta.dir, "..", "src", "main.tsx"), "utf8")
-  expect(main).not.toContain('from "./connection/link"')
+  expect(main).not.toContain("connection/client")
   expect(main).toContain("openSdk(h7Home()")
   expect(main).toContain("stopServer(h7Home())")
   expect(main).toContain("stopWhenIdle(h7Home(), args.update)")

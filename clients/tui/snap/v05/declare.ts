@@ -4,8 +4,8 @@
 
 import { randomBytes } from "node:crypto"
 
-import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "../protocol"
-import { COMPONENT_NAMES } from "../view/components"
+import type { ClientDeclaration, ClientKind, Platform, ViewCaps } from "../../src/protocol"
+import { COMPONENT_NAMES } from "../../src/view/components"
 
 /** What this client understands. Not lanes yet: the app relies on its requests running in the order it sent them (a mode change before a send). */
 export const CAPS = ["ui.screen", "ui.keys", "ui.list", "images", "errors.v2", "output.delta", "update", "chips", "clipboard", "approvals.seen", "window.state"]

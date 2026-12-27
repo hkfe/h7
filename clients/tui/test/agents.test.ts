@@ -427,8 +427,7 @@ test("a subagent's event is shown once, however often it comes", async () => {
 test("open_session (the agents dashboard's enter on a background session) switches to that session and lets the old one go", async () => {
   w = await world()
   const first = w.app.session!.session_id
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
     const id = other.session.session_id
@@ -447,8 +446,7 @@ test("open_session (the agents dashboard's enter on a background session) switch
 test("/clear in a thread from another folder starts the new chat in the thread's folder, not the window's", async () => {
   w = await world()
   expect(w.app.cwd).toBe("/work/demo")
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
     const id = other.session.session_id
@@ -483,8 +481,7 @@ test("/clear in a thread from another folder starts the new chat in the thread's
 
 test("an open chat picker closes when the shown chat switches under it", async () => {
   w = await world()
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
     const id = other.session.session_id
@@ -500,8 +497,7 @@ test("an open chat picker closes when the shown chat switches under it", async (
 
 test("a draft is not sent to the chat a plugin switched to under the chat picker", async () => {
   w = await world()
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
     const id = other.session.session_id
@@ -527,8 +523,7 @@ test("a draft is not sent to the chat a plugin switched to under the chat picker
 
 test("a pick waiting behind the chat picker is titled for the chat it is about after a switch", async () => {
   w = await world()
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const first = w.app.session!.session_id
     w.app.threads.set(first, { ...w.app.session!, title: "Release prep" })
@@ -572,8 +567,7 @@ function holdChats(w: World): (ok: boolean) => void {
 
 /** A thread another window opened in another folder; its id. */
 async function elsewhere(w: World): Promise<{ id: string; close: () => void }> {
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   const other = await background.request({ type: "session.open", cwd: "/work/elsewhere" })
   return { id: other.session.session_id, close: () => background.close() }
 }
@@ -1421,8 +1415,7 @@ test("a thread opened again after a move to it was overtaken shows its history a
 
 test("/clear in a thread whose folder is gone starts the new chat in the window's folder, and says so", async () => {
   w = await world()
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/gone" })
     const id = other.session.session_id
@@ -1445,8 +1438,7 @@ test("/clear in a thread whose folder is gone starts the new chat in the window'
 
 test("/clear does not replace a chat opened while its new chat was on its way", async () => {
   w = await world()
-  const { Client } = await import("../src/connection/client")
-  const background = await Client.connect(w.address)
+  const background = await w.server.connect()
   try {
     const other = await background.request({ type: "session.open", cwd: "/work/gone" })
     const id = other.session.session_id

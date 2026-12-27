@@ -1,11 +1,9 @@
-// Connecting at startup: start h7-server if nothing listens yet.
+// Connecting at startup: start the H7 server if nothing listens yet.
 
 import { spawn } from "node:child_process"
 import { existsSync, readFileSync, statSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
-
-import { Client } from "./client"
 
 /**
  * How long to wait for a server that was just started, while it runs. A
@@ -54,16 +52,14 @@ export function connectError(error: unknown, address: string): Error {
   return error as Error
 }
 
-export interface StartOptions<T = Client> {
+export interface StartOptions<T> {
   address: string
-  /** The home's server key: only a server that proves it knows it is used. */
-  key?: string
   server?: string
   /** The server's log (`<home>/server.log`): its last line says why a server that exited did. */
   log?: string
   timeoutMs?: number
-  /** How to connect; the 0.5 protocol's Client by default (tests and `h7 stop` of an old server). */
-  connect?: () => Promise<T>
+  /** How to connect: a refusal whose error says nothing listens starts the server. */
+  connect: () => Promise<T>
   /**
    * Starts the server; by default a detached process. It may return how to
    * tell that the server already exited, so the wait ends then.
@@ -106,22 +102,16 @@ function lastLogLine(log: string | undefined, since: number): string | undefined
   }
 }
 
-/**
- * Connects, starting the server first when nothing listens. Without
- * `connect` it is the 0.5 Client (overloads, so a caller that assigns the
- * result to a wider variable still gets a Client).
- */
-export async function connectOrStart(options: StartOptions<Client> & { connect?: undefined }): Promise<Client>
-export async function connectOrStart<T>(options: StartOptions<T> & { connect: () => Promise<T> }): Promise<T>
+/** Connects, starting the server first when nothing listens. */
 export async function connectOrStart<T>(options: StartOptions<T>): Promise<T> {
-  const connect = options.connect ?? (() => Client.connect(options.address, undefined, options.key) as unknown as Promise<T>)
+  const connect = options.connect
   try {
     return await connect()
   } catch (error) {
     if (!nothingListens(error)) throw connectError(error, options.address)
   }
   const since = Date.now()
-  const started = (options.start ?? startDetached)(options.server ?? serverPath())
+  const started = (options.start ?? startDetached)(options.server ?? serverPath06())
   const deadline = Date.now() + (options.timeoutMs ?? START_TIMEOUT_MS)
   for (;;) {
     await Bun.sleep(RETRY_MS)

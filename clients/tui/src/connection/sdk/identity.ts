@@ -128,8 +128,16 @@ export interface PairOptions {
 }
 
 /**
- * `h7-server pair <name> <key hex>` on this home, hidden, waited for at
- * most `timeoutMs` (a pair stuck on the home's lock is killed and named).
+ * The local owner's window gets every tool and `logs:read` (`/log`), which
+ * `*` alone leaves out: a device paired by hand with the default `*` cannot
+ * read the whole server.log.
+ */
+export const LOCAL_TOOLS = "*,logs:read"
+
+/**
+ * `h7-server pair <name> <key hex> --tools *,logs:read` on this home,
+ * hidden, waited for at most `timeoutMs` (a pair stuck on the home's lock
+ * is killed and named).
  */
 export function pairLocal(
   home: string,
@@ -140,7 +148,7 @@ export function pairLocal(
   opts: PairOptions = {},
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex], {
+    const child = (opts.spawn ?? spawn)(server, ["pair", name, keyHex, "--tools", LOCAL_TOOLS], {
       env: { ...env, H7_HOME: home },
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: true,

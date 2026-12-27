@@ -48,7 +48,7 @@ PATHS = [
     ("qa/golden/v1/chats/fork.snap", {"tui"}),
     ("qa/golden/v1/transcript/tool-kinds.snap", {"tui"}),
     # Read by Rust tests from the TUI's folder.
-    ("clients/tui/src/connection/declare.ts", {"tui"}),
+    ("clients/tui/snap/v05/declare.ts", {"tui"}),
     ("clients/tui/src/connection/env.ts", {"tui"}),
     ("clients/tui/src/protocol.ts", {"rust", "tui"}),
     ("clients/tui/src/view/app.tsx", {"tui"}),

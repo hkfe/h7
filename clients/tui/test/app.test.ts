@@ -1036,8 +1036,7 @@ test("a second window on the same chat gets its status and panel pieces after th
   }
   await run("/status", () => w.app.segments.has("demo"))
   await run("/panel", () => w.app.panels.has("demo"))
-  const { Client } = await import("../src/connection/client")
-  const second = await Client.connect(w.address)
+  const second = await w.server.connect()
   try {
     const other = new App(second, { cwd: "/work/demo", version: "0.1.0" })
     await other.open(w.app.session!.chat_id)
@@ -1510,8 +1509,7 @@ test("e does not edit an approval whose input was cut; y then allow typed allows
 describe("every thread, from any window", () => {
   test("a thread another window left waiting shows as N need you, here and in a window on no thread", async () => {
     w = await world()
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
       await waitFor(() => w.app.threads.has(session.session_id), "the other window's thread")
@@ -1526,7 +1524,7 @@ describe("every thread, from any window", () => {
       expect(frameText(screen(w.app, 100, 30, 1_000_000)).join("\n")).toContain("◆ 1 need you")
       // A window that comes later hears of it at once, and counts it too.
       let asked = ""
-      const late = await Client.connect(w.address)
+      const late = await w.server.connect()
       const lateApp = new App(late, { cwd: "/work/demo", version: "0.1.0", now: () => 1_000_000, clipboard: async () => undefined })
       try {
         await waitFor(() => lateApp.needYou() === 1, "the late window's count")
@@ -1554,8 +1552,7 @@ describe("every thread, from any window", () => {
   // has waited longest, its card and all.
   test("ctrl+n opens the thread that needs you", async () => {
     w = await world()
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       press(w.app, ctrl("n"))
       expect(w.app.toastText()).toContain("No other thread")
@@ -1576,8 +1573,7 @@ describe("every thread, from any window", () => {
   test("the need-you count names ctrl+n, even with agents.threads bound", async () => {
     w = await world({ ...demo, ui: [{ kind: "keys", bindings: [{ key: "ctrl+g", description: "threads" }, { key: "ctrl+b", description: "threads", action: "agents.threads" }] }] })
     await waitFor(() => w!.app.bindings.length > 0, "the bindings")
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
       await other.request({ type: "session.send", session_id: session.session_id, text: "write it" })
@@ -1591,8 +1587,7 @@ describe("every thread, from any window", () => {
 
   test("a dormant thread stays in the store and needs nobody", async () => {
     w = await world()
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
       await waitFor(() => w.app.threads.has(session.session_id), "the thread")
@@ -1606,8 +1601,7 @@ describe("every thread, from any window", () => {
 
   test("a closed thread leaves the store of every window", async () => {
     w = await world()
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       const { session } = await other.request({ type: "session.open", cwd: "/work/demo" })
       await waitFor(() => w.app.threads.has(session.session_id), "the thread")
@@ -1621,8 +1615,7 @@ describe("every thread, from any window", () => {
 
   test("leaving a fresh chat another window is on keeps it: the server decides", async () => {
     w = await world()
-    const { Client } = await import("../src/connection/client")
-    const other = await Client.connect(w.address)
+    const other = await w.server.connect()
     try {
       const first = w.app.session!.session_id
       await other.request({ type: "session.open", session_id: first, cwd: "/work/demo" })

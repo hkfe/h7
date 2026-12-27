@@ -282,7 +282,7 @@ test("pairLocal gives up on a pair that hangs, kills it, and keeps only the tail
   const p = pairLocal("/h", "tui-1", "ab", "/x/h7-server", { KEEP: "1" }, {
     timeoutMs: 20,
     spawn: (_cmd, args, opts) => {
-      expect(args).toEqual(["pair", "tui-1", "ab"])
+      expect(args).toEqual(["pair", "tui-1", "ab", "--tools", "*,logs:read"])
       env = opts.env
       return child as never
     },

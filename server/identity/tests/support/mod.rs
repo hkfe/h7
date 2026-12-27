@@ -151,11 +151,17 @@ fn budget_within<T: PartialOrd>(c: Option<T>, p: Option<T>) -> bool {
     }
 }
 
+/// `*` covers every tool but the named-only ones; `AllAnd` adds some back.
 fn tools_within(c: &Tools, p: &Tools) -> bool {
+    let named_only = |t: &String| h7_identity::NAMED_ONLY_TOOLS.contains(&t.as_str());
     match (c, p) {
-        (_, Tools::All) => true,
-        (Tools::All, Tools::Only(_)) => false,
+        (Tools::Only(c), Tools::All) => !c.iter().any(named_only),
+        (Tools::Only(c), Tools::AllAnd(x)) => c.iter().all(|t| !named_only(t) || x.contains(t)),
         (Tools::Only(c), Tools::Only(p)) => c.iter().all(|t| p.contains(t)),
+        (Tools::All, Tools::All | Tools::AllAnd(_)) => true,
+        (Tools::AllAnd(c), Tools::All) => c.is_empty(),
+        (Tools::AllAnd(c), Tools::AllAnd(p)) => c.iter().all(|t| p.contains(t)),
+        (Tools::All | Tools::AllAnd(_), Tools::Only(_)) => false,
     }
 }
 
@@ -430,6 +436,11 @@ pub fn narrow_fact(f: Fact, c: &mut Limits, p: &Limits, r: u64) {
         Fact::Tools => {
             let all: BTreeSet<String> = match &p.tools {
                 Tools::All => TOOL_POOL.iter().map(|s| (*s).to_owned()).collect(),
+                Tools::AllAnd(x) => TOOL_POOL
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .chain(x.iter().cloned())
+                    .collect(),
                 Tools::Only(s) => s.clone(),
             };
             let keep = all
@@ -502,7 +513,7 @@ pub fn widen_fact(f: Fact, c: &mut Limits, p: &Limits, r: u64) -> bool {
             true
         }
         Fact::Tools => match &p.tools {
-            Tools::All => false,
+            Tools::All | Tools::AllAnd(_) => false,
             Tools::Only(s) => {
                 let missing: Vec<&str> = TOOL_POOL
                     .iter()
