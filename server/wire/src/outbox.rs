@@ -14,9 +14,12 @@
 //! them. Envelope ids are unique per peer; `push` drops an id that is already
 //! queued or in flight, since one ack could not clear both copies.
 //!
-//! A stale busy (one from before a resend) can pause the lane and cause one
-//! more resend. That is harmless: delivery is at-least-once and the Inbox
-//! dedupes.
+//! A stale busy (one for a copy that has since been resent) is ignored:
+//! every transport is ordered, so the busy of the newer copy is still to
+//! come. Acting on it would resend the lane's followers once more for each
+//! stale busy, and while the head waits out a block every extra copy is one
+//! more refusal against the peer's `peer_window_limit` (an Overrun for a
+//! compliant sender).
 
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
@@ -33,6 +36,8 @@ struct Inflight {
     env: Envelope,
     /// When it was last written; `None`: write at the next poll (after a busy or a reset).
     sent_at: Option<Instant>,
+    /// Copies written on this connection that have no ack or busy yet.
+    copies: u32,
 }
 
 #[derive(Default)]
@@ -98,6 +103,7 @@ impl Outbox {
             for f in &mut q.inflight {
                 if f.sent_at.is_none() {
                     f.sent_at = Some(now);
+                    f.copies += 1;
                     out.push(f.env.clone());
                 }
             }
@@ -109,6 +115,7 @@ impl Outbox {
                 q.inflight.push_back(Inflight {
                     env,
                     sent_at: Some(now),
+                    copies: 1,
                 });
             }
         }
@@ -147,6 +154,12 @@ impl Outbox {
         let Some(pos) = q.inflight.iter().position(|f| f.env.id == refused) else {
             return;
         };
+        // A newer copy is still in flight: this busy is stale.
+        let f = &mut q.inflight[pos];
+        f.copies = f.copies.saturating_sub(1);
+        if f.copies > 0 {
+            return;
+        }
         q.paused_until = Some(now + retry_after.min(self.max_retry_after));
         for f in q.inflight.iter_mut().skip(pos) {
             f.sent_at = None;
@@ -169,6 +182,7 @@ impl Outbox {
             q.paused_until = None;
             for f in &mut q.inflight {
                 f.sent_at = None;
+                f.copies = 0;
             }
         }
     }
