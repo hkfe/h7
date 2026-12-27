@@ -1632,6 +1632,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-backend-services"
+version = "0.5.0"
+dependencies = [
+ "bytes",
+ "h7-backend-contract",
+ "h7-backend-runtime",
+ "h7-kernel",
+ "h7-services-api",
+ "prost",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "h7-claude"
 version = "0.5.0"
 dependencies = [

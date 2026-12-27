@@ -106,8 +106,10 @@ impl Recorder {
             }
             Routed::Log(record) => record,
         };
-        let payload = self.codec.encode(&body)?;
-        let mut entry = NewEntry::new(thread.clone(), kind, payload).with_taint(taint);
+        let payload = self.codec.encode_as(kind, &body)?;
+        // `kind` stays the record kind for the flush checks below.
+        let mut entry =
+            NewEntry::new(thread.clone(), self.codec.kind(kind), payload).with_taint(taint);
         if let Some(cause) = cause {
             entry = entry.caused_by(cause);
         }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use h7_backend_contract::{EventBody, TurnStatus, Usage};
-use h7_backend_runtime::codec::EntryCodec;
+use h7_backend_runtime::codec::{CodecError, EntryCodec};
 use h7_backend_runtime::mirror::{Record, RecordBody, Routed, kinds};
 use h7_backend_runtime::record::{LiveEvent, RecordError, Recorder};
 use h7_backend_runtime::testing::{JsonCodec, MemStore};
@@ -310,5 +310,44 @@ async fn one_record_call_shares_one_busy_budget_across_append_and_flush() {
         store.kinds(&child()),
         ["tool_call"],
         "the entry is in the log although record failed: callers must not retry"
+    );
+}
+
+/// A codec that names its own stored kinds.
+struct Prefixed;
+
+impl EntryCodec for Prefixed {
+    fn encode(&self, body: &RecordBody) -> Result<bytes::Bytes, CodecError> {
+        JsonCodec.encode(body)
+    }
+
+    fn kind(&self, record_kind: &'static str) -> String {
+        format!("thread.{record_kind}")
+    }
+}
+
+#[tokio::test]
+async fn the_codec_names_the_stored_kind() {
+    let store = Arc::new(MemStore::default());
+    let mut r = Recorder::new(store.clone(), Arc::new(Prefixed), root());
+    r.record(
+        log(
+            root(),
+            kinds::TEXT,
+            EventBody::Text { text: "hi".into() },
+            0,
+        ),
+        None,
+    )
+    .await
+    .unwrap();
+    r.record(log(root(), kinds::TURN_ENDED, ended(), 0), None)
+        .await
+        .unwrap();
+    assert_eq!(store.kinds(&root()), ["thread.text", "thread.turn_ended"]);
+    assert_eq!(
+        store.flushes(),
+        [root()],
+        "the flush checks still see the record kind"
     );
 }
