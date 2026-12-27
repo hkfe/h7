@@ -39,6 +39,8 @@ pub enum Command {
         opts: crate::wiredump::DumpOptions,
         input: Option<PathBuf>,
     },
+    /// `bug`: a scrubbed bug report written on this machine (`h7 bug`).
+    Bug(crate::bug::BugOptions),
 }
 
 pub const USAGE: &str = "\
@@ -54,6 +56,8 @@ usage:
                                          remove the pairing of client/<name>
   h7-server wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines
+  h7-server bug [--list] [--crash <id>] [--with-log] [--out <file>] [--issue] [--home <dir>]
+                                         write a scrubbed bug report on this machine (h7 bug); sends nothing
   h7-server --self-test <dir>            serve <dir>/home on a pipe of its own, dial it, stop";
 
 fn usage(why: impl Into<String>) -> ServerError {
@@ -98,6 +102,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
             }),
             None => Err(usage("unpair takes a client name")),
         },
+        "bug" => Ok(Command::Bug(crate::bug::parse(rest)?)),
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),

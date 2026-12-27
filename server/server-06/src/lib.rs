@@ -7,11 +7,13 @@
 
 pub mod args;
 pub mod boot;
+pub mod bug;
 pub mod clients;
 pub mod error;
 pub mod node;
 pub mod offers;
 pub mod pair;
+pub mod scrub;
 pub mod selftest;
 pub mod serve;
 pub mod systems;
@@ -69,6 +71,7 @@ pub fn run(cmd: Command) -> Result<(), ServerError> {
             Ok(())
         }
         Command::WireDump { opts, input } => wire_dump(opts, input.as_deref()),
+        Command::Bug(opts) => bug::run(opts),
     }
 }
 
