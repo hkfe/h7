@@ -214,3 +214,9 @@ impl WorkspaceBook {
         self.snapshot().get(handle.name()).cloned()
     }
 }
+
+impl h7_warden::Workspaces for WorkspaceBook {
+    fn root(&self, handle: &WorkspaceRef) -> Option<PathBuf> {
+        WorkspaceBook::root(self, handle)
+    }
+}
