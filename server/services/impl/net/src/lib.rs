@@ -187,7 +187,7 @@ impl Net {
 fn names(ctx: &CallCtx, tool: &str) -> bool {
     match &ctx.grant().effective.tools {
         Tools::All => false,
-        only => only.allows(tool),
+        Tools::AllAnd(named) | Tools::Only(named) => named.contains(tool),
     }
 }
 

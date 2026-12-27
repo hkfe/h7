@@ -11,7 +11,7 @@ use h7_services_api::pb::commands::{RunReply, RunRequest};
 use h7_services_api::pb::common::{Reply, reply::Result as ReplyResult};
 use h7_wire::{Transport, WireConfig};
 use prost::Message;
-use support::{Client, endpoint, paired_server};
+use support::{Client, endpoint, paired_server, paired_server_with};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paired_client_runs_a_command_over_the_pipe() {
@@ -32,6 +32,42 @@ async fn a_paired_client_runs_a_command_over_the_pipe() {
             .unwrap()
             .text
             .starts_with("H7 ")
+    );
+    server.stop().await;
+}
+
+async fn log_reply(client: &Client, server: &h7_server_06::serve::Server) -> Reply {
+    let commands = server.node.child("svc", "commands").unwrap();
+    let req = RunRequest {
+        line: "/log".into(),
+        thread: None,
+        client: None,
+    }
+    .encode_to_vec();
+    let answer = client.call(&commands, "run", req).await;
+    Reply::decode(answer.payload.clone()).unwrap()
+}
+
+/// `/log` needs `logs:read` beside `commands:run`: a client paired with the
+/// default `*` (a paired device) is refused by the Warden, with a next step
+/// that names the tool; the owner's `*,logs:read` pairing reads the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn log_needs_logs_read_beside_the_star() {
+    let (_home, server, client) = paired_server(21).await;
+    let Some(ReplyResult::Error(e)) = log_reply(&client, &server).await.result else {
+        panic!("/log was not refused at the default pairing")
+    };
+    assert_eq!(e.code, "h7/tool_not_granted", "{e:?}");
+    assert!(e.next.contains("logs:read"), "{e:?}");
+    server.stop().await;
+
+    let (_home, server, client) = paired_server_with(22, Some("*,logs:read")).await;
+    let Some(ReplyResult::Ok(bytes)) = log_reply(&client, &server).await.result else {
+        panic!("/log failed with logs:read")
+    };
+    assert_eq!(
+        RunReply::decode(bytes.as_slice()).unwrap().action(),
+        h7_services_api::pb::commands::Action::Show
     );
     server.stop().await;
 }

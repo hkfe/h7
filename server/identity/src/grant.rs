@@ -242,6 +242,12 @@ pub fn mint(issuer: &Keypair, limits: &Limits) -> Result<GrantToken, GrantError>
         .map_err(tok)?;
     match &limits.tools {
         Tools::All => b = b.fact(fact("tool", &[string(ALL_TOOLS)])).map_err(tok)?,
+        Tools::AllAnd(extra) => {
+            b = b.fact(fact("tool", &[string(ALL_TOOLS)])).map_err(tok)?;
+            for name in extra {
+                b = b.fact(fact("tool", &[string(name)])).map_err(tok)?;
+            }
+        }
         Tools::Only(names) => {
             for name in names {
                 b = b.fact(fact("tool", &[string(name)])).map_err(tok)?;
@@ -395,11 +401,7 @@ fn read_authority(a: &mut Authorizer) -> Result<Limits, GrantError> {
     let isolation: Vec<(i64,)> = a.query("data($v) <- isolation($v)").map_err(tok)?;
     let expiry: Vec<(UnixSecs,)> = a.query("data($v) <- expiry($v)").map_err(tok)?;
 
-    let tools = if tools.iter().any(|(t,)| t == ALL_TOOLS) {
-        Tools::All
-    } else {
-        Tools::Only(tools.into_iter().map(|(t,)| t).collect())
-    };
+    let tools = Tools::from_list(tools.into_iter().map(|(t,)| t));
     let workspace = match at_most_one(workspace, "workspace")? {
         None => None,
         Some((handle, subdir)) => Some(WorkspaceScope::new(

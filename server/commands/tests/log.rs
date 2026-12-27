@@ -3,12 +3,53 @@
 use std::fs;
 
 use h7_commands::log::{
-    DEFAULT_LINES, Level, LogQuery, MAX_LINES, TAIL_BYTES, USAGE, parse_words, read, records,
+    DEFAULT_LINES, Level, LogQuery, MAX_LINES, NEXT_GRANT, TAIL_BYTES, TOOL, USAGE, parse_words,
+    read, records, request,
 };
 use h7_commands::parse::{Line, ParseError, parse};
-use h7_commands::service::{Commands, NoCaller};
+use h7_commands::service::{Caller, Commands};
 use h7_commands::{About, COMMANDS};
-use h7_services_api::pb::commands::{Action, RunRequest};
+use h7_services_api::commands::{CommandsService, dispatch};
+use h7_services_api::errors::CommandsError;
+use h7_services_api::pb::commands::{Action, LogRequest, RunRequest};
+use h7_services_api::rt::{BoxFuture, Dispatched, ServiceError};
+
+/// Sends `commands.*` calls back into `svc`, as the router does, after the
+/// check the Warden makes: a grant without [`TOOL`] is refused the way the
+/// router refuses it (`h7/tool_not_granted`, "check the grant").
+struct Loopback<'s> {
+    svc: &'s Commands,
+    logs_read: bool,
+}
+
+impl Caller for Loopback<'_> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        args: Vec<u8>,
+    ) -> BoxFuture<'a, Result<Vec<u8>, ServiceError>> {
+        Box::pin(async move {
+            assert_eq!((service, method), ("commands", "log"));
+            if !self.logs_read {
+                return Err(ServiceError::new(
+                    "h7/tool_not_granted",
+                    format!("tool {TOOL:?} is not in the grant"),
+                    "check the grant",
+                ));
+            }
+            match dispatch(
+                self.svc as &dyn CommandsService<Loopback<'_>>,
+                self,
+                method,
+                &args,
+            )? {
+                Dispatched::Unary(fut) => fut.await,
+                _ => panic!("log is unary"),
+            }
+        })
+    }
+}
 
 const LOG: &str = "\
 2026-12-25T10:00:00.000001Z  INFO h7_server_06: h7-server-06 0.6.0 listening
@@ -136,9 +177,73 @@ async fn the_service_runs_log() {
         thread: None,
         client: None,
     };
-    let reply = svc.run_line(req, &NoCaller).await.unwrap();
+    let caller = Loopback {
+        svc: &svc,
+        logs_read: true,
+    };
+    let reply = svc.run_line(req, &caller).await.unwrap();
     assert_eq!(reply.action(), Action::Show);
     assert!(reply.text.ends_with("client attached"));
+}
+
+/// `/log` needs `logs:read`, not only `commands:run`: without it the
+/// refusal keeps its code and says how to get the tool.
+#[tokio::test]
+async fn log_without_logs_read_is_refused_with_how_to_get_it() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("server.log"), LOG).unwrap();
+    let svc = Commands::new(About::of_this_build("0.6.0"), dir.path().to_path_buf());
+    let req = RunRequest {
+        line: "/log".into(),
+        thread: None,
+        client: None,
+    };
+    let caller = Loopback {
+        svc: &svc,
+        logs_read: false,
+    };
+    let Err(CommandsError::Other(e)) = svc.run_line(req, &caller).await else {
+        panic!("/log was not refused")
+    };
+    assert_eq!(e.code, "h7/tool_not_granted");
+    assert_eq!(e.next, NEXT_GRANT);
+    assert!(NEXT_GRANT.contains(TOOL));
+    assert!(!e.message.contains("client attached"), "{e:?}");
+}
+
+/// What `/log` sends is what `commands.log` reads back, and a direct call
+/// is checked like `/log`'s words.
+#[test]
+fn a_log_request_is_read_back_as_its_query() {
+    for q in [
+        LogQuery::default(),
+        query(3, Some(Level::Warn), Some("h7/plugin_error")),
+        query(MAX_LINES, Some(Level::Error), None),
+    ] {
+        assert_eq!(h7_commands::log::query(&request(&q)).unwrap(), q);
+    }
+    let req = |lines: u32, level: Option<&str>, code: Option<&str>| LogRequest {
+        lines,
+        level: level.map(str::to_string),
+        code: code.map(str::to_string),
+    };
+    assert_eq!(
+        h7_commands::log::query(&req(0, None, None)).unwrap().lines,
+        DEFAULT_LINES
+    );
+    assert_eq!(
+        h7_commands::log::query(&req(u32::MAX, None, None))
+            .unwrap()
+            .lines,
+        MAX_LINES
+    );
+    for bad in [
+        req(1, Some("info"), None),
+        req(1, None, Some("plugin_error")),
+    ] {
+        let err = h7_commands::log::query(&bad).unwrap_err();
+        assert_eq!(err.code(), "h7/command_usage", "{bad:?}");
+    }
 }
 
 #[test]

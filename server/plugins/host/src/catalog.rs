@@ -23,8 +23,9 @@ include!(concat!(env!("OUT_DIR"), "/services.rs"));
 pub const FORCED_EAGER: &[(&str, &str)] = &[("approvals", "narrow")];
 
 /// Tools no plugin grant ever holds (decision 5): 0.5 let only
-/// official-tier plugins manage plugins, and tiers are parked.
-pub const NEVER_GRANTED: &[&str] = &["plugins:manage"];
+/// official-tier plugins manage plugins, and tiers are parked; and
+/// `logs:read` (all of server.log) is only for the owner's own window.
+pub const NEVER_GRANTED: &[&str] = &["plugins:manage", "logs:read"];
 
 /// 0.5 keys whose 0.6 table is local to the runtime (decision 3), not a
 /// schema service: declaring one grants no tool and is not refused, so

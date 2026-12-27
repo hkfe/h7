@@ -7,7 +7,10 @@
 //! [[client]]
 //! name = "tui-1"        # links as h7://<owner>/<node>/client/tui-1
 //! key = "<64 hex chars>" # the client's ed25519 public key
-//! tools = ["*"]         # or a list; missing or empty means no tools
+//! tools = ["*"]         # or a list; missing or empty means no tools.
+//!                       # "*" leaves out the named-only tools
+//!                       # (h7_identity::NAMED_ONLY_TOOLS, e.g. logs:read):
+//!                       # list them beside it, ["*", "logs:read"]
 //! isolation = "I1"      # I0, I1 or I2; default I1
 //!
 //! [websocket]
@@ -21,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use h7_identity::{ALL_TOOLS, Enforce, Level, Limits, PublicKey, Tools};
+use h7_identity::{Enforce, Level, Limits, PublicKey, Tools};
 use h7_kernel::Address;
 use serde::Deserialize;
 
@@ -104,11 +107,7 @@ fn parse_row(path: &Path, row: ClientRow) -> Result<Paired, GatewayError> {
         })?;
     let key = PublicKey::from_hex(&row.key.to_ascii_lowercase())
         .map_err(|e| bad(path, format!("client {name}: key: {e}")))?;
-    let tools = if row.tools.iter().any(|t| t == ALL_TOOLS) {
-        Tools::All
-    } else {
-        Tools::only(row.tools)
-    };
+    let tools = Tools::from_list(row.tools);
     let isolation = match row.isolation.as_deref() {
         None => Level::I1,
         Some(text) => text
