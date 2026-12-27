@@ -238,7 +238,7 @@ order = { n = 5, type = "u32", visibility = "replicated", doc = "Display positio
 hidden = { n = 6, type = "bool?", visibility = "replicated", doc = "Set to true when the provider hides it from pickers; unset means shown." }
 images = { n = 7, type = "bool?", visibility = "replicated", doc = "Whether it accepts images, when the provider says." }
 context_window = { n = 8, type = "u32?", visibility = "replicated", doc = "Its context window in tokens, when the provider says." }
-id = { n = 9, type = "string", visibility = "replicated", doc = "The provider's id of the model, as select and Selection.model take it; the node's address ends in it encoded." }
+id = { n = 9, type = "string?", visibility = "replicated", doc = "The provider's id of the model, as select and Selection.model take it; the node's address ends in it encoded. The server always sets it; a client that finds it unset decodes the segment." }
 
 [nodes.Selection]
 doc = """
