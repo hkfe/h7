@@ -401,6 +401,7 @@ async fn fetch_takes_only_a_named_remote() {
 
     // A remote the repository names is fetched.
     let up = env.dir.path().join("up");
+    std::fs::create_dir_all(&up).unwrap();
     git_here(&up, &["init", "-q", "-b", "main"]);
     git_here(&up, &["commit", "-q", "--allow-empty", "-m", "up"]);
     let up_url = up.to_string_lossy().replace('\\', "/");

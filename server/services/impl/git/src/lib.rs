@@ -52,10 +52,10 @@ const REPO_ENV: [&str; 11] = [
     "GIT_CONFIG_COUNT",
 ];
 
-/// Whether the installed git is new enough, once known (`Err` is the
-/// hint). A git that cannot start is not remembered: it may be installed
-/// later.
-static GIT_NEW_ENOUGH: OnceLock<Result<(), String>> = OnceLock::new();
+/// Whether the installed git is new enough, once known: `None` if it is,
+/// else the hint for `git_missing`. A git that cannot start is not
+/// remembered: it may be installed later.
+static GIT_TOO_OLD: OnceLock<Option<String>> = OnceLock::new();
 
 /// A hooks folder with no hooks in it.
 #[cfg(windows)]
@@ -164,38 +164,61 @@ fn parse_version(text: &str) -> Option<(u32, u32)> {
 
 /// `git_missing` unless the installed git has `safe.bareRepository`.
 async fn new_enough() -> Result<(), GitError> {
-    let known = match GIT_NEW_ENOUGH.get() {
-        Some(known) => known.clone(),
+    let too_old = match GIT_TOO_OLD.get() {
+        Some(too_old) => too_old.clone(),
         None => {
             let out = spawn(None, &["version"]).await?;
-            let known = match parse_version(&out.stdout) {
-                Some(found) if out.ok && found >= MIN_GIT => Ok(()),
-                _ => Err(format!(
+            let too_old = match parse_version(&out.stdout) {
+                Some(found) if out.ok && found >= MIN_GIT => None,
+                _ => Some(format!(
                     "git {}.{} or newer is needed (found {:?})",
                     MIN_GIT.0,
                     MIN_GIT.1,
                     out.stdout.trim()
                 )),
             };
-            let _ = GIT_NEW_ENOUGH.set(known.clone());
-            known
+            let _ = GIT_TOO_OLD.set(too_old.clone());
+            too_old
         }
     };
-    known.map_err(|hint| GitError::GitMissing { hint })
+    match too_old {
+        None => Ok(()),
+        Some(hint) => Err(GitError::GitMissing { hint }),
+    }
+}
+
+/// Why a pipe of git's could not be read whole.
+#[derive(Debug)]
+enum ReadFailure {
+    Io(std::io::Error),
+    /// More than this many bytes.
+    TooLong(u64),
+}
+
+impl std::fmt::Display for ReadFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(e) => write!(f, "{e}"),
+            Self::TooLong(max) => write!(f, "output over {max} bytes"),
+        }
+    }
 }
 
 /// Up to `max` bytes of `pipe`; more is an error, and the caller drops
 /// (so kills) the child rather than wait for it.
-async fn read_capped<R: AsyncRead + Unpin>(pipe: Option<R>, max: u64) -> Result<Vec<u8>, String> {
+async fn read_capped<R: AsyncRead + Unpin>(
+    pipe: Option<R>,
+    max: u64,
+) -> Result<Vec<u8>, ReadFailure> {
     let mut buf = Vec::new();
     if let Some(pipe) = pipe {
         pipe.take(max + 1)
             .read_to_end(&mut buf)
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(ReadFailure::Io)?;
     }
     if buf.len() as u64 > max {
-        Err(format!("output over {max} bytes"))
+        Err(ReadFailure::TooLong(max))
     } else {
         Ok(buf)
     }
@@ -270,7 +293,7 @@ async fn spawn(dir: Option<&Path>, args: &[&str]) -> Result<Output, GitError> {
     let (stdout, stderr) = tokio::time::timeout(TIMEOUT, read)
         .await
         .map_err(|_| timed_out())?
-        .map_err(|e| failed(args, &e))?;
+        .map_err(|e| failed(args, &e.to_string()))?;
     let status = tokio::time::timeout(TIMEOUT, child.wait())
         .await
         .map_err(|_| timed_out())?
