@@ -54,6 +54,9 @@ struct Running {
 pub struct ServicesSystem {
     built: OnceLock<Built>,
     running: Mutex<Running>,
+    /// The node's one event bus (Plan 10 decision 10): every hosted service
+    /// and the plugin host share it.
+    subs: Arc<Subscriptions>,
 }
 
 /// The tools a service calls other actors with; every service not named calls out with none.
@@ -127,6 +130,11 @@ impl ServicesSystem {
             .get()
             .map(|b| b.hosted.iter().map(|s| s.key()).collect())
             .unwrap_or_default()
+    }
+
+    /// The node's event subscriptions, shared with the plugin host.
+    pub fn subs(&self) -> Arc<Subscriptions> {
+        self.subs.clone()
     }
 
     /// The log followers (search and usage, once those services land);
@@ -220,8 +228,8 @@ impl ServicesSystem {
         };
         let mut running = self.running();
         running.kernel = Arc::downgrade(ctx.kernel);
-        // One event bus for every hosted service (Plan 10 decision 10).
-        let subs = Arc::new(Subscriptions::default());
+        // One event bus for every hosted service and the plugin host (Plan 10 decision 10).
+        let subs = self.subs();
         for svc in &built.hosted {
             let grant = service_grant(ctx.core, tools_of(svc.key()))?;
             let mut cfg = HostConfig::new(ctx.core.warden.clone(), grant);
