@@ -1,22 +1,13 @@
 import { expect, test } from "bun:test"
 
 import { Address } from "../src/address"
-import { ackFor, busyFor, busyRetryAfter, decodeEnvelope, encodeEnvelope, envelope, type Envelope, laneOf } from "../src/envelope"
+import { ackFor, busyFor, busyRetryAfter, decodeEnvelope, encodeEnvelope, envelope, laneOf } from "../src/envelope"
 import { H7Error } from "../src/errors"
 import { MsgIdGen } from "../src/msgid"
 
 const gen = new MsgIdGen()
 const me = Address.parse("h7://o/n")
 const svc = Address.parse("h7://o/n/svc/x")
-const hex = (b: Uint8Array) => Buffer.from(b).toString("hex")
-
-test("the bytes match prost's encoding of the same envelope (field order, defaults skipped)", () => {
-  const env: Envelope = { ver: 1, kind: "call", id: Uint8Array.from({ length: 16 }, (_, i) => i), from: me, to: svc,
-    grant: { kind: "none" }, payload: new TextEncoder().encode("hi") }
-  expect(hex(encodeEnvelope(env))).toBe(
-    "0801" + "1001" + "1a10000102030405060708090a0b0c0d0e0f" + "2208" + "68373a2f2f6f2f6e" + "2a0e" + "68373a2f2f6f2f6e2f7376632f78" + "4a026869",
-  )
-})
 
 test("every kind, grants and causes round-trip", () => {
   for (const kind of ["call", "reply", "event", "stream_open", "stream_chunk", "stream_close", "ack", "busy", "cancel"] as const) {

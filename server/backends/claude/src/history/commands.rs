@@ -188,7 +188,11 @@ fn description(text: &str) -> String {
 /// mark (what Windows PowerShell 5.1 writes with `>`), bad bytes replaced
 /// and a byte order mark left out. `None` if it cannot be read.
 fn read_text(path: &Path) -> Option<String> {
-    let bytes = fs::read(path).ok()?;
+    Some(decode(&fs::read(path).ok()?))
+}
+
+/// [`read_text`] of a file's bytes.
+fn decode(bytes: &[u8]) -> String {
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
@@ -198,12 +202,12 @@ fn read_text(path: &Path) -> Option<String> {
             .collect();
         String::from_utf16_lossy(&units)
     };
-    let text = match bytes.as_slice() {
+    let text = match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        _ => String::from_utf8_lossy(&bytes).into_owned(),
+        _ => String::from_utf8_lossy(bytes).into_owned(),
     };
-    Some(without_bom(&text).to_string())
+    without_bom(&text).to_string()
 }
 
 fn without_bom(text: &str) -> &str {
@@ -304,5 +308,103 @@ mod tests {
         skills_in(&dir.path().join("skills"), Source::User, &mut found);
         let names: Vec<_> = found.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["shown"]);
+    }
+
+    // A relative folder's ancestors end in "": that is the process's own
+    // folder, never a project of `repo`'s.
+    #[test]
+    fn a_relative_repo_does_not_reach_the_current_folder() {
+        let dirs = project_dirs(Path::new("/no/such/claude"), Path::new("rel/x"));
+        assert_eq!(
+            dirs,
+            [PathBuf::from("rel/x/.claude"), PathBuf::from("rel/.claude")]
+        );
+    }
+
+    // The Claude folder is left out even when it does not exist, written
+    // the same way.
+    #[test]
+    fn the_claude_folder_is_never_a_project_folder() {
+        let repo = Path::new("/no/such/repo");
+        let dirs = project_dirs(&repo.join(".claude"), repo);
+        assert!(!dirs.contains(&repo.join(".claude")));
+        assert_eq!(dirs.first(), Some(&PathBuf::from("/no/such/.claude")));
+    }
+
+    // Above `repo`, the walk stops at the home folder; nothing is written
+    // there, only looked at.
+    #[test]
+    fn the_walk_stops_below_the_home_folder() {
+        let Some(home) = std::env::home_dir().filter(|h| h.is_absolute()) else {
+            return;
+        };
+        let repo = home.join("h7-mutants-no-such-folder");
+        assert_eq!(
+            project_dirs(Path::new("/no/such/claude"), &repo),
+            [repo.join(".claude")]
+        );
+    }
+
+    #[test]
+    fn block_scalars_take_chomping_and_indent_marks() {
+        for value in [">", "|", ">-", "|+", "|2", ">+1"] {
+            assert!(is_block_scalar(value), "{value}");
+        }
+        for value in ["", "5", ">x", "a|", "-"] {
+            assert!(!is_block_scalar(value), "{value}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod props {
+    use super::*;
+    use crate::history::fuzz::{cases, text};
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        fn frontmatter_and_body_never_panic(
+            s in prop_oneof![text(), any::<String>()],
+            key in "name|description|user-invocable",
+        ) {
+            let _ = frontmatter(&s, &key);
+            let _ = description(&s);
+            let rest = body(&s);
+            prop_assert!(s.ends_with(rest));
+        }
+
+        #[test]
+        fn a_written_value_reads_back(
+            value in "[a-zA-Z0-9.,:;!?()/-][^\r\n\"']{0,19}",
+            before in prop::collection::vec("[a-z]{1,8}: [a-z ]{0,10}", 0..3),
+        ) {
+            let value = value.trim().to_string();
+            let text = format!("---\n{}\ndescription: {value}\n---\nbody", before.join("\n"));
+            prop_assert_eq!(frontmatter(&text, "description"), Some(value));
+        }
+
+        #[test]
+        fn any_bytes_decode(bytes in prop::collection::vec(any::<u8>(), 0..64)) {
+            let _ = decode(&bytes);
+        }
+
+        // UTF-8, and UTF-16 either way round after its byte order mark,
+        // read as the text written.
+        #[test]
+        fn text_decodes_in_each_encoding(s in any::<String>()) {
+            let want = without_bom(&s);
+            prop_assert_eq!(decode(s.as_bytes()), want);
+            let mut le = vec![0xFF, 0xFE];
+            let mut be = vec![0xFE, 0xFF];
+            for unit in s.encode_utf16() {
+                le.extend_from_slice(&unit.to_le_bytes());
+                be.extend_from_slice(&unit.to_be_bytes());
+            }
+            prop_assert_eq!(decode(&le), want);
+            prop_assert_eq!(decode(&be), want);
+        }
     }
 }
