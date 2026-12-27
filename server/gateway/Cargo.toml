@@ -33,6 +33,8 @@ h7-services-gen = { path = "../services/gen" }
 
 [dev-dependencies]
 h7-errors.workspace = true
+# Reads the schema IR to check the generated node types against it.
+h7-services-gen = { path = "../services/gen" }
 h7-gateway = { path = ".", features = ["testing"] }
 h7-statetree = { path = "../statetree", features = ["testing"] }
 h7-store = { path = "../store" }

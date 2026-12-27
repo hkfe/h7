@@ -75,7 +75,8 @@ impl Backend for FakeBackend {
 /// - `{"response":{..}}`: a JSON-RPC reply to one of H7's requests, queued
 ///   for `take_responses`.
 ///
-/// Any other line is one [`codes::BAD_LINE`] warning. When the output ends
+/// Blank and whitespace-only lines are skipped. Any other line is one
+/// [`codes::BAD_LINE`] warning. When the output ends
 /// with a main-agent turn open, `end` fails it: a [`codes::TURN_FAILED`]
 /// error notice, then `TurnEnded` with status `Failed`.
 #[derive(Debug, Default)]
@@ -137,6 +138,9 @@ impl FakeHandler {
 
 impl LineHandler for FakeHandler {
     fn line(&mut self, line: &str) -> Vec<BackendEvent> {
+        if line.trim().is_empty() {
+            return Vec::new();
+        }
         match self.read(line) {
             Ok(Some(event)) => {
                 self.track(&event);

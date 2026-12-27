@@ -28,7 +28,6 @@
 import type { MessageInitShape } from "@bufbuild/protobuf"
 
 import { asH7, type H7Error } from "../errors.js"
-import type { CatalogClient } from "../gen/catalog.js"
 import { type Choice, type Option, OptionKind, type SelectRequestSchema } from "../gen/pb/h7/svc/catalog_pb.js"
 import type { Warnings } from "./warnings.js"
 
@@ -391,12 +390,21 @@ export class OptionForm {
 }
 
 /**
+ * The one catalog call saveSettings makes. The generated CatalogClient
+ * has it; a client that sends settings through its own port gives an
+ * adapter with only `set`.
+ */
+export interface SettingsCatalog {
+  set(change: OptionChange): Promise<unknown>
+}
+
+/**
  * Sends each change of a settings form with catalog.set, in the server's
  * order. Every change gets its own result; a failed one carries the
  * server's H7Error unchanged and its edit stays in the form. Accepted edits
  * stay shown until the server's new settings list is adopted.
  */
-export async function saveSettings(form: OptionForm, catalog: CatalogClient): Promise<ChangeResult[]> {
+export async function saveSettings(form: OptionForm, catalog: SettingsCatalog): Promise<ChangeResult[]> {
   const results: ChangeResult[] = []
   for (const change of form.changes()) {
     try {
@@ -410,6 +418,11 @@ export async function saveSettings(form: OptionForm, catalog: CatalogClient): Pr
   return results
 }
 
+/** The one catalog call selectOptions makes. The generated CatalogClient has it. */
+export interface SelectCatalog {
+  select(request: MessageInitShape<typeof SelectRequestSchema>): Promise<unknown>
+}
+
 /**
  * Sends a thread's option changes (effort, mode and other model options)
  * with one catalog.select and its options map; "" clears an option. The
@@ -419,7 +432,7 @@ export async function saveSettings(form: OptionForm, catalog: CatalogClient): Pr
  * does), so the next adopt drops them even if the server stored the value
  * in another form.
  */
-export async function selectOptions(thread: string, changes: readonly OptionChange[], catalog: CatalogClient, form?: OptionForm): Promise<ChangeResult[]> {
+export async function selectOptions(thread: string, changes: readonly OptionChange[], catalog: SelectCatalog, form?: OptionForm): Promise<ChangeResult[]> {
   if (changes.length === 0) return []
   const options: Record<string, string> = {}
   for (const c of changes) options[c.id] = c.value
