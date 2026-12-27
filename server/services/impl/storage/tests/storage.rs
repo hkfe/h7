@@ -235,7 +235,11 @@ async fn the_derived_map_is_rebuilt_from_the_log() {
     for k in ["x", "y", "z"] {
         set(&svc, &other, k, b"o").await.unwrap();
     }
-    assert_eq!(keys(&svc, &other).await, ["x", "y", "z"], "saves other at #3");
+    assert_eq!(
+        keys(&svc, &other).await,
+        ["x", "y", "z"],
+        "saves other at #3"
+    );
     let foreign = store.index().state("storage/other").unwrap().unwrap();
     let mine = store.index().state("storage/notes").unwrap().unwrap();
     assert_eq!(foreign[..8], mine[..8], "both are at #3");
@@ -290,7 +294,11 @@ async fn a_store_over_a_lowered_quota_may_only_shrink() {
         "a value of the same size keeps it where it is"
     );
     assert_eq!(set(&tight, &notes, "a", &[6; 10]).await.unwrap().size, 10);
-    assert_eq!(usage(&tight, &notes).await, (2, 52), "still over, but smaller");
+    assert_eq!(
+        usage(&tight, &notes).await,
+        (2, 52),
+        "still over, but smaller"
+    );
     assert_eq!(
         get(&tight, &notes, "a").await.unwrap().as_deref(),
         Some(&[6u8; 10][..])
@@ -319,7 +327,7 @@ async fn a_bad_key_error_does_not_echo_a_huge_key() {
     let at = "k".repeat(SHOWN);
     assert_eq!(shown(&at), at, "a key of SHOWN bytes is shown whole");
     // 63 ASCII bytes, then a 2-byte char across the 64-byte cut.
-    let wide = format!("{}é{}", "k".repeat(SHOWN - 1), "k".repeat(10));
+    let wide = format!("{}\u{e9}{}", "k".repeat(SHOWN - 1), "k".repeat(10));
     assert_eq!(
         shown(&wide),
         format!("{}... ({} bytes)", "k".repeat(SHOWN - 1), wide.len()),
