@@ -324,3 +324,130 @@ mod tests {
         );
     }
 }
+
+/// Randomized tests: every line is one line of JSON that carries what it
+/// was given, whatever the strings hold.
+#[cfg(test)]
+mod props {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::history::fuzz::{cases, value};
+    use proptest::prelude::*;
+
+    /// One JSON object on one line: the CLI reads stdin a line at a time.
+    fn one_line(line: &str) -> Result<Value, TestCaseError> {
+        prop_assert!(!line.contains('\n') && !line.contains('\r'), "{:?}", line);
+        let parsed: Value = serde_json::from_str(line).unwrap();
+        prop_assert!(parsed.is_object());
+        Ok(parsed)
+    }
+
+    fn approval_of() -> impl Strategy<Value = Approval> {
+        prop_oneof![
+            Just(Approval::Allow),
+            value().prop_map(Approval::AllowEdited),
+            any::<String>().prop_map(Approval::Deny),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+
+        #[test]
+        fn any_hook_name_reads(name in prop_oneof![
+            any::<String>(),
+            "PreToolUse|PostToolUse|UserPromptSubmit|Stop|SubagentStop|PreCompact|SessionStart|SessionEnd|Notification",
+        ]) {
+            let event: HookEvent = serde_json::from_value(json!(name)).unwrap();
+            if event != HookEvent::Unknown {
+                prop_assert_eq!(format!("{event:?}"), name.as_str());
+                prop_assert_eq!(serde_json::to_value(event).unwrap(), json!(format!("{event:?}")));
+            }
+            let _ = serde_json::from_str::<HookEvent>(&name);
+        }
+
+        #[test]
+        fn initialize_registers_each_known_hook_once(
+            hooks in prop::collection::vec(prop::sample::select(vec![
+                HookEvent::PreToolUse, HookEvent::PostToolUse, HookEvent::UserPromptSubmit,
+                HookEvent::Stop, HookEvent::SubagentStop, HookEvent::PreCompact,
+                HookEvent::SessionStart, HookEvent::SessionEnd, HookEvent::Notification,
+                HookEvent::Unknown,
+            ]), 0..12),
+        ) {
+            let line = one_line(&initialize(&hooks))?;
+            let known: std::collections::BTreeSet<_> =
+                hooks.iter().filter(|&&h| h != HookEvent::Unknown).collect();
+            let registered = &line["request"]["hooks"];
+            if known.is_empty() {
+                prop_assert_eq!(registered, &Value::Null);
+            } else {
+                prop_assert_eq!(registered.as_object().unwrap().len(), known.len());
+                for event in known {
+                    let id = format!("h7-{event:?}");
+                    prop_assert_eq!(&registered[format!("{event:?}")][0]["hookCallbackIds"][0], &json!(id));
+                }
+            }
+        }
+
+        #[test]
+        fn messages_carry_their_text_and_images(
+            text in any::<String>(),
+            images in prop::collection::vec((any::<String>(), any::<String>()), 0..3),
+        ) {
+            let images: Vec<Image> = images
+                .into_iter()
+                .map(|(media_type, data)| Image { media_type, data })
+                .collect();
+            let line = one_line(&user_message_with(&text, &images))?;
+            let content = &line["message"]["content"];
+            if images.is_empty() {
+                prop_assert_eq!(content, &json!(text));
+            } else {
+                let blocks = content.as_array().unwrap();
+                prop_assert_eq!(blocks.len(), images.len() + 1);
+                for (block, image) in blocks.iter().zip(&images) {
+                    prop_assert_eq!(&block["source"]["data"], &json!(image.data));
+                    prop_assert_eq!(&block["source"]["media_type"], &json!(image.media_type));
+                }
+                prop_assert_eq!(&blocks[images.len()]["text"], &json!(text));
+            }
+        }
+
+        #[test]
+        fn answers_to_the_cli_carry_their_request_id(
+            id in any::<String>(),
+            input in value(),
+            decision in approval_of(),
+            mode in proptest::option::of(any::<String>()),
+            answers in prop::collection::btree_map(any::<String>(), any::<String>(), 0..4),
+            error in any::<String>(),
+        ) {
+            for line in [
+                approval_setting_mode(&id, &input, &decision, mode.as_deref()),
+                answer(&id, &input, &answers),
+                hook_answer(&id),
+                control_error(&id, &error),
+            ] {
+                let line = one_line(&line)?;
+                prop_assert_eq!(&line["response"]["request_id"], &json!(id));
+            }
+            let line = one_line(&approval_setting_mode(&id, &input, &decision, mode.as_deref()))?;
+            let response = &line["response"]["response"];
+            match &decision {
+                Approval::Allow => prop_assert_eq!(&response["updatedInput"], &input),
+                Approval::AllowEdited(edited) => prop_assert_eq!(&response["updatedInput"], edited),
+                Approval::Deny(reason) => {
+                    prop_assert_eq!(&response["message"], &json!(reason));
+                    prop_assert!(response.get("updatedPermissions").is_none());
+                }
+            }
+            let line = one_line(&answer(&id, &input, &answers))?;
+            prop_assert_eq!(&line["response"]["response"]["updatedInput"]["answers"], &json!(answers));
+            let line = one_line(&control_request(&id, input.clone()))?;
+            prop_assert_eq!(&line["request_id"], &json!(id));
+            prop_assert_eq!(&line["request"], &input);
+        }
+    }
+}

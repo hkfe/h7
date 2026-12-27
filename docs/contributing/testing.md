@@ -104,11 +104,11 @@ async fn the_quic_transport_meets_the_contract() {
 | Fake | Owning crate | State |
 | --- | --- | --- |
 | `MemTransport` | h7-wire | exists, feature `testing` |
-| `fake_transport()` | h7-wire | missing; the mem transport under this name, with one suite over mem, pipe, ws and quic |
-| `fake_log_store()` | h7-store | missing |
-| `fake_blob_store()` | h7-store | missing |
-| `fake_backend()` | the backend contract crate | missing; a scripted agent in process |
-| `fake_store()` | h7-store (Plan 1B, pending) | missing |
+| `fake_transport()` | h7-wire | exists, feature `testing`; `tests/transport_contract.rs` runs the transport contract over it and every real transport, `tests/conformance.rs` runs the link suite over it, pipe, ws and quic |
+| `fake_log_store()` | h7-store | exists, feature `testing`; `tests/contract_log.rs` runs the log contract over it and the real `LogStore` |
+| `fake_blob_store()` | h7-store | exists, feature `testing`; `tests/contract_blob.rs` runs the blob contract over it and the real `BlobStore` |
+| `fake_backend()` | the backend contract crate | exists, feature `testing`; a scripted agent in process, checked by `tests/fake_contract.rs` |
+| `fake_store()` | h7-kernel | exists, feature `testing`; the in-memory `ActorStore`, checked by `actor_store_contract!` |
 
 For time, use tokio's paused clock. For files, use a temporary directory.
 
@@ -124,7 +124,9 @@ Every 0.6 crate follows these. A rule check in CI enforces most of them.
   `#![cfg_attr(not(feature = "nightly"), ...)]` form) and give the crate
   an empty `nightly = []` feature. The nightly job builds with
   `--features nightly` for those crates, so the file compiles and runs
-  there and nowhere else.
+  there and nowhere else. One crate differs: `h7-e2e` (`tests/e2e-06`)
+  marks its scenarios `#[ignore = "nightly"]` too, but the nightly runs
+  with `--exclude h7-e2e` and the release job runs them (layer 3).
 - **Property tests use a low case count in layer 1:**
   `Config::with_cases(cases(32))`. `cases(n)` reads `PROPTEST_CASES` when
   it is set, else returns `n`. The helper is `h7_test_support::cases`, in
@@ -214,10 +216,10 @@ run again at 20000 cases. Plain `cargo test` users get the same set with
 `cargo test --workspace -- --include-ignored`; `-- --ignored` alone would
 skip the layer-1 property tests. Crates with file-level `nightly` gates
 are built with `--features nightly`. To start a run by
-hand, trigger the workflow (today `quality-nightly.yml`):
+hand, trigger `nightly-tests.yml`:
 
 ```
-gh workflow run quality-nightly.yml -R hkfe/h7
+gh workflow run nightly-tests.yml -R hkfe/h7
 ```
 
 Fuzz triage is in [devtools/fuzz/README.md](../../devtools/fuzz/README.md).

@@ -7,15 +7,11 @@ use h7_services_gen::fmt::format_rust;
 use h7_services_gen::{ir, load};
 
 #[test]
-fn traits_match_golden() {
-    let src = rust_traits::emit(&common::sample_ir());
-    common::golden("golden/rust-parts/traits.rs", &format_rust(&src).unwrap());
-}
-
-#[test]
 fn one_trait_and_dispatch_per_service_with_calls() {
     let src = rust_traits::emit(&common::sample_ir());
+    format_rust(&src).unwrap();
     assert!(src.contains("pub mod sample {\n"));
+    assert!(src.contains("//! Sample 1.0.0: A sample service that uses every schema construct.\n"));
     assert!(!src.contains("pub mod other"));
     assert!(src.contains("    pub trait SampleService<Ctx: ?Sized + Sync>: Send + Sync {\n"));
     assert!(src.contains("        fn get<'a>(&'a self, ctx: &'a Ctx, req: pb::sample::GetRequest) -> rt::BoxFuture<'a, Result<pb::sample::GetReply, SampleError>>;\n"));

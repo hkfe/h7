@@ -1,0 +1,8 @@
+//! The approval gate, ported from 0.5 (spec 16: "Approval rules, gate
+//! logic: port to the thread actor"). `rules` and `gate` are copies of
+//! `server/h7-core/src/{rules,gate}.rs` with typed errors and async hooks;
+//! `kept` holds rules kept beyond one request.
+
+pub mod gate;
+pub mod kept;
+pub mod rules;
