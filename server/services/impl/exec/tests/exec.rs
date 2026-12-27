@@ -22,7 +22,7 @@ fn run_req(program: &str, args: &[&str]) -> x::RunRequest {
 }
 
 async fn run(ctx: &CallCtx, req: x::RunRequest) -> Result<x::RunReply, String> {
-    unary(Exec::default().dispatch(ctx, "run", &req.encode_to_vec()))
+    unary(Exec.dispatch(ctx, "run", &req.encode_to_vec()))
         .await
         .map(|b| x::RunReply::decode(b.as_slice()).unwrap())
         .map_err(|e| e.code)
@@ -34,7 +34,7 @@ async fn has(ctx: &CallCtx, program: &str) -> bool {
     }
     .encode_to_vec();
     x::HasReply::decode(
-        unary(Exec::default().dispatch(ctx, "has", &req))
+        unary(Exec.dispatch(ctx, "has", &req))
             .await
             .unwrap()
             .as_slice(),
