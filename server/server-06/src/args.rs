@@ -7,6 +7,12 @@ use crate::error::ServerError;
 /// One command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    /// Serves until Ctrl-C. `listen` empty: the default endpoints
+    /// (`serve::default_endpoints`).
+    Serve {
+        home: Option<PathBuf>,
+        listen: Vec<String>,
+    },
     Help,
     Version,
     /// Boots (home, config, registry) and reports, without serving.
@@ -32,6 +38,8 @@ pub enum Command {
 
 pub const USAGE: &str = "\
 usage:
+  h7-server-06 [serve] [--home <dir>] [--listen <scheme:addr>]...
+                                         serve until Ctrl-C (default: the local pipe and ws:127.0.0.1:7457)
   h7-server-06 --help | --version
   h7-server-06 check [--home <dir>]      check the home and config.toml, then exit
   h7-server-06 pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
@@ -57,12 +65,15 @@ pub(crate) fn home_only(rest: &[String]) -> Result<Option<PathBuf>, ServerError>
 /// Parses the arguments after the program name.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerError> {
     let args: Vec<String> = args.into_iter().collect();
+    // No command serves, and so does a leading flag (`--home d`).
     let Some((first, rest)) = args.split_first() else {
-        return Err(usage("no command given"));
+        return serve_args(&[]);
     };
     match first.as_str() {
         "--help" | "-h" | "help" => Ok(Command::Help),
         "--version" | "-V" => Ok(Command::Version),
+        "serve" => serve_args(rest),
+        flag if flag.starts_with("--") => serve_args(&args),
         "check" => Ok(Command::Check {
             home: home_only(rest)?,
         }),
@@ -80,6 +91,23 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
         },
         other => Err(usage(format!("unknown command {other}"))),
     }
+}
+
+/// `serve [--home <dir>] [--listen <endpoint>]...`.
+fn serve_args(words: &[String]) -> Result<Command, ServerError> {
+    let (mut home, mut listen) = (None, Vec::new());
+    let mut it = words.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| usage(format!("{flag} needs a value")))?;
+        match flag.as_str() {
+            "--home" => home = Some(PathBuf::from(value)),
+            "--listen" => listen.push(value.clone()),
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    Ok(Command::Serve { home, listen })
 }
 
 /// `pair <name> <key> [--tools ..] [--isolation ..] [--home ..]`.

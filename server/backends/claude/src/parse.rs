@@ -586,24 +586,25 @@ impl Parser {
         if subtype == "can_use_tool" {
             return control_request(value);
         }
+        // The answer names the request as the CLI wrote its id (the CLI
+        // waits for an answer to that id).
+        let request_id = &value["request_id"];
         if subtype == "hook_callback" {
-            let request_id = string(&value["request_id"]);
             let callback = value["request"]["callback_id"].as_str().unwrap_or_default();
             // Only the callbacks H7 registered, as the SDK does.
             let registered = (self.hooks.iter()).any(|h| format!("h7-{h:?}") == callback);
             if !registered {
                 let why = format!("H7 registered no hook callback {callback}");
                 self.replies
-                    .push(crate::wire::control_error(&request_id, &why));
+                    .push(crate::wire::control_error(request_id, &why));
                 return Vec::new();
             }
-            self.replies.push(crate::wire::hook_answer(&request_id));
+            self.replies.push(crate::wire::hook_answer(request_id));
             return hook_callback(&value["request"]);
         }
-        let request_id = string(&value["request_id"]);
         let why = format!("H7 does not support the {subtype} request");
         self.replies
-            .push(crate::wire::control_error(&request_id, &why));
+            .push(crate::wire::control_error(request_id, &why));
         vec![Event::warn(
             codes::UNSUPPORTED,
             format!("claude asked for something H7 cannot answer: {subtype}"),

@@ -19,6 +19,7 @@ use crate::error::ServerError;
 use crate::node::{Core, Parts, PartsCtx};
 
 pub mod commands;
+pub mod services;
 
 /// What a system sees when it starts. Everything in it is `Sync`, so `start` futures are `Send`.
 pub struct SystemCtx<'a> {
@@ -257,7 +258,7 @@ impl NoticeSink for Tee {
 pub fn all(booted: &Booted) -> Vec<Arc<dyn System>> {
     vec![
         Arc::new(commands::CommandsSystem::new(booted)) as Arc<dyn System>,
-        // services: Task 13 replaces this line.
+        Arc::new(services::ServicesSystem::new()),
         // threads: Task 14 replaces this line.
         // plugins: Task 15 replaces this line.
     ]

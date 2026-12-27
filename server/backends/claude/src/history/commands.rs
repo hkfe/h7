@@ -359,11 +359,11 @@ mod tests {
 #[cfg(test)]
 mod props {
     use super::*;
-    use crate::history::fuzz::{cases, text};
+    use crate::history::fuzz::text;
     use proptest::prelude::*;
 
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(cases(32)))]
+        #![proptest_config(h7_test_support::prop::config(32))]
 
         #[test]
         fn frontmatter_and_body_never_panic(

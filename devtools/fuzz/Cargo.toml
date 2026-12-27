@@ -212,6 +212,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "claude06_lines"
+path = "fuzz_targets/claude06_lines.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "wire_frame_codec"
 path = "fuzz_targets/wire_frame_codec.rs"
 test = false
