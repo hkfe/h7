@@ -381,7 +381,7 @@ async fn plugin_cannot_clear_kernel_notices_about_itself() {
         plugin.service().clone(),
         tokio::runtime::Handle::current(),
     );
-    for addr in ["plugin/notes", "plugin/notes/worker"] {
+    for addr in ["plugin/notes", "plugin/notes/agent/2"] {
         sink.notice(Notice::new("h7/actor_cold", env.addr(addr), "held", "wait"));
     }
     assert_eq!(wait_for(&store, plugin.service(), 2).await, 2);
