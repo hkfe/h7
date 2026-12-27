@@ -1,72 +1,73 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use h7_services_api::{pb, registry, rt};
+use h7_services_api::registry;
+use h7_services_api::rt::{self, Isolation, Visibility};
 
 fn method(key: &str, name: &str) -> &'static rt::MethodInfo {
     registry::method(key, name).unwrap_or_else(|| panic!("{key}.{name} missing"))
 }
 
 #[test]
-fn search_and_usage() {
-    assert_eq!(method("search", "query").requires.tool, "search:query");
-    assert!(matches!(
-        method("search", "reindex").requires.isolation,
-        rt::Isolation::I0
-    ));
-    assert_eq!(method("usage", "days").requires.tool, "usage:read");
-    assert_eq!(method("usage", "budget").requires.tool, "usage:read");
-    // 0 or unset means the default limit, so the field is optional.
-    let q = pb::search::QueryRequest {
-        text: "x".into(),
-        thread: None,
-        limit: None,
-    };
-    assert!(q.limit.is_none());
+fn data_calls_need_their_tool_grant() {
+    for (key, call, tool) in [
+        ("search", "query", "search:query"),
+        ("usage", "days", "usage:read"),
+        ("usage", "budget", "usage:read"),
+        ("history", "list", "history:read"),
+        ("history", "read", "history:read"),
+        ("history", "scan", "history:read"),
+        ("history", "usage", "history:read"),
+        ("backends", "complete", "backends:complete"),
+        ("backends", "list", "backends:read"),
+        ("approvals", "rules_for", "approvals:read"),
+        ("notices", "raise", "notices:raise"),
+        ("notices", "clear", "notices:clear"),
+        ("notices", "list", "notices:read"),
+    ] {
+        assert_eq!(method(key, call).requires.tool, tool, "{key}.{call}");
+    }
 }
 
 #[test]
-fn history_and_backends() {
-    for call in ["list", "read", "scan", "usage"] {
+fn backends_complete_charges_tokens() {
+    assert!(method("backends", "complete").requires.tokens);
+}
+
+#[test]
+fn only_trusted_callers_make_the_trusted_only_calls() {
+    // (key, call, trusted only)
+    for (key, call, trusted_only) in [
+        ("search", "reindex", true),
+        // A folder-jailed (I1) caller must not read every folder's chats.
+        ("history", "read", true),
+        ("history", "scan", true),
+        // Only trusted callers change approval rules.
+        ("approvals", "add_rule", true),
+        ("approvals", "remove_rule", true),
+        // Everyday calls are open to isolated callers.
+        ("search", "query", false),
+        ("history", "list", false),
+        ("history", "usage", false),
+        ("usage", "days", false),
+        ("usage", "budget", false),
+        ("backends", "list", false),
+        ("backends", "complete", false),
+        ("approvals", "list_rules", false),
+        ("approvals", "rules_for", false),
+        ("notices", "raise", false),
+        ("notices", "clear", false),
+        ("notices", "list", false),
+    ] {
         assert_eq!(
-            method("history", call).requires.tool,
-            "history:read",
-            "{call}"
-        );
-    }
-    let complete = method("backends", "complete");
-    assert_eq!(complete.requires.tool, "backends:complete");
-    assert!(complete.requires.tokens);
-    assert_eq!(method("backends", "list").requires.tool, "backends:read");
-}
-
-#[test]
-fn history_full_text_is_for_trusted_callers_only() {
-    // A folder-jailed (I1) caller must not read every folder's chats.
-    for call in ["read", "scan"] {
-        assert!(
-            matches!(
-                method("history", call).requires.isolation,
-                rt::Isolation::I0
-            ),
-            "{call}"
+            method(key, call).requires.isolation == Isolation::I0,
+            trusted_only,
+            "{key}.{call}"
         );
     }
 }
 
 #[test]
-fn approval_rules_are_logged_and_only_trusted_callers_change_them() {
-    assert!(matches!(
-        method("approvals", "add_rule").requires.isolation,
-        rt::Isolation::I0
-    ));
-    assert!(matches!(
-        method("approvals", "remove_rule").requires.isolation,
-        rt::Isolation::I0
-    ));
-    assert_eq!(
-        method("approvals", "rules_for").requires.tool,
-        "approvals:read"
-    );
+fn approval_rule_changes_are_logged_events() {
     for (kind, event, message) in [
         (
             "approvals.rule_added",
@@ -80,80 +81,29 @@ fn approval_rules_are_logged_and_only_trusted_callers_change_them() {
         ),
     ] {
         let ev = registry::event_by_log_kind(kind).unwrap_or_else(|| panic!("{kind} missing"));
-        assert_eq!(ev.service, "approvals");
-        assert_eq!(ev.event, event);
+        assert_eq!(ev.service, "approvals", "{kind}");
+        assert_eq!(ev.event, event, "{kind}");
         assert!(ev.log, "{kind}");
-        assert!(
-            matches!(ev.visibility, rt::Visibility::Replicated),
-            "{kind}"
-        );
-        assert_eq!(ev.message, message);
+        assert_eq!(ev.message, message, "{kind}");
     }
-    let added = pb::approvals::RuleAddedEvent { rule: None };
-    assert!(added.rule.is_none());
-    let removed = pb::approvals::RuleRemovedEvent { id: "r1".into() };
-    assert_eq!(removed.id, "r1");
 }
 
 #[test]
-fn everyday_calls_are_open_to_isolated_callers() {
-    for (key, call) in [
-        ("search", "query"),
-        ("history", "list"),
-        ("history", "usage"),
-        ("usage", "days"),
-        ("usage", "budget"),
-        ("backends", "list"),
-        ("backends", "complete"),
-        ("approvals", "list_rules"),
-        ("approvals", "rules_for"),
-        ("notices", "raise"),
-        ("notices", "clear"),
-        ("notices", "list"),
+fn approval_rule_changes_replicate() {
+    for (event, visibility) in [
+        ("rule_added", Visibility::Replicated),
+        ("rule_removed", Visibility::Replicated),
     ] {
-        assert!(
-            !matches!(method(key, call).requires.isolation, rt::Isolation::I0),
-            "{key}.{call}"
+        assert_eq!(
+            registry::event("approvals", event).unwrap().visibility,
+            visibility,
+            "approvals.{event}"
         );
     }
 }
 
 #[test]
-fn notices_calls() {
-    assert_eq!(method("notices", "raise").requires.tool, "notices:raise");
-    assert_eq!(method("notices", "clear").requires.tool, "notices:clear");
-    assert_eq!(method("notices", "list").requires.tool, "notices:read");
-    let l = pb::notices::ListRequest { limit: None };
-    assert!(l.limit.is_none());
-}
-
-#[test]
-fn types_and_errors() {
-    let m = pb::backends::ModelInfo {
-        id: "m".into(),
-        name: "M".into(),
-        description: String::new(),
-        context: 1,
-        max_output: 2,
-        efforts: vec![],
-        default_effort: None,
-        images: true,
-        default: true,
-        hidden: false,
-        price_input_per_mtok: None,
-        price_output_per_mtok: None,
-    };
-    assert!(m.default);
-    let r = pb::approvals::Rule {
-        id: "r1".into(),
-        tool: "Bash".into(),
-        pattern: "git *".into(),
-        decision: "allow".into(),
-        folder: None,
-        created_ms: 1,
-        by: "h7://you/laptop/client/tui".into(),
-    };
-    assert_eq!(r.decision, "allow");
+fn declared_errors_are_registered() {
     for code in [
         "h7/search_failed",
         "h7/history_unknown_backend",

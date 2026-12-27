@@ -2,7 +2,8 @@
 //! model takes, such as effort and mode) and commands. Provider-neutral:
 //! every backend reports these records from the real provider, never from
 //! a guessed list. The catalog service turns them into Options under
-//! `catalog/providers/<id>/models/<model>` and `catalog/commands`, adding
+//! `catalog/main/provider/<id>/model/<model>` and the `commands` list of
+//! `catalog/main`, adding
 //! the value, enabled state and `source = provider:<id>` (client parity
 //! design, section 2).
 
@@ -113,7 +114,7 @@ pub struct ProviderCommand {
 
 /// Where a provider's command comes from, inside the provider. A hint
 /// only: the catalog service maps EVERY backend command, whatever its
-/// `CommandSource`, to `source = skill:<provider>` in `catalog/commands`.
+/// `CommandSource`, to `source = skill:<provider>` in `catalog/main.commands`.
 /// None of these is H7's own `builtin` source (commands built into H7),
 /// so a backend command never outranks an H7 or plugin command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

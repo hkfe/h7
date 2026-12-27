@@ -15,6 +15,7 @@ h7-kernel = { path = "../../kernel" }
 h7-plugins-runtime = { path = "../runtime" }
 h7-services-api = { path = "../../services/api" }
 h7-statetree = { path = "../../statetree" }
+h7-store = { path = "../../store" }
 mlua.workspace = true
 prost.workspace = true
 regex-lite.workspace = true
