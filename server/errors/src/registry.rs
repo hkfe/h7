@@ -65,7 +65,7 @@ impl ErrorSpec {
 pub const REGISTRY_INVALID: Code = Code::new("h7/registry_invalid");
 
 /// `h7/internal`: a state H7 should never reach.
-const INTERNAL: Code = Code::new("h7/internal");
+pub const INTERNAL: Code = Code::new("h7/internal");
 
 /// H7's own base errors, until the generator emits the schema's list.
 ///
