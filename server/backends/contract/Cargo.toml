@@ -19,6 +19,7 @@ toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+h7-test-support = { workspace = true, features = ["proptest"] }
 # Its own tests use the fake and the suite.
 h7-backend-contract = { path = ".", features = ["testing"] }
 
