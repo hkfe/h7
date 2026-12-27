@@ -1947,6 +1947,7 @@ dependencies = [
  "h7-plugins-runtime",
  "h7-services-api",
  "h7-services-gen",
+ "h7-services-host",
  "h7-statetree",
  "h7-store",
  "mlua",

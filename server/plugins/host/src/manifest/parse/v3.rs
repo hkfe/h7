@@ -122,6 +122,22 @@ const JSON_TYPES: &[&str] = &[
 const WHY_MAX: usize = 200;
 const MODES: &[&str] = &["global", "composer", "transcript", "surface"];
 const TRIGGERS: &[&str] = &["command", "key", "event", "file", "folder", "row", "tool"];
+
+/// Whether `<service>.<event>` is an event of a 0.6 schema service, by
+/// key and name with case and `_` ignored (`plugins.started`).
+fn schema_event(service: &str, event: &str) -> bool {
+    let fold = |s: &str| -> String {
+        s.chars()
+            .filter(|c| *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let (service, event) = (fold(service), fold(event));
+    !event.is_empty()
+        && h7_services_api::registry::EVENTS
+            .iter()
+            .any(|e| fold(e.service) == service && fold(e.event) == event)
+}
 /// The kinds of transcript row (`RowKind` in `UI.d.luau`).
 const ROW_KINDS: &[&str] = &["user", "assistant", "thinking", "tool", "notice", "custom"];
 /// The kinds of tool (`ToolKind` in `Sessions.d.luau`): a `row:tool:`
@@ -802,6 +818,11 @@ fn check_trigger(trigger: &str, m: &Manifest) -> Result<(), String> {
         },
         "event" => {
             let (service, signal) = value.split_once('.').unwrap_or((value, ""));
+            // A 0.6 schema event, such as plugins.started: the plugin host
+            // subscribes to it for the plugin (decision 12).
+            if schema_event(service, signal) {
+                return Ok(());
+            }
             // Core watches the signal, so the plugin need not declare
             // the service to load on it.
             if services::by_name(service).is_none() {

@@ -36,7 +36,7 @@ use h7_services_api::pb::prompt::ReplyRequest;
 use h7_services_api::pb::tree::{PromptClosedEvent, PromptOpenEvent};
 use h7_services_api::registry;
 use h7_services_api::rt::{self, ServiceError};
-use h7_services_host::subscribe::UNKNOWN_EVENT;
+use h7_services_host::codes::UNKNOWN_EVENT;
 use prost::Message;
 use semver::VersionReq;
 use tokio::sync::oneshot;

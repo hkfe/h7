@@ -982,7 +982,7 @@ fn renamed(name: &str, spec: PluginSpec) -> Result<PluginSpec, Broken> {
 fn load_of(spec: &PluginSpec) -> Result<Load, String> {
     let m = &spec.manifest;
     let on: Vec<&str> = m.load.on.iter().map(String::as_str).collect();
-    plan(&spec.name, &on, m.load.eager, None)
+    plan(&spec.name, &on, m.load.eager, None).map_err(|e| e.to_string())
 }
 
 /// Whether the manifest makes `spec` eager: `[load] eager`, a forced
