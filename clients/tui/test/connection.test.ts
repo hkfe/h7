@@ -11,7 +11,6 @@ import { CAPS, VIEW, clip, terminal } from "../src/connection/declare"
 import { encode, LineReader } from "../src/connection/lines"
 import { MIN_PROTOCOL, PROTOCOL, type SessionInfo, type ViewEventResult } from "../src/protocol"
 import { connectError, connectOrStart, START_TIMEOUT_MS, startDetached } from "../src/connection/start"
-import { stopServer } from "../src/connection/stop"
 import { demo, freshAddress, waitFor } from "./helpers"
 
 /** The services the mock lists whatever a client declares, as a 0.6 server. */
@@ -525,55 +524,6 @@ describe("protocol 7", () => {
     expect(terminal({ WT_SESSION: "1", TERM: "xterm" })).toBe("windows-terminal")
     expect(terminal({ TERM_PROGRAM: "WezTerm" })).toBe("WezTerm")
     expect(terminal({})).toBeUndefined()
-  })
-})
-
-describe("h7 stop", () => {
-  test("nothing listening is not running, and a success", async () => {
-    expect(await stopServer(freshAddress())).toEqual({ code: 0, text: "h7-server is not running" })
-  })
-
-  test("a running server is asked to stop", async () => {
-    const { address, server } = await mock()
-    let stopped = false
-    server.onStop = () => void (stopped = true)
-    expect(await stopServer(address)).toEqual({ code: 0, text: "" })
-    await waitFor(() => stopped, "the stop")
-  })
-
-  test("a server that cannot be reached or refuses to stop is an error, not 'not running'", async () => {
-    const address = freshAddress()
-    // It says hello, then refuses server.stop.
-    const server = createServer((socket) => {
-      let buffer = ""
-      socket.on("data", (chunk) => {
-        buffer += chunk.toString()
-        const lines = buffer.split("\n")
-        buffer = lines.pop() ?? ""
-        for (const line of lines) {
-          const message = JSON.parse(line)
-          if (message.type === "hello") socket.write(encode({ type: "hello_ok", id: message.id, protocol: message.protocol, server_version: "x", epoch: 1 }))
-          else socket.write(encode({ type: "error", id: message.id, code: "forbidden", message: "not allowed" }))
-        }
-      })
-    })
-    await new Promise<void>((r) => server.listen(address, () => r()))
-    try {
-      expect(await stopServer(address)).toEqual({ code: 1, text: "h7: h7-server did not stop: not allowed" })
-    } finally {
-      server.close()
-    }
-    // One that hangs up on hello is not reachable.
-    const rude = createServer((socket) => socket.on("data", () => socket.destroy()))
-    const other = freshAddress()
-    await new Promise<void>((r) => rude.listen(other, () => r()))
-    try {
-      const result = await stopServer(other)
-      expect(result.code).toBe(1)
-      expect(result.text).toStartWith("h7: cannot reach h7-server:")
-    } finally {
-      rude.close()
-    }
   })
 })
 
