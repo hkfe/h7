@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use h7_identity::Level;
 use h7_kernel::Address;
 use h7_services_api::errors::SearchError;
 use h7_services_api::pb::{search as s, thread as t};
@@ -23,7 +24,6 @@ use h7_services_api::rt;
 use h7_services_api::search::{self, SearchService};
 use h7_services_host::follow::{FollowError, FollowSink, Follower};
 use h7_services_host::{CallCtx, Hosted, bad_argument, denied};
-use h7_identity::Level;
 use h7_store::error::StoreError;
 use h7_store::frame::StoredEntry;
 use h7_store::search::{SearchDoc, SearchHit};
@@ -246,12 +246,11 @@ async fn scoped_hits(
     let mut fetch = limit.min(MAX_FETCH);
     loop {
         let (st, tx, th) = (Arc::clone(store), Arc::clone(&text), Arc::clone(&thread));
-        let raw = tokio::task::spawn_blocking(move || {
-            st.search().search(&tx, th.as_deref(), fetch)
-        })
-        .await
-        .map_err(task_failed)?
-        .map_err(store_failed)?;
+        let raw =
+            tokio::task::spawn_blocking(move || st.search().search(&tx, th.as_deref(), fetch))
+                .await
+                .map_err(task_failed)?
+                .map_err(store_failed)?;
         let exhausted = raw.len() < fetch;
         let mut seen = HashSet::new();
         let kept: Vec<SearchHit> = raw

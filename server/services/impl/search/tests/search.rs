@@ -445,7 +445,11 @@ async fn replayed_rounds_do_not_double_hits() {
         Arc::new(Replay(SearchSink::new(store.clone()))),
     );
     replay.appended(&thread);
-    assert_eq!(replay.step().await.unwrap(), 25, "every entry indexed again");
+    assert_eq!(
+        replay.step().await.unwrap(),
+        25,
+        "every entry indexed again"
+    );
     let ctx = env.i1(&["search:query"]);
     let seqs = |hits: &[s::Hit]| {
         let mut seqs: Vec<u64> = hits.iter().map(|h| h.seq).collect();
@@ -460,9 +464,13 @@ async fn replayed_rounds_do_not_double_hits() {
     let mut distinct = seqs(&some);
     distinct.dedup();
     assert_eq!(distinct.len(), 20, "the limit counts distinct hits");
-    let one = query(&svc, &ctx, find("needle", Some(&thread.to_string()), Some(200)))
-        .await
-        .unwrap();
+    let one = query(
+        &svc,
+        &ctx,
+        find("needle", Some(&thread.to_string()), Some(200)),
+    )
+    .await
+    .unwrap();
     assert_eq!(one.len(), 25);
 }
 
