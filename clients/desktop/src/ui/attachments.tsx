@@ -311,7 +311,7 @@ export function Chips(props: { app: App }) {
       </Show>
       <button type="button" class="attach-add" aria-label="Add pictures" title="Add pictures" disabled={editing()} onClick={() => choice.click()}>
         <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-          <path d="M2.5 3h11v10h-11zM2.5 11 6 7.5l3 3 2-2 2.5 2.5M10.5 5.9v.2" stroke-linejoin="round" stroke-linecap="round" />
+          <path d="M8 2.5v11M2.5 8h11" stroke-linecap="round" />
         </svg>
       </button>
       <input

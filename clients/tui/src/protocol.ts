@@ -103,6 +103,11 @@ export type UiPiece =
   | { "kind": "words", words: Array<string>, every_ms?: number, style?: Style }
   | { "kind": "motion", tokens: { [key in string]: number }, easings: { [key in string]: [number, number, number, number] }, presets: { [key in string]: Anim }, reduced: boolean, fps?: number }
 
+export type BackendTag = {
+  id: string,
+  name: string,
+};
+
 export type Chat = {
   id: string,
   title: string,
@@ -110,6 +115,7 @@ export type Chat = {
   updated_at: number,
   pinned: boolean,
   name?: string,
+  backend?: BackendTag,
 };
 
 export type SessionInfo = {
@@ -121,6 +127,7 @@ export type SessionInfo = {
   name?: string,
   pinned: boolean,
   cwd: string,
+  backend?: BackendTag,
   model?: string,
   mode: string,
   effort?: string,

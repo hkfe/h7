@@ -12,7 +12,7 @@
 import { OpenError } from "../src/connection/client"
 import type { Native } from "../src/connection/native"
 import type { OpenTransport, TransportHandlers } from "../src/connection/transport"
-import type { ApproveScope, Attachment, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
+import type { ApproveScope, Attachment, BackendTag, Chat, ClientMessage, Command, Decision, ErrorCode, Event, Queued, QueueOp, SendState, ServerMessage, SessionInfo, ViewNode, ViewOp, ViewSurface } from "../src/protocol"
 import { type AskEvent, AskGate, bypassDialog, type Dialog, type DialogAnswer, Dialogs, isAsk, modeRule, type Refused, trustPick } from "./mock_gate"
 import { type Mount, PluginViews, type Tree, TREES, wtRule } from "./mock_views"
 import { withView } from "./tool_view"
@@ -696,9 +696,9 @@ export class MockServer {
       openThread: (id: string) => act("open_session", id),
       threads: () => this.records(),
       update: (id: string, change: Partial<SessionInfo>) => this.threads.has(id) && this.update(id, change),
-      fork: (from: string, agent: string) => {
+      fork: (from: string, backend: BackendTag) => {
         const { cwd, title } = this.record(from)
-        return this.thread({ cwd, title: `${title} · ${agent}` })
+        return this.thread({ cwd, title: `${title} · ${backend.name}`, backend })
       },
       notice: (id: string, text: string) => this.threads.has(id) && this.play(id, { kind: "notice", text, level: "info" }),
     }
@@ -1211,7 +1211,7 @@ export class MockServer {
       }
       case "chats.list": {
         // As the server: a chat a thread holds is a stored chat too.
-        const held = this.records().flatMap((s): Chat[] => (s.chat_id ? [{ id: s.chat_id, title: s.title, cwd: s.cwd, updated_at: s.since_ms ?? 0, pinned: s.pinned, ...(s.name ? { name: s.name } : {}) }] : []))
+        const held = this.records().flatMap((s): Chat[] => (s.chat_id ? [{ id: s.chat_id, title: s.title, cwd: s.cwd, updated_at: s.since_ms ?? 0, pinned: s.pinned, ...(s.name ? { name: s.name } : {}), ...(s.backend ? { backend: s.backend } : {}) }] : []))
         const ids = new Set(held.map((chat) => chat.id))
         const all = [...held, ...[...this.stored.values()].map((s) => s.chat).filter((chat) => !ids.has(chat.id))]
         return ok({ chats: all.filter((chat) => m.scope === "all" || chat.cwd === m.cwd) })

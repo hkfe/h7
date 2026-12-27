@@ -159,6 +159,35 @@ function agents(mock: MockServer) {
   mock.play(id, { kind: "approval_needed", request_id: "ask-agent", tool: "Bash", input: { command: "sqlx migrate add users_email" }, agent_id: "task2", tool_use_id: "a2-2" })
 }
 
+/** A swarm in a swarm: one agent started three of its own, one of them two more; a workflow has eight that are done. */
+function swarm(mock: MockServer) {
+  const start = (id: string, description: string, prompt: string) => call(id, "Agent", { description, prompt })
+  const one = (id: string, n: number, name: string, more: Partial<Agent> = {}) => agent(n, { id, name, kind: "", ...more })
+  const done = (result: string): Partial<Agent> => ({ state: "done", ended_at: ago(1), tools: 7, tokens: 9100, result })
+  const files = ["cart", "login", "orders", "prices", "search", "stock", "tax", "users"]
+  const id = mock.thread({ session_id: "swarm", chat_id: "chat-swarm", cwd: SHOP, model: "opus", since_ms: ago(6), title: "Move the shop to the new API" }, [
+    user("Move the shop to the new API, with as many agents as it takes."),
+    busy(true),
+    text("One agent leads the move, a workflow reviews each file, and one writes the notes."),
+    start("lead", "lead the move", "Split the move into parts and give each to an agent."),
+    call("flow", "Workflow", { script: "export const meta = { name: 'review-files', description: 'Review each file' }" }),
+    start("notes", "write the notes", "Write the release notes."),
+    one("lead", 1, "lead the move", { action: "Wait for 3 agents", tools: 4, tokens: 22_000 }),
+    one("flow", 2, "review-files", { kind: "workflow" }),
+    one("notes", 3, "write the notes", { ...done("The notes are in docs/notes.md.") }),
+    one("api", 4, "move the checkout to v2 of the API", { parent: "lead", action: "Edit src/checkout.rs", tools: 12, tokens: 31_000 }),
+    one("db", 5, "write the migration", { parent: "lead", state: "waiting", tools: 2, tokens: 4000 }),
+    one("old", 6, "remove v1", { parent: "lead", state: "failed", ended_at: ago(1), tools: 2, tokens: 1900, result: "The mobile app still calls v1." }),
+    one("api-tests", 7, "test the new calls", { parent: "api", action: "Run cargo test checkout", tools: 3, tokens: 5200 }),
+    one("api-docs", 8, "document the new calls", { parent: "api", ...done("docs/api.md has the new calls.") }),
+    ...files.map((file, i) => one(`flow.${file}`, 9 + i, `review:${file}.rs`, { parent: "flow", ...done(`No faults in ${file}.rs.`) })),
+    one("flow.sum", 17, "sum up", { parent: "flow", action: "Read 8 reviews", tools: 1, tokens: 2100 }),
+  ])
+  mock.playAgent(id, "lead", text("Three parts."), start("api", "move the checkout to v2 of the API", "Move src/checkout.rs to v2 of the API."), start("db", "write the migration", "Write the migration of the orders."), start("old", "remove v1", "Remove v1."))
+  mock.playAgent(id, "api", start("api-tests", "test the new calls", "Write tests for the calls of v2 in src/checkout.rs."), ...tool("api-1", "Read", { file_path: `${SHOP}/src/checkout.rs` }, "    12\tlet api = v1::Client::new();"))
+  mock.playAgent(id, "api-tests", text("I will start with the checkout."), call("t-1", "Bash", { command: "cargo test checkout" }))
+}
+
 const PROVIDER: Question = { question: "Which provider should take the payments?", header: "Provider", multi_select: false, options: [{ label: "Stripe", description: "Cards and wallets, the most work done for us" }, { label: "Adyen", description: "Cheaper from about 10,000 orders a month" }] }
 const COUNTRIES: Question = { question: "Which countries first?", header: "Countries", multi_select: true, options: [{ label: "Germany", description: "" }, { label: "France", description: "" }] }
 /** Words that would show a fault: HTML, invisible characters, a label with a comma, a very long description. */
@@ -462,6 +491,7 @@ export function fill(mock: MockServer) {
     },
   ])
   agents(mock)
+  swarm(mock)
   waiting(mock)
   mock.onAnswer = (answered) => goOn(mock, answered)
   mock.thread({ session_id: "long", chat_id: "chat-long", cwd: PARSER, model: "opus", since_ms: ago(90), title: `A long thread: ${LONG} items` }, long())
@@ -479,6 +509,9 @@ export function fill(mock: MockServer) {
   mock.thread({ session_id: "cut-turn", chat_id: "chat-cut-turn", cwd: PARSER, model: "opus", since_ms: ago(45), title: "A turn the server's end cut short", interrupted: true }, [user("Rename the crate everywhere."), text("I will start with Cargo.toml.")])
   for (const [i, title] of ["Rename the crate", "Why is the build slow?", "Release notes for 0.4"].entries())
     mock.thread({ session_id: `dormant${i}`, chat_id: `chat-dormant${i}`, cwd: SHOP, dormant: true, since_ms: ago(1500 * (i + 1)) }, turn(title, text("Done.")))
+  // On other agents: one from the user's config has the name written there.
+  mock.thread({ session_id: "codex", chat_id: "chat-codex", cwd: SHOP, model: "gpt-5.2-codex", effort: "high", since_ms: ago(8), title: "Find out why the orders of last night were charged twice", backend: { id: "codex", name: "Codex CLI" } }, turn("Why were they charged twice?", text("The job ran twice.")))
+  mock.thread({ session_id: "custom", chat_id: "chat-custom", cwd: PARSER, dormant: true, since_ms: ago(2000), title: "Move the parser's tests to their own folder", backend: { id: "house", name: "The house's own agent, second edition" } }, turn("Move the tests.", text("Done.")))
   for (let i = 0; i < 40; i++) {
     mock.chat({ id: `stored${i}`, title: `Stored chat ${i}${i % 8 ? "" : ` with a title that is much longer than any row of the list could ever show, number ${i}`}`, cwd: `${HOME}/${["shop", "parser", "site"][i % 3]}`, updated_at: ago(3000 + i * 700), pinned: i === 5 }, turn(`The question of chat ${i}`, text(`The answer of chat ${i}.`)))
   }
