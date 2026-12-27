@@ -324,7 +324,7 @@ impl PluginActor {
         let spawned = tokio::task::spawn_blocking(move || pool.spawn(&name, config)).await;
         let vm = match spawned {
             Ok(Ok(vm)) => vm,
-            Ok(Err(e)) => return Ok(Err(self.load_failed(&e))),
+            Ok(Err(e)) => return Ok(Err(self.load_failed(&e.to_string()))),
             Err(join) => return Ok(Err(self.load_failed(&join.to_string()))),
         };
         let version = m

@@ -206,7 +206,7 @@ pub fn node() -> Address {
 }
 
 pub struct Fx {
-    pub kernel: Kernel,
+    pub kernel: Arc<Kernel>,
     pub store: Arc<MemStore>,
     pub notices: Arc<Notices>,
     pub shared: Arc<Shared>,
@@ -250,7 +250,8 @@ pub fn start_with(names: &[&str], check: Check, grant_lifetime: Duration) -> Fx 
     let kernel =
         Kernel::start(KernelConfig::new(store.clone(), gate).with_notices(plugin_notices.clone()))
             .unwrap();
-    plugin_notices.attach(kernel.clone());
+    let kernel = Arc::new(kernel);
+    plugin_notices.attach(&kernel);
     let mut specs = BTreeMap::new();
     for n in names {
         let dir = fixture(n);
