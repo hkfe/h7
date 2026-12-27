@@ -1597,9 +1597,12 @@ dependencies = [
  "h7-backend-runtime",
  "h7-codex",
  "h7-test-support",
+ "h7-warden",
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
