@@ -7,7 +7,7 @@ import { MsgIdGen } from "../msgid.js"
 import { wireConfig } from "../wire/config.js"
 import { type Conn, memPair } from "../wire/conn.js"
 import type { DialFn } from "../wire/dialer.js"
-import { acceptHandshake, nodeHello, type Peer } from "../wire/handshake.js"
+import { acceptHandshake, CLIENT_FEATURES, nodeHello, type Peer } from "../wire/handshake.js"
 import { Inbox } from "../wire/inbox.js"
 import { newSeed, type Signer, signerFromSeed } from "../wire/keys.js"
 import { Link } from "../wire/link.js"
@@ -25,6 +25,8 @@ export class TestPeer {
   handler: PeerHandler | undefined
   admit: (peer: Peer) => boolean = () => true
   hold: (env: Envelope) => boolean = () => false
+  /** The features this node lists in its hello reply; a change applies to the next connection. */
+  features: string[] = [...CLIENT_FEATURES]
   readonly dial: DialFn
   private readonly live = new Set<{ conn: Conn; link: Link; outbox: Outbox }>()
   // Declared after gen: field initializers run in declaration order.
@@ -67,7 +69,7 @@ export class TestPeer {
   }
 
   private async accept(conn: Conn): Promise<void> {
-    const peer = await acceptHandshake(conn, nodeHello(this.node, this.key), CFG.handshakeTimeoutMs, (p) => this.admit(p), this.gen).catch(() => undefined)
+    const peer = await acceptHandshake(conn, nodeHello(this.node, this.key, this.features), CFG.handshakeTimeoutMs, (p) => this.admit(p), this.gen).catch(() => undefined)
     if (!peer) return
     const outbox = new Outbox(CFG)
     const link = new Link({

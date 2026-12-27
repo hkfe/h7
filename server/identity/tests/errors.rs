@@ -1,6 +1,7 @@
 //! Error codes: each `IdentityError` and `LimitsError` reachable on
-//! core-0.6, triggered through the public API, carries its `h7/...` code
-//! first and no raw control characters. Which inputs are refused is
+//! core-0.6, triggered through the public API, returns its `h7/...` code
+//! from `code()`, keeps it out of the message, and shows no raw control
+//! characters. Which inputs are refused is
 //! tested where the rule lives (`keystore.rs`, `keys.rs`, `limits.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -22,6 +23,15 @@ impl std::fmt::Display for Got {
         match self {
             Got::Identity(e) => e.fmt(f),
             Got::Limits(e) => e.fmt(f),
+        }
+    }
+}
+
+impl Got {
+    fn code(&self) -> &'static str {
+        match self {
+            Got::Identity(e) => e.code(),
+            Got::Limits(e) => e.code(),
         }
     }
 }
@@ -102,7 +112,8 @@ fn errors_carry_their_codes() {
         let got = trigger(dir.path());
         assert!(is(&got), "{how}: {got:?}");
         let msg = got.to_string();
-        assert!(msg.starts_with(&format!("{code}: ")), "{how}: {msg}");
+        assert_eq!(got.code(), *code, "{how}: {msg}");
+        assert!(!msg.contains("h7/"), "{how}: {msg}");
         assert!(!msg.chars().any(char::is_control), "{how}: {msg:?}");
     }
 }

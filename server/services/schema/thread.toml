@@ -339,10 +339,10 @@ log = true
 fields = { path = { n = 1, type = "string" }, before = { n = 2, type = "bytes?" }, after = { n = 3, type = "bytes?" } }
 
 [events.created]
-doc = "The thread was created (its first entry)."
+doc = "The thread was created (its first entry). kind is thread, agent or workflow (empty means thread). `chain` holds the grant limits of each level from the root to this thread (Plan 4 frozen JSON); tokens are re-minted from it, never stored. background and mirrored: empty means false."
 visibility = "replicated"
 log = true
-fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" } }
+fields = { title = { n = 1, type = "string?" }, backend = { n = 2, type = "string" }, model = { n = 3, type = "string?" }, cwd = { n = 4, type = "string" }, workspace = { n = 5, type = "string?" }, parent = { n = 6, type = "address?" }, forked_from = { n = 7, type = "address?" }, from_seq = { n = 8, type = "u64?" }, kind = { n = 9, type = "string?" }, mode = { n = 10, type = "string?" }, background = { n = 11, type = "bool?" }, chain = { n = 12, type = "list<bytes>" }, mirrored = { n = 13, type = "bool?" } }
 
 [events.renamed]
 doc = "The thread was renamed."
@@ -373,6 +373,42 @@ doc = "The thread was closed."
 visibility = "replicated"
 log = true
 fields = { reason = { n = 1, type = "string" } }
+
+[events.titled]
+doc = "The thread got a new title from the thread actor (Plan 9), for example a generated one."
+visibility = "replicated"
+log = true
+fields = { title = { n = 1, type = "string" } }
+
+[events.tier]
+doc = "The thread changed tier: hot (backend running), warm (stopped, session kept) or cold (parked)."
+visibility = "replicated"
+log = true
+fields = { tier = { n = 1, type = "string" }, reason = { n = 2, type = "string" } }
+
+[events.rule_added]
+doc = "A session approval rule kept with don't ask again."
+visibility = "server-only"
+log = true
+fields = { scope = { n = 1, type = "string" }, rule = { n = 2, type = "string" } }
+
+[events.child_spawned]
+doc = "The thread started (or queued) a child thread."
+visibility = "replicated"
+log = true
+fields = { child = { n = 1, type = "address" }, kind = { n = 2, type = "string" }, title = { n = 3, type = "string" }, queued = { n = 4, type = "bool" } }
+
+[events.child_done]
+doc = "A child thread finished; its tokens count against this thread's budget."
+visibility = "replicated"
+log = true
+fields = { child = { n = 1, type = "address" }, status = { n = 2, type = "string" }, tokens = { n = 3, type = "u64" } }
+
+[events.images]
+doc = "Images of the next user message, stored as blobs by hash."
+visibility = "server-only"
+log = true
+fields = { hashes = { n = 1, type = "list<bytes>" }, media_types = { n = 2, type = "list<string>" } }
 
 [errors.thread_closed]
 doc = "The thread is closed."

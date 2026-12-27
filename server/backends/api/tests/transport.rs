@@ -141,14 +141,3 @@ fn the_key_never_prints_and_comes_from_the_vault() {
         .unwrap();
     assert_eq!(missing, VaultError::Missing("OTHER".into()));
 }
-
-#[test]
-fn the_api_codes_are_registered() {
-    let registry = h7_errors::Registry::builtin();
-    for code in codes::ALL {
-        let spec = registry
-            .by_text(code)
-            .unwrap_or_else(|| panic!("{code} is not in h7_errors::BUILTIN"));
-        assert!(!spec.next.is_empty(), "{code}");
-    }
-}

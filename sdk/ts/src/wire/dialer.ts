@@ -6,7 +6,7 @@
 import type { Address } from "../address.js"
 import { type Clock, realClock, type Timer } from "../clock.js"
 import type { Envelope } from "../envelope.js"
-import { asH7, H7Error } from "../errors.js"
+import { asH7, H7Error, serverText } from "../errors.js"
 import { MsgIdGen } from "../msgid.js"
 import { Signal } from "../signal.js"
 import { DEFAULT_WIRE, type WireConfig } from "./config.js"
@@ -47,6 +47,19 @@ export const FATAL_CODES: ReadonlySet<string> = new Set([
   "h7/wire_peer_key",
   "h7/sdk_refused",
 ])
+
+/**
+ * What a client shows when the link ends for good: the error's message and,
+ * when not empty, its `next` on its own line, both as the SDK gives them. A
+ * next step the message already ends with (a version refusal's upgrade step
+ * is in its message, for clients that show only the message) is shown once.
+ * Undefined for a code not in FATAL_CODES, so the client shows its usual
+ * lost-connection text. Clients add no words of their own (design section 4).
+ */
+export function refusalText(error: Pick<H7Error, "code" | "message" | "next">): string | undefined {
+  if (!FATAL_CODES.has(error.code)) return undefined
+  return serverText(error)
+}
 
 export class Dialer {
   readonly status = new Signal<LinkStatus>()
@@ -102,6 +115,11 @@ export class Dialer {
     if (this.closing || this.current === "closed") throw H7Error.sdk("h7/sdk_closed")
     this.outbox.push(env)
     this.link?.kick()
+  }
+
+  /** Drops unacked envelopes by id or cause (hex) so the next connection does not resend them (Outbox.withdraw). */
+  withdraw(ids: ReadonlySet<string>): void {
+    this.outbox.withdraw(ids)
   }
 
   async close(): Promise<void> {

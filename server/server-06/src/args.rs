@@ -13,6 +13,16 @@ pub enum Command {
     Check {
         home: Option<PathBuf>,
     },
+    /// `pair <name> <key>`: lets a client key link as `client/<name>`.
+    Pair {
+        home: Option<PathBuf>,
+        pairing: crate::pair::Pairing,
+    },
+    /// `unpair <name>`.
+    Unpair {
+        home: Option<PathBuf>,
+        name: String,
+    },
     /// `wire dump`: frames from a capture file or stdin to JSON lines.
     WireDump {
         opts: crate::wiredump::DumpOptions,
@@ -24,6 +34,10 @@ pub const USAGE: &str = "\
 usage:
   h7-server-06 --help | --version
   h7-server-06 check [--home <dir>]      check the home and config.toml, then exit
+  h7-server-06 pair <name> <key hex> [--tools a,b|*] [--isolation I0|I1|I2] [--home <dir>]
+                                         let a client key link as client/<name>
+  h7-server-06 unpair <name> [--home <dir>]
+                                         remove the pairing of client/<name>
   h7-server-06 wire dump [--show-grants] [--raw] [--max-frame <bytes>] [<capture file>]
                                          ProtoWire frames (file or stdin) as JSON lines";
 
@@ -52,12 +66,42 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, ServerE
         "check" => Ok(Command::Check {
             home: home_only(rest)?,
         }),
+        "pair" => pair_args(rest),
+        "unpair" => match rest.split_first() {
+            Some((name, flags)) => Ok(Command::Unpair {
+                home: home_only(flags)?,
+                name: name.clone(),
+            }),
+            None => Err(usage("unpair takes a client name")),
+        },
         "wire" => match rest.split_first() {
             Some((sub, words)) if sub == "dump" => wire_dump(words),
             _ => Err(usage("wire takes one command: dump")),
         },
         other => Err(usage(format!("unknown command {other}"))),
     }
+}
+
+/// `pair <name> <key> [--tools ..] [--isolation ..] [--home ..]`.
+fn pair_args(words: &[String]) -> Result<Command, ServerError> {
+    let [name, key, flags @ ..] = words else {
+        return Err(usage("pair takes a client name and its public key"));
+    };
+    let (mut tools, mut isolation, mut home) = (None, None, None);
+    let mut it = flags.iter();
+    while let Some(flag) = it.next() {
+        let value = it
+            .next()
+            .ok_or_else(|| usage(format!("{flag} needs a value")))?;
+        match flag.as_str() {
+            "--tools" => tools = Some(value.as_str()),
+            "--isolation" => isolation = Some(value.as_str()),
+            "--home" => home = Some(PathBuf::from(value)),
+            other => return Err(usage(format!("unknown flag {other}"))),
+        }
+    }
+    let pairing = crate::pair::Pairing::new(name, key, tools, isolation)?;
+    Ok(Command::Pair { home, pairing })
 }
 
 fn wire_dump(words: &[String]) -> Result<Command, ServerError> {
