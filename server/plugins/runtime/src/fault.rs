@@ -7,6 +7,7 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
     /// The plugin raised an error; the VM goes on.
+    // h7-lint: allow(plain-error) the text a plugin raised from Luau, not an H7 error
     Error(String),
     /// A task serving another plugin's export call raised an error: the
     /// call fails and the VM goes on. The caller's input may cause it, so

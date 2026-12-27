@@ -1543,6 +1543,8 @@ dependencies = [
  "h7-acp",
  "h7-backend",
  "h7-backend-contract",
+ "h7-backend-runtime",
+ "h7-test-support",
  "proptest",
  "serde_json",
 ]
@@ -1569,8 +1571,11 @@ dependencies = [
 name = "h7-backend-claude"
 version = "0.5.0"
 dependencies = [
+ "h7-backend",
  "h7-backend-contract",
  "h7-backend-runtime",
+ "h7-claude",
+ "h7-test-support",
  "loom",
  "proptest",
  "serde",
@@ -1675,6 +1680,8 @@ name = "h7-config"
 version = "0.5.0"
 dependencies = [
  "h7-errors",
+ "h7-test-support",
+ "proptest",
  "serde",
  "serde_json",
  "sysinfo",
@@ -1772,13 +1779,16 @@ dependencies = [
  "bytes",
  "governor",
  "h7-errors",
+ "h7-gateway",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
  "h7-services-gen",
  "h7-statetree",
+ "h7-store",
  "h7-test-support",
  "h7-warden",
+ "h7-wire",
  "proptest",
  "prost",
  "serde",
@@ -1850,6 +1860,7 @@ version = "0.5.0"
 dependencies = [
  "h7-errors",
  "h7-services-api",
+ "h7-services-gen",
  "regex",
  "serde_json",
  "walkdir",
@@ -1912,11 +1923,14 @@ dependencies = [
  "bytes",
  "flate2",
  "h7-errors",
+ "h7-identity",
  "h7-kernel",
  "h7-plugins-runtime",
  "h7-services-api",
+ "h7-services-gen",
  "h7-statetree",
  "h7-store",
+ "mlua",
  "prost",
  "regex-lite",
  "ring",
@@ -2017,12 +2031,14 @@ name = "h7-server-06"
 version = "0.5.0"
 dependencies = [
  "bytes",
+ "h7-commands",
  "h7-config",
  "h7-errors",
  "h7-gateway",
  "h7-identity",
  "h7-kernel",
  "h7-services-api",
+ "h7-statetree",
  "h7-store",
  "h7-trace",
  "h7-warden",
@@ -2161,6 +2177,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "h7-svc-exec"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "h7-svc-net"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-services-api",
+ "h7-services-host",
+ "prost",
+ "reqwest 0.12.28",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "h7-svc-notices"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "h7-svc-threads"
 version = "0.5.0"
 dependencies = [
@@ -2174,6 +2233,37 @@ dependencies = [
  "prost",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "h7-svc-tools"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "prost",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "h7-svc-workspace"
+version = "0.5.0"
+dependencies = [
+ "h7-identity",
+ "h7-kernel",
+ "h7-services-api",
+ "h7-services-host",
+ "h7-store",
+ "h7-warden",
+ "prost",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -2197,6 +2287,7 @@ dependencies = [
  "h7-errors",
  "h7-identity",
  "h7-kernel",
+ "h7-placement",
  "h7-services-api",
  "h7-statetree",
  "h7-store",
@@ -2221,6 +2312,7 @@ dependencies = [
  "file-rotate",
  "h7-config",
  "h7-errors",
+ "h7-test-support",
  "libc",
  "opentelemetry",
  "opentelemetry-otlp",
@@ -2229,7 +2321,6 @@ dependencies = [
  "quick_cache",
  "tempfile",
  "thiserror",
- "toml",
  "tracing",
  "tracing-appender",
  "tracing-chrome",
@@ -2476,6 +2567,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tower-service",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -4246,16 +4338,21 @@ dependencies = [
  "http-body",
  "http-body-util",
  "hyper",
+ "hyper-rustls",
  "hyper-util",
  "js-sys",
  "log",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
+ "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_urlencoded",
  "sync_wrapper",
  "tokio",
+ "tokio-rustls",
  "tower",
  "tower-http",
  "tower-service",
@@ -4263,6 +4360,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
 ]
 
 [[package]]
