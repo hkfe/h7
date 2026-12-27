@@ -385,6 +385,7 @@ fn protocol_events() -> Vec<Event> {
                 todos: vec![],
                 result: None,
                 todo: None,
+                parent: None,
             },
         },
         Event::AgentEvent {

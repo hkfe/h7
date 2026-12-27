@@ -52,6 +52,12 @@ export class PluginsClient {
     return fromBinary(pb.RemoveReplySchema, reply);
   }
 
+  /** The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it. Needs `prompt:reply`, isolation up to I0. */
+  async reply(request: MessageInitShape<typeof pb.ReplyRequestSchema>): Promise<pb.ReplyReply> {
+    const reply = await this.transport.call(SERVICE, "reply", toBinary(pb.ReplyRequestSchema, create(pb.ReplyRequestSchema, request)));
+    return fromBinary(pb.ReplyReplySchema, reply);
+  }
+
   /** Updates one plugin, or every registry plugin when name is empty. Needs `plugins:manage`, isolation up to I1. Errors: h7/plugin_unknown, h7/plugin_install, h7/plugin_declined. */
   async update(request: MessageInitShape<typeof pb.UpdateRequestSchema>): Promise<pb.UpdateReply> {
     const reply = await this.transport.call(SERVICE, "update", toBinary(pb.UpdateRequestSchema, create(pb.UpdateRequestSchema, request)));

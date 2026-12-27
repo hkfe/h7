@@ -35,6 +35,7 @@ h7-statetree = { path = "../statetree" }
 h7-store = { path = "../store" }
 h7-svc-config = { path = "../services/impl/config" }
 h7-svc-exec = { path = "../services/impl/exec" }
+h7-svc-git = { path = "../services/impl/git" }
 h7-svc-history = { path = "../services/impl/history" }
 h7-svc-net = { path = "../services/impl/net" }
 h7-svc-notices = { path = "../services/impl/notices" }

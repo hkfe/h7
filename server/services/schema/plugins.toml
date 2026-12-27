@@ -54,6 +54,12 @@ returns = {}
 requires = { tool = "plugins:manage", isolation = "I1" }
 errors = ["h7/plugin_unknown"]
 
+[calls.reply]
+doc = "The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it."
+args = { prompt = { n = 1, type = "address" }, answer = { n = 2, type = "string?" }, by = { n = 3, type = "address?" }, timed_out = { n = 4, type = "bool" } }
+returns = {}
+requires = { tool = "prompt:reply", isolation = "I0" }
+
 [events.started]
 doc = "A plugin started."
 visibility = "replicated"

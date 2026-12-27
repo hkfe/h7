@@ -92,6 +92,7 @@ fn agent(id: &str, n: u32, state: AgentState) -> Agent {
         todos: Vec::new(),
         result: None,
         todo: Some("port the gate".into()),
+        parent: None,
     }
 }
 

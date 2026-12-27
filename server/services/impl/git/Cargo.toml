@@ -1,0 +1,23 @@
+[package]
+name = "h7-svc-git"
+description = "The git service: status and worktrees in the caller's workspace."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+futures-util.workspace = true
+h7-services-api = { path = "../../api" }
+h7-services-host = { path = "../../host" }
+h7-warden = { path = "../../../warden" }
+prost.workspace = true
+tokio = { workspace = true, features = ["process", "time", "rt"] }
+
+[dev-dependencies]
+h7-services-host = { path = "../../host", features = ["testing"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

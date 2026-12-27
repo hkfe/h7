@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file h7/svc/plugins.proto.
  */
 export const file_h7_svc_plugins: GenFile = /*@__PURE__*/
-  fileDesc("ChRoNy9zdmMvcGx1Z2lucy5wcm90bxIOaDcuc3ZjLnBsdWdpbnMiMgoHTG9nTGluZRIKCgJhdBgBIAEoBBINCgVsZXZlbBgCIAEoCRIMCgR0ZXh0GAMgASgJIrwBCgpQbHVnaW5JbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIOCgZzdGF0dXMYAyABKAkSDAoEcnVucxgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIcmVzdGFydHMYBiABKA0SDAoEY29kZRgHIAEoCRIPCgdtZXNzYWdlGAggASgJEgwKBG5leHQYCSABKAkSFQoIcmV0cnlfbXMYCiABKARIAIgBAUILCglfcmV0cnlfbXMiQAoOSW5zdGFsbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIUCgd2ZXJzaW9uGAIgASgJSACIAQFCCgoIX3ZlcnNpb24iHwoMSW5zdGFsbFJlcGx5Eg8KB3ZlcnNpb24YASABKAkiDQoLTGlzdFJlcXVlc3QiOAoJTGlzdFJlcGx5EisKB3BsdWdpbnMYASADKAsyGi5oNy5zdmMucGx1Z2lucy5QbHVnaW5JbmZvIhoKCkxvZ1JlcXVlc3QSDAoEbmFtZRgBIAEoCSIyCghMb2dSZXBseRImCgVsaW5lcxgBIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLkxvZ0xpbmUiHQoNUmVsb2FkUmVxdWVzdBIMCgRuYW1lGAEgASgJIg0KC1JlbG9hZFJlcGx5Ih0KDVJlbW92ZVJlcXVlc3QSDAoEbmFtZRgBIAEoCSINCgtSZW1vdmVSZXBseSIrCg1VcGRhdGVSZXF1ZXN0EhEKBG5hbWUYASABKAlIAIgBAUIHCgVfbmFtZSIeCgtVcGRhdGVSZXBseRIPCgd1cGRhdGVkGAEgAygJIjsKDFN0YXJ0ZWRFdmVudBIMCgRuYW1lGAEgASgJEg8KB3ZlcnNpb24YAiABKAkSDAoEcnVucxgDIAEoCSJcCgxTdG9wcGVkRXZlbnQSDAoEbmFtZRgBIAEoCRIMCgRjb2RlGAIgASgJEg8KB21lc3NhZ2UYAyABKAkSDQoFY2F1c2UYBCABKAkSEAoIcmVzdGFydHMYBSABKA0iewoKUGx1Z2luTm9kZRIPCgd2ZXJzaW9uGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIMCgRydW5zGAMgASgJEhAKCHJlc3RhcnRzGAQgASgNEgwKBGNvZGUYBSABKAkSDwoHbWVzc2FnZRgGIAEoCRINCgVjYXVzZRgHIAEoCSJ7CgpQbHVnaW5WaWV3Eg8KB3ZlcnNpb24YASABKAkSDgoGc3RhdHVzGAIgASgJEgwKBHJ1bnMYAyABKAkSEAoIcmVzdGFydHMYBCABKA0SDAoEY29kZRgFIAEoCRIPCgdtZXNzYWdlGAYgASgJEg0KBWNhdXNlGAcgASgJIiUKFVBsdWdpbkRlY2xpbmVkRGV0YWlscxIMCgRuYW1lGAEgASgJIjEKFFBsdWdpbkluc3RhbGxEZXRhaWxzEgwKBG5hbWUYASABKAkSCwoDd2h5GAIgASgJIiQKFFBsdWdpblVua25vd25EZXRhaWxzEgwKBG5hbWUYASABKAkyoQMKB1BsdWdpbnMSRwoHSW5zdGFsbBIeLmg3LnN2Yy5wbHVnaW5zLkluc3RhbGxSZXF1ZXN0GhwuaDcuc3ZjLnBsdWdpbnMuSW5zdGFsbFJlcGx5Ej4KBExpc3QSGy5oNy5zdmMucGx1Z2lucy5MaXN0UmVxdWVzdBoZLmg3LnN2Yy5wbHVnaW5zLkxpc3RSZXBseRI7CgNMb2cSGi5oNy5zdmMucGx1Z2lucy5Mb2dSZXF1ZXN0GhguaDcuc3ZjLnBsdWdpbnMuTG9nUmVwbHkSRAoGUmVsb2FkEh0uaDcuc3ZjLnBsdWdpbnMuUmVsb2FkUmVxdWVzdBobLmg3LnN2Yy5wbHVnaW5zLlJlbG9hZFJlcGx5EkQKBlJlbW92ZRIdLmg3LnN2Yy5wbHVnaW5zLlJlbW92ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5SZW1vdmVSZXBseRJECgZVcGRhdGUSHS5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuVXBkYXRlUmVwbHliBnByb3RvMw");
+  fileDesc("ChRoNy9zdmMvcGx1Z2lucy5wcm90bxIOaDcuc3ZjLnBsdWdpbnMiMgoHTG9nTGluZRIKCgJhdBgBIAEoBBINCgVsZXZlbBgCIAEoCRIMCgR0ZXh0GAMgASgJIrwBCgpQbHVnaW5JbmZvEgwKBG5hbWUYASABKAkSDwoHdmVyc2lvbhgCIAEoCRIOCgZzdGF0dXMYAyABKAkSDAoEcnVucxgEIAEoCRIOCgZvcmlnaW4YBSABKAkSEAoIcmVzdGFydHMYBiABKA0SDAoEY29kZRgHIAEoCRIPCgdtZXNzYWdlGAggASgJEgwKBG5leHQYCSABKAkSFQoIcmV0cnlfbXMYCiABKARIAIgBAUILCglfcmV0cnlfbXMiQAoOSW5zdGFsbFJlcXVlc3QSDAoEbmFtZRgBIAEoCRIUCgd2ZXJzaW9uGAIgASgJSACIAQFCCgoIX3ZlcnNpb24iHwoMSW5zdGFsbFJlcGx5Eg8KB3ZlcnNpb24YASABKAkiDQoLTGlzdFJlcXVlc3QiOAoJTGlzdFJlcGx5EisKB3BsdWdpbnMYASADKAsyGi5oNy5zdmMucGx1Z2lucy5QbHVnaW5JbmZvIhoKCkxvZ1JlcXVlc3QSDAoEbmFtZRgBIAEoCSIyCghMb2dSZXBseRImCgVsaW5lcxgBIAMoCzIXLmg3LnN2Yy5wbHVnaW5zLkxvZ0xpbmUiHQoNUmVsb2FkUmVxdWVzdBIMCgRuYW1lGAEgASgJIg0KC1JlbG9hZFJlcGx5Ih0KDVJlbW92ZVJlcXVlc3QSDAoEbmFtZRgBIAEoCSINCgtSZW1vdmVSZXBseSJpCgxSZXBseVJlcXVlc3QSDgoGcHJvbXB0GAEgASgJEhMKBmFuc3dlchgCIAEoCUgAiAEBEg8KAmJ5GAMgASgJSAGIAQESEQoJdGltZWRfb3V0GAQgASgIQgkKB19hbnN3ZXJCBQoDX2J5IgwKClJlcGx5UmVwbHkiKwoNVXBkYXRlUmVxdWVzdBIRCgRuYW1lGAEgASgJSACIAQFCBwoFX25hbWUiHgoLVXBkYXRlUmVwbHkSDwoHdXBkYXRlZBgBIAMoCSI7CgxTdGFydGVkRXZlbnQSDAoEbmFtZRgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEgwKBHJ1bnMYAyABKAkiXAoMU3RvcHBlZEV2ZW50EgwKBG5hbWUYASABKAkSDAoEY29kZRgCIAEoCRIPCgdtZXNzYWdlGAMgASgJEg0KBWNhdXNlGAQgASgJEhAKCHJlc3RhcnRzGAUgASgNInsKClBsdWdpbk5vZGUSDwoHdmVyc2lvbhgBIAEoCRIOCgZzdGF0dXMYAiABKAkSDAoEcnVucxgDIAEoCRIQCghyZXN0YXJ0cxgEIAEoDRIMCgRjb2RlGAUgASgJEg8KB21lc3NhZ2UYBiABKAkSDQoFY2F1c2UYByABKAkiewoKUGx1Z2luVmlldxIPCgd2ZXJzaW9uGAEgASgJEg4KBnN0YXR1cxgCIAEoCRIMCgRydW5zGAMgASgJEhAKCHJlc3RhcnRzGAQgASgNEgwKBGNvZGUYBSABKAkSDwoHbWVzc2FnZRgGIAEoCRINCgVjYXVzZRgHIAEoCSIlChVQbHVnaW5EZWNsaW5lZERldGFpbHMSDAoEbmFtZRgBIAEoCSIxChRQbHVnaW5JbnN0YWxsRGV0YWlscxIMCgRuYW1lGAEgASgJEgsKA3doeRgCIAEoCSIkChRQbHVnaW5Vbmtub3duRGV0YWlscxIMCgRuYW1lGAEgASgJMuQDCgdQbHVnaW5zEkcKB0luc3RhbGwSHi5oNy5zdmMucGx1Z2lucy5JbnN0YWxsUmVxdWVzdBocLmg3LnN2Yy5wbHVnaW5zLkluc3RhbGxSZXBseRI+CgRMaXN0EhsuaDcuc3ZjLnBsdWdpbnMuTGlzdFJlcXVlc3QaGS5oNy5zdmMucGx1Z2lucy5MaXN0UmVwbHkSOwoDTG9nEhouaDcuc3ZjLnBsdWdpbnMuTG9nUmVxdWVzdBoYLmg3LnN2Yy5wbHVnaW5zLkxvZ1JlcGx5EkQKBlJlbG9hZBIdLmg3LnN2Yy5wbHVnaW5zLlJlbG9hZFJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5SZWxvYWRSZXBseRJECgZSZW1vdmUSHS5oNy5zdmMucGx1Z2lucy5SZW1vdmVSZXF1ZXN0GhsuaDcuc3ZjLnBsdWdpbnMuUmVtb3ZlUmVwbHkSQQoFUmVwbHkSHC5oNy5zdmMucGx1Z2lucy5SZXBseVJlcXVlc3QaGi5oNy5zdmMucGx1Z2lucy5SZXBseVJlcGx5EkQKBlVwZGF0ZRIdLmg3LnN2Yy5wbHVnaW5zLlVwZGF0ZVJlcXVlc3QaGy5oNy5zdmMucGx1Z2lucy5VcGRhdGVSZXBseWIGcHJvdG8z");
 
 /**
  * One line of a plugin's log.
@@ -300,6 +300,55 @@ export const RemoveReplySchema: GenMessage<RemoveReply> = /*@__PURE__*/
   messageDesc(file_h7_svc_plugins, 11);
 
 /**
+ * Arguments of `reply`.
+ *
+ * @generated from message h7.svc.plugins.ReplyRequest
+ */
+export type ReplyRequest = Message<"h7.svc.plugins.ReplyRequest"> & {
+  /**
+   * @generated from field: string prompt = 1;
+   */
+  prompt: string;
+
+  /**
+   * @generated from field: optional string answer = 2;
+   */
+  answer?: string | undefined;
+
+  /**
+   * @generated from field: optional string by = 3;
+   */
+  by?: string | undefined;
+
+  /**
+   * @generated from field: bool timed_out = 4;
+   */
+  timedOut: boolean;
+};
+
+/**
+ * Describes the message h7.svc.plugins.ReplyRequest.
+ * Use `create(ReplyRequestSchema)` to create a new message.
+ */
+export const ReplyRequestSchema: GenMessage<ReplyRequest> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 12);
+
+/**
+ * Reply of `reply`.
+ *
+ * @generated from message h7.svc.plugins.ReplyReply
+ */
+export type ReplyReply = Message<"h7.svc.plugins.ReplyReply"> & {
+};
+
+/**
+ * Describes the message h7.svc.plugins.ReplyReply.
+ * Use `create(ReplyReplySchema)` to create a new message.
+ */
+export const ReplyReplySchema: GenMessage<ReplyReply> = /*@__PURE__*/
+  messageDesc(file_h7_svc_plugins, 13);
+
+/**
  * Arguments of `update`.
  *
  * @generated from message h7.svc.plugins.UpdateRequest
@@ -316,7 +365,7 @@ export type UpdateRequest = Message<"h7.svc.plugins.UpdateRequest"> & {
  * Use `create(UpdateRequestSchema)` to create a new message.
  */
 export const UpdateRequestSchema: GenMessage<UpdateRequest> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 12);
+  messageDesc(file_h7_svc_plugins, 14);
 
 /**
  * Reply of `update`.
@@ -335,7 +384,7 @@ export type UpdateReply = Message<"h7.svc.plugins.UpdateReply"> & {
  * Use `create(UpdateReplySchema)` to create a new message.
  */
 export const UpdateReplySchema: GenMessage<UpdateReply> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 13);
+  messageDesc(file_h7_svc_plugins, 15);
 
 /**
  * A plugin started.
@@ -364,7 +413,7 @@ export type StartedEvent = Message<"h7.svc.plugins.StartedEvent"> & {
  * Use `create(StartedEventSchema)` to create a new message.
  */
 export const StartedEventSchema: GenMessage<StartedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 14);
+  messageDesc(file_h7_svc_plugins, 16);
 
 /**
  * A plugin stopped (spec 10.2). The hold and next step are live state: plugins.list and the h7/plugin_error notice carry them.
@@ -405,7 +454,7 @@ export type StoppedEvent = Message<"h7.svc.plugins.StoppedEvent"> & {
  * Use `create(StoppedEventSchema)` to create a new message.
  */
 export const StoppedEventSchema: GenMessage<StoppedEvent> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 15);
+  messageDesc(file_h7_svc_plugins, 17);
 
 /**
  * One plugin, as clients see it.
@@ -454,7 +503,7 @@ export type PluginNode = Message<"h7.svc.plugins.PluginNode"> & {
  * Use `create(PluginNodeSchema)` to create a new message.
  */
 export const PluginNodeSchema: GenMessage<PluginNode> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 16);
+  messageDesc(file_h7_svc_plugins, 18);
 
 /**
  * What clients see of `Plugin`: its replicated properties.
@@ -503,7 +552,7 @@ export type PluginView = Message<"h7.svc.plugins.PluginView"> & {
  * Use `create(PluginViewSchema)` to create a new message.
  */
 export const PluginViewSchema: GenMessage<PluginView> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 17);
+  messageDesc(file_h7_svc_plugins, 19);
 
 /**
  * Details of `h7/plugin_declined`.
@@ -522,7 +571,7 @@ export type PluginDeclinedDetails = Message<"h7.svc.plugins.PluginDeclinedDetail
  * Use `create(PluginDeclinedDetailsSchema)` to create a new message.
  */
 export const PluginDeclinedDetailsSchema: GenMessage<PluginDeclinedDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 18);
+  messageDesc(file_h7_svc_plugins, 20);
 
 /**
  * Details of `h7/plugin_install`.
@@ -546,7 +595,7 @@ export type PluginInstallDetails = Message<"h7.svc.plugins.PluginInstallDetails"
  * Use `create(PluginInstallDetailsSchema)` to create a new message.
  */
 export const PluginInstallDetailsSchema: GenMessage<PluginInstallDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 19);
+  messageDesc(file_h7_svc_plugins, 21);
 
 /**
  * Details of `h7/plugin_unknown`.
@@ -565,7 +614,7 @@ export type PluginUnknownDetails = Message<"h7.svc.plugins.PluginUnknownDetails"
  * Use `create(PluginUnknownDetailsSchema)` to create a new message.
  */
 export const PluginUnknownDetailsSchema: GenMessage<PluginUnknownDetails> = /*@__PURE__*/
-  messageDesc(file_h7_svc_plugins, 20);
+  messageDesc(file_h7_svc_plugins, 22);
 
 /**
  * The plugin host (spec 12): list, log, reload, install, update and remove plugins.
@@ -622,6 +671,16 @@ export const Plugins: GenService<{
     methodKind: "unary";
     input: typeof RemoveRequestSchema;
     output: typeof RemoveReplySchema;
+  },
+  /**
+   * The prompt desk's answer to an install prompt (prompt.reply): the first answer settles it.
+   *
+   * @generated from rpc h7.svc.plugins.Plugins.Reply
+   */
+  reply: {
+    methodKind: "unary";
+    input: typeof ReplyRequestSchema;
+    output: typeof ReplyReplySchema;
   },
   /**
    * Updates one plugin, or every registry plugin when name is empty.
