@@ -63,6 +63,7 @@ pub fn golden(rel: &str, actual: &str) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join(rel);
+    // test-rules: allow(snapshot): drift check of files the product ships: schema.json, fixture fields.lock
     if std::env::var_os("H7_BLESS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, actual).unwrap();
